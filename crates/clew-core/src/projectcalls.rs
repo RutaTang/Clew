@@ -220,6 +220,11 @@ pub struct FileContext {
     /// object`) of no supertype: called through its name, never on a value
     /// of no type known ([`object_methods`]).
     pub singletons: Vec<usize>,
+    /// A Scala or Kotlin file's methods of an `object` that extends a type
+    /// (`object IO extends IOCompanionPlatform with …`): on a value of no
+    /// type known, called only as a member of a type above it
+    /// ([`object_methods`]).
+    pub object_members: Vec<usize>,
     /// The type aliases a file declares, each with the type it names
     /// ([`type_aliases`]): `memory_buffer` for `basic_memory_buffer` — one
     /// type, which a value of either passes for exactly.
@@ -2462,7 +2467,14 @@ pub fn context_in(src: &str, lang: Lang, symbols: &[Located]) -> FileContext {
         Lang::Ruby => ruby_singletons(src, symbols),
         // (Not an extension declared in one, `Byte.asChar()` in a
         // `companion object`: a value of its type calls it.)
-        Lang::Scala | Lang::Kotlin => object_methods(src, symbols, lang)
+        Lang::Scala | Lang::Kotlin => object_methods(src, symbols, lang, false)
+            .into_iter()
+            .filter(|line| !extensions.contains(line))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let object_members = match lang {
+        Lang::Scala | Lang::Kotlin => object_methods(src, symbols, lang, true)
             .into_iter()
             .filter(|line| !extensions.contains(line))
             .collect(),
@@ -2551,6 +2563,7 @@ pub fn context_in(src: &str, lang: Lang, symbols: &[Located]) -> FileContext {
             _ => Vec::new(),
         },
         singletons,
+        object_members,
         generated: match lang {
             Lang::Ruby => ruby_generated(src, symbols),
             _ => Vec::new(),
@@ -2804,17 +2817,20 @@ fn ruby_singletons(src: &str, symbols: &[Located]) -> Vec<usize> {
 
 /// The lines of a Scala or Kotlin file's methods of an `object` of no
 /// supertype ([`FileContext::singletons`]): cats-effect's `object Selector
-/// { def get = … }`, which `Selector.get` calls and no `ref.get` does. Its
-/// head is one line (`object Selector {`, `private[effect] object X {`,
-/// Kotlin's `companion object {`) naming no supertype; an `implicit
-/// object`, or one that `extends` a trait, is a value of that type too.
-fn object_methods(src: &str, symbols: &[Located], lang: Lang) -> Vec<usize> {
-    let plain_object = |scope_start: usize| -> bool {
-        let Some(before) = src.get(..scope_start) else {
-            return false;
-        };
+/// { def get = … }`, which `Selector.get` calls and no `ref.get` does — or,
+/// `extending`, of a companion that extends a type
+/// ([`FileContext::object_members`]): `object IO extends IOCompanionPlatform
+/// with …`'s `some`. Its head is one
+/// line (`object Selector {`, `private[effect] object X {`, Kotlin's
+/// `companion object {`); an `implicit object` is a value of its type.
+fn object_methods(src: &str, symbols: &[Located], lang: Lang, extending: bool) -> Vec<usize> {
+    // Whether the object whose body opens at `scope_start` names no
+    // supertype (`Some(true)`) or does (`Some(false)`); `None` for no
+    // object's.
+    let object_kind = |scope_start: usize| -> Option<bool> {
+        let before = src.get(..scope_start)?;
         if !src[scope_start..].starts_with('{') {
-            return false;
+            return None;
         }
         let head = before.rsplit('\n').next().unwrap_or(before).trim();
         let mut words = head.split_whitespace().peekable();
@@ -2824,7 +2840,7 @@ fn object_methods(src: &str, symbols: &[Located], lang: Lang) -> Vec<usize> {
                 || w.starts_with("protected")
                 || matches!(
                     w,
-                    "final" | "case" | "internal" | "public" | "data" | "companion"
+                    "final" | "case" | "internal" | "public" | "data" | "companion" | "implicit"
                 );
             if !modifier {
                 break;
@@ -2832,7 +2848,7 @@ fn object_methods(src: &str, symbols: &[Located], lang: Lang) -> Vec<usize> {
             words.next();
         }
         if words.next() != Some("object") {
-            return false;
+            return None;
         }
         let rest: Vec<&str> = words.collect();
         let named = match lang {
@@ -2840,16 +2856,37 @@ fn object_methods(src: &str, symbols: &[Located], lang: Lang) -> Vec<usize> {
             Lang::Kotlin => rest.len() <= 1,
             _ => rest.len() == 1,
         };
-        named
+        let plain = named
             && rest
                 .iter()
                 .all(|w| w.chars().all(|c| c == '_' || c.is_alphanumeric()))
-            && !head.contains("implicit")
+            && !head.contains("implicit");
+        if plain {
+            return Some(true);
+        }
+        // (Of one extending a type, a companion's alone — `object IO`
+        // beside `class IO`, Kotlin's `companion object` — called through
+        // its class's name; another object is a value, passed as one of
+        // its own type — an Exposed table's.)
+        let companion = match lang {
+            Lang::Kotlin => head.contains("companion"),
+            _ => rest.first().is_some_and(|name| {
+                symbols.iter().any(|t| {
+                    t.symbol.name == *name
+                        && matches!(t.symbol.kind.as_str(), "class" | "trait" | "interface")
+                })
+            }),
+        };
+        let extends = match lang {
+            Lang::Kotlin => head.contains(':'),
+            _ => rest.contains(&"extends") || head.contains("implicit"),
+        };
+        (extends && companion).then_some(false)
     };
     symbols
         .iter()
         .filter(|l| is_callable(&l.symbol.kind))
-        .filter(|l| plain_object(l.owner.scope.0))
+        .filter(|l| object_kind(l.owner.scope.0) == Some(!extending))
         .map(|l| l.symbol.line)
         .collect()
 }
@@ -3109,7 +3146,7 @@ fn ruby_built(method: &str) -> Option<String> {
 /// instance the caller's own class builds (`new(*args).perform`,
 /// `self.new.perform`: `(true, "new")`).
 fn ruby_made_on(call: Node, callee: &str, src: &str) -> Option<(bool, &'static str)> {
-    let receiver = receiver_text(node_text(call, src), callee)?.trim();
+    let receiver = receiver_text(node_text(call, src), callee, false)?.trim();
     if receiver == "self.class" {
         return Some((true, "class"));
     }
@@ -3773,6 +3810,18 @@ impl ProjectCallGraph {
             .flat_map(|f| {
                 f.context
                     .singletons
+                    .iter()
+                    .map(move |&line| (f.file.as_path(), line))
+            })
+            .collect();
+        // The methods of Scala's and Kotlin's `object`s that extend a type
+        // ([`FileContext::object_members`]).
+        let object_members: HashSet<(&Path, usize)> = files
+            .iter()
+            .filter(|f| matches!(f.lang, Lang::Scala | Lang::Kotlin))
+            .flat_map(|f| {
+                f.context
+                    .object_members
                     .iter()
                     .map(move |&line| (f.file.as_path(), line))
             })
@@ -4998,7 +5047,15 @@ impl ProjectCallGraph {
                 }
                 // What a function returns (`→PerformRequest`, `→T#m`), where
                 // its definitions agree.
-                None if root.starts_with(RETURNED) => returned_of(&root[RETURNED.len()..], lang)?,
+                // (A call named for a class builds one: Scala's `os.proc(…)`.)
+                None if root.starts_with(RETURNED) => {
+                    let function = &root[RETURNED.len()..];
+                    returned_of(function, lang).or_else(|| {
+                        (matches!(lang, Lang::Scala | Lang::Kotlin | Lang::Dart)
+                            && declared_types.contains(function))
+                        .then(|| function.to_string())
+                    })?
+                }
                 // What a Go package's function returns (`http.NewRequest()`):
                 // a library's value, of a package not the project's.
                 None if lang == Lang::Go
@@ -6244,7 +6301,29 @@ impl ProjectCallGraph {
                         && cs.qualifier.is_none()
                     {
                         found.retain(|&c| {
-                            !object_methods.contains(&(nodes[c].file.as_path(), nodes[c].line))
+                            let at = (nodes[c].file.as_path(), nodes[c].line);
+                            if object_methods.contains(&at) {
+                                return false;
+                            }
+                            // (Nor of one extending types none of which has
+                            // the member, nor a library's that may: `object
+                            // IO extends IOCompanionPlatform with …`'s `def
+                            // some`, no `finalValue.some` on an `Int`.)
+                            if object_members.contains(&at) {
+                                let Some(own) = owner[c] else {
+                                    return true;
+                                };
+                                let own = own.rsplit(['.', ':']).next().unwrap_or(own);
+                                let name = nodes[c].name.as_str();
+                                return bases_of.get(own).is_some_and(|bases| {
+                                    bases.iter().any(|base| {
+                                        let base = base.rsplit(['.', ':']).next().unwrap_or(base);
+                                        !declared_types.contains(base)
+                                            || !family(base, name, false).is_empty()
+                                    })
+                                });
+                            }
+                            true
                         });
                     }
                     found
@@ -13643,7 +13722,12 @@ fn receiver_of(
     // eq 1`.)
     let receiver = match call.kind() {
         "infix_expression" if lang == Lang::Kotlin => node_text(call.named_child(0)?, src).trim(),
-        _ => receiver_text(node_text(call, src), callee)?.trim(),
+        _ => receiver_text(
+            node_text(call, src),
+            callee,
+            !matches!(lang, Lang::Ruby | Lang::Elixir),
+        )?
+        .trim(),
     };
     // A null assertion leaves the value's type as it was: Dart's, C#'s and
     // TypeScript's `cart!.add()`, Kotlin's `cart!!.add()`.
@@ -13678,6 +13762,10 @@ fn receiver_of(
         }
         _ => receiver,
     };
+    // (Nothing left — Zig's `.of(…)`, a type's prefixes alone: no value.)
+    if receiver.is_empty() {
+        return None;
+    }
     // A Zig file imported in place (`@import("metrics.zig").write(w)`): that
     // file's function, its path the call's qualifier — as an alias's is.
     if lang == Lang::Zig
@@ -14213,16 +14301,14 @@ fn receiver_of(
                 | Lang::Dart
                 | Lang::Cpp
                 | Lang::Go
-        ) && let Some((base, method)) = chain_link(receiver)
+        ) && let Some((base, method)) = chain_step(receiver, lang)
         {
             let base_type = constructed_type(base, lang).or_else(|| {
                 is_plain_name(base).then_some(())?;
-                let places = scope.places;
-                match bindings
-                    .entry((scope.from, base.to_string()))
-                    .or_insert_with(|| Bindings::from(scope.from, places))
-                    .said_before(call.start_byte(), base, scope, src, lang)
-                {
+                // (Bound where the function is, or around it: a test
+                // closure's `request.change(…).change(…)`, `request` of the
+                // group around it.)
+                match said_around(base, call.start_byte(), scope, src, lang, bindings).1 {
                     Said::Type(ty, _) if !ty.starts_with(RETURNED) && !ty.starts_with(THROUGH) => {
                         Some(ty)
                     }
@@ -14252,6 +14338,93 @@ fn receiver_of(
                 {
                     return Some(Receiver::Declared(format!(
                         "{THROUGH}{RETURNED}{function}|{method}()"
+                    )));
+                }
+            }
+            // A chain of calls before this one (`os.proc(a).pipeTo(b)
+            // .pipeTo(c)` before `.spawn(…)`): each method's result on the
+            // one before's, from the chain's first value — a class built, a
+            // name's type, or a function's result — once the files are read.
+            if matches!(
+                lang,
+                Lang::Java | Lang::Kotlin | Lang::Scala | Lang::CSharp | Lang::Dart
+            ) && chain_step(base, lang).is_some()
+            {
+                let mut methods = vec![method];
+                let mut root = base;
+                // (Down to its first call: of a function or a class, or on a
+                // name.)
+                while let Some((before, m)) = chain_step(root, lang) {
+                    if is_plain_name(before) {
+                        break;
+                    }
+                    methods.push(m);
+                    root = before;
+                }
+                // (Its first call: a method of what a name is — of a
+                // value's type, `→T#m`; of a type or an object named, its
+                // own, `→IO#pure`, none of a type parameter's, `F#start`;
+                // a Scala package's function, `os.proc(…)` — or a function's,
+                // called bare, by its name.)
+                let start = constructed_type(root, lang).or_else(|| {
+                    // (A type parameter's or a type class instance's name —
+                    // `F` of `F.start(fa)` — is of no type known.)
+                    let type_parameter = |name: &str| {
+                        name.len() <= 2
+                            && name.starts_with(char::is_uppercase)
+                            && name
+                                .chars()
+                                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+                    };
+                    if let Some((value, function)) = chain_link(root)
+                        && is_plain_name(value)
+                    {
+                        if type_parameter(value) {
+                            return Some(format!("={value}"));
+                        }
+                        return match said_around(
+                            value,
+                            call.start_byte(),
+                            scope,
+                            src,
+                            lang,
+                            bindings,
+                        )
+                        .1
+                        {
+                            Said::Type(ty, _)
+                                if !ty.starts_with(RETURNED)
+                                    && !ty.starts_with(THROUGH)
+                                    && !type_parameter(&ty) =>
+                            {
+                                Some(format!("{RETURNED}{ty}#{function}"))
+                            }
+                            Said::Nothing if value.starts_with(char::is_uppercase) => {
+                                Some(format!("{RETURNED}{value}#{function}"))
+                            }
+                            Said::Nothing if lang == Lang::Scala => {
+                                Some(format!("{RETURNED}{function}"))
+                            }
+                            _ => None,
+                        };
+                    }
+                    match returned_call(root, lang)? {
+                        named if named.starts_with('@') => None,
+                        named => Some(format!("{RETURNED}{named}")),
+                    }
+                });
+                // (A chain from a type class's instance, `F.start(fa)
+                // .flatMap(…)`, is of its type parameter's values, `F[…]`,
+                // throughout.)
+                if let Some(parameter) = start.as_deref().and_then(|s| s.strip_prefix('=')) {
+                    return Some(Receiver::Declared(parameter.to_string()));
+                }
+                if let Some(start) = start {
+                    let steps: Vec<String> =
+                        methods.iter().rev().map(|m| format!("{m}()")).collect();
+                    return Some(Receiver::Declared(format!(
+                        "{THROUGH}{start}|{}",
+                        steps.join("|")
                     )));
                 }
             }
@@ -14417,6 +14590,17 @@ fn receiver_of(
             return has_inheritance(lang).then_some(Receiver::Declared(ty));
         }
         Said::Unknown => return None,
+        // A Dart top-level variable, of the file (`final logs = <String>[];`,
+        // then `logs.add(msg)` in a top-level function's closure): of its
+        // value's type — a library's for a collection literal.
+        Said::Nothing
+            if lang == Lang::Dart
+                && is_plain_name(receiver)
+                && !dart_in_class_or_parameter(call, receiver, src)
+                && let Some(found) = dart_top_level_type(src, receiver) =>
+        {
+            return Some(found);
+        }
         Said::Nothing => {}
     }
     // A Scala member that is its base's (`override protected final def
@@ -14677,21 +14861,35 @@ const JS_GLOBALS: &[&str] = &[
 ];
 
 /// The receiver expression of a call written `receiver<sep>name(…)`: what
-/// precedes the first `.name`, `->name`, `?.name` or `::name` standing as a
-/// whole name in `call`'s text — but one the path goes on past (`os.watch`
-/// in `os.watch.watch(…)`). `None` for an empty name (a call tree-sitter
-/// recovered from half-typed code), which every position would match.
-fn receiver_text<'a>(call: &'a str, name: &str) -> Option<&'a str> {
+/// precedes the `.name`, `->name`, `?.name` or `::name` standing as a whole
+/// name in `call`'s text — but one the path goes on past (`os.watch` in
+/// `os.watch.watch(…)`). Of a chain calling the name again, `last`, the one
+/// outside the text's brackets the call's own is: `a.pipeTo(b)` of
+/// `a.pipeTo(b).pipeTo(c)` (in a language whose blocks are bracketed; a
+/// Ruby `do … end` block's are not, and its first is the call's). `None` for
+/// an empty name (a call tree-sitter recovered from half-typed code), which
+/// every position would match.
+fn receiver_text<'a>(call: &'a str, name: &str, last: bool) -> Option<&'a str> {
     if name.is_empty() {
         return None;
     }
     let word = |c: char| c == '_' || c.is_alphanumeric();
     const SEPARATORS: [&str; 5] = ["?->", "->", "?.", "::", "."];
+    let bytes = call.as_bytes();
+    let (mut depth, mut scanned) = (0i32, 0usize);
     let mut at = 0;
-    let mut first = None;
+    let (mut first, mut outermost, mut any) = (None, None, None);
     while let Some(found) = call[at..].find(name) {
         let start = at + found;
         let end = start + name.len();
+        for &b in &bytes[scanned..start] {
+            match b {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                _ => {}
+            }
+        }
+        scanned = start;
         let whole = !call[end..].starts_with(word);
         let head = &call[..start];
         let sep = SEPARATORS.into_iter().find(|sep| head.ends_with(sep));
@@ -14700,14 +14898,21 @@ fn receiver_text<'a>(call: &'a str, name: &str) -> Option<&'a str> {
             // A member of the same name that the path goes on past
             // (`os.watch` in `os.watch.watch(…)`) is not the one called.
             let rest = &call[end..];
-            if !SEPARATORS.iter().any(|sep| rest.starts_with(sep)) {
-                return Some(receiver);
+            if SEPARATORS.iter().any(|sep| rest.starts_with(sep)) {
+                any.get_or_insert(receiver);
+            } else {
+                if !last {
+                    return Some(receiver);
+                }
+                first.get_or_insert(receiver);
+                if depth == 0 {
+                    outermost = Some(receiver);
+                }
             }
-            first.get_or_insert(receiver);
         }
         at = end;
     }
-    first
+    outermost.or(first).or(any)
 }
 
 /// A name standing alone — `cart`, `$cart`, `@cart` — not an expression.
@@ -14875,6 +15080,10 @@ impl Bindings {
 
     /// Read `name`'s occurrences up to `to` in `src`, once each.
     fn read_to(&mut self, to: usize, name: &str, scope: &Scope, src: &str, lang: Lang) {
+        // (No name, whose occurrences would be everywhere: nothing bound.)
+        if name.is_empty() {
+            return;
+        }
         let settled = matches!(self.said.last(), Some((_, Said::Unknown)));
         if to <= self.upto || settled {
             self.upto = self.upto.max(to);
@@ -15330,6 +15539,129 @@ fn csharp_collection_element(head: &str, name: &str) -> Option<String> {
         }
     }
     found
+}
+
+/// Whether the Dart call `call` is in a class's, a mixin's or an
+/// extension's body — whose members a name may be — or in a function or
+/// closure taking a parameter `name`.
+fn dart_in_class_or_parameter(call: Node, name: &str, src: &str) -> bool {
+    let word = |c: char| c == '_' || c.is_alphanumeric();
+    let mut at = call.parent();
+    while let Some(n) = at {
+        if matches!(
+            n.kind(),
+            "class_definition"
+                | "class_body"
+                | "mixin_declaration"
+                | "extension_declaration"
+                | "enum_declaration"
+        ) {
+            return true;
+        }
+        // (Its own parameters, or — a function's body — those of the
+        // signature beside it.)
+        let signature = n
+            .prev_named_sibling()
+            .filter(|p| p.kind().contains("signature") && n.kind().contains("body"));
+        for holder in std::iter::once(n).chain(signature) {
+            let mut cursor = holder.walk();
+            let takes = holder
+                .children(&mut cursor)
+                .filter(|c| c.kind().contains("parameter"))
+                .any(|c| {
+                    let text = node_text(c, src);
+                    text.match_indices(name).any(|(i, _)| {
+                        !text[..i].ends_with(word) && !text[i + name.len()..].starts_with(word)
+                    })
+                });
+            if takes {
+                return true;
+            }
+        }
+        at = n.parent();
+    }
+    false
+}
+
+/// The type of the Dart file's top-level variable `name`, by its
+/// declaration (`final logs = <String>[];`, `const tag = 'x';`, `final
+/// client = Client();`, `final List<String> names = [];`): a collection
+/// literal's or a string's — the library's — or a class built, exactly; or
+/// the type written. `None` for no such variable, or a value this cannot
+/// tell.
+fn dart_top_level_type(src: &str, name: &str) -> Option<Receiver> {
+    for line in src.lines() {
+        if line.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let mut rest = line.trim_end();
+        loop {
+            let before = rest;
+            for keyword in ["late ", "final ", "const ", "var ", "static ", "external "] {
+                rest = rest.strip_prefix(keyword).unwrap_or(rest).trim_start();
+            }
+            if rest == before {
+                break;
+            }
+        }
+        let Some((head, value)) = rest.split_once('=') else {
+            continue;
+        };
+        if value.starts_with(['=', '>']) {
+            continue;
+        }
+        let head = head.trim_end();
+        let Some(declared) = head.strip_suffix(name) else {
+            continue;
+        };
+        if declared.ends_with(|c: char| c == '_' || c.is_alphanumeric()) {
+            continue;
+        }
+        let written = declared.trim();
+        let value = value.trim().trim_end_matches(';').trim();
+        let literal = value.strip_prefix("const ").unwrap_or(value).trim_start();
+        // (Past a literal's type arguments: `<String>[]`, `<String, int>{}`.)
+        let literal = match literal.strip_prefix('<') {
+            Some(rest) => {
+                let mut depth = 1i32;
+                let end = rest.char_indices().find_map(|(i, c)| {
+                    match c {
+                        '<' => depth += 1,
+                        '>' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return Some(i + 1);
+                            }
+                        }
+                        _ => {}
+                    }
+                    None
+                })?;
+                rest[end..].trim_start()
+            }
+            None => literal,
+        };
+        if literal.starts_with('[') {
+            return Some(Receiver::Type("List".to_string()));
+        }
+        if literal.starts_with('{') {
+            return Some(Receiver::Type("Map".to_string()));
+        }
+        if literal_kind(literal, Lang::Dart) == Some("s") {
+            return Some(Receiver::Type("String".to_string()));
+        }
+        if !written.is_empty() {
+            let base = written.split('<').next().unwrap_or(written).trim();
+            let base = base
+                .trim_end_matches('?')
+                .rsplit('.')
+                .next()
+                .unwrap_or(base);
+            return is_plain_name(base).then(|| Receiver::Declared(base.to_string()));
+        }
+        return constructed_type(value, Lang::Dart).map(Receiver::Type);
+    }
+    None
 }
 
 /// What a C++ range-for binds the name `head` ends before (`after` after
@@ -16593,22 +16925,20 @@ fn returned_call(rhs: &str, lang: Lang) -> Option<String> {
 /// `find` — or `None` where the text is no call on something.
 fn chain_link(receiver: &str) -> Option<(&str, &str)> {
     let receiver = receiver.trim();
-    let inner = receiver.strip_suffix(')')?;
-    let mut depth = 1i32;
-    let open = inner.char_indices().rev().find_map(|(i, c)| {
-        match c {
-            ')' => depth += 1,
-            '(' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i);
-                }
-            }
-            _ => {}
+    // (Past a trailing block, a lambda's or a closure's: `xs.map { … }`,
+    // `f(a) { … }`.)
+    let (receiver, block) = match receiver.strip_suffix('}') {
+        Some(inner) => {
+            let open = matching_open(inner, '{', '}')?;
+            (inner[..open].trim_end(), true)
         }
-        None
-    })?;
-    let callee = inner[..open].trim_end();
+        None => (receiver, false),
+    };
+    let callee = match receiver.strip_suffix(')') {
+        Some(inner) => inner[..matching_open(inner, '(', ')')?].trim_end(),
+        None if block => receiver,
+        None => return None,
+    };
     let callee = callee.split('<').next().unwrap_or(callee).trim_end();
     let (base, method) = ["?.", "->", "."]
         .iter()
@@ -16616,6 +16946,39 @@ fn chain_link(receiver: &str) -> Option<(&str, &str)> {
         .max_by_key(|&(at, _)| at)
         .map(|(at, len)| (&callee[..at], &callee[at + len..]))?;
     (is_plain_name(method) && !base.trim().is_empty()).then(|| (base.trim(), method))
+}
+
+/// Where the bracket `open` that the text's end leaves unclosed — the end
+/// a `close` was stripped from — opens, nesting counted.
+fn matching_open(inner: &str, open: char, close: char) -> Option<usize> {
+    let mut depth = 1i32;
+    inner.char_indices().rev().find_map(|(i, c)| {
+        if c == close {
+            depth += 1;
+        } else if c == open {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        None
+    })
+}
+
+/// One link of a chain ([`chain_link`]) — or, in Scala or Kotlin, a member
+/// read with no parentheses on a call's result (`….attempt` of `io
+/// .handleErrorWith { … }.attempt`, a paren-less method), never a path of
+/// fields (`a.b`).
+fn chain_step(text: &str, lang: Lang) -> Option<(&str, &str)> {
+    chain_link(text).or_else(|| {
+        if !matches!(lang, Lang::Scala | Lang::Kotlin) {
+            return None;
+        }
+        let text = text.trim();
+        let (base, member) = text.rsplit_once('.')?;
+        let base = base.trim_end().trim_end_matches('?');
+        (is_plain_name(member) && base.ends_with([')', '}'])).then_some((base, member))
+    })
 }
 
 /// A Go value's binding to a function of a package (`→@http#NewRequest`
@@ -17720,12 +18083,13 @@ fn resolve_callees_by_scope(
         && facts[*only]
             .lang
             .is_some_and(|l| l.shares_namespace_with(site.lang))
-        // A C or C++ prototype in a source file declares the name to that
-        // file alone (`int mallctl(…);` in one jemalloc test, for the libc
-        // one): no other file's call it sees not.
+        // A C or C++ prototype no file defines declares a library's
+        // function, and only to the files that see it — its own, or one
+        // including its header (`int mallctl(…);` in one jemalloc test,
+        // Redis's deprecated `void free(void *ptr);` in `server.h`): no
+        // other file's call of the libc one.
         && !(facts[*only].bodyless
             && matches!(facts[*only].lang, Some(Lang::C | Lang::Cpp))
-            && !is_header(&nodes[*only].file)
             && nodes[*only].file != site.file
             && !site.sees(&nodes[*only].file))
     {
@@ -20256,21 +20620,36 @@ def main():
     /// name and the search never moved on.
     #[test]
     fn an_empty_callee_has_no_receiver() {
-        assert_eq!(receiver_text("x.(y)", ""), None);
-        assert_eq!(receiver_text("cart.total()", "total"), Some("cart"));
+        assert_eq!(receiver_text("x.(y)", "", true), None);
+        assert_eq!(receiver_text("cart.total()", "total", true), Some("cart"));
     }
 
     /// A receiver is what precedes the member called: past a member of the
     /// same name that the path goes on beyond (Scala's `os.watch.watch(…)`,
-    /// its package object's `watch`), at the first a call follows.
+    /// its package object's `watch`); of a chain calling the name again, at
+    /// the call's own, outside the brackets (`b.with(x)` of
+    /// `b.with(x).with(y)`, `x` of `x.f(y.f())`) — but a Ruby block's are no
+    /// brackets, and its first is the call's.
     #[test]
     fn a_receiver_is_what_precedes_the_member_called() {
         assert_eq!(
-            receiver_text("os.watch.watch(p)", "watch"),
+            receiver_text("os.watch.watch(p)", "watch", true),
             Some("os.watch")
         );
-        assert_eq!(receiver_text("a.f.g.f()", "f"), Some("a.f.g"));
-        assert_eq!(receiver_text("b.with(x).with(y)", "with"), Some("b"));
+        assert_eq!(receiver_text("a.f.g.f()", "f", true), Some("a.f.g"));
+        assert_eq!(
+            receiver_text("b.with(x).with(y)", "with", true),
+            Some("b.with(x)")
+        );
+        assert_eq!(receiver_text("x.f(y.f())", "f", true), Some("x"));
+        assert_eq!(
+            receiver_text("xs.map { it.map(g) }", "map", true),
+            Some("xs")
+        );
+        assert_eq!(
+            receiver_text("items.each do |i| i.each { } end", "each", false),
+            Some("items")
+        );
     }
 
     /// A method that overrides another is called where its base's is, on
@@ -26671,6 +27050,116 @@ function build() {
         );
     }
 
+    /// A Dart top-level variable is of its value's type: `logs.add(msg)`
+    /// on `final logs = <String>[];` is the library's `List.add`, no
+    /// `Bloc.add`; a parameter of the name is its function's own.
+    #[test]
+    fn a_dart_top_level_variable_is_of_its_values_type() {
+        let bloc = "abstract class Bloc<Event, State> {\n  void add(Event event) {}\n}\n";
+        let test = "import 'package:bloc/bloc.dart';\n\nfinal logs = <String>[];\n\nvoid Function() overridePrint(void Function() testFn) {\n  return () {\n    final spec = ZoneSpecification(\n      print: (_, _, _, String msg) => logs.add(msg),\n    );\n  };\n}\n\nvoid other(dynamic logs) {\n  logs.add(1);\n}\n";
+        let g = graph(&[
+            ("/p/lib/src/bloc.dart", bloc),
+            ("/p/test/bloc_observer_test.dart", test),
+        ]);
+        assert!(
+            !has(
+                &g,
+                "/p/test/bloc_observer_test.dart:overridePrint",
+                "/p/lib/src/bloc.dart:add"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        let fc = FileCalls::read(Path::new("/p/test/bloc_observer_test.dart"), test).unwrap();
+        let add_in = |caller: &str| {
+            fc.calls
+                .iter()
+                .find(|c| c.callee == "add" && c.caller.as_deref() == Some(caller))
+                .map(|c| c.receiver.clone())
+        };
+        assert_eq!(
+            add_in("overridePrint"),
+            Some(Some(Receiver::Type("List".into())))
+        );
+        assert_eq!(add_in("other"), Some(None));
+    }
+
+    /// A Scala `object` that extends types none of which has a member of
+    /// the name is no value a call on one of no type known reaches it on:
+    /// `finalValue.some` is cats' syntax, not `object IO`'s `def some`, which
+    /// `IO.some(1)` calls — but a member a type above it declares, a value
+    /// of that type calls.
+    #[test]
+    fn a_scala_objects_own_member_is_called_by_its_name() {
+        let io = "package cats.effect\n\ntrait IOCompanionPlatform {\n  def blocking[A](thunk: => A): Int = 0\n}\n\nobject IO extends IOCompanionPlatform {\n  def some[A](a: A): Option[A] = Some(a)\n  override def blocking[A](thunk: => A): Int = 1\n}\n\nsealed abstract class IO[+A]\n";
+        let test = "package cats.effect\n\nclass MapRefSuite {\n  def check(xs: List[Int]) = xs.map { finalValue => finalValue.some }\n  def named() = IO.some(1)\n  def through(p: IOCompanionPlatform) = p.blocking(1)\n}\n";
+        let g = graph(&[
+            ("/p/core/IO.scala", io),
+            ("/p/tests/MapRefSuite.scala", test),
+        ]);
+        let reached = |function: &str| -> Vec<usize> {
+            let id = g
+                .id_of(Path::new("/p/tests/MapRefSuite.scala"), function)
+                .unwrap();
+            let mut lines: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+            lines.sort_unstable();
+            lines
+        };
+        assert!(!reached("check").contains(&8), "{:?}", edges(&g));
+        assert_eq!(reached("named"), [8], "{:?}", edges(&g));
+        assert!(reached("through").contains(&4), "{:?}", edges(&g));
+        // (Another object is a value, of its own type: no companion's — an
+        // Exposed table's, its test's `dest.getByKey(…)`.)
+        let tables = "package t\n\nopen class Table\n\nobject Dest : Table() {\n    fun getByKey(key: String): Int = 0\n}\n";
+        let test = "package t\n\nclass MergeSelectTest {\n    fun merge() {\n        withTables { dest ->\n            dest.getByKey(\"k\")\n        }\n    }\n}\n";
+        let g = graph(&[
+            ("/p/t/Tables.kt", tables),
+            ("/p/t/MergeSelectTest.kt", test),
+        ]);
+        let id = g
+            .id_of(Path::new("/p/t/MergeSelectTest.kt"), "merge")
+            .unwrap();
+        let reached: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+        assert_eq!(reached, [6], "{:?}", edges(&g));
+    }
+
+    /// A Scala chain calling a method again is on what the call before
+    /// gives (`os.proc(a).pipeTo(b).pipeTo(c)`'s second `pipeTo` on the first's
+    /// `ProcGroup`), and a call after it on what the last gives: `.spawn(…)`
+    /// is `ProcGroup.spawn`, no `proc.spawn`.
+    #[test]
+    fn a_scala_chain_is_on_what_each_call_gives() {
+        let ops = "package os\n\ncase class proc(command: String) {\n  def pipeTo(next: proc): ProcGroup = ProcGroup(Seq(this, next))\n  def spawn(cwd: String = null): SubProcess = null\n}\n\ncase class ProcGroup(commands: Seq[proc]) {\n  def pipeTo(next: proc): ProcGroup = ProcGroup(commands :+ next)\n  def spawn(pipefail: Boolean = false): ProcessPipeline = null\n}\n";
+        let test = "package os\n\nobject ProcessPipelineTests {\n  def pipelineWithPipefail() = {\n    val p = os.proc(\"a\")\n      .pipeTo(os.proc(\"b\"))\n      .pipeTo(os.proc(\"c\"))\n      .spawn(pipefail = true)\n  }\n}\n";
+        let g = graph(&[
+            ("/p/os/src/ProcessOps.scala", ops),
+            ("/p/os/test/ProcessPipelineTests.scala", test),
+        ]);
+        let id = g
+            .id_of(
+                Path::new("/p/os/test/ProcessPipelineTests.scala"),
+                "pipelineWithPipefail",
+            )
+            .unwrap();
+        let mut reached: Vec<(String, usize)> = g
+            .callees_of(id)
+            .iter()
+            .map(|&c| (g.node(c).name.clone(), g.node(c).line))
+            .filter(|(name, _)| name != "proc")
+            .collect();
+        reached.sort();
+        assert_eq!(
+            reached,
+            [
+                ("pipeTo".to_string(), 4),
+                ("pipeTo".to_string(), 9),
+                ("spawn".to_string(), 10)
+            ],
+            "{:?}",
+            edges(&g)
+        );
+    }
+
     /// A C++ parameter written "east const" (`std::string const &ending`) is
     /// of its type — the library's, whose `size` is no project class's; a Go
     /// package variable given an imported package's value (`var json =
@@ -27027,7 +27516,8 @@ function build() {
     /// test's `mallctl` (theirs is the library's, nothing the project
     /// defines), though it is the project's one declaration of the name.
     /// The file's own calls still read it, and so does a file that
-    /// includes it.
+    /// includes it — as a header's prototype the project defines nowhere
+    /// is its includers' alone.
     #[test]
     fn a_prototype_in_a_c_source_file_is_its_files_alone() {
         let libc = "#undef mallctl\nint mallctl(const char *name, void *oldp);\n\nstatic unsigned\nnthreads(void) {\n\treturn mallctl(\"epoch\", 0);\n}\n";
@@ -27060,6 +27550,39 @@ function build() {
         );
         assert!(
             has(&g, "/p/test/again.c:again", "/p/test/libc.c:mallctl"),
+            "{:?}",
+            edges(&g)
+        );
+        // So a header's (Redis's deprecated `void free(void *ptr);` in
+        // `server.h`) to the files including it: no jemalloc test's `free`.
+        let server = "void free(void *ptr) __attribute__ ((deprecated));\n";
+        let user = "#include \"server.h\"\nvoid release(void *p) {\n    free(p);\n}\n";
+        let fb = "#include \"test/jemalloc_test.h\"\nstatic void\ndone(void *p) {\n\tfree(p);\n}\n";
+        let files = [
+            ("/p/src/server.h", server),
+            ("/p/src/user.c", user),
+            ("/p/deps/jemalloc/test/unit/fb.c", fb),
+        ];
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        let scope: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::from([(
+            PathBuf::from("/p/src/user.c"),
+            HashSet::from([PathBuf::from("/p/src/server.h")]),
+        )]);
+        let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
+        assert!(
+            !has(
+                &g,
+                "/p/deps/jemalloc/test/unit/fb.c:done",
+                "/p/src/server.h:free"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            has(&g, "/p/src/user.c:release", "/p/src/server.h:free"),
             "{:?}",
             edges(&g)
         );

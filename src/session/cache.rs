@@ -260,7 +260,9 @@ use crate::incremental::Version;
 /// 85: Go package variables of an imported package's value; C++ alias
 /// templates and `Char`-constrained template parameters (`K!sw`).
 /// 86: a JVM or C# size or count passed as an argument is an integer.
-pub(crate) const CACHE_VERSION: u32 = 86;
+/// 87: Scala and Kotlin methods of objects that extend a type; Dart
+/// top-level values; C prototypes in headers to their includers alone.
+pub(crate) const CACHE_VERSION: u32 = 87;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).
@@ -449,6 +451,10 @@ pub struct CachedCalls {
     /// (`clew_core::projectcalls::FileContext::singletons`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub singletons: Vec<usize>,
+    /// A Scala or Kotlin file's methods of an `object` that extends a type
+    /// (`clew_core::projectcalls::FileContext::object_members`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub object_members: Vec<usize>,
     /// A file's type aliases and the types they name
     /// (`clew_core::projectcalls::FileContext::aliases`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -619,6 +625,7 @@ mod tests {
                 signatures: vec![(9, "Pandoc".into())],
                 instance_methods: vec![5],
                 singletons: vec![7],
+                object_members: vec![8],
                 aliases: vec![("memory_buffer".into(), "basic_memory_buffer".into())],
                 modules: vec!["Helpers".into()],
                 generated: vec![("Issue".into(), "repo".into(), true)],
