@@ -778,6 +778,33 @@ fn parameter_list(text: &str, name: &str, lang: Lang) -> Option<Parameters> {
 /// pointer, a reference, an error union or Kotlin's `?` names its type; a
 /// C++ smart pointer the type it points to. `None` for no type, a
 /// primitive or a type parameter.
+/// Where a Go or Zig function's body opens, after its result: past a Zig
+/// error set's own braces (`error{ Canceled, OutOfMemory }!Bundle {`).
+fn body_open(rest: &str, lang: Lang) -> Option<usize> {
+    let mut from = 0;
+    loop {
+        let open = from + rest[from..].find('{')?;
+        if lang != Lang::Zig || !rest[..open].trim_end().ends_with("error") {
+            return Some(open);
+        }
+        let mut depth = 0usize;
+        let close = rest[open..].char_indices().find_map(|(i, c)| {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(open + i);
+                    }
+                }
+                _ => {}
+            }
+            None
+        })?;
+        from = close + 1;
+    }
+}
+
 fn declared_return(src: &str, l: &Located, lang: Lang) -> Option<String> {
     let text = src.get(l.declaration.0..l.declaration.1)?;
     let name = l
@@ -823,7 +850,7 @@ fn declared_return(src: &str, l: &Located, lang: Lang) -> Option<String> {
         }
         Lang::Go | Lang::Zig => {
             let rest = &text[after_params..];
-            let end = rest.find('{').unwrap_or(rest.len());
+            let end = body_open(rest, lang).unwrap_or(rest.len());
             let ty = rest[..end].trim();
             // Go's `(T, error)`: the first — of named results, `(c
             // *Context, r *Engine)`, the first's type.
@@ -7033,7 +7060,15 @@ impl ProjectCallGraph {
                             .iter()
                             .find(|(alias, _)| alias == ty)
                             .map_or_else(|| unaliased(&alias_of, ty), |(_, t)| t.as_str());
-                        ty == "std" || ty.starts_with("std.")
+                        // (Or of an external package's — a path to a type no
+                        // struct of the project's is: `websocket.server
+                        // .WorkerState`, whose `deinit` is no project one.)
+                        let external = ty.rsplit_once('.').is_some_and(|(_, last)| {
+                            last.starts_with(char::is_uppercase)
+                                && !project_types.contains(last)
+                                && !declared_types.contains(last)
+                        });
+                        ty == "std" || ty.starts_with("std.") || external
                     }
                     // A Haskell name qualified by an import's alias of a
                     // module the project has none of (`IntMap.fromList`,
@@ -27158,6 +27193,32 @@ function build() {
             "{:?}",
             edges(&g)
         );
+    }
+
+    /// A Zig field of an external package's type (`_websocket_state:
+    /// websocket.server.WorkerState`) is that package's: its `deinit` is
+    /// none of the project's.
+    #[test]
+    fn a_zig_external_packages_value_calls_none_of_the_projects() {
+        let src = "const websocket = @import(\"websocket\");\n\npub fn Middleware(comptime H: type) type {\n    return struct {\n        h: H,\n        pub fn deinit(self: @This()) void {\n            _ = self;\n        }\n    };\n}\n\npub const Server = struct {\n    _websocket_state: websocket.server.WorkerState,\n\n    pub fn deinit(self: *Server) void {\n        self._websocket_state.deinit();\n    }\n};\n";
+        let g = graph(&[("/p/src/httpz.zig", src)]);
+        let at = (0..g.node_count())
+            .find(|&n| g.node(n).name == "deinit" && g.node(n).line == 15)
+            .unwrap();
+        assert!(g.callees_of(at).is_empty(), "{:?}", edges(&g));
+        // (Nor is a result of the library's type behind an error set's own
+        // braces: `error{ Canceled, OutOfMemory }!std.zig.ErrorBundle`.)
+        let src = "const std = @import(\"std\");\n\npub const Analyser = struct {\n    pub fn deinit(self: *Analyser) void {\n        _ = self;\n    }\n};\n\nfn astCheck() error{ Canceled, OutOfMemory }!std.zig.ErrorBundle {\n    return .empty;\n}\n\npub fn generate(allocator: std.mem.Allocator) !void {\n    var bundle = try astCheck();\n    errdefer bundle.deinit(allocator);\n}\n";
+        let g = graph(&[("/p/src/diagnostics.zig", src)]);
+        let at = (0..g.node_count())
+            .find(|&n| g.node(n).name == "generate")
+            .unwrap();
+        let reached: Vec<&str> = g
+            .callees_of(at)
+            .iter()
+            .map(|&c| g.node(c).name.as_str())
+            .collect();
+        assert_eq!(reached, ["astCheck"], "{:?}", edges(&g));
     }
 
     /// A C++ parameter written "east const" (`std::string const &ending`) is
