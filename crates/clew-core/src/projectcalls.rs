@@ -820,10 +820,28 @@ fn declared_return(src: &str, l: &Located, lang: Lang) -> Option<String> {
             let rest = &text[after_params..];
             let end = rest.find('{').unwrap_or(rest.len());
             let ty = rest[..end].trim();
-            // Go's `(T, error)`: the first.
+            // Go's `(T, error)`: the first — of named results, `(c
+            // *Context, r *Engine)`, the first's type.
             let ty = ty
                 .strip_prefix('(')
                 .and_then(|t| t.split(',').next())
+                .map(|first| {
+                    let first = first.trim().trim_end_matches(')').trim_end();
+                    match first.split_once(char::is_whitespace) {
+                        // (Not a type of two words, `chan int`.)
+                        Some((name, ty))
+                            if lang == Lang::Go
+                                && is_plain_name(name)
+                                && !matches!(
+                                    name,
+                                    "chan" | "map" | "func" | "struct" | "interface"
+                                ) =>
+                        {
+                            ty.trim()
+                        }
+                        _ => first,
+                    }
+                })
                 .unwrap_or(ty);
             // Zig's `callconv(.c)`, an error set's `E!T`.
             let ty = ty.rsplit('!').next().unwrap_or(ty);
@@ -2282,9 +2300,10 @@ pub fn context_in(src: &str, lang: Lang, symbols: &[Located]) -> FileContext {
             .collect(),
         _ => Vec::new(),
     };
-    // (Not Dart's, Go's or Zig's: they have no overloads.)
+    // (Not Dart's or Go's: they have no overloads. Zig's for its first one,
+    // which says a method from a free function.)
     let parameters = match lang {
-        Lang::Java | Lang::Kotlin | Lang::Scala | Lang::CSharp | Lang::Cpp => symbols
+        Lang::Java | Lang::Kotlin | Lang::Scala | Lang::CSharp | Lang::Cpp | Lang::Zig => symbols
             .iter()
             .filter(|l| is_callable(&l.symbol.kind))
             .filter_map(|l| Some((l.symbol.line, parameter_kinds(src, l, lang)?)))
@@ -5043,20 +5062,23 @@ impl ProjectCallGraph {
                 // A Kotlin trailing lambda: for the last parameters.
                 if a == "^L" {
                     last += 1;
+                    // (Not to a variadic parameter, whose kinds end the
+                    // list: the lambda is for one after it.)
                     return kinds
                         .len()
                         .checked_sub(trailing + 1 - last)
                         .and_then(|at| kinds.get(at))
                         .is_none_or(|p| {
-                            passes(
-                                "L",
-                                p,
-                                lang,
-                                &declared,
-                                &descends_exactly,
-                                &converts,
-                                &reaches_library,
-                            )
+                            variadic(p)
+                                || passes(
+                                    "L",
+                                    p,
+                                    lang,
+                                    &declared,
+                                    &descends_exactly,
+                                    &converts,
+                                    &reaches_library,
+                                )
                         });
                 }
                 let (at, a) = match a.split_once('=') {
@@ -5249,7 +5271,7 @@ impl ProjectCallGraph {
                         };
                         let sure = rivals.iter().all(|&i| {
                             node_parameters[i].is_some_and(|params| {
-                                params.split(',').all(|p| plain(p) || p == "v")
+                                params.split(',').all(|p| plain(p) || variadic(p))
                             })
                         });
                         (0..arguments.split(',').count())
@@ -5379,7 +5401,7 @@ impl ProjectCallGraph {
                         false => primary.split(',').collect(),
                     };
                     let given: Vec<&str> = arguments.split(',').collect();
-                    let takes = kinds.contains(&"v") || given.len() <= kinds.len();
+                    let takes = kinds.iter().any(|k| variadic(k)) || given.len() <= kinds.len();
                     let fits_primary = takes
                         && given.iter().enumerate().all(|(at, a)| {
                             kinds.get(at).is_none_or(|p| {
@@ -5400,10 +5422,36 @@ impl ProjectCallGraph {
                     // `PrimaryKey(id)` with `id` a `Column`.)
                     let rival = rank_of(Some(primary));
                     if fits_primary
-                        && (rival > own || (rival == own && node_parameters[callee] == Some("v")))
+                        && (rival > own
+                            || (rival == own && node_parameters[callee].is_some_and(variadic)))
                     {
                         return false;
                     }
+                }
+                // Of overloads that fit, Kotlin, Java, Scala and C# take one
+                // that spreads nothing before one whose variadic parameter
+                // takes the argument (`adapter(type, annotationTypes[0])` is
+                // `adapter(Type, Class)`, no `adapter(Type, vararg Class)`)
+                // — the plain one's parameter there of the variadic one's
+                // element kind.
+                if matches!(lang, Lang::Kotlin | Lang::Java | Lang::Scala | Lang::CSharp)
+                    && !named
+                    && let Some(params) = node_parameters[callee]
+                    && let Some((at, element)) = params
+                        .split(',')
+                        .enumerate()
+                        .find_map(|(i, k)| k.strip_prefix("v:").map(|e| (i, e)))
+                    && arguments.split(',').count() == at + 1
+                    && others().filter(|&i| fits(i)).any(|i| {
+                        node_parameters[i].is_some_and(|p| {
+                            let kinds: Vec<&str> = p.split(',').collect();
+                            kinds.len() == at + 1
+                                && !kinds.iter().any(|k| variadic(k))
+                                && kinds[at] == element
+                        })
+                    })
+                {
+                    return false;
                 }
                 // Of overloads that fit alike, Kotlin and C# take one that
                 // needs no default value (`vector(name, dimensions)` before
@@ -5412,7 +5460,7 @@ impl ProjectCallGraph {
                 let count = arguments.split(',').count();
                 let defaulted = |i: usize| {
                     node_parameters[i].is_some_and(|params| {
-                        !params.split(',').any(|p| p == "v") && params.split(',').count() > count
+                        !params.split(',').any(variadic) && params.split(',').count() > count
                     })
                 };
                 let prefers_exact = matches!(lang, Lang::Kotlin | Lang::CSharp)
@@ -5580,6 +5628,12 @@ impl ProjectCallGraph {
             type Shape<'k> = (&'k str, bool, bool, Option<u8>, Option<&'k str>);
             let mut resolved: HashMap<Shape, Vec<usize>> = HashMap::new();
             for cs in &fc.calls {
+                // (Zig's call on a value of no type read, as written: no
+                // receiver said, nor a name qualifying it.)
+                let zig_on_value = fc.lang == Lang::Zig
+                    && cs.method
+                    && cs.receiver.is_none()
+                    && cs.qualifier.is_none();
                 // A receiver assigned from a call is of the type the
                 // function's definitions declare, where they agree.
                 let callee_key: &str = cs.callee.as_str();
@@ -6787,6 +6841,38 @@ impl ProjectCallGraph {
                     callees
                 } else {
                     &narrowed
+                };
+                // A Zig call on a value (`metrics.header_too_big.write(w)`)
+                // is a method's — never a file's free function, one whose
+                // first parameter is no value of the file (`pub fn
+                // write(writer: *std.Io.Writer)` in `metrics.zig`).
+                let zig_methods: Vec<usize>;
+                let targets: &[usize] = if zig_on_value {
+                    zig_methods = targets
+                        .iter()
+                        .copied()
+                        .filter(|&c| {
+                            // (A struct's own function stays: a path of types,
+                            // `Type.fromIP(…)`, reads as no receiver too.)
+                            if owner[c].is_some() {
+                                return true;
+                            }
+                            let first = node_parameters[c].and_then(|k| k.split(',').next());
+                            match first {
+                                Some("p") => false,
+                                Some(k) if k.starts_with('T') => {
+                                    let ty = &k[1..];
+                                    ty == "Self"
+                                        || nodes[c].file.file_stem().and_then(|s| s.to_str())
+                                            == Some(ty)
+                                }
+                                _ => true,
+                            }
+                        })
+                        .collect();
+                    &zig_methods
+                } else {
+                    targets
                 };
                 // A method called on a value of no known type in Java,
                 // Kotlin, Scala or C# is some class's: never a top-level
@@ -11119,8 +11205,35 @@ fn parameter_kinds(src: &str, l: &Located, lang: Lang) -> Option<String> {
             continue;
         };
         if ty == "..." {
-            kinds.push("v".to_string());
+            // (A JVM or .NET one by its element's kind, `v:TClass` for
+            // `vararg types: Class<out Annotation>`: what each argument
+            // passed for it is.)
+            kinds.push(
+                vararg_element(part, lang)
+                    .map_or_else(|| "v".to_string(), |e| format!("v:{}", type_kind(&e, lang))),
+            );
             break;
+        }
+        // A Zig parameter by its type's name (`TPool` for `self: *const
+        // Pool`), whose first one says a method from a free function.
+        if lang == Lang::Zig {
+            let t = ty.trim_start_matches(['*', '?']).trim_start();
+            let t = t.strip_prefix("const ").unwrap_or(t).trim();
+            let last = t.rsplit('.').next().unwrap_or(t);
+            // (A builtin's — `usize`, a slice — no container's, `p`;
+            // `anytype`'s or `@This()`'s may be.)
+            let builtin = t.starts_with('[')
+                || (is_plain_name(t) && t.starts_with(char::is_lowercase) && t != "anytype");
+            kinds.push(
+                if is_plain_name(last) && last.starts_with(char::is_uppercase) {
+                    format!("T{last}")
+                } else if builtin {
+                    "p".to_string()
+                } else {
+                    "?".to_string()
+                },
+            );
+            continue;
         }
         // One of its own type parameters (`const Container&`, `T`): any.
         let base = ty
@@ -11588,8 +11701,9 @@ fn parameter_type(part: &str, lang: Lang) -> Option<&str> {
     // The default value is no part of the type.
     let p = split_top_level_at(p, '=').trim_end();
     match lang {
-        // `name: Type`, Scala's by-name `name: => Type`, its repeated `T*`.
-        Lang::Kotlin | Lang::Scala => {
+        // `name: Type`, Scala's by-name `name: => Type`, its repeated `T*`;
+        // Zig's `self: *Pool`, `comptime T: type`.
+        Lang::Kotlin | Lang::Scala | Lang::Zig => {
             let (_, ty) = p.split_once(':')?;
             let ty = ty.trim().trim_start_matches("=>").trim();
             if lang == Lang::Scala && ty.ends_with('*') {
@@ -11614,6 +11728,55 @@ fn parameter_type(part: &str, lang: Lang) -> Option<&str> {
             Some(if unnamed { p } else { ty })
         }
     }
+}
+
+/// Whether a parameter's kind is a variadic one's ([`parameter_kinds`]):
+/// `v`, or `v:` and its element's kind.
+fn variadic(kind: &str) -> bool {
+    kind == "v" || kind.starts_with("v:")
+}
+
+/// The element type of a Kotlin, Java, C# or Scala variadic parameter:
+/// `Class<out Annotation>` of `vararg types: Class<out Annotation>`,
+/// `String` of `String... names`, of `params string[] names`, of `names:
+/// String*`.
+fn vararg_element(part: &str, lang: Lang) -> Option<String> {
+    let part = split_top_level_at(part.trim(), '=').trim_end();
+    let element = match lang {
+        Lang::Kotlin => part
+            .split_once("vararg ")?
+            .1
+            .split_once(':')?
+            .1
+            .trim()
+            .to_string(),
+        Lang::Scala => part
+            .split_once(':')?
+            .1
+            .trim()
+            .strip_suffix('*')?
+            .trim()
+            .to_string(),
+        // (Its annotations and modifiers aside: `@NonNull final String...`.)
+        Lang::Java => part
+            .split_once("...")?
+            .0
+            .split_whitespace()
+            .filter(|w| !w.starts_with('@') && *w != "final")
+            .collect::<Vec<_>>()
+            .join(" "),
+        Lang::CSharp => {
+            let rest = part.split_once("params ")?.1.trim();
+            rest.rsplit_once(char::is_whitespace)?
+                .0
+                .trim()
+                .strip_suffix("[]")?
+                .trim()
+                .to_string()
+        }
+        _ => return None,
+    };
+    (!element.is_empty()).then_some(element)
 }
 
 /// Whether the parameter `part` spreads its arguments (`...`): in C++, a
@@ -11844,6 +12007,18 @@ fn passes(
     // type not nullable).
     if arg == "n" && param == "o" && lang == Lang::Kotlin {
         return false;
+    }
+    // (A variadic parameter's argument: of its element's kind.)
+    if let Some(element) = param.strip_prefix("v:") {
+        return passes(
+            arg,
+            element,
+            lang,
+            declared,
+            descends,
+            converts,
+            reaches_library,
+        );
     }
     if arg == "?" || matches!(param.trim_end_matches('?'), "" | "o" | "v" | "g") {
         return true;
@@ -13138,7 +13313,21 @@ fn receiver_of(
         // Zig's `!tag_filter.contains(x)`, which the grammar reads as a call
         // on the error union type `!tag_filter`: the negation's, of the call
         // on `tag_filter`.
-        Lang::Zig => receiver.trim_start_matches('!').trim_start(),
+        // (And a type's prefixes, of a type function called in a type:
+        // `?[]const httpz.Middleware(H)`'s `httpz`.)
+        Lang::Zig => {
+            let mut r = receiver.trim_start_matches('!').trim_start();
+            loop {
+                let before = r;
+                for prefix in ["?", "*", "[]", "[*]", "const "] {
+                    r = r.strip_prefix(prefix).unwrap_or(r).trim_start();
+                }
+                if r == before {
+                    break;
+                }
+            }
+            r
+        }
         // Go's value in parentheses (`(YAML{data}).WriteContentType(w)`):
         // the value's.
         Lang::Go if receiver.starts_with('(') && balanced_call(receiver) => {
@@ -13146,6 +13335,17 @@ fn receiver_of(
         }
         _ => receiver,
     };
+    // A Zig file imported in place (`@import("metrics.zig").write(w)`): that
+    // file's function, its path the call's qualifier — as an alias's is.
+    if lang == Lang::Zig
+        && let Some(path) = receiver
+            .strip_prefix("@import(\"")
+            .and_then(|r| r.strip_suffix("\")"))
+        && path.ends_with(".zig")
+    {
+        *unbound = Some(path.to_string());
+        return None;
+    }
     // Ruby's class by its path (`GithubFetcher::Issue.new(…)`): that class.
     if lang == Lang::Ruby
         && receiver.contains("::")
@@ -13800,10 +14000,18 @@ fn receiver_of(
         Said::Type(ty, _) if ty.starts_with(RETURNED) && ty[RETURNED.len()..].starts_with('@') => {
             let (value, method) = ty[RETURNED.len() + 1..].split_once('#')?;
             let places = scope.places;
-            let said = bindings
-                .entry((from, value.to_string()))
-                .or_insert_with(|| Bindings::from(from, places))
-                .said_before(call.start_byte(), value, &Scope { places, from }, src, lang);
+            // (Bound where the function is, or around it — a Ruby block's
+            // `request.get(…)` with `request = Rack::MockRequest.new(…)` in
+            // the `describe` block it sits in.)
+            let said = said_around(
+                value,
+                call.start_byte(),
+                &Scope { places, from },
+                src,
+                lang,
+                bindings,
+            )
+            .1;
             // (Go's of an imported package's function, `req, _ :=
             // http.NewRequest(…)`: what it returns — a library's value, of
             // a package not the project's.)
@@ -25732,6 +25940,133 @@ function build() {
             "{:?}",
             edges(&g)
         );
+    }
+
+    /// A Go function's named results (`(c *Context, r *Engine)`) give its
+    /// first one's type to `c, _ := CreateTestContext(w)`: `c.Request.Header
+    /// .Set(…)`, through `Request *http.Request`, is the library's. A Kotlin
+    /// call of one argument for a variadic parameter takes the overload that
+    /// spreads nothing (`adapter(type, annotationTypes[0])` is `adapter(Type,
+    /// Class)`). A Ruby block's local of the block around it (`request =
+    /// Rack::MockRequest.new(app)` in `describe`, `request.get(…)` in `it`)
+    /// is that value: its result's methods are the library's.
+    #[test]
+    fn named_results_varargs_and_block_locals() {
+        let go = "package gin\n\nimport \"net/http\"\n\ntype Context struct {\n\tRequest *http.Request\n}\n\ntype Engine struct{}\n\nfunc (c *Context) Set(key string, value any) {}\n\nfunc CreateTestContext(w http.ResponseWriter) (c *Context, r *Engine) {\n\treturn nil, nil\n}\n\nfunc TestWebsockets(w http.ResponseWriter) {\n\tc, _ := CreateTestContext(w)\n\tc.Request.Header.Set(\"Host\", \"example.com\")\n}\n";
+        let kotlin = "package m\n\nclass Moshi {\n    fun adapter(type: Type, annotationType: Class<out Annotation>): Int = 1\n\n    fun adapter(type: Type, vararg annotationTypes: Class<out Annotation>): Int {\n        return adapter(type, annotationTypes[0])\n    }\n}\n";
+        let ruby_lib = "class Sinatra\n  def body\n  end\n\n  def get(path)\n  end\nend\n";
+        let ruby_test = "describe \"forwarding\" do\n  request = Rack::MockRequest.new(app)\n\n  it \"forwards\" do\n    response = request.get(\"/explicit\")\n    response.body\n  end\nend\n";
+        let g = graph(&[
+            ("/p/gin/context.go", go),
+            ("/p/m/Moshi.kt", kotlin),
+            ("/p/lib/sinatra.rb", ruby_lib),
+            ("/p/test/base_test.rb", ruby_test),
+        ]);
+        let reached = |file: &str, function: &str| -> Vec<String> {
+            let id = g.id_of(Path::new(file), function).unwrap();
+            let mut out: Vec<String> = g
+                .callees_of(id)
+                .iter()
+                .map(|&c| format!("{}:{}", g.node(c).file.display(), g.node(c).line))
+                .collect();
+            out.sort();
+            out
+        };
+        assert_eq!(
+            reached("/p/gin/context.go", "TestWebsockets"),
+            ["/p/gin/context.go:13"],
+            "{:?}",
+            edges(&g)
+        );
+        let adapters: Vec<usize> = (0..g.node_count())
+            .filter(|&n| g.node(n).name == "adapter" && g.node(n).line == 6)
+            .flat_map(|n| {
+                g.callees_of(n)
+                    .iter()
+                    .map(|&c| g.node(c).line)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(adapters, [4], "{:?}", edges(&g));
+        assert!(
+            !edges(&g).iter().any(
+                |(from, to)| from.ends_with(":forwards") && to.starts_with("/p/lib/sinatra.rb")
+            ),
+            "{:?}",
+            edges(&g)
+        );
+    }
+
+    /// A Zig call on a value (`metrics.header_too_big.write(writer)`, of a
+    /// field no type of which is read) is a method's — never a file's free
+    /// function, whose first parameter is no value of the file (`pub fn
+    /// write(writer: *std.Io.Writer)` in `metrics.zig`).
+    #[test]
+    fn a_zig_call_on_a_value_is_a_methods() {
+        let metrics = "const std = @import(\"std\");\nconst m = @import(\"metrics\");\n\nvar metrics = Metrics{};\n\nconst Metrics = struct {\n    header_too_big: m.Counter(usize).Impl,\n};\n\npub fn write(writer: *std.Io.Writer) !void {\n    try metrics.header_too_big.write(writer);\n}\n";
+        let buffer = "pub const Buffer = struct {\n    const Self = @This();\n\n    pub fn write(self: *Self, data: []const u8) !void {\n        _ = self;\n        _ = data;\n    }\n\n    pub fn make(n: usize) Buffer {\n        _ = n;\n        return .{};\n    }\n};\n";
+        let httpz = "const std = @import(\"std\");\n\npub fn writeMetrics(writer: *std.Io.Writer) !void {\n    return @import(\"metrics.zig\").write(writer);\n}\n\npub fn Middleware(comptime H: type) type {\n    return struct { h: H };\n}\n";
+        let router = "const httpz = @import(\"httpz.zig\");\n\npub fn RouteConfig(comptime Handler: type) type {\n    return struct {\n        middlewares: ?[]const httpz.Middleware(Handler) = null,\n    };\n}\n";
+        let response = "pub const Response = struct {\n    pub fn write(self: *Response, data: []const u8) !void {\n        _ = self;\n        _ = data;\n    }\n};\n";
+        let g = graph(&[
+            ("/p/src/metrics.zig", metrics),
+            ("/p/src/buffer.zig", buffer),
+            ("/p/src/httpz.zig", httpz),
+            ("/p/src/router.zig", router),
+            ("/p/src/response.zig", response),
+        ]);
+        let id = g.id_of(Path::new("/p/src/metrics.zig"), "write").unwrap();
+        let lines: Vec<String> = g
+            .callees_of(id)
+            .iter()
+            .map(|&c| format!("{}:{}", g.node(c).file.display(), g.node(c).line))
+            .collect();
+        assert!(
+            !lines.contains(&"/p/src/metrics.zig:10".to_string()),
+            "{:?}",
+            edges(&g)
+        );
+        // (A file imported in place, `@import("metrics.zig").write(w)`: that
+        // file's function alone; an alias in a type, `?[]const
+        // httpz.Middleware(H)`, its file's.)
+        let id = g
+            .id_of(Path::new("/p/src/httpz.zig"), "writeMetrics")
+            .unwrap();
+        let lines: Vec<String> = g
+            .callees_of(id)
+            .iter()
+            .map(|&c| format!("{}:{}", g.node(c).file.display(), g.node(c).line))
+            .collect();
+        assert_eq!(lines, ["/p/src/metrics.zig:10"], "{:?}", edges(&g));
+        assert!(
+            has(
+                &g,
+                "/p/src/router.zig:RouteConfig",
+                "/p/src/httpz.zig:Middleware"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+    }
+
+    /// A Kotlin trailing lambda after a variadic parameter is for a
+    /// parameter after it, never the variadic one's element: `withTables(
+    /// excludeSettings = …, Foo) { … }` is the overload of `excludeSettings`
+    /// alone.
+    #[test]
+    fn a_trailing_lambda_after_a_vararg_is_for_a_later_parameter() {
+        let base = "package t\n\nabstract class DatabaseTestsBase {\n    fun withTables(\n        excludeSettings: Collection<TestDB>,\n        vararg tables: Table,\n        configure: (DatabaseConfig.Builder.() -> Unit)? = null,\n        statement: JdbcTransaction.(TestDB) -> Unit\n    ) {\n    }\n\n    fun withTables(vararg tables: Table, configure: (DatabaseConfig.Builder.() -> Unit)? = null, statement: JdbcTransaction.(TestDB) -> Unit) {\n        withTables(excludeSettings = emptyList(), tables = tables, configure = configure, statement = statement)\n    }\n}\n\nopen class Table\nobject Foo : Table()\nenum class TestDB { MYSQL_V5 }\n";
+        let test = "package t\n\nclass DefaultsTest : DatabaseTestsBase() {\n    fun excluding() {\n        withTables(excludeSettings = listOf(TestDB.MYSQL_V5), Foo) {\n        }\n    }\n\n    fun plain() {\n        withTables(Foo) {\n        }\n    }\n}\n";
+        let g = graph(&[("/p/t/Base.kt", base), ("/p/t/DefaultsTest.kt", test)]);
+        let reached = |function: &str| -> Vec<usize> {
+            let id = g
+                .id_of(Path::new("/p/t/DefaultsTest.kt"), function)
+                .unwrap();
+            g.callees_of(id).iter().map(|&c| g.node(c).line).collect()
+        };
+        assert_eq!(reached("excluding"), [4], "{:?}", edges(&g));
+        // (`Foo`, a value of no kind read, may be either's first.)
+        assert!(reached("plain").contains(&12), "{:?}", edges(&g));
     }
 
     /// A Zig call negated (`!tag_filter.contains(scope_tag)`, which the

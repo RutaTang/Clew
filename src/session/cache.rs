@@ -253,7 +253,9 @@ use crate::incremental::Version;
 /// 81: a Zig name for a standard library type; a Scala self alias and chain
 /// of members as a receiver.
 /// 82: an Elixir `defdelegate`'s call of its target, its head no call.
-pub(crate) const CACHE_VERSION: u32 = 82;
+/// 83: a variadic parameter's element kind; Zig functions' parameter kinds;
+/// Go's named results.
+pub(crate) const CACHE_VERSION: u32 = 83;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).
