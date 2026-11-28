@@ -341,6 +341,7 @@ fn to_cached_calls(calls: &FileCalls) -> CachedCalls {
         imports: calls.context.imports.clone(),
         use_options: calls.context.use_options.clone(),
         quoted_in: calls.context.quoted_in.clone(),
+        module_aliases: calls.context.module_aliases.clone(),
         arities: calls
             .context
             .arities
@@ -482,6 +483,7 @@ fn from_cached_calls(abs: &Path, cached: &CachedCalls) -> Option<FileCalls> {
             imports: cached.imports.clone(),
             use_options: cached.use_options.clone(),
             quoted_in: cached.quoted_in.clone(),
+            module_aliases: cached.module_aliases.clone(),
             arities: cached
                 .arities
                 .chunks_exact(3)

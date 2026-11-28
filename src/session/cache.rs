@@ -243,7 +243,8 @@ use crate::incremental::Version;
 /// 77: the methods of Scala's and Kotlin's `object`s of no supertype; RSpec's
 /// own language no call; the argument lists of Scala's calls and
 /// parameter lists of its definitions.
-pub(crate) const CACHE_VERSION: u32 = 77;
+/// 78: Haskell imports' aliases; Kotlin builders' own methods.
+pub(crate) const CACHE_VERSION: u32 = 78;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).
@@ -383,6 +384,10 @@ pub struct CachedCalls {
     /// applies one (`clew_core::projectcalls::FileContext::quoted_in`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quoted_in: Vec<(String, String)>,
+    /// A Haskell file's imports' aliases, each with its module
+    /// (`clew_core::projectcalls::FileContext::module_aliases`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub module_aliases: Vec<(String, String)>,
     /// Three numbers per Erlang or Elixir function: its definition line,
     /// and the fewest and most arguments it takes
     /// (`clew_core::projectcalls::FileContext::arities`).
@@ -586,6 +591,7 @@ mod tests {
                 imports: vec!["Ecto.Query".into()],
                 use_options: vec![("HexpmWeb".into(), "controller".into())],
                 quoted_in: vec![("controller".into(), "Plug.Conn".into())],
+                module_aliases: vec![("KM".into(), "Data.Aeson.KeyMap".into())],
                 arities: vec![3, 1, 2],
                 lists: vec![(4, 2)],
                 returns: vec![(3, "Cart".into())],

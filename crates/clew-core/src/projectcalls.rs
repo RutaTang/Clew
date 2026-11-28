@@ -165,6 +165,11 @@ pub struct FileContext {
     /// `import`s and `use`s (`controller`, `HexpmWeb.ControllerHelpers`):
     /// what a `use` of it with that option alone injects.
     pub quoted_in: Vec<(String, String)>,
+    /// A Haskell file's imports' aliases, each with its module (`KM`,
+    /// `Data.Aeson.KeyMap` for `import qualified Data.Aeson.KeyMap as KM`;
+    /// a module imported `qualified` with no alias, its own name): a name
+    /// qualified by one is that module's ([`haskell_module_aliases`]).
+    pub module_aliases: Vec<(String, String)>,
     /// Each Erlang or Elixir function's arities, by its definition line:
     /// fewest and most arguments it takes (an Elixir default lets a call
     /// leave one out). A BEAM function is its name and its arity: `f/1` is
@@ -2395,6 +2400,10 @@ pub fn context_in(src: &str, lang: Lang, symbols: &[Located]) -> FileContext {
         uses: modules_after("use "),
         use_options,
         quoted_in,
+        module_aliases: match lang {
+            Lang::Haskell => haskell_module_aliases(src),
+            _ => Vec::new(),
+        },
         imports: modules_after("import "),
         arities,
         lists: match lang {
@@ -2827,6 +2836,51 @@ fn ruby_generated(src: &str, symbols: &[Located]) -> Vec<(String, String, bool)>
         }
     }
     out
+}
+
+/// Whether the bare Kotlin call `node` of `callee` is a method of the
+/// value a standard library builder's lambda is on: `append` in
+/// `buildString { … }` (a `StringBuilder`'s), `add` in `buildList { … }`,
+/// `put` in `buildMap { … }`.
+fn kotlin_builder_call(node: Node, callee: &str, src: &str) -> bool {
+    if !matches!(
+        callee,
+        "append"
+            | "appendLine"
+            | "insert"
+            | "setLength"
+            | "add"
+            | "addAll"
+            | "put"
+            | "putAll"
+            | "remove"
+            | "removeAll"
+            | "clear"
+            | "set"
+    ) {
+        return false;
+    }
+    let mut at = node.parent();
+    while let Some(n) = at {
+        match n.kind() {
+            "lambda_literal" => {
+                let builder = n
+                    .parent()
+                    .filter(|p| p.kind() == "annotated_lambda")
+                    .and_then(|p| p.parent())
+                    .filter(|call| call.kind() == "call_expression")
+                    .and_then(|call| call.named_child(0))
+                    .map(|function| node_text(function, src));
+                return matches!(
+                    builder,
+                    Some("buildString" | "buildList" | "buildMap" | "buildSet")
+                );
+            }
+            "function_declaration" | "class_body" | "source_file" => return false,
+            _ => at = n.parent(),
+        }
+    }
+    false
 }
 
 /// Whether the bare call `node` of `callee` in an RSpec spec is RSpec's
@@ -4626,6 +4680,22 @@ impl ProjectCallGraph {
             .filter(|f| f.lang == Lang::Kotlin)
             .map(|f| (f.file.as_path(), f.context.package.as_deref().unwrap_or("")))
             .collect();
+        // The modules the project's Haskell files are, by every name their
+        // paths may give them (`Data.Aeson.KeyMap`, `Aeson.KeyMap`,
+        // `KeyMap` for `src/Data/Aeson/KeyMap.hs`).
+        let haskell_modules: HashSet<String> = files
+            .iter()
+            .filter(|f| f.lang == Lang::Haskell)
+            .flat_map(|f| {
+                let parts: Vec<String> = f
+                    .file
+                    .with_extension("")
+                    .components()
+                    .filter_map(|c| c.as_os_str().to_str().map(str::to_string))
+                    .collect();
+                (0..parts.len()).map(move |at| parts[at..].join("."))
+            })
+            .collect();
         // Each Haskell file's exports ([`haskell_exports`]), by file.
         let haskell_exports_of: HashMap<&Path, &[String]> = files
             .iter()
@@ -5589,6 +5659,35 @@ impl ProjectCallGraph {
                                 continue;
                             }
                         }
+                        // A function of a Java, Kotlin, Scala or C# library type
+                        // no class can extend (`Array[String]`, `String`, a
+                        // `List`): its result is of that type, whose methods
+                        // are the library's but for the project's extensions
+                        // of it — `segments(…).startsWith(…)` is no
+                        // `RelPath.startsWith`, `indices.filterMatches(…)` the
+                        // project's `List<Index>.filterMatches`.
+                        let returned = returned.or_else(|| {
+                            (fallback.is_none()
+                                && matches!(
+                                    fc.lang,
+                                    Lang::Java | Lang::Kotlin | Lang::Scala | Lang::CSharp
+                                )
+                                && !function.is_empty())
+                            .then(|| {
+                                let mut results = defs
+                                    .named
+                                    .get(logical_name(function, Some(fc.lang)))
+                                    .into_iter()
+                                    .flat_map(|named| named.all.iter().copied())
+                                    .map(|i| node_returns[i].as_deref());
+                                let first = results.next().flatten()?;
+                                (results.all(|t| t == Some(first))
+                                    && FINAL_LIBRARY_TYPES.contains(&first)
+                                    && !declared_types.contains(first))
+                                .then(|| first.to_string())
+                            })
+                            .flatten()
+                        });
                         guessed = returned.is_none() && fallback.is_some();
                         let returned = returned.or_else(|| fallback.map(str::to_string));
                         let exact = matches!(cs.receiver, Some(Receiver::Type(_)));
@@ -6302,6 +6401,33 @@ impl ProjectCallGraph {
                         narrowed.retain(at_path);
                     }
                 }
+                // A Haskell name qualified by an import's alias of a project
+                // module (`KM.fromList`, `import qualified Data.Aeson.KeyMap
+                // as KM`): that module's, where it defines the name — of
+                // any module the alias names (`T` for `Data.Text`,
+                // `Data.Time.FromText` and `Data.Time.ToText` at once).
+                if fc.lang == Lang::Haskell
+                    && let Some(Receiver::Type(alias)) = &cs.receiver
+                {
+                    let files: Vec<String> = fc
+                        .context
+                        .module_aliases
+                        .iter()
+                        .filter(|(a, _)| a == alias)
+                        .map(|(_, module)| module.replace('.', "/"))
+                        .collect();
+                    let in_module = |c: &usize| {
+                        let path = nodes[*c].file.to_string_lossy();
+                        files.iter().any(|file| {
+                            path.ends_with(&format!("/{file}.hs"))
+                                || path.ends_with(&format!("/{file}.lhs"))
+                        })
+                    };
+                    let found: Vec<usize> = callees.iter().copied().filter(in_module).collect();
+                    if !found.is_empty() {
+                        narrowed = found;
+                    }
+                }
                 // A bare call in a method that names nothing in scope: the
                 // class's own method, or the one it inherits (`getName()`
                 // in `Owner` is `Person`'s).
@@ -6401,6 +6527,23 @@ impl ProjectCallGraph {
                     }
                     // Zig's standard library's (`writer: *std.Io.Writer`).
                     (Some(Receiver::Type(ty)), Lang::Zig) => ty == "std" || ty.starts_with("std."),
+                    // A Haskell name qualified by an import's alias of a
+                    // module the project has none of (`IntMap.fromList`,
+                    // `import qualified Data.IntMap as IntMap`): the
+                    // library's.
+                    // (Every module the alias names: `T` for `Data.Text` and
+                    // the project's `Data.Time.FromText` is the project's
+                    // too.)
+                    (Some(Receiver::Type(alias)), Lang::Haskell) => {
+                        let mut modules = fc
+                            .context
+                            .module_aliases
+                            .iter()
+                            .filter(|(a, _)| a == alias)
+                            .peekable();
+                        modules.peek().is_some()
+                            && modules.all(|(_, module)| !haskell_modules.contains(module))
+                    }
                     // A value an imported library package's function made
                     // (`httptest.NewRecorder()`).
                     (Some(Receiver::Type(ty)), Lang::Go) => {
@@ -9130,6 +9273,9 @@ fn walk(
             // { … }`, `it_behaves_like 'a formatter'`): no project method
             // of the name (rubocop's cop's private `describe(cop)`).
             && !(rspec && !method && ruby_spec_dsl(node, &callee, src))
+            // Kotlin's standard builders' own (`append` in `buildString {
+            // … }`): no project method of the name.
+            && !(lang == Lang::Kotlin && !method && kotlin_builder_call(node, &callee, src))
         {
             // The receiver's name where nothing binds it (Scala's `os`).
             let mut unbound: Option<String> = None;
@@ -9992,6 +10138,49 @@ fn kotlin_top_level_type(src: &str, name: &str) -> Option<String> {
 /// A Haskell file's modules imported only `qualified` (`import qualified
 /// Data.Aeson.Key as Key`, `import Data.Map qualified as M`), none of them
 /// also imported plain: a bare name is none of theirs.
+/// A Haskell file's imports' aliases, each with its module
+/// ([`FileContext::module_aliases`]): `import qualified Data.IntMap as
+/// IntMap`, `import Data.Map (Map) as M`, `import Data.Text qualified as
+/// T`; `import qualified Data.Fix` names `Data.Fix`.
+fn haskell_module_aliases(src: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in src.lines() {
+        let Some(rest) = line.strip_prefix("import ") else {
+            continue;
+        };
+        let words: Vec<&str> = rest
+            .split(|c: char| c.is_whitespace() || c == '(')
+            .filter(|w| !w.is_empty())
+            .collect();
+        let Some(module) = words
+            .iter()
+            .find(|w| {
+                !matches!(**w, "qualified" | "safe" | "{-#" | "SOURCE" | "#-}")
+                    && !w.starts_with('"')
+            })
+            .copied()
+        else {
+            continue;
+        };
+        if !module.starts_with(char::is_uppercase) {
+            continue;
+        }
+        let alias = words
+            .iter()
+            .position(|w| *w == "as")
+            .and_then(|at| words.get(at + 1))
+            .copied();
+        match alias {
+            Some(alias) => out.push((alias.to_string(), module.to_string())),
+            None if words.contains(&"qualified") => {
+                out.push((module.to_string(), module.to_string()))
+            }
+            None => {}
+        }
+    }
+    out
+}
+
 fn haskell_qualified_only(src: &str) -> Vec<String> {
     let mut qualified: Vec<String> = Vec::new();
     let mut plain: HashSet<String> = HashSet::new();
@@ -10143,6 +10332,40 @@ fn zig_global_type(src: &str, name: &str) -> Option<String> {
     }
     None
 }
+
+/// The JVM's and .NET's library types no class can extend (final, sealed,
+/// a value type): a value of one runs the library's methods alone.
+const FINAL_LIBRARY_TYPES: &[&str] = &[
+    "String",
+    "string",
+    "Array",
+    "Int",
+    "Long",
+    "Short",
+    "Byte",
+    "Char",
+    "Boolean",
+    "Double",
+    "Float",
+    "Unit",
+    "Integer",
+    "Character",
+    "int",
+    "long",
+    "bool",
+    "double",
+    "Option",
+    "Some",
+    "Either",
+    "List",
+    "Vector",
+    "StringBuilder",
+    "BigInteger",
+    "BigDecimal",
+    "UUID",
+    "Pair",
+    "Triple",
+];
 
 /// Methods Scala's strings and collections have, which a placeholder's
 /// element of no known type (`_.contains("x")`) calls as the library's.
@@ -24327,6 +24550,146 @@ function build() {
                 .any(|(a, b)| a == app && b.starts_with("/p/app/views/list.scala.html")),
             "{e:?}"
         );
+    }
+
+    /// A Haskell name qualified by an import's alias is that module's:
+    /// `IntMap.fromList`, with `import qualified Data.IntMap as IntMap`, is
+    /// the containers library's, no project `fromList`; `KM.fromList`, with
+    /// `import qualified Data.Aeson.KeyMap as KM`, the project's
+    /// `Data.Aeson.KeyMap`'s, not another module's of the name.
+    #[test]
+    fn a_haskell_name_qualified_by_an_alias_is_its_modules() {
+        let keymap = "module Data.Aeson.KeyMap where\n\nfromList :: [(Key, v)] -> KeyMap v\nfromList = undefined\n";
+        let other =
+            "module Data.Aeson.Other where\n\nfromList :: [Int] -> Other\nfromList = undefined\n";
+        let user = "module Data.Aeson.Types.FromJSON where\n\nimport qualified Data.Aeson.KeyMap as KM\nimport qualified Data.IntMap as IntMap\nimport qualified Data.Text as T\nimport qualified Data.Aeson.Other as T\n\nparseObj :: Value -> KM.KeyMap Int\nparseObj v = KM.fromList []\n\ndirect :: [(Int, a)] -> IntMap.IntMap a\ndirect xs = IntMap.fromList xs\n\nshared :: [Int] -> Other\nshared xs = T.fromList xs\n";
+        let files = [
+            ("/p/src/Data/Aeson/KeyMap.hs", keymap),
+            ("/p/src/Data/Aeson/Other.hs", other),
+            ("/p/src/Data/Aeson/Types/FromJSON.hs", user),
+        ];
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        let from = "/p/src/Data/Aeson/Types/FromJSON.hs";
+        let scope: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::from([(
+            PathBuf::from(from),
+            HashSet::from([
+                PathBuf::from("/p/src/Data/Aeson/KeyMap.hs"),
+                PathBuf::from("/p/src/Data/Aeson/Other.hs"),
+            ]),
+        )]);
+        let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
+        assert!(
+            has(
+                &g,
+                &format!("{from}:parseObj"),
+                "/p/src/Data/Aeson/KeyMap.hs:fromList"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            !has(
+                &g,
+                &format!("{from}:parseObj"),
+                "/p/src/Data/Aeson/Other.hs:fromList"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            !edges(&g)
+                .iter()
+                .any(|(a, _)| a == &format!("{from}:direct")),
+            "{:?}",
+            edges(&g)
+        );
+        // (An alias two modules share, one the library's, one the
+        // project's: the project's.)
+        assert!(
+            has(
+                &g,
+                &format!("{from}:shared"),
+                "/p/src/Data/Aeson/Other.hs:fromList"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            !has(
+                &g,
+                &format!("{from}:shared"),
+                "/p/src/Data/Aeson/KeyMap.hs:fromList"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        assert_eq!(
+            haskell_module_aliases(
+                "import qualified Data.IntMap as IntMap\nimport Data.Text qualified as T\nimport qualified Data.Fix\nimport Data.Map (Map)\n"
+            ),
+            [
+                ("IntMap".to_string(), "Data.IntMap".to_string()),
+                ("T".to_string(), "Data.Text".to_string()),
+                ("Data.Fix".to_string(), "Data.Fix".to_string())
+            ]
+        );
+    }
+
+    /// A Kotlin builder's own method called bare in its lambda (`append` in
+    /// `buildString { … }`) is the standard library's, no project
+    /// `QueryBuilder.append`; and a Scala function's result of a library
+    /// type no class extends (`Array[String]`) runs the library's methods,
+    /// no project `startsWith`.
+    #[test]
+    fn a_kotlin_builders_methods_and_a_final_library_result_are_the_librarys() {
+        let builder = "package q\n\nclass QueryBuilder {\n    fun append(s: String): QueryBuilder = this\n}\n";
+        let meta =
+            "package q\n\nfun sequenceSql(): String = buildString {\n    append(\"SELECT\")\n}\n";
+        let path = "package os\n\nobject Path {\n  private[os] def segmentsFromStringLiteralValidation(literal: String): Array[String] = {\n    Array(literal)\n  }\n}\nclass RelPath {\n  def startsWith(target: RelPath): Boolean = true\n}\n";
+        let macros = "package os\n\nobject Macros {\n  def impl(literal: String) = {\n    val stringSegments = segmentsFromStringLiteralValidation(literal)\n    if (stringSegments.startsWith(Seq(\"..\"))) 1 else 2\n  }\n}\n";
+        let index = "package q\n\nclass Index\n\nfun indices(): List<Index> = emptyList()\n\nprivate fun List<Index>.filterMatches(i: Index): List<Index> = this\n\nclass Other {\n    fun filterMatches(i: Index): Int = 1\n}\n\nfun check(i: Index) {\n    val found = indices()\n    found.filterMatches(i)\n}\n";
+        let g = graph(&[
+            ("/p/q/QueryBuilder.kt", builder),
+            ("/p/q/Meta.kt", meta),
+            ("/p/os/Path.scala", path),
+            ("/p/os/Macros.scala", macros),
+            ("/p/q/Index.kt", index),
+        ]);
+        assert!(
+            !has(
+                &g,
+                "/p/q/Meta.kt:sequenceSql",
+                "/p/q/QueryBuilder.kt:append"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            !has(&g, "/p/os/Macros.scala:impl", "/p/os/Path.scala:startsWith"),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            has(
+                &g,
+                "/p/os/Macros.scala:impl",
+                "/p/os/Path.scala:segmentsFromStringLiteralValidation"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        // (Its extension, the project's, still is.)
+        let check = g.id_of(Path::new("/p/q/Index.kt"), "check").unwrap();
+        let lines: Vec<usize> = g
+            .callees_of(check)
+            .iter()
+            .filter(|&&c| g.node(c).name == "filterMatches")
+            .map(|&c| g.node(c).line)
+            .collect();
+        assert_eq!(lines, [7], "{:?}", edges(&g));
     }
 
     /// A type after a colon binds no name: `PermSet.fromSet(…)` in `def
