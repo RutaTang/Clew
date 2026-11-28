@@ -255,7 +255,9 @@ use crate::incremental::Version;
 /// 82: an Elixir `defdelegate`'s call of its target, its head no call.
 /// 83: a variadic parameter's element kind; Zig functions' parameter kinds;
 /// Go's named results.
-pub(crate) const CACHE_VERSION: u32 = 83;
+/// 84: C++ fields' elements (`name[]`, a map's pair) and smart-pointer
+/// aliases' pointees (`sink_ptr->`).
+pub(crate) const CACHE_VERSION: u32 = 84;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).

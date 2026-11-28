@@ -1997,7 +1997,11 @@ fn with_aliases(
     src: &str,
     lang: Lang,
 ) -> Vec<(String, Vec<String>)> {
-    for (name, target) in type_aliases(src, lang) {
+    // (Not what a C++ smart pointer's `->` reaches, `sink_ptr->`: no type.)
+    for (name, target) in type_aliases(src, lang)
+        .into_iter()
+        .filter(|(name, _)| !name.ends_with("->"))
+    {
         match types.iter_mut().find(|(t, _)| *t == name) {
             Some((_, bases)) if !bases.contains(&target) => bases.push(target),
             Some(_) => {}
@@ -2077,6 +2081,17 @@ fn type_aliases(src: &str, lang: Lang) -> Vec<(String, String)> {
         }
         if let Some(base) = base_of(target).filter(|b| b != name) {
             out.push((name.to_string(), base));
+        }
+        // A C++ smart pointer's or pointer's (`using sink_ptr =
+        // std::shared_ptr<sinks::sink>;`): what its `->` reaches, by the
+        // alias's name and `->` (`sink_ptr->`, of `sink`).
+        if lang == Lang::Cpp
+            && let Some((_, Some(pointee))) = cpp_value_types(target)
+        {
+            let last = pointee.rsplit("::").next().unwrap_or(&pointee);
+            if last != name {
+                out.push((format!("{name}->"), last.to_string()));
+            }
         }
     }
     out
@@ -4994,12 +5009,24 @@ impl ProjectCallGraph {
                 let mut level: Vec<String> = vec![ty.rsplit('.').next().unwrap_or(&ty).to_string()];
                 let mut seen: Vec<String> = Vec::new();
                 let mut next = None;
+                // A C++ field's `->` of an alias of a smart pointer (`sinks_[]`
+                // of `std::vector<sink_ptr>`, with `using sink_ptr =
+                // std::shared_ptr<sinks::sink>;`): the pointee's.
+                let by_alias = |t: &str| -> Option<String> {
+                    let own = field.strip_suffix("->").filter(|_| lang == Lang::Cpp)?;
+                    let ty = field_type(t, own, from)?;
+                    let last = ty.rsplit("::").next().unwrap_or(ty);
+                    alias_of
+                        .get(format!("{last}->").as_str())
+                        .map(|pointee| pointee.to_string())
+                };
                 for _ in 0..4 {
-                    if let Some(found) = level
-                        .iter()
-                        .find_map(|t| field_type(t.as_str(), field, from))
-                    {
-                        next = Some(found.to_string());
+                    if let Some(found) = level.iter().find_map(|t| {
+                        field_type(t.as_str(), field, from)
+                            .map(str::to_string)
+                            .or_else(|| by_alias(t))
+                    }) {
+                        next = Some(found);
                         break;
                     }
                     seen.extend(level.iter().cloned());
@@ -9006,45 +9033,132 @@ fn cpp_class_fields(src: &str, symbols: &[Located]) -> Vec<(String, String, Stri
                 .join(" ");
             let pointer = ty.trim_end().ends_with('*');
             let ty = ty.trim_end_matches(['*', '&', ' ']);
-            let (base, args) = match ty.split_once('<') {
-                Some((base, args)) => (base.trim(), Some(args.trim_end_matches('>').trim())),
-                None => (ty.trim(), None),
-            };
-            // What `->` reaches: a pointer's, a smart pointer's pointee (`.`
-            // its own methods, `reset`, `lock`).
-            let pointee = match (base, args) {
-                ("std::shared_ptr" | "std::unique_ptr", Some(pointee))
-                    if !pointee.contains(['<', ',']) =>
-                {
-                    Some(pointee.trim_start_matches("const ").trim())
-                }
-                _ => pointer.then_some(base),
-            };
-            let plain = |t: &str| {
-                !t.is_empty()
-                    && t.chars()
-                        .all(|c| c == '_' || c == ':' || c.is_alphanumeric())
-            };
-            if !plain(base) {
+            // As written, its pointer kept: what `->` reaches is a
+            // pointer's, a smart pointer's pointee (`.` its own methods,
+            // `reset`, `lock`).
+            let each = format!("{ty}{}", if pointer { "*" } else { "" });
+            if cpp_value_types(&each).is_none() {
                 continue;
             }
             for name in names.split(',') {
                 let name = name.trim().trim_start_matches(['*', '&']).trim();
+                let array = name.contains('[');
                 let name = name.split('[').next().unwrap_or(name).trim();
                 if is_plain_name(name) {
-                    out.push((l.symbol.name.clone(), name.to_string(), base.to_string()));
-                    if let Some(pointee) = pointee.filter(|p| plain(p)) {
-                        out.push((
-                            l.symbol.name.clone(),
-                            format!("{name}->"),
-                            pointee.to_string(),
-                        ));
+                    let owner = &l.symbol.name;
+                    cpp_value_fields(owner, name, &each, &mut out);
+                    // Its elements, what a range-for over it binds (`for
+                    // (auto &f : formatters_)`): `name[]` (its `->` as a
+                    // field's), an array's of its type, a standard
+                    // container's of its template's — a map's a pair, the
+                    // key its `first`, the value its `second`.
+                    let elements = match array {
+                        true => Some((each.as_str(), None)),
+                        false if !pointer => cpp_elements(ty),
+                        false => None,
+                    };
+                    let field = format!("{name}[]");
+                    match elements {
+                        Some((each, None)) => cpp_value_fields(owner, &field, each, &mut out),
+                        Some((key, Some(value))) => {
+                            let pair = format!("{owner}::{field}");
+                            out.push((owner.clone(), field, pair.clone()));
+                            cpp_value_fields(&pair, "first", key, &mut out);
+                            cpp_value_fields(&pair, "second", value, &mut out);
+                        }
+                        None => {}
                     }
                 }
             }
         }
     }
     out
+}
+
+/// A C++ field `field` of `owner`, of the type `ty`, as [`cpp_class_fields`]
+/// reads one: of its type, and its `->` of the pointee.
+fn cpp_value_fields(owner: &str, field: &str, ty: &str, out: &mut Vec<(String, String, String)>) {
+    if let Some((base, pointee)) = cpp_value_types(ty) {
+        out.push((owner.to_string(), field.to_string(), base));
+        if let Some(pointee) = pointee {
+            out.push((owner.to_string(), format!("{field}->"), pointee));
+        }
+    }
+}
+
+/// What a C++ standard container's elements are, by its type's text
+/// (`std::vector<std::unique_ptr<flag_formatter>>`): a sequence's, a set's
+/// or an array's element type, or a map's key and value types.
+fn cpp_elements(ty: &str) -> Option<(&str, Option<&str>)> {
+    let ty = ty.trim();
+    let ty = ty.strip_prefix("const ").unwrap_or(ty).trim();
+    let ty = ty.trim_end_matches(['&', ' ']);
+    let (base, args) = ty.split_once('<')?;
+    let args = args.trim_end().strip_suffix('>')?;
+    let base = base.trim();
+    let base = base.strip_prefix("std::").unwrap_or(base);
+    // Its template's arguments, at the commas outside their own.
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0i32, 0);
+    for (i, c) in args.char_indices() {
+        match c {
+            '<' | '(' => depth += 1,
+            '>' | ')' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(args[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(args[start..].trim());
+    match base {
+        "vector" | "list" | "deque" | "forward_list" | "set" | "multiset" | "unordered_set"
+        | "unordered_multiset" | "flat_set" | "array" | "span" | "initializer_list" => {
+            Some((parts.first().filter(|p| !p.is_empty())?, None))
+        }
+        "map" | "multimap" | "unordered_map" | "unordered_multimap" | "flat_map" => {
+            Some((parts.first()?, Some(parts.get(1)?)))
+        }
+        _ => None,
+    }
+}
+
+/// A C++ value's type as a field's is read ([`cpp_class_fields`]): its own,
+/// template arguments aside (`std::shared_ptr`, `logger`), and what its
+/// `->` reaches — a pointer's or a smart pointer's pointee.
+fn cpp_value_types(ty: &str) -> Option<(String, Option<String>)> {
+    let ty = ty.trim();
+    let ty = ty.strip_prefix("const ").unwrap_or(ty).trim();
+    let ty = ty.strip_suffix(" const").unwrap_or(ty).trim_end();
+    let pointer = ty.trim_end_matches(['&', ' ']).ends_with('*');
+    let ty = ty.trim_end_matches(['*', '&', ' ']);
+    let (base, args) = match ty.split_once('<') {
+        Some((base, args)) => (base.trim(), Some(args.trim_end_matches('>').trim())),
+        None => (ty.trim(), None),
+    };
+    let plain = |t: &str| {
+        !t.is_empty()
+            && t.chars()
+                .all(|c| c == '_' || c == ':' || c.is_alphanumeric())
+    };
+    if !plain(base) {
+        return None;
+    }
+    // (A smart pointer's or an optional's first template argument: its
+    // deleter aside, `std::unique_ptr<FILE, closer>`.)
+    let pointee = match (base.strip_prefix("std::").unwrap_or(base), args) {
+        ("shared_ptr" | "unique_ptr" | "optional", Some(args)) if !pointer => args
+            .split(',')
+            .next()
+            .map(|p| p.trim().trim_start_matches("const ").trim())
+            .filter(|p| !p.contains('<')),
+        _ => pointer.then_some(base),
+    };
+    Some((
+        base.to_string(),
+        pointee.filter(|p| plain(p)).map(str::to_string),
+    ))
 }
 
 /// A Ruby constant's file name: `DependencyParser` is `dependency_parser`,
@@ -10947,6 +11061,7 @@ fn argument_kind(
         let (_, said) = said_around(t, call.start_byte(), scope, src, lang, bindings);
         if let Said::Type(ty, _) = said
             && !ty.starts_with(RETURNED)
+            && !(lang == Lang::Cpp && ty.starts_with(THROUGH))
         {
             return type_kind(&ty, lang);
         }
@@ -13746,6 +13861,12 @@ fn receiver_of(
                     }
                     // A field of the calling member function's class.
                     Said::Nothing => class().map(|class| format!("{class}|{root}")),
+                    // A range-for's element of one ([`cpp_range_for_binding`]).
+                    Said::Type(ty, _) if ty.starts_with(&format!("{THROUGH}this|")) => {
+                        let arrow = if root.ends_with("->") { "->" } else { "" };
+                        let element = &ty[THROUGH.len() + "this|".len()..];
+                        class().map(|class| format!("{class}|{element}{arrow}"))
+                    }
                     _ => None,
                 }
             }
@@ -14043,6 +14164,21 @@ fn receiver_of(
             } else {
                 Receiver::Declared(marker)
             });
+        }
+        // A C++ range-for's element of a field of the member function's
+        // class (`for (auto &s : sinks_) s->flush();`): of the field's
+        // elements, its `->` of their pointee, once the classes are read.
+        Said::Type(ty, _) if lang == Lang::Cpp && ty.starts_with(&format!("{THROUGH}this|")) => {
+            let class = cpp_enclosing_class(call, src)?;
+            let arrow = call
+                .child_by_field_name("function")
+                .and_then(|f| f.child_by_field_name("operator"))
+                .is_some_and(|o| node_text(o, src) == "->");
+            let element = &ty[THROUGH.len() + "this|".len()..];
+            return Some(Receiver::Declared(format!(
+                "{THROUGH}{class}|{element}{}",
+                if arrow { "->" } else { "" }
+            )));
         }
         Said::Type(ty, exact) => {
             // Go, Rust and Zig have no subtypes: a declared type is exact.
@@ -14968,6 +15104,158 @@ fn csharp_collection_element(head: &str, name: &str) -> Option<String> {
     found
 }
 
+/// What a C++ range-for binds the name `head` ends before (`after` after
+/// it) to: `for (const Rule &r : rules)`, the type it is declared as; `for
+/// (auto &l : loggers_)`, the range's elements' — a local's or a
+/// parameter's container by the type it is declared as, else the member
+/// function's class's field's (`this|loggers_[]`, [`cpp_class_fields`]),
+/// once the classes are read; a structured binding's (`for (auto &[name,
+/// l] : loggers_)`), a map's key or value. `None` for a name no range-for
+/// binds.
+fn cpp_range_for_binding(head: &str, after: &str) -> Option<Binding> {
+    let word = |c: char| c == '_' || c.is_alphanumeric();
+    let line_start = head.rfind('\n').map_or(0, |i| i + 1);
+    let line = &head[line_start..];
+    // The loop's `(`, on the name's line.
+    let open = line
+        .match_indices("for")
+        .filter_map(|(at, _)| {
+            let rest = &line[at + 3..];
+            let gap = rest.len() - rest.trim_start().len();
+            (!line[..at].ends_with(word) && rest[gap..].starts_with('(')).then_some(at + 3 + gap)
+        })
+        .last()?;
+    let declaration = &line[open + 1..];
+    if declaration.contains([';', '(', ')', '=']) {
+        return None;
+    }
+    // A structured binding's: its place among the names.
+    let (place, declaration) = match declaration.rfind('[') {
+        Some(at) => {
+            let names = &declaration[at + 1..];
+            if !names.chars().all(|c| word(c) || matches!(c, ',' | ' ')) {
+                return None;
+            }
+            (Some(names.matches(',').count()), &declaration[..at])
+        }
+        None => (None, declaration),
+    };
+    let rest = match place {
+        Some(_) => {
+            let close = after.find(']')?;
+            if !after[..close]
+                .chars()
+                .all(|c| word(c) || matches!(c, ',' | ' '))
+            {
+                return None;
+            }
+            after[close + 1..].trim_start()
+        }
+        None => after,
+    };
+    let range = rest.strip_prefix(':').filter(|r| !r.starts_with(':'))?;
+    // (Up to the loop's `)`.)
+    let mut depth = 0i32;
+    let end = range.char_indices().find_map(|(i, c)| {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth == 0 => return Some(i),
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+        None
+    })?;
+    let range = range[..end].trim();
+    let declared: Vec<&str> = declaration
+        .split(|c: char| c.is_whitespace() || c == '&' || c == '*')
+        .filter(|w| !w.is_empty() && !matches!(*w, "const" | "volatile"))
+        .collect();
+    if declared != ["auto"] {
+        // (A structured binding's names are `auto`'s alone.)
+        return Some(match (place, declared_type(head, Lang::Cpp)) {
+            (None, Some(ty)) => Binding::Typed(ty, false),
+            _ => Binding::Unknown,
+        });
+    }
+    let member = match place {
+        None => "",
+        Some(0) => "|first",
+        Some(1) => "|second",
+        Some(_) => return Some(Binding::Unknown),
+    };
+    let name = range.strip_prefix("this->").unwrap_or(range);
+    if !is_plain_name(name) {
+        return Some(Binding::Unknown);
+    }
+    // A local's or a parameter's container.
+    if let Some((container, array)) = cpp_declared_text(&head[..line_start + open], name) {
+        let elements = match array {
+            true => Some((container, None)),
+            false => cpp_elements(container),
+        };
+        let each = match (elements, place) {
+            (Some((each, None)), None) => Some(each),
+            (Some((key, Some(value))), Some(place)) => Some([key, value][place]),
+            _ => None,
+        };
+        return Some(
+            match each.and_then(|each| return_type_name(each, Lang::Cpp)) {
+                Some(ty) => Binding::Typed(ty, false),
+                None => Binding::Unknown,
+            },
+        );
+    }
+    Some(Binding::Typed(
+        format!("{THROUGH}this|{name}[]{member}"),
+        false,
+    ))
+}
+
+/// The type the last declaration of the C++ name `name` in `head` writes
+/// for it, whole (`const std::vector<sink_ptr> &sinks)`'s
+/// `std::vector<sink_ptr>`), and whether it declares an array of it (`Rule
+/// rules[4];`).
+fn cpp_declared_text<'h>(head: &'h str, name: &str) -> Option<(&'h str, bool)> {
+    let word = |c: char| c == '_' || c.is_alphanumeric();
+    let mut found = None;
+    for (at, _) in head.match_indices(name) {
+        let before = &head[..at];
+        let after = head[at + name.len()..].trim_start();
+        if before.ends_with(word) || head[at + name.len()..].starts_with(word) {
+            continue;
+        }
+        let trimmed = before.trim_end();
+        if trimmed.ends_with(['.', ':']) || trimmed.ends_with("->") {
+            continue;
+        }
+        if !after.starts_with([';', ',', ')', '=', '{', '[']) || after.starts_with("==") {
+            continue;
+        }
+        let Some(ty) = trailing_type_text(before) else {
+            continue;
+        };
+        if matches!(
+            ty,
+            "return"
+                | "delete"
+                | "throw"
+                | "case"
+                | "else"
+                | "goto"
+                | "sizeof"
+                | "new"
+                | "co_return"
+                | "co_yield"
+                | "co_await"
+                | "do"
+        ) {
+            continue;
+        }
+        found = Some((ty, after.starts_with('[')));
+    }
+    found
+}
+
 /// What an occurrence of a name, with `head` before it in its function and
 /// `after` after it, says it is bound to: built by a constructor (`name =
 /// Cart()`, `name := &Cart{}`, `let name = Cart::new()`, `name = new
@@ -15002,6 +15290,13 @@ fn binding_at(head: &str, after: &str, lang: Lang) -> Binding {
     }
     let depth = i32::from(matches!(open.last(), Some('(' | '[')));
     let line_rest = &after[..after.find('\n').unwrap_or(after.len())];
+    // A C++ range-for's name: of the type it is declared as, or of the
+    // range's elements.
+    if lang == Lang::Cpp
+        && let Some(binding) = cpp_range_for_binding(head, after)
+    {
+        return binding;
+    }
     // Go's `c, err := NewCart()`: the first name is the function's first
     // result, of the type it declares first.
     if lang == Lang::Go
@@ -26067,6 +26362,84 @@ function build() {
         assert_eq!(reached("excluding"), [4], "{:?}", edges(&g));
         // (`Foo`, a value of no kind read, may be either's first.)
         assert!(reached("plain").contains(&12), "{:?}", edges(&g));
+    }
+
+    /// A C++ range-for's name is of the range's elements: a field's of the
+    /// member function's class (a map's `second`, a vector's `->`), a
+    /// structured binding's value, a parameter's container's — never the
+    /// caller's own method of the name.
+    #[test]
+    fn a_cpp_range_for_name_is_of_the_ranges_elements() {
+        let logger = "namespace spdlog {\nclass logger {\npublic:\n    void disable_backtrace() {}\n    void flush() {}\n};\nclass sink {\npublic:\n    void flush() {}\n};\n}\n";
+        let registry = "#include \"logger.h\"\nnamespace spdlog {\nclass registry {\npublic:\n    void disable_backtrace();\n    void flush_all();\n    void each(const std::vector<std::shared_ptr<sink>> &sinks);\n    void flush() {}\nprivate:\n    std::unordered_map<std::string, std::shared_ptr<logger>> loggers_;\n    std::vector<std::shared_ptr<sink>> sinks_;\n};\n}\n";
+        let definitions = "#include \"registry.h\"\nnamespace spdlog {\nvoid registry::disable_backtrace() {\n    for (auto &l : loggers_) {\n        l.second->disable_backtrace();\n    }\n}\nvoid registry::flush_all() {\n    for (auto &s : sinks_) {\n        s->flush();\n    }\n    for (auto &[name, l] : loggers_) {\n        l->flush();\n    }\n}\nvoid registry::each(const std::vector<std::shared_ptr<sink>> &sinks) {\n    for (const auto &s : sinks) {\n        s->flush();\n    }\n}\n}\n";
+        let g = graph(&[
+            ("/p/src/logger.h", logger),
+            ("/p/src/registry.h", registry),
+            ("/p/src/registry.cpp", definitions),
+        ]);
+        let reached = |line: usize| -> Vec<(String, usize)> {
+            let at = (0..g.node_count())
+                .find(|&n| {
+                    g.node(n).file == Path::new("/p/src/registry.cpp") && g.node(n).line == line
+                })
+                .unwrap_or_else(|| panic!("no function at {line}: {:?}", edges(&g)));
+            let mut reached: Vec<(String, usize)> = g
+                .callees_of(at)
+                .iter()
+                .map(|&c| (g.node(c).file.display().to_string(), g.node(c).line))
+                .collect();
+            reached.sort();
+            reached
+        };
+        let logger_at = |line: usize| ("/p/src/logger.h".to_string(), line);
+        assert_eq!(reached(3), [logger_at(4)], "{:?}", edges(&g));
+        assert_eq!(reached(8), [logger_at(5), logger_at(9)], "{:?}", edges(&g));
+        assert_eq!(reached(16), [logger_at(9)], "{:?}", edges(&g));
+        // Of an alias of a smart pointer (`std::vector<sink_ptr> sinks_`,
+        // `sink_ptr main_`, `using sink_ptr = std::shared_ptr<sinks::sink>;`):
+        // its `->` the pointee's — no `logger`'s own `flush` or `log`.
+        let common = "namespace spdlog {\nnamespace sinks { class sink; }\nusing sink_ptr = std::shared_ptr<sinks::sink>;\n}\n";
+        let sink = "namespace spdlog {\nnamespace sinks {\nclass sink {\npublic:\n    virtual void flush() {}\n    virtual void log(int m) {}\n};\n}\n}\n";
+        let logger = "#include \"common.h\"\n#include \"sink.h\"\nnamespace spdlog {\nclass logger {\npublic:\n    void flush();\n    void log(int m);\n    void flush_inline() {\n        for (auto &sink : sinks_) {\n            sink->flush();\n        }\n    }\nprivate:\n    std::vector<sink_ptr> sinks_;\n    sink_ptr main_;\n};\n}\n";
+        let definitions = "#include \"logger.h\"\nnamespace spdlog {\nvoid logger::flush() {\n    for (auto &sink : sinks_) {\n        sink->flush();\n    }\n}\nvoid logger::log(int m) {\n    main_->log(m);\n}\n}\n";
+        let g = graph(&[
+            ("/p/src/common.h", common),
+            ("/p/src/sink.h", sink),
+            ("/p/src/logger.h", logger),
+            ("/p/src/logger.cpp", definitions),
+        ]);
+        let reached = |file: &str, line: usize| -> Vec<(String, usize)> {
+            let at = (0..g.node_count())
+                .find(|&n| g.node(n).file == Path::new(file) && g.node(n).line == line)
+                .unwrap_or_else(|| panic!("no function at {file}:{line}: {:?}", edges(&g)));
+            let mut reached: Vec<(String, usize)> = g
+                .callees_of(at)
+                .iter()
+                .map(|&c| (g.node(c).file.display().to_string(), g.node(c).line))
+                .collect();
+            reached.sort();
+            reached
+        };
+        let sink_at = |line: usize| ("/p/src/sink.h".to_string(), line);
+        assert_eq!(
+            reached("/p/src/logger.cpp", 3),
+            [sink_at(5)],
+            "{:?}",
+            edges(&g)
+        );
+        assert_eq!(
+            reached("/p/src/logger.cpp", 8),
+            [sink_at(6)],
+            "{:?}",
+            edges(&g)
+        );
+        assert_eq!(
+            reached("/p/src/logger.h", 8),
+            [sink_at(5)],
+            "{:?}",
+            edges(&g)
+        );
     }
 
     /// A Zig call negated (`!tag_filter.contains(scope_tag)`, which the
