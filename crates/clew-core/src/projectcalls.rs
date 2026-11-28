@@ -2114,7 +2114,18 @@ pub fn context_in(src: &str, lang: Lang, symbols: &[Located]) -> FileContext {
                     .flat_map(|b| csharp_written_bases(&text, &b))
                     .collect();
             }
+            // (A Ruby class's base of its own name, another namespace's —
+            // `class Response < Rack::Response` — by its path: no class is
+            // its own base.)
+            let namesake = (lang == Lang::Ruby && bases.contains(&l.symbol.name))
+                .then(|| {
+                    let after = text.split_once('<')?.1.trim_start();
+                    let path = after.split_whitespace().next()?.trim_start_matches("::");
+                    path.contains("::").then(|| path.to_string())
+                })
+                .flatten();
             bases.retain(|b| *b != l.symbol.name);
+            bases.extend(namesake);
             bases.dedup();
             // A Kotlin name in backticks (`` `-JsonUtf8Reader` ``) by the
             // name its members' owner says (`JsonUtf8Reader`).
@@ -3890,6 +3901,12 @@ impl ProjectCallGraph {
                         Some((_, last)) if !last.is_empty() && f.lang != Lang::Go => last,
                         _ => base,
                     };
+                    // (A base of the class's own name is another
+                    // namespace's, by its path alone: no class above
+                    // itself.)
+                    if base == ty.as_str() {
+                        continue;
+                    }
                     bases_of.entry(ty.as_str()).or_default().push(base);
                     subtypes_of.entry(base).or_default().push(ty.as_str());
                 }
@@ -4178,7 +4195,14 @@ impl ProjectCallGraph {
                         let framework = last == "Base"
                             && (!declared_types.contains(last)
                                 || (path.contains("::") && !declared_types.contains(first)));
-                        if framework || (!declared_types.contains(last) && ruby_core_class(last)) {
+                        // (A base of its own name, another namespace's —
+                        // `class Response < Rack::Response`, its path dropped
+                        // or not: no class is its own base — a library's.)
+                        let namesake = last == *t;
+                        if framework
+                            || namesake
+                            || (!declared_types.contains(last) && ruby_core_class(last))
+                        {
                             return true;
                         }
                         if seen.insert(last) {
@@ -5122,6 +5146,24 @@ impl ProjectCallGraph {
                     }
                 }
             }
+            // (An extension called on a value of a type known — `fun <T>
+            // Column<T>.index(…)`, a member of `Table`, on `integer("a")`'s
+            // `Column` — ranks among the other extensions and that type's
+            // own members, never another class's: `Table`'s `index` takes no
+            // `Column`.)
+            if extension_nodes.contains(&callee)
+                && let Some(Receiver::Type(t) | Receiver::Declared(t)) = &cs.receiver
+            {
+                let t = t.rsplit(['.', ':']).next().unwrap_or(t);
+                let t = t.split('<').next().unwrap_or(t);
+                family.retain(|&i| {
+                    extension_nodes.contains(&i)
+                        || owner[i].is_some_and(|o| {
+                            let o = o.rsplit(['.', ':']).next().unwrap_or(o);
+                            o == t || descends(t, o)
+                        })
+                });
+            }
             let facts = &facts;
             let owner = &owner;
             let family = &family;
@@ -5711,8 +5753,24 @@ impl ProjectCallGraph {
                                     .flat_map(|named| named.all.iter().copied())
                                     .map(|i| node_returns[i].as_deref());
                                 let first = results.next().flatten()?;
+                                // (Or of any type the project declares
+                                // none of, by its name — no type
+                                // parameter's, `T`, `TResponse`: a
+                                // library's, `box(key)`'s `SecretBox`.)
+                                let library_named = || {
+                                    let mut chars = first.chars();
+                                    let (a, b) = (chars.next(), chars.next());
+                                    first.chars().count() >= 3
+                                        && a.is_some_and(|c| c.is_ascii_uppercase())
+                                        && !(a == Some('T')
+                                            && b.is_some_and(|c| c.is_ascii_uppercase()))
+                                        && first.chars().any(|c| c.is_ascii_lowercase())
+                                        && first.chars().all(|c| c.is_alphanumeric() || c == '_')
+                                        && !project_types.contains(first)
+                                        && !project_type_names.contains(first)
+                                };
                                 (results.all(|t| t == Some(first))
-                                    && FINAL_LIBRARY_TYPES.contains(&first)
+                                    && (FINAL_LIBRARY_TYPES.contains(&first) || library_named())
                                     && !declared_types.contains(first))
                                 .then(|| first.to_string())
                             })
@@ -5761,6 +5819,19 @@ impl ProjectCallGraph {
                                 false => Receiver::Type(ty),
                             }),
                             qualifier,
+                            ..cs.clone()
+                        };
+                        &typed_call
+                    }
+                    // A Ruby value of a class's `new` (`@job =
+                    // SendDailyTriageEmailJob.new` in `setup`): that class's,
+                    // exactly — but of a module's (`@foo = Sinatra.new { … }`),
+                    // a factory's, of no type known: a module has no
+                    // instances.
+                    Some(Receiver::Declared(t)) if fc.lang == Lang::Ruby => {
+                        let module = ruby_modules.contains(t.rsplit("::").next().unwrap_or(t));
+                        typed_call = CallSite {
+                            receiver: (!module).then(|| Receiver::Type(t.clone())),
                             ..cs.clone()
                         };
                         &typed_call
@@ -6615,17 +6686,21 @@ impl ProjectCallGraph {
                 // A method called on a value of no known type in Java,
                 // Kotlin, Scala or C# is some class's: never a top-level
                 // function, but for an extension of a type.
+                // (So is Go's on a value no package's name is, `engine()
+                // .NoRoute(h)`: a method's, never the package's function.)
                 let methods_only = cs.method
                     && cs.receiver.is_none()
-                    && matches!(
+                    && (matches!(
                         fc.lang,
                         Lang::Java | Lang::Kotlin | Lang::Scala | Lang::CSharp
-                    );
+                    ) || (fc.lang == Lang::Go && cs.qualifier.is_none()));
                 // A bare call in Dart, JavaScript, Python or PHP is a
                 // function's, or one of the caller's own class (or its
                 // bases): another class's method needs its object — in
                 // C++ too, named with no scope (`run()` in `main` is no
-                // `ExampleQt::run`).
+                // `ExampleQt::run`) — and in Go, of no implicit receiver, a
+                // function's alone (`NoRoute(…)` in `ginS` is no
+                // `Engine.NoRoute`).
                 let own_or_free = !cs.method
                     && (matches!(
                         fc.lang,
@@ -6635,7 +6710,7 @@ impl ProjectCallGraph {
                             | Lang::Tsx
                             | Lang::Python
                             | Lang::Php
-                    ) || (fc.lang == Lang::Cpp && cs.qualifier.is_none()));
+                    ) || (matches!(fc.lang, Lang::Cpp | Lang::Go) && cs.qualifier.is_none()));
                 // An Elixir bare call: a function of its own file, or of a
                 // module it imports.
                 let elixir_bare = !cs.method && fc.lang == Lang::Elixir;
@@ -7117,6 +7192,7 @@ impl ProjectCallGraph {
                             (true, None) => extension_nodes.contains(&c),
                             (true, Some(_)) => true,
                             (false, None) => true,
+                            (false, Some(_)) if fc.lang == Lang::Go => false,
                             // A constructor (`CounterCubit()`) is called
                             // bare from anywhere.
                             (false, Some(o))
@@ -12831,6 +12907,11 @@ fn receiver_of(
         // on the error union type `!tag_filter`: the negation's, of the call
         // on `tag_filter`.
         Lang::Zig => receiver.trim_start_matches('!').trim_start(),
+        // Go's value in parentheses (`(YAML{data}).WriteContentType(w)`):
+        // the value's.
+        Lang::Go if receiver.starts_with('(') && balanced_call(receiver) => {
+            receiver[1..receiver.len() - 1].trim()
+        }
         _ => receiver,
     };
     // Ruby's class by its path (`GithubFetcher::Issue.new(…)`): that class.
@@ -13216,7 +13297,22 @@ fn receiver_of(
             return Some(Receiver::Declared(format!("{THROUGH}{ty}|{path}")));
         }
     }
+    // A Ruby instance variable the file assigns a class's instance alone
+    // (`@job = SendDailyTriageEmailJob.new` in `setup`, then `@job
+    // .perform(…)` in a test): of that class.
+    if lang == Lang::Ruby
+        && let Some(ty) = ruby_ivar_class(src, receiver)
+    {
+        return Some(Receiver::Declared(ty));
+    }
     if !is_plain_name(receiver) {
+        // Go's value of a composite literal (`YAML{data}`, `&Cart{}`): of
+        // the type it names, exactly.
+        if lang == Lang::Go
+            && let Some(ty) = constructed_type(receiver, lang)
+        {
+            return Some(Receiver::Type(ty));
+        }
         // A chain on a value just built: `IO.pure(1).flatMap(…)`,
         // `new Cart().add(…)`, `Cart(items).total()`.
         if has_inheritance(lang) && lang != Lang::Go {
@@ -13248,6 +13344,21 @@ fn receiver_of(
             && receiver[..open].split("::").all(is_plain_name)
         {
             let name = receiver[..open].rsplit("::").next().unwrap_or("");
+            return Some(Receiver::Declared(format!("{RETURNED}{name}")));
+        }
+        // A function's own call, bare (`proc("bash").call(…)`,
+        // `box(key).encrypt(…)`): what the function returns, or the class
+        // of its name it builds — a class named in lower case too, Scala's
+        // `case class proc`.
+        if matches!(
+            lang,
+            Lang::Java | Lang::Kotlin | Lang::Scala | Lang::CSharp | Lang::Dart
+        ) && let Some(open) = receiver.find('(')
+            && receiver.ends_with(')')
+            && balanced_call(&receiver[open..])
+            && is_plain_name(receiver[..open].trim_end())
+        {
+            let name = receiver[..open].trim_end();
             return Some(Receiver::Declared(format!("{RETURNED}{name}")));
         }
         // A Ruby method's own call (`email_decider(user).skip?(…)`,
@@ -15507,6 +15618,57 @@ fn go_package_call(ty: &str) -> Option<(&str, &str)> {
         .strip_prefix('@')?
         .split_once('#')?;
     (is_plain_name(package) && is_plain_name(function)).then_some((package, function))
+}
+
+/// The class a Ruby instance variable (`@job`) holds, where every
+/// assignment of it in `src` is one class's `new` (`@job =
+/// SendDailyTriageEmailJob.new`, `@cart ||= Shop::Cart.new(items)`), and
+/// there is at least one — never a factory's passed a class
+/// (`Sinatra.new(Sinatra::Base)`, which builds a subclass of it).
+fn ruby_ivar_class(src: &str, ivar: &str) -> Option<String> {
+    let name = ivar.strip_prefix('@')?;
+    if name.starts_with('@') || !is_plain_name(name) {
+        return None;
+    }
+    let mut class: Option<&str> = None;
+    for (at, _) in src.match_indices(ivar) {
+        // (Not `@@job`, `@jobs`, `x.@job`.)
+        if src[..at].ends_with(|c: char| c == '@' || c == '.' || c == '_' || c.is_alphanumeric()) {
+            continue;
+        }
+        let rest = &src[at + ivar.len()..];
+        if rest.starts_with(|c: char| c == '_' || c.is_alphanumeric()) {
+            continue;
+        }
+        let rest = rest.trim_start_matches([' ', '\t']);
+        let rhs = match rest.strip_prefix("||=").or_else(|| {
+            rest.strip_prefix('=')
+                .filter(|r| !r.starts_with(['=', '~', '>']))
+        }) {
+            Some(rhs) => rhs.trim_start_matches([' ', '\t']),
+            None => continue,
+        };
+        let path_len = rhs
+            .find(|c: char| !(c == '_' || c == ':' || c.is_alphanumeric()))
+            .unwrap_or(rhs.len());
+        let (path, after) = rhs.split_at(path_len);
+        let path = path.trim_start_matches("::");
+        let built = after.starts_with(".new")
+            && !after[".new".len()..].starts_with(|c: char| c == '_' || c.is_alphanumeric())
+            && path
+                .split("::")
+                .all(|p| p.starts_with(char::is_uppercase) && is_plain_name(p))
+            // (Not a factory passed a class, `Sinatra.new(Sinatra::Base)`,
+            // `Class.new(Base)`: what it builds is that class's subclass.)
+            && !after[".new".len()..]
+                .strip_prefix('(')
+                .is_some_and(|args| args.trim_start().starts_with(char::is_uppercase));
+        if !built || class.is_some_and(|c| c != path) {
+            return None;
+        }
+        class = Some(path);
+    }
+    class.map(str::to_string)
 }
 
 /// [`returned_call`]'s function alone, its receiver dropped.
@@ -25015,6 +25177,168 @@ function build() {
             "{:?}",
             edges(&g)
         );
+    }
+
+    /// A Go call with no receiver is a function's, never a method's (Go has
+    /// no implicit receiver: `NoRoute(…)` in `ginS` is no `Engine.NoRoute`);
+    /// a value in parentheses (`(YAML{data}).WriteContentType(w)`) is the
+    /// value's. A Scala, Kotlin, Java, C# or Dart function's call is the
+    /// receiver a chain goes on from: `proc("bash").call()` is the `case
+    /// class proc`'s `call`, and `box(key).encrypt(…)`, of a `box` that
+    /// returns a library's `SecretBox`, is no project `encrypt`.
+    #[test]
+    fn a_go_bare_call_is_a_functions_and_a_calls_result_goes_on() {
+        let gin =
+            "package gin\n\ntype Engine struct{}\n\nfunc (engine *Engine) NoRoute(h int) {}\n";
+        let gins = "package ginS\n\nimport \"example.com/gin\"\n\nfunc engine() *gin.Engine { return nil }\n\nfunc NoRoute(h int) {\n\tengine().NoRoute(h)\n}\n";
+        let gins_test = "package ginS\n\nimport \"testing\"\n\nfunc TestNoRoute(t *testing.T) {\n\tNoRoute(1)\n}\n";
+        let render = "package render\n\ntype YAML struct{ Data any }\n\nfunc (r YAML) WriteContentType(w int) {}\n\ntype JSON struct{ Data any }\n\nfunc (r JSON) WriteContentType(w int) {}\n\nfunc TestRenderYAML(data any) {\n\t(YAML{data}).WriteContentType(1)\n}\n";
+        let ops = "package os\n\ncase class proc(command: String*) {\n  def call(env: Map[String, String] = null): Int = 0\n}\n\ncase class ProcGroup(commands: Seq[proc]) {\n  def call(env: Map[String, String] = null): Int = 0\n}\n";
+        let tests = "package os\n\nobject SubProcessTests {\n  def stress(): Int = {\n    proc(\"bash\", \"-c\").call(env = Map(\"A\" -> \"1\"))\n  }\n}\n";
+        let service = "package services\n\nclass EncryptionService {\n  private def box(secretKey: String): SecretBox = new SecretBox(secretKey)\n\n  def encrypt(rawData: Array[Byte]): String = {\n    val cipher = box(\"k\").encrypt(rawData, rawData)\n    \"\"\n  }\n}\n";
+        let g = graph(&[
+            ("/p/gin.go", gin),
+            ("/p/ginS/gins.go", gins),
+            ("/p/ginS/gins_test.go", gins_test),
+            ("/p/render/render.go", render),
+            ("/p/os/ProcessOps.scala", ops),
+            ("/p/os/SubProcessTests.scala", tests),
+            ("/p/services/EncryptionService.scala", service),
+        ]);
+        let reached = |file: &str, function: &str| -> Vec<String> {
+            let id = g.id_of(Path::new(file), function).unwrap();
+            let mut out: Vec<String> = g
+                .callees_of(id)
+                .iter()
+                .map(|&c| format!("{}:{}", g.node(c).file.display(), g.node(c).line))
+                .collect();
+            out.sort();
+            out
+        };
+        assert_eq!(
+            reached("/p/ginS/gins_test.go", "TestNoRoute"),
+            ["/p/ginS/gins.go:7"],
+            "{:?}",
+            edges(&g)
+        );
+        // (`engine().NoRoute(h)`: a method's, never the function's own.)
+        assert!(
+            !reached("/p/ginS/gins.go", "NoRoute").contains(&"/p/ginS/gins.go:7".to_string()),
+            "{:?}",
+            edges(&g)
+        );
+        assert_eq!(
+            reached("/p/render/render.go", "TestRenderYAML"),
+            ["/p/render/render.go:5"],
+            "{:?}",
+            edges(&g)
+        );
+        assert_eq!(
+            reached("/p/os/SubProcessTests.scala", "stress"),
+            ["/p/os/ProcessOps.scala:4"],
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            !reached("/p/services/EncryptionService.scala", "encrypt")
+                .contains(&"/p/services/EncryptionService.scala:6".to_string()),
+            "{:?}",
+            edges(&g)
+        );
+    }
+
+    /// A Ruby instance variable the file assigns one class's instance alone
+    /// (`@job = SendDailyTriageEmailJob.new` in `setup`) is of that class in
+    /// every method: `@job.perform(@user)` in a test is that job's
+    /// `perform`, no other job's. One assigned anything else too is of no
+    /// type known, and so is a factory's value: a module's `new`
+    /// (`Sinatra.new { … }`), or one passed a class (`Sinatra.new(Base)`).
+    #[test]
+    fn a_ruby_instance_variable_of_one_class_is_that_classs() {
+        let jobs = "class SendDailyTriageEmailJob < ApplicationJob\n  def perform(user)\n  end\nend\n\nclass PopulateDocsJob < ApplicationJob\n  def perform(repo)\n  end\nend\n\nmodule Sinatra\n  def self.new(base = nil, &block)\n  end\n\n  def perform(x)\n  end\n\n  class Response < Rack::Response\n  end\n\n  module Helpers\n    def body\n    end\n  end\nend\n";
+        let test = "require \"test_helper\"\n\nclass SendDailyTriageEmailJobTest < ActiveJob::TestCase\n  setup do\n    @job = SendDailyTriageEmailJob.new\n  end\n\n  test \"sends\" do\n    @job.perform(@user)\n  end\n\n  def other\n    @thing = PopulateDocsJob.new\n    @thing = nil\n    @thing.perform(1)\n  end\n\n  def build\n    @base = Sinatra.new(Sinatra::Base)\n    @app = Sinatra.new { get(\"/\") }\n  end\n\n  def factory\n    @base.perform(1)\n    @app.perform(2)\n  end\n\n  def respond\n    @response = Sinatra::Response.new([], 200)\n  end\n\n  def read\n    @response.body\n  end\nend\n";
+        let g = graph(&[
+            ("/p/app/jobs/jobs.rb", jobs),
+            ("/p/test/jobs/send_daily_triage_email_job_test.rb", test),
+        ]);
+        let calls = FileCalls::read(
+            Path::new("/p/test/jobs/send_daily_triage_email_job_test.rb"),
+            test,
+        )
+        .unwrap()
+        .calls;
+        let perform = calls
+            .iter()
+            .find(|c| c.callee == "perform" && c.line == 9)
+            .unwrap();
+        assert_eq!(
+            perform.receiver,
+            Some(Receiver::Declared("SendDailyTriageEmailJob".into()))
+        );
+        let other = calls
+            .iter()
+            .find(|c| c.callee == "perform" && c.line == 15)
+            .unwrap();
+        assert_eq!(other.receiver, None);
+        // (`Sinatra.new(Sinatra::Base)`: a factory's subclass of the class
+        // passed, no `Sinatra`.)
+        let built = calls
+            .iter()
+            .find(|c| c.callee == "perform" && c.line == 24)
+            .unwrap();
+        assert_eq!(built.receiver, None);
+        // (One `perform` of the two in the file: the job's.)
+        let performs = edges(&g)
+            .into_iter()
+            .filter(|(from, to)| from.ends_with(":sends") && to.ends_with(":perform"))
+            .count();
+        assert_eq!(performs, 1, "{:?}", edges(&g));
+        // (A module's `new`, `Sinatra.new { … }`, makes none of its
+        // instances: `@app.perform(2)` is no `Sinatra#perform`.)
+        let factory = edges(&g)
+            .into_iter()
+            .filter(|(from, to)| from.ends_with(":factory") && to.ends_with(":perform"))
+            .count();
+        assert_eq!(factory, 0, "{:?}", edges(&g));
+        // (`Sinatra::Response < Rack::Response`, of no `body` of its own:
+        // the library's, no `Helpers#body`.)
+        assert!(
+            !edges(&g)
+                .iter()
+                .any(|(from, to)| from.ends_with(":read") && to.ends_with(":body")),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            has(
+                &g,
+                "/p/test/jobs/send_daily_triage_email_job_test.rb:sends",
+                "/p/app/jobs/jobs.rb:perform"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+    }
+
+    /// A class's member extension (`fun <T> Column<T>.index(…)` in `Table`)
+    /// overloads extensions alone, never the class's own members: `integer("a").index("i")`,
+    /// on the `Column` `integer` returns, is that extension — no `Table.
+    /// index(…)` of the class it is declared in outranks it.
+    #[test]
+    fn a_member_extension_overloads_its_receivers_extensions_alone() {
+        let table = "package core\n\nopen class Column<T>(val name: String)\n\nopen class Table(name: String = \"\") {\n    fun integer(name: String): Column<Int> = Column(name)\n\n    fun index(customIndexName: String? = null, isUnique: Boolean = false, vararg columns: Column<*>) {}\n\n    fun <T> Column<T>.index(customIndexName: String? = null, isUnique: Boolean = false): Column<T> = this\n}\n";
+        let test = "package core\n\nclass IndexTests {\n    fun testDrop() {\n        val t = object : Table(\"t\") {\n            val a = integer(\"a\").index(\"i\")\n        }\n    }\n}\n";
+        let g = graph(&[("/p/core/Table.kt", table), ("/p/core/IndexTests.kt", test)]);
+        let id = g
+            .id_of(Path::new("/p/core/IndexTests.kt"), "testDrop")
+            .unwrap();
+        let lines: Vec<usize> = g
+            .callees_of(id)
+            .iter()
+            .filter(|&&c| g.node(c).name == "index")
+            .map(|&c| g.node(c).line)
+            .collect();
+        assert_eq!(lines, [10], "{:?}", edges(&g));
     }
 
     /// A Zig call negated (`!tag_filter.contains(scope_tag)`, which the
