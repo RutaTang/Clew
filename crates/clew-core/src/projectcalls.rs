@@ -1724,6 +1724,7 @@ fn go_imports(src: &str, fields: &mut HashMap<(usize, String), Option<String>>) 
 /// &Logger{}` of `Logger`; one of no type this can read is none.
 fn go_package_vars(src: &str, package: &str) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
+    let imports = go_import_names(src);
     let mut in_block = false;
     for line in src.lines() {
         let code = line.split("//").next().unwrap_or("").trim_end();
@@ -1774,7 +1775,18 @@ fn go_package_vars(src: &str, package: &str) -> Vec<(String, String, String)> {
                     .all(|c| c == '_' || c == '.' || c.is_alphanumeric()))
             .then(|| ty.to_string())
         });
-        let Some(ty) = literal.or(declared) else {
+        // `jsoniter.ConfigCompatibleWithStandardLibrary`: an imported
+        // package's value, of that package — a library's, whose methods are
+        // none of the project's.
+        let imported = value.filter(|v| {
+            v.split_once('.').is_some_and(|(package, name)| {
+                imports.iter().any(|i| i == package) && is_plain_name(name)
+            })
+        });
+        let Some(ty) = literal
+            .or(declared)
+            .or_else(|| imported.map(str::to_string))
+        else {
             continue;
         };
         for name in names.split(',').map(str::trim) {
@@ -2052,6 +2064,29 @@ fn type_aliases(src: &str, lang: Lang) -> Vec<(String, String)> {
         let alias = match lang {
             Lang::Cpp if line.ends_with(';') => {
                 let line = line.trim_end_matches(';').trim_end();
+                // An alias template's (`template <typename... T> using
+                // format_string = …`): past its parameters.
+                let line = match line.strip_prefix("template") {
+                    Some(rest) if rest.trim_start().starts_with('<') => {
+                        let rest = rest.trim_start();
+                        let mut depth = 0i32;
+                        let end = rest.char_indices().find_map(|(i, c)| {
+                            match c {
+                                '<' => depth += 1,
+                                '>' => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        return Some(i + 1);
+                                    }
+                                }
+                                _ => {}
+                            }
+                            None
+                        });
+                        end.map_or(line, |end| rest[end..].trim_start())
+                    }
+                    _ => line,
+                };
                 if let Some(rest) = line.strip_prefix("using ") {
                     rest.split_once('=')
                 } else if let Some(rest) = line.strip_prefix("typedef ") {
@@ -4735,7 +4770,11 @@ impl ProjectCallGraph {
         // taking another class takes no literal: C++ converts by one
         // constructor at most.
         let converts = |class: &str, arg: &str| -> Option<bool> {
-            let kinds = conversions.get(class)?;
+            // (Or by the class an alias names: `format_string` is `typename
+            // fstring<T...>::t`, which a string literal converts to.)
+            let kinds = conversions
+                .get(class)
+                .or_else(|| alias_of.get(class).and_then(|named| conversions.get(named)))?;
             // (A class's value converts by a constructor taking it, or a
             // library's class — never by one taking a number or a string.)
             let of_class = arg.starts_with('T');
@@ -5131,268 +5170,296 @@ impl ProjectCallGraph {
                 })
             })
         };
-        let fits_arguments = |callee: usize, cs: &CallSite, lang: Lang| -> bool {
-            let Some(arguments) = cs.arguments.as_deref() else {
-                return true;
-            };
-            // (Of a C++ call naming its template's arguments, `<>`: its
-            // template's parameters are not all deduced.)
-            let (deduced, arguments) = match arguments.strip_prefix("<>") {
-                Some(arguments) => (false, arguments),
-                None => (true, arguments),
-            };
-            let original = arguments;
-            // A function's result (`→runtime`): of the type its definitions
-            // agree it returns — or of none this can tell.
-            let resolved: String;
-            let arguments = if arguments.contains(RETURNED) {
-                resolved = arguments
-                    .split(',')
-                    .map(|a| match a.strip_prefix(RETURNED) {
-                        Some(function) => {
-                            let mut found: Vec<usize> = defs
-                                .named
-                                .get(function)
-                                .into_iter()
-                                .flat_map(|named| named.all.iter().copied())
-                                .collect();
-                            // (Called as a free function, `fmt::arg("x", v)`:
-                            // the free ones of the name — no class's `arg(int
-                            // id)` member.)
-                            if found.iter().any(|&i| owner[i].is_none()) {
-                                found.retain(|&i| owner[i].is_none());
-                            }
-                            // (A catch-all `(...)` stands in for a library's
-                            // function of the name — fmt's `gmtime_r(...) ->
-                            // null<>` for the C library's: what it returns
-                            // says nothing.)
-                            if found.iter().any(|&i| node_parameters[i] == Some("v")) {
-                                return "?".to_string();
-                            }
-                            let mut types = found.iter().map(|&i| node_returns[i].as_deref());
-                            match types.next().flatten() {
-                                Some(first) if types.all(|t| t == Some(first)) => {
-                                    type_kind(first, lang)
+        let fits_arguments =
+            |callee: usize, cs: &CallSite, lang: Lang, sees: &dyn Fn(&Path) -> bool| -> bool {
+                let Some(arguments) = cs.arguments.as_deref() else {
+                    return true;
+                };
+                // (Of a C++ call naming its template's arguments, `<>`: its
+                // template's parameters are not all deduced.)
+                let (deduced, arguments) = match arguments.strip_prefix("<>") {
+                    Some(arguments) => (false, arguments),
+                    None => (true, arguments),
+                };
+                let original = arguments;
+                // A function's result (`→runtime`): of the type its definitions
+                // agree it returns — or of none this can tell.
+                let resolved: String;
+                let arguments = if arguments.contains(RETURNED) {
+                    resolved = arguments
+                        .split(',')
+                        .map(|a| match a.strip_prefix(RETURNED) {
+                            Some(function) => {
+                                let mut found: Vec<usize> = defs
+                                    .named
+                                    .get(function)
+                                    .into_iter()
+                                    .flat_map(|named| named.all.iter().copied())
+                                    .collect();
+                                // (Called as a free function, `fmt::arg("x", v)`:
+                                // the free ones of the name — no class's `arg(int
+                                // id)` member.)
+                                if found.iter().any(|&i| owner[i].is_none()) {
+                                    found.retain(|&i| owner[i].is_none());
                                 }
-                                _ => "?".to_string(),
+                                // (A catch-all `(...)` stands in for a library's
+                                // function of the name — fmt's `gmtime_r(...) ->
+                                // null<>` for the C library's: what it returns
+                                // says nothing.)
+                                if found.iter().any(|&i| node_parameters[i] == Some("v")) {
+                                    return "?".to_string();
+                                }
+                                let mut types = found.iter().map(|&i| node_returns[i].as_deref());
+                                match types.next().flatten() {
+                                    Some(first) if types.all(|t| t == Some(first)) => {
+                                        type_kind(first, lang)
+                                    }
+                                    _ => "?".to_string(),
+                                }
                             }
-                        }
-                        None => a.to_string(),
+                            None => a.to_string(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    resolved.as_str()
+                } else {
+                    arguments
+                };
+                // (A function's result says which overloads it fits, and which
+                // is nearest only by its class exactly — `named_arg<T, Char>` is
+                // `emplace_arg(const named_arg<T, Char>&)`'s before a template's
+                // `const T&`; ranked by nothing nearer, `!`, as a template's
+                // `const S&` is no nearer than the `wformat_string` it converts
+                // to.)
+                let ranking: String = original
+                    .split(',')
+                    .zip(arguments.split(','))
+                    .map(|(a, kind)| match a.starts_with(RETURNED) {
+                        true => format!("!{kind}"),
+                        false => a.to_string(),
                     })
                     .collect::<Vec<_>>()
                     .join(",");
-                resolved.as_str()
-            } else {
-                arguments
-            };
-            // (A function's result says which overloads it fits, and which
-            // is nearest only by its class exactly — `named_arg<T, Char>` is
-            // `emplace_arg(const named_arg<T, Char>&)`'s before a template's
-            // `const T&`; ranked by nothing nearer, `!`, as a template's
-            // `const S&` is no nearer than the `wformat_string` it converts
-            // to.)
-            let ranking: String = original
-                .split(',')
-                .zip(arguments.split(','))
-                .map(|(a, kind)| match a.starts_with(RETURNED) {
-                    true => format!("!{kind}"),
-                    false => a.to_string(),
-                })
-                .collect::<Vec<_>>()
-                .join(",");
-            let named = arguments.contains('=');
-            if node_parameters[callee].is_none() && !named {
-                return true;
-            }
-            let fits = |i: usize| fits_kinds(i, arguments, lang);
-            let file = owner[callee]
-                .is_none()
-                .then_some(nodes[callee].file.as_path());
-            let name = nodes[callee].name.as_str();
-            let mut family: Vec<usize> = overloads
-                .get(&(name, owner[callee], file))
-                .cloned()
-                .unwrap_or_default();
-            // An override's overloads are its bases' too: a subclass's
-            // `value(String?)` beside its base's `value(Long)`.
-            if let Some(own) = owner[callee] {
-                let own = own.rsplit(['.', ':']).next().unwrap_or(own);
-                let mut level: Vec<&str> = vec![own];
-                let mut seen: HashSet<&str> = HashSet::from([own]);
-                for _ in 0..12 {
-                    level = level
-                        .iter()
-                        .flat_map(|t| bases_of.get(t))
-                        .flatten()
-                        .copied()
-                        .filter(|b| seen.insert(b))
-                        .collect();
-                    if level.is_empty() {
-                        break;
-                    }
-                    for base in &level {
-                        family.extend(
-                            overloads
-                                .get(&(name, Some(*base), None))
-                                .into_iter()
-                                .flatten(),
-                        );
+                let named = arguments.contains('=');
+                if node_parameters[callee].is_none() && !named {
+                    return true;
+                }
+                let fits = |i: usize| fits_kinds(i, arguments, lang);
+                let file = owner[callee]
+                    .is_none()
+                    .then_some(nodes[callee].file.as_path());
+                let name = nodes[callee].name.as_str();
+                let mut family: Vec<usize> = overloads
+                    .get(&(name, owner[callee], file))
+                    .cloned()
+                    .unwrap_or_default();
+                // A C++ free function's overloads are its namespace's that the
+                // call sees, whichever header declares each: `fmt::format(text_style, …)` in
+                // `color.h` beside `format(format_string<T...>, …)` in `core.h`.
+                if lang == Lang::Cpp && owner[callee].is_none() {
+                    let namespace =
+                        |i: usize| node_namespace.get(&(nodes[i].file.as_path(), nodes[i].line));
+                    let own = namespace(callee);
+                    family.extend(
+                        defs.named
+                            .get(logical_name(name, Some(lang)))
+                            .into_iter()
+                            .flat_map(|named| named.all.iter().copied())
+                            .filter(|&i| {
+                                i != callee
+                                && owner[i].is_none()
+                                && node_parameters[i].is_some()
+                                && is_header(&nodes[i].file)
+                                && nodes[i].file != nodes[callee].file
+                                && namespace(i) == own
+                                // (One the call sees: an overload of a header
+                                // it includes none of takes no part.)
+                                && sees(&nodes[i].file)
+                            }),
+                    );
+                }
+                // An override's overloads are its bases' too: a subclass's
+                // `value(String?)` beside its base's `value(Long)`.
+                if let Some(own) = owner[callee] {
+                    let own = own.rsplit(['.', ':']).next().unwrap_or(own);
+                    let mut level: Vec<&str> = vec![own];
+                    let mut seen: HashSet<&str> = HashSet::from([own]);
+                    for _ in 0..12 {
+                        level = level
+                            .iter()
+                            .flat_map(|t| bases_of.get(t))
+                            .flatten()
+                            .copied()
+                            .filter(|b| seen.insert(b))
+                            .collect();
+                        if level.is_empty() {
+                            break;
+                        }
+                        for base in &level {
+                            family.extend(
+                                overloads
+                                    .get(&(name, Some(*base), None))
+                                    .into_iter()
+                                    .flatten(),
+                            );
+                        }
                     }
                 }
-            }
-            // (An extension called on a value of a type known — `fun <T>
-            // Column<T>.index(…)`, a member of `Table`, on `integer("a")`'s
-            // `Column` — ranks among the other extensions and that type's
-            // own members, never another class's: `Table`'s `index` takes no
-            // `Column`.)
-            if extension_nodes.contains(&callee)
-                && let Some(Receiver::Type(t) | Receiver::Declared(t)) = &cs.receiver
-            {
-                let t = t.rsplit(['.', ':']).next().unwrap_or(t);
-                let t = t.split('<').next().unwrap_or(t);
-                family.retain(|&i| {
-                    extension_nodes.contains(&i)
-                        || owner[i].is_some_and(|o| {
-                            let o = o.rsplit(['.', ':']).next().unwrap_or(o);
-                            o == t || descends(t, o)
-                        })
-                });
-            }
-            let facts = &facts;
-            let owner = &owner;
-            let family = &family;
-            let others = || {
-                family
-                    .iter()
-                    .copied()
-                    .filter(move |&i| i != callee && facts[i].takes_call(cs, lang, owner[i]))
-            };
-            if fits(callee) {
-                // The most specific of the overloads that fit, by what the
-                // arguments of a known class are passed as: the class itself
-                // (`sleep(time)` with `time: FiniteDuration` is
-                // `sleep(FiniteDuration)`, not `sleep(Duration)`), then a
-                // class it extends or implements, or a type parameter —
-                // before `Object` or a class this knows nothing of
-                // (`Send(ping)` is `Send(IRequest<T>)`, not `Send(object)`).
-                // (A literal, in the JVM languages and C#: the overload of its
-                // own kind before one it boxes or widens to — `value(1.0)` is
-                // `value(Double)`, not `value(Number?)`.)
-                // (A C++ argument ranks only where every overload that fits
-                // has a parameter of a kind known there — one a template's
-                // `const Char*`, its `enable_if`'s, or one of a template
-                // whose arguments the call names, may be the exact match —
-                // and none has one of a kind unknown anywhere: a template
-                // its `decltype` may take out of the overloads leaves the
-                // others to the call (gmock's `UnpackStructImpl(t, seq, 0)`,
-                // its `int` overload before the `char` ones it falls back to).)
-                let known: Vec<bool> = match lang {
-                    Lang::Cpp => {
-                        let rivals: Vec<usize> = std::iter::once(callee)
-                            .chain(others().filter(|&i| fits(i)))
-                            .collect();
-                        let plain = |p: &str| {
-                            matches!(p, "s" | "w" | "p" | "i" | "f" | "b" | "c")
-                                || (p == "g" && deduced)
-                                || (p.starts_with('T') && p.len() > 1)
-                        };
-                        let sure = rivals.iter().all(|&i| {
-                            node_parameters[i].is_some_and(|params| {
-                                params.split(',').all(|p| plain(p) || variadic(p))
+                // (An extension called on a value of a type known — `fun <T>
+                // Column<T>.index(…)`, a member of `Table`, on `integer("a")`'s
+                // `Column` — ranks among the other extensions and that type's
+                // own members, never another class's: `Table`'s `index` takes no
+                // `Column`.)
+                if extension_nodes.contains(&callee)
+                    && let Some(Receiver::Type(t) | Receiver::Declared(t)) = &cs.receiver
+                {
+                    let t = t.rsplit(['.', ':']).next().unwrap_or(t);
+                    let t = t.split('<').next().unwrap_or(t);
+                    family.retain(|&i| {
+                        extension_nodes.contains(&i)
+                            || owner[i].is_some_and(|o| {
+                                let o = o.rsplit(['.', ':']).next().unwrap_or(o);
+                                o == t || descends(t, o)
                             })
-                        });
-                        (0..arguments.split(',').count())
-                            .map(|at| {
-                                sure && rivals.iter().all(|&i| {
-                                    node_parameters[i].is_some_and(|params| {
-                                        params.split(',').nth(at).is_none_or(plain)
+                    });
+                }
+                let facts = &facts;
+                let owner = &owner;
+                let family = &family;
+                let others = || {
+                    family
+                        .iter()
+                        .copied()
+                        .filter(move |&i| i != callee && facts[i].takes_call(cs, lang, owner[i]))
+                };
+                if fits(callee) {
+                    // The most specific of the overloads that fit, by what the
+                    // arguments of a known class are passed as: the class itself
+                    // (`sleep(time)` with `time: FiniteDuration` is
+                    // `sleep(FiniteDuration)`, not `sleep(Duration)`), then a
+                    // class it extends or implements, or a type parameter —
+                    // before `Object` or a class this knows nothing of
+                    // (`Send(ping)` is `Send(IRequest<T>)`, not `Send(object)`).
+                    // (A literal, in the JVM languages and C#: the overload of its
+                    // own kind before one it boxes or widens to — `value(1.0)` is
+                    // `value(Double)`, not `value(Number?)`.)
+                    // (A C++ argument ranks only where every overload that fits
+                    // has a parameter of a kind known there — one a template's
+                    // `const Char*`, its `enable_if`'s, or one of a template
+                    // whose arguments the call names, may be the exact match —
+                    // and none has one of a kind unknown anywhere: a template
+                    // its `decltype` may take out of the overloads leaves the
+                    // others to the call (gmock's `UnpackStructImpl(t, seq, 0)`,
+                    // its `int` overload before the `char` ones it falls back to).)
+                    let known: Vec<bool> = match lang {
+                        Lang::Cpp => {
+                            let rivals: Vec<usize> = std::iter::once(callee)
+                                .chain(others().filter(|&i| fits(i)))
+                                .collect();
+                            let plain = |p: &str| {
+                                matches!(p, "s" | "w" | "p" | "i" | "f" | "b" | "c")
+                                    || (p == "g" && deduced)
+                                    || (p.starts_with('T') && p.len() > 1)
+                            };
+                            let sure = rivals.iter().all(|&i| {
+                                node_parameters[i].is_some_and(|params| {
+                                    params.split(',').all(|p| plain(p) || variadic(p))
+                                })
+                            });
+                            (0..arguments.split(',').count())
+                                .map(|at| {
+                                    sure && rivals.iter().all(|&i| {
+                                        node_parameters[i].is_some_and(|params| {
+                                            params.split(',').nth(at).is_none_or(plain)
+                                        })
                                     })
                                 })
-                            })
-                            .collect()
-                    }
-                    _ => Vec::new(),
-                };
-                let literal_rank = |params: Option<&str>| -> usize {
-                    if lang == Lang::Cpp {
-                        return params.map_or(0, |params| {
+                                .collect()
+                        }
+                        _ => Vec::new(),
+                    };
+                    let literal_rank = |params: Option<&str>| -> usize {
+                        if lang == Lang::Cpp {
+                            return params.map_or(0, |params| {
+                                arguments
+                                    .split(',')
+                                    .zip(params.split(','))
+                                    .zip(&known)
+                                    .filter(|(_, known)| **known)
+                                    .map(|((a, p), _)| cpp_literal_rank(a, p))
+                                    .sum()
+                            });
+                        }
+                        if !matches!(lang, Lang::Java | Lang::Kotlin | Lang::Scala | Lang::CSharp) {
+                            return 0;
+                        }
+                        params.map_or(0, |params| {
                             arguments
                                 .split(',')
                                 .zip(params.split(','))
-                                .zip(&known)
-                                .filter(|(_, known)| **known)
-                                .map(|((a, p), _)| cpp_literal_rank(a, p))
-                                .sum()
-                        });
-                    }
-                    if !matches!(lang, Lang::Java | Lang::Kotlin | Lang::Scala | Lang::CSharp) {
-                        return 0;
-                    }
-                    params.map_or(0, |params| {
-                        arguments
-                            .split(',')
-                            .zip(params.split(','))
-                            .filter(|(a, _)| matches!(*a, "s" | "i" | "0" | "f" | "b" | "c"))
-                            .map(|(a, p)| {
-                                let p = p.trim_end_matches('?');
-                                usize::from(p == a || (a == "0" && p == "i")) * 2
-                            })
-                            .sum()
-                    })
-                };
-                let rank_of = |params: Option<&str>| -> usize {
-                    literal_rank(params)
-                        + params.map_or(0, |params| {
-                            ranking
-                                .split(',')
-                                .zip(params.split(','))
-                                .filter(|(a, _)| {
-                                    let a = a.trim_start_matches('!');
-                                    (a.starts_with('T') || a.starts_with('G')) && !a.contains('=')
-                                })
+                                .filter(|(a, _)| matches!(*a, "s" | "i" | "0" | "f" | "b" | "c"))
                                 .map(|(a, p)| {
-                                    // (A function's result: by its class
-                                    // exactly, or not at all.)
-                                    let (a, result) = match a.strip_prefix('!') {
-                                        Some(a) => (a, true),
-                                        None => (a, false),
-                                    };
-                                    // (A C++ template's own type parameter
-                                    // ranks as its name.)
-                                    let a = match a.strip_prefix('G') {
-                                        Some(name) => format!("T{name}"),
-                                        None => a.to_string(),
-                                    };
-                                    let a = a.as_str();
-                                    // (A nullable mark trimmed, a type parameter's
-                                    // `?` is nothing.)
-                                    let (a, p) = (a.trim_end_matches('?'), p.trim_end_matches('?'));
-                                    // (C#'s cast to `IRequest` says it is no
-                                    // `IRequest<T>`: `0.)
-                                    let (a, plain) = match a.strip_suffix("`0") {
-                                        Some(a) => (a, true),
-                                        None => (a, false),
-                                    };
-                                    let either = lang == Lang::CSharp
-                                        && !plain
-                                        && !a.contains('`')
-                                        && generic_named.contains(&a[1..])
-                                        && without_arity(p) == a;
-                                    // (Or the one an alias of the other:
-                                    // `memory_buffer` is `basic_memory_buffer`;
-                                    // two aliases of one template, of other
-                                    // arguments — `string_view_t`,
-                                    // `wstring_view_t` — two types.)
-                                    let same = a == p
-                                        || p.strip_prefix('T').is_some_and(|class| {
-                                            unaliased(&alias_of, &a[1..]) == class
-                                                || unaliased(&alias_of, class) == &a[1..]
-                                        });
-                                    if same && !either {
-                                        2
-                                    } else if result {
-                                        0
-                                    } else if either
+                                    let p = p.trim_end_matches('?');
+                                    usize::from(p == a || (a == "0" && p == "i")) * 2
+                                })
+                                .sum()
+                        })
+                    };
+                    let rank_of = |params: Option<&str>| -> usize {
+                        literal_rank(params)
+                            + params.map_or(0, |params| {
+                                ranking
+                                    .split(',')
+                                    .zip(params.split(','))
+                                    .filter(|(a, _)| {
+                                        let a = a.trim_start_matches('!');
+                                        (a.starts_with('T') || a.starts_with('G'))
+                                            && !a.contains('=')
+                                    })
+                                    .map(|(a, p)| {
+                                        // (A function's result: by its class
+                                        // exactly, or not at all.)
+                                        let (a, result) = match a.strip_prefix('!') {
+                                            Some(a) => (a, true),
+                                            None => (a, false),
+                                        };
+                                        // (A C++ template's own type parameter
+                                        // ranks as its name.)
+                                        let a = match a.strip_prefix('G') {
+                                            Some(name) => format!("T{name}"),
+                                            None => a.to_string(),
+                                        };
+                                        let a = a.as_str();
+                                        // (A nullable mark trimmed, a type parameter's
+                                        // `?` is nothing.)
+                                        let (a, p) =
+                                            (a.trim_end_matches('?'), p.trim_end_matches('?'));
+                                        // (C#'s cast to `IRequest` says it is no
+                                        // `IRequest<T>`: `0.)
+                                        let (a, plain) = match a.strip_suffix("`0") {
+                                            Some(a) => (a, true),
+                                            None => (a, false),
+                                        };
+                                        let either = lang == Lang::CSharp
+                                            && !plain
+                                            && !a.contains('`')
+                                            && generic_named.contains(&a[1..])
+                                            && without_arity(p) == a;
+                                        // (Or the one an alias of the other:
+                                        // `memory_buffer` is `basic_memory_buffer`;
+                                        // two aliases of one template, of other
+                                        // arguments — `string_view_t`,
+                                        // `wstring_view_t` — two types.)
+                                        let same = a == p
+                                            || p.strip_prefix('T').is_some_and(|class| {
+                                                unaliased(&alias_of, &a[1..]) == class
+                                                    || unaliased(&alias_of, class) == &a[1..]
+                                            });
+                                        if same && !either {
+                                            2
+                                        } else if result {
+                                            0
+                                        } else if either
                                     || p.is_empty()
                                     // (A C++ template's parameter, bare
                                     // (`g`) or one its `enable_if`
@@ -5401,115 +5468,115 @@ impl ProjectCallGraph {
                                     || p.starts_with('K')
                                     || p.strip_prefix('T')
                                         .is_some_and(|class| descends_exactly(&a[1..], class))
-                                    {
-                                        1
-                                    } else {
-                                        0
-                                    }
-                                })
-                                .sum()
-                        })
-                };
-                let rank = |i: usize| rank_of(node_parameters[i]);
-                let own = rank(callee);
-                // A Kotlin secondary constructor's class's primary one, of no
-                // node of its own: the call is the primary's where that takes
-                // its arguments better, or as well as a secondary of a
-                // `vararg` alone — `SizedCollection(list)` is `(delegate:
-                // Collection<T>)`'s, no `constructor(vararg values: T)`'s
-                // (Kotlin's choice of a vararg's last).
-                if lang == Lang::Kotlin
-                    && !named
-                    && !arguments.contains('^')
-                    && let Some(primary) = node_primary[callee]
-                {
-                    let kinds: Vec<&str> = match primary.is_empty() {
-                        true => Vec::new(),
-                        false => primary.split(',').collect(),
-                    };
-                    let given: Vec<&str> = arguments.split(',').collect();
-                    let takes = kinds.iter().any(|k| variadic(k)) || given.len() <= kinds.len();
-                    let fits_primary = takes
-                        && given.iter().enumerate().all(|(at, a)| {
-                            kinds.get(at).is_none_or(|p| {
-                                passes(
-                                    a,
-                                    p,
-                                    lang,
-                                    &declared,
-                                    &descends_exactly,
-                                    &converts,
-                                    &reaches_library,
-                                )
+                                        {
+                                            1
+                                        } else {
+                                            0
+                                        }
+                                    })
+                                    .sum()
                             })
-                        });
-                    // (On a tie, only against a secondary of nothing but a
-                    // `vararg`: an argument of no type known may be the
-                    // primary's as well as a secondary's first parameter's,
-                    // `PrimaryKey(id)` with `id` a `Column`.)
-                    let rival = rank_of(Some(primary));
-                    if fits_primary
-                        && (rival > own
-                            || (rival == own && node_parameters[callee].is_some_and(variadic)))
+                    };
+                    let rank = |i: usize| rank_of(node_parameters[i]);
+                    let own = rank(callee);
+                    // A Kotlin secondary constructor's class's primary one, of no
+                    // node of its own: the call is the primary's where that takes
+                    // its arguments better, or as well as a secondary of a
+                    // `vararg` alone — `SizedCollection(list)` is `(delegate:
+                    // Collection<T>)`'s, no `constructor(vararg values: T)`'s
+                    // (Kotlin's choice of a vararg's last).
+                    if lang == Lang::Kotlin
+                        && !named
+                        && !arguments.contains('^')
+                        && let Some(primary) = node_primary[callee]
+                    {
+                        let kinds: Vec<&str> = match primary.is_empty() {
+                            true => Vec::new(),
+                            false => primary.split(',').collect(),
+                        };
+                        let given: Vec<&str> = arguments.split(',').collect();
+                        let takes = kinds.iter().any(|k| variadic(k)) || given.len() <= kinds.len();
+                        let fits_primary = takes
+                            && given.iter().enumerate().all(|(at, a)| {
+                                kinds.get(at).is_none_or(|p| {
+                                    passes(
+                                        a,
+                                        p,
+                                        lang,
+                                        &declared,
+                                        &descends_exactly,
+                                        &converts,
+                                        &reaches_library,
+                                    )
+                                })
+                            });
+                        // (On a tie, only against a secondary of nothing but a
+                        // `vararg`: an argument of no type known may be the
+                        // primary's as well as a secondary's first parameter's,
+                        // `PrimaryKey(id)` with `id` a `Column`.)
+                        let rival = rank_of(Some(primary));
+                        if fits_primary
+                            && (rival > own
+                                || (rival == own && node_parameters[callee].is_some_and(variadic)))
+                        {
+                            return false;
+                        }
+                    }
+                    // Of overloads that fit, Kotlin, Java, Scala and C# take one
+                    // that spreads nothing before one whose variadic parameter
+                    // takes the argument (`adapter(type, annotationTypes[0])` is
+                    // `adapter(Type, Class)`, no `adapter(Type, vararg Class)`)
+                    // — the plain one's parameter there of the variadic one's
+                    // element kind.
+                    if matches!(lang, Lang::Kotlin | Lang::Java | Lang::Scala | Lang::CSharp)
+                        && !named
+                        && let Some(params) = node_parameters[callee]
+                        && let Some((at, element)) = params
+                            .split(',')
+                            .enumerate()
+                            .find_map(|(i, k)| k.strip_prefix("v:").map(|e| (i, e)))
+                        && arguments.split(',').count() == at + 1
+                        && others().filter(|&i| fits(i)).any(|i| {
+                            node_parameters[i].is_some_and(|p| {
+                                let kinds: Vec<&str> = p.split(',').collect();
+                                kinds.len() == at + 1
+                                    && !kinds.iter().any(|k| variadic(k))
+                                    && kinds[at] == element
+                            })
+                        })
                     {
                         return false;
                     }
-                }
-                // Of overloads that fit, Kotlin, Java, Scala and C# take one
-                // that spreads nothing before one whose variadic parameter
-                // takes the argument (`adapter(type, annotationTypes[0])` is
-                // `adapter(Type, Class)`, no `adapter(Type, vararg Class)`)
-                // — the plain one's parameter there of the variadic one's
-                // element kind.
-                if matches!(lang, Lang::Kotlin | Lang::Java | Lang::Scala | Lang::CSharp)
-                    && !named
-                    && let Some(params) = node_parameters[callee]
-                    && let Some((at, element)) = params
-                        .split(',')
-                        .enumerate()
-                        .find_map(|(i, k)| k.strip_prefix("v:").map(|e| (i, e)))
-                    && arguments.split(',').count() == at + 1
-                    && others().filter(|&i| fits(i)).any(|i| {
-                        node_parameters[i].is_some_and(|p| {
-                            let kinds: Vec<&str> = p.split(',').collect();
-                            kinds.len() == at + 1
-                                && !kinds.iter().any(|k| variadic(k))
-                                && kinds[at] == element
+                    // Of overloads that fit alike, Kotlin and C# take one that
+                    // needs no default value (`vector(name, dimensions)` before
+                    // `vector<T>(name, dimensions, format = null)`) — where every
+                    // argument's kind is known, so that both do fit.
+                    let count = arguments.split(',').count();
+                    let defaulted = |i: usize| {
+                        node_parameters[i].is_some_and(|params| {
+                            !params.split(',').any(variadic) && params.split(',').count() > count
                         })
-                    })
-                {
-                    return false;
+                    };
+                    let prefers_exact = matches!(lang, Lang::Kotlin | Lang::CSharp)
+                        && !arguments.split(',').any(|a| {
+                            let a = a.split_once('=').map_or(a, |(_, kind)| kind);
+                            a.trim_end_matches('?').is_empty() || a == "?"
+                        })
+                        && defaulted(callee);
+                    // (One of no default needed is an overload of its own file's
+                    // class: a twin's elsewhere, jdbc's `EnumTable.
+                    // initEnumColumn(sql)` beside r2dbc's of defaults, is none.)
+                    return !others().filter(|&i| fits(i)).any(|i| {
+                        let other = rank(i);
+                        other > own
+                            || (prefers_exact
+                                && other == own
+                                && !defaulted(i)
+                                && nodes[i].file == nodes[callee].file)
+                    });
                 }
-                // Of overloads that fit alike, Kotlin and C# take one that
-                // needs no default value (`vector(name, dimensions)` before
-                // `vector<T>(name, dimensions, format = null)`) — where every
-                // argument's kind is known, so that both do fit.
-                let count = arguments.split(',').count();
-                let defaulted = |i: usize| {
-                    node_parameters[i].is_some_and(|params| {
-                        !params.split(',').any(variadic) && params.split(',').count() > count
-                    })
-                };
-                let prefers_exact = matches!(lang, Lang::Kotlin | Lang::CSharp)
-                    && !arguments.split(',').any(|a| {
-                        let a = a.split_once('=').map_or(a, |(_, kind)| kind);
-                        a.trim_end_matches('?').is_empty() || a == "?"
-                    })
-                    && defaulted(callee);
-                // (One of no default needed is an overload of its own file's
-                // class: a twin's elsewhere, jdbc's `EnumTable.
-                // initEnumColumn(sql)` beside r2dbc's of defaults, is none.)
-                return !others().filter(|&i| fits(i)).any(|i| {
-                    let other = rank(i);
-                    other > own
-                        || (prefers_exact
-                            && other == own
-                            && !defaulted(i)
-                            && nodes[i].file == nodes[callee].file)
-                });
-            }
-            !others().any(fits)
-        };
+                !others().any(fits)
+            };
         // A test class's methods (`StatusCodesTest.get`): the runner holds
         // its instance, so no other code calls them on a value.
         // So does Rails hold a controller's (`UsersController#github`, an
@@ -5582,6 +5649,8 @@ impl ProjectCallGraph {
             // dispatch to. But for a type that is itself a twin, whose
             // twins' subtypes are each its twin's: the jdbc and r2dbc
             // `SizedIterable`s' implementations.)
+            // What a call of the file sees ([`Site::sees`]), its own file too.
+            let sees = |file: &Path| file == fc.file.as_path() || site.sees(file);
             let prefer_seen_twins = |found: &mut Vec<usize>, ty: &str| {
                 let ty = ty.rsplit(['.', ':']).next().unwrap_or(ty);
                 let twinned = type_files.get(ty).is_some_and(|files| files.len() > 1);
@@ -5763,6 +5832,55 @@ impl ProjectCallGraph {
                                     }
                                     _ => None,
                                 }
+                            }
+                            owned => owned,
+                        };
+                        // A JVM, C# or Dart method called bare (`val sub =
+                        // spawn(…)` in `case class proc`, whose `spawn`s
+                        // give a `SubProcess`): the calling class's own,
+                        // where it has one, before another class's of the
+                        // name (`ProcGroup.spawn`'s `ProcessPipeline`) — so
+                        // long as the caller calls none of the name on
+                        // something.
+                        let owned = match owned {
+                            None if matches!(
+                                fc.lang,
+                                Lang::Java | Lang::Kotlin | Lang::Scala | Lang::CSharp | Lang::Dart
+                            ) && fallback.is_none()
+                                && is_plain_name(function)
+                                && t[RETURNED.len()..] == *function
+                                && fc
+                                    .calls
+                                    .iter()
+                                    .filter(|c| c.caller == cs.caller && c.callee == function)
+                                    .all(|c| {
+                                        matches!(c.receiver, None | Some(Receiver::Own))
+                                            && c.qualifier.is_none()
+                                    }) =>
+                            {
+                                cs.caller
+                                    .as_deref()
+                                    .and_then(|caller| {
+                                        resolve_caller(
+                                            &defs.callers,
+                                            &fc.file,
+                                            caller,
+                                            cs.line,
+                                            &nodes,
+                                            &fc.bodies,
+                                        )
+                                    })
+                                    .and_then(|caller| owner[caller])
+                                    .and_then(|class| {
+                                        let found = family(class, function, false);
+                                        let mut types =
+                                            found.iter().map(|&i| node_returns[i].as_deref());
+                                        let first = types.next().flatten()?;
+                                        (types.all(|t| t == Some(first))
+                                            && (declared_types.contains(first)
+                                                || project_types.contains(first)))
+                                        .then(|| first.to_string())
+                                    })
                             }
                             owned => owned,
                         };
@@ -6186,7 +6304,7 @@ impl ProjectCallGraph {
                             if edges.len() < MAX_EDGES
                                 && (in_test || !test_node[callee])
                                 && facts[callee].takes_call(cs, fc.lang, owner[callee])
-                                && fits_arguments(callee, cs, fc.lang)
+                                && fits_arguments(callee, cs, fc.lang, &sees)
                             {
                                 edges.insert((caller, callee));
                             }
@@ -6245,7 +6363,7 @@ impl ProjectCallGraph {
                             if edges.len() < MAX_EDGES
                                 && (in_test || !test_node[callee])
                                 && facts[callee].takes_call(cs, fc.lang, owner[callee])
-                                && fits_arguments(callee, cs, fc.lang)
+                                && fits_arguments(callee, cs, fc.lang, &sees)
                             {
                                 edges.insert((caller, callee));
                             }
@@ -6282,7 +6400,7 @@ impl ProjectCallGraph {
                             if edges.len() < MAX_EDGES
                                 && (in_test || !test_node[callee])
                                 && facts[callee].takes_call(cs, fc.lang, owner[callee])
-                                && fits_arguments(callee, cs, fc.lang)
+                                && fits_arguments(callee, cs, fc.lang, &sees)
                             {
                                 edges.insert((caller, callee));
                             }
@@ -6337,7 +6455,7 @@ impl ProjectCallGraph {
                     for callee in found {
                         if edges.len() < MAX_EDGES
                             && facts[callee].takes_call(cs, fc.lang, owner[callee])
-                            && fits_arguments(callee, cs, fc.lang)
+                            && fits_arguments(callee, cs, fc.lang, &sees)
                         {
                             edges.insert((caller, callee));
                         }
@@ -6395,7 +6513,7 @@ impl ProjectCallGraph {
                             if edges.len() < MAX_EDGES
                                 && (in_test || !test_node[callee])
                                 && facts[callee].takes_call(cs, fc.lang, owner[callee])
-                                && fits_arguments(callee, cs, fc.lang)
+                                && fits_arguments(callee, cs, fc.lang, &sees)
                             {
                                 edges.insert((caller, callee));
                             }
@@ -6449,7 +6567,7 @@ impl ProjectCallGraph {
                                 && edges.len() < MAX_EDGES
                                 && (in_test || !test_node[callee])
                                 && facts[callee].takes_call(cs, fc.lang, owner[callee])
-                                && fits_arguments(callee, cs, fc.lang)
+                                && fits_arguments(callee, cs, fc.lang, &sees)
                             {
                                 edges.insert((caller, callee));
                             }
@@ -6588,7 +6706,7 @@ impl ProjectCallGraph {
                         if edges.len() < MAX_EDGES
                             && (in_test || !test_node[callee])
                             && facts[callee].takes_call(cs, fc.lang, owner[callee])
-                            && fits_arguments(callee, cs, fc.lang)
+                            && fits_arguments(callee, cs, fc.lang, &sees)
                         {
                             edges.insert((caller, callee));
                         }
@@ -6659,7 +6777,7 @@ impl ProjectCallGraph {
                         .filter(|&c| {
                             owned_by(c, ty)
                                 && facts[c].takes_call(cs, fc.lang, owner[c])
-                                && fits_arguments(c, cs, fc.lang)
+                                && fits_arguments(c, cs, fc.lang, &sees)
                         })
                         .collect();
                 }
@@ -6738,7 +6856,7 @@ impl ProjectCallGraph {
                         if edges.len() < MAX_EDGES
                             && (in_test || !test_node[callee])
                             && facts[callee].takes_call(cs, fc.lang, owner[callee])
-                            && fits_arguments(callee, cs, fc.lang)
+                            && fits_arguments(callee, cs, fc.lang, &sees)
                         {
                             edges.insert((caller, callee));
                         }
@@ -6798,6 +6916,15 @@ impl ProjectCallGraph {
                             // A project class neither it nor a project class
                             // above it defines the method of: the library's.
                             || (declared && narrowed.is_empty() && closed_hierarchy(fc.lang))
+                            // A Scala class's field read (`res.exitCode` of
+                            // `case class CommandResult(…, exitCode: Int, …)`),
+                            // no method: never another class's of the name
+                            // (`ProcessPipeline`'s `override def exitCode()`,
+                            // which a read without parentheses may call).
+                            || (declared
+                                && narrowed.is_empty()
+                                && fc.lang == Lang::Scala
+                                && has_field(last, callee_name))
                     }
                     // A Ruby project class neither it nor anything above it
                     // defines the method of, below a library's class
@@ -7494,7 +7621,7 @@ impl ProjectCallGraph {
                 for callee in targets.iter().copied().chain(constructed) {
                     // `f(a)` is `f/1`: no call of `f/2`.
                     if !facts[callee].takes_call(cs, fc.lang, owner[callee])
-                        || !fits_arguments(callee, cs, fc.lang)
+                        || !fits_arguments(callee, cs, fc.lang, &sees)
                     {
                         continue;
                     }
@@ -7513,7 +7640,7 @@ impl ProjectCallGraph {
                     if edges.len() < MAX_EDGES
                         && (in_test || !test_node[callee])
                         && facts[callee].takes_call(cs, fc.lang, owner[callee])
-                        && fits_arguments(callee, cs, fc.lang)
+                        && fits_arguments(callee, cs, fc.lang, &sees)
                     {
                         edges.insert((caller, callee));
                     }
@@ -11047,6 +11174,25 @@ fn argument_kind(
             kind
         };
     }
+    // A C++ macro's expansion (in capitals): no class's value — a string
+    // literal's it wraps of that literal's kind (`FMT_STRING("{}")` a narrow
+    // string's, `FMT_STRING(L"{}")` a wide one's), else of no kind this can
+    // tell.
+    if lang == Lang::Cpp
+        && let Some(inner) = t.strip_suffix(')')
+        && let Some((name, inner)) = inner.split_once('(')
+        && name.trim().len() > 1
+        && name.contains('_')
+        && name
+            .trim()
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    {
+        return match literal_kind(inner.trim(), lang) {
+            Some(kind @ ("s" | "w")) => kind.to_string(),
+            _ => "?".to_string(),
+        };
+    }
     if let Some(ty) = constructed_type(t, lang) {
         return type_kind(&ty, lang);
     }
@@ -11498,8 +11644,9 @@ fn unaliased<'x>(alias_of: &HashMap<&str, &'x str>, ty: &'x str) -> &'x str {
 /// to by its `enable_if` — fmt's `FMT_ENABLE_IF(…)`, `std::enable_if_t<…>`,
 /// or C++20's `requires` — in the declaration's text before its parameter
 /// list (`head`) or after it (`tail`): `Ki` for `std::is_integral<T>`, `K!i`
-/// for its negation, `Kf` a floating-point type, `Ka` an arithmetic one
-/// ([`cpp_satisfies`]). `None` where none says, or a disjunction does.
+/// for its negation, `Kf` a floating-point type, `Ka` an arithmetic one,
+/// `K!sw` no narrow or wide string ([`cpp_satisfies`]). `None` where none
+/// says, or a disjunction does.
 fn cpp_constraint(head: &str, tail: &str, name: &str) -> Option<String> {
     let tail = tail.split('{').next().unwrap_or(tail);
     let mut conditions: Vec<&str> = Vec::new();
@@ -11534,6 +11681,61 @@ fn cpp_constraint(head: &str, tail: &str, name: &str) -> Option<String> {
         if let Some(at) = text.find("requires ") {
             conditions.push(&text[at + "requires ".len()..]);
         }
+    }
+    // A character type a default derives from the parameter (`typename Char
+    // = detail::format_string_char_t<S>`), then `!std::is_same<Char,
+    // char>::value && !std::is_same<Char, wchar_t>::value`: no narrow
+    // string (`Ks`, `K!s`), no wide one (`w`).
+    let derived: Vec<&str> = head
+        .split(',')
+        .filter_map(|part| {
+            // (Past `template <` for the first.)
+            let at = part.find("typename ").or_else(|| part.find("class "))?;
+            let rest = &part[at..];
+            let rest = rest
+                .strip_prefix("typename ")
+                .or_else(|| rest.strip_prefix("class "))?;
+            let (alias, default) = rest.split_once('=')?;
+            let alias = alias.trim();
+            (is_plain_name(alias)
+                && [
+                    format!("<{name}>"),
+                    format!("<{name},"),
+                    format!("({name})"),
+                ]
+                .iter()
+                .any(|of| default.contains(of.as_str())))
+            .then_some(alias)
+        })
+        .collect();
+    let mut characters = (String::new(), String::new());
+    for condition in conditions.iter().filter(|c| !c.contains("||")) {
+        for conjunct in condition.split("&&") {
+            let conjunct = conjunct.trim().trim_start_matches('(').trim();
+            let (negated, body) = match conjunct.strip_prefix('!') {
+                Some(body) => (true, body.trim_start_matches('(')),
+                None => (false, conjunct),
+            };
+            for alias in &derived {
+                for (character, letter) in [("char", 's'), ("wchar_t", 'w')] {
+                    let same = [
+                        format!("is_same<{alias}, {character}>"),
+                        format!("is_same_v<{alias}, {character}>"),
+                    ];
+                    if same.iter().any(|t| body.contains(t.as_str())) {
+                        match negated {
+                            true => characters.1.push(letter),
+                            false => characters.0.push(letter),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    match characters {
+        (only, _) if !only.is_empty() => return Some(format!("K{only}")),
+        (_, not) if !not.is_empty() => return Some(format!("K!{not}")),
+        _ => {}
     }
     let of = |trait_: &str| [format!("{trait_}<{name}>"), format!("{trait_}_v<{name}>")];
     for condition in conditions {
@@ -11650,6 +11852,11 @@ fn cpp_satisfies(arg: &str, rule: &str, declared: &dyn Fn(&str) -> bool) -> bool
     let holds = match rule {
         "i" => integral,
         "f" => floating,
+        // A string of a character type: `s` a narrow one's (a literal's, a
+        // `const char*`'s), `w` a wide one's.
+        r if !r.is_empty() && r.chars().all(|c| matches!(c, 's' | 'w')) => {
+            (r.contains('s') && matches!(arg, "s" | "p")) || (r.contains('w') && arg == "w")
+        }
         _ => integral || floating,
     };
     holds != negated
@@ -15820,6 +16027,21 @@ fn built_in_type(head: &str, lang: Lang) -> Option<String> {
 fn cpp_trailing_type(head: &str) -> Option<String> {
     let original = head;
     let mut head = head.trim_end().trim_end_matches(['*', '&', ' ']);
+    // A qualifier after the type ("east const": `std::string const
+    // &value`, `char const *s`).
+    loop {
+        let before = head;
+        for qualifier in ["const", "volatile"] {
+            if let Some(rest) = head.strip_suffix(qualifier)
+                && rest.ends_with(|c: char| c.is_whitespace() || matches!(c, '>' | '*' | '&'))
+            {
+                head = rest.trim_end().trim_end_matches(['*', '&', ' ']);
+            }
+        }
+        if head == before {
+            break;
+        }
+    }
     let templated = head.ends_with('>');
     if templated {
         let mut depth = 0usize;
@@ -26362,6 +26584,98 @@ function build() {
         assert_eq!(reached("excluding"), [4], "{:?}", edges(&g));
         // (`Foo`, a value of no kind read, may be either's first.)
         assert!(reached("plain").contains(&12), "{:?}", edges(&g));
+    }
+
+    /// A narrow string literal for fmt's `format` overloads (or a macro's
+    /// wrapping one, `FMT_STRING("{}")`): `format_string<T...>`'s, an alias
+    /// of `fstring`, which it converts to — not one taking a `text_style`
+    /// first, nor one whose `Char` (derived from the string's type) its
+    /// `enable_if` keeps from `char` and `wchar_t`; an overload of a header
+    /// the call includes none of takes no part.
+    #[test]
+    fn a_cpp_literal_takes_the_overload_its_alias_and_constraints_allow() {
+        let core = "namespace fmt {\ntemplate <typename... T> struct fstring {\n  template <size_t N> fstring(const char (&s)[N]) {}\n  fstring(runtime_format_string<> fmt) {}\n};\ntemplate <typename... T> using format_string = typename fstring<T...>::t;\ntemplate <typename... T>\nauto format(format_string<T...> fmt, T&&... args) -> std::string {\n  return std::string();\n}\n}\n";
+        let color = "namespace fmt {\nenum class emphasis : unsigned char { bold = 1 };\nclass text_style {\n public:\n  text_style(emphasis em = emphasis()) noexcept {}\n};\ntemplate <typename... T>\ninline auto format(text_style ts, format_string<T...> fmt, T&&... args) -> std::string {\n  return std::string();\n}\n}\n";
+        let xchar = "namespace fmt {\ntemplate <typename S, typename... T,\n          typename Char = detail::format_string_char_t<S>,\n          FMT_ENABLE_IF(!std::is_same<Char, char>::value &&\n                        !std::is_same<Char, wchar_t>::value)>\nauto format(const S& fmt, T&&... args) -> std::basic_string<Char> {\n  return {};\n}\n}\n";
+        // (A header the test includes none of: its overload fits whatever
+        // `FMT_STRING` makes, but is none of the call's.)
+        let compile = "namespace fmt {\ntemplate <typename S, typename... Args, FMT_ENABLE_IF(detail::is_compiled_string<S>::value)>\nauto format(const S&, Args&&... args) -> std::string {\n  return {};\n}\n}\n";
+        let test = "#include \"core.h\"\n#include \"color.h\"\n#include \"xchar.h\"\nvoid test_length(const char* length_spec) {\n  fmt::format(\"%{}X\", length_spec);\n  fmt::format(FMT_STRING(\"{}\"), 42);\n}\n";
+        let files = [
+            ("/p/fmt/core.h", core),
+            ("/p/fmt/color.h", color),
+            ("/p/fmt/xchar.h", xchar),
+            ("/p/fmt/compile.h", compile),
+            ("/p/fmt/printf-test.cc", test),
+        ];
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        // (The test's includes, in scope.)
+        let scope: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::from([(
+            PathBuf::from("/p/fmt/printf-test.cc"),
+            files[..3].iter().map(|(f, _)| PathBuf::from(f)).collect(),
+        )]);
+        let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
+        let at = (0..g.node_count())
+            .find(|&n| g.node(n).name == "test_length")
+            .unwrap();
+        let files: Vec<String> = g
+            .callees_of(at)
+            .iter()
+            .map(|&c| g.node(c).file.display().to_string())
+            .collect();
+        assert_eq!(files, ["/p/fmt/core.h"], "{:?}", edges(&g));
+    }
+
+    /// A C++ parameter written "east const" (`std::string const &ending`) is
+    /// of its type — the library's, whose `size` is no project class's; a Go
+    /// package variable given an imported package's value (`var json =
+    /// jsoniter.ConfigCompatibleWithStandardLibrary`) is the library's, no
+    /// method of the calling type of the name; a Scala method called bare
+    /// gives what the calling class's own returns.
+    #[test]
+    fn east_const_library_package_vars_and_bare_scala_results() {
+        let utils = "bool ends_with(std::string const &value, std::string const &ending) {\n    if (ending.size() > value.size()) {\n        return false;\n    }\n    return true;\n}\nclass circular_q {\npublic:\n    int size() const { return 0; }\n};\n";
+        let g = graph(&[("/p/tests/utils.cpp", utils)]);
+        let at = (0..g.node_count())
+            .find(|&n| g.node(n).name == "ends_with")
+            .unwrap();
+        assert!(g.callees_of(at).is_empty(), "{:?}", edges(&g));
+        let jsoniter = "package json\n\nimport (\n\t\"io\"\n\n\tjsoniter \"github.com/json-iterator/go\"\n)\n\nvar json = jsoniter.ConfigCompatibleWithStandardLibrary\n\ntype jsoniterApi struct{}\n\nfunc (j jsoniterApi) MarshalIndent(v any, prefix, indent string) ([]byte, error) {\n\treturn json.MarshalIndent(v, prefix, indent)\n}\n\nfunc (j jsoniterApi) NewEncoder(writer io.Writer) any {\n\treturn json.NewEncoder(writer)\n}\n";
+        let g = graph(&[("/p/codec/json/jsoniter.go", jsoniter)]);
+        assert!(
+            (0..g.node_count()).all(|n| g.callees_of(n).is_empty()),
+            "{:?}",
+            edges(&g)
+        );
+        let ops = "package os\n\ncase class proc(command: String) {\n  def call(): Int = {\n    val sub = spawn(command)\n    val res = CommandResult(sub.exitCode())\n    res.exitCode\n  }\n\n  def spawn(cwd: String): SubProcess = new SubProcess()\n\n  def spawn(cwd: String, env: Int): SubProcess = new SubProcess()\n}\n\ncase class ProcGroup(commands: Seq[proc]) {\n  def spawn(cwd: String): ProcessPipeline = new ProcessPipeline()\n}\n";
+        // (`res.exitCode`, a case class's field read with no parentheses:
+        // never `ProcessPipeline`'s `override def exitCode()`, which such a
+        // read may call.)
+        let sub = "package os\n\ntrait ProcessLike {\n  def exitCode(): Int\n}\n\nclass SubProcess extends ProcessLike {\n  def exitCode(): Int = 0\n}\n\nclass ProcessPipeline extends ProcessLike {\n  override def exitCode(): Int = 1\n}\n";
+        let model = "package os\n\ncase class CommandResult(exitCode: Int)\n";
+        let g = graph(&[
+            ("/p/os/src/ProcessOps.scala", ops),
+            ("/p/os/src/SubProcess.scala", sub),
+            ("/p/os/src/Model.scala", model),
+        ]);
+        let call = g
+            .id_of(Path::new("/p/os/src/ProcessOps.scala"), "call")
+            .unwrap();
+        let reached: Vec<(String, usize)> = g
+            .callees_of(call)
+            .iter()
+            .map(|&c| (g.node(c).file.display().to_string(), g.node(c).line))
+            .filter(|(file, _)| file.ends_with("SubProcess.scala"))
+            .collect();
+        assert_eq!(
+            reached,
+            [("/p/os/src/SubProcess.scala".to_string(), 8)],
+            "{:?}",
+            edges(&g)
+        );
     }
 
     /// A C++ range-for's name is of the range's elements: a field's of the

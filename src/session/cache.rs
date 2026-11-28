@@ -257,7 +257,9 @@ use crate::incremental::Version;
 /// Go's named results.
 /// 84: C++ fields' elements (`name[]`, a map's pair) and smart-pointer
 /// aliases' pointees (`sink_ptr->`).
-pub(crate) const CACHE_VERSION: u32 = 84;
+/// 85: Go package variables of an imported package's value; C++ alias
+/// templates and `Char`-constrained template parameters (`K!sw`).
+pub(crate) const CACHE_VERSION: u32 = 85;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).
