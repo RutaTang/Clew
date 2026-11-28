@@ -252,7 +252,8 @@ use crate::incremental::Version;
 /// class's base of its own name, by its path.
 /// 81: a Zig name for a standard library type; a Scala self alias and chain
 /// of members as a receiver.
-pub(crate) const CACHE_VERSION: u32 = 81;
+/// 82: an Elixir `defdelegate`'s call of its target, its head no call.
+pub(crate) const CACHE_VERSION: u32 = 82;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).

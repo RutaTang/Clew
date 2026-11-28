@@ -9751,6 +9751,25 @@ fn walk(
                 line: node.start_position().row + 1,
             });
         }
+        // An Elixir `defdelegate send_chunked(state, status), to: Mod` (or
+        // `as: :name`): the function it defines calls `Mod.send_chunked` —
+        // with as many arguments.
+        if lang == Lang::Elixir
+            && kind == "call"
+            && let Some((name, callee, module, arity)) = elixir_delegate(node, src)
+        {
+            out.push(CallSite {
+                caller: Some(name),
+                callee,
+                method: true,
+                receiver: Some(Receiver::Type(module)),
+                qualifier: None,
+                arity: Some(arity),
+                arguments: None,
+                more_lists: 0,
+                line: node.start_position().row + 1,
+            });
+        }
         if spec.macro_calls && kind == "token_tree" {
             macro_calls(node, src, current.as_ref().map(|(name, _)| &**name), out);
         }
@@ -12393,6 +12412,48 @@ const HASKELL_FUNCTION_OPERATORS: &[&str] = &[
     "$", "&", ".", "<$>", "<$", "$>", "<&>", "<*>", "<*", "*>", ">>=", "=<<", ">=>", "<=<",
 ];
 
+/// An Elixir `defdelegate`'s function and what it calls: `(send_chunked,
+/// send_chunked, Plug.Adapters.Test.Conn, 3)` for `defdelegate
+/// send_chunked(state, status, headers), to: Plug.Adapters.Test.Conn`, the
+/// callee renamed by an `as: :name`.
+fn elixir_delegate(call: Node, src: &str) -> Option<(String, String, String, u8)> {
+    let target = call.child_by_field_name("target")?;
+    if node_text(target, src) != "defdelegate" {
+        return None;
+    }
+    let args = call
+        .named_children(&mut call.walk())
+        .find(|c| c.kind() == "arguments")?;
+    let head = args.named_child(0)?;
+    let (name, arity) = match head.kind() {
+        "call" => {
+            let name = head.child_by_field_name("target")?;
+            let arity = head
+                .named_children(&mut head.walk())
+                .find(|c| c.kind() == "arguments")
+                .map_or(0, |a| a.named_child_count());
+            (node_text(name, src).to_string(), arity)
+        }
+        "identifier" => (node_text(head, src).to_string(), 0),
+        _ => return None,
+    };
+    let rest = &src[head.end_byte()..args.end_byte()];
+    let word_after = |key: &str| -> Option<String> {
+        let at = rest.find(key)? + key.len();
+        let word: String = rest[at..]
+            .trim_start()
+            .trim_start_matches(':')
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '?' | '!'))
+            .collect();
+        (!word.is_empty()).then_some(word)
+    };
+    let module = word_after("to:")?;
+    let callee = word_after("as:").unwrap_or_else(|| name.clone());
+    (is_plain_name(name.trim_end_matches(['?', '!'])) && module.starts_with(char::is_uppercase))
+        .then(|| (name, callee, module, u8::try_from(arity).unwrap_or(u8::MAX)))
+}
+
 /// Whether an Elixir `call` (whose parent is `parent`) is the head of a
 /// `def` — `add(a, b)` in `def add(a, b) do`, guarded (`when …`) or not:
 /// the function it defines, which it does not call. Read as a call, every
@@ -12414,9 +12475,14 @@ fn elixir_def_head(call: Node, parent: Option<Node>, src: &str) -> bool {
         && up
             .named_child(0)
             .is_some_and(|first| first == call || Some(first) == parent)
-        && up
-            .parent()
-            .is_some_and(|def| elixir_def_name(def, src).is_some())
+        && up.parent().is_some_and(|def| {
+            elixir_def_name(def, src).is_some()
+                // (`defdelegate send_chunked(state, status), to: …`'s head
+                // too: a definition, no call.)
+                || def
+                    .child_by_field_name("target")
+                    .is_some_and(|t| node_text(t, src) == "defdelegate")
+        })
 }
 
 /// The name of the binding a function expression is assigned to, if it is
@@ -25615,6 +25681,57 @@ function build() {
             .id_of(Path::new("/p/core/CallbackStack.scala"), "pack")
             .unwrap();
         assert!(g.callees_of(id).is_empty(), "{:?}", edges(&g));
+    }
+
+    /// An Elixir `defdelegate f(a, b, c), to: Mod` defines `f`, which calls
+    /// `Mod.f` with as many arguments (`as: :g`, `Mod.g`): its head is no
+    /// call of `f` itself, nor of another module's `f` of fewer arguments.
+    #[test]
+    fn an_elixir_delegate_calls_its_target() {
+        let adapter = "defmodule Plug.Adapters.Test.Conn do\n  def send_chunked(state, status, headers), do: state\n  def read(state, opts), do: state\nend\n";
+        let conn = "defmodule Plug.Conn do\n  def send_chunked(conn, status), do: conn\nend\n";
+        let test = "defmodule Plug.ConnTest do\n  defmodule Adapter do\n    defdelegate send_chunked(state, status, headers), to: Plug.Adapters.Test.Conn\n    defdelegate read_body(state, opts), to: Plug.Adapters.Test.Conn, as: :read\n  end\nend\n";
+        let g = graph(&[
+            ("/p/lib/plug/adapters/test/conn.ex", adapter),
+            ("/p/lib/plug/conn.ex", conn),
+            ("/p/test/plug/conn_test.exs", test),
+        ]);
+        assert!(
+            has(
+                &g,
+                "/p/test/plug/conn_test.exs:send_chunked",
+                "/p/lib/plug/adapters/test/conn.ex:send_chunked"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            has(
+                &g,
+                "/p/test/plug/conn_test.exs:read_body",
+                "/p/lib/plug/adapters/test/conn.ex:read"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            !has(
+                &g,
+                "/p/test/plug/conn_test.exs:send_chunked",
+                "/p/lib/plug/conn.ex:send_chunked"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            !has(
+                &g,
+                "/p/test/plug/conn_test.exs:send_chunked",
+                "/p/test/plug/conn_test.exs:send_chunked"
+            ),
+            "{:?}",
+            edges(&g)
+        );
     }
 
     /// A Zig call negated (`!tag_filter.contains(scope_tag)`, which the
