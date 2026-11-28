@@ -250,7 +250,9 @@ use crate::incremental::Version;
 /// 80: a Go composite literal's and a JVM, C# or Dart function call's value
 /// as a receiver; a Ruby instance variable of one class's instances; a Ruby
 /// class's base of its own name, by its path.
-pub(crate) const CACHE_VERSION: u32 = 80;
+/// 81: a Zig name for a standard library type; a Scala self alias and chain
+/// of members as a receiver.
+pub(crate) const CACHE_VERSION: u32 = 81;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).

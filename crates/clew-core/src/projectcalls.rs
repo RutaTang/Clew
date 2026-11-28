@@ -4099,8 +4099,23 @@ impl ProjectCallGraph {
                 "unordered_set",
                 "path",
             ];
+            // (A Zig file's name for a standard library type, `const Server
+            // = std.zig.Server;` in zls's `bsp.zig`, is that file's alone
+            // where the project has a type of the name — `Server.zig` —
+            // which the other files mean: read per file, below.)
+            let zig_stems: HashSet<&str> = files
+                .iter()
+                .filter(|f| f.lang == Lang::Zig)
+                .filter_map(|f| f.file.file_stem()?.to_str())
+                .collect();
             targets
                 .into_iter()
+                .filter(|(alias, tys)| {
+                    !tys.iter().any(|t| t.starts_with("std."))
+                        || !(declared_types.contains(alias)
+                            || project_types.contains(alias)
+                            || zig_stems.contains(alias))
+                })
                 .filter(|(_, tys)| {
                     tys.len() == 1
                         || tys.iter().all(|t| {
@@ -4179,6 +4194,31 @@ impl ProjectCallGraph {
                     | "Delegator"
                     | "SimpleDelegator"
             )
+        };
+        // Whether a class or one above it names a base the project
+        // declares none of (`AtomicReference`, a library's).
+        let library_base_above = |ty: &str| -> bool {
+            let ty = ty.rsplit(['.', ':']).next().unwrap_or(ty);
+            let mut level: Vec<&str> = vec![ty];
+            let mut seen: HashSet<&str> = HashSet::from([ty]);
+            for _ in 0..12 {
+                let mut next: Vec<&str> = Vec::new();
+                for t in &level {
+                    for &base in bases_of.get(t).into_iter().flatten() {
+                        if !declared_types.contains(base) {
+                            return true;
+                        }
+                        if seen.insert(base) {
+                            next.push(base);
+                        }
+                    }
+                }
+                if next.is_empty() {
+                    return false;
+                }
+                level = next;
+            }
+            false
         };
         let ruby_library_above = |ty: &str| -> bool {
             let mut level: Vec<&str> = vec![ty];
@@ -4701,7 +4741,7 @@ impl ProjectCallGraph {
         // Each Kotlin file's package, by file.
         let package_of_file: HashMap<&Path, &str> = files
             .iter()
-            .filter(|f| f.lang == Lang::Kotlin)
+            .filter(|f| matches!(f.lang, Lang::Kotlin | Lang::Java))
             .map(|f| (f.file.as_path(), f.context.package.as_deref().unwrap_or("")))
             .collect();
         // The modules the project's Haskell files are, by every name their
@@ -4829,7 +4869,12 @@ impl ProjectCallGraph {
         // A library's type, whose fields and methods are the library's: Go's
         // of a package not the project's, Zig's standard library's.
         let library = |ty: &str, lang: Lang| match lang {
-            Lang::Zig => ty == "std" || ty.starts_with("std."),
+            // (By a name for it too: `arena: Allocator` with `const
+            // Allocator = std.mem.Allocator;`.)
+            Lang::Zig => {
+                let ty = unaliased(&alias_of, ty);
+                ty == "std" || ty.starts_with("std.")
+            }
             Lang::Cpp => ty.starts_with("std::"),
             _ => ty
                 .split_once('.')
@@ -5807,6 +5852,25 @@ impl ProjectCallGraph {
                         if ty.as_deref().is_some_and(|ty| library(ty, fc.lang)) {
                             continue;
                         }
+                        // (A type alias's, `system: PollingSystem.WithPoller[P]`:
+                        // the type it names, whose implementations it calls.)
+                        let ty = ty.map(|t| match fc.lang {
+                            Lang::Scala | Lang::Kotlin => {
+                                let last = t.rsplit(['.', ':']).next().unwrap_or(&t);
+                                match unaliased(&alias_of, last) {
+                                    named if named != last => named.to_string(),
+                                    _ => t,
+                                }
+                            }
+                            _ => t,
+                        });
+                        // (A type parameter's, `get: F[A]` of `Ref[IO, A]`,
+                        // whose argument it does not read: of no type known.)
+                        let ty = ty.filter(|t| {
+                            !(matches!(fc.lang, Lang::Scala | Lang::Kotlin | Lang::Java)
+                                && t.chars().count() <= 2
+                                && t.starts_with(char::is_uppercase))
+                        });
                         // (A Scala self-type's member, typed: no longer a name
                         // unbound.)
                         let qualifier = match ty {
@@ -6392,6 +6456,22 @@ impl ProjectCallGraph {
                         (true, true) if fc.lang == Lang::Scala && has_field(ty, callee_name) => {
                             Vec::new()
                         }
+                        // A Scala class's own method of a name none of its
+                        // project classes has, below a library's class
+                        // (`head.get()` in `CallbackStack extends
+                        // AtomicReference`, `head =>` its self alias): the
+                        // library's, but for the project's extensions.
+                        (true, true)
+                            if fc.lang == Lang::Scala
+                                && matches!(cs.receiver, Some(Receiver::Own))
+                                && library_base_above(ty) =>
+                        {
+                            callees
+                                .iter()
+                                .copied()
+                                .filter(|c| extension_nodes.contains(c))
+                                .collect()
+                        }
                         // No method of the name on the type or above it
                         // that this can see (a mixin, a library's base): by
                         // the name in scope, as with no type.
@@ -6407,6 +6487,22 @@ impl ProjectCallGraph {
                             guessed || own || !extension_nodes.contains(&c) || extension_fits(c, ty)
                         })
                         .collect();
+                    // (Of a file built for some platforms, those built for its
+                    // own, where any are: cats-effect's `tests/jvm` reaches no
+                    // `core/js` `FiberMonitor`.)
+                    let targets: Vec<usize> = match source_platforms(&fc.file) {
+                        Some(mine) => {
+                            let fits = |c: usize| {
+                                node_platforms[c].is_none_or(|t| t.iter().any(|p| mine.contains(p)))
+                            };
+                            if targets.iter().any(|&c| fits(c)) {
+                                targets.into_iter().filter(|&c| fits(c)).collect()
+                            } else {
+                                targets
+                            }
+                        }
+                        None => targets,
+                    };
                     for callee in targets {
                         if edges.len() < MAX_EDGES
                             && (in_test || !test_node[callee])
@@ -6642,7 +6738,16 @@ impl ProjectCallGraph {
                                 && !RUBY_HOLDERS.contains(&last))
                     }
                     // Zig's standard library's (`writer: *std.Io.Writer`).
-                    (Some(Receiver::Type(ty)), Lang::Zig) => ty == "std" || ty.starts_with("std."),
+                    (Some(Receiver::Type(ty)), Lang::Zig) => {
+                        // (The file's own name for it first.)
+                        let ty = fc
+                            .context
+                            .aliases
+                            .iter()
+                            .find(|(alias, _)| alias == ty)
+                            .map_or_else(|| unaliased(&alias_of, ty), |(_, t)| t.as_str());
+                        ty == "std" || ty.starts_with("std.")
+                    }
                     // A Haskell name qualified by an import's alias of a
                     // module the project has none of (`IntMap.fromList`,
                     // `import qualified Data.IntMap as IntMap`): the
@@ -6992,6 +7097,53 @@ impl ProjectCallGraph {
                     };
                     imported_by_name = targets.iter().copied().filter(|&c| visible(c)).collect();
                     &imported_by_name
+                } else {
+                    targets
+                };
+                // A class imported by name (`import generator.components
+                // .BlocGenerator`) shadows its namesake in the file's own
+                // package (`generator.BlocGenerator`), Kotlin's and Java's
+                // rule: the import's package's alone — of a library's, none.
+                let imported_class: Vec<usize>;
+                let targets: &[usize] = if matches!(fc.lang, Lang::Kotlin | Lang::Java)
+                    && !cs.method
+                    && cs.qualifier.is_none()
+                    && cs.receiver.is_none()
+                    && callee_name.starts_with(char::is_uppercase)
+                {
+                    let from: Vec<&str> = fc
+                        .context
+                        .imports
+                        .iter()
+                        .filter_map(|i| i.strip_suffix(callee_name)?.strip_suffix('.'))
+                        .collect();
+                    if from.is_empty() {
+                        targets
+                    } else {
+                        imported_class = targets
+                            .iter()
+                            .copied()
+                            .filter(|&c| {
+                                // (Its package, or a class of it: `import
+                                // …core.Table.FillFactorParameter`.)
+                                package_of_file
+                                    .get(nodes[c].file.as_path())
+                                    .is_some_and(|p| {
+                                        from.iter().any(|f| {
+                                            f == p
+                                                || f.strip_prefix(*p)
+                                                    .and_then(|rest| rest.strip_prefix('.'))
+                                                    .is_some_and(|classes| {
+                                                        classes.split('.').all(|c| {
+                                                            c.starts_with(char::is_uppercase)
+                                                        })
+                                                    })
+                                        })
+                                    })
+                            })
+                            .collect();
+                        &imported_class
+                    }
                 } else {
                     targets
                 };
@@ -8359,7 +8511,8 @@ fn zig_chain(
 
 /// A Zig file's names for a type function's struct (`pub const
 /// StringKeyValue = KeyValue([]const u8, strHash);`): the struct named for
-/// the function ([`FileContext::aliases`]).
+/// the function ([`FileContext::aliases`]) — and for a standard library
+/// type (`const Allocator = std.mem.Allocator;`), that type by its path.
 fn zig_type_aliases(src: &str) -> Vec<(String, String)> {
     src.lines()
         .filter_map(|line| {
@@ -8368,6 +8521,19 @@ fn zig_type_aliases(src: &str) -> Vec<(String, String)> {
             let (name, value) = line.strip_prefix("const ")?.split_once('=')?;
             let name = name.trim();
             let value = value.trim().strip_suffix(';')?.trim_end();
+            // (A name for a standard library type, `const Allocator =
+            // std.mem.Allocator;`: that type, by its path.)
+            if let Some(path) = value.strip_prefix("std.")
+                && is_plain_name(name)
+                && name.starts_with(char::is_uppercase)
+                && path.split('.').all(is_plain_name)
+                && path
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|last| last.starts_with(char::is_uppercase))
+            {
+                return Some((name.to_string(), value.to_string()));
+            }
             let open = value.find('(')?;
             let path = &value[..open];
             let function = path.rsplit('.').next()?;
@@ -13257,6 +13423,31 @@ fn receiver_of(
             )));
         }
     }
+    // A Scala chain of members from a value of a type known (`rh.headers`
+    // with `rh: RequestHeader`): the last one's type, once the classes are
+    // read — a library's for a library's value.
+    if lang == Lang::Scala
+        && let Some((root, path)) = receiver.split_once('.')
+        && is_plain_name(root)
+        && root.starts_with(char::is_lowercase)
+        && path
+            .split('.')
+            .all(|p| is_plain_name(p) && p.starts_with(char::is_lowercase))
+    {
+        let places = scope.places;
+        if let Said::Type(ty, _) = bindings
+            .entry((scope.from, root.to_string()))
+            .or_insert_with(|| Bindings::from(scope.from, places))
+            .said_before(call.start_byte(), root, scope, src, lang)
+            && !ty.starts_with(RETURNED)
+            && !ty.starts_with(THROUGH)
+        {
+            return Some(Receiver::Declared(format!(
+                "{THROUGH}{ty}|{}",
+                path.replace('.', "|")
+            )));
+        }
+    }
     // A C++ chain of fields (`exp->immediate_prerequisites_.begin()` with
     // `const ExpectationBase* exp`, `e.prereqs_`, `this->sinks_.front()`,
     // the class's own `impl_->listeners()`): the last field's type, a
@@ -13493,6 +13684,11 @@ fn receiver_of(
             }
         }
         return None;
+    }
+    // A Scala class's self alias (`pipeline =>` opening `class
+    // ProcessPipeline`'s body): the class itself.
+    if lang == Lang::Scala && is_plain_name(receiver) && scala_self_alias(call, receiver, src) {
+        return Some(Receiver::Own);
     }
     let (from, now) = said_around(receiver, call.start_byte(), scope, src, lang, bindings);
     match now {
@@ -15669,6 +15865,24 @@ fn ruby_ivar_class(src: &str, ivar: &str) -> Option<String> {
         class = Some(path);
     }
     class.map(str::to_string)
+}
+
+/// Whether `name` is the self alias of a Scala class or trait around `call`
+/// (`class ProcessPipeline(…) { pipeline => … }`, `trait T { self: U => … }`).
+fn scala_self_alias(call: Node, name: &str, src: &str) -> bool {
+    std::iter::successors(call.parent(), |n| n.parent())
+        .filter(|n| n.kind() == "template_body")
+        .any(|body| {
+            let text = node_text(body, src)
+                .trim_start_matches(['{', ':'])
+                .trim_start();
+            text.strip_prefix(name).is_some_and(|rest| {
+                let rest = rest.trim_start();
+                rest.starts_with("=>")
+                    || (rest.starts_with(':')
+                        && rest.lines().next().is_some_and(|line| line.contains("=>")))
+            })
+        })
 }
 
 /// [`returned_call`]'s function alone, its receiver dropped.
@@ -25339,6 +25553,68 @@ function build() {
             .map(|&c| g.node(c).line)
             .collect();
         assert_eq!(lines, [10], "{:?}", edges(&g));
+    }
+
+    /// A class imported by name shadows its namesake in the file's own
+    /// package (`import generator.components.BlocGenerator` in package
+    /// `generator`); a Scala class's self alias (`pipeline =>`) is the class
+    /// itself — of a library's base, the library's — and a Zig name for a
+    /// standard library type (`const Allocator = std.mem.Allocator;`) is
+    /// that type.
+    #[test]
+    fn imports_shadow_self_aliases_and_library_values() {
+        let abstract_gen = "package generator\n\nabstract class BlocGenerator(val name: String) {\n    init {\n        println(name)\n    }\n}\n";
+        let concrete_gen = "package generator.components\n\nclass BlocGenerator(name: String, eq: Boolean) {\n    fun generate(): String = name\n}\n";
+        let factory = "package generator\n\nimport generator.components.BlocGenerator\n\nobject BlocGeneratorFactory {\n    fun create(name: String) = BlocGenerator(name, true)\n}\n";
+        let pipeline = "package os\n\nclass ProcessPipeline(cmds: Seq[String]) {\n  pipeline =>\n  def waitFor(): Boolean = true\n  def run(): Boolean = {\n    pipeline.waitFor()\n  }\n}\n\nclass SubProcess {\n  def waitFor(): Boolean = true\n}\n";
+        let response = "const std = @import(\"std\");\nconst Allocator = std.mem.Allocator;\n\npub const Response = struct {\n    arena: Allocator,\n\n    fn prepare(self: *Response, len: usize) ![]u8 {\n        return self.arena.alloc(u8, len);\n    }\n};\n";
+        let buffer = "pub const Pool = struct {\n    pub fn alloc(self: *Pool, size: usize) ![]u8 {\n        _ = self;\n        _ = size;\n        return undefined;\n    }\n};\n";
+        let g = graph(&[
+            ("/p/src/generator/BlocGenerator.kt", abstract_gen),
+            ("/p/src/generator/components/BlocGenerator.kt", concrete_gen),
+            ("/p/src/generator/BlocGeneratorFactory.kt", factory),
+            ("/p/os/SubProcess.scala", pipeline),
+            ("/p/src/response.zig", response),
+            ("/p/src/buffer.zig", buffer),
+        ]);
+        let reached = |file: &str, function: &str| -> Vec<String> {
+            let id = g.id_of(Path::new(file), function).unwrap();
+            let mut out: Vec<String> = g
+                .callees_of(id)
+                .iter()
+                .map(|&c| format!("{}:{}", g.node(c).file.display(), g.node(c).line))
+                .collect();
+            out.sort();
+            out
+        };
+        assert!(
+            !reached("/p/src/generator/BlocGeneratorFactory.kt", "create")
+                .iter()
+                .any(|t| t.starts_with("/p/src/generator/BlocGenerator.kt")),
+            "{:?}",
+            edges(&g)
+        );
+        assert_eq!(
+            reached("/p/os/SubProcess.scala", "run"),
+            ["/p/os/SubProcess.scala:5"],
+            "{:?}",
+            edges(&g)
+        );
+        assert_eq!(
+            reached("/p/src/response.zig", "prepare"),
+            [] as [String; 0],
+            "{:?}",
+            edges(&g)
+        );
+        // (A self alias's method that none of its project classes has, below
+        // a library's class — `head.get()` in `CallbackStack extends
+        // AtomicReference` — is the library's.)
+        let stack = "package cats.effect\n\nprivate final class CallbackStack[A](cb: A => Unit)\n    extends AtomicReference[CallbackStack[A]] {\n  head =>\n  def pack(): Int = {\n    val got = head.get()\n    0\n  }\n}\n\nclass IOLocal {\n  def get(): Int = 0\n}\n";
+        let g = graph(&[("/p/core/CallbackStack.scala", stack)]);
+        let id = g
+            .id_of(Path::new("/p/core/CallbackStack.scala"), "pack")
+            .unwrap();
+        assert!(g.callees_of(id).is_empty(), "{:?}", edges(&g));
     }
 
     /// A Zig call negated (`!tag_filter.contains(scope_tag)`, which the
