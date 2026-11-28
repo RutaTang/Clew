@@ -224,6 +224,9 @@ pub struct Located {
 /// `static` member is the class's, reached from anywhere — or declared in an
 /// anonymous namespace.
 fn file_local(def: Node, lang: Lang, source: &str) -> bool {
+    if matches!(lang, Lang::Java | Lang::Kotlin | Lang::Scala | Lang::CSharp) {
+        return class_private(def, lang, source);
+    }
     if !matches!(lang, Lang::C | Lang::Cpp) {
         return false;
     }
@@ -243,6 +246,81 @@ fn file_local(def: Node, lang: Lang, source: &str) -> bool {
     is_static
         || std::iter::successors(decl.parent(), |n| n.parent())
             .any(|n| n.kind() == "namespace_definition" && n.child_by_field_name("name").is_none())
+}
+
+/// Whether the Java, Kotlin, Scala or C# definition at `def` is its file's
+/// alone: declared `private` (Scala's `private[this]` too, never a package's
+/// `private[os]`), or a member of a class declared so — a nested one's, or
+/// a Kotlin file's own (Scala's top-level `private class` is its package's),
+/// but for an override, which the class's public base reaches — in Java,
+/// Scala and C#, which implement a member with no `override` said, any of a
+/// class that names a base. A C# partial class spans files: its members are
+/// none's alone.
+fn class_private(def: Node, lang: Lang, source: &str) -> bool {
+    let modifiers = |n: Node| -> Vec<&str> {
+        let mut cursor = n.walk();
+        n.children(&mut cursor)
+            .filter(|c| matches!(c.kind(), "modifiers" | "modifier"))
+            .flat_map(|c| source.get(c.byte_range()).unwrap_or("").split_whitespace())
+            .collect()
+    };
+    let private = |n: Node| {
+        modifiers(n)
+            .iter()
+            .any(|m| matches!(*m, "private" | "private[this]"))
+    };
+    let class_like = |n: Node| {
+        matches!(
+            n.kind(),
+            "class_declaration"
+                | "object_declaration"
+                | "interface_declaration"
+                | "enum_declaration"
+                | "record_declaration"
+                | "struct_declaration"
+                | "class_definition"
+                | "object_definition"
+                | "trait_definition"
+                | "enum_definition"
+        )
+    };
+    let enclosing: Vec<Node> = std::iter::successors(def.parent(), |n| n.parent())
+        .filter(|&n| class_like(n))
+        .collect();
+    if lang == Lang::CSharp && enclosing.iter().any(|&c| modifiers(c).contains(&"partial")) {
+        return false;
+    }
+    if private(def) {
+        // (A Scala top-level definition's `private` is its package's.)
+        return !(lang == Lang::Scala && enclosing.is_empty());
+    }
+    // (An override is reached through the class's public base, from any
+    // file: `IOAsync.async_` of a `private[this] final class IOAsync
+    // extends Async[IO]`.)
+    if modifiers(def)
+        .iter()
+        .any(|m| matches!(*m, "override" | "@Override"))
+    {
+        return false;
+    }
+    // (Java, Scala and C# implement an abstract member with no `override`
+    // said — a library base's, `IOAsync.pure` of cats' `Applicative`, out of
+    // sight: a private class's members are its file's alone only where it
+    // names no base.)
+    let names_a_base = |class: Node| {
+        let mut cursor = class.walk();
+        class.children(&mut cursor).any(|c| {
+            matches!(
+                c.kind(),
+                "extends_clause" | "superclass" | "super_interfaces" | "base_list"
+            )
+        })
+    };
+    enclosing.iter().enumerate().any(|(at, &class)| {
+        private(class)
+            && !(lang == Lang::Scala && at + 1 == enclosing.len())
+            && (lang == Lang::Kotlin || !names_a_base(class))
+    })
 }
 
 /// Whether the C++ function at `def` is one no C code can call (see

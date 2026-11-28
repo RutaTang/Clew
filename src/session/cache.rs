@@ -244,7 +244,10 @@ use crate::incremental::Version;
 /// own language no call; the argument lists of Scala's calls and
 /// parameter lists of its definitions.
 /// 78: Haskell imports' aliases; Kotlin builders' own methods.
-pub(crate) const CACHE_VERSION: u32 = 78;
+/// 79: a Scala call through a package's path, and a Go value of an
+/// imported package's function, as a chain's receiver; a Java, Kotlin,
+/// Scala or C# class's private members its file's alone.
+pub(crate) const CACHE_VERSION: u32 = 79;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).

@@ -4857,6 +4857,18 @@ impl ProjectCallGraph {
                 // What a function returns (`→PerformRequest`, `→T#m`), where
                 // its definitions agree.
                 None if root.starts_with(RETURNED) => returned_of(&root[RETURNED.len()..], lang)?,
+                // What a Go package's function returns (`http.NewRequest()`):
+                // a library's value, of a package not the project's.
+                None if lang == Lang::Go
+                    && let Some((package, function)) = root
+                        .strip_suffix("()")
+                        .and_then(|call| call.split_once('.')) =>
+                {
+                    if !go_packages.contains_key(package) {
+                        return Some(format!("{package}.{function}"));
+                    }
+                    returned_of(function, lang)?
+                }
                 None => root.to_string(),
             };
             for field in parts {
@@ -5625,6 +5637,24 @@ impl ProjectCallGraph {
                                             // function of it says otherwise (C++'s
                                             // `basic_memory_buffer<Char>()`): the class
                                             // it builds.
+                                            // (A Scala object's, called: what its
+                                            // `apply` returns — `os.readLink(p)` a
+                                            // `FilePath`, never the object.)
+                                            let applies = match fc.lang {
+                                                Lang::Scala => applies_of(name),
+                                                _ => Vec::new(),
+                                            };
+                                            if !applies.is_empty() {
+                                                let mut types = applies
+                                                    .iter()
+                                                    .map(|&i| node_returns[i].as_deref());
+                                                let first = types.next().flatten()?;
+                                                return (types.all(|t| t == Some(first))
+                                                    && (declared_types.contains(first)
+                                                        || project_types.contains(first)
+                                                        || FINAL_LIBRARY_TYPES.contains(&first)))
+                                                .then(|| first.to_string());
+                                            }
                                             agreed.or_else(|| {
                                                 declared_types
                                                     .contains(name)
@@ -5731,6 +5761,21 @@ impl ProjectCallGraph {
                                 false => Receiver::Type(ty),
                             }),
                             qualifier,
+                            ..cs.clone()
+                        };
+                        &typed_call
+                    }
+                    // A Go value the project's own package's function made
+                    // (`c := gin.New()`): of the type that function returns.
+                    Some(Receiver::Type(t))
+                        if fc.lang == Lang::Go
+                            && let Some((package, function)) = t.split_once('.')
+                            && go_packages.contains_key(package)
+                            && !declared_types.contains(function)
+                            && let Some(ty) = returned_of(function, fc.lang) =>
+                    {
+                        typed_call = CallSite {
+                            receiver: Some(Receiver::Type(ty)),
                             ..cs.clone()
                         };
                         &typed_call
@@ -7135,6 +7180,41 @@ impl ProjectCallGraph {
             }
         }
 
+        // A private member of a Java, Kotlin, Scala or C# class, or any
+        // member of a private nested class (`private class PeopleTable` in
+        // `PersonRepository`), is its file's alone: no other file's call
+        // reaches it, whatever its name.
+        // (But for one a project class above it declares too, which it
+        // implements with no `override` said — Java's, Scala's, C#'s
+        // interface methods: reached through that base.)
+        let implements_a_base = |c: usize| -> bool {
+            let Some(o) = owner[c] else {
+                return false;
+            };
+            let name = logical_name(&nodes[c].name, facts[c].lang);
+            let mut seen: HashSet<&str> = HashSet::new();
+            let mut stack: Vec<&str> = vec![o.rsplit(['.', ':']).next().unwrap_or(o)];
+            while let Some(t) = stack.pop() {
+                for &b in bases_of.get(t).into_iter().flatten() {
+                    if seen.len() < 200 && seen.insert(b) {
+                        if by_owner.contains_key(&(b, name)) {
+                            return true;
+                        }
+                        stack.push(b);
+                    }
+                }
+            }
+            false
+        };
+        edges.retain(|&(caller, callee)| {
+            !(facts[callee].internal
+                && matches!(
+                    facts[callee].lang,
+                    Some(Lang::Java | Lang::Kotlin | Lang::Scala | Lang::CSharp)
+                )
+                && nodes[caller].file != nodes[callee].file
+                && !implements_a_base(callee))
+        });
         // Projects that share a folder and nothing else (a repository of
         // samples, each with its own build): none calls another's code.
         if let Some(universe) = independent_projects(&nodes, &common, scope) {
@@ -13024,6 +13104,18 @@ fn receiver_of(
             .entry((scope.from, root.to_string()))
             .or_insert_with(|| Bindings::from(scope.from, places))
             .said_before(call.start_byte(), root, scope, src, lang);
+        // A value an imported package's function gives (`r, _ :=
+        // http.NewRequest(…)`, then `r.Header.Set(…)`): what that function
+        // returns — a library's, whose fields are the library's.
+        if let Said::Type(ty, _) = &said
+            && let Some((package, function)) = go_package_call(ty)
+            && go_imports(src, fields).iter().any(|i| i == package)
+        {
+            return Some(Receiver::Type(format!(
+                "{THROUGH}{package}.{function}()|{}",
+                path.replace('.', "|")
+            )));
+        }
         // (Of what a function returns, `w := PerformRequest(…)`: its
         // declared result's fields, `w.Body`.)
         if let Said::Type(ty, _) = &said
@@ -13267,6 +13359,27 @@ fn receiver_of(
                     )));
                 }
             }
+            // A Scala call through a package's path (`os.proc(cmd)` before
+            // `.spawn(…)`, of `case class proc`): what the function of the
+            // name returns, or the class of the name it builds — a class
+            // named in lower case too.
+            if lang == Lang::Scala
+                && base
+                    .split('.')
+                    .all(|p| is_plain_name(p) && p.starts_with(char::is_lowercase))
+            {
+                let root = base.split('.').next().unwrap_or(base);
+                let places = scope.places;
+                if matches!(
+                    bindings
+                        .entry((scope.from, root.to_string()))
+                        .or_insert_with(|| Bindings::from(scope.from, places))
+                        .said_before(call.start_byte(), root, scope, src, lang),
+                    Said::Nothing
+                ) {
+                    return Some(Receiver::Declared(format!("{RETURNED}{method}")));
+                }
+            }
         }
         return None;
     }
@@ -13318,6 +13431,15 @@ fn receiver_of(
                 .entry((from, value.to_string()))
                 .or_insert_with(|| Bindings::from(from, places))
                 .said_before(call.start_byte(), value, &Scope { places, from }, src, lang);
+            // (Go's of an imported package's function, `req, _ :=
+            // http.NewRequest(…)`: what it returns — a library's value, of
+            // a package not the project's.)
+            if lang == Lang::Go
+                && said == Said::Nothing
+                && go_imports(src, fields).iter().any(|i| i == value)
+            {
+                return Some(Receiver::Type(format!("{THROUGH}{value}.{method}()")));
+            }
             let marker = match said {
                 Said::Type(owner, _)
                     if !owner.starts_with(RETURNED) && !owner.starts_with(THROUGH) =>
@@ -15375,6 +15497,16 @@ fn chain_link(receiver: &str) -> Option<(&str, &str)> {
         .max_by_key(|&(at, _)| at)
         .map(|(at, len)| (&callee[..at], &callee[at + len..]))?;
     (is_plain_name(method) && !base.trim().is_empty()).then(|| (base.trim(), method))
+}
+
+/// A Go value's binding to a function of a package (`→@http#NewRequest`
+/// for `r, _ := http.NewRequest(…)`): the package and the function.
+fn go_package_call(ty: &str) -> Option<(&str, &str)> {
+    let (package, function) = ty
+        .strip_prefix(RETURNED)?
+        .strip_prefix('@')?
+        .split_once('#')?;
+    (is_plain_name(package) && is_plain_name(function)).then_some((package, function))
 }
 
 /// [`returned_call`]'s function alone, its receiver dropped.
@@ -24721,6 +24853,168 @@ function build() {
             .map(|&c| g.node(c).line)
             .collect();
         assert_eq!(lines, [4], "{:?}", edges(&g));
+    }
+
+    /// A Go value a library package's function gives (`r, _ :=
+    /// http.NewRequest(…)`) is the library's, its fields too: `r.Header.Set`
+    /// and `r.Write` are no project `Set` or `Write` — but a value the
+    /// project's own package's function gives is of what that returns.
+    #[test]
+    fn a_go_value_a_library_packages_function_gives_is_the_librarys() {
+        let context = "package gin\n\ntype Context struct {\n\tKeys map[string]any\n}\n\nfunc (c *Context) Set(key string, value any) {}\n\nfunc (c *Context) Write(b []byte) {}\n\nfunc New() *Context { return &Context{} }\n";
+        let test = "package gin\n\nimport (\n\t\"net/http\"\n\t\"testing\"\n)\n\nfunc TestDump(t *testing.T) {\n\tr, _ := http.NewRequest(http.MethodGet, \"http://example.com\", nil)\n\tr.Header.Set(\"Authorization\", \"secret\")\n\tr.Write(nil)\n}\n";
+        let other = "package app\n\nimport \"example.com/gin\"\n\nfunc run() {\n\tc := gin.New()\n\tc.Set(\"k\", 1)\n}\n";
+        let g = graph(&[
+            ("/p/gin/context.go", context),
+            ("/p/gin/dump_test.go", test),
+            ("/p/app/run.go", other),
+        ]);
+        let id = g
+            .id_of(Path::new("/p/gin/dump_test.go"), "TestDump")
+            .unwrap();
+        assert!(g.callees_of(id).is_empty(), "{:?}", edges(&g));
+        assert!(
+            has(&g, "/p/app/run.go:run", "/p/gin/context.go:Set"),
+            "{:?}",
+            edges(&g)
+        );
+    }
+
+    /// A Scala class built through its package's path (`os.proc(cmd)`, a
+    /// `case class proc` named in lower case) is the value a chain goes on
+    /// from: `os.proc(cmd).spawn(…)` is `proc.spawn`, no `ProcGroup.spawn`;
+    /// an object called (`os.readLink(p)`) is what its `apply` returns.
+    #[test]
+    fn a_scala_class_built_through_its_package_is_the_chains_value() {
+        let ops = "package os\n\ncase class proc(command: String*) {\n  def spawn(cwd: Path = null): SubProcess = null\n}\n\ncase class ProcGroup(commands: Seq[proc]) {\n  def spawn(cwd: Path = null): SubProcess = null\n}\n\nobject spawn {\n  def apply(cmd: String): SubProcess = {\n    os.proc(cmd).spawn(cwd = null)\n  }\n}\n";
+        let paths = "package os\n\nsealed trait FilePath\n\nclass RelPath extends FilePath {\n  override def toString(): String = \"\"\n}\n\nclass PermSet {\n  override def toString(): String = \"\"\n}\n\nobject readLink {\n  def apply(src: String): FilePath = null\n}\n\nobject Zip {\n  def zip(file: String): Unit = {\n    val text = os.readLink(file).toString()\n  }\n}\n";
+        let g = graph(&[("/p/os/ProcessOps.scala", ops), ("/p/os/Path.scala", paths)]);
+        let reached = |file: &str, function: &str, name: &str| -> Vec<usize> {
+            let id = g.id_of(Path::new(file), function).unwrap();
+            g.callees_of(id)
+                .iter()
+                .filter(|&&c| g.node(c).name == name)
+                .map(|&c| g.node(c).line)
+                .collect()
+        };
+        assert_eq!(
+            reached("/p/os/ProcessOps.scala", "apply", "spawn"),
+            [4],
+            "{:?}",
+            edges(&g)
+        );
+        // (An object called is what its `apply` returns: a `FilePath`.)
+        assert_eq!(
+            reached("/p/os/Path.scala", "zip", "toString"),
+            [6],
+            "{:?}",
+            edges(&g)
+        );
+    }
+
+    /// A private member of a Java, Kotlin, Scala or C# class, or any of a
+    /// private nested class's (`private class PeopleTable` in
+    /// `PersonRepository`), is its own file's alone: `person.name` in a
+    /// controller, of a value of no type known, is no `PeopleTable.name`.
+    /// (Scala's top-level `private class` is its package's; a C# partial
+    /// class's members, of a class across files, are not its file's.)
+    #[test]
+    fn a_private_member_is_its_files_alone() {
+        let repo = "package models\n\nclass PersonRepository {\n  private class PeopleTable {\n    def name = 1\n  }\n  def list() = {\n    val t = new PeopleTable\n    t.name\n  }\n}\n\nprivate class Hidden {\n  def shown(): Int = 1\n}\n\nobject Instances {\n  private final class IOAsync extends kernel.Applicative {\n    def pure(x: Int): Int = x\n  }\n}\n";
+        let controller = "package models\n\nclass PersonController {\n  def addPerson(form: Form) = {\n    form.fold(e => e, person => person.name)\n    form.get.shown()\n  }\n  def lift(F: Applicative) = F.pure(1)\n}\n";
+        let kotlin_a = "package m\n\nprivate fun helper(): Int = 1\n\nclass Box {\n  private fun open(): Int = helper()\n  fun use(): Int = open()\n}\n";
+        let kotlin_b = "package m\n\nfun run(x: Any) {\n  helper()\n}\n";
+        let cs_a = "namespace Shop {\n  public partial class Cart {\n    private void Recalc() {}\n  }\n  public class Order {\n    private void Seal() {}\n  }\n}\n";
+        let cs_b = "namespace Shop {\n  public partial class Cart {\n    public void Add() { Recalc(); }\n  }\n  public class Clerk {\n    public void Close(dynamic o) { o.Seal(); }\n  }\n}\n";
+        let shape = "package geo;\n\npublic interface Shape {\n    int area();\n}\n";
+        let shapes = "package geo;\n\npublic class Shapes {\n    private static class Square implements Shape {\n        public int area() { return 1; }\n    }\n    public static Shape square() { return new Square(); }\n}\n";
+        let usage = "package geo;\n\npublic class Use {\n    public int total(Shape s) { return s.area(); }\n}\n";
+        let g = graph(&[
+            ("/p/app/models/PersonRepository.scala", repo),
+            ("/p/app/models/PersonController.scala", controller),
+            ("/p/src/m/A.kt", kotlin_a),
+            ("/p/src/m/B.kt", kotlin_b),
+            ("/p/Shop/CartA.cs", cs_a),
+            ("/p/Shop/CartB.cs", cs_b),
+            ("/p/src/geo/Shape.java", shape),
+            ("/p/src/geo/Shapes.java", shapes),
+            ("/p/src/geo/Use.java", usage),
+        ]);
+        // (A private class's implementation of a project interface's method,
+        // with no `@Override` said, is reached through the interface.)
+        assert!(
+            has(
+                &g,
+                "/p/src/geo/Use.java:total",
+                "/p/src/geo/Shapes.java:area"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            has(
+                &g,
+                "/p/app/models/PersonRepository.scala:list",
+                "/p/app/models/PersonRepository.scala:name"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            !has(
+                &g,
+                "/p/app/models/PersonController.scala:addPerson",
+                "/p/app/models/PersonRepository.scala:name"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        // (Scala's top-level `private class`: its package's.)
+        assert!(
+            has(
+                &g,
+                "/p/app/models/PersonController.scala:addPerson",
+                "/p/app/models/PersonRepository.scala:shown"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            has(&g, "/p/src/m/A.kt:open", "/p/src/m/A.kt:helper"),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            has(&g, "/p/src/m/A.kt:use", "/p/src/m/A.kt:open"),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            !has(&g, "/p/src/m/B.kt:run", "/p/src/m/A.kt:helper"),
+            "{:?}",
+            edges(&g)
+        );
+        // (A private class naming a base — a library's, here — may implement
+        // its abstract member with no `override` said: reached through it.)
+        assert!(
+            has(
+                &g,
+                "/p/app/models/PersonController.scala:lift",
+                "/p/app/models/PersonRepository.scala:pure"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            has(&g, "/p/Shop/CartB.cs:Add", "/p/Shop/CartA.cs:Recalc"),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            !has(&g, "/p/Shop/CartB.cs:Close", "/p/Shop/CartA.cs:Seal"),
+            "{:?}",
+            edges(&g)
+        );
     }
 
     /// A Zig call negated (`!tag_filter.contains(scope_tag)`, which the
