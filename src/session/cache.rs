@@ -259,7 +259,8 @@ use crate::incremental::Version;
 /// aliases' pointees (`sink_ptr->`).
 /// 85: Go package variables of an imported package's value; C++ alias
 /// templates and `Char`-constrained template parameters (`K!sw`).
-pub(crate) const CACHE_VERSION: u32 = 85;
+/// 86: a JVM or C# size or count passed as an argument is an integer.
+pub(crate) const CACHE_VERSION: u32 = 86;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).

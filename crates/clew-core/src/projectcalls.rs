@@ -11128,6 +11128,27 @@ fn argument_kind(
     {
         return kind.to_string();
     }
+    // A collection's, an array's or a string's size (`xs.size`,
+    // `query.count()`, `s.length`, `list.size()`, C#'s `xs.Count`): an
+    // integer — no `List<T>`'s, whatever the value it is of.
+    if matches!(lang, Lang::Java | Lang::Kotlin | Lang::Scala | Lang::CSharp) {
+        let sizes: &[&str] = match lang {
+            Lang::CSharp => &[
+                ".Count",
+                ".Length",
+                ".Count()",
+                ".LongCount()",
+                ".LongLength",
+            ],
+            _ => &[".size", ".length", ".size()", ".length()", ".count()"],
+        };
+        if let Some(of) = sizes.iter().find_map(|s| t.strip_suffix(s))
+            && !of.trim().is_empty()
+            && !of.ends_with(['.', '?'])
+        {
+            return "i".to_string();
+        }
+    }
     // A Kotlin lambda (`{ it.name }`).
     if lang == Lang::Kotlin && t.starts_with('{') && t.ends_with('}') {
         return "L".to_string();
@@ -26627,6 +26648,27 @@ function build() {
             .map(|&c| g.node(c).file.display().to_string())
             .collect();
         assert_eq!(files, ["/p/fmt/core.h"], "{:?}", edges(&g));
+    }
+
+    /// A Kotlin collection's size (`statements.size`, `query.count()`) is an
+    /// integer: no `assertEquals(exp: T, act: List<T>)` of the overloads.
+    #[test]
+    fn a_size_is_an_integer_for_overloads() {
+        let src = "package t\n\nfun <T> same(exp: T, act: T) {}\nfun <T> same(exp: T, act: List<T>) {}\n\nclass Query {\n    fun count(): Long = 0\n}\n\nfun sizes(statements: List<String>, query: Query) {\n    same(3, statements.size)\n    same(3L, query.count())\n}\n";
+        let g = graph(&[("/p/t/Sizes.kt", src)]);
+        let id = g.id_of(Path::new("/p/t/Sizes.kt"), "sizes").unwrap();
+        let mut reached: Vec<(String, usize)> = g
+            .callees_of(id)
+            .iter()
+            .map(|&c| (g.node(c).name.clone(), g.node(c).line))
+            .collect();
+        reached.sort();
+        assert_eq!(
+            reached,
+            [("count".to_string(), 7), ("same".to_string(), 3)],
+            "{:?}",
+            edges(&g)
+        );
     }
 
     /// A C++ parameter written "east const" (`std::string const &ending`) is
