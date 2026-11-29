@@ -2108,7 +2108,7 @@ fn ruby_mixins(body: &str) -> Vec<String> {
 }
 
 /// How C#'s header `text` writes the base `base`: with type arguments,
-/// named with their count (`IRequest`1` for `IRequest<TResponse>`), or
+/// named with their count (``IRequest`1`` for `IRequest<TResponse>`), or
 /// without — both, where it writes both.
 fn csharp_written_bases(text: &str, base: &str) -> Vec<String> {
     let header = text.split('{').next().unwrap_or(text);
@@ -2161,7 +2161,7 @@ fn generic_arity(rest: &str) -> Option<usize> {
 }
 
 /// A type's name without the count of its type arguments (`IRequest` for
-/// C#'s `IRequest`1`).
+/// C#'s ``IRequest`1``).
 fn without_arity(name: &str) -> &str {
     name.split('`').next().unwrap_or(name)
 }

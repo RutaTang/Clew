@@ -167,7 +167,7 @@ use crate::incremental::Version;
 /// package's path, and the receiver past a member of the callee's name, in
 /// a call's qualifier.
 /// 46: C#'s bases and parameter kinds by their type arguments' count
-/// (`IRequest`1`), and a constrained type parameter's kind its constraint.
+/// (``IRequest`1``), and a constrained type parameter's kind its constraint.
 /// 47: a closure binds its own names (receivers and arguments read there).
 /// 48: Zig's `test` blocks bind their own names; Elixir's `fun` is a name
 /// in a head's arity; C++ macros alone on their line blanked at parse.
@@ -237,8 +237,8 @@ use crate::incremental::Version;
 /// 75: C++ functions no C code can call (templates, members, a named
 /// namespace's) marked so.
 /// 76: Ruby methods a class's macro makes (`belongs_to :repo`, `attr_reader`,
-/// `delegate`, `scope`); Scala constructors past their access (`class
-/// RelPath private[os] (…)`); a two-letter class (`Op`) no type parameter;
+/// `delegate`, `scope`); Scala constructors past their access
+/// (`class RelPath private[os] (…)`); a two-letter class (`Op`) no type parameter;
 /// Elixir `use` options and the functions a `__using__` applies.
 /// 77: the methods of Scala's and Kotlin's `object`s of no supertype; RSpec's
 /// own language no call; the argument lists of Scala's calls and
@@ -290,7 +290,7 @@ use crate::incremental::Version;
 ///     value's written-out struct's field types; Java array class literals.
 /// 101: a C++ standard library type by its path (`std::ostream`).
 /// 105: a Dart local's collection literal; a Zig chain from a function's
-///     result; Scala imports ([`FileContext::imports`]); a Ruby test's
+///     result; Scala imports (`FileContext::imports`); a Ruby test's
 ///     block no other object's, a class's body in a block its class's; a
 ///     Ruby value of an ActiveRecord query; a Kotlin object expression's
 ///     value of one supertype; a method's result on a factory's value.
