@@ -273,7 +273,11 @@ use crate::incremental::Version;
 /// 91: a Kotlin object expression passed as an argument, of its supertype
 /// or of `Any`.
 /// 92: a Kotlin elvis's value, its left side's.
-pub(crate) const CACHE_VERSION: u32 = 92;
+/// 93: an RSpec `let`'s or `subject`'s value; a Zig field of a method's
+/// result on another value.
+/// 94: Ruby's Forwardable `def_delegators` and `def_delegator` methods.
+/// 95: a Ruby `attr_writer`'s method is its setter, `name=`.
+pub(crate) const CACHE_VERSION: u32 = 95;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).

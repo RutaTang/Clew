@@ -142,8 +142,13 @@ fn live_a_projects_reading() {
     // Whether a chain of fields ends in a library's value, as the graph
     // reads it: a C++ `std::` type, a Zig `std.` one, a Go package's
     // (`http.Request`) — every field after it the library's too.
-    let library_chain = |chain: &str| -> bool {
-        let library = |t: &str| t.starts_with("std::") || t.starts_with("std.") || t.contains('.');
+    // (A Zig path to a type of the project's is the project's: `t.Context`,
+    // a struct named through the file `t` imports.)
+    let library_chain = |chain: &str, lang: &str| -> bool {
+        let library = |t: &str| {
+            let own = lang == "zig" && project_types.contains(t.rsplit('.').next().unwrap_or(t));
+            t.starts_with("std::") || t.starts_with("std.") || (t.contains('.') && !own)
+        };
         let mut parts = chain.split('|');
         // (`.`: the file's own package, `@file`: a Zig file's variable.)
         let Some(root) = parts.next().filter(|r| *r != "." && !r.starts_with('@')) else {
@@ -247,7 +252,7 @@ fn live_a_projects_reading() {
             // A chain of fields ending in a library's type.
             if let Some(clew_core::projectcalls::Receiver::Type(ty)) = &site.receiver
                 && let Some(chain) = ty.strip_prefix(clew_core::projectcalls::THROUGH)
-                && library_chain(chain)
+                && library_chain(chain, lang)
             {
                 library_calls += 1;
                 continue;

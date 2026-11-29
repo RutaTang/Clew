@@ -3020,19 +3020,63 @@ fn object_methods(src: &str, symbols: &[Located], lang: Lang, extending: bool) -
 /// :repo`, `has_one`, `has_many`, `has_and_belongs_to_many`) and, of one
 /// record, its `build_` and `create_` ones; each attribute an `attr_reader`,
 /// `attr_accessor` or `attr_writer` names; each method `delegate` passes on
-/// (with no `prefix:`); a `scope`.
+/// (with no `prefix:`), or Forwardable's `def_delegators` and
+/// `def_delegator`; a `scope`.
 fn ruby_generated(src: &str, symbols: &[Located]) -> Vec<(String, String, bool)> {
     let classes: Vec<&Located> = symbols
         .iter()
         .filter(|l| matches!(l.symbol.kind.as_str(), "class" | "module"))
         .collect();
     let mut out = Vec::new();
-    for (i, line) in src.lines().enumerate() {
+    let lines: Vec<&str> = src.lines().collect();
+    let class_at = |line_no: usize| {
+        classes
+            .iter()
+            .filter(|c| c.symbol.line <= line_no && line_no <= c.symbol.end_line)
+            .max_by_key(|c| c.symbol.line)
+    };
+    for (i, line) in lines.iter().enumerate() {
         let line_no = i + 1;
         let t = line.trim_start();
         let Some((word, rest)) = t.split_once([' ', '(']) else {
             continue;
         };
+        // Forwardable's `def_delegators :@hash, :[], :to_h` (its list
+        // running on over lines that end in a comma) and `def_delegator
+        // :@hash, :to_h[, :alias]`: methods of the class that pass the call
+        // on to what the first names.
+        if matches!(word, "def_delegators" | "def_delegator") {
+            let mut text = rest.trim_end().to_string();
+            let mut next = i + 1;
+            while text.ends_with(',') && next < lines.len() {
+                text.push(' ');
+                text.push_str(lines[next].trim());
+                next += 1;
+            }
+            let symbols: Vec<&str> = text
+                .split(',')
+                .map_while(|part| {
+                    let name = part
+                        .trim()
+                        .trim_matches(['(', ')'])
+                        .trim()
+                        .strip_prefix(':')?;
+                    (!name.is_empty()).then_some(name)
+                })
+                .collect();
+            let made: Vec<&str> = match (word, symbols.as_slice()) {
+                ("def_delegators", [_, methods @ ..]) => methods.to_vec(),
+                ("def_delegator", [_, _, alias, ..]) => vec![*alias],
+                ("def_delegator", [_, method]) => vec![*method],
+                _ => Vec::new(),
+            };
+            if let Some(class) = class_at(line_no) {
+                for name in made {
+                    out.push((class.symbol.name.clone(), name.to_string(), false));
+                }
+            }
+            continue;
+        }
         // (An association's or a scope's names one method; an attribute
         // macro's, or `delegate`'s, each symbol it lists.)
         let association = match word {
@@ -3060,15 +3104,17 @@ fn ruby_generated(src: &str, symbols: &[Located]) -> Vec<(String, String, bool)>
                 break;
             }
         }
-        let Some(class) = classes
-            .iter()
-            .filter(|c| c.symbol.line <= line_no && line_no <= c.symbol.end_line)
-            .max_by_key(|c| c.symbol.line)
-        else {
+        let Some(class) = class_at(line_no) else {
             continue;
         };
         for name in names {
-            out.push((class.symbol.name.clone(), name.to_string(), association));
+            // (`attr_writer :project_root` makes `project_root=`: no reader,
+            // which a `def project_root` beside it is.)
+            let name = match word {
+                "attr_writer" => format!("{name}="),
+                _ => name.to_string(),
+            };
+            out.push((class.symbol.name.clone(), name.clone(), association));
             if matches!(word, "belongs_to" | "has_one") {
                 for made in ["build_", "create_"] {
                     out.push((class.symbol.name.clone(), format!("{made}{name}"), true));
@@ -3122,6 +3168,37 @@ fn kotlin_builder_call(node: Node, callee: &str, src: &str) -> bool {
         }
     }
     false
+}
+
+/// The class an RSpec spec's `let(:name)`, `let!(:name)` or
+/// `subject(:name)` builds, written on its line (`subject(:cli) {
+/// RuboCop::CLI.new }`, `let(:runner) do Runner.new(options) end`): one
+/// class for every such definition of the name in the file, or none.
+fn rspec_let_type(src: &str, name: &str) -> Option<String> {
+    let mut found: Option<String> = None;
+    for line in src.lines() {
+        let t = line.trim_start();
+        let Some(rest) = ["let(:", "let!(:", "subject(:"]
+            .iter()
+            .find_map(|p| t.strip_prefix(p))
+        else {
+            continue;
+        };
+        let Some(rest) = rest.strip_prefix(name).and_then(|r| r.strip_prefix(')')) else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let body = match rest.strip_prefix('{') {
+            Some(body) => body.trim_end().strip_suffix('}')?,
+            None => rest.strip_prefix("do")?.trim_end().strip_suffix("end")?,
+        };
+        let ty = constructed_type(body.trim(), Lang::Ruby)?;
+        match &found {
+            Some(other) if *other != ty => return None,
+            _ => found = Some(ty),
+        }
+    }
+    found
 }
 
 /// Whether the bare call `node` of `callee` in an RSpec spec is RSpec's
@@ -5263,6 +5340,18 @@ impl ProjectCallGraph {
                     }
                     returned_of(function, lang)?
                 }
+                // (A Zig type named through a file's import, `t.Context`:
+                // the struct by its own name, as a result's is.)
+                None if lang == Lang::Zig && !root.starts_with("std.") && root.contains('.') => {
+                    let own: Vec<&str> = root
+                        .split('.')
+                        .skip_while(|part| part.starts_with(char::is_lowercase))
+                        .collect();
+                    match own.is_empty() {
+                        true => root.to_string(),
+                        false => own.join("."),
+                    }
+                }
                 None => root.to_string(),
             };
             for field in parts {
@@ -5353,6 +5442,17 @@ impl ProjectCallGraph {
                 if let Some(function) = ty.strip_prefix(RETURNED) {
                     ty = returned_of(function, lang)?;
                 }
+            }
+            // (A Zig name for a type function's struct, `StringKeyValue` for
+            // `KeyValue([]const u8, strHash)`: the struct, whose methods are
+            // the function's. Not a type the project declares by the name:
+            // zls's `union Iterator`, whose methods are its own, is no
+            // segmented list's `Iterator = BaseIterator(…)`.)
+            if lang == Lang::Zig
+                && !declared_types.contains(ty.as_str())
+                && !project_types.contains(ty.as_str())
+            {
+                ty = unaliased(&alias_of, &ty).to_string();
             }
             Some(ty)
         };
@@ -5445,6 +5545,18 @@ impl ProjectCallGraph {
                     if twin {
                         return false;
                     }
+                }
+                // A C++ call through `.` or `->` runs no constructor (a
+                // member of its class's name): `float_result->value()` is no
+                // `value<Context>()`.
+                if lang == Lang::Cpp
+                    && cs.method
+                    && owner[callee].is_some_and(|o| {
+                        let class = o.rsplit([':', '.']).next().unwrap_or(o);
+                        class.split('<').next() == Some(nodes[callee].name.as_str())
+                    })
+                {
+                    return false;
                 }
                 // A Scala call passing arguments is a `def` of a list that
                 // takes them before one of no list, whose result it would
@@ -6702,6 +6814,25 @@ impl ProjectCallGraph {
                         }),
                     };
                     if made {
+                        continue;
+                    }
+                }
+                // A Ruby call on a value of a class whose macro makes the
+                // method (`def_delegators :@hash, :to_h` in `Config`, then
+                // `config.to_h`), and no `def` of it in the class or below:
+                // that method, no other class's of the name.
+                if fc.lang == Lang::Ruby
+                    && let Some(Receiver::Type(ty) | Receiver::Declared(ty)) = &cs.receiver
+                {
+                    let class = ty.rsplit("::").next().unwrap_or(ty);
+                    let name = logical_name(&cs.callee, Some(fc.lang));
+                    let own = |c: &usize| {
+                        owner[*c].is_some_and(|o| {
+                            let o = o.rsplit("::").next().unwrap_or(o);
+                            o == class || descends(o, class)
+                        })
+                    };
+                    if ruby_generated_in.contains(&(class, name)) && !callees.iter().any(own) {
                         continue;
                     }
                 }
@@ -14626,6 +14757,28 @@ fn receiver_of(
                 path.replace('.', "|")
             )));
         }
+        // (Of a method's result on another value, `const document_scope =
+        // try handle.getDocumentScope();`: the chain from that value's type,
+        // `DocumentStore.Handle|getDocumentScope()|declarations`.)
+        if let Said::Type(ty, _) = &said
+            && ty.starts_with(RETURNED)
+            && ty[RETURNED.len()..].starts_with('@')
+            && let Some(chain) = zig_chain(
+                root,
+                call.start_byte(),
+                scope.from,
+                places,
+                src,
+                bindings,
+                0,
+            )
+            && !chain.starts_with(RETURNED)
+        {
+            return Some(Receiver::Type(format!(
+                "{THROUGH}{chain}|{}",
+                path.replace('.', "|")
+            )));
+        }
     }
     // A Scala path from a name the function does not bind (`os.watch` in
     // `os.watch.watch(…)`, `os.ResourcePath`): a package's — its package
@@ -15274,6 +15427,16 @@ fn receiver_of(
         && let Some(ty) = kotlin_top_level_type(src, receiver)
     {
         return Some(Receiver::Declared(ty));
+    }
+    // An RSpec `let`'s or named `subject`'s value (`subject(:cli) {
+    // RuboCop::CLI.new }`): what its block builds — where each of the
+    // file's of the name builds one class.
+    if lang == Lang::Ruby
+        && is_plain_name(receiver)
+        && receiver.starts_with(|c: char| c.is_lowercase() || c == '_')
+        && let Some(ty) = rspec_let_type(src, receiver)
+    {
+        return Some(Receiver::Type(ty));
     }
     // A Ruby method of the file's own called bare as the receiver
     // (`fetcher.fetch_spec(…)` with `def fetcher`): what it returns.
@@ -28245,6 +28408,199 @@ function build() {
             "{:?}",
             edges(&g)
         );
+    }
+
+    /// An RSpec `let`'s or named `subject`'s value is what its block builds:
+    /// `cli.run(…)` with `subject(:cli) { RuboCop::CLI.new }` is
+    /// `RuboCop::CLI#run` alone, no `Runner#run` or `Environment#run`.
+    #[test]
+    fn an_rspec_subjects_value_is_what_its_block_builds() {
+        let cli =
+            "module RuboCop\n  class CLI\n    def run(args = ARGV)\n      0\n    end\n  end\nend\n";
+        let runner =
+            "module RuboCop\n  class Runner\n    def run(paths)\n      true\n    end\n  end\nend\n";
+        let spec = "RSpec.describe RuboCop::CLI, :isolated_environment do\n  subject(:cli) { RuboCop::CLI.new }\n\n  it 'corrects' do\n    expect(cli.run(['-A'])).to eq(0)\n  end\nend\n";
+        let g = graph(&[
+            ("/p/lib/rubocop/cli.rb", cli),
+            ("/p/lib/rubocop/runner.rb", runner),
+            ("/p/spec/rubocop/cli/autocorrect_spec.rb", spec),
+        ]);
+        let e = edges(&g);
+        assert!(
+            has(
+                &g,
+                "/p/spec/rubocop/cli/autocorrect_spec.rb:corrects",
+                "/p/lib/rubocop/cli.rb:run"
+            ),
+            "{e:?}"
+        );
+        assert!(
+            !has(
+                &g,
+                "/p/spec/rubocop/cli/autocorrect_spec.rb:corrects",
+                "/p/lib/rubocop/runner.rb:run"
+            ),
+            "{e:?}"
+        );
+        assert_eq!(
+            rspec_let_type("  let(:runner) do Runner.new(options) end\n", "runner").as_deref(),
+            Some("Runner")
+        );
+        assert_eq!(
+            rspec_let_type(
+                "  let(:x) { A.new }\n  context 'b' do\n    let(:x) { B.new }\n  end\n",
+                "x"
+            ),
+            None
+        );
+    }
+
+    /// A C++ call through `.` or `->` never runs a constructor: fmt's
+    /// `float_result->value()` is `scan_data::value()`, no `value<Context>`'s
+    /// default constructor.
+    #[test]
+    fn a_cpp_member_call_runs_no_constructor() {
+        let src = "template <typename Context> class value {\n public:\n  value() {}\n};\n\ntemplate <typename T> class scan_data {\n public:\n  T value() const { return T(); }\n};\n\nvoid scan() {\n  auto float_result = fmt::scan<float>(\"1.5\", \"{}\");\n  float_result->value();\n}\n";
+        let g = graph(&[("/p/include/scan.h", src)]);
+        let id = g.id_of(Path::new("/p/include/scan.h"), "scan").unwrap();
+        let lines: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+        assert!(!lines.contains(&3), "{:?}", edges(&g));
+    }
+
+    /// A Zig field of a method's result on another value (`const
+    /// document_scope = try handle.getDocumentScope();`, then
+    /// `document_scope.declarations.get(i)`) is of the type the struct
+    /// declares for it — the standard library's `MultiArrayList`, whose
+    /// `get` is none of the project's.
+    #[test]
+    fn a_zig_field_of_a_methods_result_is_of_its_declared_type() {
+        let scope = "const std = @import(\"std\");\n\ndeclarations: std.MultiArrayList(Declaration),\n\npub const Declaration = struct {\n    x: u32,\n};\n";
+        let store = "const std = @import(\"std\");\nconst DocumentScope = @import(\"DocumentScope.zig\");\n\npub const Handle = struct {\n    scope: DocumentScope,\n\n    pub fn getDocumentScope(self: *Handle) error{OutOfMemory}!*const DocumentScope {\n        return &self.scope;\n    }\n};\n\npub const LazyResource = struct {\n    pub fn get(self: *LazyResource, index: u32) u32 {\n        _ = self;\n        return index;\n    }\n};\n";
+        let analysis = "const std = @import(\"std\");\nconst DocumentStore = @import(\"DocumentStore.zig\");\n\npub fn lookupSymbolGlobal(handle: *DocumentStore.Handle) !void {\n    const document_scope = try handle.getDocumentScope();\n    const decl = document_scope.declarations.get(1);\n    _ = decl;\n}\n";
+        let g = graph(&[
+            ("/p/src/DocumentScope.zig", scope),
+            ("/p/src/DocumentStore.zig", store),
+            ("/p/src/analysis.zig", analysis),
+        ]);
+        let id = g
+            .id_of(Path::new("/p/src/analysis.zig"), "lookupSymbolGlobal")
+            .unwrap();
+        let reached: Vec<&str> = g
+            .callees_of(id)
+            .iter()
+            .map(|&c| g.node(c).name.as_str())
+            .collect();
+        assert_eq!(reached, ["getDocumentScope"], "{:?}", edges(&g));
+    }
+
+    /// A Ruby class's method Forwardable makes (`def_delegators :@hash,
+    /// :[], :to_h`, its list on over lines) passes the call on to what it
+    /// names: `config.to_h` is no other class's `to_h`.
+    #[test]
+    fn a_ruby_forwardable_method_is_its_classs() {
+        let config = "module RuboCop\n  class Config\n    extend Forwardable\n\n    def_delegators :@hash, :[], :[]=, :delete, :dig,\n                   :fetch, :map, :to_h, :to_hash\n    def_delegator :@validator, :validate, :check\n  end\nend\n";
+        let registry = "module RuboCop\n  class Registry\n    def to_h\n      {}\n    end\n\n    def check\n    end\n  end\nend\n";
+        let spec = "require_relative '../../lib/rubocop/config'\nrequire_relative '../../lib/rubocop/registry'\n\nRSpec.describe RuboCop::Plugin do\n  let(:rubocop_config) { RuboCop::Config.new }\n\n  it 'loads' do\n    expect(rubocop_config.to_h).to eq({})\n    rubocop_config.check\n  end\nend\n";
+        let g = graph(&[
+            ("/p/lib/rubocop/config.rb", config),
+            ("/p/lib/rubocop/registry.rb", registry),
+            ("/p/spec/rubocop/plugin_spec.rb", spec),
+        ]);
+        let e = edges(&g);
+        assert!(
+            !has(
+                &g,
+                "/p/spec/rubocop/plugin_spec.rb:loads",
+                "/p/lib/rubocop/registry.rb:to_h"
+            ),
+            "{e:?}"
+        );
+        assert!(
+            !has(
+                &g,
+                "/p/spec/rubocop/plugin_spec.rb:loads",
+                "/p/lib/rubocop/registry.rb:check"
+            ),
+            "{e:?}"
+        );
+    }
+
+    /// An `attr_writer` makes a setter, no reader: `ConfigFinder.project_root`
+    /// with `attr_writer :project_root` and `def project_root` beside it is
+    /// that `def`; with `attr_reader :global` it is the attribute, no other
+    /// class's `global`.
+    #[test]
+    fn a_ruby_attr_writer_makes_no_reader() {
+        let finder = "module RuboCop\n  class ConfigFinder\n    class << self\n      attr_writer :project_root\n\n      def project_root\n        @project_root ||= '.'\n      end\n    end\n  end\nend\n";
+        let registry = "module RuboCop\n  class Registry\n    class << self\n      attr_reader :global\n    end\n  end\nend\n";
+        let other = "module RuboCop\n  class ConfigObsoletion\n    class << self\n      def global\n      end\n\n      def project_root\n      end\n    end\n  end\nend\n";
+        let cli = "require_relative 'config_finder'\nrequire_relative 'registry'\nrequire_relative 'config_obsoletion'\n\nmodule RuboCop\n  class CLI\n    def run\n      ConfigFinder.project_root\n      Registry.global\n    end\n  end\nend\n";
+        let g = graph(&[
+            ("/p/lib/rubocop/config_finder.rb", finder),
+            ("/p/lib/rubocop/registry.rb", registry),
+            ("/p/lib/rubocop/config_obsoletion.rb", other),
+            ("/p/lib/rubocop/cli.rb", cli),
+        ]);
+        let id = g.id_of(Path::new("/p/lib/rubocop/cli.rb"), "run").unwrap();
+        let reached: Vec<String> = g
+            .callees_of(id)
+            .iter()
+            .map(|&c| format!("{}:{}", g.node(c).file.display(), g.node(c).line))
+            .collect();
+        assert_eq!(
+            reached,
+            ["/p/lib/rubocop/config_finder.rb:6"],
+            "{:?}",
+            edges(&g)
+        );
+    }
+
+    /// A Zig type the project declares is itself, though another file names
+    /// a type function's struct the same (`pub const Iterator =
+    /// BaseIterator(…)` in a segmented list): `stack.it.next(…)` with `it:
+    /// Iterator` is the declared union's `next`.
+    #[test]
+    fn a_zig_declared_type_is_no_other_files_alias_of_its_name() {
+        let ast = "pub const Iterator = union(enum) {\n    array: u8,\n\n    pub fn next(it: *Iterator) ?u8 {\n        _ = it;\n        return null;\n    }\n};\n\nconst Stack = struct {\n    it: Iterator,\n};\n\npub fn walk(stack: *Stack) void {\n    _ = stack.it.next();\n}\n";
+        let list = "pub fn SegmentedList(comptime T: type) type {\n    return struct {\n        const Self = @This();\n        pub const Iterator = BaseIterator(*Self);\n\n        fn BaseIterator(comptime SelfType: type) type {\n            return struct {\n                list: SelfType,\n\n                pub fn next(it: *@This()) ?T {\n                    _ = it;\n                    return null;\n                }\n            };\n        }\n    };\n}\n";
+        let g = graph(&[("/p/src/ast.zig", ast), ("/p/src/segmented_list.zig", list)]);
+        let id = g.id_of(Path::new("/p/src/ast.zig"), "walk").unwrap();
+        let reached: Vec<String> = g
+            .callees_of(id)
+            .iter()
+            .map(|&c| format!("{}:{}", g.node(c).file.display(), g.node(c).line))
+            .collect();
+        assert_eq!(reached, ["/p/src/ast.zig:4"], "{:?}", edges(&g));
+    }
+
+    /// A Zig chain from a struct named through a file's import (`t.Context`)
+    /// through a method's result to a field of a type function's struct by
+    /// its alias (`headers: StringKeyValue`, `StringKeyValue =
+    /// KeyValue(…)`): that struct's method, `res.headers.get(…)` its `get`.
+    #[test]
+    fn a_zig_chain_from_an_imported_struct_reaches_a_type_functions_method() {
+        let t = "const httpz = @import(\"httpz.zig\");\n\npub const Context = struct {\n    pub fn init(config: httpz.Config) Context {\n        _ = config;\n        return .{};\n    }\n\n    pub fn response(self: Context) httpz.Response {\n        _ = self;\n        return .{};\n    }\n};\n";
+        let httpz = "const response = @import(\"response.zig\");\n\npub const Response = response.Response;\npub const Config = struct {};\n";
+        let response = "const t = @import(\"t.zig\");\nconst StringKeyValue = @import(\"key_value.zig\").StringKeyValue;\n\npub const Response = struct {\n    headers: StringKeyValue,\n};\n\ntest \"response: setCookie\" {\n    var ctx = t.Context.init(.{});\n    var res = ctx.response();\n    _ = res.headers.get(\"Set-Cookie\");\n}\n";
+        let kv = "fn KeyValue(V: type, hashFn: fn (key: []const u8) callconv(.@\"inline\") u8) type {\n    return struct {\n        const Self = @This();\n\n        pub fn get(self: *const Self, key: []const u8) ?V {\n            _ = hashFn(key);\n            _ = self;\n            _ = key;\n            return null;\n        }\n    };\n}\n\ninline fn strHash(key: []const u8) u8 {\n    return @intCast(key.len);\n}\n\npub const StringKeyValue = KeyValue([]const u8, strHash);\npub const MultiFormKeyValue = KeyValue(u8, strHash);\n";
+        let pool = "pub const Pool = struct {\n    pub fn get(self: *Pool, key: []const u8) u32 {\n        _ = self;\n        _ = key;\n        return 0;\n    }\n};\n";
+        let g = graph(&[
+            ("/p/src/t.zig", t),
+            ("/p/src/httpz.zig", httpz),
+            ("/p/src/response.zig", response),
+            ("/p/src/key_value.zig", kv),
+            ("/p/src/pool.zig", pool),
+        ]);
+        let id = (0..g.node_count())
+            .find(|&n| g.node(n).name == "response: setCookie")
+            .unwrap();
+        let gets: Vec<String> = g
+            .callees_of(id)
+            .iter()
+            .filter(|&&c| g.node(c).name == "get")
+            .map(|&c| g.node(c).file.display().to_string())
+            .collect();
+        assert_eq!(gets, ["/p/src/key_value.zig"], "{:?}", edges(&g));
     }
 
     /// A Kotlin object passed by name is of its own type: `withTables(Users)
