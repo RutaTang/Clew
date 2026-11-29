@@ -7345,6 +7345,18 @@ impl ProjectCallGraph {
                     None => None,
                 };
                 let callee_name = logical_name(&cs.callee, Some(fc.lang));
+                // A C++ value of the standard library's type by its path
+                // (`std::ostream &ostream_`): its methods are the library's,
+                // never a project class's of the type's last name
+                // (`fmt::ostream`).
+                if fc.lang == Lang::Cpp
+                    && matches!(
+                        &cs.receiver,
+                        Some(Receiver::Type(t) | Receiver::Declared(t)) if t.starts_with("std::")
+                    )
+                {
+                    continue;
+                }
                 // A language whose types inherit (or, Go, embed) methods: a
                 // receiver declared as a type, or the caller's own class,
                 // calls the type's method, its own or its nearest base's,
@@ -7514,8 +7526,15 @@ impl ProjectCallGraph {
                         }
                         // No method of the name on the type or above it
                         // that this can see (a mixin, a library's base): by
-                        // the name in scope, as with no type.
-                        (true, _) => callees.clone(),
+                        // the name in scope, as with no type — in C++ a
+                        // member still, no free function (`it->
+                        // expectation_base().get()` is no namespace's
+                        // `get<T>()`).
+                        (true, _) => callees
+                            .iter()
+                            .copied()
+                            .filter(|&c| fc.lang != Lang::Cpp || owner[c].is_some())
+                            .collect(),
                     };
                     // (Not on `this`: in Kotlin it is also a lambda's
                     // receiver — `apply { this.name() }` — or an extension's,
@@ -8001,6 +8020,28 @@ impl ProjectCallGraph {
                     &outer_only
                 } else if !cs.method && targets.iter().any(|&c| local(c)) {
                     outer_only = targets.iter().copied().filter(|&c| local(c)).collect();
+                    &outer_only
+                } else if !cs.method
+                    && matches!(fc.lang, Lang::Java | Lang::Kotlin)
+                    && !nested_node[caller]
+                    && owner[caller].is_some_and(|own| {
+                        targets
+                            .iter()
+                            .any(|&c| owner[c] == Some(own) && !nested_node[c])
+                    })
+                    && targets
+                        .iter()
+                        .any(|&c| nested_node[c] && nodes[c].file == fc.file)
+                {
+                    // A bare call in a method of a class that has a method of
+                    // the name: `this`'s, never an anonymous class's beside it
+                    // in the file (SimpleInjector's `instanceOf(…)` is no
+                    // `new play.api.inject.Injector() { … }`'s `instanceOf`).
+                    outer_only = targets
+                        .iter()
+                        .copied()
+                        .filter(|&c| !(nested_node[c] && nodes[c].file == fc.file))
+                        .collect();
                     &outer_only
                 } else if !cs.method
                     && targets
@@ -12134,8 +12175,10 @@ fn argument_kind(
                 .all(|c| c == '_' || c == '.' || c.is_alphanumeric())
     };
     let class_literal = match lang {
+        // (An array's too, `Point[].class`, `int[][].class`.)
         Lang::Java => t
             .strip_suffix(".class")
+            .map(|p| p.trim_end_matches("[]").trim_end())
             .filter(|p| literal_of(p))
             .map(|_| "TClass"),
         Lang::Kotlin => t
@@ -15017,6 +15060,28 @@ fn receiver_of(
         && is_plain_name(root)
         && path.split('.').all(is_plain_name)
     {
+        // (A value of a struct its declaration writes out, `const loop:
+        // struct { else_expr: Ast.Node.OptionalIndex, … } = …`: its field's
+        // type as written — the standard library's through the file's
+        // `const Ast = std.zig.Ast;`.)
+        let (field, rest) = path.split_once('.').unwrap_or((path, ""));
+        if let Some(ty) = src
+            .get(..call.start_byte())
+            .and_then(|head| zig_inline_struct_field(head, root, field))
+        {
+            let first = ty.split('.').next().unwrap_or(&ty).to_string();
+            let ty = match zig_type_aliases(src)
+                .into_iter()
+                .find(|(alias, value)| *alias == first && value.starts_with("std."))
+            {
+                Some((_, value)) => format!("{value}{}", &ty[first.len()..]),
+                None => ty,
+            };
+            return Some(Receiver::Type(match rest.is_empty() {
+                true => ty,
+                false => format!("{THROUGH}{ty}|{}", rest.replace('.', "|")),
+            }));
+        }
         let head = format!("const {root} = @import(\"");
         let file = src.lines().find_map(|line| {
             let line = line.strip_prefix("pub ").unwrap_or(line);
@@ -17682,6 +17747,49 @@ fn ruby_exception_class(head: &str, after: &str) -> Option<String> {
     constant(argument.split(',').next()?)
 }
 
+/// The type a Zig value's own struct declares its field `field` of, where
+/// `head` (the source before the use) declares the value with a struct
+/// written out (`const loop: struct { else_expr: Ast.Node.OptionalIndex,
+/// … } = …`): `Ast.Node.OptionalIndex`, an optional's or a pointer's mark
+/// aside.
+fn zig_inline_struct_field(head: &str, root: &str, field: &str) -> Option<String> {
+    let at = ["const ", "var "]
+        .iter()
+        .filter_map(|kw| head.rfind(&format!("{kw}{root}: struct {{")))
+        .max()?;
+    let open = at + head[at..].find('{')?;
+    let mut depth = 0i32;
+    let close = head[open..].char_indices().find_map(|(i, c)| {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + i);
+                }
+            }
+            _ => {}
+        }
+        None
+    })?;
+    head[open + 1..close]
+        .split(',')
+        .find_map(|part| {
+            let (name, ty) = part.split_once(':')?;
+            (name.trim() == field).then(|| {
+                ty.split('=')
+                    .next()
+                    .unwrap_or(ty)
+                    .trim()
+                    .trim_start_matches(['?', '*'])
+                    .trim_start_matches("const ")
+                    .trim()
+                    .to_string()
+            })
+        })
+        .filter(|ty| !ty.is_empty())
+}
+
 /// The first type a C++ call names for its template's parameters, where
 /// the statement `rhs` is that call whole: `std::chrono::seconds` of
 /// `detail::duration_cast<std::chrono::seconds>(d);`. None for a call with
@@ -17952,8 +18060,14 @@ fn cpp_trailing_type(head: &str) -> Option<String> {
                 | "typename"
                 | "template"
         );
-    // Named by its last segment, as its methods' class is.
+    // Named by its last segment, as its methods' class is — but the
+    // standard library's own by its path (`std::ostream &ostream_` is no
+    // project's `fmt::ostream`), save the containers, smart pointers and
+    // views whose elements this reads by their names.
     if named && (qualified.contains("::") || templated) {
+        if qualified.strip_prefix("std::") == Some(last) && !CPP_STD_BY_NAME.contains(&last) {
+            return Some(format!("std::{last}"));
+        }
         return Some(last.to_string());
     }
     // A plain lower-case name (`logger &l`, `const sink *s`, `(buffer
@@ -18114,10 +18228,11 @@ fn constructed_type(rhs: &str, lang: Lang) -> Option<String> {
     let typed = |s: &&str| type_like(s, lang);
     // Go builds a value with a composite literal, `Cart{…}`: `newCart(…)`
     // and `pkg.New(…)` are functions, whatever they return.
-    let opens: &[char] = if lang == Lang::Go {
-        &['{']
-    } else {
-        &['(', '{', '<']
+    // (Scala's type arguments in brackets: `new UnsafeBounded[Int](n)`.)
+    let opens: &[char] = match lang {
+        Lang::Go => &['{'],
+        Lang::Scala => &['(', '{', '<', '['],
+        _ => &['(', '{', '<'],
     };
     // Ruby's `DependencyParser::Ruby::Parse.new(…)`: the class by its
     // whole path, which tells it from `DependencyParser::PHP::Parse`.
@@ -18613,7 +18728,7 @@ fn returned_function(rhs: &str, lang: Lang) -> Option<String> {
 /// close (a binding read up to a call inside it) is taken as whole.
 fn whole_expression(rest: &str) -> bool {
     let mut rest = rest.trim_start();
-    for (open, close) in [('<', '>'), ('(', ')'), ('{', '}')] {
+    for (open, close) in [('[', ']'), ('<', '>'), ('(', ')'), ('{', '}')] {
         if !rest.starts_with(open) {
             continue;
         }
@@ -19667,7 +19782,10 @@ fn resolve_callees_by_scope(
         // or imported: one the file reaches neither way is a library's
         // macro (Ecto's `execute`, ExMachina's `insert`), not the
         // project's one function of the name.
-        && !matches!(site.lang, Lang::Elixir | Lang::Erlang)
+        // (Nor in Dart, whose names a file sees only through its imports:
+        // `Position(…)` in a file importing `package:lsp_server_ce` alone is
+        // that package's, never another package's class of the name.)
+        && !matches!(site.lang, Lang::Elixir | Lang::Erlang | Lang::Dart)
         && let [only] = cands
         && !facts[*only].internal
         && facts[*only]
@@ -19701,6 +19819,39 @@ fn resolve_callees_by_scope(
     }
     Vec::new()
 }
+
+/// The C++ standard library's types read by their names alone (their
+/// elements, what they point to, the views they are): every other
+/// `std::` type a declaration names keeps its path.
+const CPP_STD_BY_NAME: &[&str] = &[
+    "vector",
+    "list",
+    "deque",
+    "forward_list",
+    "set",
+    "multiset",
+    "unordered_set",
+    "unordered_multiset",
+    "map",
+    "multimap",
+    "unordered_map",
+    "unordered_multimap",
+    "array",
+    "span",
+    "shared_ptr",
+    "unique_ptr",
+    "weak_ptr",
+    "optional",
+    "string",
+    "wstring",
+    "u8string",
+    "u16string",
+    "u32string",
+    "string_view",
+    "wstring_view",
+    "basic_string",
+    "basic_string_view",
+];
 
 /// Scala's standard containers, whose `apply` (and `head`, `get`, …) gives
 /// an element — a value of whatever the container holds, the project's
@@ -22663,13 +22814,24 @@ def main():
         assert!(names.contains(&"named@3".to_string()), "{names:?}");
         assert!(names.contains(&"empty@4".to_string()), "{names:?}");
         assert!(names.contains(&"CounterCubit@8".to_string()), "{names:?}");
-        let g = graph(&[
+        // (The page imports the cubit's file: what the app's import graph
+        // gives the call graph as its scope.)
+        let files = [
             ("/p/lib/counter_cubit.dart", src),
             (
                 "/p/lib/page.dart",
                 "import 'counter_cubit.dart';\nWidget build() {\n  final c = CounterCubit();\n  return Cart.named();\n}\n",
             ),
-        ]);
+        ];
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        let scope = HashMap::from([(
+            PathBuf::from("/p/lib/page.dart"),
+            HashSet::from([PathBuf::from("/p/lib/counter_cubit.dart")]),
+        )]);
+        let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
         assert!(
             has(
                 &g,
@@ -26993,6 +27155,157 @@ def main():
         let g = graph(&[("/p/test/gmock.h", src)]);
         let id = g.id_of(Path::new("/p/test/gmock.h"), "RetireAll").unwrap();
         assert!(g.callees_of(id).is_empty(), "{:?}", edges(&g));
+    }
+
+    /// A C++ call through `.` on a value of a type with no method of the
+    /// name it can see falls back to the name's members in scope — never a
+    /// namespace's free function (gmock's `variant_matcher::get<T>()`).
+    #[test]
+    fn a_cpp_member_call_on_a_type_without_it_reaches_no_free_function() {
+        let src = "namespace variant_matcher {\ntemplate <typename T>\nvoid get() {}\n}  // namespace variant_matcher\n\nclass Box {\n public:\n  int* get() { return 0; }\n};\n\nclass Holder {\n public:\n  int size() { return 0; }\n};\n\nvoid run(Holder h) {\n  h.get();\n}\n";
+        let g = graph(&[("/p/test/gmock.h", src)]);
+        let id = g.id_of(Path::new("/p/test/gmock.h"), "run").unwrap();
+        let lines: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+        assert!(!lines.contains(&3), "{:?}", edges(&g));
+    }
+
+    /// A Dart file sees a class only through its imports: `Position(…)` in
+    /// a file importing `package:lsp_server_ce` alone is that package's,
+    /// never the project's `Position` of another package; a file importing
+    /// it calls it.
+    #[test]
+    fn a_dart_class_not_imported_is_not_called() {
+        let lint = "class Position {\n  const Position({required this.line, required this.character});\n  final int line;\n  final int character;\n}\n";
+        let tools = "import 'dart:math';\n\nimport 'package:lsp_server_ce/lsp_server_ce.dart';\n\nObject positionAt(int offset) {\n  return Position(character: offset, line: 0);\n}\n";
+        let user = "import 'text_document.dart';\n\nObject make() {\n  return Position(character: 1, line: 0);\n}\n";
+        let files = [
+            ("/p/packages/bloc_lint/lib/src/text_document.dart", lint),
+            (
+                "/p/packages/bloc_tools/lib/src/lsp/text_document.dart",
+                tools,
+            ),
+            ("/p/packages/bloc_lint/lib/src/user.dart", user),
+        ];
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        let scope = HashMap::from([(
+            PathBuf::from("/p/packages/bloc_lint/lib/src/user.dart"),
+            HashSet::from([PathBuf::from(
+                "/p/packages/bloc_lint/lib/src/text_document.dart",
+            )]),
+        )]);
+        let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
+        let e = edges(&g);
+        assert!(
+            !e.iter()
+                .any(|(from, _)| from.starts_with("/p/packages/bloc_tools/")),
+            "{e:?}"
+        );
+        assert!(
+            e.iter()
+                .any(|(from, _)| from == "/p/packages/bloc_lint/lib/src/user.dart:make"),
+            "{e:?}"
+        );
+    }
+
+    /// A Scala value built with its type's arguments (`new
+    /// UnsafeBounded[Int](length)`) is of that type, in a lambda inside a
+    /// for-comprehension too: `q.take()` is `UnsafeBounded`'s.
+    #[test]
+    fn a_scala_value_built_with_type_arguments_is_of_its_type() {
+        let src = "class S extends BaseSuite {\n  real(\"x\") {\n    val q = new UnsafeBounded[Int](length)\n\n    val test = for {\n      _ <- xs.parTraverse_(i => IO(q.put(i)))\n      results <- xs.parTraverse(_ => IO(q.take()))\n    } yield ()\n  }\n}\n";
+        let receivers: Vec<Option<Receiver>> = FileCalls::read(Path::new("/p/S.scala"), src)
+            .unwrap()
+            .calls
+            .into_iter()
+            .filter(|c| c.callee == "take")
+            .map(|c| c.receiver)
+            .collect();
+        assert_eq!(
+            receivers,
+            [Some(Receiver::Declared("UnsafeBounded".to_string()))]
+        );
+    }
+
+    /// A Zig value of a struct its declaration writes out is of that
+    /// struct's field types: `loop.else_expr.unwrap()` with `const loop:
+    /// struct { else_expr: Ast.Node.OptionalIndex }` and `const Ast =
+    /// std.zig.Ast;` is the standard library's, no project `unwrap`.
+    #[test]
+    fn a_zig_inline_structs_field_is_of_its_written_type() {
+        let src = "const std = @import(\"std\");\nconst Ast = std.zig.Ast;\n\npub const OptionalIndex = enum(u32) {\n    none,\n    pub fn unwrap(oi: OptionalIndex) ?u32 {\n        _ = oi;\n        return null;\n    }\n};\n\nfn resolve(tree: Ast) ?u32 {\n    const loop: struct {\n        label_token: ?Ast.TokenIndex,\n        else_expr: Ast.Node.OptionalIndex,\n    } = .{ .label_token = null, .else_expr = .none };\n    _ = tree;\n    return loop.else_expr.unwrap();\n}\n";
+        let g = graph(&[("/p/src/analysis.zig", src)]);
+        let id = g
+            .id_of(Path::new("/p/src/analysis.zig"), "resolve")
+            .unwrap();
+        assert!(g.callees_of(id).is_empty(), "{:?}", edges(&g));
+        assert_eq!(
+            zig_inline_struct_field(
+                "const loop: struct {\n    then_expr: Ast.Node.Index,\n    else_expr: ?Ast.Node.OptionalIndex,\n} = x;\n",
+                "loop",
+                "else_expr"
+            ),
+            Some("Ast.Node.OptionalIndex".to_string())
+        );
+    }
+
+    /// A C++ value declared of the standard library's type by its path
+    /// (`std::ostream &ostream_`) is the library's, its methods none of a
+    /// project class of the type's last name (fmt's own `ostream`).
+    #[test]
+    fn a_cpp_std_typed_value_is_no_namesake_project_classs() {
+        let src = "namespace fmt {\nclass ostream {\n public:\n  void write(const char* s, int n) {}\n};\n}  // namespace fmt\n\nclass ostream_sink {\n public:\n  void sink_it_() {\n    ostream_.write(\"x\", 1);\n  }\n private:\n  std::ostream& ostream_;\n};\n";
+        let g = graph(&[("/p/include/sink.h", src)]);
+        let id = g.id_of(Path::new("/p/include/sink.h"), "sink_it_").unwrap();
+        assert!(g.callees_of(id).is_empty(), "{:?}", edges(&g));
+        assert_eq!(
+            cpp_trailing_type("  std::ostream& "),
+            Some("std::ostream".to_string())
+        );
+        assert_eq!(
+            cpp_trailing_type("  std::vector<int> "),
+            Some("vector".to_string())
+        );
+    }
+
+    /// Java: an array's class literal (`Point[].class`) is a `Class`, so
+    /// `moshi.adapter(Point[].class)` is `adapter(Class<T>)`, no
+    /// `adapter(Type)`; and a bare call in a class with a method of the name
+    /// is `this`'s, never an anonymous class's beside it in the file.
+    #[test]
+    fn java_array_class_literals_and_anonymous_classes_beside_a_bare_call() {
+        let moshi = "package com.squareup.moshi;\n\nimport java.lang.reflect.Type;\n\npublic final class Moshi {\n  public <T> JsonAdapter<T> adapter(Type type) {\n    return null;\n  }\n\n  public <T> JsonAdapter<T> adapter(Class<T> type) {\n    return null;\n  }\n}\n";
+        let test = "package com.squareup.moshi;\n\npublic final class AdapterMethodsTest {\n  public void arrayOfPoints(Moshi moshi) {\n    moshi.adapter(Point[].class);\n  }\n}\n";
+        let injector = "package dagger;\n\nimport play.api.inject.BindingKey;\nimport play.inject.Injector;\nimport scala.reflect.ClassTag;\n\nimport java.util.Map;\nimport java.util.function.Supplier;\n\n/**\n * A simple injector with additional classes...\n */\npublic class SimpleInjector implements Injector {\n    private final Injector injector;\n    private final Map<Class, Supplier<Object>> mappings;\n\n    public SimpleInjector(Injector injector, Map<Class, Supplier<Object>> mappings) {\n        this.injector = injector;\n        this.mappings = mappings;\n    }\n\n    @Override\n    @SuppressWarnings(\"unchecked\")\n    public <T> T instanceOf(Class<T> clazz) {\n        try {\n            return injector.instanceOf(clazz);\n        } catch (Throwable e) {\n            Supplier<Object> objectSupplier = mappings.get(clazz);\n            if (objectSupplier != null) {\n                return (T) objectSupplier.get();\n            } else {\n                return null;\n            }\n        }\n    }\n\n    @Override\n    public <T> T instanceOf(BindingKey<T> key) {\n        return instanceOf(key.clazz());\n    }\n\n    @Override\n    public play.api.inject.Injector asScala() {\n        Injector thisInjector = this;\n        return new play.api.inject.Injector() {\n            @Override\n            public Injector asJava() {\n                return thisInjector;\n            }\n\n            @Override\n            public <T> T instanceOf(BindingKey<T> key) {\n                return thisInjector.instanceOf(key);\n            }\n\n            @Override\n            public <T> T instanceOf(Class<T> clazz) {\n                return thisInjector.instanceOf(clazz);\n            }\n\n            @Override\n            @SuppressWarnings(\"unchecked\")\n            public <T> T instanceOf(ClassTag<T> evidence) {\n                return thisInjector.instanceOf((Class<T>) evidence.runtimeClass());\n            }\n        };\n    }\n}\n";
+        let g = graph(&[
+            ("/p/moshi/Moshi.java", moshi),
+            ("/p/moshi/AdapterMethodsTest.java", test),
+            ("/p/dagger/SimpleInjector.java", injector),
+        ]);
+        let reached = |file: &str, caller: &str| {
+            let id = g.id_of(Path::new(file), caller).unwrap();
+            let mut lines: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+            lines.sort_unstable();
+            lines
+        };
+        assert_eq!(
+            reached("/p/moshi/AdapterMethodsTest.java", "arrayOfPoints"),
+            [10],
+            "{:?}",
+            edges(&g)
+        );
+        let by_key = (0..g.node_count())
+            .find(|&n| g.node(n).name == "instanceOf" && g.node(n).line == 37)
+            .unwrap();
+        let lines: Vec<usize> = g
+            .callees_of(by_key)
+            .iter()
+            .map(|&c| g.node(c).line)
+            .collect();
+        assert!(lines.contains(&22), "{lines:?} {:?}", edges(&g));
+        assert!(!lines.iter().any(|&l| l > 45), "{lines:?} {:?}", edges(&g));
     }
 
     /// A C++ template's result of the type its call names (`template

@@ -286,7 +286,10 @@ use crate::incremental::Version;
 ///     body `val`'s type from what its value builds.
 /// 99: a Scala collection applied is no library's value; a C++ range-for's
 ///     name's constness.
-pub(crate) const CACHE_VERSION: u32 = 99;
+/// 100: a Scala value built with type arguments (`new Q[Int](n)`); a Zig
+///     value's written-out struct's field types; Java array class literals.
+/// 101: a C++ standard library type by its path (`std::ostream`).
+pub(crate) const CACHE_VERSION: u32 = 101;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).
