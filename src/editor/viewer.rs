@@ -290,7 +290,17 @@ impl Viewer {
     /// The language its language server reads it in: its own, or for a
     /// notebook, its script's.
     pub fn lsp_lang(&self) -> Option<&'static str> {
-        self.lang_key.or(self.script_lang)
+        self.lang_key
+            .or(self.script_lang)
+            .map(clew_core::lsp::registry::slot_language)
+    }
+
+    /// The identifier its language server knows it by (LSP's
+    /// `languageId`): `typescriptreact` for a `.tsx`, `jsonc` for a
+    /// `tsconfig.json` (see [`clew_core::lsp::registry::language_id`]).
+    pub fn lsp_language_id(&self) -> Option<&'static str> {
+        let key = self.lang_key.or(self.script_lang)?;
+        Some(clew_core::lsp::registry::language_id(key, &self.lsp_path()))
     }
 
     /// A notebook's cells, while they are what is on screen — not when it
@@ -395,8 +405,16 @@ impl Viewer {
             return found.clone();
         }
         let found: Arc<[clew_core::runnables::Runnable]> = match self.lang_key {
-            Some(lang @ ("rust" | "python" | "lean")) if self.notebook.is_none() => {
+            Some(lang @ ("rust" | "python" | "lean" | "javascript" | "typescript" | "tsx"))
+                if self.notebook.is_none() =>
+            {
                 clew_core::runnables::runnables(lang, &self.source).into()
+            }
+            // Go's, the JVM's, C#'s, Dart's, Ruby's, Zig's, the BEAM's,
+            // Haskell's, C's and C++'s tests, some told by the file's name.
+            Some(lang) if clew_core::langtests::handles(lang) => {
+                clew_core::runnables::runnables_in(lang, &self.abs.to_string_lossy(), &self.source)
+                    .into()
             }
             _ => Arc::from(Vec::new()),
         };

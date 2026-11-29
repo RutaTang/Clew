@@ -128,6 +128,14 @@ languages! {
     CSharp => "csharp",
     Erlang => "erlang",
     Haskell => "haskell",
+    Vue => "vue",
+    Svelte => "svelte",
+    Astro => "astro",
+    Scss => "scss",
+    Less => "less",
+    Kotlin => "kotlin",
+    Scala => "scala",
+    Elixir => "elixir",
 }
 
 /// How many languages there are; sizes the per-language caches below.
@@ -141,6 +149,9 @@ enum Family {
     Ecma,
     /// C and C++ link together (and `.h` headers are read as either).
     CLike,
+    /// Java, Kotlin and Scala compile to one JVM program, each calling the
+    /// others' classes and methods.
+    Jvm,
     /// Everything else only reaches its own language.
     Alone(Lang),
 }
@@ -162,12 +173,15 @@ impl Lang {
     /// real C does not write (see [`looks_like_cpp`] for the contrived
     /// exceptions), so C that uses `class`, `namespace`, `template` or
     /// `public` as ordinary identifiers or labels stays C.
+    ///
+    /// Likewise a `"json"` source written as YAML — a tool's configuration
+    /// file that takes either (`.eslintrc`, `.prettierrc`) — is YAML.
     pub fn for_source(key: &str, source: &str) -> Option<Lang> {
         let lang = Lang::from_key(key)?;
-        Some(if lang == Lang::C && looks_like_cpp(source) {
-            Lang::Cpp
-        } else {
-            lang
+        Some(match lang {
+            Lang::C if looks_like_cpp(source) => Lang::Cpp,
+            Lang::Json if looks_like_yaml(source) => Lang::Yaml,
+            lang => lang,
         })
     }
 
@@ -198,6 +212,14 @@ impl Lang {
             Lang::CSharp => "C#",
             Lang::Erlang => "Erlang",
             Lang::Haskell => "Haskell",
+            Lang::Vue => "Vue",
+            Lang::Svelte => "Svelte",
+            Lang::Astro => "Astro",
+            Lang::Scss => "SCSS",
+            Lang::Less => "Less",
+            Lang::Kotlin => "Kotlin",
+            Lang::Scala => "Scala",
+            Lang::Elixir => "Elixir",
         }
     }
 
@@ -215,7 +237,7 @@ impl Lang {
             Lang::C => &["c", "h"],
             Lang::Cpp => &["cc", "cpp", "cxx", "hpp", "hh", "hxx", "ipp"],
             Lang::Java => &["java"],
-            Lang::Json => &["json", "jsonc"],
+            Lang::Json => &["json", "jsonc", "json5"],
             Lang::Bash => &["sh", "bash", "zsh"],
             Lang::Yaml => &["yml", "yaml"],
             Lang::Toml => &["toml"],
@@ -229,6 +251,15 @@ impl Lang {
             Lang::CSharp => &["cs", "csx"],
             Lang::Erlang => &["erl", "hrl", "escript", "app.src"],
             Lang::Haskell => &["hs", "hs-boot"],
+            Lang::Vue => &["vue"],
+            Lang::Svelte => &["svelte"],
+            Lang::Astro => &["astro"],
+            Lang::Scss => &["scss"],
+            Lang::Less => &["less"],
+            Lang::Kotlin => &["kt", "kts"],
+            // sbt's build definitions are Scala, and Mill's.
+            Lang::Scala => &["scala", "sc", "sbt", "mill"],
+            Lang::Elixir => &["ex", "exs"],
         }
     }
 
@@ -247,6 +278,21 @@ impl Lang {
                 "Dangerfile",
             ],
             Lang::Erlang => &["rebar.config", "sys.config"],
+            // The JavaScript tools' configuration files without an
+            // extension: JSON, or YAML for some (`.eslintrc`, `.prettierrc`,
+            // `.stylelintrc`), which [`Lang::for_source`] tells by reading.
+            Lang::Json => &[
+                ".babelrc",
+                ".swcrc",
+                ".jshintrc",
+                ".eslintrc",
+                ".prettierrc",
+                ".stylelintrc",
+                ".postcssrc",
+                ".lintstagedrc",
+                ".nycrc",
+                ".mocharc",
+            ],
             _ => &[],
         }
     }
@@ -257,9 +303,9 @@ impl Lang {
         match self {
             Lang::Rust => &["rs"],
             Lang::Python => &["py"],
-            Lang::JavaScript => &["js", "jsx"],
-            Lang::TypeScript => &["ts"],
-            Lang::Tsx => &[],
+            Lang::JavaScript => &["js", "jsx", "mjs", "cjs", "javascriptreact", "node"],
+            Lang::TypeScript => &["ts", "mts", "cts"],
+            Lang::Tsx => &["typescriptreact"],
             Lang::Go => &["golang"],
             Lang::Dart => &[],
             Lang::C => &["h"],
@@ -269,8 +315,8 @@ impl Lang {
             Lang::Bash => &["sh", "shell", "zsh", "console"],
             Lang::Yaml => &["yml"],
             Lang::Toml => &[],
-            Lang::Html => &[],
-            Lang::Css => &[],
+            Lang::Html => &["htm", "xhtml"],
+            Lang::Css => &["postcss"],
             Lang::Zig => &[],
             Lang::Sql => &[
                 "postgresql",
@@ -288,6 +334,14 @@ impl Lang {
             Lang::CSharp => &["cs", "c#", "c-sharp"],
             Lang::Erlang => &["erl"],
             Lang::Haskell => &["hs"],
+            Lang::Vue => &[],
+            Lang::Svelte => &[],
+            Lang::Astro => &[],
+            Lang::Scss => &[],
+            Lang::Less => &[],
+            Lang::Kotlin => &["kt", "kts"],
+            Lang::Scala => &["sc"],
+            Lang::Elixir => &["ex", "exs", "iex"],
         }
     }
 
@@ -319,6 +373,16 @@ impl Lang {
             Lang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
             Lang::Erlang => tree_sitter_erlang::LANGUAGE.into(),
             Lang::Haskell => tree_sitter_haskell::LANGUAGE.into(),
+            Lang::Vue => tree_sitter_vue_next::LANGUAGE.into(),
+            Lang::Svelte => tree_sitter_svelte_ng::LANGUAGE.into(),
+            // Astro's markup is HTML's; its frontmatter is highlighted as the
+            // TypeScript it is (see `highlight_lines`).
+            Lang::Astro => tree_sitter_html::LANGUAGE.into(),
+            Lang::Scss => tree_sitter_scss::language(),
+            Lang::Less => tree_sitter_less::language(),
+            Lang::Kotlin => tree_sitter_kotlin_ng::LANGUAGE.into(),
+            Lang::Scala => tree_sitter_scala::LANGUAGE.into(),
+            Lang::Elixir => tree_sitter_elixir::LANGUAGE.into(),
         }
     }
 
@@ -373,6 +437,23 @@ impl Lang {
             Lang::CSharp => &[tree_sitter_c_sharp::HIGHLIGHTS_QUERY],
             Lang::Erlang => &[tree_sitter_erlang::HIGHLIGHTS_QUERY],
             Lang::Haskell => &[tree_sitter_haskell::HIGHLIGHTS_QUERY],
+            Lang::Vue => &[MARKUP_HIGHLIGHTS, VUE_HIGHLIGHTS],
+            Lang::Svelte => &[MARKUP_HIGHLIGHTS, SVELTE_HIGHLIGHTS],
+            Lang::Astro => &[tree_sitter_html::HIGHLIGHTS_QUERY],
+            Lang::Scss => &[
+                tree_sitter_css::HIGHLIGHTS_QUERY,
+                tree_sitter_scss::HIGHLIGHTS_QUERY,
+                SCSS_REFINEMENTS,
+            ],
+            Lang::Less => &[
+                tree_sitter_css::HIGHLIGHTS_QUERY,
+                tree_sitter_less::HIGHLIGHTS_QUERY,
+                LESS_REFINEMENTS,
+            ],
+            // The grammar's crate ships no query of its own.
+            Lang::Kotlin => &[KOTLIN_HIGHLIGHTS],
+            Lang::Scala => &[tree_sitter_scala::HIGHLIGHTS_QUERY],
+            Lang::Elixir => &[tree_sitter_elixir::HIGHLIGHTS_QUERY],
         }
     }
 
@@ -382,7 +463,10 @@ impl Lang {
         match self {
             Lang::Sql => SQL_CAPTURE_NAMES,
             Lang::Haskell => HASKELL_CAPTURE_NAMES,
-            Lang::Php | Lang::Ruby | Lang::CSharp | Lang::Erlang => &[],
+            Lang::Scala => SCALA_CAPTURE_NAMES,
+            Lang::Php | Lang::Ruby | Lang::CSharp | Lang::Erlang | Lang::Kotlin | Lang::Elixir => {
+                &[]
+            }
             Lang::Rust
             | Lang::Python
             | Lang::JavaScript
@@ -400,7 +484,52 @@ impl Lang {
             | Lang::Html
             | Lang::Css
             | Lang::Zig
-            | Lang::Lean => &[],
+            | Lang::Lean
+            | Lang::Vue
+            | Lang::Svelte
+            | Lang::Astro
+            | Lang::Scss
+            | Lang::Less => &[],
+        }
+    }
+
+    /// The injection query, as the parts it is assembled from: where code of
+    /// another language sits in this one's — a `<script>` or `<style>` in a
+    /// page, a component file's blocks, a template's expressions, CSS or HTML
+    /// in a tagged template — each highlighted as that language
+    /// ([`injected`] names it).
+    fn injection_parts(self) -> &'static [&'static str] {
+        match self {
+            Lang::Html => &[HTML_SCRIPT, HTML_BLOCKS],
+            Lang::Astro => &[ASTRO_SCRIPT, HTML_BLOCKS],
+            Lang::Vue => &[HTML_SCRIPT, HTML_BLOCKS, VUE_INJECTIONS],
+            Lang::Svelte => &[HTML_SCRIPT, HTML_BLOCKS, SVELTE_INJECTIONS],
+            Lang::JavaScript | Lang::TypeScript | Lang::Tsx => &[ECMA_INJECTIONS],
+            Lang::Rust
+            | Lang::Python
+            | Lang::Go
+            | Lang::Dart
+            | Lang::C
+            | Lang::Cpp
+            | Lang::Java
+            | Lang::Json
+            | Lang::Bash
+            | Lang::Yaml
+            | Lang::Toml
+            | Lang::Css
+            | Lang::Zig
+            | Lang::Sql
+            | Lang::Lean
+            | Lang::Php
+            | Lang::Ruby
+            | Lang::CSharp
+            | Lang::Erlang
+            | Lang::Haskell
+            | Lang::Scss
+            | Lang::Less
+            | Lang::Kotlin
+            | Lang::Scala
+            | Lang::Elixir => &[],
         }
     }
 
@@ -410,38 +539,60 @@ impl Lang {
         match self {
             Lang::Rust => &[RUST_TAGS],
             Lang::Python => &[tree_sitter_python::TAGS_QUERY, PYTHON_EXTRA_TAGS],
-            Lang::JavaScript => &[tree_sitter_javascript::TAGS_QUERY, JS_EXTRA_TAGS],
+            Lang::JavaScript => &[tree_sitter_javascript::TAGS_QUERY, JS_EXTRA_TAGS, ECMA_TAGS],
             // The crate's bundled TAGS_QUERY only captures declaration-file
             // constructs (function_signature, method_signature, interface, …),
             // so real .ts source (class/function/method/type) yields almost no
             // symbols. Use a source-oriented tags query instead.
-            Lang::TypeScript | Lang::Tsx => &[TS_TAGS],
+            Lang::TypeScript | Lang::Tsx => &[TS_TAGS, ECMA_TAGS],
             Lang::Go => &[tree_sitter_go::TAGS_QUERY],
-            Lang::Dart => &[tree_sitter_dart_orchard::TAGS_QUERY],
-            Lang::C => &[tree_sitter_c::TAGS_QUERY],
-            Lang::Cpp => &[tree_sitter_cpp::TAGS_QUERY],
+            Lang::Dart => &[
+                tree_sitter_dart_orchard::TAGS_QUERY,
+                DART_TEST_TAGS,
+                DART_CONSTRUCTOR_TAGS,
+            ],
+            Lang::C => &[tree_sitter_c::TAGS_QUERY, C_MACRO_FUNCTION_TAGS],
+            Lang::Cpp => &[
+                tree_sitter_cpp::TAGS_QUERY,
+                CPP_EXTRA_TAGS,
+                C_MACRO_FUNCTION_TAGS,
+            ],
             Lang::Java => &[tree_sitter_java::TAGS_QUERY, JAVA_EXTRA_TAGS],
             Lang::Sql => &[SQL_TAGS],
             Lang::Lean => &[LEAN_TAGS],
             Lang::Php => &[PHP_TAGS],
-            Lang::Ruby => &[tree_sitter_ruby::TAGS_QUERY],
+            Lang::Ruby => &[tree_sitter_ruby::TAGS_QUERY, RUBY_TEST_TAGS],
             Lang::CSharp => &[CSHARP_TAGS],
             Lang::Erlang => &[ERLANG_TAGS],
             Lang::Haskell => &[HASKELL_TAGS],
             Lang::Zig => &[ZIG_TAGS],
-            Lang::Json | Lang::Bash | Lang::Yaml | Lang::Toml | Lang::Html | Lang::Css => &[],
+            Lang::Css => &[CSS_TAGS],
+            Lang::Scss => &[CSS_TAGS, SCSS_TAGS],
+            Lang::Less => &[CSS_TAGS, LESS_TAGS],
+            Lang::Html => &[HTML_TAGS],
+            Lang::Json => &[JSON_TAGS],
+            Lang::Kotlin => &[KOTLIN_TAGS],
+            Lang::Scala => &[SCALA_TAGS],
+            Lang::Elixir => &[ELIXIR_TAGS],
+            // A component file's outline is its script's ([`script_view`]).
+            Lang::Bash | Lang::Yaml | Lang::Toml | Lang::Vue | Lang::Svelte | Lang::Astro => &[],
         }
     }
 
     fn family(self) -> Family {
         match self {
-            Lang::JavaScript | Lang::TypeScript | Lang::Tsx => Family::Ecma,
+            Lang::JavaScript
+            | Lang::TypeScript
+            | Lang::Tsx
+            | Lang::Vue
+            | Lang::Svelte
+            | Lang::Astro => Family::Ecma,
             Lang::C | Lang::Cpp => Family::CLike,
+            Lang::Java | Lang::Kotlin | Lang::Scala => Family::Jvm,
             Lang::Rust
             | Lang::Python
             | Lang::Go
             | Lang::Dart
-            | Lang::Java
             | Lang::Json
             | Lang::Bash
             | Lang::Yaml
@@ -455,7 +606,10 @@ impl Lang {
             | Lang::Ruby
             | Lang::CSharp
             | Lang::Erlang
-            | Lang::Haskell => Family::Alone(self),
+            | Lang::Haskell
+            | Lang::Scss
+            | Lang::Less
+            | Lang::Elixir => Family::Alone(self),
         }
     }
 
@@ -546,6 +700,275 @@ const SQL_CAPTURE_NAMES: &[(&str, &str)] = &[
     ("storageclass", "keyword"),
     ("type.qualifier", "keyword"),
 ];
+
+/// The capture names of tree-sitter-scala's highlight query that are not
+/// clew's: it is written in Neovim's older names (`@parameter`,
+/// `@namespace`, `@conditional`, `@method`), none of which matches a style.
+const SCALA_CAPTURE_NAMES: &[(&str, &str)] = &[
+    ("boolean", "constant.builtin"),
+    ("conditional", "keyword"),
+    ("exception", "keyword"),
+    ("float", "number"),
+    ("include", "keyword"),
+    ("method", "function.method"),
+    ("method.call", "function.method"),
+    ("namespace", "module"),
+    ("none", ""),
+    ("parameter", "variable.parameter"),
+    ("repeat", "keyword"),
+    ("spell", ""),
+    ("storageclass", "keyword"),
+    ("type.qualifier", "keyword"),
+];
+
+/// Kotlin's highlights, for tree-sitter-kotlin-ng, whose crate ships none:
+/// its keywords and literals; declarations, calls, types, annotations and
+/// string templates. `true`, `false` and `null` are identifiers to the
+/// grammar. Later patterns win (see [`Lang::highlight_parts`]).
+const KOTLIN_HIGHLIGHTS: &str = r#"
+(identifier) @variable
+
+[
+  "abstract" "actual" "annotation" "as" "as?" "by" "catch" "class" "companion"
+  "const" "constructor" "crossinline" "data" "delegate" "do" "dynamic" "else"
+  "enum" "expect" "external" "field" "file" "final" "finally" "for" "fun" "get"
+  "if" "import" "in" "!in" "infix" "init" "inline" "inner" "interface"
+  "internal" "is" "!is" "lateinit" "noinline" "object" "open" "operator" "out"
+  "override" "package" "param" "private" "property" "protected" "public"
+  "receiver" "return" "return@" "sealed" "set" "setparam" "super@" "suspend"
+  "tailrec" "this@" "throw" "try" "typealias" "val" "value" "var" "vararg"
+  "when" "where" "while"
+] @keyword
+
+[
+  "!" "!!" "!=" "!==" "%" "%=" "&&" "*" "*=" "+" "++" "+=" "-" "--" "-=" "->"
+  ".." "..<" "/" "/=" "<" "<=" "=" "==" "===" ">" ">=" "?:" "||" "::" "?."
+] @operator
+
+["(" ")" "[" "]" "{" "}"] @punctuation.bracket
+["," "." ";" ":"] @punctuation.delimiter
+
+((identifier) @constant.builtin
+  (#any-of? @constant.builtin "true" "false" "null"))
+(this_expression) @variable.builtin
+(super_expression) @variable.builtin
+
+(package_header (qualified_identifier) @module)
+(import (qualified_identifier) @module)
+
+(user_type (identifier) @type)
+(class_declaration name: (identifier) @type)
+(object_declaration name: (identifier) @type)
+(companion_object name: (identifier) @type)
+(type_alias type: (identifier) @type)
+(enum_entry (identifier) @constant)
+
+(function_declaration name: (identifier) @function.definition)
+(call_expression . (identifier) @function)
+(call_expression . (navigation_expression (identifier) @function.method .))
+(navigation_expression . (_) (identifier) @property .)
+
+(annotation) @attribute
+(annotation (user_type (identifier) @attribute))
+(annotation (constructor_invocation (user_type (identifier) @attribute)))
+(label) @label
+
+[(number_literal) (float_literal)] @number
+[(string_literal) (multiline_string_literal) (character_literal)] @string
+(string_content) @string
+(escape_sequence) @string.escape
+(interpolation) @embedded
+(interpolation ["$" "${" "}"] @punctuation.special)
+
+[(line_comment) (block_comment) (shebang)] @comment
+"#;
+
+/// The Kotlin outline: the package, classes (an interface, an enum by its
+/// keyword), objects, functions, a class's or a file's properties (not a
+/// function's local `val`s), type aliases and enum entries; and Kotest's
+/// tests (`test("adds") { … }`, `should`, `it`) and their groups
+/// (`context`, `describe`), each a block a call opens.
+const KOTLIN_TAGS: &str = r#"
+(package_header (qualified_identifier) @name) @definition.module
+(class_declaration "interface" name: (identifier) @name) @definition.interface
+(class_declaration
+  (modifiers (class_modifier) @_modifier)
+  name: (identifier) @name
+  (#eq? @_modifier "enum")) @definition.enum
+(class_declaration name: (identifier) @name) @definition.class
+(object_declaration name: (identifier) @name) @definition.class
+(companion_object name: (identifier) @name) @definition.class
+(function_declaration name: (identifier) @name) @definition.function
+(class_body (secondary_constructor "constructor" @name) @definition.method)
+(class_body (anonymous_initializer "init" @name) @definition.method)
+(class_body (property_declaration (variable_declaration (identifier) @name)) @definition.property)
+(source_file (property_declaration (variable_declaration (identifier) @name)) @definition.property)
+(type_alias type: (identifier) @name) @definition.type
+(enum_class_body (enum_entry (identifier) @name) @definition.constant)
+(call_expression
+  (call_expression
+    (identifier) @_fn
+    (value_arguments . (value_argument (string_literal (string_content) @name))))
+  (annotated_lambda)
+  (#any-of? @_fn "test" "should" "it" "expect" "scenario")) @definition.test
+(call_expression
+  (call_expression
+    (identifier) @_fn
+    (value_arguments . (value_argument (string_literal (string_content) @name))))
+  (annotated_lambda)
+  (#any-of? @_fn "context" "describe" "feature")) @definition.suite
+"#;
+
+/// The Scala outline (2 and 3): packages, traits, enums and their cases,
+/// classes, objects, functions (an abstract one too), a template's or a
+/// file's `val`s and `var`s, givens and type definitions; and MUnit's and
+/// ScalaTest's tests (`test("adds") { … }`, `it`, `property`) and their
+/// groups (`describe`), ScalaTest's word and flat specs' (`"404s" in { … }`
+/// in `"Routes" should { … }`, `"A Stack" should "pop" in { … }`), and a
+/// suite's own test helpers' (cats-effect's `real("pure") { … }`, `ticked`):
+/// a call of a name with a title and a block, in a class's body.
+const SCALA_TAGS: &str = r#"
+(package_clause name: (package_identifier) @name) @definition.module
+(trait_definition name: (identifier) @name) @definition.interface
+(enum_definition name: (identifier) @name) @definition.enum
+(simple_enum_case name: (identifier) @name) @definition.constant
+(full_enum_case name: (identifier) @name) @definition.constant
+(class_definition name: (identifier) @name) @definition.class
+(object_definition name: (identifier) @name) @definition.class
+(function_definition name: (identifier) @name) @definition.function
+(function_declaration name: (identifier) @name) @definition.function
+(template_body (val_definition pattern: (identifier) @name) @definition.property)
+(template_body (var_definition pattern: (identifier) @name) @definition.property)
+(compilation_unit (val_definition pattern: (identifier) @name) @definition.property)
+(template_body (val_declaration name: (identifier) @name) @definition.property)
+(given_definition name: (identifier) @name) @definition.property
+(type_definition name: (type_identifier) @name) @definition.type
+(call_expression
+  function: (call_expression
+    function: (identifier) @_fn
+    arguments: (arguments . (string) @name))
+  arguments: (block)
+  (#any-of? @_fn "test" "it" "property")) @definition.test
+(call_expression
+  function: (call_expression
+    function: (identifier) @_fn
+    arguments: (arguments . (string) @name))
+  arguments: (block)
+  (#eq? @_fn "describe")) @definition.suite
+(template_body
+  (call_expression
+    function: (call_expression
+      function: (identifier) @_fn
+      arguments: (arguments . (string) @name))
+    arguments: (block)
+    (#not-match? @_fn "^(test|it|property|describe)$")) @definition.test)
+(infix_expression
+  left: (string) @name
+  operator: (identifier) @_op
+  right: (block)
+  (#eq? @_op "in")) @definition.test
+(infix_expression
+  left: (infix_expression right: (string) @name)
+  operator: (identifier) @_op
+  right: (block)
+  (#eq? @_op "in")) @definition.test
+(infix_expression
+  left: (string) @name
+  operator: (identifier) @_op
+  right: (block)
+  (#any-of? @_op "should" "must" "when" "can" "which" "-")) @definition.suite
+"#;
+
+/// RSpec's examples (`it "adds" do`, `specify`, `scenario`; `test` of
+/// Rails' and Minitest's spec style) and their groups (`describe Cart`,
+/// `context "when empty"`), beside the grammar's own outline.
+const RUBY_TEST_TAGS: &str = r#"
+(call
+  method: (identifier) @_fn
+  arguments: (argument_list . (string (string_content) @name))
+  block: [(do_block) (block)]
+  (#any-of? @_fn "it" "specify" "example" "scenario" "test")) @definition.test
+(call
+  method: (identifier) @_fn
+  arguments: (argument_list . [(string (string_content) @name) (constant) @name (scope_resolution) @name])
+  block: [(do_block) (block)]
+  (#any-of? @_fn "describe" "context" "feature")) @definition.suite
+"#;
+
+/// A Dart constructor written with no body — `CounterCubit() : super(0);`,
+/// `const BlocProvider({…});`, `factory Cart.empty() = _EmptyCart;` — which
+/// the grammar's outline leaves out: what `CounterCubit()` calls. So is an
+/// operator (`bool operator ==(Object other)`), named by its operator.
+const DART_CONSTRUCTOR_TAGS: &str = r#"
+(declaration (constructor_signature name: (identifier) @name)) @definition.method
+(declaration (constant_constructor_signature (identifier) @name)) @definition.method
+(declaration (factory_constructor_signature (identifier) @name)) @definition.method
+(declaration (redirecting_factory_constructor_signature (identifier) @name)) @definition.method
+(method_signature (operator_signature (binary_operator) @name)) @definition.method
+"#;
+
+/// package:test's tests (`test('adds', () { … })`, Flutter's `testWidgets`)
+/// and groups (`group`), beside the grammar's own outline.
+const DART_TEST_TAGS: &str = r#"
+(method_invocation
+  function: (identifier) @_fn
+  arguments: (argument_part (arguments . (argument (string_literal) @name)))
+  (#any-of? @_fn "test" "testWidgets")) @definition.test
+(method_invocation
+  function: (identifier) @_fn
+  arguments: (argument_part (arguments . (argument (string_literal) @name)))
+  (#eq? @_fn "group")) @definition.suite
+"#;
+
+/// The Elixir outline: modules and protocols, functions (each clause —
+/// merged, see `outline::merge_clauses` — a guarded one and a zero-arity
+/// one without parentheses too), macros and `@type`s; and ExUnit's tests
+/// (`test "adds" do`, a property's) and `describe` groups. Every definition
+/// is a call to the grammar: `def` names the function its first argument
+/// calls.
+const ELIXIR_TAGS: &str = r#"
+(call
+  target: (identifier) @_kw
+  (arguments (alias) @name)
+  (#any-of? @_kw "defmodule" "defprotocol")) @definition.module
+(call
+  target: (identifier) @_kw
+  (arguments
+    [
+      (identifier) @name
+      (call target: (identifier) @name)
+      (binary_operator left: (call target: (identifier) @name) operator: "when")
+    ])
+  (#any-of? @_kw "def" "defp" "defdelegate" "defguard" "defguardp" "defn" "defnp")) @definition.function
+(call
+  target: (identifier) @_kw
+  (arguments
+    [
+      (identifier) @name
+      (call target: (identifier) @name)
+      (binary_operator left: (call target: (identifier) @name) operator: "when")
+    ])
+  (#any-of? @_kw "defmacro" "defmacrop")) @definition.macro
+(unary_operator
+  operator: "@"
+  operand: (call
+    target: (identifier) @_attr
+    (arguments
+      (binary_operator
+        left: [(call target: (identifier) @name) (identifier) @name]
+        operator: "::")))
+  (#any-of? @_attr "type" "typep" "opaque")) @definition.type
+(call
+  target: (identifier) @_kw
+  (arguments . (string (quoted_content) @name))
+  (do_block)
+  (#any-of? @_kw "test" "property")) @definition.test
+(call
+  target: (identifier) @_kw
+  (arguments . (string (quoted_content) @name))
+  (do_block)
+  (#eq? @_kw "describe")) @definition.suite
+"#;
 
 /// The capture names of tree-sitter-haskell's highlight query that are not
 /// clew's (see [`SQL_CAPTURE_NAMES`]): its `@spell` follows `@comment` on
@@ -644,7 +1067,10 @@ const PHP_TAGS: &str = r#"
 "#;
 
 /// The C# outline. The crate's own query has classes, interfaces and methods
-/// only: no namespaces, structs, enums, records, properties or fields.
+/// only: no namespaces, structs, enums, records, properties or fields. A
+/// destructor is `~` and its class's name, an operator `operator +`, a
+/// conversion `operator string` ([`crate::outline`]): the calls in them are
+/// theirs.
 const CSHARP_TAGS: &str = r#"
 (namespace_declaration name: (_) @name) @definition.module
 (file_scoped_namespace_declaration name: (_) @name) @definition.module
@@ -658,18 +1084,23 @@ const CSHARP_TAGS: &str = r#"
 (method_declaration name: (identifier) @name) @definition.method
 (constructor_declaration name: (identifier) @name) @definition.method
 (local_function_statement name: (identifier) @name) @definition.function
+(destructor_declaration name: (identifier) @name) @definition.method
+(operator_declaration operator: _ @name) @definition.method
+(conversion_operator_declaration type: (_) @name) @definition.method
 (property_declaration name: (identifier) @name) @definition.property
 (field_declaration (variable_declaration (variable_declarator name: (identifier) @name))) @definition.field
 "#;
 
 /// The Erlang outline: the module, its functions (one per clause — the
 /// outline merges a function's clauses, see `outline::merge_clauses`),
-/// records and their fields, types and macros.
+/// records and their fields (a `-record`'s own — never a pattern's or an
+/// update's, `State#state{in_state=PS}`, which name no field anew), types
+/// and macros.
 const ERLANG_TAGS: &str = r#"
 (module_attribute name: (atom) @name) @definition.module
 (fun_decl clause: (function_clause name: (atom) @name)) @definition.function
 (record_decl name: (atom) @name) @definition.struct
-(record_field name: (atom) @name) @definition.field
+(record_decl fields: (record_field name: (atom) @name) @definition.field)
 (type_alias name: (type_name name: (atom) @name)) @definition.type
 (opaque name: (type_name name: (atom) @name)) @definition.type
 (pp_define lhs: (macro_lhs name: (_) @name)) @definition.macro
@@ -677,10 +1108,15 @@ const ERLANG_TAGS: &str = r#"
 
 /// The Haskell outline: functions and bindings (one per equation — merged,
 /// see `outline::merge_clauses`), data types and their constructors and
-/// fields, newtypes, type synonyms, classes and their methods.
+/// fields, newtypes, type synonyms, classes and their methods; and hspec's
+/// and tasty's tests (`it "adds" $ …`, `testCase`) and groups (`describe`,
+/// `testGroup`).
 const HASKELL_TAGS: &str = r#"
 (declarations (function name: (variable) @name) @definition.function)
 (declarations (bind name: (variable) @name) @definition.function)
+(declarations (function name: (prefix_id (operator) @name)) @definition.function)
+(declarations (function (infix operator: (operator) @name)) @definition.function)
+(declarations (function (infix operator: (infix_id (variable) @name))) @definition.function)
 (data_type name: (name) @name) @definition.type
 (newtype name: (name) @name) @definition.type
 (type_synonym name: (name) @name) @definition.type
@@ -690,6 +1126,23 @@ const HASKELL_TAGS: &str = r#"
 (field name: (field_name (variable) @name)) @definition.field
 (class name: (name) @name) @definition.class
 (class_declarations (signature name: (variable) @name) @definition.method)
+(class_declarations (signature name: (prefix_id (operator) @name)) @definition.method)
+(instance_declarations (function name: (variable) @name) @definition.method)
+(instance_declarations (bind name: (variable) @name) @definition.method)
+(instance_declarations (function name: (prefix_id (operator) @name)) @definition.method)
+(instance_declarations (function (infix operator: (operator) @name)) @definition.method)
+(infix
+  left_operand: (apply function: (variable) @_fn argument: (literal (string) @name))
+  (#any-of? @_fn "it" "specify" "prop" "testCase" "testProperty")) @definition.test
+(apply
+  function: (apply function: (variable) @_fn argument: (literal (string) @name))
+  (#any-of? @_fn "it" "specify" "prop" "testCase" "testProperty")) @definition.test
+(infix
+  left_operand: (apply function: (variable) @_fn argument: (literal (string) @name))
+  (#any-of? @_fn "describe" "context" "testGroup")) @definition.suite
+(apply
+  function: (apply function: (variable) @_fn argument: (literal (string) @name))
+  (#any-of? @_fn "describe" "context" "testGroup")) @definition.suite
 "#;
 
 /// The Zig outline: containers bound to a name (structs, enums, unions,
@@ -707,6 +1160,7 @@ const ZIG_TAGS: &str = r#"
 (union_declaration (function_declaration name: (identifier) @name) @definition.method)
 (function_declaration name: (identifier) @name) @definition.function
 (test_declaration (string (string_content) @name)) @definition.test
+(test_declaration (identifier) @name) @definition.test
 "#;
 
 /// Source-oriented tags query for TypeScript/TSX — captures the symbols in real
@@ -754,16 +1208,327 @@ const TS_TAGS: &str = r#"
 (interface_body
   (property_signature name: (property_identifier) @name) @definition.property)
 (class_body
-  (public_field_definition name: (property_identifier) @name) @definition.field)
+  (public_field_definition name: [(property_identifier) (private_property_identifier)] @name) @definition.field)
+;; A type alias's object type, which declares its members as an interface
+;; does (`type Props = { title: string }`).
+(type_alias_declaration
+  value: (object_type
+    (property_signature name: (property_identifier) @name) @definition.property))
+;; A namespace (`namespace Api {}`, `module Api {}`) and an ambient module
+;; (`declare module "vue" {}`), with what each declares inside.
+(internal_module name: [(identifier) (nested_identifier)] @name) @definition.module
+(module name: [(identifier) (nested_identifier)] @name) @definition.module
+(module name: (string (string_fragment) @name)) @definition.module
+;; An enum's members.
+(enum_body (property_identifier) @name @definition.variant)
+(enum_body (enum_assignment name: (property_identifier) @name) @definition.variant)
 "#;
 
 /// Added to tree-sitter-javascript's own tags query: a class field holding a
 /// function (`handler = () => {…}`), which that query leaves out entirely, so
 /// the calls in its body had no function to belong to.
+/// SCSS over CSS's and its own query: a variable declared (`$gap: 4px`) is
+/// a variable, as it is where it is used, and a `//` comment a comment.
+const SCSS_REFINEMENTS: &str = r#"
+((property_name) @variable (#match? @variable "^\\$"))
+(js_comment) @comment
+"#;
+
+/// Less over CSS's and its own query: a variable declared (`@gap: 4px`) is
+/// a variable, as it is where it is used, and a `//` comment a comment
+/// (Less's query also captures it `@spell`, which drew it as text).
+const LESS_REFINEMENTS: &str = r#"
+((property_name) @variable (#match? @variable "^@"))
+(js_comment) @comment
+"#;
+
+/// A component file's markup, as HTML's query reads a page's — except that
+/// only a plain attribute's value is a string: a directive's (Vue's
+/// `@click="save(item)"`) is code, highlighted as the expression it is, and
+/// a string over it would be drawn over the expression's first word.
+const MARKUP_HIGHLIGHTS: &str = r#"
+(tag_name) @tag
+(erroneous_end_tag_name) @tag.error
+(doctype) @constant
+(attribute_name) @attribute
+(attribute (attribute_value) @string)
+(attribute (quoted_attribute_value) @string)
+(comment) @comment
+["<" ">" "</" "/>"] @punctuation.bracket
+"#;
+
+/// A Vue component's template over HTML's: a directive's name (`v-if`,
+/// `v-model`) as a keyword, the attribute or event it binds (`:title`,
+/// `@click`) and its modifiers (`.prevent`), and the `{{ }}` around an
+/// interpolation. The expressions themselves are TypeScript
+/// ([`VUE_INJECTIONS`]).
+const VUE_HIGHLIGHTS: &str = r##"
+(directive_name) @keyword
+(directive_value) @attribute
+(dynamic_directive_inner_value) @variable
+(directive_modifier) @attribute
+["{{" "}}"] @punctuation.special
+[":" "@" "#" "."] @punctuation.delimiter
+["[" "]"] @punctuation.bracket
+"##;
+
+/// A Svelte component's template over HTML's: the words of its blocks and
+/// tags (`{#if}`, `{:else}`, `{#each … as …}`, `{@html}`) as keywords, their
+/// braces and sigils, and a snippet's name. The expressions are TypeScript
+/// ([`SVELTE_INJECTIONS`]).
+const SVELTE_HIGHLIGHTS: &str = r##"
+["if" "else" "else if" "each" "await" "then" "catch" "as" "key" "html" "snippet" "render" "const" "debug"] @keyword
+["{" "}"] @punctuation.special
+["#" ":" "/" "@"] @punctuation.delimiter
+["(" ")"] @punctuation.bracket
+(snippet_name) @function
+"##;
+
+/// A page's `<script>` that names no language (no `lang`, no `type`): the
+/// JavaScript a browser runs.
+const HTML_SCRIPT: &str = r#"
+((script_element (start_tag) @_tag (raw_text) @injection.content)
+ (#not-match? @_tag "\\s(lang|type)\\s*=")
+ (#set! injection.language "javascript"))
+"#;
+
+/// An Astro component's `<script>` that names no language: TypeScript,
+/// which Astro compiles its scripts as.
+const ASTRO_SCRIPT: &str = r#"
+((script_element (start_tag) @_tag (raw_text) @injection.content)
+ (#not-match? @_tag "\\s(lang|type)\\s*=")
+ (#set! injection.language "typescript"))
+"#;
+
+/// A page's (and a component file's) other `<script>`s and its `<style>`s:
+/// JavaScript for a JavaScript `type`, JSON for a data block
+/// (`application/json`, an import map, JSON-LD), and the language a `lang`
+/// names (`<script lang="ts">`, `<style lang="scss">`); a `<style>` with no
+/// `lang` is CSS. A script of another `type` (a template) is left as text.
+const HTML_BLOCKS: &str = r#"
+((script_element (start_tag) @_tag (raw_text) @injection.content)
+ (#not-match? @_tag "\\slang\\s*=")
+ (#match? @_tag "\\stype\\s*=\\s*[\"']?(module|text/javascript|application/javascript|text/ecmascript|application/ecmascript|text/babel|text/jsx)[\"'\\s>]")
+ (#set! injection.language "javascript"))
+((script_element (start_tag) @_tag (raw_text) @injection.content)
+ (#not-match? @_tag "\\slang\\s*=")
+ (#match? @_tag "\\stype\\s*=\\s*[\"']?(application/json|importmap|application/ld\\+json|speculationrules)[\"'\\s>]")
+ (#set! injection.language "json"))
+(script_element
+  (start_tag
+    (attribute
+      (attribute_name) @_attr
+      [(attribute_value) @injection.language
+       (quoted_attribute_value (attribute_value) @injection.language)]))
+  (raw_text) @injection.content
+  (#eq? @_attr "lang"))
+((style_element (start_tag) @_tag (raw_text) @injection.content)
+ (#not-match? @_tag "\\slang\\s*=")
+ (#set! injection.language "css"))
+(style_element
+  (start_tag
+    (attribute
+      (attribute_name) @_attr
+      [(attribute_value) @injection.language
+       (quoted_attribute_value (attribute_value) @injection.language)]))
+  (raw_text) @injection.content
+  (#eq? @_attr "lang"))
+"#;
+
+/// A Vue template's expressions — an interpolation's (`{{ user.name }}`)
+/// and a directive's value (`v-if="open"`, `:title="t('x')"`,
+/// `@click="save"`) — read as the TypeScript they are.
+const VUE_INJECTIONS: &str = r#"
+((interpolation (raw_text) @injection.content)
+ (#set! injection.language "typescript"))
+(directive_attribute
+  (quoted_attribute_value (attribute_value) @injection.content)
+  (#set! injection.language "typescript"))
+"#;
+
+/// A Svelte template's expressions — `{count}`, a block's condition, an
+/// attribute's `{value}` — read as the TypeScript they are.
+const SVELTE_INJECTIONS: &str = r#"
+((svelte_raw_text) @injection.content
+ (#set! injection.language "typescript"))
+"#;
+
+/// CSS, HTML and SQL written in a tagged template: CSS-in-JS (`css`,
+/// `keyframes`, `createGlobalStyle`, styled-components' `styled.div`,
+/// `styled(Button)` and `.attrs(…)`), lit's `html` and `svg`, and `sql`.
+///
+/// A file's CSS templates are read together as one stylesheet, so that a
+/// declaration a `${…}` splits (`color: ${c};`) still reads as one. That is
+/// the only combined pattern: tree-sitter-highlight orders the layers of
+/// several combined patterns by pattern rather than by place, and the
+/// highlighting of all but one went missing. HTML and SQL are read a piece
+/// at a time, between their `${…}`.
+const ECMA_INJECTIONS: &str = r#"
+(call_expression
+  function: [
+    (identifier) @_tag
+    (member_expression object: (identifier) @_tag)
+    (call_expression function: (identifier) @_tag)
+    (call_expression function: (member_expression object: (identifier) @_tag))
+    (call_expression function: (member_expression object: (member_expression object: (identifier) @_tag)))
+    (call_expression function: (member_expression object: (call_expression function: (identifier) @_tag)))
+  ]
+  arguments: (template_string (string_fragment) @injection.content)
+  (#any-of? @_tag "css" "keyframes" "createGlobalStyle" "injectGlobal" "styled")
+  (#set! injection.language "css")
+  (#set! injection.combined)
+  (#set! injection.include-children))
+(call_expression
+  function: (identifier) @_tag
+  arguments: (template_string (string_fragment) @injection.content)
+  (#any-of? @_tag "html" "svg")
+  (#set! injection.language "html"))
+(call_expression
+  function: (identifier) @_tag
+  arguments: (template_string (string_fragment) @injection.content)
+  (#eq? @_tag "sql")
+  (#set! injection.language "sql"))
+"#;
+
 const JS_EXTRA_TAGS: &str = r#"
 (field_definition
   property: (property_identifier) @name
   value: [(arrow_function) (function_expression)]) @definition.method
+;; A class's fields, `#private` ones too; one holding a function is a method
+;; (`outline::refine_kind`).
+(field_definition
+  property: [(property_identifier) (private_property_identifier)] @name) @definition.field
+"#;
+
+/// JavaScript's and TypeScript's outline, beyond each one's own query.
+///
+/// - A module's own bindings — `export const routes = [...]`, `const store =
+///   defineStore(…)`, a styled component, `let cache = new Map()` — each a
+///   constant or a variable, or a function when its value is one: a
+///   component made by `memo(…)` or `forwardRef(…)` too
+///   (`outline::refine_kind`). A function's locals are not listed.
+/// - `export default function () {}` and `export default () => …`, which
+///   have no name of their own: the module's `default`.
+/// - A class's `#private` methods.
+/// - A test file's suites and tests as Jest, Vitest, Mocha, node:test, Bun,
+///   Playwright and Deno write them: `describe('cart', …)`, `it.only('adds',
+///   …)`, `test.each(rows)('adds %i', …)`, `test.describe('login', …)`,
+///   `Deno.test('parses', …)` — each named by its title, a test in the
+///   suite that holds it.
+const ECMA_TAGS: &str = r#"
+(program
+  (lexical_declaration
+    (variable_declarator name: (identifier) @name)) @definition.constant)
+(program
+  (variable_declaration
+    (variable_declarator name: (identifier) @name)) @definition.constant)
+(program
+  (export_statement
+    declaration: (lexical_declaration
+      (variable_declarator name: (identifier) @name)) @definition.constant))
+(program
+  (export_statement
+    declaration: (variable_declaration
+      (variable_declarator name: (identifier) @name)) @definition.constant))
+(export_statement
+  "default" @name
+  value: [(function_expression) (arrow_function)]) @definition.function
+(export_statement
+  "default" @name
+  value: (class)) @definition.class
+(method_definition name: (private_property_identifier) @name) @definition.method
+(call_expression
+  function: [
+    (identifier) @_fn
+    (member_expression object: (identifier) @_fn)
+    (member_expression object: (member_expression object: (identifier) @_fn))
+    (call_expression function: (member_expression object: (identifier) @_fn))
+  ]
+  arguments: (arguments . [(string (string_fragment) @name) (template_string) @name])
+  (#any-of? @_fn "describe" "suite" "context")) @definition.suite
+(call_expression
+  function: [
+    (member_expression object: (identifier) @_obj property: (property_identifier) @_fn)
+    (member_expression object: (member_expression object: (identifier) @_obj property: (property_identifier) @_fn))
+  ]
+  arguments: (arguments . [(string (string_fragment) @name) (template_string) @name])
+  (#eq? @_obj "test")
+  (#eq? @_fn "describe")) @definition.suite
+(call_expression
+  function: [
+    (identifier) @_fn
+    (member_expression object: (identifier) @_fn property: (property_identifier) @_how)
+    (member_expression object: (member_expression object: (identifier) @_fn property: (property_identifier) @_how))
+    (call_expression function: (member_expression object: (identifier) @_fn))
+  ]
+  arguments: (arguments . [(string (string_fragment) @name) (template_string) @name])
+  (#any-of? @_fn "it" "test" "specify" "bench")
+  (#not-any-of? @_how "describe" "beforeEach" "afterEach" "beforeAll" "afterAll" "use" "extend" "step" "fixme")) @definition.test
+(call_expression
+  function: (member_expression object: (identifier) @_obj property: (property_identifier) @_fn)
+  arguments: (arguments . [(string (string_fragment) @name) (template_string) @name])
+  (#eq? @_obj "Deno")
+  (#eq? @_fn "test")) @definition.test
+"#;
+
+/// A stylesheet's outline (CSS's, and the base of SCSS's and Less's): each
+/// rule by its selectors, each `@media`, `@supports`, `@container`,
+/// `@layer` or other block at-rule holding the rules inside it (its name
+/// the at-rule's head, `outline::stylesheet_name`), each `@keyframes`, and
+/// each custom property (`--brand: #333`).
+const CSS_TAGS: &str = r#"
+(rule_set (selectors) @name) @definition.rule
+(media_statement) @name @definition.module
+(supports_statement) @name @definition.module
+(at_rule (block)) @name @definition.module
+(keyframes_statement) @name @definition.module
+(declaration (property_name) @name (#match? @name "^--")) @definition.variable
+"#;
+
+/// SCSS's own declarations over CSS's outline: a mixin, a function, and a
+/// variable the stylesheet declares at its top (`$gap: 4px`).
+const SCSS_TAGS: &str = r#"
+(mixin_statement name: (identifier) @name) @definition.macro
+(function_statement name: (identifier) @name) @definition.function
+(stylesheet (declaration (property_name) @name (#match? @name "^\\$")) @definition.variable)
+"#;
+
+/// Less's own declarations over CSS's outline: a mixin (`.bordered() {}`)
+/// and a variable declared at the top (`@gap: 4px`).
+const LESS_TAGS: &str = r#"
+(mixin_definition [(class_name) (id_name)] @name) @definition.macro
+(stylesheet (declaration (property_name) @name (#match? @name "^@")) @definition.variable)
+"#;
+
+/// A page's outline: its headings (`<h2>Pricing</h2>`, by their text), and
+/// each element with an `id` — what a link or a script names it by — as
+/// `#id` (`outline::markup_name`).
+const HTML_TAGS: &str = r#"
+(element
+  (start_tag (tag_name) @_tag)
+  (text) @name
+  (#match? @_tag "^[hH][1-6]$")) @definition.section
+(element
+  (start_tag
+    (attribute
+      (attribute_name) @_attr
+      [(attribute_value) @name (quoted_attribute_value (attribute_value) @name)]))
+  (#eq? @_attr "id")) @definition.field
+"#;
+
+/// A JSON file's outline: its top-level keys and the keys of each of their
+/// objects — a `package.json`'s `scripts` and each script, a `tsconfig`'s
+/// `compilerOptions` and each option — two levels, however deep the file
+/// goes.
+const JSON_TAGS: &str = r#"
+(document
+  (object
+    (pair key: (string (string_content) @name)) @definition.field))
+(document
+  (object
+    (pair
+      value: (object
+        (pair key: (string (string_content) @name)) @definition.field))))
 "#;
 
 /// Added to tree-sitter-python's own tags query, which has a module's
@@ -784,6 +1549,51 @@ const PYTHON_EXTRA_TAGS: &str = r#"
       (type (identifier) @name)
       (type (generic_type (identifier) @name))
     ]) @definition.type)
+"#;
+
+/// A function a macro makes, named by its argument — jemalloc's
+/// `TEST_BEGIN(test_alloc_max) { … }`, which the grammar reads as a
+/// definition of `(test_alloc_max)` of the type `TEST_BEGIN` (the macro
+/// after a `TEST_END` reads as the function's name, its argument its one
+/// parameter's type: [`crate::outline`] names it by the argument).
+const C_MACRO_FUNCTION_TAGS: &str = r#"
+(function_definition
+  declarator: (parenthesized_declarator (identifier) @name)) @definition.function
+"#;
+
+/// Added to tree-sitter-cpp's own tags query, whose member defined outside
+/// its class is only `Class::name` with a plain class name: a class
+/// template's (`template <typename T> int Box<T>::size() const`) and one
+/// named through a namespace too (`detail::Box<T>::size`, `ns::Cls::f`) were
+/// no definitions, and the calls in their bodies had no function to belong
+/// to. So were a destructor's (`~FunctionMocker() override { … }`, `Foo::
+/// ~Foo()`), named `~` and its class's name ([`crate::outline`]), and an
+/// operator's (`bool Foo::operator==(…)`, `void operator delete(…)`), by
+/// its `operator` name.
+const CPP_EXTRA_TAGS: &str = r#"
+(function_declarator
+  declarator: (qualified_identifier
+    scope: (template_type)
+    name: (identifier) @name)) @definition.method
+(function_declarator
+  declarator: (qualified_identifier
+    name: (qualified_identifier
+      name: (identifier) @name))) @definition.method
+(function_declarator
+  declarator: (qualified_identifier
+    name: (qualified_identifier
+      name: (qualified_identifier
+        name: (identifier) @name)))) @definition.method
+(function_declarator
+  declarator: (destructor_name (identifier) @name)) @definition.method
+(function_declarator
+  declarator: (operator_name) @name) @definition.function
+(function_declarator
+  declarator: (qualified_identifier
+    name: (operator_name) @name)) @definition.method
+(function_declarator
+  declarator: (qualified_identifier
+    name: (destructor_name (identifier) @name))) @definition.method
 "#;
 
 /// Added to tree-sitter-java's own tags query, which has no constructors: the
@@ -846,6 +1656,31 @@ const RUST_TAGS: &str = r#"
 /// (`template < n;`). `extern "C"` is NOT a marker — C headers carry it inside
 /// `#ifdef __cplusplus` for C++ callers. Only the first 256 KiB are read, so a
 /// huge generated header costs O(1).
+/// Whether a source named as JSON is YAML: its first line that holds
+/// anything (a `#` comment aside) is a mapping's `key: value`, a list's
+/// `- item`, or the `---` that opens a document — which JSON (a `{`, `[`,
+/// `"`, number, `true`/`false`/`null`, or JSONC's `//` comment) never is.
+fn looks_like_yaml(source: &str) -> bool {
+    let Some(first) = source
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+    else {
+        return false;
+    };
+    if first == "---" || first.starts_with("- ") {
+        return true;
+    }
+    let key: String = first
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '@'))
+        .collect();
+    !key.is_empty()
+        && !matches!(key.as_str(), "true" | "false" | "null")
+        && !key.starts_with(|c: char| c.is_ascii_digit() || c == '-')
+        && first[key.len()..].trim_start().starts_with(':')
+}
+
 fn looks_like_cpp(source: &str) -> bool {
     const SCAN: usize = 256 * 1024;
     let mut end = source.len().min(SCAN);
@@ -1103,6 +1938,100 @@ pub fn lang_for_fence(tag: &str) -> Option<&'static str> {
         .map(|l| l.key())
 }
 
+/// The code a component file runs, as the language it is written in: a Vue
+/// or Svelte component's `<script>` blocks (`<script setup>` and the
+/// module script alike) and an Astro component's frontmatter and scripts,
+/// with everything else in the file — the template, the styles — blanked to
+/// spaces, so every byte and line is where the file has it. TypeScript
+/// where a script says `lang="ts"` (`"tsx"`, TSX) and in Astro, which
+/// compiles its scripts as TypeScript; JavaScript otherwise. A script of
+/// another `type` (JSON, a template) is not code. `None` for a file of any
+/// other language, or a component with no script.
+pub fn script_view(source: &str, lang: Lang) -> Option<(Lang, String)> {
+    if !matches!(lang, Lang::Vue | Lang::Svelte | Lang::Astro) {
+        return None;
+    }
+    let tree = parse(source, lang)?;
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut script = match lang {
+        Lang::Astro => Lang::TypeScript,
+        _ => Lang::JavaScript,
+    };
+    if lang == Lang::Astro
+        && let Some((inner, close, _)) = astro_frontmatter(source)
+    {
+        ranges.push(inner..close);
+    }
+    let mut stack = vec![tree.root_node()];
+    while let Some(node) = stack.pop() {
+        if node.kind() != "script_element" {
+            let mut cursor = node.walk();
+            stack.extend(node.named_children(&mut cursor));
+            continue;
+        }
+        let mut cursor = node.walk();
+        let children: Vec<_> = node.named_children(&mut cursor).collect();
+        let tag = children
+            .iter()
+            .find(|c| c.kind() == "start_tag")
+            .and_then(|t| source.get(t.byte_range()))
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let attr = |name: &str| -> Option<String> {
+            let at = tag.find(&format!(" {name}="))? + name.len() + 2;
+            let value = tag[at..].trim_start_matches(['"', '\'']);
+            Some(
+                value
+                    .split(['"', '\'', ' ', '>'])
+                    .next()
+                    .unwrap_or("")
+                    .to_string(),
+            )
+        };
+        let code = match attr("type").as_deref() {
+            None
+            | Some("module" | "text/javascript" | "application/javascript" | "text/typescript") => {
+                true
+            }
+            Some(_) => false,
+        };
+        if !code {
+            continue;
+        }
+        match attr("lang").as_deref() {
+            Some("ts" | "typescript") if script == Lang::JavaScript => script = Lang::TypeScript,
+            Some("tsx") => script = Lang::Tsx,
+            _ => {}
+        }
+        if let Some(raw) = children.iter().find(|c| c.kind() == "raw_text") {
+            ranges.push(raw.byte_range());
+        }
+    }
+    if ranges.is_empty() {
+        return None;
+    }
+    let mut view: Vec<u8> = source
+        .bytes()
+        .map(|b| if matches!(b, b'\n' | b'\r') { b } else { b' ' })
+        .collect();
+    for range in ranges {
+        view[range.clone()].copy_from_slice(&source.as_bytes()[range]);
+    }
+    Some((script, String::from_utf8(view).ok()?))
+}
+
+/// The language to read `source` as for what is IN its code — its
+/// outline, imports, calls, docs and weak spots — and the text to read:
+/// [`Lang::for_source`]'s, with a component file's script read as the
+/// code it is ([`script_view`]).
+pub fn read_as<'a>(key: &str, source: &'a str) -> Option<(Lang, std::borrow::Cow<'a, str>)> {
+    let lang = Lang::for_source(key, source)?;
+    Some(match script_view(source, lang) {
+        Some((script, view)) => (script, std::borrow::Cow::Owned(view)),
+        None => (lang, std::borrow::Cow::Borrowed(source)),
+    })
+}
+
 /// Resolve a runtime language string (e.g. notebook kernel metadata) to the
 /// `'static` key `highlight_lines` accepts, when it names a supported language.
 pub fn static_key(name: &str) -> Option<&'static str> {
@@ -1121,6 +2050,21 @@ pub fn tags_for(key: &str) -> Option<(Language, &'static str)> {
     Some((lang.grammar(), lang.tags_text()?))
 }
 
+/// Whether files of `key` have an outline: a language with an outline
+/// query, or a component file, whose outline is its script's
+/// ([`script_view`]).
+pub fn has_outline(key: &str) -> bool {
+    tags_for(key).is_some() || matches!(key, "vue" | "svelte" | "astro")
+}
+
+/// Whether `key` is a language of code — what the symbol index, the call
+/// graph and Explain read — rather than a stylesheet, a page or data, whose
+/// outline is for reading that file (a stylesheet's rules, a JSON file's
+/// keys), not symbols for the project's.
+pub fn is_code(key: &str) -> bool {
+    has_outline(key) && !matches!(key, "json" | "css" | "scss" | "less" | "html")
+}
+
 /// Bare tree-sitter grammar for a language key, for callers that run their own
 /// queries (e.g. the import extractor).
 pub fn language_for(key: &str) -> Option<Language> {
@@ -1134,7 +2078,1022 @@ pub fn parse(source: &str, lang: Lang) -> Option<Tree> {
     PARSES.with(|n| n.set(n.get() + 1));
     let mut parser = Parser::new();
     parser.set_language(&lang.grammar()).ok()?;
-    parser.parse(source, None)
+    // A C++ class's export macro (`class SPDLOG_API logger {`) read as its
+    // name made the class a function and its members no class's: parsed
+    // as blanks, every byte where it was, so the text the tree's ranges
+    // point into is the source's own.
+    // Kotlin's soft keywords used as names and its newer syntax, which the
+    // grammar reads as errors that swallow whole classes: read the same
+    // way, rewritten to what it reads, every byte where it was.
+    let readable = match lang {
+        Lang::Cpp => without_export_macros(source, false),
+        Lang::C => without_export_macros(source, true),
+        Lang::Kotlin => kotlin_readable(source),
+        Lang::Dart => dart_readable(source),
+        _ => None,
+    };
+    match readable {
+        Some(blanked) => parser.parse(&blanked, None),
+        None => parser.parse(source, None),
+    }
+}
+
+/// `source` as the Dart grammar reads it, or `None` where it reads it as
+/// written: a call through a null assertion (`handler!(request)`,
+/// `onTap!()`), which the grammar reads as an error, with its `!` read as a
+/// space — every byte where it was.
+pub(crate) fn dart_readable(source: &str) -> Option<String> {
+    let bytes = source.as_bytes();
+    let mut out: Option<Vec<u8>> = None;
+    for (at, _) in source.match_indices("!(") {
+        let before = at.checked_sub(1).map(|b| bytes[b]);
+        if before.is_some_and(|c| c == b'_' || c == b')' || c == b']' || c.is_ascii_alphanumeric())
+        {
+            out.get_or_insert_with(|| bytes.to_vec())[at] = b' ';
+        }
+    }
+    out.map(|o| String::from_utf8(o).unwrap_or_else(|_| source.to_string()))
+}
+
+/// `source` as the Kotlin grammar reads it, or `None` where it reads it as
+/// written: each rewrite keeps every byte's place (and the names the tree
+/// points to are the source's own), so a file it would read as an error
+/// from one line on — a class's members as top-level functions, the class
+/// lost — is read whole.
+/// - `where` as a name (`where = predicate`, `where?.let { … }`), not a
+///   type parameter's constraint (`where T : Comparable<T>`);
+/// - `get` as a function's name — an infix one after a block (`insert {
+///   … } get Users.id`), a call with arguments or a lambda (`get("/users")
+///   { … }` after a property's line), a label (`return@get`) — not a
+///   getter;
+/// - `suspend { … }`, the function that makes a suspending lambda, not the
+///   modifier;
+/// - a `when` branch's guard (`is Join if dialect is H2 ->`, Kotlin 2.1),
+///   read as one more condition;
+/// - a multi-dollar string (`$$"${spring.show-sql}"`, Kotlin 2.2), read as
+///   a plain one;
+/// - context parameters (`context(_: Scope)` before a declaration);
+/// - `dynamic` as a name (`dynamic()`, a route's), and an annotation on its
+///   own line over a getter (`@OptIn(…)` then `get() = …`);
+/// - a primary constructor on the line after its class's name (`public
+///   class Options` then `private constructor(`), in another class's body.
+pub(crate) fn kotlin_readable(source: &str) -> Option<String> {
+    let bytes = source.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut changed = false;
+    let word = |c: u8| c == b'_' || c.is_ascii_alphanumeric();
+    let word_at = |at: usize, w: &str| {
+        source[at..].starts_with(w)
+            && (at == 0 || !word(bytes[at - 1]))
+            && bytes.get(at + w.len()).is_none_or(|&c| !word(c))
+    };
+    let mut put = |out: &mut Vec<u8>, at: usize, text: &[u8]| {
+        out[at..at + text.len()].copy_from_slice(text);
+        changed = true;
+    };
+    for (at, _) in source.match_indices("where") {
+        if !word_at(at, "where") {
+            continue;
+        }
+        // A constraint: a name, then `:` (not `::`).
+        let rest = source[at + 5..].trim_start();
+        let name_len = rest.bytes().take_while(|&c| word(c)).count();
+        let after = rest[name_len..].trim_start();
+        if name_len > 0 && after.starts_with(':') && !after.starts_with("::") {
+            continue;
+        }
+        put(&mut out, at, b"wherE");
+    }
+    for (at, _) in source.match_indices("get") {
+        if !word_at(at, "get") {
+            continue;
+        }
+        // A label of the name: `return@get` in a route's `get { … }`.
+        if at >= 2 && bytes[at - 1] == b'@' && word(bytes[at - 2]) {
+            put(&mut out, at, b"gex");
+            continue;
+        }
+        // A call of a function of the name — with arguments or a lambda
+        // (`get("/users") { … }`, `get { … }`), which no getter takes (a
+        // getter is `get()`): after a property's line it was read as its.
+        let next = source[at + 3..].trim_start_matches([' ', '\t']);
+        if next.starts_with('{')
+            || (next.starts_with('(') && !next[1..].trim_start().starts_with(')'))
+        {
+            put(&mut out, at, b"gex");
+            continue;
+        }
+        let before = source[..at].trim_end_matches([' ', '\t']);
+        let gap = &source[at + 3..];
+        if before.ends_with('}')
+            && gap.starts_with([' ', '\t'])
+            && !gap
+                .trim_start_matches([' ', '\t'])
+                .starts_with(['=', '{', '\n', '\r'])
+        {
+            put(&mut out, at, b"gex");
+        }
+    }
+    // (`dynamic`, Kotlin/JS's type, a function's name on the JVM.)
+    for (at, _) in source.match_indices("dynamic") {
+        if word_at(at, "dynamic") {
+            put(&mut out, at, b"dynamiC");
+        }
+    }
+    for (at, _) in source.match_indices("suspend") {
+        if word_at(at, "suspend")
+            && source[at + 7..]
+                .trim_start_matches([' ', '\t'])
+                .starts_with('{')
+        {
+            put(&mut out, at, b"suspenX");
+        }
+    }
+    // A primary constructor on the line after its class's name (`public
+    // class Options` then `private constructor(`): in a class's body the
+    // grammar reads it as a secondary constructor of the class around, and
+    // the rest of that class as an error. Read on the class's line — the
+    // newline between moved to the next line's indent, so every line after
+    // is the line it was.
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(at, _)| at + 1))
+        .filter(|&at| at < source.len())
+        .collect();
+    for w in starts.windows(3) {
+        let (header, ctor, next) = (w[0], w[1], w[2]);
+        let header_text = source[header..ctor - 1].trim();
+        let ctor_text = source[ctor..next - 1].trim();
+        let mut head = header_text;
+        loop {
+            let before = head;
+            for m in [
+                "public ",
+                "private ",
+                "internal ",
+                "protected ",
+                "open ",
+                "abstract ",
+                "data ",
+                "sealed ",
+                "inner ",
+                "final ",
+            ] {
+                head = head.strip_prefix(m).unwrap_or(head);
+            }
+            if head == before {
+                break;
+            }
+        }
+        let mut ctor_head = ctor_text;
+        while let Some(rest) = ["private ", "internal ", "protected ", "public "]
+            .iter()
+            .find_map(|m| ctor_head.strip_prefix(m))
+        {
+            ctor_head = rest;
+        }
+        let class_header = head.starts_with("class ")
+            && !header_text.ends_with(['{', '(', ',', ':', '='])
+            && !header_text.contains("//");
+        if class_header
+            && ctor_head.starts_with("constructor(")
+            && bytes[next] == b' '
+            && bytes[ctor - 1] == b'\n'
+        {
+            put(&mut out, ctor - 1, b" ");
+            put(&mut out, next, b"\n");
+        }
+    }
+    // Lines: a guard's `if`, a context's parameters.
+    let mut line_start = 0;
+    for line in source.split_inclusive('\n') {
+        let indent = line.len() - line.trim_start().len();
+        let text = line.trim_start();
+        if (text.starts_with("is ") || text.starts_with("!is "))
+            && let Some(guard) = text[..text.find("->").unwrap_or(text.len())].find(" if ")
+        {
+            put(&mut out, line_start + indent + guard, b",   ");
+        }
+        // An annotation on its own line over a getter or setter.
+        if text.starts_with('@')
+            && !text.trim_end().ends_with(['(', ','])
+            && let Some(next) = source[line_start + line.len()..]
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+            && [
+                "get(",
+                "get ",
+                "set(",
+                "set ",
+                "private set",
+                "protected set",
+                "internal set",
+            ]
+            .iter()
+            .any(|k| next.starts_with(k) || next == k.trim_end())
+        {
+            let start = line_start + indent;
+            let end = line_start + line.trim_end().len();
+            put(&mut out, start, &vec![b' '; end - start]);
+        }
+        line_start += line.len();
+    }
+    // Context parameters: before a declaration (`context(_: Scope) fun …`)
+    // or a function type (`block: context(Scope) T.() -> Unit`) — not a
+    // call of a function of the name (`context(scope) { … }`).
+    for (at, _) in source.match_indices("context(") {
+        if !word_at(at, "context")
+            || source[..at].trim_end().ends_with('.')
+            || source[..at].trim_end().ends_with("fun")
+        {
+            continue;
+        }
+        let open = at + "context".len();
+        let mut depth = 0i32;
+        let close = source[open..].char_indices().find_map(|(k, c)| {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(open + k);
+                    }
+                }
+                _ => {}
+            }
+            None
+        });
+        let Some(close) = close else {
+            continue;
+        };
+        let after = &source[close + 1..];
+        let next = after.trim_start();
+        let same_line = !after[..after.len() - next.len()].contains('\n');
+        let declares = next.starts_with('@')
+            || next.starts_with("context(")
+            || [
+                "fun ",
+                "val ",
+                "var ",
+                "class ",
+                "object ",
+                "interface ",
+                "private ",
+                "public ",
+                "internal ",
+                "protected ",
+                "suspend ",
+                "inline ",
+                "override ",
+                "operator ",
+                "infix ",
+                "abstract ",
+                "open ",
+                "data ",
+                "sealed ",
+            ]
+            .iter()
+            .any(|k| next.starts_with(k));
+        let a_type = same_line && next.starts_with(|c: char| c.is_ascii_uppercase() || c == '(');
+        if declares || a_type {
+            let blank: Vec<u8> = bytes[at..=close]
+                .iter()
+                .map(|&c| if c == b'\n' { b'\n' } else { b' ' })
+                .collect();
+            put(&mut out, at, &blank);
+        }
+    }
+    // Multi-dollar strings: their dollars blanked, the string read plain.
+    let mut i = 0;
+    while let Some(found) = source[i..].find("$$") {
+        let at = i + found;
+        let dollars = source[at..].bytes().take_while(|&c| c == b'$').count();
+        let open = at + dollars;
+        i = open;
+        // (Not a plain string's closing quote: an odd count of quotes
+        // before it on its line.)
+        let line_from = source[..at].rfind('\n').map_or(0, |n| n + 1);
+        let quotes = {
+            let line = &bytes[line_from..at];
+            (0..line.len())
+                .filter(|&k| line[k] == b'"' && (k == 0 || line[k - 1] != b'\\'))
+                .count()
+        };
+        if !source[open..].starts_with('"') || quotes % 2 == 1 || (at > 0 && word(bytes[at - 1])) {
+            continue;
+        }
+        let raw = source[open..].starts_with("\"\"\"");
+        let body = open + if raw { 3 } else { 1 };
+        let end = if raw {
+            source[body..].find("\"\"\"").map(|e| body + e)
+        } else {
+            let mut k = body;
+            let mut end = None;
+            while k < bytes.len() && bytes[k] != b'\n' {
+                match bytes[k] {
+                    b'\\' => k += 1,
+                    b'"' => {
+                        end = Some(k);
+                        break;
+                    }
+                    _ => {}
+                }
+                k += 1;
+            }
+            end
+        };
+        let Some(end) = end else {
+            continue;
+        };
+        put(&mut out, at, &vec![b' '; dollars]);
+        for k in body..end {
+            if bytes[k] == b'$' {
+                out[k] = b' ';
+            }
+        }
+        i = end;
+    }
+    // (Every rewrite is ASCII over ASCII: still UTF-8.)
+    changed.then(|| String::from_utf8(out).unwrap_or_else(|_| source.to_string()))
+}
+
+/// `source` with each export macro between `class`, `struct` or `union`
+/// and the type's name blanked — an all-capitals word (`SPDLOG_API`,
+/// `Q_CORE_EXPORT`, `FMT_API`) a name, a base list or a body follows —
+/// or `None` where there is none.
+fn without_export_macros(source: &str, c: bool) -> Option<String> {
+    let bytes = source.as_bytes();
+    let word = |c: u8| c == b'_' || c.is_ascii_alphanumeric();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for keyword in ["class ", "struct ", "union "] {
+        for (at, _) in source.match_indices(keyword) {
+            if at > 0 && word(bytes[at - 1]) {
+                continue;
+            }
+            let mut i = at + keyword.len();
+            while i < bytes.len() && bytes[i] == b' ' {
+                i += 1;
+            }
+            let start = i;
+            while i < bytes.len() && word(bytes[i]) {
+                i += 1;
+            }
+            let macro_word = &source[start..i];
+            let capitals = macro_word.len() > 2
+                && macro_word
+                    .bytes()
+                    .all(|c| c == b'_' || c.is_ascii_uppercase() || c.is_ascii_digit())
+                && macro_word.bytes().any(|c| c == b'_');
+            if !capitals {
+                continue;
+            }
+            // A name follows it, then a base list, `final` or a body.
+            let mut j = i;
+            while j < bytes.len() && bytes[j] == b' ' {
+                j += 1;
+            }
+            let name_start = j;
+            while j < bytes.len() && word(bytes[j]) {
+                j += 1;
+            }
+            if j == name_start {
+                continue;
+            }
+            let rest = source[j..].trim_start();
+            if rest.starts_with(['{', ':']) || rest.starts_with("final") || rest.starts_with('<') {
+                spans.push((start, i));
+            }
+        }
+    }
+    // A function's specifier macros before its type, at a line's start
+    // (`SPDLOG_INLINE std::shared_ptr<logger> get(…)`, `FMT_CONSTEXPR20
+    // FMT_INLINE auto size() const`): blanked too, a word following each.
+    let mut line_start = 0;
+    for line in source.split_inclusive('\n') {
+        let mut i = line_start + (line.len() - line.trim_start().len());
+        // (After a template's header on the line: `template <typename...
+        // T> FMT_CONSTEXPR void ignore_unused(…)`.)
+        if let Some(header) = line.trim_start().strip_prefix("template")
+            && header.trim_start().starts_with('<')
+        {
+            let mut depth = 0usize;
+            let open = line.len() - header.len();
+            for (k, c) in line[open..].char_indices() {
+                match c {
+                    '<' => depth += 1,
+                    '>' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            let after = open + k + 1;
+                            let skip = line[after..].len() - line[after..].trim_start().len();
+                            i = line_start + after + skip;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        loop {
+            let start = i;
+            while i < bytes.len() && word(bytes[i]) {
+                i += 1;
+            }
+            let w = &source[start..i];
+            let capitals = w.len() > 2
+                && w.bytes()
+                    .all(|c| c == b'_' || c.is_ascii_uppercase() || c.is_ascii_digit())
+                && w.bytes().any(|c| c == b'_')
+                && w.bytes().next().is_some_and(|c| c.is_ascii_uppercase());
+            if !capitals || i >= bytes.len() || bytes[i] != b' ' {
+                break;
+            }
+            let mut j = i;
+            while j < bytes.len() && bytes[j] == b' ' {
+                j += 1;
+            }
+            // A type or a name follows (not `(`, `=` or `;`: a macro's call
+            // or a value).
+            if j >= bytes.len() || !(word(bytes[j]) || bytes[j] == b':') {
+                break;
+            }
+            // In C, a type and then a name: a word the name follows at once
+            // is the type itself (flex's `YY_BUFFER_STATE yy_scan_string(…)`).
+            if c {
+                let mut k = j;
+                while k < bytes.len() && word(bytes[k]) {
+                    k += 1;
+                }
+                let after = source[k..].trim_start_matches([' ', '\t']);
+                // (Lua's `LUA_API int (lua_gettop) (lua_State *L)`: a
+                // keyword's a type all the same.)
+                let keyword = matches!(
+                    &source[j..k],
+                    "void"
+                        | "char"
+                        | "short"
+                        | "int"
+                        | "long"
+                        | "float"
+                        | "double"
+                        | "signed"
+                        | "unsigned"
+                        | "const"
+                        | "volatile"
+                        | "static"
+                        | "inline"
+                        | "extern"
+                        | "struct"
+                        | "union"
+                        | "enum"
+                        | "bool"
+                        | "_Bool"
+                        | "size_t"
+                );
+                if !keyword && after.starts_with(['(', ';', '=', ',', '[']) {
+                    break;
+                }
+            }
+            spans.push((start, i));
+            i = j;
+        }
+        line_start += line.len();
+    }
+    // A macro between `if` and its condition (`if FMT_CONSTEXPR20
+    // (need_copy<T>::value)`, `constexpr` where the standard has it): the
+    // condition after it is the `if`'s.
+    for (at, _) in source.match_indices("if ") {
+        if at > 0 && word(bytes[at - 1]) {
+            continue;
+        }
+        let start =
+            at + 3 + (source[at + 3..].len() - source[at + 3..].trim_start_matches(' ').len());
+        let mut end = start;
+        while end < bytes.len() && word(bytes[end]) {
+            end += 1;
+        }
+        let w = &source[start..end];
+        let capitals = w.len() > 2
+            && w.bytes()
+                .all(|c| c == b'_' || c.is_ascii_uppercase() || c.is_ascii_digit())
+            && w.bytes().any(|c| c == b'_')
+            && w.bytes().next().is_some_and(|c| c.is_ascii_uppercase());
+        if capitals && source[end..].trim_start_matches(' ').starts_with('(') {
+            spans.push((start, end));
+        }
+    }
+    // A macro standing alone on its line before a declaration
+    // (`SPDLOG_NAMESPACE_BEGIN` above `class SPDLOG_API logger {`,
+    // `FMT_BEGIN_NAMESPACE`): the namespace it opens is no type of the
+    // class's — read so, the class was a function's return type and its
+    // members no class's. (An enumerator stands alone only before `}` or
+    // another.)
+    let lines: Vec<(usize, &str)> = {
+        let mut at = 0;
+        source
+            .split_inclusive('\n')
+            .map(|line| {
+                let start = at;
+                at += line.len();
+                (start, line)
+            })
+            .collect()
+    };
+    const DECLARATION: &[&str] = &[
+        "class ",
+        "struct ",
+        "union ",
+        "namespace ",
+        "template",
+        "enum ",
+        "typedef ",
+        "using ",
+        "inline ",
+        "static ",
+        "extern ",
+        "constexpr ",
+        "#",
+    ];
+    // So is a macro called alone on its line with no `;` before one
+    // (`FMT_PRAGMA_GCC(push_options)`, `FMT_PRAGMA_MSVC(warning(disable :
+    // 4702))`): a statement of the preprocessor's, no C++ the grammar reads.
+    // (`TEST(Cart, Adds)` has its body after it.)
+    let capitals = |w: &str| {
+        w.len() > 2
+            && w.bytes()
+                .all(|c| c == b'_' || c.is_ascii_uppercase() || c.is_ascii_digit())
+            && w.bytes().any(|c| c == b'_')
+            && w.bytes().next().is_some_and(|c| c.is_ascii_uppercase())
+    };
+    let alone = |w: &str| -> bool {
+        if capitals(w) {
+            return true;
+        }
+        let Some((name, rest)) = w.split_once('(') else {
+            return false;
+        };
+        if !capitals(name) || !w.ends_with(')') {
+            return false;
+        }
+        let mut depth = 1i32;
+        for c in rest.chars() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+        }
+        depth == 0
+    };
+    for (n, &(start, line)) in lines.iter().enumerate() {
+        let w = line.trim();
+        if !alone(w) || line.trim_end().ends_with('\\') {
+            continue;
+        }
+        // (Past comments: a doc comment's `/**`, `*` and `*/` lines.)
+        let next = lines[n + 1..].iter().map(|(_, l)| l.trim()).find(|l| {
+            !l.is_empty() && !l.starts_with("//") && !l.starts_with("/*") && !l.starts_with('*')
+        });
+        if next.is_none_or(|l| DECLARATION.iter().any(|d| l.starts_with(d)) || alone(l)) {
+            let at = start + (line.len() - line.trim_start().len());
+            spans.push((at, at + w.len()));
+        }
+    }
+    spans.extend(annotation_macros(source));
+    spans.extend(preprocessor_branches(source, c));
+    if spans.is_empty() {
+        return None;
+    }
+    let mut out = source.as_bytes().to_vec();
+    for (start, end) in spans {
+        // (A macro's arguments across lines keep their line breaks: every
+        // line where it was.)
+        for b in &mut out[start..end] {
+            if !matches!(*b, b'\n' | b'\r') {
+                *b = b' ';
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The spans of C and C++ preprocessor text the grammar cannot read as
+/// written, to read as the preprocessor leaves one way of it:
+///
+/// - of an `#if` group whose branches leave its braces unbalanced (`#ifdef
+///   X` / `if (a) {` / `#else` / `if (b) {` / `#endif`, each opening the one
+///   block closed after), every branch but the first (but the last, of an
+///   `#if 0`);
+/// - of a group of parameter lists, a K&R one and an ANSI one (`#ifdef
+///   KR_headers` / `(s00, se) char *s00; …` / `#else` / `(const char *s00,
+///   …)`), every one but the first with no `;`;
+/// - of a group of a statement's heads (`#ifdef _WIN32` / `if
+///   (localtime_s(…))` / `#else` / `if (localtime_r(…) == NULL)` /
+///   `#endif`, its body after), every one but the first;
+/// - in a C file, a `__cplusplus` test's C++ branch (`extern "C" {`);
+/// - a `#define` inside a function's body, its continued lines too (`#define
+///   GET_ARG_NUMERIC(val, len) do { … } while (0)`).
+///
+/// Read whole, each made the function it is in end there, or none at all.
+/// A group read one way loses its directives too (its kept branch read as
+/// the code around it, a block it opens closed by another group's); every
+/// other group is left as written, and an `#include` in a branch kept
+/// still names its file.
+fn preprocessor_branches(source: &str, c: bool) -> Vec<(usize, usize)> {
+    struct Branch {
+        start: usize,
+        end: usize,
+        delta: i32,
+        // Its parentheses' too: a branch of a call's head (`#if V < 503` /
+        // `lua_pushnumber(L,` / `#else` / `lua_pushinteger(L,` / `#endif`).
+        parens: i32,
+        code: String,
+    }
+    struct Group {
+        dead_first: bool,
+        // C's reading of a `__cplusplus` test: its first branch C++'s
+        // (`#ifdef __cplusplus`), or its others (`#ifndef`).
+        cplusplus: Option<bool>,
+        branches: Vec<Branch>,
+        // The group's own directives' lines, `[from, to)` each.
+        directives: Vec<(usize, usize)>,
+    }
+    // The lines, with where each starts.
+    let mut lines: Vec<(usize, &str)> = Vec::new();
+    let mut at = 0;
+    for line in source.split_inclusive('\n') {
+        lines.push((at, line));
+        at += line.len();
+    }
+    // A line's braces outside comments, strings and characters.
+    let mut in_comment = false;
+    let mut braces = |line: &str| -> (i32, i32, String) {
+        let bytes = line.as_bytes();
+        let mut delta = 0;
+        let mut parens = 0;
+        let mut code = String::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            let c = bytes[i];
+            if in_comment {
+                if c == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    in_comment = false;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            match c {
+                b'/' if bytes.get(i + 1) == Some(&b'/') => break,
+                b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                    in_comment = true;
+                    i += 2;
+                    continue;
+                }
+                b'"' | b'\'' => {
+                    let quote = c;
+                    i += 1;
+                    while i < bytes.len() && bytes[i] != quote {
+                        if bytes[i] == b'\\' {
+                            i += 1;
+                        }
+                        i += 1;
+                    }
+                    code.push(' ');
+                }
+                b'{' => delta += 1,
+                b'}' => delta -= 1,
+                b'(' => parens += 1,
+                b')' => parens -= 1,
+                _ => {}
+            }
+            if c != b'"' && c != b'\'' {
+                code.push(c as char);
+            }
+            i += 1;
+        }
+        (delta, parens, code)
+    };
+    fn directive(line: &str) -> Option<(&str, &str)> {
+        let rest = line.trim_start().strip_prefix('#')?.trim_start();
+        let end = rest
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(rest.len());
+        Some((&rest[..end], rest[end..].trim()))
+    }
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let blank = |spans: &mut Vec<(usize, usize)>, from: usize, to: usize| {
+        if from < to {
+            spans.push((lines[from].0, lines[to - 1].0 + lines[to - 1].1.len()));
+        }
+    };
+    let mut stack: Vec<Group> = Vec::new();
+    let mut depth = 0i32;
+    let mut n = 0;
+    while n < lines.len() {
+        let (_, line) = lines[n];
+        // A directive's continued lines are its own.
+        let mut last = n;
+        while lines[last].1.trim_end().ends_with('\\') && last + 1 < lines.len() {
+            last += 1;
+        }
+        if let Some((word, rest)) = directive(line) {
+            match word {
+                "if" | "ifdef" | "ifndef" => {
+                    let names_cplusplus = rest == "__cplusplus"
+                        || (word == "if"
+                            && !rest.contains("&&")
+                            && !rest.contains("||")
+                            && (rest.trim_start_matches('!').trim() == "defined(__cplusplus)"
+                                || rest.trim_start_matches('!').trim() == "defined __cplusplus"));
+                    let negated = word == "ifndef" || rest.starts_with('!');
+                    stack.push(Group {
+                        dead_first: word == "if" && matches!(rest, "0" | "(0)"),
+                        cplusplus: (c && names_cplusplus).then_some(!negated),
+                        branches: vec![Branch {
+                            start: last + 1,
+                            end: last + 1,
+                            delta: 0,
+                            parens: 0,
+                            code: String::new(),
+                        }],
+                        directives: vec![(n, last + 1)],
+                    })
+                }
+                "elif" | "else" => {
+                    if let Some(group) = stack.last_mut() {
+                        if let Some(open) = group.branches.last_mut() {
+                            open.end = n;
+                        }
+                        group.branches.push(Branch {
+                            start: last + 1,
+                            end: last + 1,
+                            delta: 0,
+                            parens: 0,
+                            code: String::new(),
+                        });
+                        group.directives.push((n, last + 1));
+                    }
+                }
+                "endif" => {
+                    if let Some(mut group) = stack.pop() {
+                        if let Some(open) = group.branches.last_mut() {
+                            open.end = n;
+                        }
+                        group.directives.push((n, last + 1));
+                        let branches = &group.branches;
+                        let unbalanced = branches.iter().any(|b| b.delta != 0 || b.parens != 0);
+                        let lists = branches.len() > 1
+                            && branches
+                                .iter()
+                                .all(|b| b.code.trim_start().starts_with('('));
+                        // (A statement's heads, its body after the group:
+                        // `#ifdef _WIN32` / `if (localtime_s(tm, &sse))` /
+                        // `#else` / `if (localtime_r(&sse, tm) == NULL)`.)
+                        let heads = branches.len() > 1
+                            && branches.iter().all(|b| {
+                                let code = b.code.trim();
+                                let word = code
+                                    .split(|c: char| !c.is_ascii_alphabetic())
+                                    .next()
+                                    .unwrap_or("");
+                                matches!(word, "if" | "while" | "for" | "switch")
+                                    && code.ends_with(')')
+                            });
+                        // The branch read, or none (`usize::MAX - 1`, a C
+                        // file's `#ifdef __cplusplus` of no `#else`); the
+                        // group left as written where it reads whole.
+                        const NONE: usize = usize::MAX - 1;
+                        let keep = if let Some(first_is_cpp) = group.cplusplus {
+                            match (first_is_cpp, branches.len()) {
+                                (true, 1) => NONE,
+                                (true, _) => 1,
+                                (false, _) => 0,
+                            }
+                        } else if unbalanced || heads {
+                            if group.dead_first {
+                                branches.len() - 1
+                            } else {
+                                0
+                            }
+                        } else if lists {
+                            branches
+                                .iter()
+                                .position(|b| !b.code.contains(';'))
+                                .unwrap_or(0)
+                        } else {
+                            usize::MAX
+                        };
+                        let kept_delta = match keep {
+                            usize::MAX => branches[0].delta,
+                            NONE => 0,
+                            k => branches[k].delta,
+                        };
+                        if keep != usize::MAX {
+                            for (i, b) in branches.iter().enumerate() {
+                                if i != keep {
+                                    blank(&mut spans, b.start, b.end);
+                                }
+                            }
+                            // (Its directives too: what it keeps reads as
+                            // the code around it, its braces theirs.)
+                            for &(from, to) in &group.directives {
+                                blank(&mut spans, from, to);
+                            }
+                        }
+                        // What the kept branch opens and closes is its
+                        // enclosing branch's, or the file's.
+                        match stack.last_mut().and_then(|g| g.branches.last_mut()) {
+                            Some(parent) => parent.delta += kept_delta,
+                            None => depth += kept_delta,
+                        }
+                    }
+                }
+                // A `#define` within a function's body.
+                "define" if depth + stack.iter().map(|g| g.branches[0].delta).sum::<i32>() > 0 => {
+                    blank(&mut spans, n, last + 1);
+                }
+                _ => {}
+            }
+            n = last + 1;
+            continue;
+        }
+        let (delta, parens, code) = braces(line);
+        match stack.last_mut().and_then(|g| g.branches.last_mut()) {
+            Some(branch) => {
+                branch.delta += delta;
+                branch.parens += parens;
+                if branch.code.len() < 200 {
+                    branch.code.push_str(&code);
+                }
+            }
+            None => depth += delta,
+        }
+        n += 1;
+    }
+    spans
+}
+
+/// The spans of the annotation macros after a C or C++ function's
+/// parameter list — thread-safety's (`GTEST_LOCK_EXCLUDED_(mutex_)`,
+/// `ABSL_LOCKS_EXCLUDED(mu_)`), a `noexcept`'s stand-in (`SPDLOG_NOEXCEPT`),
+/// an attribute's (`REDISMODULE_ATTR`) — past the qualifiers there (`const`,
+/// `noexcept`, `override`), and before its body, its `;`, `= 0`, an
+/// initializer list or a trailing return type: read as the function's
+/// name, they made it none or the macro's. A control statement's
+/// condition (`if (x) LOG(y);`), a macro's own call (`CONF_HANDLE_BOOL(…)`
+/// before another) and a preprocessor line are no list.
+fn annotation_macros(source: &str) -> Vec<(usize, usize)> {
+    let bytes = source.as_bytes();
+    let word = |c: u8| c == b'_' || c.is_ascii_alphanumeric();
+    let capitals = |w: &str| {
+        w.len() > 2
+            && w.bytes()
+                .all(|c| c == b'_' || c.is_ascii_uppercase() || c.is_ascii_digit())
+            && w.bytes().any(|c| c == b'_')
+            && w.bytes().next().is_some_and(|c| c.is_ascii_uppercase())
+    };
+    let skip_space = |mut i: usize| {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        i
+    };
+    // Past a balanced `(…)` at `i`, if one is there.
+    let past_group = |i: usize| -> Option<usize> {
+        if bytes.get(i) != Some(&b'(') {
+            return None;
+        }
+        let mut depth = 0i32;
+        for (k, &c) in bytes[i..].iter().enumerate() {
+            match c {
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(i + k + 1);
+                    }
+                }
+                // (No macro's arguments: a statement's, a block's.)
+                b';' | b'{' | b'}' => return None,
+                _ => {}
+            }
+        }
+        None
+    };
+    let mut spans = Vec::new();
+    for (close, _) in source.match_indices(')') {
+        // The list's opening, and the name before it.
+        let mut depth = 0i32;
+        let mut open = None;
+        for k in (0..=close).rev() {
+            match bytes[k] {
+                b')' => depth += 1,
+                b'(' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        open = Some(k);
+                        break;
+                    }
+                }
+                b';' | b'{' | b'}' => break,
+                _ => {}
+            }
+        }
+        let Some(open) = open else {
+            continue;
+        };
+        let mut end = open;
+        while end > 0 && bytes[end - 1] == b' ' {
+            end -= 1;
+        }
+        let mut start = end;
+        while start > 0 && word(bytes[start - 1]) {
+            start -= 1;
+        }
+        let name = &source[start..end];
+        // (A macro's own call is no function's list: jemalloc's
+        // `CONF_HANDLE_BOOL(…)` lines, one after another with no `;`.)
+        if name.is_empty()
+            || capitals(name)
+            || name.bytes().next().is_some_and(|c| c.is_ascii_digit())
+            || matches!(
+                name,
+                "if" | "while"
+                    | "for"
+                    | "switch"
+                    | "catch"
+                    | "return"
+                    | "sizeof"
+                    | "alignof"
+                    | "decltype"
+                    | "noexcept"
+                    | "static_assert"
+                    | "defined"
+                    | "throw"
+            )
+        {
+            continue;
+        }
+        // (No preprocessor line's: `#define F(x) G(x) {`.)
+        let line = source[..close].rfind('\n').map_or(0, |i| i + 1);
+        if source[line..close].trim_start().starts_with('#')
+            || source[..line].trim_end_matches('\n').ends_with('\\')
+        {
+            continue;
+        }
+        let mut i = skip_space(close + 1);
+        let mut found: Vec<(usize, usize)> = Vec::new();
+        loop {
+            let from = i;
+            while i < bytes.len() && word(bytes[i]) {
+                i += 1;
+            }
+            let w = &source[from..i];
+            match w {
+                "const" | "volatile" | "override" | "final" | "mutable" => {
+                    i = skip_space(i);
+                    continue;
+                }
+                "noexcept" | "throw" => {
+                    let after = skip_space(i);
+                    i = skip_space(past_group(after).unwrap_or(after));
+                    continue;
+                }
+                _ if capitals(w) => {
+                    let after = skip_space(i);
+                    let end = past_group(after).unwrap_or(i);
+                    found.push((from, end));
+                    i = skip_space(end);
+                    continue;
+                }
+                "" if matches!(bytes.get(i), Some(b'&')) => {
+                    while matches!(bytes.get(i), Some(b'&')) {
+                        i += 1;
+                    }
+                    i = skip_space(i);
+                    continue;
+                }
+                "" => {}
+                _ => {
+                    found.clear();
+                }
+            }
+            break;
+        }
+        if found.is_empty() {
+            continue;
+        }
+        let rest = &source[i.min(source.len())..];
+        let ends = rest.starts_with(['{', ';', '='])
+            || rest.starts_with("->")
+            || (rest.starts_with(':') && !rest.starts_with("::"));
+        if ends {
+            spans.extend(found);
+        }
+    }
+    spans
 }
 
 thread_local! {
@@ -1231,7 +3190,8 @@ fn config_for(lang: Lang) -> Option<&'static HighlightConfiguration> {
     CONFIGS[lang as usize]
         .get_or_init(|| {
             let query = rename_captures(&lang.highlight_parts().concat(), lang.capture_names());
-            HighlightConfiguration::new(lang.grammar(), lang.name(), &query, "", "")
+            let injections = lang.injection_parts().concat();
+            HighlightConfiguration::new(lang.grammar(), lang.name(), &query, &injections, "")
                 .map(|mut config| {
                     config.configure(HIGHLIGHT_NAMES);
                     config
@@ -1374,8 +3334,99 @@ pub fn highlight_lines(source: &str, lang_key: Option<&'static str>) -> Vec<HlLi
                     .unwrap_or_else(|| plain_lines(command))
             })
             .collect(),
+        Lang::Astro => highlight_astro(source, config),
+        // C and C++ read as `parse` reads them, their specifier and export
+        // macros blanked ([`without_export_macros`]).
+        Lang::C | Lang::Cpp => match without_export_macros(source, lang == Lang::C) {
+            Some(readable) => highlight_read_as(source, &readable, config),
+            None => highlight_with(source, config),
+        }
+        .unwrap_or_else(|| plain_lines(source)),
+        Lang::Dart => match dart_readable(source) {
+            Some(readable) => highlight_read_as(source, &readable, config),
+            None => highlight_with(source, config),
+        }
+        .unwrap_or_else(|| plain_lines(source)),
+        // Read as `parse` reads it ([`kotlin_readable`]): a `where = …` or
+        // a `when` guard drew the rest of its class as one error.
+        Lang::Kotlin => match kotlin_readable(source) {
+            Some(readable) => highlight_read_as(source, &readable, config),
+            None => highlight_with(source, config),
+        }
+        .unwrap_or_else(|| plain_lines(source)),
         _ => highlight_with(source, config).unwrap_or_else(|| plain_lines(source)),
     }
+}
+
+/// The highlighting of code another language's carries ([`Lang::injection_parts`]),
+/// by the name the carrier gives it: a key or fence tag (`ts`, `scss`,
+/// `javascript`), or a CSS-in-JS tag. `None` — the code left as the
+/// carrier's text — for a language Clew does not highlight (`stylus`, `pug`).
+fn injected<'a>(name: &str) -> Option<&'a HighlightConfiguration> {
+    let lang = match name.to_ascii_lowercase().as_str() {
+        "keyframes" | "createglobalstyle" | "injectglobal" | "styled" => Lang::Css,
+        "svg" => Lang::Html,
+        name => Lang::from_key(lang_for_fence(name)?)?,
+    };
+    config_for(lang)
+}
+
+/// Where an Astro component's frontmatter ends: the byte after the line
+/// that closes it, when the file opens with one (`---` on its first line,
+/// blank lines aside, and again on a later one).
+fn astro_frontmatter(source: &str) -> Option<(usize, usize, usize)> {
+    let mut at = 0;
+    let mut open = None;
+    for line in source.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let bare = line.trim_end_matches(['\n', '\r']).trim_end();
+        match open {
+            None if bare.trim().is_empty() => continue,
+            None if bare == "---" => open = Some(at),
+            None => return None,
+            Some(inner) if bare == "---" => return Some((inner, start, at)),
+            Some(_) => {}
+        }
+    }
+    None
+}
+
+/// An Astro component highlighted: its frontmatter (between the `---`
+/// lines) as TypeScript, and its markup as HTML, with its scripts and
+/// styles each in their own language.
+fn highlight_astro(source: &str, config: &HighlightConfiguration) -> Vec<HlLine> {
+    let Some((inner, close, end)) = astro_frontmatter(source) else {
+        return highlight_with(source, config).unwrap_or_else(|| plain_lines(source));
+    };
+    let delimiter = HIGHLIGHT_NAMES
+        .iter()
+        .position(|n| *n == "punctuation.delimiter")
+        .map(|i| i as u8);
+    let fence = |text: &str| HlLine {
+        spans: vec![(clean(text.trim_end_matches(['\n', '\r'])), delimiter)],
+    };
+    let head = &source[..inner];
+    let mut lines: Vec<HlLine> = plain_lines(&head[..head.trim_end_matches(['\n', '\r']).len()]);
+    if let Some(last) = lines.pop() {
+        // The blank lines before the opening `---`, then the `---` itself.
+        lines.push(HlLine {
+            spans: last
+                .spans
+                .into_iter()
+                .map(|(text, _)| (text, delimiter))
+                .collect(),
+        });
+    }
+    let front = &source[inner..close];
+    match config_for(Lang::TypeScript) {
+        Some(ts) => lines.extend(highlight_with(front, ts).unwrap_or_else(|| plain_lines(front))),
+        None => lines.extend(plain_lines(front)),
+    }
+    lines.push(fence(&source[close..end]));
+    let rest = &source[end..];
+    lines.extend(highlight_with(rest, config).unwrap_or_else(|| plain_lines(rest)));
+    lines
 }
 
 fn highlight_with(source: &str, config: &HighlightConfiguration) -> Option<Vec<HlLine>> {
@@ -1394,7 +3445,7 @@ fn highlight_read_as(
     }
     let mut highlighter = Highlighter::new();
     let events = highlighter
-        .highlight(config, read.as_bytes(), None, |_| None)
+        .highlight(config, read.as_bytes(), None, injected)
         .ok()?;
 
     let mut lines: Vec<HlLine> = Vec::new();
@@ -1448,6 +3499,186 @@ pub fn style_is_literal(idx: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Dart call through a null assertion (`handler!(request)`) is read
+    /// as a call, not an error; a negation (`!(a && b)`, `a != (b)`) is
+    /// left as it is.
+    #[test]
+    fn a_dart_call_through_a_null_assertion_is_read_whole() {
+        let src = "Future<Response> f(Request r) {\n  return Future.sync(() => handler!(r)).then((x) => _h!(x));\n}\n";
+        assert!(!parse(src, Lang::Dart).unwrap().root_node().has_error());
+        assert_eq!(dart_readable(src).map(|r| r.len()), Some(src.len()));
+        assert_eq!(
+            dart_readable("bool g(a, b) => !(a && b) || a != (b);\n"),
+            None
+        );
+    }
+
+    /// A C function's specifier macros are read past as C++'s are
+    /// (jemalloc's `JEMALLOC_ALWAYS_INLINE void`, Lua's `LUA_API int
+    /// (lua_gettop) (…)`), but an all-capitals type the function's name
+    /// follows at once (flex's `YY_BUFFER_STATE yy_scan_string(…)`) is its
+    /// type, kept.
+    #[test]
+    fn a_c_function_after_its_specifier_macros_is_read_whole() {
+        for src in [
+            "JEMALLOC_ALWAYS_INLINE void\narena_dalloc(int *p) {\n    free(p);\n}\n",
+            "LUA_API int (lua_gettop) (lua_State *L) {\n  return 0;\n}\n",
+            "JEMALLOC_ALWAYS_INLINE bool\nsz_large(size_t n) {\n    return n > 4;\n}\n",
+        ] {
+            let readable = without_export_macros(src, true).expect(src);
+            assert_eq!(readable.len(), src.len());
+            assert!(
+                !parse(src, Lang::C).unwrap().root_node().has_error(),
+                "{src}"
+            );
+        }
+        // A macro between `if` and its condition (fmt's `if
+        // FMT_CONSTEXPR20 (…)`), in C++.
+        let cpp = "template <typename T> void push_back(const T& arg) {\n  if FMT_CONSTEXPR20 (need_copy<T>::value)\n    emplace(arg);\n  else\n    emplace(arg);\n}\n";
+        assert!(without_export_macros(cpp, false).is_some());
+        assert!(
+            !parse(cpp, Lang::Cpp).unwrap().root_node().has_error(),
+            "{cpp}"
+        );
+        let flex = "YY_BUFFER_STATE yy_scan_string ( const char *yy_str );\n";
+        assert_eq!(without_export_macros(flex, true), None);
+        assert!(!parse(flex, Lang::C).unwrap().root_node().has_error());
+    }
+
+    /// C the grammar cannot read for its preprocessor's groups is read as
+    /// the preprocessor leaves one way of it: a block a group opens and
+    /// another closes (decNumber's `#if DECSUBSET` / `if (set->extended) {`
+    /// / `#endif` … `#if DECSUBSET` / `}` / `#endif`), a branch of a call's
+    /// head (`lua_pushnumber(L,`), K&R and ANSI parameter lists, a
+    /// statement's heads, a C file's `extern "C"`, a `#define` in a body —
+    /// every line where it was, a group that reads whole left as written.
+    #[test]
+    fn a_c_function_across_preprocessor_groups_is_read_whole() {
+        let src = "#ifdef __cplusplus\nextern \"C\"\n#endif\nvoid *alloca (size_t);\n#ifdef HAVE_X\n#include <x.h>\n#endif\nint power(int set, int n) {\n  int r = 0;\n#if DECSUBSET\n  if (set) {\n#endif\n    r = invert(n);\n#if DECSUBSET\n  }\n#endif\n#if LUA_VERSION_NUM < 503\n  push_number(n,\n#else\n  push_integer(n,\n#endif\n    r);\n#ifdef _WIN32\n  if (local_s(r))\n#else\n  if (local_r(r) == 0)\n#endif\n    r = 1;\n#define GET(v) do { \\\n    v = next(); \\\n  } while (0)\n  GET(r);\n  return r;\n}\ndouble\nstrtod\n#ifdef KR_headers\n  (s00, se) char *s00; char **se;\n#else\n  (const char *s00, char **se)\n#endif\n{\n  return parse(s00);\n}\n#if 0\nvoid dead() {\n#else\nvoid live() {\n#endif\n  work();\n}\n";
+        let readable = without_export_macros(src, true).expect(src);
+        assert_eq!(readable.len(), src.len());
+        assert_eq!(readable.lines().count(), src.lines().count());
+        assert!(readable.contains("#include <x.h>"), "{readable}");
+        assert!(!readable.contains("extern"), "{readable}");
+        assert!(
+            !readable.contains("KR_headers") && readable.contains("(const char *s00"),
+            "{readable}"
+        );
+        assert!(
+            readable.contains("void live()") && !readable.contains("void dead()"),
+            "{readable}"
+        );
+        let tree = parse(src, Lang::C).unwrap();
+        assert!(!tree.root_node().has_error(), "{readable}");
+        let names: Vec<String> = crate::outline::located_in(&tree, src, Lang::C)
+            .into_iter()
+            .map(|l| l.symbol.name)
+            .collect();
+        for name in ["power", "strtod", "live"] {
+            assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
+        }
+    }
+
+    /// Audit 22's: an annotation macro after a C++ function's parameter
+    /// list — gtest's `GTEST_LOCK_EXCLUDED_(mutex_)` on the next line,
+    /// Abseil's `ABSL_LOCKS_EXCLUDED(mu_)`, `SPDLOG_NOEXCEPT` — is no part of
+    /// its name, in a definition or a class's declaration; a macro called in
+    /// a control statement's body (`if (lvl) LOG_IT(lvl);`) is kept.
+    #[test]
+    fn a_cpp_function_before_its_annotation_macro_is_read_whole() {
+        let src = "void flush_() SPDLOG_NOEXCEPT {\n  go();\n}\nvoid Plain() ABSL_LOCKS_EXCLUDED(mu_) {\n  go();\n}\nvoid Two(int a)\n    GTEST_LOCK_EXCLUDED_(mutex_) {\n  go();\n}\nclass Logger {\n public:\n  void flush() SPDLOG_NOEXCEPT;\n  void log(int lvl) const GTEST_LOCK_EXCLUDED_(mu_);\n  virtual void sink() GTEST_MUST_USE_RESULT_ = 0;\n};\nvoid Logger::log(int lvl) const GTEST_LOCK_EXCLUDED_(mu_) {\n  if (lvl) LOG_IT(lvl);\n}\nvoid Wide(int a) ABSL_LOCKS_EXCLUDED(mu_,\n    other_) {\n  go();\n}\n";
+        let readable = without_export_macros(src, false).expect(src);
+        assert_eq!(readable.len(), src.len());
+        // (Every line where it was.)
+        assert_eq!(readable.lines().count(), src.lines().count(), "{readable}");
+        // A macro's calls, one after another with no `;`, are kept.
+        let conf = "void conf() {\n  CONF_HANDLE_BOOL(opt_abort, \"abort\")\n  CONF_HANDLE_SIZE_T(opt_x,\n      \"x\", 1)\n  CONF_HANDLE_BOOL(opt_y, \"y\");\n}\n";
+        assert_eq!(annotation_macros(conf), []);
+        assert!(readable.contains("LOG_IT(lvl)"), "{readable}");
+        assert!(
+            !readable.contains("ABSL_")
+                && !readable.contains("GTEST_")
+                && !readable.contains("SPDLOG_"),
+            "{readable}"
+        );
+        let tree = parse(src, Lang::Cpp).unwrap();
+        assert!(!tree.root_node().has_error(), "{readable}");
+        let names: Vec<String> = crate::outline::located_in(&tree, src, Lang::Cpp)
+            .into_iter()
+            .map(|l| l.symbol.name)
+            .collect();
+        for name in [
+            "flush_", "Plain", "Two", "Logger", "flush", "log", "sink", "Wide",
+        ] {
+            assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
+        }
+        assert!(
+            names.iter().all(|n| !n.ends_with('_') || n == "flush_"),
+            "{names:?}"
+        );
+    }
+
+    /// Kotlin the grammar reads as an error that swallows the rest of a
+    /// class — `where` and `get` and `dynamic` as names, `suspend { … }`, a
+    /// `when` guard, a multi-dollar string, context parameters, an
+    /// annotated getter — is read whole: the rewrite keeps every byte's
+    /// place, and the tree has no error. Code it needs no rewrite for is
+    /// left alone, a constraint's `where` and a getter's `get()` among it.
+    #[test]
+    fn kotlin_the_grammar_misreads_is_read_whole() {
+        let cases = [
+            "class Query(where: Op?) {\n    fun where(p: Op): Query {\n        where?.let { error(\"x\") }\n        where = p\n        return this\n    }\n}\n",
+            "fun t() {\n    val id = Cities.insert { it[name] = \"x\" } get Cities.id\n}\n",
+            "fun f() {\n    val d = Format(\"x\")\n    get(\"/{id}\") {\n        val i = call.id ?: return@get\n    }\n    route {\n        get {\n            call.ok()\n        }\n    }\n}\n",
+            "fun f(x: Any) = when (x) {\n    is Column<*> if x.isId() -> 1\n    is Join if (\n        a && b\n    ) -> 2\n    else -> 3\n}\n",
+            "val m = mapOf(Get to suspend { client.get(\"/\") })\n",
+            "@Value($$\"${spring.show-sql:false}\")\nval json = $$\"{\\\"$foo\\\": 1}\"\n",
+            "class P {\n    context(_: Scope)\n    fun a() {}\n    fun b(block: context(Scope) P.() -> Unit) {\n        context(Scope()) { block() }\n    }\n}\n",
+            "fun Route.all() {\n    dynamic()\n}\nfun Route.dynamic() {}\n",
+            "class S {\n    val identifier\n        @OptIn(Api::class)\n        get() = 1\n}\n",
+            "public abstract class Reader {\n  public class Options\n  private constructor(\n    internal val strings: Array<out String>,\n  ) {\n    public fun strings(): List<String> = listOf()\n  }\n  public fun peek(): Int = 0\n}\n",
+        ];
+        for src in cases {
+            assert!(parse(src, Lang::Kotlin).is_some());
+            let readable = kotlin_readable(src).expect(src);
+            assert_eq!(readable.len(), src.len(), "{src}");
+            assert_eq!(
+                readable.matches('\n').count(),
+                src.matches('\n').count(),
+                "{src}"
+            );
+            let tree = parse(src, Lang::Kotlin).unwrap();
+            assert!(!tree.root_node().has_error(), "{src}\n{readable}");
+        }
+        for src in [
+            "fun <T> max(a: T): T where T : Comparable<T> = a\n",
+            "class C {\n    val n: Int\n        get() = 1\n}\n",
+            "suspend fun f() {}\n",
+            "val s = \"cost $$\" + \"${x}\"\n",
+        ] {
+            assert_eq!(kotlin_readable(src), None, "{src}");
+        }
+        // The class and its members, by their own names.
+        let src = cases[0];
+        let names: Vec<String> = crate::outline::extract(src, "kotlin")
+            .into_iter()
+            .map(|s| format!("{} {}", s.kind, s.name))
+            .collect();
+        assert!(names.contains(&"class Query".to_string()), "{names:?}");
+        assert!(
+            names.contains(&"method where".to_string())
+                || names.contains(&"function where".to_string()),
+            "{names:?}"
+        );
+        // Drawn as written.
+        let drawn: String = highlight_lines(src, Some("kotlin"))
+            .into_iter()
+            .flat_map(|l| l.spans.into_iter().map(|(t, _)| t))
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(drawn.contains("where = p"), "{drawn}");
+    }
 
     /// What a Rust span is called, by its text, on the line it is on.
     fn rust_kinds(src: &str) -> Vec<Vec<(String, &'static str)>> {
@@ -1751,6 +3982,46 @@ mod tests {
             ),
             ("erlang", "s() -> \"s{\". % c{\n", Some("s{"), Some("% c{")),
             ("haskell", "s = \"s{\" -- c{\n", Some("s{"), Some("-- c{")),
+            (
+                "vue",
+                "<template><p title=\"s{\">{{ 'i{' }}</p><!-- c{ --></template>\n<script>const t = \"j{\" // d{\n</script>\n",
+                Some("s{"),
+                Some("<!-- c{ -->"),
+            ),
+            // A `{` in a Svelte attribute's value opens an expression
+            // (`title="a {b}"`), so a `(` is the bracket this checks there.
+            (
+                "svelte",
+                "<p title=\"s(\">{'i{'}</p><!-- c{ -->\n<script>const t = \"j{\" // d{\n</script>\n",
+                Some("s("),
+                Some("<!-- c{ -->"),
+            ),
+            (
+                "astro",
+                "---\nconst t = \"j{\" // d{\n---\n<p title=\"s{\"></p><!-- c{ -->\n",
+                Some("s{"),
+                Some("<!-- c{ -->"),
+            ),
+            (
+                "scss",
+                "a { content: \"s{\"; } // c{\n",
+                Some("s{"),
+                Some("// c{"),
+            ),
+            (
+                "less",
+                "a { content: \"s{\"; } // c{\n",
+                Some("s{"),
+                Some("// c{"),
+            ),
+            (
+                "kotlin",
+                "val s = \"s{\" // c{\n",
+                Some("s{"),
+                Some("// c{"),
+            ),
+            ("scala", "val s = \"s{\" // c{\n", Some("s{"), Some("// c{")),
+            ("elixir", "s = \"s{\" # c{\n", Some("s{"), Some("# c{")),
         ];
         assert_eq!(cases.len(), Lang::ALL.len(), "a language is missing here");
         for (key, src, string, comment) in cases {
@@ -2142,5 +4413,240 @@ public:
         assert!(Lang::Go.shares_namespace_with(Lang::Go));
         assert!(!Lang::Go.shares_namespace_with(Lang::JavaScript));
         assert!(!Lang::Rust.shares_namespace_with(Lang::C));
+    }
+}
+
+#[cfg(test)]
+mod frontend_tests {
+    use super::*;
+
+    /// Each word of `src` read as `key` is, with the style it is drawn in.
+    fn words(src: &str, key: &'static str) -> Vec<(String, &'static str)> {
+        highlight_lines(src, Some(key))
+            .into_iter()
+            .flat_map(|l| l.spans)
+            .filter(|(t, _)| !t.trim().is_empty())
+            .map(|(t, s)| {
+                (
+                    t.trim().to_string(),
+                    s.map_or("-", |i| HIGHLIGHT_NAMES[i as usize]),
+                )
+            })
+            .collect()
+    }
+
+    /// The style of the first span reading exactly `word`.
+    fn style(words: &[(String, &'static str)], word: &str) -> &'static str {
+        words
+            .iter()
+            .find(|(t, _)| t == word)
+            .unwrap_or_else(|| panic!("no span {word:?} in {words:?}"))
+            .1
+    }
+
+    /// The styles of every span reading exactly `word`, in order.
+    fn styles(words: &[(String, &'static str)], word: &str) -> Vec<&'static str> {
+        words
+            .iter()
+            .filter(|(t, _)| t == word)
+            .map(|(_, s)| *s)
+            .collect()
+    }
+
+    #[test]
+    fn a_tools_configuration_file_is_read_as_json_or_yaml_as_it_is_written() {
+        assert_eq!(detect(Path::new("web/.babelrc")), Some("json"));
+        assert_eq!(detect(Path::new(".eslintrc")), Some("json"));
+        assert_eq!(detect(Path::new("settings.json5")), Some("json"));
+        let json = "{\n  \"extends\": \"eslint:recommended\"\n}\n";
+        let jsonc = "// the base\n{ \"semi\": false }\n";
+        let yaml = "# shared\nextends: eslint:recommended\nrules:\n  semi: off\n";
+        let list = "- a\n- b\n";
+        assert_eq!(Lang::for_source("json", json), Some(Lang::Json));
+        assert_eq!(Lang::for_source("json", jsonc), Some(Lang::Json));
+        assert_eq!(Lang::for_source("json", "true\n"), Some(Lang::Json));
+        assert_eq!(Lang::for_source("json", yaml), Some(Lang::Yaml));
+        assert_eq!(Lang::for_source("json", list), Some(Lang::Yaml));
+        assert_eq!(Lang::for_source("json", "---\na: 1\n"), Some(Lang::Yaml));
+        let w = words(yaml, "json");
+        assert_eq!(style(&w, "extends"), "property", "read as the YAML it is");
+    }
+
+    #[test]
+    fn component_and_style_files_are_known_by_their_extensions() {
+        for (file, key) in [
+            ("App.vue", "vue"),
+            ("Counter.svelte", "svelte"),
+            ("index.astro", "astro"),
+            ("theme.scss", "scss"),
+            ("theme.less", "less"),
+            ("vite.config.mts", "typescript"),
+            ("server.cjs", "javascript"),
+        ] {
+            assert_eq!(detect(Path::new(file)), Some(key), "{file}");
+        }
+        for (fence, key) in [
+            ("vue", "vue"),
+            ("svelte", "svelte"),
+            ("scss", "scss"),
+            ("less", "less"),
+            ("typescriptreact", "tsx"),
+            ("javascriptreact", "javascript"),
+            ("mjs", "javascript"),
+            ("postcss", "css"),
+        ] {
+            assert_eq!(lang_for_fence(fence), Some(key), "{fence}");
+        }
+        for key in [
+            "vue",
+            "svelte",
+            "astro",
+            "scss",
+            "less",
+            "html",
+            "javascript",
+            "typescript",
+            "tsx",
+        ] {
+            assert_eq!(highlight_error(key), None, "{key}");
+        }
+    }
+
+    /// A Vue component reads as the three languages it is written in: its
+    /// template's directives and expressions, its `<script setup lang="ts">`
+    /// as TypeScript, and its `<style lang="scss">` as SCSS.
+    #[test]
+    fn a_vue_component_reads_as_its_template_script_and_style() {
+        let w = words(
+            "<template>\n  <button :title=\"label\" @click.prevent=\"save(item)\" v-if=\"open\">{{ count + 1 }}</button>\n</template>\n<script setup lang=\"ts\">\nlet count: number = 1\n</script>\n<style scoped lang=\"scss\">\n$c: red;\n.a { color: $c; }\n</style>\n",
+            "vue",
+        );
+        assert_eq!(style(&w, "button"), "tag");
+        assert_eq!(style(&w, "v-if"), "keyword", "a directive's name");
+        assert_eq!(style(&w, "click"), "attribute", "the event it binds");
+        assert_eq!(style(&w, "prevent"), "attribute", "its modifier");
+        assert_eq!(
+            style(&w, "save"),
+            "function",
+            "a directive's value is code, its call a call"
+        );
+        assert_eq!(style(&w, "label"), "variable");
+        assert_eq!(style(&w, "{{"), "punctuation.special");
+        assert_eq!(
+            styles(&w, "count"),
+            ["variable", "variable"],
+            "an interpolation's name, and the script's"
+        );
+        assert_eq!(
+            style(&w, "number"),
+            "type.builtin",
+            "lang=\"ts\" is TypeScript"
+        );
+        assert_eq!(
+            styles(&w, "$c"),
+            ["variable", "variable"],
+            "lang=\"scss\" is SCSS"
+        );
+        assert_eq!(style(&w, "color"), "property");
+    }
+
+    #[test]
+    fn a_svelte_component_reads_as_its_blocks_expressions_script_and_style() {
+        let w = words(
+            "<script lang=\"ts\">\nlet count: number = 0\n</script>\n{#if open}<p class={cls}>{count * 2}</p>{:else}<p>no</p>{/if}\n{#each items as item}{item.name}{/each}\n<style>p { color: red }</style>\n",
+            "svelte",
+        );
+        assert_eq!(style(&w, "number"), "type.builtin");
+        assert_eq!(styles(&w, "if"), ["keyword", "keyword"]);
+        assert_eq!(style(&w, "each"), "keyword");
+        assert_eq!(style(&w, "else"), "keyword");
+        assert_eq!(style(&w, "cls"), "variable", "an attribute's {{value}}");
+        assert_eq!(style(&w, "*"), "operator", "an expression tag's expression");
+        assert_eq!(style(&w, "name"), "property");
+        assert_eq!(style(&w, "color"), "property", "its <style> is CSS");
+    }
+
+    #[test]
+    fn an_astro_components_frontmatter_is_typescript_and_its_script_too() {
+        let src = "---\nimport Card from '../components/Card.astro'\nconst title: string = 'Hi'\n---\n<h1>{title}</h1>\n<script>\nlet n: number = 1\n</script>\n";
+        let lines = highlight_lines(src, Some("astro"));
+        assert_eq!(
+            lines.len(),
+            src.lines().count(),
+            "one highlighted line per line"
+        );
+        let w = words(src, "astro");
+        assert_eq!(
+            styles(&w, "---"),
+            ["punctuation.delimiter", "punctuation.delimiter"]
+        );
+        assert_eq!(style(&w, "import"), "keyword");
+        assert_eq!(style(&w, "string"), "type.builtin");
+        assert_eq!(style(&w, "h1"), "tag");
+        assert_eq!(
+            style(&w, "number"),
+            "type.builtin",
+            "an Astro <script> is TypeScript"
+        );
+        // No frontmatter: the whole file is markup.
+        let w = words("<p>hi</p>\n", "astro");
+        assert_eq!(style(&w, "p"), "tag");
+    }
+
+    /// A page's scripts and styles are each read as theirs: JavaScript, CSS,
+    /// JSON for a data block; a template's text is left alone.
+    #[test]
+    fn a_pages_scripts_and_styles_are_read_as_their_languages() {
+        let w = words(
+            "<script>let x = 1</script>\n<style>a { color: red }</style>\n<script type=\"application/json\">{\"a\": 1}</script>\n<script type=\"text/template\"><b>x</b></script>\n<script type=\"module\">import a from 'b'</script>\n",
+            "html",
+        );
+        assert_eq!(style(&w, "let"), "keyword");
+        assert_eq!(style(&w, "color"), "property");
+        assert_eq!(style(&w, "\"a\""), "string");
+        assert_eq!(style(&w, "<b>x</b>"), "-", "a template's text stays text");
+        assert_eq!(style(&w, "import"), "keyword", "a module is JavaScript");
+    }
+
+    /// CSS-in-JS, lit's html and sql templates are read as their languages,
+    /// in any order in a file, a `${…}` in a declaration leaving it whole.
+    #[test]
+    fn tagged_templates_are_read_as_the_language_their_tag_names() {
+        let w = words(
+            "const t = html`<p class=\"a\">hi</p>`;\nconst B = styled.div`\n  color: red;\n  margin: ${(p) => p.m}px;\n`;\nconst q = sql`SELECT * FROM users WHERE id = ${id}`;\nconst g = css`display: flex;`;\nconst L = styled(Link).attrs({})`gap: 1px;`;\n",
+            "tsx",
+        );
+        assert_eq!(style(&w, "p"), "tag", "html`…`");
+        assert_eq!(style(&w, "color"), "property", "styled.div`…`");
+        assert_eq!(
+            style(&w, "margin"),
+            "property",
+            "a declaration a ${{…}} splits"
+        );
+        assert_eq!(style(&w, "SELECT"), "keyword", "sql`…`");
+        assert_eq!(style(&w, "display"), "property", "css`…`");
+        assert_eq!(style(&w, "gap"), "property", "styled(X).attrs(…)`…`");
+        assert_eq!(style(&w, "m"), "property", "the ${{…}} stays code");
+    }
+
+    #[test]
+    fn scss_and_less_read_their_own_syntax() {
+        let w = words(
+            "@use 'sass:math';\n$gap: 4px;\n@mixin pad($n) { padding: $n * $gap; }\n.card { @include pad(2); &__title { color: darken($c, 10%); } }\n// note\n",
+            "scss",
+        );
+        assert_eq!(style(&w, "@use"), "keyword");
+        assert_eq!(style(&w, "$gap"), "variable", "a variable declared");
+        assert_eq!(style(&w, "@mixin"), "keyword");
+        assert_eq!(style(&w, "@include"), "keyword");
+        assert_eq!(style(&w, "darken"), "function");
+        assert_eq!(style(&w, "// note"), "comment");
+        let w = words(
+            "@gap: 4px;\n.card { padding: @gap; &:hover { color: blue; } }\n// note\n",
+            "less",
+        );
+        assert_eq!(styles(&w, "@gap"), ["variable", "variable"]);
+        assert_eq!(style(&w, "padding"), "property");
+        assert_eq!(style(&w, "// note"), "comment");
     }
 }

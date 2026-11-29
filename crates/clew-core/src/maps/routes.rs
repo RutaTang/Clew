@@ -17,7 +17,14 @@
 //! - Ruby: Rails' `config/routes.rb` (verbs, `resources`, `resource`,
 //!   `root`, `namespace` and `scope` blocks);
 //! - Go: `net/http` (`HandleFunc`, Go 1.22's `"GET /x"` patterns), gin,
-//!   echo and chi.
+//!   echo and chi;
+//! - Dart: go_router's `GoRoute(path: …, builder: …)` (a Flutter app's
+//!   screens, nested `routes:` under their parent's path), and
+//!   shelf_router's (or Alfred's) `app.get('/x', handler)`;
+//! - Erlang: Cowboy's `cowboy_router:compile([{Host, [{"/x", handler, …}]}])`;
+//! - Haskell: Scotty's `get "/x" $ …` and Yesod's routes
+//!   (`config/routes`, or a `[parseRoutes| … |]` in the code): `/x ItemR GET
+//!   POST`, each method's handler `getItemR`, `postItemR`.
 //!
 //! A handler named rather than written in place is found by name — a member
 //! of the class named, else the definition nearest the route's file. A
@@ -33,6 +40,9 @@ use tree_sitter::Node;
 use super::{Corpus, MapBuilder, Source, all_of, last_name, line, text, unquote};
 use crate::highlight::Lang;
 
+#[path = "routes_js.rs"]
+mod js;
+
 pub fn maps(corpus: &Corpus) -> Vec<ProjectMap> {
     let mut routes = Routes {
         map: MapBuilder::new(
@@ -42,6 +52,8 @@ pub fn maps(corpus: &Corpus) -> Vec<ProjectMap> {
         ),
         corpus,
         mounts: python_mounts(corpus),
+        js_mounts: js::Mounts::read(corpus),
+        dart_mounts: dart_mounts(corpus),
     };
     let next = corpus.files.iter().any(|s| {
         s.name().starts_with("next.config.")
@@ -50,10 +62,23 @@ pub fn maps(corpus: &Corpus) -> Vec<ProjectMap> {
     for source in &corpus.files {
         match source.lang {
             Some(Lang::Python) => python(&mut routes, source),
-            Some(Lang::JavaScript | Lang::TypeScript | Lang::Tsx) => {
+            Some(Lang::JavaScript | Lang::TypeScript | Lang::Tsx)
+                if !super::is_js_test(&source.rel) =>
+            {
                 javascript(&mut routes, source);
                 if next {
                     nextjs(&mut routes, source);
+                }
+                if js::may_route(&source.text)
+                    && let Some(tree) = source.tree()
+                {
+                    let root = tree.root_node();
+                    js::bun(&mut routes, source, root);
+                    js::hapi(&mut routes, source, root);
+                    js::route_objects(&mut routes, source, root);
+                    js::route_elements(&mut routes, source, root);
+                    js::tanstack(&mut routes, source, root);
+                    js::inject_route(&mut routes, source, root);
                 }
             }
             Some(Lang::Java) => java(&mut routes, source),
@@ -62,10 +87,43 @@ pub fn maps(corpus: &Corpus) -> Vec<ProjectMap> {
             Some(Lang::Ruby) if source.rel.ends_with("config/routes.rb") => {
                 rails(&mut routes, source)
             }
+            Some(Lang::Ruby)
+                if source.text.contains("Sinatra")
+                    || source.text.contains("sinatra")
+                    || source.text.contains("Grape::API") =>
+            {
+                ruby_dsl(&mut routes, source)
+            }
             Some(Lang::Go) => go(&mut routes, source),
+            Some(Lang::Kotlin) => kotlin(&mut routes, source),
+            Some(Lang::Elixir) if source.text.contains("use Plug.Router") => {
+                plug_router(&mut routes, source)
+            }
+            Some(Lang::Elixir) if source.rel.ends_with("router.ex") => phoenix(&mut routes, source),
+            Some(Lang::Dart) => dart(&mut routes, source),
+            Some(Lang::Erlang) if source.text.contains("cowboy_router") => {
+                cowboy(&mut routes, source)
+            }
+            Some(Lang::Haskell) => {
+                if source.text.contains("Web.Scotty") {
+                    scotty(&mut routes, source);
+                }
+                if let Some(at) = source.text.find("[parseRoutes|") {
+                    let body = &source.text[at + "[parseRoutes|".len()..];
+                    let body = &body[..body.find("|]").unwrap_or(body.len())];
+                    let first = super::line_at(&source.text, at) + 1;
+                    yesod(&mut routes, source, body, first);
+                }
+            }
+            None if super::is_play_routes(&source.rel) => play(&mut routes, source),
+            None if super::is_yesod_routes(&source.rel) => {
+                yesod(&mut routes, source, &source.text, 1)
+            }
             _ => {}
         }
     }
+    js::trpc(&mut routes, corpus);
+    js::file_routes(&mut routes, corpus);
     routes.map.finish().into_iter().collect()
 }
 
@@ -89,6 +147,11 @@ struct Routes<'c> {
     corpus: &'c Corpus,
     /// Where each Python router or blueprint is served ([`python_mounts`]).
     mounts: PyMounts,
+    /// Where each JavaScript router is mounted ([`js::Mounts`]).
+    js_mounts: js::Mounts,
+    /// The prefixes each Dart class's router is mounted at
+    /// ([`dart_mounts`]).
+    dart_mounts: HashMap<String, Vec<String>>,
 }
 
 impl Routes<'_> {
@@ -734,33 +797,38 @@ const SERVER_NAMES: &[&str] = &[
 ];
 
 fn javascript(routes: &mut Routes, source: &Source) {
+    // A route is a verb's call or a NestJS controller's: a file with
+    // neither has none (and is not parsed for it).
+    let says = |word: &str| source.text.contains(word);
+    let calls = VERBS
+        .iter()
+        .chain(&["all", "route", "use", "on"])
+        .any(|v| says(&format!(".{v}(")));
+    if !(calls || says("@Controller")) {
+        return;
+    }
     let Some(tree) = source.tree() else {
         return;
     };
     let src = source.text.as_str();
     let root = tree.root_node();
-    // Variables made servers or routers: `const x = express()`, `Router()`, …
-    let mut servers: Vec<String> = SERVER_NAMES.iter().map(|s| s.to_string()).collect();
+    // Variables made servers or routers — `const x = express()`,
+    // `Router()`, `new Hono()` — each with its framework; the usual names
+    // with the file's.
+    let usual = js::file_framework(src);
+    let mut servers: Vec<(String, &str)> = SERVER_NAMES
+        .iter()
+        .map(|s| (s.to_string(), usual))
+        .collect();
     for declarator in all_of(root, "variable_declarator") {
         if let (Some(name), Some(value)) = (
             declarator.child_by_field_name("name"),
             declarator.child_by_field_name("value"),
-        ) {
-            let v = text(value, src);
-            if [
-                "express(",
-                "Router(",
-                "fastify(",
-                "new Koa",
-                "new Router",
-                "new Hono",
-                "express.Router(",
-            ]
-            .iter()
-            .any(|k| v.starts_with(k) || v.contains(&format!(".{k}")))
-            {
-                servers.push(text(name, src).to_string());
-            }
+        ) && let Some(framework) = js::made_by(text(value, src))
+        {
+            let name = text(name, src).to_string();
+            servers.retain(|(n, _)| *n != name);
+            servers.push((name, framework));
         }
     }
     for call in all_of(root, "call_expression") {
@@ -781,6 +849,15 @@ fn javascript(routes: &mut Routes, source: &Source) {
             continue;
         }
         let all = args(call);
+        // What the route is made on: a server variable, or an app made in
+        // place and chained (`new Hono().get(…).post(…)`).
+        let root = js::chain_root(object);
+        let on = text(root, src);
+        let server = servers
+            .iter()
+            .find(|(n, _)| n == on)
+            .map(|(n, f)| (n.clone(), *f))
+            .or_else(|| js::made_by(on).map(|f| (String::new(), f)));
         // `router.route("/x").get(h).post(h2)`: the path is the route's,
         // down the chain.
         let (path, handlers) = if let Some(route) = route_call(object, src) {
@@ -789,7 +866,7 @@ fn javascript(routes: &mut Routes, source: &Source) {
             };
             (path, all.as_slice())
         } else {
-            if !servers.iter().any(|s| s == text(object, src)) {
+            if server.is_none() {
                 continue;
             }
             let Some(path) = all.first().and_then(|a| string(*a, src)) else {
@@ -800,6 +877,7 @@ fn javascript(routes: &mut Routes, source: &Source) {
             }
             (path, &all[1..])
         };
+        let (var, framework) = server.unwrap_or_else(|| (on.to_string(), usual));
         if !path.starts_with('/') && path != "*" {
             continue;
         }
@@ -811,7 +889,8 @@ fn javascript(routes: &mut Routes, source: &Source) {
             _ => Handler::Inline,
         };
         let method = if verb == "all" { "ANY" } else { verb };
-        routes.add("Express", method, &path, &source.rel, line(call), handler);
+        let path = join(&routes.js_mounts.prefix(&source.rel, &var), &path);
+        routes.add(framework, method, &path, &source.rel, line(call), handler);
     }
     nest(routes, source, root);
 }
@@ -934,11 +1013,13 @@ fn nextjs(routes: &mut Routes, source: &Source) {
     };
     let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
     let segments: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
+    // `[id]` read as `:id`, `[...slug]` as `*slug`, as every other
+    // framework's routes are said.
     let route_of = |parts: &[&str]| -> String {
         parts
             .iter()
-            .filter(|p| !(p.starts_with('@') || p.starts_with('(') && p.ends_with(')')))
-            .copied()
+            .filter(|p| !p.starts_with('@'))
+            .filter_map(|p| js::segment(p))
             .collect::<Vec<_>>()
             .join("/")
     };
@@ -1079,6 +1160,276 @@ fn annotations<'t>(declaration: Node<'t>) -> Vec<Node<'t>> {
         }
     }
     out
+}
+
+/// The first quoted string of `text` (`"…"`), as written.
+fn first_quoted(text: &str) -> Option<String> {
+    let start = text.find('"')? + 1;
+    let len = text[start..].find('"')?;
+    Some(text[start..start + len].to_string())
+}
+
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// Kotlin's routes: a Spring controller's mappings, as Java's are
+/// (`@GetMapping("/{id}") fun show(…)` under a class's `@RequestMapping`),
+/// and Ktor's routing (`route("/api") { get("/users") { … } }`).
+fn kotlin(routes: &mut Routes, source: &Source) {
+    let src = source.text.as_str();
+    let lines: Vec<&str> = src.lines().collect();
+    if src.contains("Mapping") {
+        // The class each `@RequestMapping` prefix is on, by indent.
+        let mut class_prefix: Vec<(usize, String, String)> = Vec::new();
+        let mut pending: Vec<(String, Option<String>)> = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            let t = line.trim();
+            let depth = indent_of(line);
+            if let Some(rest) = t.strip_prefix('@') {
+                let name: String = rest.chars().take_while(|c| c.is_alphanumeric()).collect();
+                if name.ends_with("Mapping") {
+                    pending.push((name, first_quoted(rest)));
+                }
+                continue;
+            }
+            let class = t
+                .split_whitespace()
+                .skip_while(|w| *w != "class")
+                .nth(1)
+                .map(|w| {
+                    w.chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_')
+                        .collect::<String>()
+                });
+            if let Some(class) = class.filter(|c| !c.is_empty()) {
+                let prefix = pending
+                    .iter()
+                    .find(|(n, _)| n == "RequestMapping")
+                    .and_then(|(_, p)| p.clone())
+                    .unwrap_or_default();
+                class_prefix.retain(|(d, _, _)| *d < depth);
+                class_prefix.push((depth, class, prefix));
+                pending.clear();
+                continue;
+            }
+            let Some(fun) = t.split_once("fun ").map(|(_, r)| r) else {
+                if !t.is_empty() {
+                    pending.clear();
+                }
+                continue;
+            };
+            let name: String = fun
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            let Some((_, class, prefix)) = class_prefix.iter().rev().find(|(d, _, _)| *d < depth)
+            else {
+                pending.clear();
+                continue;
+            };
+            for (mapping, path) in pending.drain(..) {
+                let method = match mapping.as_str() {
+                    "GetMapping" => "GET",
+                    "PostMapping" => "POST",
+                    "PutMapping" => "PUT",
+                    "DeleteMapping" => "DELETE",
+                    "PatchMapping" => "PATCH",
+                    "RequestMapping" => "ANY",
+                    _ => continue,
+                };
+                routes.add(
+                    "Spring",
+                    method,
+                    &join(prefix, path.as_deref().unwrap_or("")),
+                    &source.rel,
+                    i + 1,
+                    Handler::At {
+                        rel: source.rel.clone(),
+                        line: i + 1,
+                        label: format!("{class}.{name}"),
+                    },
+                );
+            }
+        }
+    }
+    if src.contains("routing") {
+        // Each `route("/x") {` open around a line, by its indent.
+        let mut open: Vec<(usize, String)> = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            let t = line.trim_start();
+            let depth = indent_of(line);
+            if t.is_empty() {
+                continue;
+            }
+            open.retain(|(d, _)| *d < depth);
+            let word: String = t.chars().take_while(|c| c.is_alphabetic()).collect();
+            let after = &t[word.len()..];
+            // Its block opens on its line (`get("/x") {`, or a one-line
+            // `post("/y") { }`).
+            let opens = after.contains('{');
+            if !(after.starts_with('(') || after.trim_start().starts_with('{')) {
+                continue;
+            }
+            let path = after
+                .strip_prefix('(')
+                .and_then(|a| a.split(')').next())
+                .and_then(first_quoted)
+                .unwrap_or_default();
+            let prefix = open.last().map(|(_, p)| p.clone()).unwrap_or_default();
+            match word.as_str() {
+                "route" if opens => open.push((depth, join(&prefix, &path))),
+                "get" | "post" | "put" | "delete" | "patch" | "head" | "options" if opens => {
+                    routes.add(
+                        "Ktor",
+                        &word.to_ascii_uppercase(),
+                        &join(&prefix, &path),
+                        &source.rel,
+                        i + 1,
+                        Handler::Inline,
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// A Phoenix router's routes: each verb's (`get "/users", UserController,
+/// :index`), a `resources`' seven (less what `only:` or `except:` leave
+/// out), a LiveView's (`live "/x", PageLive`) and a `forward`'s, under the
+/// `scope`s around it — their paths joined, their aliases naming the
+/// controller's module.
+fn phoenix(routes: &mut Routes, source: &Source) {
+    let src = source.text.as_str();
+    if !src.contains("Phoenix.Router") && !src.contains(":router") {
+        return;
+    }
+    // Each `scope … do` open around a line: its indent, path and alias.
+    let mut open: Vec<(usize, String, String)> = Vec::new();
+    for (i, line) in src.lines().enumerate() {
+        let t = line.trim_start();
+        let depth = indent_of(line);
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        open.retain(|(d, _, _)| *d < depth || (*d == depth && !t.starts_with("end")));
+        if t == "end" || t.starts_with("end ") {
+            open.retain(|(d, _, _)| *d < depth);
+            continue;
+        }
+        let (prefix, alias) = open
+            .last()
+            .map(|(_, p, a)| (p.clone(), a.clone()))
+            .unwrap_or_default();
+        let word: String = t
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        let args = t[word.len()..].trim_start();
+        // The quoted path, then the module, then the action.
+        let parts: Vec<&str> = args
+            .trim_end_matches(" do")
+            .split(',')
+            .map(str::trim)
+            .collect();
+        let path = parts
+            .first()
+            .and_then(|p| first_quoted(p))
+            .unwrap_or_default();
+        let module = parts.get(1).copied().unwrap_or("").trim();
+        let full = |m: &str| match alias.is_empty() {
+            true => m.to_string(),
+            false => format!("{alias}.{m}"),
+        };
+        let action = |k: usize| {
+            parts.get(k).and_then(|a| a.strip_prefix(':')).map(|a| {
+                a.chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect::<String>()
+            })
+        };
+        let named = |name: String, m: &str| Handler::Named {
+            name,
+            class: Some(full(m)),
+        };
+        match word.as_str() {
+            "scope" => {
+                let scope_alias = match module.is_empty() || module.contains(':') {
+                    true => alias.clone(),
+                    false => full(module),
+                };
+                open.push((depth, join(&prefix, &path), scope_alias));
+            }
+            "get" | "post" | "put" | "patch" | "delete" | "options" | "head" => {
+                let Some(action) = action(2) else {
+                    continue;
+                };
+                routes.add(
+                    "Phoenix",
+                    &word.to_ascii_uppercase(),
+                    &join(&prefix, &path),
+                    &source.rel,
+                    i + 1,
+                    named(action, module),
+                );
+            }
+            "live" => {
+                routes.add(
+                    "Phoenix",
+                    "PAGE",
+                    &join(&prefix, &path),
+                    &source.rel,
+                    i + 1,
+                    named("mount".into(), module),
+                );
+            }
+            "forward" => {
+                routes.add(
+                    "Phoenix",
+                    "ANY",
+                    &join(&prefix, &path),
+                    &source.rel,
+                    i + 1,
+                    Handler::Named {
+                        name: "call".into(),
+                        class: Some(full(module)),
+                    },
+                );
+            }
+            "resources" => {
+                let only = list_option(args, "only");
+                let except = list_option(args, "except");
+                let base = join(&prefix, &path);
+                for (action, method, sub) in [
+                    ("index", "GET", ""),
+                    ("new", "GET", "/new"),
+                    ("create", "POST", ""),
+                    ("show", "GET", "/:id"),
+                    ("edit", "GET", "/:id/edit"),
+                    ("update", "PATCH", "/:id"),
+                    ("update", "PUT", "/:id"),
+                    ("delete", "DELETE", "/:id"),
+                ] {
+                    let kept = only.as_ref().is_none_or(|o| o.iter().any(|a| a == action))
+                        && !except
+                            .as_ref()
+                            .is_some_and(|e| e.iter().any(|a| a == action));
+                    if kept {
+                        routes.add(
+                            "Phoenix",
+                            method,
+                            &format!("{base}{sub}"),
+                            &source.rel,
+                            i + 1,
+                            named(action.into(), module),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn java(routes: &mut Routes, source: &Source) {
@@ -1623,6 +1974,71 @@ fn rails(routes: &mut Routes, source: &Source) {
     }
 }
 
+/// Play's routes file (`conf/routes`, or a sub-router's `conf/api.routes`):
+/// each `GET /items/:id controllers.Items.show(id: Long)` line a route to
+/// its controller's action; a sub-router's routes under the path that
+/// includes it (`-> /api api.Routes`).
+fn play(routes: &mut Routes, source: &Source) {
+    // The path another routes file includes this one at.
+    let stem = source.name().strip_suffix(".routes").map(|s| s.to_string());
+    let prefix = stem
+        .as_deref()
+        .and_then(|stem| {
+            routes
+                .corpus
+                .files
+                .iter()
+                .filter(|s| super::is_play_routes(&s.rel))
+                .find_map(|s| {
+                    s.text.lines().find_map(|l| {
+                        let words: Vec<&str> = l.split_whitespace().collect();
+                        match words.as_slice() {
+                            ["->", path, router, ..]
+                                if router.trim_end_matches(".Routes") == stem =>
+                            {
+                                Some(path.to_string())
+                            }
+                            _ => None,
+                        }
+                    })
+                })
+        })
+        .unwrap_or_default();
+    for (n, raw) in source.text.lines().enumerate() {
+        let words: Vec<&str> = raw.split_whitespace().collect();
+        let [method, path, action @ ..] = words.as_slice() else {
+            continue;
+        };
+        let method = method.to_ascii_uppercase();
+        if !matches!(
+            method.as_str(),
+            "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS" | "*"
+        ) || action.is_empty()
+        {
+            continue;
+        }
+        // `controllers.Items.show(id: Long)`: the class, and the action.
+        let call = action.join(" ");
+        let call = call.split('(').next().unwrap_or(&call).trim();
+        let mut parts = call.rsplit('.');
+        let name = parts.next().unwrap_or(call).to_string();
+        let class = parts.next().map(str::to_string);
+        let method = if method == "*" {
+            "ANY"
+        } else {
+            method.as_str()
+        };
+        routes.add(
+            "Play",
+            method,
+            &join(&prefix, path),
+            &source.rel,
+            n + 1,
+            Handler::Named { name, class },
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn rails_route(
     routes: &mut Routes,
@@ -1781,11 +2197,699 @@ fn go(routes: &mut Routes, source: &Source) {
     }
 }
 
+/// Dart: go_router's routes (a Flutter app's screens), and shelf_router's
+/// (or Alfred's) HTTP routes.
+fn dart(routes: &mut Routes, source: &Source) {
+    let src = source.text.as_str();
+    let go_router = src.contains("GoRoute(");
+    let shelf = src.contains("package:shelf_router") || src.contains("package:alfred");
+    if !(go_router || shelf) {
+        return;
+    }
+    let Some(tree) = source.tree() else {
+        return;
+    };
+    /// A named argument of an invocation's argument list.
+    fn named<'t>(args: Node<'t>, name: &str, src: &str) -> Option<Node<'t>> {
+        args.named_children(&mut args.walk())
+            .filter(|a| a.kind() == "named_argument")
+            .find(|a| {
+                a.named_child(0)
+                    .is_some_and(|l| text(l, src).trim_end_matches(':').trim() == name)
+            })
+            .and_then(|a| a.named_child(1))
+    }
+    fn arguments_of(call: Node<'_>) -> Option<Node<'_>> {
+        let part = call.child_by_field_name("arguments")?;
+        part.named_children(&mut part.walk())
+            .find(|c| c.kind() == "arguments")
+    }
+    /// The widget a builder makes: `HomeScreen()`, `const HomeScreen()`.
+    fn widget(builder: Node<'_>, src: &str) -> Option<String> {
+        let body = builder.child_by_field_name("body").unwrap_or(builder);
+        all_of(body, "type_identifier")
+            .into_iter()
+            .chain(
+                all_of(body, "method_invocation")
+                    .into_iter()
+                    .filter_map(|c| c.child_by_field_name("function"))
+                    .filter(|f| f.kind() == "identifier"),
+            )
+            .map(|n| text(n, src))
+            .find(|name| name.starts_with(|c: char| c.is_uppercase()))
+            .map(str::to_string)
+    }
+    for call in all_of(tree.root_node(), "method_invocation") {
+        let Some(function) = call.child_by_field_name("function") else {
+            continue;
+        };
+        let Some(args) = arguments_of(call) else {
+            continue;
+        };
+        if go_router && function.kind() == "identifier" && text(function, src) == "GoRoute" {
+            let Some(path) = named(args, "path", src).and_then(|p| string(p, src)) else {
+                continue;
+            };
+            // Under the paths of the routes it is nested in.
+            let mut full = path;
+            let mut up = call.parent();
+            while let Some(n) = up {
+                if n.kind() == "method_invocation"
+                    && n.child_by_field_name("function")
+                        .is_some_and(|f| text(f, src) == "GoRoute")
+                    && let Some(parent) = arguments_of(n)
+                        .and_then(|a| named(a, "path", src))
+                        .and_then(|p| string(p, src))
+                    && !full.starts_with('/')
+                {
+                    full = join(&parent, &full);
+                }
+                up = n.parent();
+            }
+            let handler = ["builder", "pageBuilder"]
+                .iter()
+                .find_map(|b| named(args, b, src))
+                .and_then(|b| widget(b, src))
+                .map_or(Handler::Inline, |name| Handler::Named { name, class: None });
+            routes.add("go_router", "PAGE", &full, &source.rel, line(call), handler);
+            continue;
+        }
+        if shelf && function.kind() == "unconditional_assignable_selector" {
+            let Some(verb) =
+                function.named_child(function.named_child_count().saturating_sub(1) as u32)
+            else {
+                continue;
+            };
+            let method = match text(verb, src) {
+                "get" => "GET",
+                "post" => "POST",
+                "put" => "PUT",
+                "patch" => "PATCH",
+                "delete" => "DELETE",
+                "head" => "HEAD",
+                "options" => "OPTIONS",
+                "all" => "ANY",
+                _ => continue,
+            };
+            let plain: Vec<Node> = args
+                .named_children(&mut args.walk())
+                .filter(|a| a.kind() == "argument")
+                .filter_map(|a| a.named_child(0))
+                .collect();
+            let Some(path) = plain.first().and_then(|p| string(*p, src)) else {
+                continue;
+            };
+            if !path.starts_with('/') {
+                continue;
+            }
+            // Under each prefix its class's router is mounted at
+            // (`router.mount('/api/', Api().router)`), or as written.
+            let class = {
+                let mut up = call.parent();
+                let mut found = None;
+                while let Some(n) = up {
+                    if n.kind() == "class_definition" {
+                        found = n
+                            .child_by_field_name("name")
+                            .map(|c| text(c, src).to_string());
+                        break;
+                    }
+                    up = n.parent();
+                }
+                found
+            };
+            let prefixes: Vec<String> = class
+                .as_ref()
+                .and_then(|c| routes.dart_mounts.get(c))
+                .cloned()
+                .unwrap_or_default();
+            let paths: Vec<String> = match prefixes.is_empty() {
+                true => vec![path.clone()],
+                false => prefixes.iter().map(|p| join(p, &path)).collect(),
+            };
+            for path in paths {
+                let handler = match plain.get(1) {
+                    Some(h) if h.kind() == "identifier" => Handler::Named {
+                        name: text(*h, src).to_string(),
+                        class: class.clone(),
+                    },
+                    _ => Handler::Inline,
+                };
+                routes.add(
+                    "shelf_router",
+                    method,
+                    &path,
+                    &source.rel,
+                    line(call),
+                    handler,
+                );
+            }
+        }
+    }
+}
+
+/// Where each Dart class's router is mounted, in any file: shelf_router's
+/// `router.mount('/api/', Api().router.call)` serves `Api`'s routes under
+/// `/api/` — by the class whose instance is mounted.
+fn dart_mounts(corpus: &Corpus) -> HashMap<String, Vec<String>> {
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    for source in corpus.in_langs(&[Lang::Dart]) {
+        let src = source.text.as_str();
+        if !src.contains(".mount(") {
+            continue;
+        }
+        let Some(tree) = source.tree() else {
+            continue;
+        };
+        for call in all_of(tree.root_node(), "method_invocation") {
+            let Some(function) = call.child_by_field_name("function") else {
+                continue;
+            };
+            if function.kind() != "unconditional_assignable_selector"
+                || !text(function, src).ends_with("mount")
+            {
+                continue;
+            }
+            let Some(list) = call.child_by_field_name("arguments").and_then(|p| {
+                p.named_children(&mut p.walk())
+                    .find(|c| c.kind() == "arguments")
+            }) else {
+                continue;
+            };
+            let plain: Vec<Node> = list
+                .named_children(&mut list.walk())
+                .filter(|a| a.kind() == "argument")
+                .filter_map(|a| a.named_child(0))
+                .collect();
+            let (Some(prefix), Some(mounted)) =
+                (plain.first().and_then(|p| string(*p, src)), plain.get(1))
+            else {
+                continue;
+            };
+            // `Api().router…`: the class built.
+            let mounted = text(*mounted, src).trim_start_matches("const ").trim();
+            let class: String = mounted
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if class.starts_with(|c: char| c.is_uppercase())
+                && mounted[class.len()..].starts_with('(')
+            {
+                out.entry(class).or_default().push(prefix);
+            }
+        }
+    }
+    out
+}
+
+/// Ruby's DSL routers: Sinatra's `get '/hello' do … end` (in a
+/// `Sinatra::Base` class or a classic app), sinatra-contrib's `namespace
+/// '/api' do`, and Grape's `resource :users do get ':id' do`, under every
+/// `namespace`, `resource(s)`, `group`, `segment` and `route_param` around
+/// it and the API's `prefix`.
+fn ruby_dsl(routes: &mut Routes, source: &Source) {
+    let Some(tree) = source.tree() else {
+        return;
+    };
+    let src = source.text.as_str();
+    let grape = src.contains("Grape::API");
+    let framework = if grape { "grape" } else { "sinatra" };
+    // A literal path or name argument: `'/x'`, `"x"`, `:users`.
+    let value = |node: Node| -> Option<String> {
+        match node.kind() {
+            "string" => string(node, src),
+            "simple_symbol" => Some(text(node, src).trim_start_matches(':').to_string()),
+            _ => None,
+        }
+    };
+    let first_arg = |call: Node| -> Option<String> {
+        let list = call.child_by_field_name("arguments")?;
+        let first = list.named_children(&mut list.walk()).next()?;
+        value(first)
+    };
+    // The API's `prefix 'api'`.
+    let mut api_prefix = String::new();
+    for call in all_of(tree.root_node(), "call") {
+        if call.child_by_field_name("receiver").is_none()
+            && call
+                .child_by_field_name("method")
+                .is_some_and(|m| text(m, src) == "prefix")
+            && let Some(p) = first_arg(call)
+        {
+            api_prefix = p;
+        }
+    }
+    for call in all_of(tree.root_node(), "call") {
+        if call.child_by_field_name("receiver").is_some()
+            || call.child_by_field_name("block").is_none()
+        {
+            continue;
+        }
+        let Some(method) = call.child_by_field_name("method").map(|m| text(m, src)) else {
+            continue;
+        };
+        let verb = match method {
+            "get" => "GET",
+            "post" => "POST",
+            "put" => "PUT",
+            "patch" => "PATCH",
+            "delete" => "DELETE",
+            "head" => "HEAD",
+            "options" => "OPTIONS",
+            _ => continue,
+        };
+        // Grape's `get do` is its resource's own path.
+        let path = first_arg(call).unwrap_or_default();
+        if !grape && !path.starts_with('/') {
+            continue;
+        }
+        // The scopes around it, innermost first.
+        let mut parts: Vec<String> = vec![path];
+        let mut up = call.parent();
+        while let Some(n) = up {
+            if n.kind() == "call"
+                && n.child_by_field_name("receiver").is_none()
+                && n.child_by_field_name("block").is_some()
+                && let Some(scope) = n.child_by_field_name("method").map(|m| text(m, src))
+                && matches!(
+                    scope,
+                    "namespace" | "resource" | "resources" | "group" | "segment" | "route_param"
+                )
+                && let Some(name) = first_arg(n)
+            {
+                parts.push(match scope {
+                    "route_param" => format!(":{name}"),
+                    _ => name,
+                });
+            }
+            up = n.parent();
+        }
+        parts.push(api_prefix.clone());
+        let full = parts
+            .iter()
+            .rev()
+            .filter(|p| !p.is_empty())
+            .fold(String::new(), |acc, p| join(&acc, p));
+        let full = if full.is_empty() {
+            "/".to_string()
+        } else {
+            full
+        };
+        routes.add(
+            framework,
+            verb,
+            &full,
+            &source.rel,
+            line(call),
+            Handler::Inline,
+        );
+    }
+}
+
+/// Elixir's `Plug.Router`: `get "/hello" do … end` and its kin, `match`,
+/// and `forward "/api", to: Api.Router` — a route to the module it hands
+/// the request to.
+fn plug_router(routes: &mut Routes, source: &Source) {
+    let Some(tree) = source.tree() else {
+        return;
+    };
+    let src = source.text.as_str();
+    for call in all_of(tree.root_node(), "call") {
+        let Some(target) = call.child_by_field_name("target") else {
+            continue;
+        };
+        if target.kind() != "identifier" {
+            continue;
+        }
+        let verb = match text(target, src) {
+            "get" => "GET",
+            "post" => "POST",
+            "put" => "PUT",
+            "patch" => "PATCH",
+            "delete" => "DELETE",
+            "head" => "HEAD",
+            "options" => "OPTIONS",
+            "match" => "ANY",
+            "forward" => "FORWARD",
+            _ => continue,
+        };
+        let Some(arguments) = call
+            .named_children(&mut call.walk())
+            .find(|c| c.kind() == "arguments")
+        else {
+            continue;
+        };
+        let Some(path) = arguments
+            .named_child(0)
+            .filter(|p| p.kind() == "string")
+            .and_then(|p| string(p, src))
+        else {
+            continue;
+        };
+        if !path.starts_with('/') {
+            continue;
+        }
+        // `forward "/api", to: Api.Router`: the module.
+        let handler = all_of(arguments, "pair")
+            .into_iter()
+            .find(|p| {
+                p.child_by_field_name("key")
+                    .is_some_and(|k| text(k, src).trim().trim_end_matches(':') == "to")
+            })
+            .and_then(|p| p.child_by_field_name("value"))
+            .filter(|v| v.kind() == "alias")
+            .map(|v| Handler::Named {
+                name: text(v, src).to_string(),
+                class: None,
+            })
+            .unwrap_or(Handler::Inline);
+        routes.add("plug", verb, &path, &source.rel, line(call), handler);
+    }
+}
+
+/// Erlang: Cowboy's dispatch, `cowboy_router:compile([{Host, Paths}])`, each
+/// `{"/x", Handler, Opts}` a route to its handler module (whose `init/2`
+/// takes every method).
+fn cowboy(routes: &mut Routes, source: &Source) {
+    let Some(tree) = source.tree() else {
+        return;
+    };
+    let src = source.text.as_str();
+    for remote in all_of(tree.root_node(), "remote") {
+        let module = remote
+            .child_by_field_name("module")
+            .map(|m| text(m, src).trim_end_matches(':').trim());
+        let fun = remote
+            .child_by_field_name("fun")
+            .and_then(|f| f.child_by_field_name("expr"))
+            .map(|f| text(f, src));
+        if module != Some("cowboy_router") || fun != Some("compile") {
+            continue;
+        }
+        for tuple in all_of(remote, "tuple") {
+            let (Some(path), Some(handler)) = (tuple.named_child(0), tuple.named_child(1)) else {
+                continue;
+            };
+            if path.kind() != "string" || handler.kind() != "atom" {
+                continue;
+            }
+            let Some(path) = unquote(text(path, src)).filter(|p| p.starts_with('/')) else {
+                continue;
+            };
+            let name = text(handler, src).trim_matches('\'').to_string();
+            routes.add(
+                "Cowboy",
+                "ANY",
+                &path,
+                &source.rel,
+                line(tuple),
+                Handler::Named { name, class: None },
+            );
+        }
+    }
+}
+
+/// Haskell: Scotty's `get "/x" $ do …` and `post "/x" handler`.
+fn scotty(routes: &mut Routes, source: &Source) {
+    let Some(tree) = source.tree() else {
+        return;
+    };
+    let src = source.text.as_str();
+    for apply in all_of(tree.root_node(), "apply") {
+        let (Some(function), Some(argument)) = (
+            apply.child_by_field_name("function"),
+            apply.child_by_field_name("argument"),
+        ) else {
+            continue;
+        };
+        if function.kind() != "variable" {
+            continue;
+        }
+        let method = match text(function, src) {
+            "get" => "GET",
+            "post" => "POST",
+            "put" => "PUT",
+            "patch" => "PATCH",
+            "delete" => "DELETE",
+            "options" => "OPTIONS",
+            _ => continue,
+        };
+        let Some(path) = unquote(text(argument, src)).filter(|p| p.starts_with('/')) else {
+            continue;
+        };
+        // The handler: the next argument (`post "/x" createUser`), or what
+        // `$` applies it to.
+        let next = apply.parent().and_then(|p| match p.kind() {
+            "apply" if p.child_by_field_name("function") == Some(apply) => {
+                p.child_by_field_name("argument")
+            }
+            "infix" if p.child_by_field_name("left_operand") == Some(apply) => {
+                p.child_by_field_name("right_operand")
+            }
+            _ => None,
+        });
+        let handler = match next {
+            Some(h) if h.kind() == "variable" => Handler::Named {
+                name: text(h, src).to_string(),
+                class: None,
+            },
+            _ => Handler::Inline,
+        };
+        routes.add("Scotty", method, &path, &source.rel, line(apply), handler);
+    }
+}
+
+/// Yesod's routes, each line `/path ResourceR GET POST` (from line `first`
+/// of the file): a route per method to its handler, `getResourceR` — or,
+/// with no method named, `handleResourceR` for every method. A subsite
+/// (`/static StaticR Static appStatic`) is served by the subsite.
+fn yesod(routes: &mut Routes, source: &Source, body: &str, first: usize) {
+    for (n, raw) in body.lines().enumerate() {
+        let words: Vec<&str> = raw.split_whitespace().collect();
+        let [path, resource, rest @ ..] = words.as_slice() else {
+            continue;
+        };
+        if !path.starts_with('/') || !resource.ends_with('R') {
+            continue;
+        }
+        let at = first + n;
+        let methods: Vec<&str> = rest
+            .iter()
+            .copied()
+            .take_while(|w| w.chars().all(|c| c.is_ascii_uppercase()))
+            .collect();
+        if methods.is_empty() {
+            let handler = match rest.first() {
+                // A subsite's type: its own routes serve it.
+                Some(t) if t.starts_with(|c: char| c.is_uppercase()) => Handler::Inline,
+                _ => Handler::Named {
+                    name: format!("handle{resource}"),
+                    class: None,
+                },
+            };
+            routes.add("Yesod", "ANY", path, &source.rel, at, handler);
+            continue;
+        }
+        for method in methods {
+            routes.add(
+                "Yesod",
+                method,
+                path,
+                &source.rel,
+                at,
+                Handler::Named {
+                    name: format!("{}{resource}", method.to_ascii_lowercase()),
+                    class: None,
+                },
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Dart's go_router screens (nested under their parent's path) and
+    /// shelf_router's routes; Cowboy's dispatch; Scotty's and Yesod's
+    /// routes, from a `config/routes` file and a `parseRoutes` in the code.
+    #[test]
+    fn dart_erlang_and_haskell_routes_reach_their_handlers() {
+        let got = routes_of(&[
+            (
+                "lib/router.dart",
+                "import 'package:go_router/go_router.dart';\nfinal router = GoRouter(routes: [\n  GoRoute(path: '/', builder: (c, s) => const HomeScreen(), routes: [\n    GoRoute(path: 'details/:id', builder: (c, s) => DetailsScreen(id: s.pathParameters['id']!)),\n  ]),\n]);\n",
+            ),
+            (
+                "lib/home.dart",
+                "class HomeScreen {}\nclass DetailsScreen {}\n",
+            ),
+            (
+                "bin/server.dart",
+                "import 'package:shelf_router/shelf_router.dart';\nvoid main() {\n  final app = Router();\n  app.get('/hello', hello);\n  app.post('/users/<id>', (Request r, String id) => Response.ok('x'));\n}\nResponse hello(Request r) => Response.ok('hi');\n",
+            ),
+            (
+                "src/shop_app.erl",
+                "-module(shop_app).\nstart(_, _) ->\n    Dispatch = cowboy_router:compile([{'_', [{\"/\", hello_handler, []}, {\"/users/:id\", user_handler, #{}}]}]),\n    ok.\n",
+            ),
+            (
+                "src/hello_handler.erl",
+                "-module(hello_handler).\n-export([init/2]).\ninit(Req, State) -> {ok, Req, State}.\n",
+            ),
+            (
+                "app/Main.hs",
+                "import Web.Scotty\nmain = scotty 3000 $ do\n  get \"/\" $ text \"hi\"\n  post \"/users/:id\" createUser\n\ncreateUser = text \"made\"\n",
+            ),
+            (
+                "config/routes",
+                "/static StaticR Static appStatic\n/ HomeR GET\n/items/#ItemId ItemR GET POST\n/admin AdminR\n",
+            ),
+            (
+                "src/Handler/Item.hs",
+                "module Handler.Item where\ngetItemR i = undefined\npostItemR i = undefined\n",
+            ),
+            (
+                "src/App.hs",
+                "mkYesod \"App\" [parseRoutes|\n/about AboutR GET\n|]\n",
+            ),
+        ]);
+        let route = |r: &str| {
+            got.iter()
+                .filter(|(route, _, _)| route == r)
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            route("PAGE /").iter().any(|(_, h, _)| h == "HomeScreen"),
+            "{got:?}"
+        );
+        assert!(
+            route("PAGE /details/:id")
+                .iter()
+                .any(|(_, h, _)| h == "DetailsScreen"),
+            "{got:?}"
+        );
+        assert!(
+            route("GET /hello")
+                .iter()
+                .any(|(_, h, at)| h == "hello" && at == "bin/server.dart:7"),
+            "{got:?}"
+        );
+        assert!(
+            route("ANY /users/:id")
+                .iter()
+                .any(|(_, h, _)| h == "user_handler"),
+            "{got:?}"
+        );
+        assert!(
+            route("ANY /")
+                .iter()
+                .any(|(_, h, at)| h == "hello_handler" && at == "src/hello_handler.erl:1"),
+            "{got:?}"
+        );
+        assert!(
+            route("POST /users/:id")
+                .iter()
+                .any(|(_, h, _)| h == "createUser"),
+            "{got:?}"
+        );
+        assert!(
+            route("GET /items/#ItemId")
+                .iter()
+                .any(|(_, h, at)| h == "getItemR" && at == "src/Handler/Item.hs:2"),
+            "{got:?}"
+        );
+        assert!(
+            route("POST /items/#ItemId")
+                .iter()
+                .any(|(_, h, _)| h == "postItemR"),
+            "{got:?}"
+        );
+        assert!(
+            route("ANY /admin")
+                .iter()
+                .any(|(_, h, _)| h == "handleAdminR"),
+            "{got:?}"
+        );
+        assert!(
+            route("GET /about").iter().any(|(_, h, _)| h == "getAboutR"),
+            "{got:?}"
+        );
+        let labels = route_labels(&[(
+            "config/routes",
+            "/static StaticR Static appStatic\n/x XR GET\n",
+        )]);
+        assert!(labels.contains(&"ANY /static".to_string()), "{labels:?}");
+        let inline = route_labels(&[(
+            "bin/server.dart",
+            "import 'package:shelf_router/shelf_router.dart';\nvoid main() { final app = Router(); app.post('/users/<id>', (Request r, String id) => Response.ok('x')); }\n",
+        )]);
+        assert_eq!(inline, ["POST /users/<id>"]);
+    }
+
     /// `(route, handler label, handler place)` of every arrow.
+    /// Sinatra's routes, under a `namespace`; Grape's, under its `prefix`,
+    /// `resource`, `namespace` and `route_param`.
+    #[test]
+    fn sinatra_and_grape_routes_take_their_scopes() {
+        let got = route_labels(&[
+            (
+                "app.rb",
+                "require 'sinatra/base'\nrequire 'sinatra/namespace'\n\nclass Shop < Sinatra::Base\n  register Sinatra::Namespace\n\n  get '/' do\n    'hi'\n  end\n\n  post '/orders' do\n    create_order\n  end\n\n  namespace '/api' do\n    get '/items/:id' do\n      'item'\n    end\n  end\nend\n",
+            ),
+            (
+                "api.rb",
+                "class API < Grape::API\n  prefix 'api'\n\n  resource :users do\n    get do\n      User.all\n    end\n\n    route_param :id do\n      get do\n        User.find(params[:id])\n      end\n      delete 'avatar' do\n      end\n    end\n  end\nend\n",
+            ),
+        ]);
+        for want in [
+            "GET /",
+            "POST /orders",
+            "GET /api/items/:id",
+            "GET /api/users",
+            "GET /api/users/:id",
+            "DELETE /api/users/:id/avatar",
+        ] {
+            assert!(got.iter().any(|g| g == want), "{want} in {got:?}");
+        }
+    }
+
+    /// Elixir's `Plug.Router`: its routes, and a `forward` to the module that
+    /// takes the request.
+    #[test]
+    fn plug_router_routes_and_forwards() {
+        let files = [(
+            "lib/shop/router.ex",
+            "defmodule Shop.Router do\n  use Plug.Router\n\n  plug :match\n  plug :dispatch\n\n  get \"/hello\" do\n    send_resp(conn, 200, \"world\")\n  end\n\n  forward \"/api\", to: Shop.ApiRouter\n\n  match _ do\n    send_resp(conn, 404, \"oops\")\n  end\nend\n",
+        )];
+        let got = route_labels(&files);
+        assert!(got.iter().any(|g| g == "GET /hello"), "{got:?}");
+        assert!(
+            routes_of(&files)
+                .iter()
+                .any(|(r, h, _)| r == "FORWARD /api" && h == "Shop.ApiRouter"),
+            "{:?}",
+            routes_of(&files)
+        );
+    }
+
+    /// A shelf_router mounted at a prefix in another file serves its
+    /// class's routes under it.
+    #[test]
+    fn dart_mounted_routers_take_their_prefix() {
+        let got = route_labels(&[
+            (
+                "bin/server.dart",
+                "import 'package:shelf_router/shelf_router.dart';\nimport 'api.dart';\nvoid main() {\n  final app = Router();\n  app.get('/hello', (Request r) => Response.ok('hi'));\n  app.mount('/api/', Api().router.call);\n}\n",
+            ),
+            (
+                "bin/api.dart",
+                "import 'package:shelf_router/shelf_router.dart';\nclass Api {\n  Response _list(Request r) => Response.ok('[]');\n  Router get router {\n    final router = Router();\n    router.get('/messages', _list);\n    return router;\n  }\n}\n",
+            ),
+        ]);
+        assert!(got.iter().any(|g| g == "GET /hello"), "{got:?}");
+        assert!(got.iter().any(|g| g == "GET /api/messages"), "{got:?}");
+    }
+
     fn routes_of(files: &[(&str, &str)]) -> Vec<(String, String, String)> {
         let maps = maps(&Corpus::of(files));
         let Some(map) = maps.first() else {
@@ -1955,6 +3059,414 @@ mod tests {
         assert_eq!(framework(route), "FastAPI / Flask");
     }
 
+    /// A route node's framework (its detail).
+    fn frameworks_of(files: &[(&str, &str)]) -> Vec<(String, String)> {
+        let maps = maps(&Corpus::of(files));
+        let mut out: Vec<(String, String)> = maps
+            .first()
+            .map(|m| {
+                m.nodes
+                    .iter()
+                    .filter(|n| n.kind == "route")
+                    .map(|n| (n.label.clone(), n.detail.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort();
+        out
+    }
+
+    /// Each server framework by its name; an app made in place and
+    /// chained; a router mounted under a prefix, in its own file or
+    /// imported from another, and a file mounted in a mounted file under
+    /// both prefixes.
+    #[test]
+    fn js_server_frameworks_and_mounts() {
+        let got = frameworks_of(&[
+            (
+                "src/index.ts",
+                "import { Hono } from 'hono'\nimport books from './books'\nconst app = new Hono()\napp.get('/', (c) => c.text('hi'))\napp.route('/books', books)\nexport default app\n",
+            ),
+            (
+                "src/books.ts",
+                "import { Hono } from 'hono'\nconst app = new Hono().get('/', list).post('/:id', create)\nexport default app\n",
+            ),
+            (
+                "api/server.js",
+                "const express = require('express')\nconst users = require('./users')\nconst app = express()\nconst admin = express.Router()\nadmin.get('/stats', stats)\napp.use('/admin', admin)\napp.use('/api', users)\n",
+            ),
+            (
+                "api/users.js",
+                "const router = require('express').Router()\nrouter.get('/:id', show)\nmodule.exports = router\n",
+            ),
+            (
+                "f/app.ts",
+                "import Fastify from 'fastify'\nconst app = Fastify()\napp.get('/ping', async () => 'pong')\n",
+            ),
+            (
+                "e/app.ts",
+                "import { Elysia } from 'elysia'\nnew Elysia().get('/e', () => 'x').listen(3000)\n",
+            ),
+        ]);
+        for (label, framework) in [
+            ("GET /", "Hono"),
+            ("GET /books", "Hono"),
+            ("POST /books/:id", "Hono"),
+            ("GET /admin/stats", "Express"),
+            ("GET /api/:id", "Express"),
+            ("GET /ping", "Fastify"),
+            ("GET /e", "Elysia"),
+        ] {
+            assert!(
+                got.contains(&(label.to_string(), framework.to_string())),
+                "{label} {framework} in {got:?}"
+            );
+        }
+    }
+
+    /// Bun's routes table, Hapi's route objects and tRPC's procedures, by
+    /// the path a client calls them by.
+    #[test]
+    fn bun_hapi_and_trpc_routes() {
+        let got = frameworks_of(&[
+            (
+                "server.ts",
+                "Bun.serve({ routes: { '/api/status': new Response('OK'), '/users/:id': getUser, '/api/posts': { GET: listPosts, POST: async (req) => create(req) } } })\n",
+            ),
+            (
+                "hapi.js",
+                "server.route({ method: 'GET', path: '/h/{id}', handler: show });\n",
+            ),
+            (
+                "packages/api/src/router/post.ts",
+                "export const postRouter = {\n  all: publicProcedure.query(({ ctx }) => ctx.db.query.Post.findMany()),\n  create: protectedProcedure.input(z.object({})).mutation(({ input }) => input),\n} satisfies TRPCRouterRecord;\n",
+            ),
+            (
+                "packages/api/src/root.ts",
+                "export const appRouter = createTRPCRouter({\n  post: postRouter,\n  health: publicProcedure.query(() => 'ok'),\n});\n",
+            ),
+        ]);
+        for (label, framework) in [
+            ("ANY /api/status", "Bun"),
+            ("ANY /users/:id", "Bun"),
+            ("GET /api/posts", "Bun"),
+            ("POST /api/posts", "Bun"),
+            ("GET /h/{id}", "Hapi"),
+            ("QUERY post.all", "tRPC"),
+            ("MUTATION post.create", "tRPC"),
+            ("QUERY health", "tRPC"),
+        ] {
+            assert!(
+                got.contains(&(label.to_string(), framework.to_string())),
+                "{label} {framework} in {got:?}"
+            );
+        }
+    }
+
+    /// The client's routes: React Router's route objects and `<Route>`
+    /// elements, nested; Vue Router's, a lazy page by its file; TanStack
+    /// Router's file routes; and the file-routed frameworks' pages.
+    #[test]
+    fn client_routes_and_file_routed_pages() {
+        let got = routes_of(&[
+            (
+                "src/router.tsx",
+                "import { createBrowserRouter } from 'react-router-dom'\nexport const router = createBrowserRouter([\n  { path: '/', element: <Root />, children: [\n    { path: 'posts/:id', element: <Post /> },\n  ] },\n])\n",
+            ),
+            (
+                "src/App.tsx",
+                "import { Routes, Route } from 'react-router-dom'\nexport function App() {\n  return <Routes><Route path=\"/shop\" element={<Shop />}><Route path=\"cart\" element={<Cart />} /></Route></Routes>\n}\nfunction Root() {}\nfunction Post() {}\nfunction Shop() {}\nfunction Cart() {}\n",
+            ),
+            (
+                "web/src/router/index.ts",
+                "import { createRouter } from 'vue-router'\nexport default createRouter({ routes: [\n  { path: '/', component: Home },\n  { path: '/about', component: () => import('../views/About.vue') },\n] })\n",
+            ),
+            (
+                "web/src/views/About.vue",
+                "<template><p>about</p></template>\n",
+            ),
+        ]);
+        for (route, handler) in [
+            ("PAGE /", "Root"),
+            ("PAGE /posts/:id", "Post"),
+            ("PAGE /shop", "Shop"),
+            ("PAGE /shop/cart", "Cart"),
+            ("PAGE /about", "About.vue"),
+        ] {
+            assert!(
+                got.iter().any(|(r, h, _)| r == route && h == handler),
+                "{route} → {handler} in {got:?}"
+            );
+        }
+        let pages = route_labels(&[
+            ("nuxt.config.ts", "export default defineNuxtConfig({})\n"),
+            ("pages/index.vue", "<template/>\n"),
+            ("pages/posts/[id].vue", "<template/>\n"),
+            (
+                "server/api/users/[id].get.ts",
+                "export default defineEventHandler(() => 1)\n",
+            ),
+            (
+                "src/routes/posts.$postId.tsx",
+                "export const Route = createFileRoute('/posts/$postId')({ component: Post })\n",
+            ),
+        ]);
+        for page in [
+            "PAGE /",
+            "PAGE /posts/:id",
+            "GET /api/users/:id",
+            "PAGE /posts/:postId",
+        ] {
+            assert!(pages.contains(&page.to_string()), "{page} in {pages:?}");
+        }
+        let kit = route_labels(&[
+            ("svelte.config.js", "export default {}\n"),
+            (
+                "package.json",
+                "{\"devDependencies\": {\"@sveltejs/kit\": \"2\"}}",
+            ),
+            ("src/routes/+page.svelte", "<h1/>\n"),
+            ("src/routes/blog/[slug]/+page.svelte", "<h1/>\n"),
+            ("src/routes/profile/@[user]/+page.svelte", "<h1/>\n"),
+            ("src/routes/[[lang]]/about/+page.svelte", "<h1/>\n"),
+            ("src/routes/items/[id=integer]/+page.svelte", "<h1/>\n"),
+            ("src/routes/files/[...path]/+page.svelte", "<h1/>\n"),
+            (
+                "src/routes/api/(v1)/items/+server.ts",
+                "export async function GET() {}\nexport const POST = async () => {}\n",
+            ),
+            (
+                "src/routes/login/+page.server.ts",
+                "export const load = async () => ({})\nexport const actions = {\n  default: async () => {},\n  'reset': async () => {},\n  logout() {},\n} satisfies Actions\n",
+            ),
+            (
+                "tests/__e2e__/fixtures/app/src/routes/+page.svelte",
+                "<h1/>\n",
+            ),
+        ]);
+        for page in [
+            "PAGE /",
+            "PAGE /blog/:slug",
+            "PAGE /profile/@:user",
+            "PAGE /:lang?/about",
+            "PAGE /items/:id",
+            "PAGE /files/*path",
+            "GET /api/items",
+            "POST /api/items",
+            "POST /login",
+            "POST /login?/reset",
+            "POST /login?/logout",
+        ] {
+            assert!(kit.contains(&page.to_string()), "{page} in {kit:?}");
+        }
+        assert_eq!(
+            kit.iter().filter(|r| *r == "PAGE /").count(),
+            1,
+            "a test fixture's app is none of this one's pages: {kit:?}"
+        );
+        let remix = route_labels(&[
+            (
+                "package.json",
+                "{\"dependencies\": {\"@remix-run/react\": \"2\"}}",
+            ),
+            (
+                "app/routes/_index.tsx",
+                "export default function Index() {}\n",
+            ),
+            (
+                "app/routes/posts.$id.tsx",
+                "export default function Post() {}\n",
+            ),
+            (
+                "app/routes/_auth.login.tsx",
+                "export default function Login() {}\n",
+            ),
+            (
+                "app/routes/api.health.ts",
+                "export const loader = () => 1\n",
+            ),
+            (
+                "app/routes/logout.tsx",
+                "export const action = async () => 1\nexport const loader = async () => 2\n",
+            ),
+            (
+                "app/routes/join.tsx",
+                "export const loader = async () => 1\nexport const action = async () => 2\nexport default function Join() {}\n",
+            ),
+            ("app/routes/webhook.ts", "export const config = {}\n"),
+            (
+                "app/routes/sitemap[.]xml.ts",
+                "export const loader = () => 1\n",
+            ),
+            (
+                "app/routes/($lang).about.tsx",
+                "export default function About() {}\n",
+            ),
+            (
+                "app/routes/posts_.$id.edit.tsx",
+                "export default function Edit() {}\n",
+            ),
+            (
+                "app/routes/files.$.tsx",
+                "export default function Files() {}\n",
+            ),
+        ]);
+        for page in [
+            "PAGE /",
+            "PAGE /posts/:id",
+            "PAGE /login",
+            "GET /api/health",
+            "GET /sitemap.xml",
+            "GET /logout",
+            "POST /logout",
+            "PAGE /join",
+            "POST /join",
+            "ANY /webhook",
+            "PAGE /:lang?/about",
+            "PAGE /posts/:id/edit",
+            "PAGE /files/*",
+        ] {
+            assert!(remix.contains(&page.to_string()), "{page} in {remix:?}");
+        }
+        let astro = route_labels(&[
+            ("astro.config.mjs", "export default {}\n"),
+            ("src/pages/index.astro", "---\n---\n<h1/>\n"),
+            ("src/pages/blog/[slug].md", "# x\n"),
+            (
+                "src/pages/api/search.json.ts",
+                "export const GET = () => new Response('[]')\n",
+            ),
+        ]);
+        for page in ["PAGE /", "PAGE /blog/:slug", "GET /api/search"] {
+            assert!(astro.contains(&page.to_string()), "{page} in {astro:?}");
+        }
+        let integration = route_labels(&[(
+            "packages/docs/src/index.ts",
+            "export default function docs() {\n  return { hooks: { 'astro:config:setup': ({ injectRoute }) => {\n    injectRoute({ pattern: '404', entrypoint: prerender ? '@x/docs/static/404.astro' : '@x/docs/ssr/404.astro' })\n    injectRoute({ pattern: '/[...slug]', entrypoint: '@x/docs/index.astro' })\n    injectRoute({ pattern: 'feed.xml', entrypoint: './feed.ts' })\n  } } }\n}\n",
+        )]);
+        assert_eq!(
+            integration,
+            ["ANY /feed.xml", "PAGE /*slug", "PAGE /404"],
+            "{integration:?}"
+        );
+    }
+
+    /// Kotlin's Spring controllers and Ktor routing; a Phoenix router's
+    /// verbs, resources (less `only:`'s), LiveViews and scopes — each
+    /// action found in its controller's module.
+    /// Play's routes file: each line a route to its controller's action,
+    /// a sub-router's under the path that includes it.
+    #[test]
+    fn play_routes() {
+        let files: &[(&str, &str)] = &[
+            (
+                "conf/routes",
+                "# Routes\nGET     /                     controllers.HomeController.index()\nPOST    /items/:id            controllers.ItemController.update(id: Long)\n->      /api                  api.Routes\n",
+            ),
+            (
+                "conf/api.routes",
+                "GET /status controllers.api.Status.check\n",
+            ),
+            (
+                "app/controllers/ItemController.scala",
+                "package controllers\n\nclass ItemController {\n  def update(id: Long) = Action { Ok }\n}\n",
+            ),
+        ];
+        let labels = route_labels(files);
+        for route in ["GET /", "POST /items/:id", "GET /api/status"] {
+            assert!(labels.iter().any(|l| l == route), "{route} in {labels:?}");
+        }
+        let got = routes_of(files);
+        assert!(
+            got.iter()
+                .any(|(r, h, _)| r == "POST /items/:id" && h.ends_with("update")),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn kotlin_and_phoenix_routes() {
+        let got = routes_of(&[
+            (
+                "src/main/kotlin/com/acme/UserController.kt",
+                "@RestController\n@RequestMapping(\"/api/users\")\nclass UserController(private val repo: Repo) {\n    @GetMapping\n    fun list(): List<User> = repo.all()\n\n    @GetMapping(\"/{id}\")\n    fun show(@PathVariable id: Long) = repo.find(id)\n\n    @PostMapping\n    fun create(@RequestBody u: User) = repo.save(u)\n}\n",
+            ),
+            (
+                "src/main/kotlin/com/acme/Routes.kt",
+                "fun Application.module() {\n    routing {\n        route(\"/v2\") {\n            get(\"/health\") {\n                call.respondText(\"ok\")\n            }\n        }\n        post(\"/login\") { }\n    }\n}\n",
+            ),
+        ]);
+        for (route, handler) in [
+            ("GET /api/users", "UserController.list"),
+            ("GET /api/users/{id}", "UserController.show"),
+            ("POST /api/users", "UserController.create"),
+        ] {
+            assert!(
+                got.iter().any(|(r, h, _)| r == route && h == handler),
+                "{route} → {handler} in {got:?}"
+            );
+        }
+        let ktor = route_labels(&[(
+            "src/main/kotlin/com/acme/Routes.kt",
+            "fun Application.module() {\n    routing {\n        route(\"/v2\") {\n            get(\"/health\") {\n                call.respondText(\"ok\")\n            }\n        }\n        post(\"/login\") { }\n    }\n}\n",
+        )]);
+        assert_eq!(ktor, ["GET /v2/health", "POST /login"], "{ktor:?}");
+
+        let router = "defmodule ShopWeb.Router do\n  use ShopWeb, :router\n\n  scope \"/\", ShopWeb do\n    pipe_through :browser\n\n    get \"/\", PageController, :home\n    live \"/cart\", CartLive, :index\n    resources \"/users\", UserController, only: [:index, :show]\n  end\n\n  scope \"/api\", ShopWeb.Api do\n    post \"/orders\", OrderController, :create\n  end\nend\n";
+        let got = routes_of(&[
+            ("lib/shop_web/router.ex", router),
+            (
+                "lib/shop_web/controllers/user_controller.ex",
+                "defmodule ShopWeb.UserController do\n  def index(conn, _), do: conn\n  def show(conn, _), do: conn\nend\n",
+            ),
+            (
+                "lib/shop_web/controllers/api/order_controller.ex",
+                "defmodule ShopWeb.Api.OrderController do\n  def create(conn, _), do: conn\nend\n",
+            ),
+        ]);
+        for (route, handler) in [
+            ("GET /", "ShopWeb.PageController.home"),
+            ("PAGE /cart", "ShopWeb.CartLive.mount"),
+            ("GET /users", "ShopWeb.UserController.index"),
+            ("GET /users/:id", "ShopWeb.UserController.show"),
+            ("POST /api/orders", "ShopWeb.Api.OrderController.create"),
+        ] {
+            assert!(
+                got.iter().any(|(r, h, _)| r == route && h == handler),
+                "{route} → {handler} in {got:?}"
+            );
+        }
+        assert!(
+            !got.iter().any(|(r, _, _)| r == "POST /users"),
+            "only: index and show: {got:?}"
+        );
+        // An action found is placed at its function.
+        assert!(
+            got.iter()
+                .any(|(r, _, at)| r == "GET /users/:id" && at.contains("user_controller.ex")),
+            "{got:?}"
+        );
+    }
+
+    /// A route's path by a constant the project declares
+    /// (`paths.app.root.path`), in another file.
+    #[test]
+    fn route_paths_by_constants() {
+        let got = route_labels(&[
+            (
+                "src/config/paths.ts",
+                "export const paths = {\n  home: { path: '/', getHref: () => '/' },\n  app: { root: { path: '/app' }, users: { path: 'users' } },\n} as const;\n",
+            ),
+            (
+                "src/app/router.tsx",
+                "import { createBrowserRouter } from 'react-router';\nimport { paths } from '@/config/paths';\nexport const r = () => createBrowserRouter([\n  { path: paths.home.path, lazy: () => import('./routes/landing') },\n  { path: paths.app.root.path, element: <Root />, children: [\n    { path: paths.app.users.path, lazy: () => import('./routes/users') },\n  ] },\n]);\n",
+            ),
+        ]);
+        for page in ["PAGE /", "PAGE /app", "PAGE /app/users"] {
+            assert!(got.contains(&page.to_string()), "{page} in {got:?}");
+        }
+    }
+
     #[test]
     fn express_nest_and_next_routes() {
         let got = routes_of(&[
@@ -2039,7 +3551,7 @@ mod tests {
                 "GET /",
                 "GET /api/orders",
                 "GET /cart",
-                "GET /posts/[id]",
+                "GET /posts/:id",
                 "POST /api/orders",
                 "POST /login",
             ]

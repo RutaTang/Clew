@@ -151,9 +151,12 @@ pub struct FileFacts {
 /// cannot know — exactly as the server's snapshot does, so a local and a
 /// remote project resolve the same specifiers.
 pub fn analyze_file(abs: &Path, rel: &str, content: &str, lang: &'static str) -> FileFacts {
-    let Some(analysis) = outline::analyze_scoped(content, lang) else {
+    let Some(mut analysis) = outline::analyze_scoped(content, lang) else {
         return FileFacts::default();
     };
+    // A Play template is the function it compiles to.
+    let template = outline::twirl_template(rel, content);
+    analysis.symbols.extend(template.clone());
     // Each method's type, class or trait, by its line: what a symbol is
     // found by from outside it (`Regex::new`).
     let owners = analysis.owners.clone();
@@ -164,11 +167,13 @@ pub fn analyze_file(abs: &Path, rel: &str, content: &str, lang: &'static str) ->
         &analysis.symbols,
         analysis.owners.clone(),
     )
+    .map(|calls| calls.with_context(analysis.context.clone()))
     .filter(|calls| !calls.is_empty())
     .map(Arc::new);
-    let symbols = if highlight::tags_for(lang).is_some() {
+    let symbols = if highlight::has_outline(lang) || template.is_some() {
         let lines: Vec<&str> = content.lines().collect();
-        let entries = clew_core::outline::EntryPoints::new(&lines, lang, rel);
+        // A component file's entry points and tests are its script's.
+        let entries = clew_core::outline::EntryPoints::new(&lines, analysis.lang.key(), rel);
         analysis
             .symbols
             .into_iter()
@@ -241,6 +246,25 @@ fn to_cached_calls(calls: &FileCalls) -> CachedCalls {
     let mut seen = HashMap::new();
     let mut sites = Vec::with_capacity(calls.calls.len() * 3);
     let mut receivers = Vec::with_capacity(calls.calls.len());
+    let mut qualifiers = Vec::new();
+    let any_qualifier = calls.calls.iter().any(|site| site.qualifier.is_some());
+    let mut call_arities = Vec::new();
+    let any_arity = calls.calls.iter().any(|site| site.arity.is_some());
+    let mut call_arguments = Vec::new();
+    let any_arguments = calls.calls.iter().any(|site| site.arguments.is_some());
+    let call_lists: Vec<(usize, u8)> = calls
+        .calls
+        .iter()
+        .enumerate()
+        .filter(|(_, site)| site.more_lists > 0)
+        .map(|(at, site)| (at, site.more_lists))
+        .collect();
+    let call_constants: Vec<(usize, bool)> = calls
+        .calls
+        .iter()
+        .enumerate()
+        .filter_map(|(at, site)| Some((at, site.constant?)))
+        .collect();
     let mut previous = 0i64;
     for site in &calls.calls {
         let caller = match site.caller.as_deref() {
@@ -255,7 +279,23 @@ fn to_cached_calls(calls: &FileCalls) -> CachedCalls {
             None => 0,
             Some(Receiver::Own) => 1,
             Some(Receiver::Type(ty)) => intern(ty, &mut names, &mut seen) + 2,
+            Some(Receiver::Declared(ty)) => -(intern(ty, &mut names, &mut seen) + 2),
         });
+        if any_qualifier {
+            qualifiers.push(match &site.qualifier {
+                None => 0,
+                Some(q) => intern(q, &mut names, &mut seen) + 1,
+            });
+        }
+        if any_arity {
+            call_arities.push(site.arity.map_or(0, |n| i64::from(n) + 1));
+        }
+        if any_arguments {
+            call_arguments.push(match &site.arguments {
+                None => 0,
+                Some(kinds) => intern(kinds, &mut names, &mut seen) + 1,
+            });
+        }
     }
     let mut owners: Vec<(usize, &str)> = calls
         .owners
@@ -277,6 +317,10 @@ fn to_cached_calls(calls: &FileCalls) -> CachedCalls {
     bodies.sort_unstable();
     let mut accessed: Vec<usize> = calls.accessed.iter().copied().collect();
     accessed.sort_unstable();
+    let mut internal: Vec<usize> = calls.internal.iter().copied().collect();
+    internal.sort_unstable();
+    let mut cpp_only: Vec<usize> = calls.cpp_only.iter().copied().collect();
+    cpp_only.sort_unstable();
     CachedCalls {
         lang: calls.lang.key().to_string(),
         names,
@@ -287,8 +331,52 @@ fn to_cached_calls(calls: &FileCalls) -> CachedCalls {
             .flat_map(|(line, (first, last))| [line, first, last])
             .collect(),
         receivers,
+        qualifiers,
+        call_arities,
+        call_arguments,
+        call_lists,
+        call_constants,
         owners,
         accessed,
+        internal,
+        cpp_only,
+        package: calls.context.package.clone(),
+        enclosing: calls.context.enclosing.clone(),
+        types: calls.context.types.clone(),
+        extensions: calls.context.extensions.clone(),
+        uses: calls.context.uses.clone(),
+        imports: calls.context.imports.clone(),
+        use_options: calls.context.use_options.clone(),
+        quoted_in: calls.context.quoted_in.clone(),
+        module_aliases: calls.context.module_aliases.clone(),
+        arities: calls
+            .context
+            .arities
+            .iter()
+            .flat_map(|&(line, fewest, most)| [line, usize::from(fewest), usize::from(most)])
+            .collect(),
+        lists: calls.context.lists.clone(),
+        returns: calls.context.returns.clone(),
+        parameters: calls.context.parameters.clone(),
+        parameter_names: calls.context.parameter_names.clone(),
+        fields: calls.context.fields.clone(),
+        nested: calls.context.nested.clone(),
+        locals: calls.context.locals.clone(),
+        positional: calls.context.positional.clone(),
+        converts: calls.context.converts.clone(),
+        signatures: calls.context.signatures.clone(),
+        instance_methods: calls.context.instance_methods.clone(),
+        singletons: calls.context.singletons.clone(),
+        object_members: calls.context.object_members.clone(),
+        const_methods: calls.context.const_methods.clone(),
+        nested_objects: calls.context.nested_objects.clone(),
+        macro_aliases: calls.context.macro_aliases.clone(),
+        aliases: calls.context.aliases.clone(),
+        modules: calls.context.modules.clone(),
+        generated: calls.context.generated.clone(),
+        extension_receivers: calls.context.extension_receivers.clone(),
+        namespaces: calls.context.namespaces.clone(),
+        primaries: calls.context.primaries.clone(),
     }
 }
 
@@ -307,9 +395,30 @@ fn from_cached_calls(abs: &Path, cached: &CachedCalls) -> Option<FileCalls> {
     if cached.receivers.len() != cached.sites.len() / 3 {
         return None;
     }
+    if !cached.qualifiers.is_empty() && cached.qualifiers.len() != cached.receivers.len() {
+        return None;
+    }
+    if !cached.call_arities.is_empty() && cached.call_arities.len() != cached.receivers.len() {
+        return None;
+    }
+    if !cached.call_arguments.is_empty() && cached.call_arguments.len() != cached.receivers.len() {
+        return None;
+    }
+    if !cached.arities.len().is_multiple_of(3) {
+        return None;
+    }
     let mut previous = 0i64;
     let mut calls = Vec::with_capacity(cached.sites.len() / 3);
-    for (site, &receiver) in cached.sites.chunks_exact(3).zip(&cached.receivers) {
+    let more_lists: std::collections::HashMap<usize, u8> =
+        cached.call_lists.iter().copied().collect();
+    let constants: std::collections::HashMap<usize, bool> =
+        cached.call_constants.iter().copied().collect();
+    for (at, (site, &receiver)) in cached
+        .sites
+        .chunks_exact(3)
+        .zip(&cached.receivers)
+        .enumerate()
+    {
         let &[caller, callee, delta] = site else {
             return None;
         };
@@ -328,8 +437,23 @@ fn from_cached_calls(abs: &Path, cached: &CachedCalls) -> Option<FileCalls> {
             receiver: match receiver {
                 0 => None,
                 1 => Some(Receiver::Own),
+                n if n < 0 => Some(Receiver::Declared(name(-n - 2)?)),
                 n => Some(Receiver::Type(name(n - 2)?)),
             },
+            qualifier: match cached.qualifiers.get(at).copied().unwrap_or(0) {
+                0 => None,
+                n => Some(name(n - 1)?),
+            },
+            arity: match cached.call_arities.get(at).copied().unwrap_or(0) {
+                0 => None,
+                n => Some(u8::try_from(n - 1).ok()?),
+            },
+            arguments: match cached.call_arguments.get(at).copied().unwrap_or(0) {
+                0 => None,
+                n => Some(name(n - 1)?),
+            },
+            more_lists: more_lists.get(&at).copied().unwrap_or(0),
+            constant: constants.get(&at).copied(),
             line: usize::try_from(line).ok()?,
         });
     }
@@ -364,6 +488,46 @@ fn from_cached_calls(abs: &Path, cached: &CachedCalls) -> Option<FileCalls> {
         bodies,
         owners,
         accessed: cached.accessed.iter().copied().collect(),
+        internal: cached.internal.iter().copied().collect(),
+        cpp_only: cached.cpp_only.iter().copied().collect(),
+        context: clew_core::projectcalls::FileContext {
+            package: cached.package.clone(),
+            enclosing: cached.enclosing.clone(),
+            types: cached.types.clone(),
+            extensions: cached.extensions.clone(),
+            uses: cached.uses.clone(),
+            imports: cached.imports.clone(),
+            use_options: cached.use_options.clone(),
+            quoted_in: cached.quoted_in.clone(),
+            module_aliases: cached.module_aliases.clone(),
+            arities: cached
+                .arities
+                .chunks_exact(3)
+                .map(|t| Some((t[0], u8::try_from(t[1]).ok()?, u8::try_from(t[2]).ok()?)))
+                .collect::<Option<Vec<_>>>()?,
+            lists: cached.lists.clone(),
+            returns: cached.returns.clone(),
+            parameters: cached.parameters.clone(),
+            parameter_names: cached.parameter_names.clone(),
+            fields: cached.fields.clone(),
+            nested: cached.nested.clone(),
+            locals: cached.locals.clone(),
+            positional: cached.positional.clone(),
+            converts: cached.converts.clone(),
+            signatures: cached.signatures.clone(),
+            instance_methods: cached.instance_methods.clone(),
+            singletons: cached.singletons.clone(),
+            object_members: cached.object_members.clone(),
+            const_methods: cached.const_methods.clone(),
+            nested_objects: cached.nested_objects.clone(),
+            macro_aliases: cached.macro_aliases.clone(),
+            aliases: cached.aliases.clone(),
+            modules: cached.modules.clone(),
+            generated: cached.generated.clone(),
+            extension_receivers: cached.extension_receivers.clone(),
+            namespaces: cached.namespaces.clone(),
+            primaries: cached.primaries.clone(),
+        },
     })
 }
 
@@ -465,9 +629,8 @@ fn build_core_capped(
     // The noise directories stay out as well (`.clew/` is in the tree for its
     // config files, which are not source to index), by the filter the
     // server's snapshot applies too (`fs_scan::index_language`).
-    let indexable = files
-        .iter()
-        .filter_map(|f| clew_core::fs_scan::index_language(&f.rel, &f.abs).map(|lang| (f, lang)));
+    // Code first: pages and stylesheets take what room it leaves.
+    let indexable = clew_core::fs_scan::index_order(files);
     let mut taken = 0usize;
     for (file, lang) in indexable {
         if taken == cap {
@@ -640,6 +803,88 @@ pub fn build(root: &Path, files: Arc<Vec<FileEntry>>) -> Vec<SymbolEntry> {
 mod tests {
     use super::*;
     use clew_core::outline::is_test_fn;
+
+    /// An Erlang or Elixir call's arity, and each function's, come back from
+    /// the cache.
+    #[test]
+    fn beam_arities_survive_the_cache() {
+        let src = "defmodule Cart do\n  def price(item, qty \\\\ 1), do: {item, qty}\n  def run(items), do: items |> price()\nend\n";
+        let abs = Path::new("/p/lib/cart.ex");
+        let calls = FileCalls::read(abs, src).expect("elixir has a call model");
+        assert!(calls.calls.iter().any(|c| c.arity == Some(1)));
+        assert!(calls.context.arities.contains(&(2, 1, 2)));
+        let cached = to_cached_calls(&calls);
+        let back = from_cached_calls(abs, &cached).expect("a sound entry");
+        assert_eq!(back.calls, calls.calls);
+        assert_eq!(back.context.arities, calls.context.arities);
+    }
+
+    /// A Play template is indexed as the function it compiles to, though a
+    /// page has no symbols of its own.
+    #[test]
+    fn a_play_template_is_indexed_as_its_function() {
+        let content = "@import models.User\n@(users: Seq[User])\n<ul></ul>\n";
+        let facts = analyze_file(
+            Path::new("/p/app/views/users/list.scala.html"),
+            "app/views/users/list.scala.html",
+            content,
+            "html",
+        );
+        let names: Vec<(&str, &str, usize)> = facts
+            .symbols
+            .iter()
+            .map(|s| (s.name.as_str(), s.kind.as_str(), s.line))
+            .collect();
+        assert_eq!(names, [("list", "function", 2)]);
+        let page = analyze_file(
+            Path::new("/p/web/index.html"),
+            "web/index.html",
+            "<p>hi</p>\n",
+            "html",
+        );
+        assert!(page.symbols.is_empty());
+    }
+
+    /// What a call passes and what each overload takes come back from the
+    /// cache, so a reopened project tells same-arity overloads apart.
+    #[test]
+    fn argument_and_parameter_kinds_survive_the_cache() {
+        let src = "class Shop {\n  void put(String k) {}\n  void put(int n) {}\n  void run() { put(\"x\"); put(1); }\n}\n";
+        let abs = Path::new("/p/src/Shop.java");
+        let calls = FileCalls::read(abs, src).expect("java has a call model");
+        assert!(
+            calls
+                .calls
+                .iter()
+                .any(|c| c.arguments.as_deref() == Some("s"))
+        );
+        assert!(calls.context.parameters.contains(&(2, "s".to_string())));
+        let cached = to_cached_calls(&calls);
+        let back = from_cached_calls(abs, &cached).expect("a sound entry");
+        assert_eq!(back.calls, calls.calls);
+        assert_eq!(back.context.parameters, calls.context.parameters);
+        let mut damaged = cached.clone();
+        damaged.call_arguments.push(1);
+        assert!(from_cached_calls(abs, &damaged).is_none());
+    }
+
+    /// A Scala call's qualifier (`os` in `os.read(p)`) comes back from the
+    /// cache, and a qualifier list that does not match the sites is a damaged
+    /// entry.
+    #[test]
+    fn a_scala_calls_qualifier_survives_the_cache() {
+        let src = "package shop\n\nobject Main {\n  def run(): Unit = {\n    os.read(p)\n    Cart.total()\n  }\n}\n";
+        let abs = Path::new("/p/Main.scala");
+        let calls = FileCalls::read(abs, src).expect("scala has a call model");
+        let read = calls.calls.iter().find(|c| c.callee == "read").unwrap();
+        assert_eq!(read.qualifier.as_deref(), Some("os"));
+        let cached = to_cached_calls(&calls);
+        let back = from_cached_calls(abs, &cached).expect("a sound entry");
+        assert_eq!(back.calls, calls.calls);
+        let mut damaged = cached;
+        damaged.qualifiers.pop();
+        assert!(from_cached_calls(abs, &damaged).is_none());
+    }
 
     /// A file's call facts come back from the cache as they went in: each
     /// call's receiver and each method's class with them — read as unknown,
@@ -1087,8 +1332,10 @@ fn not_a_test() {}
 
     /// A19: the cap counts only files the index extracts from — the filter
     /// the server's snapshot applies too (`fs_scan::index_language`). Data
-    /// files the editor merely colors (JSON, YAML, CSS) used to spend it, so
-    /// a tree full of fixtures indexed fewer sources locally than remotely.
+    /// files the editor merely colors (JSON, YAML) used to spend it, so a
+    /// tree full of fixtures indexed fewer sources locally than remotely.
+    /// Stylesheets, read for their imports, take what room the code leaves
+    /// (`fs_scan::index_order`).
     #[test]
     fn data_files_cost_no_index_budget() {
         let dir = clew_core::testutil::TempDir::new("index-data-files");
@@ -1115,13 +1362,14 @@ fn not_a_test() {}
             indexed_files,
             [&dir.join("src/a.rs"), &dir.join("src/b.rs")]
         );
-        assert_eq!(indexed.over_cap, 0, "a data file counted against the cap");
-        let counted: Vec<&str> = files
-            .iter()
-            .filter(|f| clew_core::fs_scan::index_language(&f.rel, &f.abs).is_some())
-            .map(|f| f.rel.as_str())
+        // The stylesheet, indexed for its imports, comes after the code:
+        // past the cap, it is the one left out.
+        assert_eq!(indexed.over_cap, 1, "the stylesheet, after the code");
+        let counted: Vec<&str> = clew_core::fs_scan::index_order(&files)
+            .into_iter()
+            .map(|(f, _)| f.rel.as_str())
             .collect();
-        assert_eq!(counted, ["src/a.rs", "src/b.rs"]);
+        assert_eq!(counted, ["src/a.rs", "src/b.rs", "fixtures/c.css"]);
     }
 
     /// I7: files under a noise directory (a vendored `node_modules`, build

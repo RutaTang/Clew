@@ -9,6 +9,7 @@ mod ask_space;
 mod askfloat;
 #[cfg(unix)]
 mod build_app;
+mod corpus;
 mod embedding;
 mod fakerun;
 mod graph_search;
@@ -504,7 +505,13 @@ pub(crate) async fn run_task_async(task: Task<Message>) -> Vec<Message> {
             _ => None,
         }
     });
-    tokio::time::timeout(std::time::Duration::from_secs(30), outputs.collect())
+    // A large project read by the corpus harness takes longer than a unit
+    // test's task: `CLEW_TEST_TASK_SECS` raises the limit for it.
+    let secs = std::env::var("CLEW_TEST_TASK_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(30);
+    tokio::time::timeout(std::time::Duration::from_secs(secs), outputs.collect())
         .await
         .expect("the task did not finish")
 }
@@ -6354,6 +6361,51 @@ fn debug_variables_open_into_their_children_for_the_stop() {
     assert!(app.debug.open_vars.is_empty() && app.debug.var_children.is_empty());
 }
 
+/// A remote project's Go test, debugged on its host, ends with its verdict:
+/// Delve says no exit code, and the runner's own last line (`PASS`) is
+/// read for it, as for a test debugged on this computer — it ended
+/// "terminated", its verdict unsaid.
+#[test]
+fn a_remote_test_debugged_ends_with_its_runners_verdict() {
+    let mut app = scanned_app("debug-remote-verdict");
+    app.debug.plan = Some(crate::app::runplan::RunPlan::Remote {
+        task: clew_protocol::ProjectTask::Test {
+            file: "shop/cart_test.go".into(),
+            line: 5,
+        },
+        name: "TestTotal".into(),
+        tests: Some(false),
+    });
+    app.debug.session = Some(DebugSession {
+        client: None,
+        status: DebugStatus::Running,
+        exit_code: None,
+        thread_id: None,
+        frames: Vec::new(),
+        scopes: Vec::new(),
+        watches: Vec::new(),
+        output: vec![
+            ("stdout".into(), "=== RUN   TestTotal\n".into()),
+            ("stdout".into(), "--- PASS: TestTotal (0.00s)\n".into()),
+            ("stdout".into(), "PASS\n".into()),
+        ],
+        current: None,
+        program: PathBuf::from("/srv/shop"),
+        args: Vec::new(),
+        cwd: PathBuf::from("/srv/shop"),
+        addr: None,
+        takes_input: false,
+    });
+    app.debug_run = 1;
+    let _ = app.update(Message::Debug(DebugMsg::DapEvent {
+        stamp: app.transport_stamp(),
+        run: 1,
+        event: dap::DapEvent::Terminated,
+    }));
+    assert_eq!(app.status, "Test TestTotal passed");
+    assert_eq!(app.debug.session.as_ref().unwrap().exit_code, Some(0));
+}
+
 /// The status line stops saying the debugger runs once the run is over:
 /// "Debugger running…" stayed under a program that had exited. What else
 /// was said since is left; and a run going on after a stop says so again.
@@ -8343,7 +8395,18 @@ fn a_failed_debug_run_stops_what_it_started() {
         run,
         error: "initialize: refused".into(),
     }));
-    assert!(app.debug.session.is_none());
+    // Its tab kept, not run, with why in it — and nothing of it live.
+    let kept = app.debug.session.as_ref().expect("the failed run's tab");
+    assert!(kept.client.is_none());
+    assert_eq!(kept.status, DebugStatus::Terminated);
+    assert!(
+        kept.output
+            .iter()
+            .any(|(_, t)| t.contains("initialize: refused")),
+        "{:?}",
+        kept.output
+    );
+    assert!(app.debug.not_run.contains(&app.debug.tab));
     assert_ne!(
         app.debug_run_live.load(std::sync::atomic::Ordering::SeqCst),
         run,
@@ -8595,7 +8658,9 @@ fn debug_stop_while_launching_cancels_the_startup() {
 /// and its adapter spawn (with `spawned(proc)`), and the adapter behind the
 /// server answers each DAP request the run sends it over the proxied stdio
 /// with `respond(command)`. The reader presses Stop once the adapter is
-/// asked `stop_at` ("" never).
+/// asked `stop_at` ("" never); a `stop_at` of "terminated after <command>"
+/// instead has the adapter say the session is over once it has answered
+/// that command, and the reader press nothing.
 ///
 /// Returns what the server saw, in order — each DAP command the adapter was
 /// asked, `stop` where the reader pressed Stop, `kill` for each
@@ -8689,7 +8754,15 @@ fn remote_debug_run(
                             proc,
                             data: clew_core::framing::encode(&response),
                         });
-                        if command == stop_at {
+                        if stop_at.strip_prefix("terminated after ") == Some(command.as_str()) {
+                            let over = serde_json::json!({
+                                "seq": 2000, "type": "event", "event": "terminated",
+                            });
+                            let _ = app.handle_server_event(Event::ProcessOutput {
+                                proc,
+                                data: clew_core::framing::encode(&over),
+                            });
+                        } else if command == stop_at {
                             seen.push("stop".into());
                             let _ = app.update(Message::Debug(DebugMsg::Stop));
                         }
@@ -8762,6 +8835,18 @@ fn a_remote_debug_adapter_is_killed_once_however_the_run_ends() {
     // to end the debuggee, and killed.
     let (seen, _) = remote_debug_run("dap-remote-up", spawned, answers, "launch");
     assert_eq!(seen, ["initialize", "launch", "stop", "disconnect", "kill"]);
+
+    // The adapter said the session is over: a moment later it is let go,
+    // as DAP's clients do, no Stop pressed. It waited for a `disconnect`
+    // that came only with the next run or the tab's close, keeping what it
+    // ran (an Erlang node, lldb) until then.
+    let (seen, _) = remote_debug_run(
+        "dap-remote-ended",
+        spawned,
+        answers,
+        "terminated after launch",
+    );
+    assert_eq!(seen, ["initialize", "launch", "disconnect", "kill"]);
 
     let refuses_initialize = |command: &str| match command {
         "initialize" => Err("unsupported".into()),
@@ -14261,10 +14346,10 @@ fn a_project_switch_drops_every_anchor_into_the_old_project() {
     // A walkthrough generation whose result the epoch guard will discard.
     app.proj.walk.generating = Some(String::new());
     app.proj.walk.retried = true;
-    // The module map is laid out from the OLD import graph. Project B has no
+    // The architecture is read from the OLD project. Project B has no
     // cached overview, so the recompute at the end of `on_scan_done` does not
     // run and only an explicit reset retires it.
-    app.proj.overview.map = Some(graphlayout::Layout::default());
+    app.proj.overview.architecture = Some(Arc::new(Default::default()));
 
     scan_synchronously(&mut app, fixture_project("switch-anchors-b"));
 
@@ -14299,8 +14384,8 @@ fn a_project_switch_drops_every_anchor_into_the_old_project() {
         "collapsed trail nodes index the history that was just replaced"
     );
     assert!(
-        app.proj.overview.map.is_none(),
-        "the module map belongs to the import graph it was laid out from"
+        app.proj.overview.architecture.is_none(),
+        "the architecture belongs to the project it was read from"
     );
     assert!(
         app.proj.walk.generating.is_none() && !app.proj.walk.retried,
@@ -17256,6 +17341,115 @@ fn a_call_graph_linked_before_the_imports_resolved_is_rebuilt_against_them() {
     assert!(app.call_graph_current());
 }
 
+/// A C++ class declared in a header and defined in its own `.cpp`: the
+/// header is in the import graph of the files that include it (directly,
+/// or through another header), and the methods' callers are found through
+/// it — `Cart::add` read "No callers" though `main.cpp` called it.
+#[test]
+fn a_cpp_method_defined_beside_its_header_has_its_callers() {
+    let (mut app, root) = calls_project(
+        "calls-cpp-header",
+        &[
+            (
+                "cart.hpp",
+                "#pragma once\n\nclass Cart {\npublic:\n    int add(int a, int b);\n    static Cart make();\n};\n",
+            ),
+            (
+                "cart.cpp",
+                "#include \"cart.hpp\"\n\nint Cart::add(int a, int b) { return a + b; }\n\nCart Cart::make() { return Cart(); }\n",
+            ),
+            (
+                "main.cpp",
+                "#include <cstdio>\n#include \"cart.hpp\"\n\nint total(Cart &c) { return c.add(1, 2) + c.add(3, 4); }\n\nint main() {\n    Cart c = Cart::make();\n    std::printf(\"%d\\n\", total(c) + c.add(5, 6));\n    return 0;\n}\n",
+            ),
+            ("shop/shop.hpp", "#pragma once\n#include \"../cart.hpp\"\n"),
+            (
+                "shop/app.cpp",
+                "#include \"shop.hpp\"\nint run_shop(Cart &c) { return c.add(7, 8); }\n",
+            ),
+        ],
+        true,
+    );
+    let scope = app.proj.import_graph.scope_map();
+    assert_eq!(
+        scope.get(&root.join("main.cpp")),
+        Some(&HashSet::from([root.join("cart.hpp")])),
+        "{scope:?}"
+    );
+    let build = app.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls)));
+    for msg in run_task(build) {
+        if matches!(msg, Message::Graph(GraphMsg::ProjectCallsBuilt { .. })) {
+            let _ = app.update(msg);
+        }
+    }
+    let g = &app.proj.project_calls.graph;
+    let add = g
+        .id_of(&root.join("cart.cpp"), "add")
+        .expect("add is a node");
+    let mut callers: Vec<String> = g
+        .callers_of(add)
+        .iter()
+        .map(|&id| g.node(id).name.clone())
+        .collect();
+    callers.sort();
+    assert_eq!(callers, ["main", "run_shop", "total"]);
+}
+
+/// An Elixir module is found where it is defined when Mix's convention does
+/// not place it (`HexpmWeb` in `lib/hexpm_web/web.ex`), and a module `use`d
+/// brings what its `__using__` imports: a controller's bare `audit_data(…)`
+/// reaches the helpers `use HexpmWeb, :controller` imports.
+#[test]
+fn an_elixir_use_brings_what_its_module_imports() {
+    let (mut app, root) = calls_project(
+        "calls-elixir-use",
+        &[
+            (
+                "lib/hexpm_web/web.ex",
+                "defmodule HexpmWeb do\n  def controller do\n    quote do\n      use Phoenix.Controller\n      import HexpmWeb.ControllerHelpers\n    end\n  end\n\n  defmacro __using__(which) when is_atom(which) do\n    apply(__MODULE__, which, [])\n  end\nend\n",
+            ),
+            (
+                "lib/hexpm_web/controllers/controller_helpers.ex",
+                "defmodule HexpmWeb.ControllerHelpers do\n  def audit_data(conn) do\n    {conn.assigns.current_user, conn.remote_ip}\n  end\nend\n",
+            ),
+            (
+                "lib/hexpm_web/controllers/key_controller.ex",
+                "defmodule HexpmWeb.KeyController do\n  use HexpmWeb, :controller\n\n  def create(conn, params) do\n    audit = audit_data(conn)\n    render(conn, :show, audit: audit, params: params)\n  end\nend\n",
+            ),
+        ],
+        true,
+    );
+    let controller = root.join("lib/hexpm_web/controllers/key_controller.ex");
+    assert!(
+        app.proj
+            .import_graph
+            .imports(&controller)
+            .iter()
+            .any(|e| e.target == imports::Target::Internal(root.join("lib/hexpm_web/web.ex"))),
+        "{:?}",
+        app.proj.import_graph.imports(&controller)
+    );
+    let build = app.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls)));
+    for msg in run_task(build) {
+        if matches!(msg, Message::Graph(GraphMsg::ProjectCallsBuilt { .. })) {
+            let _ = app.update(msg);
+        }
+    }
+    let g = &app.proj.project_calls.graph;
+    let helper = g
+        .id_of(
+            &root.join("lib/hexpm_web/controllers/controller_helpers.ex"),
+            "audit_data",
+        )
+        .expect("audit_data is a node");
+    let callers: Vec<String> = g
+        .callers_of(helper)
+        .iter()
+        .map(|&id| g.node(id).name.clone())
+        .collect();
+    assert_eq!(callers, ["create"]);
+}
+
 /// A project of `(rel, text)` files, scanned, and — when `index` is set —
 /// indexed with its imports resolved.
 fn calls_project(tag: &str, files: &[(&str, &str)], index: bool) -> (App, PathBuf) {
@@ -17782,6 +17976,73 @@ fn a_name_in_sql_peeks_and_goes_to_where_the_schema_makes_it() {
     let table = app.schema_hit(pane, 1, 40).expect("users");
     assert_eq!(app.schema_place(table), Some((init, 1)));
     assert_eq!(app.schema_hit(pane, 0, 5), None, "no SQL on the line");
+}
+
+/// Where no language server answers — a Vue component, which has none
+/// here — Go to Definition finds the name as the project's outline knows
+/// it: one the file defines itself first (a template's handler, its
+/// script's function), else one a file of the same language family defines
+/// (the `.ts` module its script imports from) — and nothing for a name no
+/// file defines.
+#[test]
+fn go_to_definition_without_a_server_finds_the_name_the_project_defines() {
+    let root = clew_core::testutil::TempDir::new("app-def-by-name");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/cart.ts"),
+        "export function addItem(cart: number[], item: number) {\n  return [...cart, item]\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/App.vue"),
+        "<template>\n  <button @click=\"add\">+</button>\n</template>\n<script setup lang=\"ts\">\nimport { addItem } from './cart'\nfunction add() { addItem([], 1) }\n</script>\n",
+    )
+    .unwrap();
+    let root = root.canonicalize().unwrap();
+    let mut app = blank_app();
+    scan_synchronously(&mut app, root.clone());
+    let files = app.proj.project.as_ref().unwrap().files.clone();
+    let indexed = app.update(Message::Watch(WatchMsg::SymbolIndexDone {
+        stamp: Stamp {
+            root: Some(root.clone()),
+            epoch: app.project_epoch,
+            conn: None,
+        },
+        indexed: index::build_indexed(&root, files),
+    }));
+    settle_imports(&mut app, indexed);
+    open_synchronously(&mut app, "src/App.vue", None);
+    let pane = app.proj.active;
+    let at = |app: &App, line, col| {
+        app.definitions_by_name(pane, line, col)
+            .map(|(word, targets)| {
+                (
+                    word,
+                    targets
+                        .into_iter()
+                        .map(|t| (t.path, t.line))
+                        .collect::<Vec<_>>(),
+                )
+            })
+    };
+    assert_eq!(
+        at(&app, 5, 18),
+        Some(("addItem".to_string(), vec![(root.join("src/cart.ts"), 0)])),
+        "the module the script imports it from"
+    );
+    assert_eq!(
+        at(&app, 1, 18),
+        Some(("add".to_string(), vec![(root.join("src/App.vue"), 5)])),
+        "the template's handler: the component's own function"
+    );
+    assert_eq!(at(&app, 1, 4), None, "a tag no file defines");
+    // Go to Definition itself: Vue has no server here, so it jumps there.
+    let jump = app.goto_request(pane, 5, 18, GotoKind::Definition);
+    settle(&mut app, jump);
+    assert_eq!(
+        app.active_viewer().map(|v| v.abs.clone()),
+        Some(root.join("src/cart.ts"))
+    );
 }
 
 /// The Maps overlay reads a local project's maps when it opens, lays out
@@ -21985,6 +22246,25 @@ fn stepping_back_and_forth_records_each_function_once_in_the_trail() {
         .filter_map(|v| v.label)
         .collect();
     assert_eq!(labels, ["tax", "total"], "the trail flooded");
+    // A file's top-level code, which the debugger names for no function
+    // (js-debug's `<anonymous>`, Python's `<module>`), is its file's.
+    let top = |name: &str, file: &str| crate::dap::StackFrame {
+        id: 1,
+        name: name.into(),
+        path: Some(root.join(file)),
+        line: 1,
+        column: 1,
+    };
+    let _ = app.on_dap_stop_inspected(vec![top("<anonymous>", "web/app.js")], Vec::new(), true);
+    let _ = app.on_dap_stop_inspected(vec![top("<module>", "main.py")], Vec::new(), true);
+    let labels: Vec<String> = app
+        .proj
+        .history
+        .flatten()
+        .into_iter()
+        .filter_map(|v| v.label)
+        .collect();
+    assert_eq!(labels, ["tax", "total", "app.js", "main.py"]);
 }
 
 /// A debug run's trace: each inspected stop is recorded with the reason the
@@ -24779,6 +25059,7 @@ fn stamped_samples(app: &App, stamp: &Stamp) -> Vec<Message> {
             run,
             install: crate::dap::AdapterInstall::JsDebug,
         }),
+        Message::Debug(DebugMsg::NoDebuggerThere { stamp: s(), run }),
         Message::Fake(crate::FakeMsg::Suggested {
             stamp: s(),
             seq: 1,
@@ -25110,6 +25391,9 @@ fn fill_project_session(app: &mut App) {
             bodies: HashMap::new(),
             owners: HashMap::new(),
             accessed: HashSet::new(),
+            internal: HashSet::new(),
+            cpp_only: HashSet::new(),
+            context: Default::default(),
         }),
     );
     p.tracked_ignored.insert("src/lib.rs".into());
@@ -29265,6 +29549,101 @@ fn breakpoints_changed_during_configuration_are_sent_again() {
     assert_eq!(lines, Some(serde_json::json!(4)));
 }
 
+/// rdbg cancels a step whose first event is on a breakpoint's line, and
+/// the breakpoint stopped at has fired already: from a one-line Ruby
+/// method, every step ran the program to its end. A step from a Ruby stop
+/// on a breakpoint's line goes with that line's breakpoint taken away —
+/// the file's others kept — and the next stop gives it back. Another
+/// language's step, or a Ruby one from a line with none, changes nothing.
+#[test]
+fn a_ruby_step_from_a_breakpoints_line_goes_without_it() {
+    let mut app = scanned_app("debug-rdbg-step");
+    let (_rt, _events, seen) = paused_session_with_fake_adapter(&mut app);
+    let file = PathBuf::from("/p/lib/cart.rb");
+    for line in [2, 5] {
+        app.debug
+            .breakpoints
+            .entry(file.clone())
+            .or_default()
+            .insert(line, crate::app::model::Bp::default());
+    }
+    let stop_at = |app: &mut App, path: &str, line: usize| {
+        let session = app.debug.session.as_mut().unwrap();
+        session.status = DebugStatus::Stopped;
+        // A step clears the frames until the next stop's arrive.
+        session.frames = vec![crate::dap::StackFrame {
+            id: 7,
+            name: "add".into(),
+            path: Some(PathBuf::from(path)),
+            line,
+            column: 1,
+        }];
+    };
+    let sent = |seen: &DapSeen| -> Vec<(String, serde_json::Value)> {
+        let mut seen = seen.lock().unwrap();
+        std::mem::take(&mut *seen)
+            .into_iter()
+            .filter(|(c, _)| c != "stackTrace" && c != "scopes" && c != "variables")
+            .map(|(c, args)| {
+                let lines = args["breakpoints"].clone();
+                (c, lines)
+            })
+            .collect()
+    };
+    let lines = |v: &serde_json::Value| -> Vec<u64> {
+        v.as_array()
+            .map(|a| a.iter().filter_map(|b| b["line"].as_u64()).collect())
+            .unwrap_or_default()
+    };
+
+    stop_at(&mut app, "/p/lib/cart.rb", 2);
+    let _ = run_task(app.debug_control(DebugCmd::StepOver));
+    let asked = sent(&seen);
+    assert_eq!(
+        asked.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(),
+        ["setBreakpoints", "next"],
+        "{asked:?}"
+    );
+    assert_eq!(
+        lines(&asked[0].1),
+        [5],
+        "only the stopped line's is taken away"
+    );
+    // Stopped again: given back.
+    let given = app.update(Message::Debug(DebugMsg::DapEvent {
+        stamp: app.transport_stamp(),
+        run: app.debug_run,
+        event: dap::DapEvent::Stopped(dap::proto::Stopped {
+            reason: "step".into(),
+            thread_id: Some(1),
+            description: None,
+            text: None,
+            all_threads: false,
+        }),
+    }));
+    let _ = run_task(given);
+    let asked = sent(&seen);
+    let back: Vec<&(String, serde_json::Value)> = asked
+        .iter()
+        .filter(|(c, _)| c == "setBreakpoints")
+        .collect();
+    assert_eq!(back.len(), 1, "{asked:?}");
+    assert_eq!(lines(&back[0].1), [2, 5]);
+    assert!(app.debug.lifted_bp.is_none());
+
+    // A line with no breakpoint, and another language's: just the step.
+    for (path, line) in [("/p/lib/cart.rb", 3), ("/p/src/cart.py", 2)] {
+        stop_at(&mut app, path, line);
+        let _ = run_task(app.debug_control(DebugCmd::StepOut));
+        let asked = sent(&seen);
+        assert_eq!(
+            asked.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(),
+            ["stepOut"],
+            "{path}:{line}: {asked:?}"
+        );
+    }
+}
+
 /// M8: a breakpoint set after the run has ended is kept for the next run,
 /// not sent to the adapter that has gone — whose "Server[pid=…]
 /// disconnected unexpectedly" was said as a breakpoint that failed. A
@@ -29531,6 +29910,11 @@ fn run_on_a_module_of_defs_runs_the_projects_main() {
                 callee: "print".into(),
                 method: false,
                 receiver: None,
+                qualifier: None,
+                arity: None,
+                arguments: None,
+                more_lists: 0,
+                constant: None,
                 line: 1,
             }],
             &[],
@@ -29564,6 +29948,11 @@ fn run_on_a_module_of_defs_runs_the_projects_main() {
                 callee: "Decimal".into(),
                 method: false,
                 receiver: None,
+                qualifier: None,
+                arity: None,
+                arguments: None,
+                more_lists: 0,
+                constant: None,
                 line: 2,
             }],
             &[],
@@ -30431,8 +30820,12 @@ fn a_js_debug_child_session_reports_its_failure_and_brings_its_promise() {
     // The first child — the real target — fails: so does the run.
     let (app, out, _rt, run, seen, parent_seen, _) = child(false, |_| Err("no target".into()));
     assert!(failed_child(&out), "{out:?}");
+    // Its tab stays, ended and holding nothing live, with why in it.
     assert!(
-        app.debug.session.is_none(),
+        app.debug
+            .session
+            .as_ref()
+            .is_none_or(|s| s.status == DebugStatus::Terminated && s.client.is_none()),
         "the parent was left running with no target behind it"
     );
     assert!(
@@ -35325,7 +35718,7 @@ fn an_empty_outline_says_why() {
         "No symbols in this file."
     );
     assert_eq!(
-        crate::ui::empty_outline_note(Some("json")),
+        crate::ui::empty_outline_note(Some("toml")),
         "No outline for this language."
     );
     assert_eq!(
@@ -35469,11 +35862,10 @@ fn the_trail_writer_keeps_only_the_newest_trail_of_each_project() {
 
 /// E2-2 / E2-3: every change to a map's layout — installed anew, or its cycle
 /// rings re-marked in place — moves its revision, which is what tells the
-/// canvas its cached drawing is stale; and the overview home's embedded map
-/// never idly spins (a spinning map never settles, so the landing page
-/// re-tessellated every frame).
+/// canvas its cached drawing is stale; and so does the overview's
+/// architecture, each time it is read.
 #[test]
-fn map_layouts_are_revised_on_every_change_and_the_landing_map_rests() {
+fn map_layouts_and_the_architecture_are_revised_on_every_change() {
     let mut app = scanned_app("layout-revisions");
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let opened = app.update(Message::Graph(GraphMsg::OpenOverlay(
@@ -35513,12 +35905,9 @@ fn map_layouts_are_revised_on_every_change_and_the_landing_map_rests() {
         "a layout laid out anew kept the re-marked one's revision"
     );
 
-    let map = app.proj.overview.map_rev;
-    app.set_overview_map();
-    assert!(app.proj.overview.map_rev > map);
-    app.graph_spin = true;
-    let layout = graphlayout::Layout::default();
-    assert!(!crate::ui::overview_map_canvas(&app, &layout).spin);
+    let read = app.proj.overview.arch_rev;
+    app.set_architecture();
+    assert!(app.proj.overview.arch_rev > read);
 }
 
 /// E2-5: the Language Servers panel's log is copied from the server only when
@@ -37371,7 +37760,7 @@ fn a_remote_projects_php_classes_resolve_by_the_hosts_composer_map() {
     publish(
         &mut app,
         1,
-        clew_protocol::Patch::Set(Some(map("App\\", "app/"))),
+        clew_protocol::Patch::Set(Some(Box::new(map("App\\", "app/")))),
     );
     let target = |app: &App| {
         app.proj
@@ -37389,7 +37778,7 @@ fn a_remote_projects_php_classes_resolve_by_the_hosts_composer_map() {
     publish(
         &mut app,
         2,
-        clew_protocol::Patch::Set(Some(map("App\\", "src/"))),
+        clew_protocol::Patch::Set(Some(Box::new(map("App\\", "src/")))),
     );
     assert_eq!(
         target(&app),
@@ -44545,6 +44934,278 @@ fn the_runs_input_line_sends_what_is_typed_to_the_program() {
     );
 }
 
+/// Debug on a web app's component, with no launch file, suggests one that
+/// opens the page in a browser at the dev server's address — not a Python
+/// script, and not lldb for a `.vue` file.
+#[test]
+fn a_web_apps_component_suggests_debugging_it_in_a_browser() {
+    use crate::app::tasks::launch_example;
+    let root = test_dir("launch-web-app");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"devDependencies": {"vite": "^6"}}"#,
+    )
+    .unwrap();
+    let example = launch_example(&root, Some("vue"));
+    assert!(
+        example.contains(r#""type": "chrome""#) && example.contains("http://localhost:5173"),
+        "{example}"
+    );
+    assert_eq!(
+        launch_example(&root, Some("typescript")),
+        r#"{"program": "index.js"}"#
+    );
+    assert_eq!(
+        crate::dap::Lang::detect(None, Path::new("/p/App.vue")),
+        None
+    );
+    assert_eq!(
+        crate::dap::Lang::detect(None, Path::new("/p/index.html")),
+        None
+    );
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"dependencies": {"next": "15"}}"#,
+    )
+    .unwrap();
+    assert!(launch_example(&root, Some("tsx")).contains("localhost:3000"));
+}
+
+/// A web page's own script runs in its page, in a browser — under Node it
+/// stopped at its first `document`. Debug and Run serve the page for the
+/// run (its module scripts and root paths load as they do from a server)
+/// and open it; the run's end stops the server.
+#[test]
+fn a_pages_script_runs_in_its_page_served_for_the_run() {
+    let mut app = scanned_app("debug-page-script");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    std::fs::write(
+        root.join("index.html"),
+        "<h1 id=\"out\"></h1>\n<script type=\"module\" src=\"/app.js\"></script>\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("app.js"), "document.title = 'x';\n").unwrap();
+    std::fs::write(root.join("cli.js"), "console.log(1);\n").unwrap();
+    open_synchronously(&mut app, "app.js", None);
+    let _ = app.start_debug();
+    let tab = app.debug.tab;
+    let session = app.debug.session.as_ref().expect("a run");
+    let url = session.program.to_string_lossy().into_owned();
+    assert!(
+        url.starts_with("http://127.0.0.1:") && url.ends_with("/index.html"),
+        "{url}"
+    );
+    assert!(
+        session
+            .output
+            .iter()
+            .any(|(_, text)| text.contains("The page is served at")),
+        "said where"
+    );
+    // The page is there to load, and its script by its root path.
+    let addr = url
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap()
+        .to_string();
+    let fetch = |path: &str| {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(&addr).unwrap();
+        write!(stream, "GET {path} HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+        let mut text = String::new();
+        stream.read_to_string(&mut text).unwrap();
+        text
+    };
+    assert!(fetch("/app.js").contains("document.title"));
+    assert!(app.debug.page_servers.contains_key(&tab));
+    let _ = app.update(Message::Debug(DebugMsg::DapEvent {
+        stamp: app.transport_stamp(),
+        run: app.debug_run,
+        event: dap::DapEvent::Terminated,
+    }));
+    assert!(
+        !app.debug.page_servers.contains_key(&tab),
+        "the run over, the page is no longer served"
+    );
+    assert!(std::net::TcpStream::connect(&addr).is_err());
+    // Run opens it too, without the debugger — and Stop, which ends the
+    // run with no Terminated from its adapter, stops its server.
+    let _ = app.start_run();
+    let session = app.debug.session.as_ref().unwrap();
+    assert!(app.debug.no_debug);
+    let url = session.program.to_string_lossy().into_owned();
+    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+    let addr = url
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap()
+        .to_string();
+    assert!(std::net::TcpStream::connect(&addr).is_ok());
+    let _ = app.update(Message::Debug(DebugMsg::Stop));
+    assert!(app.debug.page_servers.is_empty());
+    assert!(
+        std::net::TcpStream::connect(&addr).is_err(),
+        "stopped with its run"
+    );
+    // The page itself, read: the same — and it ran itself, not one picked
+    // for it, as the script's run says its page was.
+    assert_eq!(app.debug.ran_for.as_deref(), Some("app.js"));
+    open_synchronously(&mut app, "index.html", None);
+    let _ = app.start_debug();
+    let session = app.debug.session.as_ref().unwrap();
+    assert!(session.program.to_string_lossy().ends_with("/index.html"));
+    assert_eq!(app.debug.ran_for, None, "{}", app.status);
+    assert!(
+        !app.status.contains("does not run on its own"),
+        "{}",
+        app.status
+    );
+    // A script no page loads is a program, Node's to run.
+    open_synchronously(&mut app, "cli.js", None);
+    let _ = app.start_debug();
+    let session = app.debug.session.as_ref().unwrap();
+    assert_eq!(session.program, root.join("cli.js"));
+}
+
+/// The launch file VS Code reads (`.vscode/launch.json`), with its
+/// comments and trailing commas, is read when the project has no
+/// `.clew/launch.json`; of its configurations, the one that runs the file
+/// being read, else one in its language (a browser's for a page's script),
+/// else the first that launches — named in the run's output, as a
+/// preLaunchTask it does not run is.
+#[test]
+fn a_vs_code_launch_file_runs_the_configuration_for_the_file() {
+    use crate::app::tasks::read_launch_config;
+    let root = test_dir("launch-vscode");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(".vscode")).unwrap();
+    std::fs::write(
+        root.join("index.html"),
+        "<script src=\"page.js\"></script>\n",
+    )
+    .unwrap();
+    for file in ["page.js", "server.js", "tool.py"] {
+        std::fs::write(root.join(file), "").unwrap();
+    }
+    std::fs::write(
+        root.join(".vscode/launch.json"),
+        r#"{
+    // Use IntelliSense to learn about possible attributes.
+    "version": "0.2.0",
+    "configurations": [
+        { "type": "node", "request": "attach", "name": "Attach", "port": 9229 },
+        {
+            "type": "node",
+            "request": "launch",
+            "name": "Server",
+            "program": "${workspaceFolder}/server.js",
+            "preLaunchTask": "build",
+        },
+        { "type": "msedge", "request": "launch", "name": "Page", "url": "http://localhost:8080" },
+        /* Python's */
+        { "type": "debugpy", "request": "launch", "name": "Tool", "program": "${file}" },
+    ],
+}"#,
+    )
+    .unwrap();
+    let server = read_launch_config(&root, Some(&root.join("server.js"))).unwrap();
+    assert_eq!(server.program, root.join("server.js"));
+    assert_eq!(
+        server.notes,
+        [
+            "Running the launch configuration “Server”.",
+            "Its preLaunchTask “build” was not run: run it first if the program needs it."
+        ]
+    );
+    let page = read_launch_config(&root, Some(&root.join("page.js"))).unwrap();
+    assert_eq!(page.program, Path::new("http://localhost:8080"));
+    assert_eq!(page.extras.fields["type"], "pwa-msedge");
+    let tool = read_launch_config(&root, Some(&root.join("tool.py"))).unwrap();
+    assert_eq!(tool.program, root.join("tool.py"));
+    assert_eq!(tool.type_hint.as_deref(), Some("debugpy"));
+    // Nothing read: the first that launches.
+    let first = read_launch_config(&root, None).unwrap();
+    assert_eq!(first.program, root.join("server.js"));
+    // Clew's own file, where there is one, over VS Code's.
+    std::fs::create_dir_all(root.join(".clew")).unwrap();
+    std::fs::write(root.join(".clew/launch.json"), r#"{"program": "tool.py"}"#).unwrap();
+    let own = read_launch_config(&root, Some(&root.join("server.js"))).unwrap();
+    assert_eq!(own.program, root.join("tool.py"));
+    // Only attaching: said.
+    std::fs::remove_dir_all(root.join(".clew")).unwrap();
+    std::fs::write(
+        root.join(".vscode/launch.json"),
+        r#"{"configurations": [{"type": "node", "request": "attach", "port": 9229}]}"#,
+    )
+    .unwrap();
+    let Err(err) = read_launch_config(&root, None) else {
+        panic!("nothing launches");
+    };
+    assert_eq!(
+        err,
+        "launch.json has no configuration that launches a program."
+    );
+}
+
+/// A browser's launch file, as VS Code's "Launch Chrome against
+/// localhost": no program but the page's URL, js-debug's own fields kept,
+/// Edge's type read as Edge's — and the adapter's body is the file's.
+#[test]
+fn a_browser_launch_file_debugs_its_page() {
+    use crate::app::tasks::{parse_launch_config, with_launch_file};
+    let root = test_dir("launch-browser");
+    let text = r#"{
+        "type": "msedge",
+        "request": "launch",
+        "url": "http://localhost:5173",
+        "webRoot": "${workspaceFolder}/web",
+        "userDataDir": false,
+        "console": "integratedTerminal"
+    }"#;
+    let cfg = parse_launch_config(&root, text, None, true).unwrap();
+    assert_eq!(cfg.program, Path::new("http://localhost:5173"));
+    assert_eq!(
+        crate::dap::Lang::detect(cfg.type_hint.as_deref(), &cfg.program),
+        Some(crate::dap::Lang::Browser)
+    );
+    let fields = &cfg.extras.fields;
+    assert_eq!(fields["type"], "pwa-msedge");
+    assert_eq!(fields["webRoot"], format!("{}/web", root.display()));
+    assert!(!fields.contains_key("console"));
+    // The adapter's body, made for Chrome, takes the file's browser.
+    let mut launch = serde_json::json!({
+        "type": "pwa-chrome", "request": "launch",
+        "url": "http://localhost:5173", "webRoot": root.to_string_lossy(),
+    });
+    with_launch_file(&mut launch, &cfg.extras);
+    assert_eq!(launch["type"], "pwa-msedge");
+    assert_eq!(launch["userDataDir"], false);
+    // A page's file in place of a URL.
+    let file = parse_launch_config(
+        &root,
+        r#"{"type": "chrome", "file": "index.html"}"#,
+        None,
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        file.extras.fields["file"],
+        root.join("index.html").to_string_lossy().as_ref()
+    );
+    let mut launch = serde_json::json!({"type": "pwa-chrome", "url": "index.html"});
+    with_launch_file(&mut launch, &file.extras);
+    assert_eq!(launch.get("url"), None, "a file, not a URL");
+    // Neither: said.
+    let Err(err) = parse_launch_config(&root, r#"{"type": "chrome"}"#, None, true) else {
+        panic!("a browser with nothing to open");
+    };
+    assert!(err.contains("url"), "{err}");
+}
+
 /// A Python launch file is read as VS Code's are: a `module` to run in
 /// place of a program (Python's, with no `type`), `${workspaceFolder}`,
 /// `${file}` and `${env:…}` in its strings, its `env` over its
@@ -44791,6 +45452,213 @@ fn a_remote_projects_lean_and_rust_run_on_its_host() {
         app.debug.plan.as_ref().and_then(|p| p.verdict(0)),
         Some("Test adds passed".into())
     );
+}
+
+/// A remote project's tests and programs in the compiled, JVM and BEAM
+/// languages are debugged on its host, as Debug Test and Debug set them up
+/// for a project on this computer: a Go test and a Kotlin or C program by
+/// `DebugTask`, a Go program from its source under Delve there — no launch
+/// file read. Where the host's debuggers can't reach one, it runs without
+/// them, and the status line says so. They used to run without the
+/// debugger, always.
+#[test]
+fn a_remote_projects_tests_and_programs_are_debugged_on_its_host() {
+    use clew_protocol::{ProjectTask, Request};
+    let (mut app, root, mut rx) = remote_app("remote-lang-debug");
+    let open = |app: &mut App, rel: &str, lang: &'static str, source: &str| {
+        let lines = crate::highlight::plain_lines(source);
+        app.proj.panes[0] = Some(crate::viewer::Viewer::new(
+            root.join(rel),
+            rel.into(),
+            Some(lang),
+            Arc::new(source.to_string()),
+            lines,
+        ));
+        app.proj.active = 0;
+    };
+    #[derive(Debug, PartialEq)]
+    enum Asked {
+        Run(ProjectTask),
+        Debug(ProjectTask),
+        Adapter(String, String),
+    }
+    let asked = |rx: &mut tokio::sync::mpsc::Receiver<clew_protocol::ClientMessage>| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "nothing was asked of the host"
+            );
+            match rx.try_recv() {
+                Ok(msg) => match msg.request {
+                    Request::RunTask { task, .. } => break Asked::Run(task),
+                    Request::DebugTask { task, .. } => break Asked::Debug(task),
+                    Request::SpawnAdapter { lang, program, .. } => {
+                        break Asked::Adapter(lang, program);
+                    }
+                    Request::ReadState { rel, .. } if rel == "launch.json" => {
+                        panic!("no launch file is needed")
+                    }
+                    _ => {}
+                },
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+            }
+        }
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = rt.enter();
+    // A session's own stream sends what it asks: run in the background.
+    let drive = |start: Task<Message>| {
+        rt.spawn(async move {
+            use iced::futures::StreamExt;
+            if let Some(actions) = iced_test::runtime::task::into_stream(start) {
+                actions.for_each(|_| std::future::ready(())).await;
+            }
+        })
+    };
+
+    open(
+        &mut app,
+        "shop/cart_test.go",
+        "go",
+        "package shop\n\nimport \"testing\"\n\nfunc TestTotal(t *testing.T) {\n}\n",
+    );
+    let session = drive(app.update(Message::Debug(DebugMsg::RunTest {
+        line: Some(5),
+        no_debug: false,
+    })));
+    let test = ProjectTask::Test {
+        file: "shop/cart_test.go".into(),
+        line: 5,
+    };
+    assert_eq!(asked(&mut rx), Asked::Debug(test.clone()), "debugged there");
+    session.abort();
+    assert!(!app.status.contains("without"), "{}", app.status);
+    // Out of the host's debuggers' reach: run instead, and said so.
+    let run = app.debug_run;
+    let _ = app.update(Message::Debug(DebugMsg::NoDebuggerThere {
+        stamp: app.transport_stamp(),
+        run,
+    }));
+    assert_eq!(asked(&mut rx), Asked::Run(test));
+    assert!(
+        app.status.contains("without the debugger"),
+        "{}",
+        app.status
+    );
+    // An older run's answer starts nothing.
+    let _ = app.update(Message::Debug(DebugMsg::NoDebuggerThere {
+        stamp: app.transport_stamp(),
+        run,
+    }));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    while let Ok(msg) = rx.try_recv() {
+        assert!(
+            !matches!(
+                msg.request,
+                Request::RunTask { .. } | Request::DebugTask { .. }
+            ),
+            "a stale answer ran it again: {:?}",
+            msg.request
+        );
+    }
+
+    open(
+        &mut app,
+        "app/src/main/kotlin/Main.kt",
+        "kotlin",
+        "fun main() {\n    println(1)\n}\n",
+    );
+    let session = drive(app.update(Message::Debug(DebugMsg::RunMain {
+        line: 1,
+        no_debug: false,
+    })));
+    let kotlin = ProjectTask::Main {
+        file: "app/src/main/kotlin/Main.kt".into(),
+    };
+    assert_eq!(asked(&mut rx), Asked::Debug(kotlin));
+    session.abort();
+
+    // C's program: its ▶ is there; run and debugged by the host's Main task.
+    open(
+        &mut app,
+        "tools/main.c",
+        "c",
+        "#include <stdio.h>\n\nint main(void) {\n    return 0;\n}\n",
+    );
+    let pane = app.proj.active;
+    let v = app.proj.panes[pane].as_ref().unwrap();
+    assert!(app.run_marks(v).contains(&3), "main's ▶ is there");
+    let c = ProjectTask::Main {
+        file: "tools/main.c".into(),
+    };
+    let _ = app.update(Message::Debug(DebugMsg::RunMain {
+        line: 3,
+        no_debug: true,
+    }));
+    assert_eq!(asked(&mut rx), Asked::Run(c.clone()));
+    let session = drive(app.update(Message::Debug(DebugMsg::RunMain {
+        line: 3,
+        no_debug: false,
+    })));
+    assert_eq!(asked(&mut rx), Asked::Debug(c));
+    session.abort();
+
+    // Debug and Run on a Go file, with no launch file on the host: the
+    // file, from its source, under Delve there — as its ▶ debugs it.
+    open(
+        &mut app,
+        "cmd/tool/main.go",
+        "go",
+        "package main\n\nfunc main() {\n}\n",
+    );
+    let tool = root.join("cmd/tool/main.go").to_string_lossy().into_owned();
+    let session = drive(app.update(Message::Debug(DebugMsg::Start)));
+    assert_eq!(asked(&mut rx), Asked::Adapter("go".into(), tool.clone()));
+    session.abort();
+    let session = drive(app.update(Message::Debug(DebugMsg::Run)));
+    assert_eq!(asked(&mut rx), Asked::Adapter("go".into(), tool));
+    session.abort();
+
+    // A launch file of the project's, on its host, names what Debug runs:
+    // the file's own program is the margin ▶'s alone.
+    assert!(!app.has_launch_file());
+    if let Some(p) = app.proj.project.as_mut() {
+        let mut files = (*p.files).clone();
+        files.push(clew_core::fs_scan::FileEntry {
+            abs: root.join(".clew/launch.json"),
+            rel: ".clew/launch.json".into(),
+        });
+        p.files = Arc::new(files);
+    }
+    assert!(
+        app.has_launch_file(),
+        "the host's launch file, by its files"
+    );
+
+    // Go's program: from its source, under Delve on the host.
+    open(
+        &mut app,
+        "cmd/shop/main.go",
+        "go",
+        "package main\n\nfunc main() {\n}\n",
+    );
+    let session = drive(app.update(Message::Debug(DebugMsg::RunMain {
+        line: 3,
+        no_debug: false,
+    })));
+    assert_eq!(
+        asked(&mut rx),
+        Asked::Adapter(
+            "go".into(),
+            root.join("cmd/shop/main.go").to_string_lossy().into_owned()
+        )
+    );
+    session.abort();
 }
 
 /// What a remote task writes comes through its stream, line by line, and

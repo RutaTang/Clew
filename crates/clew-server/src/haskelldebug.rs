@@ -31,8 +31,11 @@ use tokio::sync::{Mutex, oneshot, watch};
 
 use crate::dapout::{Out, forward};
 
-/// GHCi's prompt while the adapter drives it: what ends each reply.
-const PROMPT: &str = "<<clew-ghci-ready>>";
+/// GHCi's prompt while the adapter drives it: what ends each reply. A line
+/// of its own: a program that set its output line-buffered (hspec does)
+/// left a prompt with no newline unwritten, in GHCi's buffer, until the
+/// next command — and the adapter waited for it for ever.
+const PROMPT: &str = "<<clew-ghci-ready>>\n";
 
 /// How long GHCi has to start and load the program.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(300);
@@ -226,7 +229,7 @@ impl Adapter {
         let mut command = clew_core::spawn::tokio_command(program_name);
         command
             .args(ghci_args)
-            .arg("-ignore-dot-ghci")
+            .arg(ignore_dot_ghci(program_name))
             .current_dir(&cwd)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -260,12 +263,16 @@ impl Adapter {
             stdin,
             stdout: BufReader::new(stdout),
         };
-        // Our own prompt, and stops on uncaught exceptions.
+        // Our own prompt, and stops on uncaught exceptions; no colours
+        // (cabal's GHCi has them), and no warning of modules its package
+        // does not list: the source folders put before it are what let
+        // breakpoints bind in the library's code.
         ghci.write(&format!(
-            ":set prompt \"{PROMPT}\"\n:set prompt-cont \"\"\n:set -fbreak-on-error\n"
+            ":set prompt \"{}\\n\"\n:set prompt-cont \"\"\n:set -fbreak-on-error\n:set -fdiagnostics-color=never -Wno-missing-home-modules\n",
+            PROMPT.trim_end()
         ))
         .await?;
-        for _ in 0..3 {
+        for _ in 0..4 {
             ghci.reply(LOAD_TIMEOUT).await?;
         }
         let dirs = source_dirs(&cwd);
@@ -377,6 +384,27 @@ impl Adapter {
             if !printed.is_empty() {
                 out.output("stdout", printed).await;
             }
+            // Stopped at the program's own exit — `exitWith`, a test
+            // runner's `exitFailure` — no error to stop at: it ends, with
+            // its code. It stopped at `<unknown>`, and then ended "0".
+            if stopped
+                .as_ref()
+                .is_some_and(|at| at.name == "<exception thrown>")
+            {
+                let named = ghci
+                    .command(
+                        "show (Unsafe.Coerce.unsafeCoerce _exception :: Control.Exception.SomeException)",
+                        COMMAND_TIMEOUT,
+                    )
+                    .await
+                    .unwrap_or_default();
+                if let Some(code) = exit_code_of(&named) {
+                    let _ = ghci.command(":continue", Duration::MAX).await;
+                    *stop.lock().await = None;
+                    out.terminated(Some(code)).await;
+                    return;
+                }
+            }
             match stopped {
                 Some(at) => {
                     let exception = at.name == "<exception thrown>";
@@ -390,7 +418,13 @@ impl Adapter {
                 }
                 None => {
                     *stop.lock().await = None;
-                    out.terminated(Some(0)).await;
+                    // Ended by an exception (`*** Exception: ExitFailure
+                    // 1`): its code, not 0.
+                    let code = match reply.rfind("*** Exception:") {
+                        Some(at) => exit_code_of(&reply[at..]).unwrap_or(1),
+                        None => 0,
+                    };
+                    out.terminated(Some(code)).await;
                 }
             }
         });
@@ -603,7 +637,7 @@ impl Ghci {
                 }
                 if said.ends_with(PROMPT.as_bytes()) {
                     said.truncate(said.len() - PROMPT.len());
-                    return Ok(String::from_utf8_lossy(&said).into_owned());
+                    return Ok(without_colours(&String::from_utf8_lossy(&said)));
                 }
             }
         };
@@ -815,6 +849,22 @@ fn is_identifier(text: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '\'' | '.'))
 }
 
+/// The exit code an `ExitCode` exception says (`ExitFailure 3`: 3,
+/// `ExitSuccess`: 0); none for another exception.
+fn exit_code_of(said: &str) -> Option<i32> {
+    if said.contains("ExitSuccess") {
+        return Some(0);
+    }
+    let rest = &said[said.find("ExitFailure")? + "ExitFailure".len()..];
+    let digits: String = rest
+        .trim_start()
+        .trim_start_matches('(')
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .collect();
+    digits.parse().ok()
+}
+
 /// A Haskell string literal for `text`, as `:set args` takes them.
 fn haskell_string(text: &str) -> String {
     format!("{text:?}")
@@ -853,9 +903,74 @@ fn source_dirs(root: &Path) -> Vec<PathBuf> {
     dirs
 }
 
+/// GHCi's words without a terminal's colours: under `cabal repl` it
+/// colours its history and its messages (`\x1b[1mspec\x1b[0m`), and the
+/// stack read them as part of each frame's name.
+fn without_colours(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            // Parameters, then the command's letter.
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// GHCi's `-ignore-dot-ghci`, as the program GHCi is started through
+/// takes it: cabal's `repl` and stack's `ghci` pass GHCi's own flags on
+/// (`--repl-options`, `--ghci-options`), and refused the flag itself
+/// ("unrecognized 'repl' option").
+fn ignore_dot_ghci(program: &str) -> &'static str {
+    let name = Path::new(program)
+        .file_stem()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match name.as_str() {
+        "cabal" => "--repl-options=-ignore-dot-ghci",
+        "stack" => "--ghci-options=-ignore-dot-ghci",
+        _ => "-ignore-dot-ghci",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GHCi's flag through cabal and stack, which pass it on.
+    #[test]
+    fn ghcis_flag_goes_through_cabal_and_stack() {
+        assert_eq!(
+            ignore_dot_ghci("/usr/bin/cabal"),
+            "--repl-options=-ignore-dot-ghci"
+        );
+        assert_eq!(ignore_dot_ghci("stack"), "--ghci-options=-ignore-dot-ghci");
+        assert_eq!(
+            ignore_dot_ghci("/opt/ghc/bin/ghci-9.4.7"),
+            "-ignore-dot-ghci"
+        );
+        assert_eq!(
+            without_colours("\x1b[1mspec:total\x1b[0m (test/CartSpec.hs:9:19-27)"),
+            "spec:total (test/CartSpec.hs:9:19-27)"
+        );
+    }
+
+    /// A program's exit, read off the `ExitCode` exception GHCi names.
+    #[test]
+    fn a_programs_exit_is_read_off_its_exception() {
+        assert_eq!(exit_code_of("\"ExitFailure 1\""), Some(1));
+        assert_eq!(exit_code_of("*** Exception: ExitFailure 3\n"), Some(3));
+        assert_eq!(exit_code_of("\"ExitSuccess\""), Some(0));
+        assert_eq!(exit_code_of("\"Prelude.head: empty list\""), None);
+    }
     use crate::dapout::testing::Client;
 
     #[test]

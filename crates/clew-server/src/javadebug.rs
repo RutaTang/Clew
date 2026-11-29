@@ -18,6 +18,7 @@
 //! elements along a path from it (`order.items[0].price`).
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -49,7 +50,15 @@ const MAX_CHILDREN: usize = 100;
 const MAX_PACKET: usize = 64 * 1024 * 1024;
 
 /// Classes stepping does not stop in.
-const NOT_STEPPED_INTO: &[&str] = &["java.*", "javax.*", "jdk.*", "sun.*", "com.sun.*"];
+const NOT_STEPPED_INTO: &[&str] = &[
+    "java.*",
+    "javax.*",
+    "jdk.*",
+    "sun.*",
+    "com.sun.*",
+    "kotlin.*",
+    "scala.*",
+];
 
 /// Run the adapter on this process's stdin/stdout.
 pub async fn run(java: PathBuf, javac: PathBuf) -> Result<(), String> {
@@ -70,6 +79,9 @@ where
         process: None,
         scratch: None,
         roots: Vec::new(),
+        project: None,
+        sources: std::sync::OnceLock::new(),
+        found: std::sync::Mutex::new(HashMap::new()),
         state: Arc::new(Mutex::new(State::default())),
     };
     let mut input = BufReader::new(input);
@@ -480,6 +492,22 @@ impl Jdwp {
         Ok(classes)
     }
 
+    /// Every class loaded, with its signature (`VirtualMachine.AllClasses`).
+    async fn all_classes(&self) -> Result<Vec<(u64, String)>, String> {
+        let reply = self.call(1, 3, self.data()).await?;
+        let mut r = self.reader(&reply);
+        let n = r.count()?;
+        let mut classes = Vec::new();
+        for _ in 0..n {
+            r.u8()?;
+            let class = r.reference()?;
+            let signature = r.string()?;
+            r.i32()?;
+            classes.push((class, signature));
+        }
+        Ok(classes)
+    }
+
     async fn signature(&self, class: u64) -> Result<String, String> {
         let reply = self.call(2, 1, self.data().reference(class)).await?;
         self.reader(&reply).string()
@@ -840,8 +868,11 @@ fn jdwp_error(code: u16) -> String {
 struct Wanted {
     id: u64,
     line: i32,
-    /// The JDWP request, once set.
-    request: Option<i32>,
+    /// Its JDWP requests: one on each class it is in, as each loads — a
+    /// class a build loads again in another class loader (Mill's tests,
+    /// to find them and then to run them) is another class, and the one
+    /// that ran had none.
+    requests: Vec<i32>,
 }
 
 /// What a `variablesReference` stands for.
@@ -858,10 +889,37 @@ enum VarRef {
     Object { object: u64, array: bool },
 }
 
+/// The classes a file's breakpoints are in: a Java file's class, its
+/// nested ones its own; a Kotlin or Scala file's, by its package and its
+/// name as their source file — `Cart.kt`'s `CartKt` and classes, its
+/// lambdas, Scala's objects (`Cart$`).
+#[derive(Debug, Clone, PartialEq)]
+enum InFile {
+    Class(String),
+    Source {
+        package: Option<String>,
+        file: String,
+    },
+}
+
+impl InFile {
+    /// Whether `class`, of `signature`, is one of the file's.
+    async fn holds(&self, vm: &Jdwp, class: u64, signature: &str) -> bool {
+        let name = class_name(signature);
+        match self {
+            InFile::Class(of) => name.split('$').next() == Some(of.as_str()),
+            InFile::Source { package, file } => {
+                name.rsplit_once('.').map(|(p, _)| p) == package.as_deref()
+                    && vm.source_file(class).await.is_ok_and(|f| f == *file)
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
-    /// Each source file's breakpoints, and the classes they are for.
-    breakpoints: HashMap<String, (String, Vec<Wanted>)>,
+    /// Each source file's breakpoints, and the classes they are in.
+    breakpoints: HashMap<String, (InFile, Vec<Wanted>)>,
     /// The DAP frame ids handed out since the program last stopped: each
     /// frame's thread, depth and location.
     frames: Vec<(u64, usize, Location)>,
@@ -884,6 +942,13 @@ struct Adapter {
     scratch: Option<PathBuf>,
     /// Where source files are, by their package's path.
     roots: Vec<PathBuf>,
+    /// The folder the session runs in, whose source files a class's
+    /// file is looked for among where the roots do not have it.
+    project: Option<PathBuf>,
+    /// Those files by name, walked once when first wanted.
+    sources: std::sync::OnceLock<HashMap<String, Vec<PathBuf>>>,
+    /// Each class's file found there, by its package and file name.
+    found: std::sync::Mutex<HashMap<(String, String), Option<PathBuf>>>,
     state: Arc<Mutex<State>>,
 }
 
@@ -988,6 +1053,13 @@ impl Adapter {
                     .and_then(|p| p.parent().map(Path::to_path_buf))
             })
             .unwrap_or_else(|| PathBuf::from("."));
+        // A build that starts the JVM under the agent — a test debugged
+        // through Gradle, Maven or sbt: run, its output the session's, and
+        // the JVM it starts attached to.
+        if let Some(command) = args["command"].as_array() {
+            let port = args["port"].as_u64().and_then(|p| u16::try_from(p).ok());
+            return self.launch_build(command, &args["env"], port, &cwd).await;
+        }
         let mut classpath: Vec<PathBuf> = args["classPaths"]
             .as_array()
             .map(|a| {
@@ -998,6 +1070,7 @@ impl Adapter {
             .unwrap_or_default();
         classpath.extend(build_outputs(&cwd));
         self.roots = source_roots(&cwd);
+        self.project = Some(cwd.clone());
         let main = match (args["mainClass"].as_str(), &program) {
             (Some(main), _) => main.to_string(),
             (None, Some(program)) if program.extension().is_some_and(|e| e == "java") => {
@@ -1060,7 +1133,124 @@ impl Adapter {
         if let Some(stderr) = child.stderr.take() {
             tokio::spawn(forward(Box::new(stderr), "stderr", self.out.clone()));
         }
-        let (exit_tx, mut exited) = watch::channel(None);
+        let mut exited = self.watch_exit(child);
+        // The agent says where it listens, on stdout, before the program
+        // prints anything; the rest is the program's.
+        let mut stdout = BufReader::new(stdout);
+        let port = tokio::select! {
+            found = tokio::time::timeout(START_TIMEOUT, listening_port(&mut stdout)) => match found {
+                Ok(Ok(port)) => port,
+                Ok(Err(e)) => return Err(e),
+                Err(_) => return Err("the JVM did not say where its debugger listens".into()),
+            },
+            _ = exited.wait_for(Option::is_some) => {
+                return Err("the JVM exited before its debugger started. See its output".into());
+            }
+        };
+        tokio::spawn(forward(Box::new(stdout), "stdout", self.out.clone()));
+        self.attach(port).await
+    }
+
+    /// Run `command`, a build whose JVM starts under the agent, in `cwd`:
+    /// its output is the session's, as it goes, and the first JVM that says
+    /// where its agent listens is the one debugged. The session ends with
+    /// the build, as its run would.
+    async fn launch_build(
+        &mut self,
+        command: &[Value],
+        env: &Value,
+        port: Option<u16>,
+        cwd: &Path,
+    ) -> Result<(), String> {
+        let words: Vec<String> = command
+            .iter()
+            .filter_map(|w| w.as_str().map(str::to_string))
+            .collect();
+        let (program, rest) = words.split_first().ok_or("the build to run is empty")?;
+        self.roots = source_roots(cwd);
+        self.project = Some(cwd.to_path_buf());
+        // Its variables: `JAVA_OPTS` for a JVM a script starts (kotlinc's).
+        let vars: Vec<(String, String)> = env
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+            .collect();
+        // As a shell runs it: a launcher with no `#!` line (Mill's own
+        // `./mill`) runs through `sh`.
+        let spawn = |program: &OsStr, words: Vec<&OsStr>| {
+            clew_core::spawn::tokio_command(program)
+                .args(words)
+                .envs(vars.clone())
+                .current_dir(cwd)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+        };
+        let rest_os: Vec<&OsStr> = rest.iter().map(OsStr::new).collect();
+        let mut child = match spawn(OsStr::new(program), rest_os.clone()) {
+            #[cfg(unix)]
+            Err(e) if e.raw_os_error() == Some(8) => {
+                let mut words = vec![OsStr::new(program)];
+                words.extend(rest_os);
+                spawn(OsStr::new("sh"), words)
+            }
+            other => other,
+        }
+        .map_err(|e| format!("cannot run {}: {e}", program))?;
+        let (port_tx, mut ports) = tokio::sync::mpsc::unbounded_channel::<u16>();
+        if let Some(stdout) = child.stdout.take() {
+            tokio::spawn(watch_lines(
+                Box::new(stdout),
+                "stdout",
+                self.out.clone(),
+                port_tx.clone(),
+            ));
+        }
+        if let Some(stderr) = child.stderr.take() {
+            // A build tool's stderr is its progress as often as its errors
+            // (scala-cli's downloads, Gradle's warnings): in the run's own
+            // colour, as a task's is — the run's end says how it went.
+            tokio::spawn(watch_lines(
+                Box::new(stderr),
+                "stdout",
+                self.out.clone(),
+                port_tx,
+            ));
+        }
+        let mut exited = self.watch_exit(child);
+        // Given the port its agent listens on (Maven's Surefire says
+        // nothing of it): attached to as soon as it listens — as long as
+        // the build takes to start it, compiling first.
+        if let Some(port) = port {
+            loop {
+                if self.attach(port).await.is_ok() {
+                    return Ok(());
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+                    _ = exited.wait_for(Option::is_some) => {
+                        return Err("The build ended before its JVM started under the debugger. See its output.".into());
+                    }
+                }
+            }
+        }
+        // As long as the build takes to start it: compiling comes first.
+        let port = tokio::select! {
+            Some(port) = ports.recv() => port,
+            _ = exited.wait_for(Option::is_some) => {
+                return Err("The build ended before its JVM started under the debugger. See its output.".into());
+            }
+        };
+        self.attach(port).await
+    }
+
+    /// Watch the process the session runs: its end is the session's, and
+    /// the session's end kills it.
+    fn watch_exit(&mut self, mut child: tokio::process::Child) -> watch::Receiver<Option<i32>> {
+        let (exit_tx, exited) = watch::channel(None);
         let (kill, killed) = oneshot::channel::<()>();
         let out = self.out.clone();
         tokio::spawn(async move {
@@ -1079,20 +1269,11 @@ impl Adapter {
             exited: exited.clone(),
             kill: Some(kill),
         });
-        // The agent says where it listens, on stdout, before the program
-        // prints anything; the rest is the program's.
-        let mut stdout = BufReader::new(stdout);
-        let port = tokio::select! {
-            found = tokio::time::timeout(START_TIMEOUT, listening_port(&mut stdout)) => match found {
-                Ok(Ok(port)) => port,
-                Ok(Err(e)) => return Err(e),
-                Err(_) => return Err("the JVM did not say where its debugger listens".into()),
-            },
-            _ = exited.wait_for(Option::is_some) => {
-                return Err("the JVM exited before its debugger started. See its output".into());
-            }
-        };
-        tokio::spawn(forward(Box::new(stdout), "stdout", self.out.clone()));
+        exited
+    }
+
+    /// Connect to the JVM's agent at `port`, and read its events.
+    async fn attach(&mut self, port: u16) -> Result<(), String> {
         let (events_tx, events) = tokio::sync::mpsc::unbounded_channel();
         let vm = Jdwp::connect(
             std::net::SocketAddr::from(([127, 0, 0, 1], port)),
@@ -1162,20 +1343,31 @@ impl Adapter {
             })
             .unwrap_or_default();
         let vm = self.vm()?;
-        let class = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|source| {
-                let stem = Path::new(&path).file_stem()?.to_string_lossy().into_owned();
-                Some(match package_of(&source) {
+        let source = std::fs::read_to_string(&path).map_err(|_| "not a source file")?;
+        let file = Path::new(&path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or("not a source file")?;
+        let in_file = match Path::new(&path).extension().is_some_and(|e| e == "java") {
+            true => {
+                let stem = Path::new(&path)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                InFile::Class(match package_of(&source) {
                     Some(package) => format!("{package}.{stem}"),
                     None => stem,
                 })
-            })
-            .ok_or("not a Java source file")?;
+            }
+            false => InFile::Source {
+                package: package_of(&source),
+                file,
+            },
+        };
         let mut state = self.state.lock().await;
         if let Some((_, old)) = state.breakpoints.remove(&path) {
             for wanted in old {
-                if let Some(request) = wanted.request {
+                for request in wanted.requests {
                     let _ = vm.clear(2, request).await;
                 }
             }
@@ -1185,33 +1377,56 @@ impl Adapter {
             .map(|&line| Wanted {
                 id: NEXT_BREAKPOINT.fetch_add(1, Ordering::Relaxed),
                 line,
-                request: None,
+                requests: Vec::new(),
             })
             .collect();
-        // The class and its nested ones, loaded now…
-        let signature = format!("L{};", class.replace('.', "/"));
-        for loaded in vm
-            .classes_by_signature(&signature)
-            .await
-            .unwrap_or_default()
-        {
-            place(&vm, loaded, &mut wanted).await;
-        }
-        // …and when they load.
-        for pattern in [class.clone(), format!("{class}$*")] {
-            let _ = vm.request(8, vec![vm.data().u8(5).string(&pattern)]).await;
+        match &in_file {
+            InFile::Class(class) => {
+                // The class and its nested ones, loaded now…
+                let signature = format!("L{};", class.replace('.', "/"));
+                for loaded in vm
+                    .classes_by_signature(&signature)
+                    .await
+                    .unwrap_or_default()
+                {
+                    place(&vm, loaded, &mut wanted).await;
+                }
+                // …and when they load.
+                for pattern in [class.clone(), format!("{class}$*")] {
+                    let _ = vm.request(8, vec![vm.data().u8(5).string(&pattern)]).await;
+                }
+            }
+            InFile::Source { package, file } => {
+                // The file's classes loaded now, found in its package by
+                // their source file…
+                let prefix = package
+                    .as_deref()
+                    .map(|p| format!("L{}/", p.replace('.', "/")))
+                    .unwrap_or_else(|| "L".into());
+                for (loaded, signature) in vm.all_classes().await.unwrap_or_default() {
+                    let in_package = signature
+                        .strip_prefix(&prefix)
+                        .is_some_and(|rest| !rest.contains('/'));
+                    if in_package && in_file.holds(&vm, loaded, &signature).await {
+                        place(&vm, loaded, &mut wanted).await;
+                    }
+                }
+                // …and those that load, by their source file's name
+                // (`SourceNameMatch`), their package checked as they do.
+                let _ = vm.request(8, vec![vm.data().u8(12).string(file)]).await;
+            }
         }
         let answers: Vec<Value> = wanted
             .iter()
-            .map(|w| match w.request {
-                Some(_) => json!({ "id": w.id, "verified": true, "line": w.line }),
-                None => json!({
+            .map(|w| match w.requests.is_empty() {
+                false => json!({ "id": w.id, "verified": true, "line": w.line }),
+                true => json!({
                     "id": w.id, "verified": false, "line": w.line,
                     "message": "set when its class loads",
                 }),
             })
             .collect();
-        state.breakpoints.insert(path, (class, wanted));
+        state.breakpoints.insert(path, (in_file, wanted));
         Ok(json!({ "breakpoints": answers }))
     }
 
@@ -1272,7 +1487,7 @@ impl Adapter {
                 .unwrap_or(0);
             let mut frame = json!({
                 "id": id,
-                "name": format!("{}.{method}", class.rsplit('.').next().unwrap_or(&class)),
+                "name": frame_name(&class, &method),
                 "line": line,
                 "column": 1,
             });
@@ -1284,6 +1499,15 @@ impl Adapter {
             } else {
                 frame["presentationHint"] = json!("subtle");
             }
+            // Code with no line of its own (Scala's static forwarder to an
+            // object's `main`): the compiler's, not the reader's — no place
+            // in the file to show (it read `Main.scala:0`).
+            if line == 0
+                && let Some(frame) = frame.as_object_mut()
+            {
+                frame.remove("source");
+                frame.insert("presentationHint".into(), json!("subtle"));
+            }
             shown.push(frame);
         }
         Ok(json!({ "totalFrames": shown.len(), "stackFrames": shown }))
@@ -1294,14 +1518,56 @@ impl Adapter {
     async fn source_of(&self, vm: &Jdwp, class: u64, signature: &str) -> Option<PathBuf> {
         let file = vm.source_file(class).await.ok()?;
         let name = class_name(signature);
-        let package = name.rsplit_once('.').map(|(p, _)| p.replace('.', "/"));
-        self.roots.iter().find_map(|root| {
-            let path = match &package {
-                Some(package) => root.join(package).join(&file),
+        let package = name.rsplit_once('.').map(|(p, _)| p.to_string());
+        let folder = package.as_ref().map(|p| p.replace('.', "/"));
+        let rooted = self.roots.iter().find_map(|root| {
+            let path = match &folder {
+                Some(folder) => root.join(folder).join(&file),
                 None => root.join(&file),
             };
             path.is_file().then_some(path)
-        })
+        });
+        if rooted.is_some() {
+            return rooted;
+        }
+        // A module in a folder of its own (`core/src/main/scala`, Mill's
+        // `foo/src`), or a file not in its package's folder (Kotlin's,
+        // Scala's): the project's file of that name declaring that
+        // package — the files breakpoints are in first.
+        let key = (package.clone().unwrap_or_default(), file.clone());
+        if let Some(known) = self.found.lock().ok()?.get(&key) {
+            return known.clone();
+        }
+        let mut candidates: Vec<PathBuf> = {
+            let state = self.state.lock().await;
+            state
+                .breakpoints
+                .keys()
+                .map(PathBuf::from)
+                .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == file))
+                .collect()
+        };
+        if let Some(project) = &self.project {
+            let named = self
+                .sources
+                .get_or_init(|| sources_by_name(project))
+                .get(&file);
+            candidates.extend(named.into_iter().flatten().cloned());
+        }
+        let in_folder = |p: &PathBuf| match &folder {
+            Some(folder) => p.parent().is_some_and(|d| d.ends_with(folder)),
+            None => true,
+        };
+        let path = candidates
+            .into_iter()
+            .filter(|p| {
+                std::fs::read_to_string(p).is_ok_and(|source| package_of(&source) == package)
+            })
+            .min_by_key(|p| (!in_folder(p), p.components().count()));
+        if let Ok(mut found) = self.found.lock() {
+            found.insert(key, path.clone());
+        }
+        path
     }
 
     async fn scopes(&self, args: &Value) -> Result<Value, String> {
@@ -1428,7 +1694,7 @@ async fn place(vm: &Jdwp, class: u64, wanted: &mut [Wanted]) -> Vec<u64> {
             tables.push((*method, table));
         }
     }
-    for w in wanted.iter_mut().filter(|w| w.request.is_none()) {
+    for w in wanted.iter_mut() {
         let at = tables.iter().find_map(|(method, table)| {
             table
                 .iter()
@@ -1448,8 +1714,11 @@ async fn place(vm: &Jdwp, class: u64, wanted: &mut [Wanted]) -> Vec<u64> {
                 .request(2, vec![vm.data().u8(7).location(location)])
                 .await
             {
-                w.request = Some(request);
-                placed.push(w.id);
+                // Said verified once: on its first class.
+                if w.requests.is_empty() {
+                    placed.push(w.id);
+                }
+                w.requests.push(request);
             }
         }
     }
@@ -1477,11 +1746,9 @@ async fn event_loop(
                     started.store(true, Ordering::SeqCst);
                 }
                 Event::ClassPrepared { class, signature } => {
-                    let name = class_name(&signature);
-                    let outer = name.split('$').next().unwrap_or(&name).to_string();
                     let mut state = state.lock().await;
-                    for (for_class, wanted) in state.breakpoints.values_mut() {
-                        if *for_class != outer {
+                    for (in_file, wanted) in state.breakpoints.values_mut() {
+                        if !in_file.holds(&vm, class, &signature).await {
                             continue;
                         }
                         for id in place(&vm, class, wanted).await {
@@ -1545,6 +1812,10 @@ async fn locals(
             location.index >= *start && location.index < start + u64::from(*length)
         })
         .map(|(_, _, name, signature, slot)| (name, slot, signature.as_bytes()[0]))
+        // `this` is read as the frame's own, below: a class compiled with
+        // its local variables (Gradle's and Maven's are) lists it too, and
+        // it was shown twice.
+        .filter(|(name, ..)| name != "this")
         .collect();
     let mut named = Vec::new();
     if let Ok(this) = vm.this_object(thread, frame).await
@@ -1632,9 +1903,132 @@ async fn element_of(vm: &Jdwp, value: JValue, index: usize) -> Result<JValue, St
         .ok_or_else(|| "no such element".to_string())
 }
 
-/// A value as shown: a primitive as Java writes it, a string quoted, an
-/// object by its class.
+/// A value as shown: a primitive as Java writes it, a string quoted, a
+/// boxed number by its value, a Scala `List` or `Option` by what it holds
+/// (`List(2, 3)`, `Some(4)`: read off its fields, nothing called), any
+/// other object by its class — with its `size`, where it keeps one.
 async fn display(vm: &Jdwp, value: JValue) -> String {
+    if matches!(value.tag, b'L') && value.bits != 0 {
+        let class = vm.object_class(value.bits).await.unwrap_or(0);
+        let name = class_name(&vm.signature(class).await.unwrap_or_default());
+        match name.as_str() {
+            "scala.collection.immutable.Nil$" => return "List()".into(),
+            "scala.None$" => return "None".into(),
+            "scala.collection.immutable.$colon$colon" => {
+                let mut items = Vec::new();
+                let mut cell = value.bits;
+                while items.len() < LIST_SHOWN {
+                    let (Some(head), Some(next)) = (
+                        own_field(vm, cell, "head").await,
+                        own_field(vm, cell, "next").await,
+                    ) else {
+                        break;
+                    };
+                    items.push(display_one(vm, head).await);
+                    let next_class = vm.object_class(next.bits).await.unwrap_or(0);
+                    let next_name = class_name(&vm.signature(next_class).await.unwrap_or_default());
+                    if next.bits == 0 || next_name != "scala.collection.immutable.$colon$colon" {
+                        return format!("List({})", items.join(", "));
+                    }
+                    cell = next.bits;
+                }
+                return format!("List({}, …)", items.join(", "));
+            }
+            "scala.Some" => {
+                if let Some(inner) = own_field(vm, value.bits, "value").await {
+                    return format!("Some({})", display_one(vm, inner).await);
+                }
+            }
+            // Java's and Kotlin's lists by what they hold, as `toString`
+            // writes them: `ArrayList`'s first `size` of its array,
+            // `Arrays.asList`'s (Kotlin's `listOf`) array, `List.of`'s.
+            "java.util.ArrayList" => {
+                if let (Some(data), Some(size)) = (
+                    own_field(vm, value.bits, "elementData").await,
+                    own_field(vm, value.bits, "size").await,
+                ) {
+                    let size = (size.bits as u32 as i32).max(0) as usize;
+                    return array_text(vm, data, Some(size)).await;
+                }
+            }
+            "java.util.Arrays$ArrayList" => {
+                if let Some(data) = own_field(vm, value.bits, "a").await {
+                    return array_text(vm, data, None).await;
+                }
+            }
+            "java.util.ImmutableCollections$ListN" => {
+                if let Some(data) = own_field(vm, value.bits, "elements").await {
+                    return array_text(vm, data, None).await;
+                }
+            }
+            "java.util.Collections$SingletonList" => {
+                if let Some(only) = own_field(vm, value.bits, "element").await {
+                    return format!("[{}]", display_one(vm, only).await);
+                }
+            }
+            "java.util.Collections$EmptyList" | "kotlin.collections.EmptyList" => {
+                return "[]".into();
+            }
+            _ => {}
+        }
+    }
+    // A short array with what it holds: `int[3] [3, 4, 5]`.
+    if value.tag == b'[' && value.bits != 0 {
+        let shown = display_one(vm, value).await;
+        let length = vm.array_length(value.bits).await.unwrap_or(0);
+        if length <= LIST_SHOWN {
+            return format!("{shown} {}", array_text(vm, value, None).await);
+        }
+        return shown;
+    }
+    display_one(vm, value).await
+}
+
+/// An array's elements (its first `size`, a list's), as `toString` writes
+/// a list: `[3, 4, 5]`, cut after [`LIST_SHOWN`].
+async fn array_text(vm: &Jdwp, array: JValue, size: Option<usize>) -> String {
+    if array.bits == 0 {
+        return "[]".into();
+    }
+    let length = vm.array_length(array.bits).await.unwrap_or(0);
+    let length = size.map_or(length, |s| s.min(length));
+    let shown = length.min(LIST_SHOWN);
+    let values = vm
+        .array_values(array.bits, 0, shown)
+        .await
+        .unwrap_or_default();
+    let mut items = Vec::with_capacity(values.len());
+    for v in values {
+        items.push(display_one(vm, v).await);
+    }
+    match length > shown {
+        true => format!("[{}, …]", items.join(", ")),
+        false => format!("[{}]", items.join(", ")),
+    }
+}
+
+/// The most of a Scala `List` shown.
+const LIST_SHOWN: usize = 20;
+
+/// The value of an object's own field, by its name.
+async fn own_field(vm: &Jdwp, object: u64, name: &str) -> Option<JValue> {
+    let class = vm.object_class(object).await.ok()?;
+    let field = vm
+        .fields(class)
+        .await
+        .ok()?
+        .into_iter()
+        .find(|f| f.1 == name && f.3 & 0x0008 == 0)?;
+    vm.object_values(object, &[field.0])
+        .await
+        .ok()?
+        .into_iter()
+        .next()
+}
+
+/// [`display`] without looking inside a collection: what a list's
+/// elements are shown as.
+async fn display_one(vm: &Jdwp, value: JValue) -> String {
     match value.tag {
         b'Z' => (value.bits != 0).to_string(),
         b'B' => (value.bits as u8 as i8).to_string(),
@@ -1663,13 +2057,114 @@ async fn display(vm: &Jdwp, value: JValue) -> String {
             let class = vm.object_class(value.bits).await.unwrap_or(0);
             let signature = vm.signature(class).await.unwrap_or_default();
             let name = class_name(&signature);
-            format!(
-                "{}@{:x}",
-                name.rsplit('.').next().unwrap_or(&name),
-                value.bits
-            )
+            // A boxed number (a Kotlin `List<Int>`'s, a Scala `List[Int]`'s)
+            // by its value.
+            if BOXES.contains(&name.as_str())
+                && let Some(inner) = own_field(vm, value.bits, "value").await
+            {
+                return Box::pin(display_one(vm, inner)).await;
+            }
+            let size = match own_field(vm, value.bits, "size").await {
+                Some(size) if size.tag == b'I' => format!(" size={}", size.bits as u32 as i32),
+                _ => String::new(),
+            };
+            format!("{}@{:x}{size}", readable(&name), value.bits)
         }
     }
+}
+
+/// The boxes of Java's primitives.
+const BOXES: [&str; 8] = [
+    "java.lang.Integer",
+    "java.lang.Long",
+    "java.lang.Short",
+    "java.lang.Byte",
+    "java.lang.Double",
+    "java.lang.Float",
+    "java.lang.Boolean",
+    "java.lang.Character",
+];
+
+/// A class's name as its source writes it: its simple name, Scala's
+/// encoded operators read back (`$colon$colon` as `::`) and an object's
+/// class (`Cart$`) as the object.
+fn readable(class: &str) -> String {
+    // A lambda's hidden class (`shop.CartSuite$$Lambda/0x7fa2…`): the
+    // class it was written in.
+    if let Some(at) = class.find("$$Lambda") {
+        return format!("{} (lambda)", readable(&class[..at]));
+    }
+    // Any other hidden class (`LambdaForm$MH/0x7fda…`): by its class, not
+    // its address.
+    let class = match class.rsplit_once('.') {
+        Some((head, last)) if last.starts_with("0x") => head,
+        _ => class,
+    };
+    let simple = class.rsplit('.').next().unwrap_or(class);
+    let decoded = decode_operators(simple);
+    match decoded.strip_suffix('$') {
+        Some(object) if !object.is_empty() => object.to_string(),
+        _ => decoded,
+    }
+}
+
+/// A frame's name as its source writes the method: `Cart.total`; a Scala
+/// 3 file's top-level definition (in its `Cart$package` class) by its own
+/// name, `shop`.
+fn frame_name(class: &str, method: &str) -> String {
+    let method = decode_operators(method);
+    match readable(class).ends_with("$package") {
+        true => method,
+        false => format!("{}.{method}", readable(class)),
+    }
+}
+
+/// Scala's encoded operator characters read back: `$colon` as `:`,
+/// `$plus` as `+`, … (what `scala.reflect.NameTransformer` writes).
+fn decode_operators(name: &str) -> String {
+    const OPS: [(&str, &str); 18] = [
+        ("$colon", ":"),
+        ("$plus", "+"),
+        ("$minus", "-"),
+        ("$times", "*"),
+        ("$div", "/"),
+        ("$eq", "="),
+        ("$less", "<"),
+        ("$greater", ">"),
+        ("$bang", "!"),
+        ("$amp", "&"),
+        ("$bar", "|"),
+        ("$up", "^"),
+        ("$percent", "%"),
+        ("$tilde", "~"),
+        ("$qmark", "?"),
+        ("$hash", "#"),
+        ("$at", "@"),
+        ("$bslash", "\\"),
+    ];
+    if !name.contains('$') {
+        return name.to_string();
+    }
+    let mut out = String::new();
+    let mut rest = name;
+    'outer: while !rest.is_empty() {
+        if rest.starts_with('$') {
+            for (code, op) in OPS {
+                // Whole codes only: `$up` is not `$update`'s start.
+                if let Some(after) = rest.strip_prefix(code)
+                    && !after.starts_with(|c: char| c.is_ascii_lowercase())
+                {
+                    out.push_str(op);
+                    rest = after;
+                    continue 'outer;
+                }
+            }
+        }
+        let c = rest.chars().next().unwrap_or_default();
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
 }
 
 /// A floating value as Java writes one: `3.0`, `NaN`, `Infinity`.
@@ -2698,21 +3193,36 @@ fn parameter_types(signature: &str) -> Vec<String> {
 
 /// The package a Java source declares.
 fn package_of(source: &str) -> Option<String> {
+    // A byte-order mark before `package` is no part of the line.
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    // Scala's packages may be chained (`package acme` then `package
+    // shop`): acme.shop.
+    let mut parts: Vec<String> = Vec::new();
     for line in source.lines() {
         let line = line.trim();
-        if let Some(rest) = line.strip_prefix("package ") {
+        if let Some(rest) = line
+            .strip_prefix("package ")
+            .filter(|r| !r.starts_with("object "))
+        {
             let name: String = rest
                 .chars()
                 .take_while(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '$'))
                 .collect();
-            return (!name.is_empty()).then_some(name);
+            if !name.is_empty() {
+                parts.push(name);
+            }
+            continue;
         }
-        if line.starts_with("import ") || line.starts_with("public ") || line.starts_with("class ")
-        {
-            return None;
+        let code = !line.is_empty()
+            && !line.starts_with("//")
+            && !line.starts_with("/*")
+            && !line.starts_with('*')
+            && !line.starts_with('@');
+        if code {
+            break;
         }
     }
-    None
+    (!parts.is_empty()).then(|| parts.join("."))
 }
 
 /// The directory a source file's package path starts at.
@@ -2732,13 +3242,67 @@ fn source_roots(root: &Path) -> Vec<PathBuf> {
         "src/main/java",
         "src/test/java",
         "src/main/kotlin",
+        "src/test/kotlin",
+        "src/main/scala",
+        "src/test/scala",
         "src",
         ".",
     ]
     .iter()
-    .map(|r| root.join(r))
+    // The folder itself as it is: `root/.` made `root/./hello.kts` of a
+    // frame's file, which is not the path the editor has open.
+    .map(|r| match *r {
+        "." => root.to_path_buf(),
+        r => root.join(r),
+    })
     .filter(|r| r.is_dir())
     .collect()
+}
+
+/// The JVM source files under `root` by their names (`Cart.scala`), for a
+/// class's file that is not under a standard source root. Hidden folders,
+/// dependencies' and builds' output are passed by, and the walk stops at a
+/// bound in a project too large to walk whole.
+fn sources_by_name(root: &Path) -> HashMap<String, Vec<PathBuf>> {
+    const MOST_ENTRIES: usize = 100_000;
+    let mut named: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    let mut seen = 0;
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > MOST_ENTRIES {
+                return named;
+            }
+            let path = entry.path();
+            let name = entry.file_name();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                let passed = name.to_string_lossy().starts_with('.')
+                    || clew_core::fs_scan::is_noise_dir(&name)
+                    || clew_core::fs_scan::is_build_output_dir(&path);
+                if !passed {
+                    folders.push(path);
+                }
+            } else if kind.is_file()
+                && path
+                    .extension()
+                    .and_then(OsStr::to_str)
+                    .is_some_and(|e| matches!(e, "java" | "kt" | "kts" | "scala" | "groovy"))
+            {
+                named
+                    .entry(name.to_string_lossy().into_owned())
+                    .or_default()
+                    .push(path);
+            }
+        }
+    }
+    named
 }
 
 /// A build's class output: Maven's `target/classes`, Gradle's
@@ -2755,6 +3319,102 @@ fn build_outputs(root: &Path) -> Vec<PathBuf> {
     .map(|r| root.join(r))
     .filter(|r| r.is_dir())
     .collect()
+}
+
+/// A build's output, line by line, as the session's output — but for the
+/// agent's line (`Listening for transport dt_socket at address: 34567`),
+/// whose port is sent to `ports`.
+async fn watch_lines(
+    stream: Box<dyn AsyncRead + Unpin + Send>,
+    category: &'static str,
+    out: Out,
+    ports: tokio::sync::mpsc::UnboundedSender<u16>,
+) {
+    let mut lines = BufReader::new(stream);
+    let mut line = String::new();
+    let mut echoing_set = SbtSetEcho::default();
+    loop {
+        line.clear();
+        match lines.read_line(&mut line).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        if line.contains("Listening for transport dt_socket")
+            && let Some(port) = agent_port(&line)
+        {
+            let _ = ports.send(port);
+            continue;
+        }
+        // Each JVM the build starts says which options it picked up from
+        // the environment: the JVM's notice, not the build's or the tests'.
+        if is_jvm_options_notice(&line) {
+            continue;
+        }
+        // sbt's answer to the `set`s Clew gave it (the forked JVM, the
+        // agent on it): words of Clew's doing, not the build's.
+        if echoing_set.take_line(&line) {
+            continue;
+        }
+        out.output(category, line.clone()).await;
+    }
+}
+
+/// sbt's lines answering a `set ThisBuild / … ` Clew gave it: from its
+/// `Defining ThisBuild / …` to the project it sets again.
+#[derive(Default)]
+struct SbtSetEcho {
+    within: bool,
+}
+
+impl SbtSetEcho {
+    /// Whether `line` is one of them.
+    fn take_line(&mut self, line: &str) -> bool {
+        let text = line.trim_end();
+        let said = text.strip_prefix("[info] ").unwrap_or(text).trim_start();
+        if said.starts_with("Defining ThisBuild / ") {
+            self.within = true;
+            return true;
+        }
+        if !self.within {
+            return false;
+        }
+        let echo = said.starts_with("The new value will be used by")
+            || said.starts_with("Run `last` for details.")
+            || said.starts_with("Reapplying settings...")
+            || said.starts_with("set current project to ");
+        if said.starts_with("set current project to ") {
+            self.within = false;
+        }
+        if !echo {
+            self.within = false;
+        }
+        echo
+    }
+}
+
+/// The JVM's notice of the options it took from the environment
+/// (`Picked up JAVA_TOOL_OPTIONS: …`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`).
+fn is_jvm_options_notice(line: &str) -> bool {
+    // sbt relays a forked JVM's words under its own label (`[error] `).
+    let line = line.trim_start();
+    let line = line
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once("] "))
+        .filter(|(label, _)| label.len() <= 12 && !label.contains(' '))
+        .map_or(line, |(_, said)| said);
+    ["JAVA_TOOL_OPTIONS:", "_JAVA_OPTIONS:", "JDK_JAVA_OPTIONS:"]
+        .iter()
+        .any(|v| {
+            line.strip_prefix("Picked up ")
+                .is_some_and(|r| r.starts_with(v))
+        })
+}
+
+/// The port in the agent's `… at address: 127.0.0.1:34567` line.
+fn agent_port(line: &str) -> Option<u16> {
+    let at = line.find("at address:")?;
+    let address = line[at + "at address:".len()..].trim();
+    address.rsplit(':').next().unwrap_or(address).parse().ok()
 }
 
 /// The port in `Listening for transport dt_socket at address: 34567`, the
@@ -2818,13 +3478,121 @@ mod tests {
     use crate::dapout::testing::Client;
 
     #[test]
+    fn a_modules_sources_are_found_by_name_past_builds_output() {
+        let dir = clew_core::testutil::TempDir::new("java-sources-by-name");
+        let write = |rel: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "package shop\n").unwrap();
+        };
+        write("build.mill");
+        write("foo/src/Cart.scala");
+        write("core/src/main/scala/shop/Cart.scala");
+        write("app/src/main/java/shop/Main.java");
+        // Mill's output, a dependency's folder and a hidden one: passed by.
+        write("out/foo/compile.dest/Cart.scala");
+        write("target/streams/Cart.scala");
+        write(".bsp/Cart.scala");
+        write("foo/src/notes.txt");
+        let named = sources_by_name(dir.path());
+        let mut carts: Vec<String> = named["Cart.scala"]
+            .iter()
+            .map(|p| {
+                p.strip_prefix(dir.path())
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        carts.sort();
+        assert_eq!(
+            carts,
+            ["core/src/main/scala/shop/Cart.scala", "foo/src/Cart.scala"]
+        );
+        assert_eq!(named["Main.java"].len(), 1);
+        assert!(!named.contains_key("notes.txt"));
+    }
+
+    #[test]
     fn signatures_paths_and_lines_are_read() {
         assert_eq!(class_name("Ldemo/Main$Cart;"), "demo.Main$Cart");
         assert_eq!(type_name("[I"), "int[]");
         assert_eq!(type_name("Ljava/lang/String;"), "String");
+        assert_eq!(readable("scala.collection.immutable.$colon$colon"), "::");
+        assert_eq!(readable("shop.Cart$"), "Cart");
+        assert_eq!(readable("demo.Main$Cart"), "Main$Cart");
+        assert_eq!(
+            readable("shop.CartSuite$$Lambda.0x00007fa2000c8a10"),
+            "CartSuite (lambda)"
+        );
+        assert_eq!(
+            readable("java.lang.invoke.LambdaForm$MH.0x00007fdaa80c4800"),
+            "LambdaForm$MH"
+        );
+        let mut echo = SbtSetEcho::default();
+        let said = [
+            "[info] welcome to sbt 1.10.7 (Ubuntu Java 21)",
+            "[info] Defining ThisBuild / Test / fork",
+            "[info] The new value will be used by Test / fork, Test / runner and 3 others.",
+            "[info] \tRun `last` for details.",
+            "[info] Reapplying settings...",
+            "[info] set current project to sbtp (in build file:/p/)",
+            "shop.CartSuite:",
+        ];
+        let kept: Vec<&str> = said.into_iter().filter(|l| !echo.take_line(l)).collect();
+        assert_eq!(
+            kept,
+            [
+                "[info] welcome to sbt 1.10.7 (Ubuntu Java 21)",
+                "shop.CartSuite:"
+            ]
+        );
+        assert_eq!(decode_operators("$plus$colon"), "+:");
+        assert_eq!(frame_name("Cart$package$", "shop"), "shop");
+        assert_eq!(frame_name("shop.Cart$", "total"), "Cart.total");
+        assert_eq!(decode_operators("$anonfun$total$1"), "$anonfun$total$1");
+        assert_eq!(decode_operators("$update"), "$update");
         assert_eq!(line_at(&[(0, 10), (4, 11), (9, 12)], 6), Some(11));
         assert_eq!(line_at(&[(3, 10)], 1), None);
         assert_eq!(package_of("import java.util.List;\nclass A {}"), None);
+        assert_eq!(
+            package_of("package demo.shop;\nclass A {}").as_deref(),
+            Some("demo.shop")
+        );
+        // Kotlin's, after a file annotation; Scala's, chained; a package
+        // object is no package clause.
+        assert_eq!(
+            package_of("@file:JvmName(\"Carts\")\n\npackage acme.cart\n\nfun add() = 1\n")
+                .as_deref(),
+            Some("acme.cart")
+        );
+        assert_eq!(
+            package_of("// a cart\npackage acme\npackage cart\n\nobject Cart\n").as_deref(),
+            Some("acme.cart")
+        );
+        assert_eq!(package_of("package object acme {\n}\n"), None);
+        // Saved with a byte-order mark, as Windows editors may.
+        assert_eq!(
+            package_of("\u{feff}package demo.shop;\nclass A {}").as_deref(),
+            Some("demo.shop")
+        );
+        // The agent's line, and the JVM's notices of its options.
+        assert_eq!(
+            agent_port("Listening for transport dt_socket at address: 41007\n"),
+            Some(41007)
+        );
+        assert_eq!(
+            agent_port("Listening for transport dt_socket at address: 127.0.0.1:5005"),
+            Some(5005)
+        );
+        assert!(is_jvm_options_notice(
+            "Picked up JAVA_TOOL_OPTIONS: -Dx=y\n"
+        ));
+        assert!(is_jvm_options_notice("Picked up _JAVA_OPTIONS: -Xmx1g"));
+        assert!(is_jvm_options_notice(
+            "[error] Picked up _JAVA_OPTIONS: -Xmx1g"
+        ));
+        assert!(!is_jvm_options_notice("CartTest > adds() PASSED"));
         assert_eq!(
             source_root(Path::new("/p/src/demo/shop/Main.java"), Some("demo.shop")),
             Path::new("/p/src")
@@ -3220,7 +3988,11 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} in {fields}"))
         };
         assert_eq!(field("owner")["value"], "\"ann\"");
-        assert_eq!(field("items")["value"], "int[2]");
+        assert_eq!(
+            field("items")["value"],
+            "int[2] [2, 3]",
+            "a short array, with what it holds"
+        );
         let items = client
             .request(
                 "variables",
@@ -3278,7 +4050,11 @@ mod tests {
             .await;
         assert_eq!(hovered["result"], "\"ann\"");
         for (expression, context, why) in [
-            ("cart.owner.length()", "hover", "not called for a hover"),
+            (
+                "cart.owner.length()",
+                "hover",
+                "hovering does not run methods",
+            ),
             ("cart.items[0] / 0", "repl", "ArithmeticException"),
             ("cart.missing", "repl", "no field missing"),
             ("nothing(1)", "repl", "no method nothing"),

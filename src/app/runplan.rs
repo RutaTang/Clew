@@ -81,6 +81,48 @@ pub enum RunPlan {
         lake: PathBuf,
         task: LakeTask,
     },
+    /// A JavaScript or TypeScript test, suite or test file debugged: its
+    /// project's runner (`node_modules/.bin/vitest`, Node with `--test`)
+    /// run under js-debug, asked for it as Run Test asks
+    /// (`clew_core::jsrun::test_command`).
+    JsDebugTest {
+        program: PathBuf,
+        args: Vec<String>,
+        cwd: PathBuf,
+        /// What the run is called: the test's title, its suite's, or its
+        /// file's name.
+        name: String,
+        tested: Tested,
+    },
+    /// A test debugged under its language's own debugger — a Go, Ruby,
+    /// Dart, JVM (Gradle, Maven, sbt), CTest or Zig test — run as Run Test
+    /// runs it, as `clew_core::langtests::debug_test` works out when the
+    /// session starts (it may list CTest's tests, or build a Zig test).
+    LangDebugTest {
+        /// The test's file, its language's key, and its text as read.
+        file: PathBuf,
+        lang: &'static str,
+        source: std::sync::Arc<String>,
+        /// The test (or group) asked for.
+        test: clew_core::runnables::Runnable,
+        /// The debugger it runs under.
+        debugger: crate::dap::Lang,
+        /// What the run is called: the test's name, its group's, or its
+        /// file's.
+        name: String,
+        tested: Tested,
+    },
+    /// A Kotlin, Scala or Elixir program debugged under its language's
+    /// debugger, run as Run runs it — a Gradle build's `run`, sbt's,
+    /// scala-cli's, `kotlinc`'s script, Mix's application or script — as
+    /// `clew_core::langtests::debug_main` works out when the session starts.
+    LangDebugMain {
+        /// The program's file and its language's key.
+        file: PathBuf,
+        lang: &'static str,
+        /// The debugger it runs under.
+        debugger: crate::dap::Lang,
+    },
     /// A Lean file's `main`, run by Lean in its Lake project (`lake env
     /// lean --run`): no debugger, its output and how it ended.
     Lean {
@@ -144,11 +186,16 @@ impl RunPlan {
                 TargetKind::Test(name) => tr!("{target} tests", target = name),
                 _ => target_name(target),
             },
-            RunPlan::Pytest { name, .. } | RunPlan::Django { name, .. } => name.clone(),
+            RunPlan::Pytest { name, .. }
+            | RunPlan::Django { name, .. }
+            | RunPlan::JsDebugTest { name, .. }
+            | RunPlan::LangDebugTest { name, .. } => name.clone(),
             RunPlan::Doctest { item, file, .. } => {
                 tr!("Doctest of {item}", item = doctest_item(item, file))
             }
-            RunPlan::Script { file } | RunPlan::Lean { file, .. } => file
+            RunPlan::Script { file }
+            | RunPlan::Lean { file, .. }
+            | RunPlan::LangDebugMain { file, .. } => file
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
@@ -164,9 +211,13 @@ impl RunPlan {
             RunPlan::Cargo {
                 test: Some(test), ..
             } => Some(&test.name),
-            RunPlan::Pytest { name, .. } | RunPlan::Django { name, .. } => Some(name),
+            RunPlan::Pytest { name, .. }
+            | RunPlan::Django { name, .. }
+            | RunPlan::JsDebugTest { name, .. }
+            | RunPlan::LangDebugTest { name, .. } => Some(name),
             RunPlan::Cargo { test: None, .. }
             | RunPlan::Script { .. }
+            | RunPlan::LangDebugMain { .. }
             | RunPlan::Lean { .. }
             | RunPlan::Lake { .. }
             | RunPlan::Remote { .. }
@@ -222,6 +273,12 @@ impl RunPlan {
             } | RunPlan::Django {
                 tested: Tested::Group,
                 ..
+            } | RunPlan::JsDebugTest {
+                tested: Tested::Group,
+                ..
+            } | RunPlan::LangDebugTest {
+                tested: Tested::Group,
+                ..
             } | RunPlan::Cargo {
                 test: Some(CargoTest {
                     runs: CargoTests::Under(_),
@@ -269,6 +326,9 @@ impl RunPlan {
             RunPlan::Pytest { .. }
             | RunPlan::Django { .. }
             | RunPlan::Script { .. }
+            | RunPlan::JsDebugTest { .. }
+            | RunPlan::LangDebugTest { .. }
+            | RunPlan::LangDebugMain { .. }
             | RunPlan::Lean { .. }
             | RunPlan::Lake { .. }
             | RunPlan::Remote { .. }
@@ -312,11 +372,30 @@ impl RunPlan {
                     .map_or_else(|| root.to_path_buf(), Path::to_path_buf),
                 Some(crate::dap::Lang::Python),
             ),
+            // A Python file, or the program another language's file starts
+            // (the margin ▶ on its `main`), run as Debug runs the file.
             RunPlan::Script { file } => (
                 file.clone(),
                 Vec::new(),
                 root.to_path_buf(),
-                Some(crate::dap::Lang::Python),
+                crate::dap::Lang::detect(None, file).or(Some(crate::dap::Lang::Python)),
+            ),
+            RunPlan::JsDebugTest {
+                program, args, cwd, ..
+            } => (
+                program.clone(),
+                args.clone(),
+                cwd.clone(),
+                Some(crate::dap::Lang::Node),
+            ),
+            // Stand-ins: what runs is worked out as the session starts.
+            RunPlan::LangDebugTest { file, debugger, .. }
+            | RunPlan::LangDebugMain { file, debugger, .. } => (
+                file.clone(),
+                Vec::new(),
+                file.parent()
+                    .map_or_else(|| root.to_path_buf(), Path::to_path_buf),
+                Some(*debugger),
             ),
             RunPlan::Lean { file, project, .. } => {
                 (file.clone(), Vec::new(), project.clone(), None)
@@ -348,10 +427,13 @@ impl RunPlan {
             RunPlan::Pytest { file, .. }
             | RunPlan::Django { file, .. }
             | RunPlan::Script { file }
+            | RunPlan::LangDebugTest { file, .. }
+            | RunPlan::LangDebugMain { file, .. }
             | RunPlan::Lean { file, .. } => {
                 file.parent().map(Path::to_path_buf).unwrap_or_default()
             }
             RunPlan::Lake { project, .. } => project.clone(),
+            RunPlan::JsDebugTest { cwd, .. } => cwd.clone(),
             RunPlan::Remote { .. } => PathBuf::new(),
         };
         beside.join(self.label())

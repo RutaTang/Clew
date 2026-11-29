@@ -105,6 +105,34 @@ impl ProjectLspConfig {
     /// file outright (a config is a few hundred bytes; a link to `/dev/zero`
     /// must not hang the load).
     pub fn load(root: &Path) -> Result<Self, String> {
+        Self::load_file(root).map(|config| config.for_project(root))
+    }
+
+    /// The configuration of the project at `root` before its `lsp.toml` is
+    /// read: Clew's defaults, with the servers its own files call for (a
+    /// Deno project's) — what the setup sheet offers before it is opened.
+    pub fn defaults_for(root: &Path) -> Self {
+        Self::default().for_project(root)
+    }
+
+    /// The servers the project's own files call for, beneath what its
+    /// lsp.toml names: a Deno project (a `deno.json` or `deno.jsonc` at its
+    /// root) is read by Deno's server, whose imports, `Deno` and
+    /// configuration TypeScript's server read as errors.
+    fn for_project(mut self, root: &Path) -> Self {
+        let deno = ["deno.json", "deno.jsonc"]
+            .iter()
+            .any(|name| root.join(name).is_file());
+        if deno {
+            let over = self.languages.entry("typescript".to_string()).or_default();
+            if over.server.is_none() && over.command.is_none() {
+                over.server = Some("deno".to_string());
+            }
+        }
+        self
+    }
+
+    fn load_file(root: &Path) -> Result<Self, String> {
         let path = root.join(".clew").join("lsp.toml");
         // The `.clew` directory chain must be real directories: with a
         // repo-shipped `.clew -> /outside`, this config — whose `command`
@@ -200,7 +228,10 @@ impl ProjectLspConfig {
         language: &str,
         choices: &LanguageChoices,
     ) -> Option<EffectiveServer> {
-        let resolved = self.resolve(language);
+        let resolved = self.resolve(language).map(|mut server| {
+            match_zls(&mut server, choices);
+            server
+        });
         let Some(choice) = choices
             .servers
             .as_ref()
@@ -229,6 +260,58 @@ impl ProjectLspConfig {
         server.chosen = Some(choice.command.trim().to_string());
         Some(server)
     }
+}
+
+/// zls is made for one Zig release: the project is served by the zls of
+/// its Zig — the one chosen for it, else the PATH's
+/// ([`registry::zls_release_for`]) — unless its `lsp.toml` names a version
+/// or a command of its own.
+fn match_zls(server: &mut EffectiveServer, choices: &LanguageChoices) {
+    if server.server_name != "zls" || server.command.is_some() {
+        return;
+    }
+    let Some(spec) = registry::by_name("zls") else {
+        return;
+    };
+    if server.version != spec.version {
+        return;
+    }
+    let zig = match choices.zig.as_deref().filter(|z| !z.trim().is_empty()) {
+        Some(chosen) => super::store::find_program(chosen).ok(),
+        None => crate::linerpc::spawn_path()
+            .and_then(|path| super::store::find_in_unresolved(&path, "zig")),
+    };
+    if let Some(release) = zig
+        .and_then(|zig| zig_version(&zig))
+        .and_then(|version| registry::zls_release_for(&version))
+    {
+        server.version = release.to_string();
+    }
+}
+
+/// What `zig version` says of the `zig` at `path`, asked once per program
+/// as it is (its path and modification time).
+fn zig_version(zig: &Path) -> Option<String> {
+    use std::sync::{Mutex, OnceLock};
+    type Key = (PathBuf, Option<std::time::SystemTime>);
+    static ASKED: OnceLock<Mutex<HashMap<Key, Option<String>>>> = OnceLock::new();
+    let key = (
+        zig.to_path_buf(),
+        std::fs::metadata(zig).and_then(|m| m.modified()).ok(),
+    );
+    let asked = ASKED.get_or_init(Default::default);
+    if let Some(known) = asked.lock().ok()?.get(&key) {
+        return known.clone();
+    }
+    let mut cmd = crate::spawn::command(zig);
+    cmd.arg("version");
+    let version = super::store::run_bounded(cmd, std::time::Duration::from_secs(10))
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|v| !v.is_empty());
+    asked.lock().ok()?.insert(key, version.clone());
+    version
 }
 
 /// The arguments a language server Clew knows by its program's name serves
@@ -337,6 +420,51 @@ fn toml_to_json_at(value: toml::Value, depth: usize) -> serde_json::Value {
 }
 
 #[cfg(test)]
+mod deno_tests {
+    use super::*;
+
+    /// A Deno project is read by Deno's server, unless its lsp.toml names
+    /// another; a project without a deno.json keeps TypeScript's.
+    #[test]
+    fn a_deno_project_is_read_by_denos_server() {
+        let dir = crate::testutil::TempDir::new("lsp-deno");
+        let server = |dir: &Path| {
+            ProjectLspConfig::load(dir)
+                .unwrap()
+                .resolve("typescript")
+                .map(|s| (s.server_name, s.args))
+        };
+        assert_eq!(
+            server(&dir).map(|s| s.0),
+            Some("typescript-language-server".to_string())
+        );
+        std::fs::write(dir.join("deno.jsonc"), "{ // tasks\n}\n").unwrap();
+        assert_eq!(
+            server(&dir),
+            Some(("deno".to_string(), vec!["lsp".to_string()]))
+        );
+        // Before the project is opened (its setup sheet): Deno's too.
+        assert_eq!(
+            ProjectLspConfig::defaults_for(&dir)
+                .resolve("typescript")
+                .map(|s| s.server_name),
+            Some("deno".to_string())
+        );
+        std::fs::create_dir_all(dir.join(".clew")).unwrap();
+        std::fs::write(
+            dir.join(".clew/lsp.toml"),
+            "[typescript]\nserver = \"typescript-language-server\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            server(&dir).map(|s| s.0),
+            Some("typescript-language-server".to_string()),
+            "the project's own choice wins"
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -373,6 +501,44 @@ mod tests {
         assert!(eff.command.is_none());
         assert!(eff.init_options.is_none());
         assert!(cfg.resolve("cobol").is_none());
+    }
+
+    /// A Zig project is served by the zls made for its Zig: the chosen
+    /// one's release, asked of it; a version the project's lsp.toml names
+    /// stands; and with no Zig found, the pinned zls.
+    #[test]
+    #[cfg(unix)]
+    fn a_zig_project_gets_the_zls_of_its_zig() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testutil::TempDir::new("zls-for-zig");
+        let zig = |name: &str, version: &str| {
+            let path = dir.join(name).join("zig");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("#!/bin/sh\necho {version}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            LanguageChoices {
+                zig: Some(path.to_string_lossy().into_owned()),
+                ..Default::default()
+            }
+        };
+        let cfg = ProjectLspConfig::default();
+        let zls = |choices: &LanguageChoices| cfg.resolve_with("zig", choices).unwrap().version;
+        assert_eq!(zls(&zig("a", "0.15.2")), "0.15.1");
+        assert_eq!(zls(&zig("b", "0.14.1")), "0.14.0");
+        assert_eq!(zls(&zig("c", "0.17.1")), "0.17.0");
+        let pinned = registry::by_name("zls").unwrap().version;
+        let missing = LanguageChoices {
+            zig: Some(dir.join("nowhere/zig").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        assert_eq!(zls(&missing), pinned);
+        let cfg = parse("[zig]\nversion = \"0.13.0\"\n");
+        assert_eq!(
+            cfg.resolve_with("zig", &zig("a", "0.15.2"))
+                .unwrap()
+                .version,
+            "0.13.0"
+        );
     }
 
     #[test]

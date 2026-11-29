@@ -365,16 +365,20 @@ impl ServerSpec {
     /// command already used the effective version while the consent prompt
     /// used the pin, so the two could name different versions.
     ///
-    /// A download provision is available ONLY at the pinned version: its
-    /// SHA-256 digests are compiled in for that release alone, so any other
+    /// A download provision is available ONLY at a release whose digests
+    /// are compiled in — the pin, or one of [`OTHER_RELEASES`] — so any other
     /// version has nothing to verify against and is refused here rather than
     /// downloaded unverified.
     pub fn provision(&self, version: &str, platform: Platform) -> Option<Provision> {
         match &self.source {
             Source::Download(artifacts) => {
-                if version != self.version {
-                    return None;
-                }
+                let artifacts: &[Artifact] = match version == self.version {
+                    true => artifacts,
+                    false => OTHER_RELEASES
+                        .iter()
+                        .find(|(name, release, _)| *name == self.name && *release == version)
+                        .map(|(.., artifacts)| *artifacts)?,
+                };
                 let artifact = artifacts.iter().find(|a| a.platforms.contains(&platform))?;
                 Some(Provision::Download(Download {
                     url: artifact.url,
@@ -615,6 +619,62 @@ pub static SERVERS: &[ServerSpec] = &[
         },
     },
     ServerSpec {
+        name: "kotlin-lsp",
+        version: "toolchain",
+        languages: &["kotlin"],
+        args: &["--stdio"],
+        runs_project_code: Some(
+            "its Gradle or Maven build — the build scripts it runs to import the project",
+        ),
+        // JetBrains' own Kotlin server, from its distribution's launcher.
+        source: Source::Toolchain {
+            binary: "kotlin-lsp",
+        },
+    },
+    ServerSpec {
+        name: "kotlin-language-server",
+        version: "toolchain",
+        languages: &["kotlin"],
+        args: &[],
+        runs_project_code: Some(
+            "its Gradle or Maven build — the build scripts it runs to import the project",
+        ),
+        // The community server, for those who keep it.
+        source: Source::Toolchain {
+            binary: "kotlin-language-server",
+        },
+    },
+    ServerSpec {
+        name: "metals",
+        version: "toolchain",
+        languages: &["scala"],
+        args: &[],
+        runs_project_code: Some(
+            "its sbt, Mill, Gradle or Maven build — the build definition it imports",
+        ),
+        // Scala's server, as Coursier installs it (`cs install metals`).
+        source: Source::Toolchain { binary: "metals" },
+    },
+    ServerSpec {
+        name: "expert",
+        version: "toolchain",
+        languages: &["elixir"],
+        args: &["--stdio"],
+        runs_project_code: Some("its Mix project — mix.exs and the dependencies it compiles"),
+        // Expert, the Elixir team's own server.
+        source: Source::Toolchain { binary: "expert" },
+    },
+    ServerSpec {
+        name: "elixir-ls",
+        version: "toolchain",
+        languages: &["elixir"],
+        args: &[],
+        runs_project_code: Some("its Mix project — mix.exs and the dependencies it compiles"),
+        source: Source::Toolchain {
+            binary: "elixir-ls",
+        },
+    },
+    ServerSpec {
         name: "pyright",
         version: "latest",
         languages: &["python"],
@@ -650,6 +710,85 @@ pub static SERVERS: &[ServerSpec] = &[
             binary: "node_modules/.bin/typescript-language-server",
         },
     },
+    // A Vue component's TypeScript — its script's and its template's
+    // expressions — is read by TypeScript's own server with Vue's plugin,
+    // `@vue/typescript-plugin`, which is how Vue's tools read it: hover, go
+    // to definition and references reach across `.vue` and `.ts` files
+    // alike. An install of its own, apart from TypeScript's: the plugin
+    // loads the Vue language plugins a project's tsconfig.json names
+    // (`vueCompilerOptions.plugins`) from its node_modules, so this server
+    // runs the project's code and starts only once the project is trusted,
+    // where TypeScript's runs none. Both TypeScripts are clew's
+    // (`langenv::pinned`).
+    ServerSpec {
+        name: "vue-typescript-language-server",
+        version: "6.1.0",
+        languages: &["vue"],
+        args: &["--stdio"],
+        runs_project_code: Some("the Vue language plugins its tsconfig.json names"),
+        source: Source::Install {
+            tool: "npm",
+            kind: Installer::Npm {
+                packages: &[
+                    "typescript-language-server",
+                    "typescript@5",
+                    "@vue/typescript-plugin@3.3.14",
+                ],
+            },
+            binary: "node_modules/.bin/typescript-language-server",
+        },
+    },
+    // Svelte's own server, which reads a component's markup, script and
+    // styles — and the project's svelte.config.js, which it loads to learn
+    // how the components are preprocessed.
+    ServerSpec {
+        name: "svelte-language-server",
+        version: "0.18.6",
+        languages: &["svelte"],
+        args: &["--stdio"],
+        runs_project_code: Some(
+            "its svelte.config.js, which it loads to read how components are preprocessed",
+        ),
+        source: Source::Install {
+            tool: "npm",
+            kind: Installer::Npm {
+                packages: &["svelte-language-server"],
+            },
+            binary: "node_modules/.bin/svelteserver",
+        },
+    },
+    // Astro's server, run with clew's own TypeScript (`langenv::pinned`):
+    // it loads the project's Astro, its Svelte and Vue integrations and its
+    // Prettier from the project's node_modules.
+    ServerSpec {
+        name: "astro-language-server",
+        version: "2.17.3",
+        languages: &["astro"],
+        args: &["--stdio"],
+        runs_project_code: Some(
+            "the Astro, Svelte, Vue and Prettier packages it loads from the project's node_modules",
+        ),
+        source: Source::Install {
+            tool: "npm",
+            kind: Installer::Npm {
+                packages: &["@astrojs/language-server@2.17.3", "typescript@5"],
+            },
+            binary: "node_modules/.bin/astro-ls",
+        },
+    },
+    // Deno's own server, `deno lsp`, from the Deno on this computer: what
+    // reads a project with a deno.json (`config::ProjectLspConfig::load`) —
+    // its URL and `npm:` imports, `Deno` and its config — where TypeScript's
+    // server read them as errors. No language takes it by default: the
+    // first row for a language is its default, and TypeScript's is above.
+    ServerSpec {
+        name: "deno",
+        version: "toolchain",
+        languages: &["typescript", "tsx", "javascript"],
+        args: &["lsp"],
+        runs_project_code: None,
+        source: Source::Toolchain { binary: "deno" },
+    },
     // json / html / css all come from one npm package, launched via their own
     // binaries.
     ServerSpec {
@@ -683,7 +822,9 @@ pub static SERVERS: &[ServerSpec] = &[
     ServerSpec {
         name: "vscode-css-language-server",
         version: "latest",
-        languages: &["css"],
+        // One server for a project's stylesheets, as SCSS and Less files
+        // `@use` and `@import` one another and plain CSS.
+        languages: &["css", "scss", "less"],
         args: &["--stdio"],
         runs_project_code: None,
         source: Source::Install {
@@ -760,12 +901,262 @@ pub static SERVERS: &[ServerSpec] = &[
     },
 ];
 
+/// Releases of a downloaded server Clew verifies besides its pin, each with
+/// the digests of its own assets (from the release, each binary run to see
+/// it is that release): zls works with the one Zig release it was made for,
+/// so a project is served by the zls of its Zig ([`zls_release_for`]).
+pub static OTHER_RELEASES: &[(&str, &str, &[Artifact])] = &[
+    (
+        "zls",
+        "0.13.0",
+        &[
+            Artifact {
+                platforms: &[Platform::MacArm64],
+                url: "https://github.com/zigtools/zls/releases/download/0.13.0/zls-aarch64-macos.tar.xz",
+                sha256: Sha256::from_hex(
+                    "9848514524f5e5d33997ac280b7d92388407209d4b8d4be3866dc3cf30ca6ca8",
+                ),
+                archive: Archive::TarXz,
+                binary: "zls",
+            },
+            Artifact {
+                platforms: &[Platform::MacX64],
+                url: "https://github.com/zigtools/zls/releases/download/0.13.0/zls-x86_64-macos.tar.xz",
+                sha256: Sha256::from_hex(
+                    "4b63854d6b76810abd2563706e7d768efc7111e44dd8b371d49198e627697a13",
+                ),
+                archive: Archive::TarXz,
+                binary: "zls",
+            },
+            Artifact {
+                platforms: &[Platform::LinuxArm64],
+                url: "https://github.com/zigtools/zls/releases/download/0.13.0/zls-aarch64-linux.tar.xz",
+                sha256: Sha256::from_hex(
+                    "8e258711168c2e3e7e81d6074663cfe291309b779928aaa4c66aed1affeba1aa",
+                ),
+                archive: Archive::TarXz,
+                binary: "zls",
+            },
+            Artifact {
+                platforms: &[Platform::LinuxX64],
+                url: "https://github.com/zigtools/zls/releases/download/0.13.0/zls-x86_64-linux.tar.xz",
+                sha256: Sha256::from_hex(
+                    "ec4c1b45caf88e2bcb9ebb16c670603cc596e4f621b96184dfbe837b39cd8410",
+                ),
+                archive: Archive::TarXz,
+                binary: "zls",
+            },
+        ],
+    ),
+    (
+        "zls",
+        "0.14.0",
+        &[
+            Artifact {
+                platforms: &[Platform::MacArm64],
+                url: "https://github.com/zigtools/zls/releases/download/0.14.0/zls-aarch64-macos.tar.xz",
+                sha256: Sha256::from_hex(
+                    "dfb627e1f9603583678f552d8035a12dce878215c0a507b32d6f1b9d074d6c4d",
+                ),
+                archive: Archive::TarXz,
+                binary: "zls",
+            },
+            Artifact {
+                platforms: &[Platform::MacX64],
+                url: "https://github.com/zigtools/zls/releases/download/0.14.0/zls-x86_64-macos.tar.xz",
+                sha256: Sha256::from_hex(
+                    "baee69e4645deeccb42970b4a01f573592209dc1cf72e32893c59ca06af511dc",
+                ),
+                archive: Archive::TarXz,
+                binary: "zls",
+            },
+            Artifact {
+                platforms: &[Platform::LinuxArm64],
+                url: "https://github.com/zigtools/zls/releases/download/0.14.0/zls-aarch64-linux.tar.xz",
+                sha256: Sha256::from_hex(
+                    "d85f4679af3961db149ead8a355eab4652c3e738eecaad69174cab5f1a1196cc",
+                ),
+                archive: Archive::TarXz,
+                binary: "zls",
+            },
+            Artifact {
+                platforms: &[Platform::LinuxX64],
+                url: "https://github.com/zigtools/zls/releases/download/0.14.0/zls-x86_64-linux.tar.xz",
+                sha256: Sha256::from_hex(
+                    "661f8d402ba3dc9b04b6e9bc3026495be7b838d2f18d148db2bd98bd699c1360",
+                ),
+                archive: Archive::TarXz,
+                binary: "zls",
+            },
+        ],
+    ),
+    (
+        "zls",
+        "0.15.1",
+        &[
+            Artifact {
+                platforms: &[Platform::MacArm64],
+                url: "https://github.com/zigtools/zls/releases/download/0.15.1/zls-aarch64-macos.tar.xz",
+                sha256: Sha256::from_hex(
+                    "a6b3f1b10d77f37f3b9d962093f030334b083f48eb2607a4b3ccb72de2958133",
+                ),
+                archive: Archive::TarXz,
+                binary: "zls",
+            },
+            Artifact {
+                platforms: &[Platform::MacX64],
+                url: "https://github.com/zigtools/zls/releases/download/0.15.1/zls-x86_64-macos.tar.xz",
+                sha256: Sha256::from_hex(
+                    "b76aa724be3f69799f08063f84e93b8b5925f6bf6007f251a2fbea4f9fc244dd",
+                ),
+                archive: Archive::TarXz,
+                binary: "zls",
+            },
+            Artifact {
+                platforms: &[Platform::LinuxArm64],
+                url: "https://github.com/zigtools/zls/releases/download/0.15.1/zls-aarch64-linux.tar.xz",
+                sha256: Sha256::from_hex(
+                    "a2daa860a0e0cd1410491ff9703c6aaca96defd833b88af6a9811d6ff04fc13b",
+                ),
+                archive: Archive::TarXz,
+                binary: "zls",
+            },
+            Artifact {
+                platforms: &[Platform::LinuxX64],
+                url: "https://github.com/zigtools/zls/releases/download/0.15.1/zls-x86_64-linux.tar.xz",
+                sha256: Sha256::from_hex(
+                    "3bb38f522cb23213e8c075ac6b170273fe49b4274b8c12b034cc496407400067",
+                ),
+                archive: Archive::TarXz,
+                binary: "zls",
+            },
+        ],
+    ),
+    (
+        "zls",
+        "0.17.0",
+        &[
+            Artifact {
+                platforms: &[Platform::MacArm64],
+                url: "https://github.com/zigtools/zls/releases/download/0.17.0/zls-aarch64-macos.tar.xz",
+                sha256: Sha256::from_hex(
+                    "2e451358b4f7e2d4b1fccb65db177dbb321c5a98e95f67e09aa72d6ecfb39d20",
+                ),
+                archive: Archive::TarXz,
+                binary: "zls",
+            },
+            Artifact {
+                platforms: &[Platform::MacX64],
+                url: "https://github.com/zigtools/zls/releases/download/0.17.0/zls-x86_64-macos.tar.xz",
+                sha256: Sha256::from_hex(
+                    "0801481ebf0027620db6729968c069401c7b80f376d35f9f91f480d72c393523",
+                ),
+                archive: Archive::TarXz,
+                binary: "zls",
+            },
+            Artifact {
+                platforms: &[Platform::LinuxArm64],
+                url: "https://github.com/zigtools/zls/releases/download/0.17.0/zls-aarch64-linux.tar.xz",
+                sha256: Sha256::from_hex(
+                    "0d314f3cab30da770328e1b8c84ab89bb308e56dbc26a85ac82429ff02b44873",
+                ),
+                archive: Archive::TarXz,
+                binary: "zls",
+            },
+            Artifact {
+                platforms: &[Platform::LinuxX64],
+                url: "https://github.com/zigtools/zls/releases/download/0.17.0/zls-x86_64-linux.tar.xz",
+                sha256: Sha256::from_hex(
+                    "dfa4514e1868803fdf2ae56832c88b9d400094d70ea6bb136b57bcc91af10258",
+                ),
+                archive: Archive::TarXz,
+                binary: "zls",
+            },
+        ],
+    ),
+];
+
+/// The zls release made for the Zig of `zig_version`: the one Clew verifies
+/// of that minor version (Zig 0.15.2 is served by zls 0.15.1, a 0.16 build
+/// in development by zls 0.16.0); past the newest, the newest; before the
+/// oldest, the oldest. `None` for a version that is no Zig's.
+pub fn zls_release_for(zig_version: &str) -> Option<&'static str> {
+    fn minor(version: &str) -> Option<(u32, u32)> {
+        let mut parts = version.trim().split(['.', '-', '+']);
+        Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+    }
+    let wanted = minor(zig_version)?;
+    let mut releases: Vec<&'static str> = std::iter::once(by_name("zls")?.version)
+        .chain(
+            OTHER_RELEASES
+                .iter()
+                .filter(|(name, ..)| *name == "zls")
+                .map(|(_, version, _)| *version),
+        )
+        .collect();
+    releases.sort_by_key(|v| minor(v));
+    let (first, last) = (*releases.first()?, *releases.last()?);
+    releases
+        .iter()
+        .copied()
+        .find(|v| minor(v) == Some(wanted))
+        .or_else(|| (Some(wanted) > minor(last)).then_some(last))
+        .or_else(|| (Some(wanted) < minor(first)).then_some(first))
+}
+
 /// All servers clew knows how to provision.
 pub fn all() -> &'static [ServerSpec] {
     SERVERS
 }
 
 /// The default server for a language, if clew ships one.
+/// The language whose server reads files of `key`: the key their server
+/// runs under. TypeScript's server reads a project's JavaScript and TSX
+/// too — one server for files that import one another, where each key had
+/// a server, an install prompt and an install of its own — and CSS's reads
+/// SCSS and Less.
+pub fn slot_language(key: &str) -> &str {
+    match key {
+        "tsx" | "javascript" => "typescript",
+        "scss" | "less" => "css",
+        key => key,
+    }
+}
+
+/// The identifier a language server knows a file of `key` at `path` by
+/// (LSP's `languageId`): TSX is `typescriptreact` and a `.jsx` file
+/// `javascriptreact`, as TypeScript's server reads them (it read a `.tsx`
+/// sent as `tsx` as plain TypeScript, and its JSX as errors); a JSON file
+/// written with comments — a `.jsonc`, a `tsconfig.json`, a tool's
+/// configuration file — is `jsonc`, whose comments JSON's server allows.
+pub fn language_id<'a>(key: &'a str, path: &std::path::Path) -> &'a str {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match key {
+        "tsx" => "typescriptreact",
+        "javascript" if name.ends_with(".jsx") => "javascriptreact",
+        "json" => {
+            let commented = name.ends_with(".jsonc")
+                || ((name.starts_with("tsconfig") || name.starts_with("jsconfig"))
+                    && name.ends_with(".json"))
+                || !name.contains('.')
+                || name.starts_with('.') && !name[1..].contains('.')
+                || path
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .is_some_and(|d| d == ".vscode" || d == ".devcontainer");
+            match commented {
+                true => "jsonc",
+                false => "json",
+            }
+        }
+        key => key,
+    }
+}
+
 pub fn default_for_language(language: &str) -> Option<&'static ServerSpec> {
     SERVERS.iter().find(|s| s.languages.contains(&language))
 }
@@ -778,6 +1169,100 @@ pub fn by_name(name: &str) -> Option<&'static ServerSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each Zig release is served by the zls made for it; every other zls
+    /// release Clew verifies downloads from its own release, with its own
+    /// digests, on each platform the pin does; one it does not verify, none.
+    #[test]
+    fn a_zig_is_served_by_the_zls_made_for_it() {
+        assert_eq!(zls_release_for("0.15.2"), Some("0.15.1"));
+        assert_eq!(zls_release_for("0.14.1"), Some("0.14.0"));
+        assert_eq!(zls_release_for("0.16.0"), Some("0.16.0"));
+        assert_eq!(zls_release_for("0.17.1"), Some("0.17.0"));
+        assert_eq!(zls_release_for("0.13.0"), Some("0.13.0"));
+        assert_eq!(zls_release_for("0.16.0-dev.1484+d0ba6642b"), Some("0.16.0"));
+        assert_eq!(zls_release_for("0.19.0"), Some("0.17.0"));
+        assert_eq!(zls_release_for("0.11.0"), Some("0.13.0"));
+        assert_eq!(zls_release_for("zig"), None);
+        for (name, version, artifacts) in OTHER_RELEASES {
+            let spec = by_name(name).unwrap();
+            assert_ne!(*version, spec.version);
+            for artifact in *artifacts {
+                assert!(
+                    artifact.url.contains(&format!("/{version}/")),
+                    "{}",
+                    artifact.url
+                );
+            }
+            for platform in [
+                Platform::LinuxX64,
+                Platform::LinuxArm64,
+                Platform::MacArm64,
+                Platform::MacX64,
+            ] {
+                assert!(
+                    matches!(
+                        spec.provision(version, platform),
+                        Some(Provision::Download(d)) if d.url.contains(version)
+                    ),
+                    "{name} {version} on {platform:?}"
+                );
+            }
+            assert!(spec.provision(version, Platform::WindowsX64).is_none());
+        }
+        let zls = by_name("zls").unwrap();
+        assert!(
+            zls.provision("0.15.0", Platform::LinuxX64).is_none(),
+            "a release Clew does not verify"
+        );
+    }
+
+    /// A project's `.ts`, `.tsx` and `.js` files are read by one server, as
+    /// are its CSS, SCSS and Less — each file sent as the language it is.
+    #[test]
+    fn one_server_reads_files_that_import_one_another_each_as_its_own() {
+        use std::path::Path;
+        for key in ["typescript", "tsx", "javascript"] {
+            assert_eq!(slot_language(key), "typescript", "{key}");
+        }
+        for key in ["css", "scss", "less"] {
+            assert_eq!(slot_language(key), "css", "{key}");
+        }
+        assert_eq!(slot_language("vue"), "vue");
+        assert_eq!(slot_language("python"), "python");
+        assert_eq!(
+            default_for_language("scss").map(|s| s.name),
+            Some("vscode-css-language-server")
+        );
+        assert_eq!(
+            default_for_language("vue").map(|s| s.name),
+            Some("vue-typescript-language-server")
+        );
+        assert_eq!(
+            default_for_language("svelte").map(|s| s.name),
+            Some("svelte-language-server")
+        );
+        assert_eq!(
+            default_for_language("astro").map(|s| s.name),
+            Some("astro-language-server")
+        );
+        for (key, path, id) in [
+            ("tsx", "src/App.tsx", "typescriptreact"),
+            ("javascript", "src/App.jsx", "javascriptreact"),
+            ("javascript", "src/index.mjs", "javascript"),
+            ("typescript", "src/a.ts", "typescript"),
+            ("json", "tsconfig.json", "jsonc"),
+            ("json", "tsconfig.app.json", "jsonc"),
+            ("json", "settings.jsonc", "jsonc"),
+            ("json", ".eslintrc", "jsonc"),
+            ("json", ".vscode/settings.json", "jsonc"),
+            ("json", "package.json", "json"),
+            ("scss", "theme.scss", "scss"),
+            ("vue", "App.vue", "vue"),
+        ] {
+            assert_eq!(language_id(key, Path::new(path)), id, "{path}");
+        }
+    }
 
     fn download(spec: &ServerSpec, platform: Platform) -> Option<Download> {
         match spec.provision(spec.version, platform)? {

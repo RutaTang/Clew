@@ -1874,6 +1874,10 @@ pub enum DebugMsg {
     /// (`lake build`, `lake test`): the palette's Lean: Build Project and
     /// Lean: Run Project Tests.
     RunLake(crate::app::runplan::LakeTask),
+    /// Run the script `script` of the package in `dir` (the project's
+    /// root when empty) by its package manager: the palette's `npm run
+    /// dev` and the like.
+    RunScript { dir: String, script: String },
     /// The adapter is ready; carry its handle + the TCP address it announced
     /// (for child sessions).
     /// Every DAP-side message names the `run` it belongs to (`App::debug_run`):
@@ -2060,6 +2064,10 @@ pub enum DebugMsg {
         child: crate::app::state::DebugSessionId,
         error: String,
     },
+    /// A remote project's host has no debugger that reaches this run's test
+    /// or program (a C test with no CTest build, a Kotlin file `kotlinc`
+    /// runs): it is run instead, without one, and said so.
+    NoDebuggerThere { stamp: Stamp, run: u64 },
     /// The debug adapter this run needs must be installed first: raises the
     /// consent modal (nothing is installed without the user's approval).
     NeedsInstall {
@@ -3214,6 +3222,7 @@ impl DebugMsg {
             | DebugMsg::BuildFailed { run, .. }
             | DebugMsg::Failed { run, .. }
             | DebugMsg::ChildFailed { run, .. }
+            | DebugMsg::NoDebuggerThere { run, .. }
             | DebugMsg::NeedsInstall { run, .. } => Some(*run),
             _ => None,
         }
@@ -3256,12 +3265,14 @@ impl DebugMsg {
             | DebugMsg::BuildFailed { stamp, .. }
             | DebugMsg::Failed { stamp, .. }
             | DebugMsg::ChildFailed { stamp, .. }
+            | DebugMsg::NoDebuggerThere { stamp, .. }
             | DebugMsg::NeedsInstall { stamp, .. } => Some(Origin::Stamped(stamp)),
             DebugMsg::Start
             | DebugMsg::Run
             | DebugMsg::RunTest { .. }
             | DebugMsg::RunMain { .. }
             | DebugMsg::RunLake(..)
+            | DebugMsg::RunScript { .. }
             | DebugMsg::Control(..)
             | DebugMsg::Stop
             | DebugMsg::ShowTab(..)

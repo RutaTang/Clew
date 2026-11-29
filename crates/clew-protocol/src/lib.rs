@@ -159,7 +159,27 @@ pub use payload::*;
 /// v33: a [`MapNode`] has [`MapField`]s (a table's columns: type, keys,
 /// nullability, defaults) and a [`MapEdge`] the fields it joins (a foreign
 /// key's columns): the schema is drawn as tables.
-pub const PROTOCOL_VERSION: u32 = 33;
+///
+/// v34: [`ProjectTask::JsTest`], [`ProjectTask::JsMain`] and
+/// [`ProjectTask::PackageScript`]: JavaScript and TypeScript tests, programs
+/// and a package's scripts, run where the project is.
+///
+/// v35: [`ProjectTask::Test`]: a test of Go, Java, Kotlin, Scala, C#, Dart,
+/// Ruby, Zig, Erlang, Elixir, Haskell, C or C++, run by its project's own
+/// test command; [`ProjectTask::Main`]: a Kotlin, Scala or Elixir program,
+/// run by its project's build or the language's own runner.
+///
+/// v36: [`Request::DebugTask`] debugs a [`ProjectTask::Test`] and a
+/// [`ProjectTask::Main`] too, not only a Rust task: the test, or the
+/// Kotlin, Scala, Elixir, C#, Zig, C or C++ program, under its language's
+/// debugger on the project's host, set up as Debug Test and Debug set it
+/// up for a project on the client's computer.
+///
+/// v37: [`SourceManifests::zig`]: the modules a Zig project's `build.zig`
+/// names, so `@import("greet")` resolves to the file the build roots it at
+/// on a remote project too; and [`SourceManifests::dart`], each Dart
+/// package's name, so a workspace's packages import one another.
+pub const PROTOCOL_VERSION: u32 = 37;
 
 /// A hash of this crate's source as a token stream — comments and whitespace
 /// removed — computed at build time (see `build.rs`). Carried in `Hello` /
@@ -258,6 +278,18 @@ pub struct SourceManifests {
     /// relative to its own: a Lean module is found under one of them, or
     /// under the package's own folder.
     pub lean: Vec<(Rel, Vec<String>)>,
+    /// Each JavaScript or TypeScript package's `package.json` (by rel) with
+    /// its name and what it exports: a workspace's packages import one
+    /// another by their names (`@acme/api`, `@acme/ui/button`).
+    pub js: Vec<(Rel, JsPackage)>,
+    /// Each Zig `build.zig` (by rel) with the modules it gives a name code
+    /// `@import`s them by (`.imports`, `addImport`, `b.addModule`), each
+    /// with its root source file, relative to the build.zig's folder.
+    pub zig: Vec<(Rel, Vec<(String, String)>)>,
+    /// Each Dart package's `pubspec.yaml` (by rel) with its name: a pub
+    /// workspace's packages import one another as `package:<name>/…`, the
+    /// file under that package's `lib/`.
+    pub dart: Vec<(Rel, String)>,
 }
 
 impl SourceManifests {
@@ -267,7 +299,20 @@ impl SourceManifests {
             && self.cargo.is_empty()
             && self.python.is_empty()
             && self.lean.is_empty()
+            && self.js.is_empty()
+            && self.zig.is_empty()
+            && self.dart.is_empty()
     }
+}
+
+/// What a `package.json` says of the package: its name, and each subpath it
+/// exports (`.`, `./client`, `./*`) with the files that may be it, relative
+/// to the manifest's folder, in the order to try them — its sources before
+/// what a build makes of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsPackage {
+    pub name: String,
+    pub exports: Vec<(String, Vec<String>)>,
 }
 
 /// What a Cargo package's manifest says of its targets, paths relative to
@@ -1015,15 +1060,18 @@ pub enum Request {
         task: ProjectTask,
         choices: LanguageChoices,
     },
-    /// Build a Rust task's program on this host and start the debugger on
-    /// it there — `RustMain`'s program, `RustTest`'s tests; any other task
-    /// is refused. Built as `RunTask` builds it: Cargo's lines come as
-    /// `ProcessOutput` under `build`, which ends in its `ProcessExited`
-    /// (code 0 once built). Then lldb-dap is spawned under `proc` and
-    /// proxied as `SpawnAdapter`'s is. Reply: `AdapterSpawned`, its launch
-    /// request built for the program — its arguments, the folder it runs
-    /// in, the variables Cargo sets for it — with this host's paths; a
-    /// failure replies `Error`, and `proc` ends in `ProcessExited`.
+    /// Set up a task's test or program on this host and start its
+    /// debugger on it there: `RustMain`'s program and `RustTest`'s tests,
+    /// built by Cargo, under lldb-dap; `Test`'s test and `Main`'s program
+    /// under their language's debugger, built first where they must be
+    /// (CMake, the compiler, `dotnet build`); any other task is refused, as
+    /// is a test or program its language's debugger can't reach. The build's
+    /// lines come as `ProcessOutput` under `build`, which ends in its
+    /// `ProcessExited` (code 0 once set up). Then the debugger is spawned
+    /// under `proc` and proxied as `SpawnAdapter`'s is. Reply:
+    /// `AdapterSpawned`, its launch request built for what runs — its
+    /// arguments, the folder it runs in, its variables — with this host's
+    /// paths; a failure replies `Error`, and `proc` ends in `ProcessExited`.
     DebugTask {
         proc: u64,
         build: u64,
@@ -1400,7 +1448,8 @@ pub enum Event {
         dart_package: Patch<String>,
         /// What the project's package manifests say of where its sources
         /// are: `composer.json`'s PSR-4 maps, Haskell's source directories.
-        manifests: Patch<SourceManifests>,
+        /// Boxed: it is most of the event's size, and rarely sent.
+        manifests: Patch<Box<SourceManifests>>,
         /// The Rust type/trait structure index — the hover peek's
         /// "implements / implementors" data, extracted where the files live.
         structure: Patch<StructureIndex>,
@@ -1575,6 +1624,26 @@ pub enum ProjectTask {
     /// The test, or the tests, at 1-based `line` of `file`, built by Cargo
     /// and run as Run Test runs them; a doc example, by rustdoc.
     RustTest { file: Rel, line: usize },
+    /// The JavaScript or TypeScript test, suite or test file at 1-based
+    /// `line` of `file`, run by the project's own test runner (Vitest, Jest,
+    /// Mocha, Playwright, Bun's, Node's, Deno's).
+    JsTest { file: Rel, line: usize },
+    /// `file` run as a program by its project's runtime: Deno, Bun, or Node
+    /// (TypeScript with its types stripped, or by the project's `tsx`).
+    JsMain { file: Rel },
+    /// The script `script` of the package in `dir` (its `package.json`'s),
+    /// run by the package manager the project uses.
+    PackageScript { dir: Rel, script: String },
+    /// The test, group or test file at 1-based `line` of `file`, in a
+    /// language whose tests its project runs by a command of its own: `go
+    /// test`, Gradle or Maven, sbt, Mill or scala-cli, `dotnet test`, `dart`
+    /// or `flutter test`, RSpec or Minitest, `zig test`, rebar3, `mix
+    /// test`, Cabal or Stack, CTest.
+    Test { file: Rel, line: usize },
+    /// `file`, a Kotlin, Scala or Elixir program, run as its project runs
+    /// one: Gradle's `run` or `kotlinc -script`, sbt's `run` or scala-cli,
+    /// `mix run` or `elixir`.
+    Main { file: Rel },
 }
 
 /// What the user chose for one project's languages, in Settings, where clew

@@ -10,6 +10,45 @@ use crate::tr_noop;
 
 /// Every such message, as its crate writes it.
 pub(crate) const MESSAGES: &[&str] = &[
+    tr_noop!("Node.js cannot run JSX by itself: add tsx to the project ({add}), then run again."),
+    tr_noop!("Node.js cannot run JSX by itself: add tsx to the project ({add}), then debug again."),
+    tr_noop!(
+        "Node.js loads an import only by its file's full name, so it cannot load {import}: add tsx to the project ({add}), then run again."
+    ),
+    tr_noop!(
+        "Node.js loads an import only by its file's full name, so it cannot load {import}: add tsx to the project ({add}), then debug again."
+    ),
+    tr_noop!("The package has no script named {script}."),
+    tr_noop!(
+        "{runner} is not installed in this project: install its dependencies ({install}), then run again."
+    ),
+    tr_noop!("{other} wasn't found here."),
+    tr_noop!("{pm} wasn't found here. Install Node.js, then run again."),
+    tr_noop!("{rel} could not be read"),
+    tr_noop!("{rel} has no tests to run"),
+    tr_noop!("{rel} has no program to run"),
+    tr_noop!("{rel} has no program to debug"),
+    tr_noop!(
+        "{rel} is built by its project's own build (make, Meson, Bazel): name its program in .clew/launch.json to run it."
+    ),
+    tr_noop!("Only a program or a test is debugged here: this task is run, not debugged."),
+    tr_noop!("No {manifest} was found above {name}, so it has no build to run it."),
+    tr_noop!("No {manifest} was found above {name}, so its tests have no project to run in."),
+    tr_noop!(
+        "This project's tests run by CTest from a CMake build: build it, then run the test again."
+    ),
+    tr_noop!("CTest lists no test of {name}: build the project again, then debug it."),
+    tr_noop!("CTest's list of tests could not be read."),
+    tr_noop!("These tests are in more than one program: debug them one at a time."),
+    tr_noop!(
+        "This build runs its tests where the debugger can't reach them, so they run without it."
+    ),
+    tr_noop!("The build ended before its JVM started under the debugger. See its output."),
+    tr_noop!("The tests ended before their host waited for the debugger. See their output."),
+    tr_noop!("{rel} is not JavaScript or TypeScript"),
+    tr_noop!(
+        "clew's own {what} is missing from the {arg1} install — without it the server would run the project's copy; remove the server and install it again"
+    ),
     tr_noop!("'{arg1}' not found in archive"),
     tr_noop!("'{binary}' was not found on PATH. To fix this, {arg1}, or choose where it is"),
     tr_noop!(
@@ -109,7 +148,6 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("a state directory on its path is a symlink or not a directory"),
     tr_noop!("a text could not be read: {e}"),
     tr_noop!("a {n}-byte message exceeds the {MAX_FRAME_BYTES}-byte limit"),
-    tr_noop!("an attention node without {which}"),
     tr_noop!("an empty `command`"),
     tr_noop!("an index must be a whole number"),
     tr_noop!("an offset past {MAX_LOG_SKIP} commits"),
@@ -143,6 +181,20 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("cannot make a scratch directory: {last}"),
     tr_noop!("cannot make the staged command executable: {e}"),
     tr_noop!("cannot make {arg1}: {e}"),
+    tr_noop!("cannot write {arg1}: {e}"),
+    tr_noop!("no free port for the debugger: {e}"),
+    tr_noop!("dotnet could not build {project} (its output is above)."),
+    tr_noop!("CMake could not configure the build (its output is above)."),
+    tr_noop!("The build was stopped."),
+    tr_noop!("Flutter found no device to run this app on."),
+    tr_noop!("CMake could not build {target} (its output is above)."),
+    tr_noop!("{target} was built, but its program wasn't found in {folder}."),
+    tr_noop!("{file} did not compile (the compiler's output is above)."),
+    tr_noop!(
+        "{name} has no main function to run: run its tests with Run Test, or open the program's own file."
+    ),
+    tr_noop!("{name} is a library or a test project, so it has no program to run."),
+    tr_noop!("{expression} is not bound here"),
     tr_noop!("cannot open {rel}: {e}"),
     tr_noop!("cannot reach Node's inspector: {e}"),
     tr_noop!("cannot reach the JVM's agent: {e}"),
@@ -290,6 +342,7 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("missing checksum for the clew-server build ({e})"),
     tr_noop!("more than {MAX_HEADER_LINES} header lines in one message"),
     tr_noop!("needs a `command` or a `url`"),
+    tr_noop!("no model folder: {e}"),
     tr_noop!("no MCP server `{name}` in the configuration"),
     tr_noop!("no answer in {limit}"),
     tr_noop!("no audio could be made from the text"),
@@ -330,7 +383,6 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("not JSON: {e}"),
     tr_noop!("not a WAV file"),
     tr_noop!("not a git repository"),
-    tr_noop!("not a sherpa-onnx model"),
     tr_noop!("not a ws:// address: {url}"),
     tr_noop!("not an array"),
     tr_noop!("not running git in this repository: {why}"),
@@ -496,6 +548,8 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("the model could not be loaded: {file}: {e}"),
     tr_noop!("the model failed: {e}"),
     tr_noop!("the model has no {name}"),
+    tr_noop!("the model has no dict"),
+    tr_noop!("the model's folder cannot be read: {e}"),
     tr_noop!("the model made no answer"),
     tr_noop!("the model made no answer: {e}"),
     tr_noop!("the model made no vector"),
@@ -505,7 +559,6 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("the model runtime could not start: {e}"),
     tr_noop!("the model runtime is missing"),
     tr_noop!("the model runtime is too old"),
-    tr_noop!("the model's graph is malformed: {what}"),
     tr_noop!("the node did not answer in time"),
     tr_noop!("the node did not connect within {arg1} s"),
     tr_noop!("the node did not connect: {e}"),
@@ -590,7 +643,6 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("the stream opened more than {arg1} tool calls"),
     tr_noop!("the stream sent a line over {arg1} MB"),
     tr_noop!("the streamed response exceeded {arg1} MB"),
-    tr_noop!("the text could not be read: {e}"),
     tr_noop!("the token endpoint gave a malformed {field}"),
     tr_noop!("the tokenizer could not be read: {e}"),
     tr_noop!(
@@ -599,9 +651,7 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("the update declares an unreadable version {candidate}"),
     tr_noop!("the value of header `{name}` contains a line break"),
     tr_noop!("the voice answered before it was ready"),
-    tr_noop!("the voice could not be loaded: {file}: {e}"),
     tr_noop!("the voice ended unexpectedly"),
-    tr_noop!("the voice failed: {e}"),
     tr_noop!("the voice is not downloaded"),
     tr_noop!("the voice is not running"),
     tr_noop!("the voice sent an invalid reply: {e}"),
@@ -611,7 +661,6 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("the voice took too long to speak"),
     tr_noop!("the voice's audio is unreadable: {e}"),
     tr_noop!("the voice's reply could not be read: {e}"),
-    tr_noop!("the voice's tokenizer could not be read: {e}"),
     tr_noop!("the xz decoder failed unexpectedly"),
     tr_noop!("the {arg1} highlight query does not compile"),
     tr_noop!("the {arg1} server program you chose cannot be run: {why}"),
@@ -681,6 +730,7 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("x-mcp-header on `{arg1}`, which is not a string, integer or boolean"),
     tr_noop!("xz decode failed: {e}"),
     tr_noop!("zig could not build {arg1}:\n{arg2}"),
+    tr_noop!("zig could not build {arg1} by its project's build.zig:\n{arg2}"),
     tr_noop!(
         "{STEPS_LEFT_WARNING} exploration steps remain. Gather only what is still missing, then call `answer`."
     ),
@@ -826,11 +876,20 @@ pub(crate) const PARTS: &[&str] = &[
     tr_noop!("accepted no data"),
     tr_noop!("install the Dart or Flutter SDK"),
     tr_noop!("install Lean with elan"),
+    tr_noop!("install Node.js, which brings npm"),
+    tr_noop!("install Deno"),
     tr_noop!("install Eclipse JDT LS, for example with “brew install jdtls”"),
     tr_noop!("install it with “gem install ruby-lsp”"),
     tr_noop!("install it with “dotnet tool install --global csharp-ls”"),
     tr_noop!("install the Erlang Language Platform (elp) from its releases"),
     tr_noop!("install it with “ghcup install hls”"),
+    tr_noop!(
+        "install JetBrains’ Kotlin LSP, for example with “brew install JetBrains/utils/kotlin-lsp”"
+    ),
+    tr_noop!("install it with “brew install kotlin-language-server”"),
+    tr_noop!("install it with Coursier: “cs install metals”"),
+    tr_noop!("install Expert, the Elixir language server, from its releases"),
+    tr_noop!("install it with “brew install elixir-ls”"),
     tr_noop!("install its toolchain"),
     tr_noop!("percent-encoding any character in them that is not a letter or a digit"),
     tr_noop!(

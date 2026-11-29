@@ -50,12 +50,13 @@ pub struct RawImport {
 /// languages without an import model or when parsing fails. Blocking; run off
 /// the UI thread.
 pub fn imports_of(source: &str, lang: &str) -> Vec<RawImport> {
-    let Some(lang) = Lang::for_source(lang, source) else {
+    let Some((lang, source)) = crate::highlight::read_as(lang, source) else {
         return Vec::new();
     };
+    let source = &*source;
     // Fetch (or compile) the query first, so a language without an import
     // model is not parsed at all.
-    if import_query(lang).is_err() {
+    if !is_web_page_or_style(lang) && import_query(lang).is_err() {
         return Vec::new();
     }
     let Some(tree) = crate::highlight::parse(source, lang) else {
@@ -67,15 +68,21 @@ pub fn imports_of(source: &str, lang: &str) -> Vec<RawImport> {
 /// The imports of an already-parsed file (`tree` is `source` parsed with
 /// `lang`'s grammar), for callers that derive several facts from one parse.
 pub fn imports_in(tree: &Tree, source: &str, lang: Lang) -> Vec<RawImport> {
+    let root = tree.root_node();
+    match lang {
+        Lang::Html => return html_imports(root, source),
+        Lang::Css | Lang::Scss | Lang::Less => return style_imports(root, source),
+        _ => {}
+    }
     let Ok(query) = import_query(lang) else {
         return Vec::new();
     };
-    let root = tree.root_node();
     match lang {
         Lang::Rust => rust_imports(root, source, query),
         Lang::Python => python_imports(root, source, query),
         Lang::JavaScript | Lang::TypeScript | Lang::Tsx => js_imports(root, source, query),
-        Lang::Go | Lang::Dart => path_imports(root, source, query),
+        Lang::Go => path_imports(root, source, query),
+        Lang::Dart => dart_imports(root, source, query),
         Lang::Lean => lean_imports(root, source, query),
         Lang::Java => java_imports(root, source, query),
         Lang::CSharp => csharp_imports(root, source, query),
@@ -84,14 +91,21 @@ pub fn imports_in(tree: &Tree, source: &str, lang: Lang) -> Vec<RawImport> {
         Lang::Erlang => erlang_imports(root, source, query),
         Lang::Haskell => haskell_imports(root, source, query),
         Lang::Zig => zig_imports(root, source, query),
-        Lang::C
-        | Lang::Cpp
-        | Lang::Json
+        Lang::Kotlin => kotlin_imports(root, source, query),
+        Lang::Scala => scala_imports(root, source, query),
+        Lang::Elixir => elixir_imports(root, source, query),
+        Lang::C | Lang::Cpp => c_includes(root, source, query),
+        Lang::Json
         | Lang::Bash
         | Lang::Yaml
         | Lang::Toml
         | Lang::Html
         | Lang::Css
+        | Lang::Scss
+        | Lang::Less
+        | Lang::Vue
+        | Lang::Svelte
+        | Lang::Astro
         | Lang::Sql => Vec::new(),
     }
 }
@@ -115,14 +129,21 @@ pub fn import_query(lang: Lang) -> Result<&'static Query, QueryError> {
         Lang::Erlang => Some(ERLANG_QUERY),
         Lang::Haskell => Some(HASKELL_QUERY),
         Lang::Zig => Some(ZIG_QUERY),
-        Lang::C
-        | Lang::Cpp
-        | Lang::Json
+        Lang::Kotlin => Some(KOTLIN_QUERY),
+        Lang::Scala => Some(SCALA_QUERY),
+        Lang::Elixir => Some(ELIXIR_QUERY),
+        Lang::C | Lang::Cpp => Some(C_QUERY),
+        Lang::Json
         | Lang::Bash
         | Lang::Yaml
         | Lang::Toml
         | Lang::Html
         | Lang::Css
+        | Lang::Scss
+        | Lang::Less
+        | Lang::Vue
+        | Lang::Svelte
+        | Lang::Astro
         | Lang::Sql => None,
     })
 }
@@ -157,7 +178,12 @@ pub fn read_go_module(root: &Path) -> Option<String> {
 /// nested `name:` under `dependencies:` isn't mistaken for it. Bounded and
 /// plain-file-only for the same reason as [`read_go_module`].
 pub fn read_dart_package(root: &Path) -> Option<String> {
-    let text = crate::statefile::read_capped(&root.join("pubspec.yaml"), MAX_METADATA_BYTES)?;
+    read_pubspec_name(&root.join("pubspec.yaml"))
+}
+
+/// The package name the `pubspec.yaml` at `path` gives (`name: shelf`).
+pub fn read_pubspec_name(path: &Path) -> Option<String> {
+    let text = crate::statefile::read_capped(path, MAX_METADATA_BYTES)?;
     for line in text.lines() {
         if line.starts_with(char::is_whitespace) {
             continue;
@@ -229,8 +255,11 @@ pub fn is_haskell_manifest(name: &str) -> bool {
 pub fn bears_on_manifests(rel: &str) -> bool {
     let name = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
     name == "composer.json"
+        || name == "package.json"
         || name == "Cargo.toml"
         || name == "pyproject.toml"
+        || name == "build.zig"
+        || name == "pubspec.yaml"
         || is_lakefile(name)
         || is_haskell_manifest(name)
         || [".php", ".hs", ".lhs", ".lean"]
@@ -242,7 +271,8 @@ pub fn bears_on_manifests(rel: &str) -> bool {
 /// where its sources are: each `composer.json`'s PSR-4 map when the project
 /// has PHP, each Haskell package description's source directories when it
 /// has Haskell — only then, as `package.yaml` is pnpm's file too; each Cargo
-/// package's targets, and each `pyproject.toml`'s Python source roots. The
+/// package's targets, each `pyproject.toml`'s Python source roots, and
+/// the modules each `build.zig` names ([`read_zig_modules`]). The
 /// shallowest [`MAX_MANIFESTS`] of each kind ([`MAX_CARGO_MANIFESTS`] of
 /// Cargo's: a workspace has one per crate), read bounded and plain-file-only,
 /// where the files live.
@@ -290,13 +320,109 @@ pub fn source_manifests<S: AsRef<str>>(root: &Path, rels: &[S]) -> clew_protocol
             out.python.push((rel.to_string(), roots));
         }
     }
+    // Each Dart package's name — a pubspec is Dart's alone (or Flutter's).
+    for rel in picked_up_to(&|name| name == "pubspec.yaml", MAX_CARGO_MANIFESTS) {
+        if let Some(name) = read_pubspec_name(&root.join(rel)) {
+            out.dart.push((rel.to_string(), name));
+        }
+    }
+    // A build.zig is itself Zig: where there is one, there is Zig. Each is
+    // listed, naming modules or not: its files see its names alone.
+    for rel in picked(&|name| name == "build.zig") {
+        out.zig
+            .push((rel.to_string(), read_zig_modules(&root.join(rel))));
+    }
     if has(&[".lean"]) {
         for rel in picked(&is_lakefile) {
             out.lean
                 .push((rel.to_string(), read_lake_src_dirs(&root.join(rel))));
         }
     }
+    // Read whatever the project's languages: only a JavaScript project has
+    // them, and a project's first script is no reason to read them all
+    // again at every save of one.
+    for rel in picked_up_to(&|name| name == "package.json", MAX_CARGO_MANIFESTS) {
+        if let Some(package) = read_js_package(&root.join(rel)) {
+            out.js.push((rel.to_string(), package));
+        }
+    }
     out
+}
+
+/// What the `package.json` at `path` says of the package
+/// ([`clew_protocol::JsPackage`]); `None` for one with no name, which no
+/// import can name.
+pub fn read_js_package(path: &Path) -> Option<clew_protocol::JsPackage> {
+    let text = crate::statefile::read_capped(path, MAX_METADATA_BYTES)?;
+    js_package(&text)
+}
+
+fn js_package(text: &str) -> Option<clew_protocol::JsPackage> {
+    use serde_json::Value;
+    let json: Value = serde_json::from_str(text).ok()?;
+    let name = json.get("name")?.as_str()?.trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    // Every file a condition object (`{"types": …, "import": …}`) or an
+    // array of fallbacks names, in its order.
+    fn targets(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::String(s) if plain_relative(s.trim_start_matches("./")) => {
+                out.push(s.clone());
+            }
+            Value::Array(items) => items.iter().for_each(|v| targets(v, out)),
+            Value::Object(map) => map.values().for_each(|v| targets(v, out)),
+            _ => {}
+        }
+    }
+    let mut exports: Vec<(String, Vec<String>)> = Vec::new();
+    match json.get("exports") {
+        Some(Value::Object(map)) if map.keys().any(|k| k.starts_with('.')) => {
+            for (subpath, value) in map {
+                let mut files = Vec::new();
+                targets(value, &mut files);
+                exports.push((subpath.clone(), files));
+            }
+        }
+        Some(value @ (Value::String(_) | Value::Array(_) | Value::Object(_))) => {
+            let mut files = Vec::new();
+            targets(value, &mut files);
+            exports.push((".".to_string(), files));
+        }
+        _ => {}
+    }
+    // The fields older tools read, after what `exports` says of `.`.
+    let fields: Vec<String> = ["source", "module", "main", "types", "typings", "svelte"]
+        .iter()
+        .filter_map(|f| json.get(*f)?.as_str())
+        .filter(|s| plain_relative(s.trim_start_matches("./")))
+        .map(str::to_string)
+        .collect();
+    match exports.iter_mut().find(|(subpath, _)| subpath == ".") {
+        Some((_, files)) => files.extend(fields),
+        None if !fields.is_empty() => exports.insert(0, (".".to_string(), fields)),
+        None => {}
+    }
+    // Its sources before what a build makes of them: a `.ts` file before a
+    // `.js`, and anything before `dist/`.
+    let built = |f: &str| {
+        let f = f.trim_start_matches("./");
+        ["dist/", "build/", "out/", "lib/", "esm/", "cjs/"]
+            .iter()
+            .any(|d| f.starts_with(d))
+    };
+    let source = |f: &str| {
+        [".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte"]
+            .iter()
+            .any(|e| f.ends_with(e))
+            && !f.ends_with(".d.ts")
+    };
+    for (_, files) in &mut exports {
+        files.dedup();
+        files.sort_by_key(|f| (built(f), !source(f)));
+    }
+    Some(clew_protocol::JsPackage { name, exports })
 }
 
 /// Whether a file name is a Lake package's lakefile.
@@ -331,6 +457,326 @@ pub fn read_lake_src_dirs(path: &Path) -> Vec<String> {
         }
     }
     dirs
+}
+
+/// The modules the `build.zig` at `path` names: each name code
+/// `@import`s a module by (`.imports = &.{ .{ .name = "greet", .module =
+/// greet } }`, `addImport("greet", greet)`, `b.addModule("greet", …)`,
+/// `addAnonymousImport`, Zig 0.11's `.dependencies` and `addModule`) with
+/// the module's root source file where the build gives one of the project's
+/// (`b.path("src/greet.zig")`, `.{ .path = "src/greet.zig" }`), relative to
+/// the build.zig's folder. A dependency's module (`dep.module("zap")`) or
+/// one the build generates (`addOptions`) has no file here: not listed.
+/// Read as text, bounded: a build.zig is a Zig program, not run.
+pub fn read_zig_modules(path: &Path) -> Vec<(String, String)> {
+    crate::statefile::read_capped(path, 256 * 1024)
+        .map(|text| zig_modules(&text))
+        .unwrap_or_default()
+}
+
+fn zig_modules(text: &str) -> Vec<(String, String)> {
+    let text = zig_without_comments(text);
+    let text = text.as_str();
+    // The modules bound to a name in the build (`const greet = b.createModule(…)`).
+    let mut vars: std::collections::HashMap<String, String> = Default::default();
+    let mut named: Vec<(String, String)> = Vec::new();
+    for keyword in ["const ", "var "] {
+        for (at, _) in text.match_indices(keyword) {
+            let before = text[..at].chars().next_back();
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+                continue;
+            }
+            let rest = text[at + keyword.len()..].trim_start();
+            let end = rest
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len());
+            let (var, after) = rest.split_at(end);
+            // `const x: T = value;`: the value, to its `;`.
+            let Some(eq) = after
+                .find(['=', ';'])
+                .filter(|&i| after.as_bytes()[i] == b'=')
+            else {
+                continue;
+            };
+            let value = after[eq + 1..].trim_start();
+            let value = zig_statement(value);
+            if let Some(file) = zig_module_file(value, &vars) {
+                vars.insert(var.to_string(), file);
+            }
+        }
+    }
+    // Names given by a call: `addImport("greet", greet)`, `b.addModule("greet", .{ … })`.
+    for method in [
+        "addImport",
+        "addModule",
+        "addAnonymousImport",
+        "addAnonymousModule",
+    ] {
+        let call = format!(".{method}(");
+        for (at, _) in text.match_indices(&call) {
+            let Some(args) = zig_balanced(text, at + call.len() - 1) else {
+                continue;
+            };
+            let args = zig_split(args, b',');
+            let (Some(name), Some(module)) = (args.first(), args.get(1)) else {
+                continue;
+            };
+            let Some(name) = zig_string(name) else {
+                continue;
+            };
+            let module = module.trim();
+            let file = match zig_struct_body(module) {
+                Some(body) => zig_root_file(body),
+                None => zig_module_file(module, &vars),
+            };
+            if let Some(file) = file {
+                named.push((name, file));
+            }
+        }
+    }
+    // Names given in a struct: `.{ .name = "greet", .module = greet }`.
+    for (at, _) in text.match_indices(".{") {
+        let Some(body) = zig_balanced(text, at + 1) else {
+            continue;
+        };
+        let (Some(name), Some(module)) = (zig_field(body, "name"), zig_field(body, "module"))
+        else {
+            continue;
+        };
+        if let (Some(name), Some(file)) = (zig_string(name), zig_module_file(module, &vars)) {
+            named.push((name, file));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    named.retain(|(name, _)| seen.insert(name.clone()));
+    named.sort();
+    named
+}
+
+/// The root file of the module `expr` is: a name bound to one, or a
+/// `createModule`/`addModule` call's.
+fn zig_module_file(expr: &str, vars: &std::collections::HashMap<String, String>) -> Option<String> {
+    let expr = expr.trim().trim_start_matches('&');
+    if expr.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return vars.get(expr).cloned();
+    }
+    for method in [".createModule(", ".addModule("] {
+        let Some(at) = expr.find(method) else {
+            continue;
+        };
+        // The call itself, not one somewhere in an argument.
+        if !expr[..at]
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+        {
+            continue;
+        }
+        let args = zig_balanced(expr, at + method.len() - 1)?;
+        let options = zig_split(args, b',').into_iter().last()?;
+        return zig_root_file(zig_struct_body(options)?);
+    }
+    None
+}
+
+/// A module's options' root source file, if one of the project's:
+/// `.root_source_file = b.path("src/x.zig")` (Zig 0.11's `.source_file`, a
+/// `.{ .path = "…" }`).
+fn zig_root_file(options: &str) -> Option<String> {
+    let value =
+        zig_field(options, "root_source_file").or_else(|| zig_field(options, "source_file"))?;
+    let value = value.trim();
+    let path = if let Some(body) = zig_struct_body(value) {
+        zig_string(zig_field(body, "path")?)?
+    } else {
+        let open = value.find(".path(")? + ".path(".len() - 1;
+        let prefix = &value[..open + 1 - ".path(".len()];
+        if !prefix
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+        {
+            return None;
+        }
+        zig_string(zig_balanced(value, open)?)?
+    };
+    let path = path.trim_start_matches("./");
+    (!path.is_empty() && !path.starts_with('/') && !path.split('/').any(|p| p == ".."))
+        .then(|| path.to_string())
+}
+
+/// A struct literal's body (`.{ … }`, without the braces).
+fn zig_struct_body(expr: &str) -> Option<&str> {
+    let expr = expr.trim();
+    let rest = expr.strip_prefix(".{")?;
+    let body = zig_balanced(expr, 1)?;
+    (rest.len() == body.len() + 1).then_some(body)
+}
+
+/// The value a struct literal's body gives `field` (`.field = value`), at
+/// its own level.
+fn zig_field<'a>(body: &'a str, field: &str) -> Option<&'a str> {
+    zig_split(body, b',').into_iter().find_map(|part| {
+        let rest = part.trim().strip_prefix('.')?.strip_prefix(field)?;
+        rest.trim_start().strip_prefix('=').map(str::trim)
+    })
+}
+
+/// A string literal's text (`"src/x.zig"`), when `expr` is one alone.
+fn zig_string(expr: &str) -> Option<String> {
+    let inner = expr.trim().strip_prefix('"')?.strip_suffix('"')?;
+    (!inner.contains('"') && !inner.contains('\\')).then(|| inner.to_string())
+}
+
+/// What the bracket at `open` (`(`, `{` or `[`) holds, up to its match;
+/// strings skipped.
+fn zig_balanced(text: &str, open: usize) -> Option<&str> {
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, &c) in bytes.iter().enumerate().skip(open) {
+        if in_string {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, b'\\') => escaped = true,
+                (false, b'"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            b'"' => in_string = true,
+            b'(' | b'{' | b'[' => depth += 1,
+            b')' | b'}' | b']' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return text.get(open + 1..i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `text` up to its statement's end: the first `;` outside brackets and
+/// strings, or the bracket closing around it.
+fn zig_statement(text: &str) -> &str {
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, &c) in text.as_bytes().iter().enumerate() {
+        if in_string {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, b'\\') => escaped = true,
+                (false, b'"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            b'"' => in_string = true,
+            b'(' | b'{' | b'[' => depth += 1,
+            b')' | b'}' | b']' if depth == 0 => return &text[..i],
+            b')' | b'}' | b']' => depth -= 1,
+            b';' if depth == 0 => return &text[..i],
+            _ => {}
+        }
+    }
+    text
+}
+
+/// `text` split at each `sep` outside brackets and strings.
+fn zig_split(text: &str, sep: u8) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut start = 0;
+    for (i, &c) in text.as_bytes().iter().enumerate() {
+        if in_string {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, b'\\') => escaped = true,
+                (false, b'"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            b'"' => in_string = true,
+            b'(' | b'{' | b'[' => depth += 1,
+            b')' | b'}' | b']' => depth -= 1,
+            c if c == sep && depth == 0 => {
+                parts.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < text.len() {
+        parts.push(&text[start..]);
+    }
+    parts.retain(|p| !p.trim().is_empty());
+    parts
+}
+
+/// Zig source without its `//` comments, nor its multiline string lines
+/// (`\\…`), nor character literals (`'"'`), so brackets and quotes count.
+fn zig_without_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        if line.trim_start().starts_with("\\\\") {
+            out.push('\n');
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let mut in_string = false;
+        let mut escaped = false;
+        let mut i = 0;
+        while i < bytes.len() {
+            let c = bytes[i];
+            if in_string {
+                match (escaped, c) {
+                    (true, _) => escaped = false,
+                    (false, b'\\') => escaped = true,
+                    (false, b'"') => in_string = false,
+                    _ => {}
+                }
+                out.push(c as char);
+                i += 1;
+                continue;
+            }
+            match c {
+                b'/' if bytes.get(i + 1) == Some(&b'/') => break,
+                b'"' => in_string = true,
+                b'\'' => {
+                    // A character literal: skipped whole.
+                    let close = line[i + 1..]
+                        .char_indices()
+                        .skip(1)
+                        .find(|(_, ch)| *ch == '\'')
+                        .map(|(at, _)| i + 1 + at + 1);
+                    if let Some(close) = close {
+                        out.push_str("' '");
+                        i = close;
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            if c.is_ascii() {
+                out.push(c as char);
+                i += 1;
+            } else {
+                let ch = line[i..].chars().next().unwrap_or(' ');
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// Most `Cargo.toml`s [`source_manifests`] reads: more than of any other
@@ -1003,7 +1449,42 @@ const DART_QUERY: &str = r#"
 (library_import (import_specification (uri (string_literal) @path)))
 (library_import (import_specification (configurable_uri (uri (string_literal) @path))))
 (library_export (configurable_uri (uri (string_literal) @path)))
+(part_directive (uri (string_literal) @part))
+(part_of_directive (uri (string_literal) @part_of))
 "#;
+
+/// What a Dart part's `part of 'library.dart';` is recorded as: its library's
+/// URI after this prefix — the library the part belongs to, whose imports
+/// are its own, as a Rust child module reaches its parent's items. The
+/// library's own `part 'x.dart';` is a declaration
+/// ([`RawImport::is_mod_decl`]): the part is of it, as a Rust `mod x;`.
+pub const DART_PART_OF: &str = "part of ";
+
+/// Dart's imports and exports, a library's parts ([`RawImport::is_mod_decl`])
+/// and the library a part is of ([`DART_PART_OF`]).
+fn dart_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
+    let mut out = Vec::new();
+    for_each_match(root, query, src, |caps| {
+        if let Some(node) = capture(caps, "path") {
+            push_module(&mut out, strip_quotes(node_text(node, src)), line_of(node));
+        } else if let Some(node) = capture(caps, "part") {
+            let uri = strip_quotes(node_text(node, src));
+            if !uri.is_empty() {
+                out.push(RawImport {
+                    module: uri.to_string(),
+                    line: line_of(node),
+                    is_mod_decl: true,
+                });
+            }
+        } else if let Some(node) = capture(caps, "part_of") {
+            let uri = strip_quotes(node_text(node, src));
+            if !uri.is_empty() {
+                push_module(&mut out, &format!("{DART_PART_OF}{uri}"), line_of(node));
+            }
+        }
+    });
+    out
+}
 
 /// Go and Dart: one quoted path per `@path` capture.
 fn path_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
@@ -1120,6 +1601,197 @@ fn java_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
             name.push_str(".*");
         }
         push_module(&mut out, &name, line_of(node));
+    });
+    out
+}
+
+// Kotlin: the file's package, as a declaration, and one specifier per
+// import, as Java's (`a.b.C`, `a.b.*`); an alias (`as D`) is the same
+// import.
+const KOTLIN_QUERY: &str = r#"
+(package_header (qualified_identifier) @package)
+(import (qualified_identifier) @name) @import
+"#;
+
+fn kotlin_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
+    let mut out = Vec::new();
+    for_each_match(root, query, src, |caps| {
+        if out.len() >= MAX_RUST_IMPORTS {
+            return;
+        }
+        if let Some(package) = capture(caps, "package") {
+            let name = path_text(package, src);
+            if name.len() <= MAX_RUST_IMPORT_LEN {
+                push_declaration(&mut out, &name, line_of(package));
+            }
+            return;
+        }
+        let (Some(import), Some(name)) = (capture(caps, "import"), capture(caps, "name")) else {
+            return;
+        };
+        let mut spec = path_text(name, src);
+        if spec.len() > MAX_RUST_IMPORT_LEN {
+            return;
+        }
+        // `import a.b.*`: the star is no node of its own.
+        let after = src.get(name.end_byte()..import.end_byte()).unwrap_or("");
+        if after.trim_start().starts_with(".*") {
+            spec.push_str(".*");
+        }
+        push_module(&mut out, &spec, line_of(name));
+    });
+    out
+}
+
+// Scala: the package its `package` lines chain to (`package a.b` then
+// `package c` is `a.b.c`), as a declaration, and one specifier per name an
+// import brings in, as Java's: `a.b.C`, `a.b.*` for a wildcard (`_` or
+// `*`), each of `a.b.{C, D => E}`'s.
+const SCALA_QUERY: &str = r#"
+(compilation_unit (package_clause name: (package_identifier) @package))
+(import_declaration) @import
+"#;
+
+fn scala_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
+    let mut out = Vec::new();
+    let mut package: Option<(String, usize)> = None;
+    for_each_match(root, query, src, |caps| {
+        if out.len() >= MAX_RUST_IMPORTS {
+            return;
+        }
+        if let Some(clause) = capture(caps, "package") {
+            let name = path_text(clause, src);
+            package = Some(match package.take() {
+                Some((before, line)) => (format!("{before}.{name}"), line),
+                None => (name, line_of(clause)),
+            });
+            return;
+        }
+        let Some(import) = capture(caps, "import") else {
+            return;
+        };
+        let mut cursor = import.walk();
+        let base: Vec<&str> = import
+            .children_by_field_name("path", &mut cursor)
+            .filter(|p| p.is_named())
+            .map(|p| node_text(p, src))
+            .collect();
+        let base = base.join(".");
+        if base.is_empty() || base.len() > MAX_RUST_IMPORT_LEN {
+            return;
+        }
+        let line = line_of(import);
+        let mut cursor = import.walk();
+        let mut named = false;
+        for child in import.named_children(&mut cursor) {
+            match child.kind() {
+                "namespace_wildcard" => {
+                    push_module(&mut out, &format!("{base}.*"), line);
+                    named = true;
+                }
+                "namespace_selectors" => {
+                    named = true;
+                    let mut inner = child.walk();
+                    for selector in child.named_children(&mut inner) {
+                        let name = match selector.kind() {
+                            "identifier" => Some(selector),
+                            "arrow_renamed_identifier" | "as_renamed_identifier" => {
+                                selector.child_by_field_name("name")
+                            }
+                            "namespace_wildcard" => {
+                                push_module(&mut out, &format!("{base}.*"), line);
+                                None
+                            }
+                            _ => None,
+                        };
+                        if let Some(name) = name {
+                            push_module(
+                                &mut out,
+                                &format!("{base}.{}", node_text(name, src)),
+                                line,
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !named {
+            push_module(&mut out, &base, line);
+        }
+    });
+    if let Some((name, line)) = package
+        && name.len() <= MAX_RUST_IMPORT_LEN
+    {
+        push_declaration(&mut out, &name, line);
+    }
+    out
+}
+
+// Elixir: the module each `alias`, `import`, `use` and `require` names
+// (`A.B`, each of `alias A.{B, C}`'s), and each module the file defines,
+// by its full name (`defmodule A do defmodule B` defines `A` and `A.B`), as
+// declarations.
+const ELIXIR_QUERY: &str = r#"
+(call
+  target: (identifier) @kw
+  (arguments . (alias) @module)
+  (#any-of? @kw "alias" "import" "use" "require"))
+(call
+  target: (identifier) @kw
+  (arguments . (dot left: (alias) @base right: (tuple) @group))
+  (#any-of? @kw "alias" "import" "use" "require"))
+(call
+  target: (identifier) @kw
+  (arguments . (alias) @defines)
+  (#any-of? @kw "defmodule" "defprotocol")) @definition
+"#;
+
+fn elixir_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
+    let mut out = Vec::new();
+    for_each_match(root, query, src, |caps| {
+        if out.len() >= MAX_RUST_IMPORTS {
+            return;
+        }
+        if let Some(module) = capture(caps, "module") {
+            push_module(&mut out, node_text(module, src), line_of(module));
+        } else if let (Some(base), Some(group)) = (capture(caps, "base"), capture(caps, "group")) {
+            let base = node_text(base, src);
+            let mut cursor = group.walk();
+            for member in group
+                .named_children(&mut cursor)
+                .filter(|m| m.kind() == "alias")
+            {
+                push_module(
+                    &mut out,
+                    &format!("{base}.{}", node_text(member, src)),
+                    line_of(member),
+                );
+            }
+        } else if let (Some(name), Some(definition)) =
+            (capture(caps, "defines"), capture(caps, "definition"))
+        {
+            // Nested in another `defmodule`: named under it.
+            let mut full = node_text(name, src).to_string();
+            let mut node = definition.parent();
+            while let Some(n) = node {
+                if n.kind() == "call"
+                    && n.child_by_field_name("target")
+                        .is_some_and(|t| matches!(node_text(t, src), "defmodule" | "defprotocol"))
+                    && let Some(outer) = n
+                        .named_children(&mut n.walk())
+                        .find(|c| c.kind() == "arguments")
+                        .and_then(|a| a.named_child(0))
+                        .filter(|a| a.kind() == "alias")
+                {
+                    full = format!("{}.{full}", node_text(outer, src));
+                }
+                node = n.parent();
+            }
+            if full.len() <= MAX_RUST_IMPORT_LEN {
+                push_declaration(&mut out, &full, line_of(name));
+            }
+        }
     });
     out
 }
@@ -1486,6 +2158,35 @@ fn zig_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
     out
 }
 
+// C's and C++'s `#include "cart.hpp"` and `#include <vector>`; an include
+// of a macro (`#include CONFIG_H`) names no file as written.
+const C_QUERY: &str = r#"
+(preproc_include path: [(string_literal) (system_lib_string)] @path)
+"#;
+
+/// C and C++: each `#include`, a quoted one as its path (`cart.hpp`), an
+/// angle-bracketed one with its brackets (`<vector>`), which the resolver
+/// looks for in the include path only, never beside the includer.
+fn c_includes(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
+    let mut out = Vec::new();
+    for_each_match(root, query, src, |caps| {
+        if out.len() >= MAX_RUST_IMPORTS {
+            return;
+        }
+        let Some(path) = capture(caps, "path") else {
+            return;
+        };
+        let module = match path.kind() {
+            "system_lib_string" => Some(node_text(path, src).trim()),
+            _ => literal_text(path, src).map(str::trim),
+        };
+        if let Some(module) = module.filter(|m| !matches!(*m, "" | "<>")) {
+            push_module(&mut out, module, line_of(path));
+        }
+    });
+    out
+}
+
 /// Strip a single pair of surrounding `"`, `'` or backtick quotes.
 fn strip_quotes(s: &str) -> &str {
     let s = s.trim();
@@ -1498,6 +2199,83 @@ fn strip_quotes(s: &str) -> &str {
         }
     }
     s
+}
+
+/// JSON with comments (`//`, `/* */`) and trailing commas → strict JSON, the
+/// dialect tsconfig files are written in. String contents are left alone.
+pub fn strip_jsonc(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut last = 0; // start of the pending verbatim run
+    let mut in_string = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            match b {
+                b'\\' => i += 1,
+                b'"' => in_string = false,
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => {
+                in_string = true;
+                i += 1;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                out.push_str(&text[last..i]);
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                last = i;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                out.push_str(&text[last..i]);
+                i += 2;
+                while i < bytes.len() && !(bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/')) {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                last = i;
+            }
+            b',' => {
+                // A comma whose next significant character closes the
+                // container is a trailing comma: drop it.
+                let mut j = i + 1;
+                loop {
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if bytes.get(j) == Some(&b'/') && bytes.get(j + 1) == Some(&b'/') {
+                        while j < bytes.len() && bytes[j] != b'\n' {
+                            j += 1;
+                        }
+                    } else if bytes.get(j) == Some(&b'/') && bytes.get(j + 1) == Some(&b'*') {
+                        j += 2;
+                        while j < bytes.len()
+                            && !(bytes[j] == b'*' && bytes.get(j + 1) == Some(&b'/'))
+                        {
+                            j += 1;
+                        }
+                        j = (j + 2).min(bytes.len());
+                    } else {
+                        break;
+                    }
+                }
+                if matches!(bytes.get(j), Some(b'}' | b']')) {
+                    out.push_str(&text[last..i]);
+                    last = i + 1;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&text[last..]);
+    out
 }
 
 #[cfg(test)]
@@ -1583,6 +2361,11 @@ mod extraction_tests {
                             | Lang::Toml
                             | Lang::Html
                             | Lang::Css
+                            | Lang::Scss
+                            | Lang::Less
+                            | Lang::Vue
+                            | Lang::Svelte
+                            | Lang::Astro
                             | Lang::Sql
                     ),
                     "{lang:?} lost its import model"
@@ -1796,11 +2579,30 @@ mod extraction_tests {
             modules(src, "dart"),
             vec!["dart:async", "src/p.dart", "src/q.dart"]
         );
+        // A library's parts are declarations of it; a part names its library.
+        let library = "import 'package:bloc/bloc.dart';\npart 'cart_state.dart';\n";
+        let parts: Vec<(String, bool)> = imports_of(library, "dart")
+            .into_iter()
+            .map(|r| (r.module, r.is_mod_decl))
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                ("package:bloc/bloc.dart".to_string(), false),
+                ("cart_state.dart".to_string(), true)
+            ]
+        );
+        assert_eq!(
+            modules("part of 'cart_bloc.dart';\n", "dart"),
+            vec![format!("{DART_PART_OF}cart_bloc.dart")]
+        );
+        // (An old part names its library by name, which no file is.)
+        assert!(modules("part of cart.bloc;\n", "dart").is_empty());
     }
 
     #[test]
     fn languages_without_an_import_model_extract_nothing() {
-        assert!(imports_of("#include <stdio.h>\n", "c").is_empty());
+        assert!(imports_of("{\"a\": 1}\n", "json").is_empty());
         assert!(imports_of("source ./lib.sh\n", "bash").is_empty());
         assert!(imports_of("x", "klingon").is_empty());
     }
@@ -1835,6 +2637,54 @@ mod extraction_tests {
         assert_eq!(entries(src, "java"), want);
         let lines: Vec<usize> = imports_of(src, "java").iter().map(|i| i.line).collect();
         assert_eq!(lines, [2, 4, 5, 6, 7]);
+    }
+
+    /// Kotlin's imports are Java's — a star, an alias the same import —
+    /// and so is its package; Scala's chained packages are one, a selector
+    /// group names each of its members, a wildcard (`_` or `*`) the
+    /// package; Elixir's `alias`, `import`, `use` and `require` each name
+    /// a module (`alias A.{B, C}` two), and a file declares each module it
+    /// defines, a nested one by its full name.
+    #[test]
+    fn kotlin_scala_and_elixir_imports() {
+        let kt = "package com.acme.shop\n\nimport kotlin.math.max\nimport com.acme.model.*\n\
+                  import com.acme.repo.OrderRepository as Repo\n\nclass A\n";
+        let mut want = vec![("com.acme.shop".to_string(), true)];
+        want.extend(uses(&[
+            "kotlin.math.max",
+            "com.acme.model.*",
+            "com.acme.repo.OrderRepository",
+        ]));
+        assert_eq!(entries(kt, "kotlin"), want);
+        let scala = "package com.acme\npackage shop\n\nimport scala.util.{Try, Success => Ok}\n\
+                     import com.acme.model._\nimport com.acme.repo.OrderRepository\n\
+                     import cats.implicits.*\n\nclass A\n";
+        let mut want = uses(&[
+            "scala.util.Try",
+            "scala.util.Success",
+            "com.acme.model.*",
+            "com.acme.repo.OrderRepository",
+            "cats.implicits.*",
+        ]);
+        want.push(("com.acme.shop".to_string(), true));
+        assert_eq!(entries(scala, "scala"), want);
+        let ex = "defmodule Shop.Checkout do\n  alias Shop.{Order, Repo}\n  alias Shop.Pricing.Tax\n\
+                  import Ecto.Query, only: [from: 2]\n  use GenServer\n  require Logger\n\n\
+                  defmodule Error do\n    defexception [:message]\n  end\nend\n";
+        let mut got = entries(ex, "elixir");
+        got.sort();
+        let mut want = uses(&[
+            "Shop.Order",
+            "Shop.Repo",
+            "Shop.Pricing.Tax",
+            "Ecto.Query",
+            "GenServer",
+            "Logger",
+        ]);
+        want.push(("Shop.Checkout".to_string(), true));
+        want.push(("Shop.Checkout.Error".to_string(), true));
+        want.sort();
+        assert_eq!(got, want);
     }
 
     /// A C# `using` names a namespace or a type, however it is written —
@@ -1968,6 +2818,17 @@ mod extraction_tests {
     }
 
     /// Zig's `@import` names a file or a package; no other builtin imports.
+    /// C's and C++'s includes: a quoted one by its path, an angle one with
+    /// its brackets; an include of a macro, and one in a comment, by none.
+    #[test]
+    fn c_and_cpp_includes() {
+        let src = "#include <stdio.h>\n#include \"util/x.h\"\n#include CONFIG_H\n\
+                   // #include \"no.h\"\n#if 1\n#  include <sys/stat.h>\n#endif\n";
+        assert_eq!(modules(src, "c"), ["<stdio.h>", "util/x.h", "<sys/stat.h>"]);
+        let cpp = "#include <vector>\n#include \"cart.hpp\"\nint main() {}\n";
+        assert_eq!(modules(cpp, "cpp"), ["<vector>", "cart.hpp"]);
+    }
+
     #[test]
     fn zig_imports_files_and_packages() {
         let src = "const std = @import(\"std\");\nconst x = @import(\"util/x.zig\");\n\
@@ -2024,6 +2885,75 @@ mod extraction_tests {
 mod metadata_tests {
     use super::*;
 
+    /// A build.zig's module names, as each Zig writes them: a module bound
+    /// to a name and given in `.imports`, by `addImport`, `b.addModule`,
+    /// inline, anonymously, Zig 0.11's `.dependencies` and `addModule`; a
+    /// dependency's or a generated module, a path out of the project, a
+    /// commented-out line: none.
+    #[test]
+    fn a_build_zig_names_its_modules_and_their_files() {
+        let build = r#"
+const std = @import("std");
+// const old = b.createModule(.{ .root_source_file = b.path("src/old.zig") });
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const greet = b.createModule(.{
+        .root_source_file = b.path("src/greet.zig"),
+        .target = target,
+    });
+    const util: *std.Build.Module = b.addModule("shop-util", .{ .root_source_file = b.path("./lib/util.zig") });
+    const zap = b.dependency("zap", .{});
+    const options = b.addOptions();
+    const exe = b.addExecutable(.{
+        .name = "shop",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/main.zig"),
+            .target = target,
+            .imports = &.{
+                .{ .name = "greet", .module = greet },
+                .{ .name = "util", .module = util },
+                .{ .name = "zap", .module = zap.module("zap") },
+                .{ .name = "inline", .module = b.createModule(.{ .root_source_file = b.path("src/inline.zig") }) },
+            },
+        }),
+    });
+    exe.root_module.addImport("strings", b.createModule(.{ .root_source_file = b.path("src/strings.zig") }));
+    exe.root_module.addImport("again", greet);
+    exe.root_module.addOptions("config", options);
+    exe.root_module.addAnonymousImport("assets", .{ .root_source_file = b.path("assets/index.zig") });
+    exe.root_module.addImport("outside", b.createModule(.{ .root_source_file = b.path("../x.zig") }));
+    const sep = '"';
+    _ = sep;
+    // Zig 0.11
+    const old = b.createModule(.{ .source_file = .{ .path = "src/legacy.zig" } });
+    exe.addModule("legacy", old);
+    const lib = b.addStaticLibrary(.{ .name = "x", .root_source_file = .{ .path = "src/lib.zig" } });
+    _ = lib;
+    const dep_mod = b.createModule(.{ .source_file = .{ .path = "src/dep.zig" }, .dependencies = &.{ .{ .name = "legacy2", .module = old } } });
+    _ = dep_mod;
+}
+"#;
+        let got = zig_modules(build);
+        let want: Vec<(String, String)> = [
+            ("again", "src/greet.zig"),
+            ("assets", "assets/index.zig"),
+            ("greet", "src/greet.zig"),
+            ("inline", "src/inline.zig"),
+            ("legacy", "src/legacy.zig"),
+            ("legacy2", "src/legacy.zig"),
+            ("shop-util", "lib/util.zig"),
+            ("strings", "src/strings.zig"),
+            ("util", "lib/util.zig"),
+        ]
+        .iter()
+        .map(|(n, f)| (n.to_string(), f.to_string()))
+        .collect();
+        assert_eq!(got, want);
+        assert!(bears_on_manifests("pkg/build.zig"));
+        assert!(!bears_on_manifests("src/main.zig"));
+    }
+
     /// The manifests are read only for a project in their language —
     /// `package.yaml` is pnpm's too — the shallowest first, and
     /// [`bears_on_manifests`] says which changes ask for them again.
@@ -2075,9 +3005,68 @@ mod metadata_tests {
         ] {
             assert!(bears_on_manifests(rel), "{rel}");
         }
-        for rel in ["src/lib.rs", ".cabal", "package.json"] {
+        assert!(bears_on_manifests("packages/api/package.json"));
+        for rel in ["src/lib.rs", ".cabal", "src/app.ts"] {
             assert!(!bears_on_manifests(rel), "{rel}");
         }
+    }
+
+    /// A `package.json`'s name and exports — a subpath map, conditions,
+    /// one file — its sources tried before its build, and `main` and
+    /// `types` where `exports` says nothing of the package itself.
+    #[test]
+    fn a_js_package_says_its_name_and_exports() {
+        let p = js_package(
+            r#"{"name":"@acme/api","exports":{".":{"types":"./dist/index.d.ts","default":"./src/index.ts"},"./client":"./src/client.ts","./*":"./src/*.ts"}}"#,
+        )
+        .unwrap();
+        assert_eq!(p.name, "@acme/api");
+        assert_eq!(
+            p.exports,
+            [
+                (
+                    ".".to_string(),
+                    vec![
+                        "./src/index.ts".to_string(),
+                        "./dist/index.d.ts".to_string()
+                    ]
+                ),
+                ("./*".to_string(), vec!["./src/*.ts".to_string()]),
+                ("./client".to_string(), vec!["./src/client.ts".to_string()]),
+            ]
+        );
+        let p = js_package(r#"{"name":"ui","main":"dist/index.js","types":"dist/index.d.ts","source":"src/index.tsx"}"#)
+            .unwrap();
+        assert_eq!(
+            p.exports,
+            [(
+                ".".to_string(),
+                vec![
+                    "src/index.tsx".to_string(),
+                    "dist/index.js".to_string(),
+                    "dist/index.d.ts".to_string()
+                ]
+            )]
+        );
+        assert_eq!(
+            js_package(r#"{"name":"x","exports":"./index.js"}"#)
+                .unwrap()
+                .exports[0]
+                .1,
+            ["./index.js"]
+        );
+        assert!(
+            js_package(r#"{"private":true}"#).is_none(),
+            "no name: none can import it"
+        );
+        assert!(js_package("not json").is_none());
+        assert!(
+            js_package(r#"{"name":"x","main":"../../etc/passwd"}"#)
+                .unwrap()
+                .exports
+                .is_empty(),
+            "nothing outside its folder"
+        );
     }
 
     fn dir(name: &str) -> crate::testutil::TempDir {
@@ -2297,5 +3286,194 @@ mod metadata_tests {
         text.push_str(&"-- pad\n".repeat(MAX_METADATA_BYTES as usize / 7 + 16));
         std::fs::write(big.join("big.cabal"), &text).unwrap();
         assert!(read_cabal_source_dirs(&big.join("big.cabal")).is_empty());
+    }
+}
+
+/// Whether `lang` is a page's or a stylesheet's, whose imports are read off
+/// the tree without a query: HTML's scripts and stylesheets, CSS's, SCSS's
+/// and Less's `@import`s.
+fn is_web_page_or_style(lang: Lang) -> bool {
+    matches!(lang, Lang::Html | Lang::Css | Lang::Scss | Lang::Less)
+}
+
+/// What a page loads as code: a `<script src>`, and a `<link>` to a
+/// stylesheet or a preloaded module or style (`rel="stylesheet"`,
+/// `modulepreload`, `preload` as a script or style) — Vite's `index.html`
+/// and its `/src/main.ts`. Each URL as written; the resolver tells the
+/// project's files from the web's.
+fn html_imports(root: Node, source: &str) -> Vec<RawImport> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let mut cursor = node.walk();
+        stack.extend(node.named_children(&mut cursor));
+        if !matches!(node.kind(), "start_tag" | "self_closing_tag") {
+            continue;
+        }
+        let mut cursor = node.walk();
+        let children: Vec<Node> = node.named_children(&mut cursor).collect();
+        let Some(tag) = children
+            .iter()
+            .find(|c| c.kind() == "tag_name")
+            .and_then(|t| source.get(t.byte_range()))
+        else {
+            continue;
+        };
+        let attr = |name: &str| -> Option<String> {
+            children
+                .iter()
+                .filter(|c| c.kind() == "attribute")
+                .find_map(|a| {
+                    let mut cursor = a.walk();
+                    let parts: Vec<Node> = a.named_children(&mut cursor).collect();
+                    let key = parts.first().and_then(|k| source.get(k.byte_range()))?;
+                    if !key.eq_ignore_ascii_case(name) {
+                        return None;
+                    }
+                    let value = parts.get(1)?;
+                    let value = match value.kind() {
+                        "quoted_attribute_value" => value.named_child(0)?,
+                        _ => *value,
+                    };
+                    source.get(value.byte_range()).map(|v| v.trim().to_string())
+                })
+        };
+        let url = match tag.to_ascii_lowercase().as_str() {
+            "script" => attr("src"),
+            "link" => {
+                let rel = attr("rel").unwrap_or_default().to_ascii_lowercase();
+                let kind = attr("as").unwrap_or_default().to_ascii_lowercase();
+                let loads = rel.split_whitespace().any(|r| {
+                    matches!(r, "stylesheet" | "modulepreload")
+                        || (r == "preload" && matches!(kind.as_str(), "script" | "style"))
+                });
+                loads.then(|| attr("href")).flatten()
+            }
+            _ => None,
+        };
+        if let Some(url) = url.filter(|u| !u.is_empty() && !u.starts_with("data:")) {
+            out.push(RawImport {
+                module: url,
+                line: node.start_position().row + 1,
+                is_mod_decl: false,
+            });
+        }
+    }
+    out.sort_by_key(|r| r.line);
+    out
+}
+
+/// A stylesheet's imports: CSS's `@import "x.css"` and `@import url(x.css)`,
+/// SCSS's `@use`, `@forward` and `@import "a", "b"`, Less's `@import
+/// (reference) "x"`. A `@use … with (…)`'s values are no imports: a `@use`
+/// or `@forward` names one, its first string.
+fn style_imports(root: Node, source: &str) -> Vec<RawImport> {
+    fn strings<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>) {
+        match node.kind() {
+            "string_value" => out.push(node),
+            // `url(x.css)`: its argument, quoted or not.
+            "call_expression" => {
+                if let Some(arguments) = node
+                    .named_children(&mut node.walk())
+                    .find(|c| c.kind() == "arguments")
+                    && let Some(first) = arguments.named_child(0)
+                {
+                    out.push(first);
+                }
+            }
+            // A `@use`'s `with (…)` and Less's `(reference)`: no paths.
+            "parenthesized_value" => {}
+            _ => {
+                let mut cursor = node.walk();
+                for child in node.named_children(&mut cursor) {
+                    strings(child, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let kind = node.kind();
+        if !matches!(
+            kind,
+            "import_statement" | "use_statement" | "forward_statement"
+        ) {
+            let mut cursor = node.walk();
+            stack.extend(node.named_children(&mut cursor));
+            continue;
+        }
+        let mut found = Vec::new();
+        strings(node, &mut found);
+        if kind != "import_statement" {
+            found.truncate(1);
+        }
+        for s in found {
+            let text = source.get(s.byte_range()).unwrap_or("").trim();
+            let path = text.trim_matches(['"', '\'']).trim();
+            if !path.is_empty() {
+                out.push(RawImport {
+                    module: path.to_string(),
+                    line: s.start_position().row + 1,
+                    is_mod_decl: false,
+                });
+            }
+        }
+    }
+    out.sort_by_key(|r| r.line);
+    out
+}
+
+#[cfg(test)]
+mod web_tests {
+    use super::*;
+
+    fn modules(src: &str, lang: &str) -> Vec<(String, usize)> {
+        imports_of(src, lang)
+            .into_iter()
+            .map(|r| (r.module, r.line))
+            .collect()
+    }
+
+    fn m(s: &str, line: usize) -> (String, usize) {
+        (s.to_string(), line)
+    }
+
+    /// A stylesheet's `@import`, `@use` and `@forward`, a comment's
+    /// aside, a `@use`'s `with (…)` values and Less's options aside.
+    #[test]
+    fn stylesheet_imports() {
+        let css =
+            "@import url(\"a.css\") screen;\n@import 'b.css';\n/* @import 'c.css'; */\n.x {}\n";
+        assert_eq!(modules(css, "css"), [m("a.css", 1), m("b.css", 2)]);
+        let scss = "@use 'sass:math';\n@use \"theme\" as t with ($a: \"x\");\n@forward 'src/list';\n@import 'a', 'b';\n// @import 'z';\n";
+        assert_eq!(
+            modules(scss, "scss"),
+            [
+                m("sass:math", 1),
+                m("theme", 2),
+                m("src/list", 3),
+                m("a", 4),
+                m("b", 4)
+            ]
+        );
+        let less = "@import (reference) \"foo.less\";\n@import 'bar';\n";
+        assert_eq!(modules(less, "less"), [m("foo.less", 1), m("bar", 2)]);
+    }
+
+    /// What a page loads: its scripts and stylesheets, a preloaded module;
+    /// not its images, links or icons.
+    #[test]
+    fn a_pages_scripts_and_stylesheets() {
+        let html = "<!doctype html>\n<html><head>\n<link rel=\"stylesheet\" href=\"/style.css\">\n<link rel=\"icon\" href=\"/favicon.ico\">\n<link rel=\"modulepreload\" href=\"./vendor.js\">\n</head><body>\n<img src=\"logo.png\">\n<script type=\"module\" src=\"/src/main.ts\"></script>\n<script>inline()</script>\n<script src=\"https://cdn.example.com/x.js\"></script>\n</body></html>\n";
+        assert_eq!(
+            modules(html, "html"),
+            [
+                m("/style.css", 3),
+                m("./vendor.js", 5),
+                m("/src/main.ts", 8),
+                m("https://cdn.example.com/x.js", 10)
+            ]
+        );
     }
 }

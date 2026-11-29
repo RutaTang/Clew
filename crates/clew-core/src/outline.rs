@@ -208,6 +208,202 @@ pub struct Located {
     /// `@property` (a `@cached_property`, a property's `@x.setter`). A
     /// call graph sees no call of it, and that says nothing of its use.
     pub accessed: bool,
+    /// A C or C++ function of its file alone (internal linkage): declared
+    /// `static` outside a class, or in an anonymous namespace. No other
+    /// file's call reaches it, whatever it declares.
+    pub internal: bool,
+    /// A C++ function no C code can call: a template, a class's member, an
+    /// operator or destructor, or one of a named namespace (inside it, or
+    /// named through it, `test::fclose`) not declared `extern "C"`. A C
+    /// file's `printf(…)` is libc's, never `fmt::printf`.
+    pub cpp_only: bool,
+}
+
+/// Whether the C or C++ function `def` (its declarator, or any node of its
+/// declaration) is its file's alone: `static` outside a class — a class's
+/// `static` member is the class's, reached from anywhere — or declared in an
+/// anonymous namespace.
+fn file_local(def: Node, lang: Lang, source: &str) -> bool {
+    if matches!(lang, Lang::Java | Lang::Kotlin | Lang::Scala | Lang::CSharp) {
+        return class_private(def, lang, source);
+    }
+    if !matches!(lang, Lang::C | Lang::Cpp) {
+        return false;
+    }
+    let Some(decl) = std::iter::successors(Some(def), |n| n.parent())
+        .find(|n| matches!(n.kind(), "function_definition" | "declaration"))
+    else {
+        return false;
+    };
+    let in_class = decl
+        .parent()
+        .is_some_and(|p| p.kind() == "field_declaration_list");
+    let mut cursor = decl.walk();
+    let is_static = !in_class
+        && decl.children(&mut cursor).any(|c| {
+            c.kind() == "storage_class_specifier" && source.get(c.byte_range()) == Some("static")
+        });
+    is_static
+        || std::iter::successors(decl.parent(), |n| n.parent())
+            .any(|n| n.kind() == "namespace_definition" && n.child_by_field_name("name").is_none())
+}
+
+/// Whether the Java, Kotlin, Scala or C# definition at `def` is its file's
+/// alone: declared `private` (Scala's `private[this]` too, never a package's
+/// `private[os]`), or a member of a class declared so — a nested one's, or
+/// a Kotlin file's own (Scala's top-level `private class` is its package's),
+/// but for an override, which the class's public base reaches — in Java,
+/// Scala and C#, which implement a member with no `override` said, any of a
+/// class that names a base. A C# partial class spans files: its members are
+/// none's alone.
+fn class_private(def: Node, lang: Lang, source: &str) -> bool {
+    let modifiers = |n: Node| -> Vec<&str> {
+        let mut cursor = n.walk();
+        n.children(&mut cursor)
+            .filter(|c| matches!(c.kind(), "modifiers" | "modifier"))
+            .flat_map(|c| source.get(c.byte_range()).unwrap_or("").split_whitespace())
+            .collect()
+    };
+    let private = |n: Node| {
+        modifiers(n)
+            .iter()
+            .any(|m| matches!(*m, "private" | "private[this]"))
+    };
+    let class_like = |n: Node| {
+        matches!(
+            n.kind(),
+            "class_declaration"
+                | "object_declaration"
+                | "interface_declaration"
+                | "enum_declaration"
+                | "record_declaration"
+                | "struct_declaration"
+                | "class_definition"
+                | "object_definition"
+                | "trait_definition"
+                | "enum_definition"
+        )
+    };
+    let enclosing: Vec<Node> = std::iter::successors(def.parent(), |n| n.parent())
+        .filter(|&n| class_like(n))
+        .collect();
+    if lang == Lang::CSharp && enclosing.iter().any(|&c| modifiers(c).contains(&"partial")) {
+        return false;
+    }
+    if private(def) {
+        // (A Scala top-level definition's `private` is its package's.)
+        return !(lang == Lang::Scala && enclosing.is_empty());
+    }
+    // (An override is reached through the class's public base, from any
+    // file: `IOAsync.async_` of a `private[this] final class IOAsync
+    // extends Async[IO]`.)
+    if modifiers(def)
+        .iter()
+        .any(|m| matches!(*m, "override" | "@Override"))
+    {
+        return false;
+    }
+    // (Java, Scala and C# implement an abstract member with no `override`
+    // said — a library base's, `IOAsync.pure` of cats' `Applicative`, out of
+    // sight: a private class's members are its file's alone only where it
+    // names no base.)
+    let names_a_base = |class: Node| {
+        let mut cursor = class.walk();
+        class.children(&mut cursor).any(|c| {
+            matches!(
+                c.kind(),
+                "extends_clause" | "superclass" | "super_interfaces" | "base_list"
+            )
+        })
+    };
+    enclosing.iter().enumerate().any(|(at, &class)| {
+        private(class)
+            && !(lang == Lang::Scala && at + 1 == enclosing.len())
+            && (lang == Lang::Kotlin || !names_a_base(class))
+    })
+}
+
+/// Whether the C++ function at `def` is one no C code can call (see
+/// [`Located::cpp_only`]).
+fn cpp_only(def: Node, lang: Lang) -> bool {
+    if lang != Lang::Cpp {
+        return false;
+    }
+    let (mut template, mut c_linkage, mut scoped) = (false, false, false);
+    for n in std::iter::successors(def.parent(), |n| n.parent()) {
+        match n.kind() {
+            "template_declaration" => template = true,
+            "linkage_specification" => c_linkage = true,
+            "field_declaration_list" => scoped = true,
+            "namespace_definition" if n.child_by_field_name("name").is_some() => scoped = true,
+            _ => {}
+        }
+    }
+    // Its name: qualified (`int test::fclose(FILE*)`, `Cart::add`), an
+    // operator's or a destructor's.
+    let mut at = Some(def);
+    for _ in 0..16 {
+        let Some(n) = at else { break };
+        at = match n.kind() {
+            "function_definition"
+            | "declaration"
+            | "field_declaration"
+            | "pointer_declarator"
+            | "attributed_declarator"
+            | "function_declarator"
+            | "parenthesized_declarator" => n.child_by_field_name("declarator"),
+            // (Its declarator is no field of the grammar's: its last child.)
+            "reference_declarator" => n
+                .named_child_count()
+                .checked_sub(1)
+                .and_then(|last| u32::try_from(last).ok())
+                .and_then(|last| n.named_child(last)),
+            "qualified_identifier" | "operator_name" | "destructor_name" => {
+                scoped = true;
+                None
+            }
+            _ => None,
+        };
+    }
+    template || (scoped && !c_linkage)
+}
+
+/// Whether the C++ function declarator `def` belongs to a statement inside
+/// a function body. `std::string s(path);` builds a value, `emit
+/// finished();` (a Qt signal) runs one, and a prototype written there only
+/// names a function defined elsewhere: none is a function of the project,
+/// and outlining them gave a call to `finished()` a definition to reach.
+fn declared_in_a_body(def: Node, lang: Lang) -> bool {
+    // (Not in a file read as C: a C++ header read so has its classes'
+    // bodies taken for functions', their members' prototypes in them.)
+    if lang != Lang::Cpp || def.kind() != "function_declarator" {
+        return false;
+    }
+    std::iter::successors(def.parent(), |n| n.parent())
+        .find(|n| !n.kind().ends_with("_declarator"))
+        .filter(|n| n.kind() == "declaration")
+        .and_then(|n| n.parent())
+        .is_some_and(|p| p.kind() == "compound_statement")
+}
+
+/// Whether the C++ function declarator `def` is a conversion operator's
+/// type the grammar took for a function's name: a macro before it
+/// (`FMT_CONSTEXPR operator fmt::string_view() const`) leaves `operator` a
+/// type and `string_view()` a declarator. A call to `string_view(…)` is
+/// not one to it; nor is a conversion operator outlined where it parses.
+fn conversion_operator(def: Node, lang: Lang, source: &str) -> bool {
+    if lang != Lang::Cpp || def.kind() != "function_declarator" {
+        return false;
+    }
+    let word = |c: char| c == '_' || c.is_alphanumeric();
+    let mut before = source.get(..def.start_byte()).unwrap_or("").trim_end();
+    // The type's path, when only its last name is the declarator's.
+    while let Some(rest) = before.strip_suffix("::") {
+        before = rest.trim_end_matches(word).trim_end();
+    }
+    before
+        .strip_suffix("operator")
+        .is_some_and(|rest| !rest.ends_with(word))
 }
 
 /// Where a definition is declared, to tell same-name definitions of
@@ -254,6 +450,7 @@ impl PartialEq for Located {
             && self.container == other.container
             && self.owner == other.owner
             && self.accessed == other.accessed
+            && self.internal == other.internal
     }
 }
 
@@ -298,6 +495,9 @@ pub struct ImplBlock {
     pub line: usize,
     pub end_line: usize,
     pub label: String,
+    /// What the block is: `"implementation"` (Rust's `impl`) or
+    /// `"instance"` (Haskell's `instance HasMeta Pandoc`).
+    pub kind: &'static str,
 }
 
 /// The `impl` blocks of Rust `source`, in order: a module's, and those
@@ -332,6 +532,7 @@ pub fn rust_impl_blocks(source: &str) -> Vec<ImplBlock> {
                 line: node.start_position().row + 1,
                 end_line: node.end_position().row + 1,
                 label,
+                kind: "implementation",
             });
         }
         if cursor.goto_first_child() {
@@ -344,6 +545,47 @@ pub fn rust_impl_blocks(source: &str) -> Vec<ImplBlock> {
         }
     }
     out
+}
+
+/// The `instance` declarations of Haskell `source`, in order, each labelled
+/// by its head without its context: `HasMeta Pandoc` for `instance HasMeta
+/// Pandoc where`, `FromJSON (Maybe a)` for `instance FromJSON a => FromJSON
+/// (Maybe a)`. A file's instances define methods of one name each (two
+/// `toJSON`s): the heading says whose each is.
+pub fn haskell_instance_blocks(source: &str) -> Vec<ImplBlock> {
+    let Some(tree) = crate::highlight::parse(source, Lang::Haskell) else {
+        return Vec::new();
+    };
+    let words = |node: Node| -> Option<String> {
+        let text = source.get(node.byte_range())?;
+        Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
+    };
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    let declarations = root
+        .named_children(&mut cursor)
+        .find(|n| n.kind() == "declarations");
+    let Some(declarations) = declarations else {
+        return Vec::new();
+    };
+    let mut cursor = declarations.walk();
+    declarations
+        .named_children(&mut cursor)
+        .filter(|n| n.kind() == "instance")
+        .filter_map(|n| {
+            let class = n.child_by_field_name("name").and_then(words)?;
+            let label = match n.child_by_field_name("patterns").and_then(words) {
+                Some(types) => format!("{class} {types}"),
+                None => class,
+            };
+            Some(ImplBlock {
+                line: n.start_position().row + 1,
+                end_line: n.end_position().row + 1,
+                label,
+                kind: "instance",
+            })
+        })
+        .collect()
 }
 
 /// `text` with every path's qualifiers dropped: `std::fmt::Display` as
@@ -378,7 +620,9 @@ pub fn extract_located(source: &str, lang_key: &str) -> Vec<Located> {
 /// [`extract_located`], telling "this language has no outline" and "its query
 /// is broken" apart from "this file declares nothing".
 pub fn try_extract_located(source: &str, lang_key: &str) -> Result<Vec<Located>, QueryError> {
-    let lang = Lang::for_source(lang_key, source).ok_or(QueryError::Unsupported)?;
+    let (lang, source) =
+        crate::highlight::read_as(lang_key, source).ok_or(QueryError::Unsupported)?;
+    let source = &*source;
     // Compile (or fetch) the query before parsing, so a language without an
     // outline costs nothing.
     crate::highlight::tags_query(lang)?;
@@ -397,11 +641,165 @@ pub fn try_extract_located(source: &str, lang_key: &str) -> Result<Vec<Located>,
 pub fn located_in(tree: &Tree, source: &str, lang: Lang) -> Vec<Located> {
     match lang {
         Lang::Lean => lean_located(source),
-        Lang::Erlang | Lang::Haskell => {
+        Lang::Erlang | Lang::Haskell | Lang::Elixir => {
             merge_clauses(located_in_tree(tree, source, lang), source, lang)
         }
+        Lang::C | Lang::Cpp => c_tests(located_in_tree(tree, source, lang), source),
         _ => located_in_tree(tree, source, lang),
     }
+}
+
+/// A test's or a group's title as its runner says it: the string it is
+/// named by, without its quotes — Scala's, Haskell's and Dart's tags take
+/// the literal whole, and a JavaScript template string its backticks.
+fn test_title(name: &str) -> &str {
+    let name = name.trim();
+    for quote in ["\"\"\"", "\"", "'", "`"] {
+        if let Some(inner) = name
+            .strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+        {
+            return inner;
+        }
+    }
+    name
+}
+
+/// The macros GoogleTest defines a test with (`TEST(Cart, Adds) { … }`):
+/// to the grammar each is a function of that name.
+const GTEST_MACROS: &[&str] = &["TEST", "TEST_F", "TEST_P"];
+
+/// A C or C++ file's outline with its tests as tests, named as their
+/// runner lists them ([`crate::langtests`]): GoogleTest's `TEST(Cart,
+/// Adds)` was a function `TEST` (every test of a file one name), and
+/// Catch2's and doctest's `TEST_CASE("adds")`, which the grammar reads as a
+/// call and a block, was nothing at all — so neither held the calls made
+/// in it.
+fn c_tests(mut out: Vec<Located>, source: &str) -> Vec<Located> {
+    let lines: Vec<&str> = source.lines().collect();
+    let tests = crate::langtests::c_tests(&lines);
+    if tests.is_empty() {
+        return out;
+    }
+    // Where each line starts, for the byte span of a test the grammar
+    // has no node for.
+    let mut starts = Vec::with_capacity(lines.len() + 1);
+    let mut at = 0;
+    for line in source.split_inclusive('\n') {
+        starts.push(at);
+        at += line.len();
+    }
+    starts.push(source.len());
+    for test in tests {
+        let (first, last) = test.span;
+        if let Some(found) = out.iter_mut().find(|l| {
+            l.symbol.line == test.line
+                && l.symbol.kind == "function"
+                && GTEST_MACROS.contains(&l.symbol.name.as_str())
+        }) {
+            found.symbol.name = test.name;
+            found.symbol.kind = "test".into();
+            continue;
+        }
+        if out
+            .iter()
+            .any(|l| l.symbol.line == test.line && l.symbol.kind == "test")
+        {
+            continue;
+        }
+        let from = starts.get(first - 1).copied().unwrap_or(0);
+        let to = starts.get(last).copied().unwrap_or(source.len());
+        out.push(Located {
+            symbol: Symbol {
+                name: test.name,
+                kind: "test".into(),
+                line: first,
+                end_line: last,
+            },
+            declaration: (from, to),
+            signature_end: starts.get(first).copied().unwrap_or(to),
+            cpp_public: None,
+            decl_line: first,
+            body: Some((first, last)),
+            container: None,
+            owner: Owner {
+                scope: (0, source.len()),
+                member_of: None,
+            },
+            accessed: false,
+            internal: false,
+            cpp_only: false,
+        });
+    }
+    out.sort_by_key(|l| (l.symbol.line, l.declaration.0));
+    out
+}
+
+/// The argument a C macro that makes a function names it by (`test_stress`
+/// in `TEST_BEGIN(test_stress) {`, read as a function `TEST_BEGIN` of one
+/// parameter of the type `test_stress` and no name — which no function's
+/// definition has): at the function's declarator, or its definition. Only
+/// where the body follows the macro's call: `JEMALLOC_ATTR(malloc)
+/// je_malloc(size_t size) {` is `je_malloc`, and a declaration in a body
+/// (`T ret JEMALLOC_CC_SILENCE_INIT(NULL);`) is none.
+pub(crate) fn c_macro_function_name(def: Node, source: &str) -> Option<String> {
+    let (definition, declarator) = match def.kind() {
+        "function_definition" => (def, def.child_by_field_name("declarator")?),
+        _ => (def.parent()?, def),
+    };
+    if definition.kind() != "function_definition"
+        || declarator.kind() != "function_declarator"
+        || definition.child_by_field_name("declarator")? != declarator
+    {
+        return None;
+    }
+    let body = definition.child_by_field_name("body")?;
+    if !source
+        .get(declarator.end_byte()..body.start_byte())?
+        .trim()
+        .is_empty()
+    {
+        return None;
+    }
+    let name = source.get(declarator.child_by_field_name("declarator")?.byte_range())?;
+    let capitals = name.len() > 2
+        && name
+            .bytes()
+            .all(|c| c == b'_' || c.is_ascii_uppercase() || c.is_ascii_digit())
+        && name.bytes().any(|c| c == b'_');
+    if !capitals {
+        return None;
+    }
+    let parameters = declarator.child_by_field_name("parameters")?;
+    let mut cursor = parameters.walk();
+    let params: Vec<Node> = parameters.named_children(&mut cursor).collect();
+    let [param] = params.as_slice() else {
+        return None;
+    };
+    if param.kind() != "parameter_declaration" || param.child_by_field_name("declarator").is_some()
+    {
+        return None;
+    }
+    let ty = param.child_by_field_name("type")?;
+    (ty.kind() == "type_identifier").then(|| source.get(ty.byte_range()).map(str::to_string))?
+}
+
+/// The name of the Kotlin class (object) a member at `node` is in.
+pub(crate) fn kotlin_class_of(node: Node, source: &str) -> Option<String> {
+    let mut at = node.parent();
+    while let Some(n) = at {
+        if matches!(
+            n.kind(),
+            "class_declaration" | "object_declaration" | "companion_object"
+        ) {
+            return n
+                .child_by_field_name("name")
+                .and_then(|name| source.get(name.byte_range()))
+                .map(str::to_string);
+        }
+        at = n.parent();
+    }
+    None
 }
 
 /// A function written as several clauses (Erlang) or equations (Haskell) —
@@ -411,13 +809,14 @@ pub fn located_in(tree: &Tree, source: &str, lang: Lang) -> Vec<Located> {
 fn merge_clauses(items: Vec<Located>, source: &str, lang: Lang) -> Vec<Located> {
     let arity = |item: &Located| match lang {
         Lang::Erlang => clause_arity(source, item),
+        Lang::Elixir => elixir_arity(source, item),
         _ => None,
     };
     let mut out: Vec<Located> = Vec::with_capacity(items.len());
     for item in items {
         if let Some(prev) = out.last_mut()
-            && prev.symbol.kind == "function"
-            && item.symbol.kind == "function"
+            && matches!(prev.symbol.kind.as_str(), "function" | "macro")
+            && item.symbol.kind == prev.symbol.kind
             && prev.symbol.name == item.symbol.name
             && arity(prev) == arity(&item)
         {
@@ -434,38 +833,164 @@ fn merge_clauses(items: Vec<Located>, source: &str, lang: Lang) -> Vec<Located> 
     out
 }
 
-/// How many arguments an Erlang clause's head takes — top-level commas of
-/// its first parenthesized list (`price(A, B)`: 2).
-fn clause_arity(source: &str, item: &Located) -> Option<usize> {
+/// How many arguments an Erlang clause's head takes — its name's
+/// parenthesized list (`price(A, B)`: 2).
+pub(crate) fn clause_arity(source: &str, item: &Located) -> Option<usize> {
     let text = source.get(item.declaration.0..item.declaration.1)?;
-    let head = text.split("->").next()?;
-    let open = head.find('(')?;
-    let mut depth = 0usize;
-    let mut args = 0usize;
-    let mut empty = true;
-    for c in head[open..].chars() {
-        match c {
-            '(' | '[' | '{' => {
-                depth += 1;
-                if depth == 1 {
-                    continue;
-                }
-            }
-            ')' | ']' | '}' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    break;
-                }
-            }
-            ',' if depth == 1 => args += 1,
-            c if !c.is_whitespace() => {}
-            _ => continue,
+    // From the clause's own name: a `-spec` or a comment before it says
+    // nothing of its head.
+    let at = head_of(text, &item.symbol.name, &[""])?;
+    Some(head_arguments(&text[at..], true)?.0)
+}
+
+/// An Elixir clause's arity: its head's arguments (`def f(a, b)` two, a
+/// bare `def f` none), read from the name on — never from its body, whose
+/// calls have parentheses of their own, nor from a `@doc` before it.
+pub(crate) fn elixir_arity(source: &str, item: &Located) -> Option<usize> {
+    let text = source.get(item.declaration.0..item.declaration.1)?;
+    let at = head_of(text, &item.symbol.name, ELIXIR_DEFINES)?;
+    Some(head_arguments(&text[at..], false).map_or(0, |(n, _)| n))
+}
+
+/// How many of an Elixir clause's arguments have a default (`b \\ 1`): a
+/// call may leave each out, so `def f(a, b \\ 1)` is `f/1` and `f/2`.
+pub(crate) fn elixir_defaults(source: &str, item: &Located) -> usize {
+    let Some(text) = source.get(item.declaration.0..item.declaration.1) else {
+        return 0;
+    };
+    head_of(text, &item.symbol.name, ELIXIR_DEFINES)
+        .and_then(|at| head_arguments(&text[at..], false))
+        .map_or(0, |(_, defaults)| defaults)
+}
+
+/// The keywords an Elixir function or macro is defined by.
+const ELIXIR_DEFINES: &[&str] = &[
+    "def",
+    "defp",
+    "defmacro",
+    "defmacrop",
+    "defguard",
+    "defguardp",
+    "defdelegate",
+    "defn",
+    "defnp",
+];
+
+/// Where in `text` the head of the definition of `name` starts: `name`
+/// right after one of `keywords` (an Elixir `def`), or at a line's start
+/// (an Erlang clause, `keywords` `[""]`) — and followed by its arguments'
+/// parenthesis or by none.
+fn head_of(text: &str, name: &str, keywords: &[&str]) -> Option<usize> {
+    let is_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '?' | '!');
+    let mut from = 0;
+    while let Some(i) = text[from..].find(name) {
+        let at = from + i;
+        from = at + name.len().max(1);
+        let after = &text[at + name.len()..];
+        if after.starts_with(is_name) {
+            continue;
         }
-        if depth >= 1 {
-            empty = false;
+        let before = &text[..at];
+        let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
+        let defined = keywords.iter().any(|k| {
+            if k.is_empty() {
+                line.trim().is_empty()
+            } else {
+                line.trim_end().strip_suffix(k).is_some_and(|rest| {
+                    rest.trim().is_empty() && line.len() > line.trim_end().len()
+                })
+            }
+        });
+        if defined {
+            return Some(at + name.len());
         }
     }
-    Some(if empty { 0 } else { args + 1 })
+    None
+}
+
+/// The arguments of the head starting at `text` (just past the name): how
+/// many, and how many have an Elixir default — counted at the top level of
+/// the parenthesis, past brackets, binaries (`<<A:8, B/binary>>`), strings
+/// and character literals. `None` when no parenthesis follows.
+fn head_arguments(text: &str, erlang: bool) -> Option<(usize, usize)> {
+    let rest = text.strip_prefix('(')?;
+    let bytes = rest.as_bytes();
+    let (mut depth, mut args, mut defaults) = (0usize, 0usize, 0usize);
+    let (mut empty, mut defaulted) = (true, false);
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        match c {
+            b'"' | b'\'' => {
+                // A string (a charlist, a quoted atom): to its close.
+                i += 1;
+                while i < bytes.len() && bytes[i] != c {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+                empty = false;
+            }
+            // Erlang's character literal: `$,` is no comma.
+            b'$' => {
+                i += 1;
+                empty = false;
+            }
+            b'<' if bytes.get(i + 1) == Some(&b'<') => {
+                depth += 1;
+                i += 1;
+                empty = false;
+            }
+            // An anonymous function (Elixir's `fn a, b -> a end` in a
+            // default, Erlang's `fun (A) -> A end`): its commas are its own.
+            // Elixir's `fun` is a name like any (`{mod, fun}`), and so is an
+            // Erlang `fun` not opening one (`fun f/1`).
+            b'f' | b'e'
+                if !(i > 0 && (bytes[i - 1] == b'_' || bytes[i - 1].is_ascii_alphanumeric())) =>
+            {
+                let word_end = rest[i..]
+                    .find(|c: char| !(c == '_' || c.is_ascii_alphanumeric()))
+                    .map_or(bytes.len(), |n| i + n);
+                let opens = match &rest[i..word_end] {
+                    "fn" => !erlang,
+                    "fun" => erlang && rest[word_end..].trim_start().starts_with('('),
+                    _ => false,
+                };
+                if opens {
+                    depth += 1;
+                } else if &rest[i..word_end] == "end" {
+                    depth = depth.saturating_sub(1);
+                }
+                i = word_end;
+                empty = false;
+                continue;
+            }
+            b'>' if bytes.get(i + 1) == Some(&b'>') && depth > 0 => {
+                depth -= 1;
+                i += 1;
+            }
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                empty = false;
+            }
+            b')' | b']' | b'}' if depth == 0 => break,
+            b')' | b']' | b'}' => depth -= 1,
+            b',' if depth == 0 => {
+                args += 1;
+                defaults += usize::from(defaulted);
+                defaulted = false;
+            }
+            b'\\' if depth == 0 && bytes.get(i + 1) == Some(&b'\\') => {
+                defaulted = true;
+                i += 1;
+            }
+            c if !c.is_ascii_whitespace() => empty = false,
+            _ => {}
+        }
+        i += 1;
+    }
+    if empty {
+        return Some((0, 0));
+    }
+    Some((args + 1, defaults + usize::from(defaulted)))
 }
 
 /// A Lean file's outline: each command parsed on its own
@@ -706,6 +1231,8 @@ fn lean_where_helpers(command: &str, line: usize) -> Vec<Located> {
                     member_of: None,
                 },
                 accessed: false,
+                internal: false,
+                cpp_only: false,
             }
         })
         .collect()
@@ -770,6 +1297,8 @@ fn lean_fields(command: &str, line: usize, found: &mut Vec<Located>) {
                 member_of: None,
             },
             accessed: false,
+            internal: false,
+            cpp_only: false,
         };
         // `mk ::`: the constructor.
         if let Some(name) = t.strip_suffix("::").map(str::trim)
@@ -833,6 +1362,8 @@ fn lean_head_located(command: &str, head: &crate::lean::Head, line: usize) -> Lo
             member_of: None,
         },
         accessed: false,
+        internal: false,
+        cpp_only: false,
     }
 }
 
@@ -862,6 +1393,7 @@ fn located_in_tree(tree: &Tree, source: &str, lang: Lang) -> Vec<Located> {
     while let Some(m) = matches.next() {
         let mut kind: Option<&str> = None;
         let mut name: Option<&str> = None;
+        let mut name_at = 0;
         let mut def: Option<Node> = None;
         for capture in m.captures {
             let capture_name = capture_names[capture.index as usize];
@@ -870,16 +1402,81 @@ fn located_in_tree(tree: &Tree, source: &str, lang: Lang) -> Vec<Located> {
                 def = Some(capture.node);
             } else if capture_name == "name" {
                 name = source.get(capture.node.byte_range()).or(name);
+                name_at = capture.node.start_byte();
             }
         }
         let (Some(kind), Some(name), Some(def)) = (kind, name, def) else {
             continue;
         };
-        let name = match lang {
-            Lang::Lean => lean_name(def, source).unwrap_or(name),
-            Lang::Sql => crate::apidoc::unquote_sql(name),
+        if declared_in_a_body(def, lang) || conversion_operator(def, lang, source) {
+            continue;
+        }
+        let name: std::borrow::Cow<str> = match lang {
+            Lang::Lean => lean_name(def, source).unwrap_or(name).into(),
+            Lang::Sql => crate::apidoc::unquote_sql(name).into(),
+            Lang::Css | Lang::Scss | Lang::Less => stylesheet_name(kind, name).into(),
+            Lang::Html => markup_name(kind, name).into(),
+            _ if matches!(kind, "test" | "suite") => test_title(name).into(),
+            _ => name.into(),
+        };
+        // A destructor a C++ header read as C names by its class's name
+        // alone (`~basic_memory_buffer()`): never what a call of the class
+        // (a constructor) runs.
+        let name: std::borrow::Cow<str> = if matches!(lang, Lang::C | Lang::Cpp | Lang::CSharp)
+            && source
+                .get(..name_at)
+                .is_some_and(|b| b.trim_end().ends_with('~'))
+        {
+            format!("~{name}").into()
+        } else {
+            name
+        };
+        // A C function a macro makes after another's end (`TEST_END` /
+        // `TEST_BEGIN(test_stress) {`, read as `TEST_BEGIN` of one
+        // parameter of no name): named by the macro's argument.
+        let name: std::borrow::Cow<str> = match matches!(lang, Lang::C | Lang::Cpp)
+            .then(|| c_macro_function_name(def, source))
+            .flatten()
+        {
+            Some(argument) => argument.into(),
+            None => name,
+        };
+        // A C# operator (`operator +`, a conversion's `operator string`),
+        // and a Kotlin constructor or `init` block — its class's, by the
+        // class's name, as a call of the class (`Reader(5)`) runs it.
+        let name: std::borrow::Cow<str> = match lang {
+            Lang::CSharp
+                if matches!(
+                    def.kind(),
+                    "operator_declaration" | "conversion_operator_declaration"
+                ) =>
+            {
+                format!("operator {name}").into()
+            }
+            Lang::Kotlin
+                if matches!(
+                    def.kind(),
+                    "secondary_constructor" | "anonymous_initializer"
+                ) =>
+            {
+                match kotlin_class_of(def, source) {
+                    Some(class) => class.into(),
+                    None => continue,
+                }
+            }
             _ => name,
         };
+        let name = &*name;
+        // A Dart named constructor (`factory Temperature.fromJson(…)`) is
+        // its second name's: `Temperature(…)` never calls it.
+        if lang == Lang::Dart
+            && source
+                .get(name_at + name.len()..)
+                .and_then(|rest| rest.strip_prefix('.'))
+                .is_some_and(|rest| rest.starts_with(|c: char| c == '_' || c.is_alphabetic()))
+        {
+            continue;
+        }
         let line = def.start_position().row + 1;
         let (decl_line, body) = shape_of(def, lang);
         let (declaration, signature_end, declaration_line) = declaration_bytes(def, lang, source);
@@ -912,6 +1509,8 @@ fn located_in_tree(tree: &Tree, source: &str, lang: Lang) -> Vec<Located> {
             container: container_of(def, lang),
             owner: owner_of(def, source, lang),
             accessed: lang == Lang::Python && python_property(def, source),
+            internal: file_local(def, lang, source),
+            cpp_only: cpp_only(def, lang),
         });
     }
     drop_overload_stubs(&mut out, &overloads);
@@ -1167,13 +1766,102 @@ fn member_access(mut def: Node, access: &HashMap<usize, bool>) -> Option<bool> {
 /// (`MAX_RETRIES`), else a variable (`logger = make()`, `app = Flask(…)`),
 /// or a type when it makes one (`Vector: TypeAlias = …`, `NewType`,
 /// `TypeVar`).
+/// What a stylesheet's outline entry is called: a rule by its selectors and
+/// an at-rule by its head (`@media (max-width: 600px)`), each on one line
+/// and cut at 80 chars.
+fn stylesheet_name(kind: &str, name: &str) -> String {
+    let head = match kind {
+        "module" => name.split(['{', ';']).next().unwrap_or(name),
+        _ => name,
+    };
+    one_line(head, 80)
+}
+
+/// What a page's outline entry is called: an element with an `id` as
+/// `#id`, a heading by its text on one line.
+fn markup_name(kind: &str, name: &str) -> String {
+    match kind {
+        "field" => format!("#{}", name.trim()),
+        _ => one_line(name, 80),
+    }
+}
+
+/// `text` on one line, its runs of whitespace one space, cut at `max`
+/// chars with an ellipsis.
+fn one_line(text: &str, max: usize) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let line = words.join(" ");
+    match line.char_indices().nth(max) {
+        Some((at, _)) => format!("{}…", &line[..at]),
+        None => line,
+    }
+}
+
+/// What a JavaScript or TypeScript module's binding is, by its value: a
+/// function (an arrow or function expression, or a component a wrapper
+/// makes of one — `memo(…)`, `forwardRef(…)`, `observer(…)`, a callback
+/// `useCallback(…)` keeps), a class (a class expression), and otherwise a
+/// constant (`const`) or a variable (`let`, `var`).
+fn ecma_binding_kind(def: Node, name: &str, source: &str) -> &'static str {
+    let mut cursor = def.walk();
+    let value = def
+        .named_children(&mut cursor)
+        .filter(|d| d.kind() == "variable_declarator")
+        .find(|d| {
+            d.child_by_field_name("name")
+                .and_then(|n| source.get(n.byte_range()))
+                == Some(name)
+        })
+        .and_then(|d| d.child_by_field_name("value"));
+    let is_function = |n: Node| {
+        matches!(
+            n.kind(),
+            "arrow_function" | "function_expression" | "function" | "generator_function"
+        )
+    };
+    match value {
+        Some(v) if is_function(v) => return "function",
+        Some(v) if v.kind() == "class" => return "class",
+        Some(v) if v.kind() == "call_expression" => {
+            let callee = v.child_by_field_name("function").map(|f| match f.kind() {
+                "member_expression" => f.child_by_field_name("property").unwrap_or(f),
+                _ => f,
+            });
+            let wraps = callee
+                .and_then(|c| source.get(c.byte_range()))
+                .is_some_and(|c| {
+                    matches!(
+                        c,
+                        "memo" | "forwardRef" | "observer" | "useCallback" | "lazy"
+                    )
+                });
+            let first = v
+                .child_by_field_name("arguments")
+                .and_then(|a| a.named_child(0));
+            if wraps && first.is_some_and(is_function) {
+                return "function";
+            }
+        }
+        _ => {}
+    }
+    match def.child(0).map(|k| k.kind()) {
+        Some("const") => "constant",
+        _ => "variable",
+    }
+}
+
 fn refine_kind<'a>(def: Node, kind: &'a str, lang: Lang, name: &str, source: &str) -> &'a str {
     let function_valued = || {
         def.child_by_field_name("value")
             .is_some_and(|v| matches!(v.kind(), "arrow_function" | "function_expression"))
     };
     match lang {
-        Lang::TypeScript | Lang::Tsx if kind == "field" && function_valued() => "method",
+        Lang::JavaScript | Lang::TypeScript | Lang::Tsx if kind == "field" && function_valued() => {
+            "method"
+        }
+        Lang::JavaScript | Lang::TypeScript | Lang::Tsx if kind == "constant" => {
+            ecma_binding_kind(def, name, source)
+        }
         Lang::Lean => {
             let keyword = def
                 .child_by_field_name("kind")
@@ -1304,6 +1992,12 @@ fn lean_name<'a>(def: Node, source: &'a str) -> Option<&'a str> {
     source.get(first.start_byte()..last.end_byte())
 }
 
+/// Whether `node` has a named child of `kind`.
+fn has_child(node: Node, kind: &str) -> bool {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor).any(|c| c.kind() == kind)
+}
+
 /// `(decl_line, body)` for a definition node (see [`Located`]).
 fn shape_of(def: Node, lang: Lang) -> (usize, Option<(usize, usize)>) {
     let first = |n: Node| n.start_position().row + 1;
@@ -1392,9 +2086,28 @@ fn shape_of(def: Node, lang: Lang) -> (usize, Option<(usize, usize)>) {
         },
         Lang::Python | Lang::JavaScript | Lang::Sql | Lang::Lean => (first(def), whole),
         Lang::Ruby | Lang::Erlang | Lang::Haskell | Lang::Zig => (first(def), whole),
-        Lang::Json | Lang::Bash | Lang::Yaml | Lang::Toml | Lang::Html | Lang::Css => {
-            (first(def), whole)
-        }
+        // An interface's or an abstract class's function has no body.
+        Lang::Kotlin => match def.kind() {
+            "function_declaration" if !has_child(def, "function_body") => (first(def), None),
+            _ => (first(def), whole),
+        },
+        // A trait's abstract `def area: Double` is a declaration.
+        Lang::Scala => match def.kind() {
+            "function_declaration" => (first(def), None),
+            _ => (first(def), whole),
+        },
+        Lang::Elixir => (first(def), whole),
+        Lang::Json
+        | Lang::Bash
+        | Lang::Yaml
+        | Lang::Toml
+        | Lang::Html
+        | Lang::Css
+        | Lang::Scss
+        | Lang::Less
+        | Lang::Vue
+        | Lang::Svelte
+        | Lang::Astro => (first(def), whole),
     }
 }
 
@@ -1548,6 +2261,11 @@ fn container_of(def: Node, lang: Lang) -> Option<Container> {
         | Lang::Toml
         | Lang::Html
         | Lang::Css
+        | Lang::Scss
+        | Lang::Less
+        | Lang::Vue
+        | Lang::Svelte
+        | Lang::Astro
         | Lang::Zig
         | Lang::Sql
         | Lang::Lean
@@ -1555,7 +2273,10 @@ fn container_of(def: Node, lang: Lang) -> Option<Container> {
         | Lang::Ruby
         | Lang::CSharp
         | Lang::Erlang
-        | Lang::Haskell => None,
+        | Lang::Haskell
+        | Lang::Kotlin
+        | Lang::Scala
+        | Lang::Elixir => None,
     }
 }
 
@@ -1571,6 +2292,8 @@ pub struct Analysis {
     pub calls: Vec<crate::projectcalls::CallSite>,
     /// The class each callable belongs to (`projectcalls::owners_in`).
     pub owners: std::collections::HashMap<usize, String>,
+    /// The file's package and its types' bases (`projectcalls::context_in`).
+    pub context: crate::projectcalls::FileContext,
 }
 
 impl Analysis {
@@ -1634,6 +2357,53 @@ pub fn analyze(source: &str, lang_key: &str) -> Option<Analysis> {
     analyze_impl(source, lang_key, false)
 }
 
+/// A Play template (Twirl: `app/views/index.scala.html`) as the one
+/// function it compiles to, named by its file (`index`, of package
+/// `views.html`), at its parameter line (`@(users: Seq[User])`): what a
+/// controller calls, as `views.html.index(users)` or Java's
+/// `views.html.index.render(users)`. `None` for any other file.
+pub fn twirl_template(rel: &str, content: &str) -> Option<Located> {
+    let file = rel.rsplit(['/', '\\']).next()?;
+    let (stem, format) = file.rsplit_once(".scala.")?;
+    if !matches!(format, "html" | "txt" | "xml" | "js")
+        || stem.is_empty()
+        || !stem.chars().all(|c| c == '_' || c.is_alphanumeric())
+    {
+        return None;
+    }
+    let mut at = 0;
+    let mut signature = (1, 0, 0);
+    for (i, line) in content.lines().enumerate() {
+        if line.trim_start().starts_with("@(") {
+            signature = (i + 1, at, at + line.len());
+            break;
+        }
+        at += line.len() + 1;
+    }
+    let (line, start, end) = signature;
+    Some(Located {
+        symbol: Symbol {
+            name: stem.to_string(),
+            kind: "function".to_string(),
+            line,
+            end_line: content.lines().count().max(line),
+        },
+        declaration: (start, content.len()),
+        signature_end: end,
+        cpp_public: None,
+        decl_line: line,
+        body: None,
+        container: None,
+        owner: Owner {
+            scope: (0, content.len()),
+            member_of: None,
+        },
+        accessed: false,
+        internal: false,
+        cpp_only: false,
+    })
+}
+
 /// [`analyze`] with Rust imports scoped to their file's module, for a local or
 /// server project index. Reuses the same tree for inline-module scope instead
 /// of parsing a second time; other languages' imports are unchanged.
@@ -1642,8 +2412,22 @@ pub fn analyze_scoped(source: &str, lang_key: &str) -> Option<Analysis> {
 }
 
 fn analyze_impl(source: &str, lang_key: &str, scope_rust: bool) -> Option<Analysis> {
-    let lang = Lang::for_source(lang_key, source)?;
+    let (lang, source) = crate::highlight::read_as(lang_key, source)?;
+    let source = &*source;
     let tree = crate::highlight::parse(source, lang)?;
+    // A page or a stylesheet is indexed for what it loads (`<script src>`,
+    // `@import`), not for its ids and rules: those are its outline, not
+    // symbols for the project's search.
+    if matches!(lang, Lang::Html | Lang::Css | Lang::Scss | Lang::Less) {
+        return Some(Analysis {
+            lang,
+            symbols: Vec::new(),
+            imports: crate::imports::imports_in(&tree, source, lang),
+            calls: Vec::new(),
+            owners: Default::default(),
+            context: Default::default(),
+        });
+    }
     let symbols = located_in(&tree, source, lang);
     let mut imports = crate::imports::imports_in(&tree, source, lang);
     if scope_rust && lang == Lang::Rust {
@@ -1654,12 +2438,14 @@ fn analyze_impl(source: &str, lang_key: &str, scope_rust: bool) -> Option<Analys
         Lang::Lean => lean_owners(source, &symbols),
         _ => crate::projectcalls::owners_in(&tree, source, lang, &symbols),
     };
+    let context = crate::projectcalls::context_in(source, lang, &symbols);
     Some(Analysis {
         lang,
         symbols,
         imports,
         calls,
         owners,
+        context,
     })
 }
 
@@ -1667,7 +2453,8 @@ fn analyze_impl(source: &str, lang_key: &str, scope_rust: bool) -> Option<Analys
 /// spans): one parse, no import or call-site pass — `imports` and `calls` are
 /// left empty. `None` for an unknown language key or a parser failure.
 pub fn analyze_definitions(source: &str, lang_key: &str) -> Option<Analysis> {
-    let lang = Lang::for_source(lang_key, source)?;
+    let (lang, source) = crate::highlight::read_as(lang_key, source)?;
+    let source = &*source;
     let tree = crate::highlight::parse(source, lang)?;
     Some(Analysis {
         lang,
@@ -1675,6 +2462,7 @@ pub fn analyze_definitions(source: &str, lang_key: &str) -> Option<Analysis> {
         imports: Vec::new(),
         calls: Vec::new(),
         owners: Default::default(),
+        context: Default::default(),
     })
 }
 
@@ -2101,7 +2889,9 @@ impl<'a> EntryPoints<'a> {
         };
         match lang {
             Lang::Rust => self.rust_marks(line1, name),
-            Lang::Java => self.java_marks(line1, name),
+            // JUnit's `@Test`, Spring's `@GetMapping`: Kotlin's and Scala's
+            // annotations are Java's.
+            Lang::Java | Lang::Kotlin | Lang::Scala => self.java_marks(line1, name),
             Lang::Go => Marks {
                 test: name.starts_with("Test")
                     || name.starts_with("Benchmark")
@@ -2127,9 +2917,15 @@ impl<'a> EntryPoints<'a> {
             | Lang::Toml
             | Lang::Html
             | Lang::Css
+            | Lang::Scss
+            | Lang::Less
+            | Lang::Vue
+            | Lang::Svelte
+            | Lang::Astro
             | Lang::Sql
             | Lang::Lean
-            | Lang::Haskell => Marks::default(),
+            | Lang::Haskell
+            | Lang::Elixir => Marks::default(),
             // PHPUnit: `testX` methods (and `@test`-annotated ones, read off
             // the docblock above).
             Lang::Php => Marks {
@@ -2532,7 +3328,7 @@ impl<'a> EntryPoints<'a> {
             mark(EntryKind::Main);
         }
         match lang {
-            Lang::Rust | Lang::Java => {}
+            Lang::Rust | Lang::Java | Lang::Kotlin | Lang::Scala => {}
             Lang::Python => {
                 if let Some(k) = self.decorated(line1, name, lang) {
                     mark(k);
@@ -2590,8 +3386,14 @@ impl<'a> EntryPoints<'a> {
             | Lang::Toml
             | Lang::Html
             | Lang::Css
+            | Lang::Scss
+            | Lang::Less
+            | Lang::Vue
+            | Lang::Svelte
+            | Lang::Astro
             | Lang::Sql
-            | Lang::Lean => {}
+            | Lang::Lean
+            | Lang::Elixir => {}
         }
         found
     }
@@ -4217,7 +5019,7 @@ mod tests {
 
     #[test]
     fn language_without_tags_query_yields_empty() {
-        assert!(extract("{\"a\": 1}", "json").is_empty());
+        assert!(extract("a = 1\n", "toml").is_empty());
     }
 }
 
@@ -4583,6 +5385,39 @@ fn build_inner() -> B { B }
         assert!(owner("f", 4).same_as(&owner("g", 5)));
     }
 
+    /// A statement in a function body that reads like a declarator — a
+    /// value built with arguments, a Qt `emit`, a local prototype — is not a
+    /// function of the file; a prototype at file scope or in a class is.
+    #[test]
+    fn a_declarator_inside_a_function_body_is_no_function() {
+        let src = "void run();\nstruct W { void tick(); };\nvoid go() {\n  std::string s(path);\n  emit finished();\n  int helper(int);\n}\n";
+        let names: Vec<String> = extract_located(src, "cpp")
+            .into_iter()
+            .filter(|l| is_callable(&l.symbol.kind))
+            .map(|l| l.symbol.name)
+            .collect();
+        for local in ["s", "finished", "helper"] {
+            assert!(!names.contains(&local.to_string()), "{names:?}");
+        }
+        assert!(names.contains(&"run".to_string()), "{names:?}");
+        assert!(names.contains(&"go".to_string()), "{names:?}");
+        let names: Vec<String> = extract_located(src, "cpp")
+            .into_iter()
+            .map(|l| l.symbol.name)
+            .collect();
+        assert!(names.contains(&"tick".to_string()), "{names:?}");
+
+        // A conversion operator a macro hid from the grammar names no
+        // function `string_view` or `S`; the constructor beside it stays.
+        let src = "template <typename Char> class basic_string_view {\n public:\n  FMT_CONSTEXPR basic_string_view(const Char* s) {}\n  FMT_CONSTEXPR operator fmt::string_view() const noexcept { return {}; }\n  template <typename S> FMT_CONSTEXPR operator S() const { return {}; }\n};\n";
+        let names: Vec<String> = extract_located(src, "cpp")
+            .into_iter()
+            .filter(|l| is_callable(&l.symbol.kind))
+            .map(|l| l.symbol.name)
+            .collect();
+        assert_eq!(names, ["basic_string_view"], "{names:?}");
+    }
+
     #[test]
     fn a_cpp_template_declaration_starts_at_its_template_line() {
         let src = "template <typename T>\nT biggest(T a, T b) {\n  return a;\n}\n";
@@ -4851,7 +5686,7 @@ def stub_only(x: str) -> str: ...
     #[test]
     fn a_language_without_an_outline_is_an_error_not_an_empty_file() {
         assert_eq!(
-            try_extract_located("{}", "json"),
+            try_extract_located("a = 1", "toml"),
             Err(QueryError::Unsupported)
         );
         assert_eq!(
@@ -5258,6 +6093,22 @@ mod language_tests {
         ] {
             assert!(has(&erl, kind, name, line), "erlang {kind} {name}: {erl:?}");
         }
+        // A clause matching a record (`State=#state{in_state=PS}`) is one
+        // of them still: a pattern's and an update's fields are no
+        // definitions of fields, only the `-record`'s.
+        let records = outline(
+            "-record(state, {in_state, opts = #{}}).\n\nparse(<< $\\s, Rest/bits >>, S) ->\n\tparse(Rest, S);\nparse(Buffer, State=#state{opts=Opts, in_state=PS}) ->\n\tState#state{in_state=PS#ps{buffer=Buffer}}.\n",
+            "erlang",
+        );
+        let parses: Vec<_> = records.iter().filter(|(_, n, _, _)| n == "parse").collect();
+        assert_eq!(parses.len(), 1, "{records:?}");
+        assert_eq!((parses[0].2, parses[0].3), (3, 6));
+        let fields: Vec<(&str, usize)> = records
+            .iter()
+            .filter(|(k, _, _, _)| k == "field")
+            .map(|(_, n, l, _)| (n.as_str(), *l))
+            .collect();
+        assert_eq!(fields, [("in_state", 1), ("opts", 1)], "{records:?}");
         let arities = outline("f(A) -> A.\nf(A, B) -> A + B.\nf(A, _) -> A.\n", "erlang");
         let fs: Vec<(usize, usize)> = arities
             .iter()
@@ -5288,6 +6139,92 @@ mod language_tests {
         let facts: Vec<_> = hs.iter().filter(|(_, n, _, _)| n == "fact").collect();
         assert_eq!(facts.len(), 1, "{hs:?}");
         assert_eq!((facts[0].2, facts[0].3), (26, 27));
+        // An instance's method is in it, under a heading saying whose.
+        assert!(has(&hs, "method", "priceOf", 20), "{hs:?}");
+        let blocks = haskell_instance_blocks(
+            "module M where\ninstance Priced Item where\n  priceOf = cost\ninstance\n  (Priced a) => Priced (Maybe a)\n  where\n    priceOf = maybe 0 priceOf\nderiving instance Show Item\n",
+        );
+        let heads: Vec<(usize, usize, &str, &str)> = blocks
+            .iter()
+            .map(|b| (b.line, b.end_line, b.label.as_str(), b.kind))
+            .collect();
+        assert_eq!(
+            heads,
+            [
+                (2, 3, "Priced Item", "instance"),
+                (4, 7, "Priced (Maybe a)", "instance")
+            ]
+        );
+    }
+
+    /// Kotlin's, Scala's and Elixir's outlines: each declaration by its
+    /// kind, a class's or a file's properties but no function's locals,
+    /// Elixir's macros and types; an Elixir function's clauses are one
+    /// item, and the same name at another arity another.
+    #[test]
+    fn kotlin_scala_and_elixir_outlines() {
+        let kt = outline(include_str!("../tests/fixtures/langs/a.kt"), "kotlin");
+        for (kind, name, line) in [
+            ("module", "com.example.shop", 1),
+            ("class", "Order", 8),
+            ("interface", "Pricing", 10),
+            ("function", "price", 11),
+            ("enum", "Status", 14),
+            ("constant", "NEW", 14),
+            ("class", "Registry", 16),
+            ("property", "names", 17),
+            ("class", "Checkout", 20),
+            ("property", "rate", 21),
+            ("class", "Factory", 28),
+            ("type", "Money", 33),
+            ("function", "main", 35),
+        ] {
+            assert!(has(&kt, kind, name, line), "kotlin {kind} {name}: {kt:?}");
+        }
+        assert!(
+            !kt.iter().any(|(_, n, _, _)| n == "base" || n == "c"),
+            "a function's locals: {kt:?}"
+        );
+        let scala = outline(include_str!("../tests/fixtures/langs/a.scala"), "scala");
+        for (kind, name, line) in [
+            ("class", "Order", 15),
+            ("interface", "Pricing", 17),
+            ("function", "price", 18),
+            ("enum", "Status", 21),
+            ("class", "Registry", 24),
+            ("property", "names", 25),
+            ("class", "Checkout", 28),
+            ("property", "rate", 29),
+            ("type", "Money", 36),
+            ("function", "run", 38),
+        ] {
+            assert!(
+                has(&scala, kind, name, line),
+                "scala {kind} {name}: {scala:?}"
+            );
+        }
+        assert!(!scala.iter().any(|(_, n, _, _)| n == "base"), "{scala:?}");
+        let ex = outline(include_str!("../tests/fixtures/langs/a.ex"), "elixir");
+        for (kind, name, line) in [
+            ("module", "Shop.Checkout", 1),
+            ("type", "money", 11),
+            ("function", "price", 20),
+            ("function", "round_to", 25),
+            ("function", "secret", 27),
+            ("macro", "twice", 29),
+        ] {
+            assert!(has(&ex, kind, name, line), "elixir {kind} {name}: {ex:?}");
+        }
+        let clauses = outline(
+            "defmodule M do\n  def f(0), do: 1\n  def f(n), do: n * f(n - 1)\n  def f(a, b), do: a + b\nend\n",
+            "elixir",
+        );
+        let fs: Vec<(usize, usize)> = clauses
+            .iter()
+            .filter(|(_, n, _, _)| n == "f")
+            .map(|(_, _, l, e)| (*l, *e))
+            .collect();
+        assert_eq!(fs, [(2, 3), (4, 4)], "f/1 and f/2: {clauses:?}");
     }
 
     /// Tests by each language's convention: PHPUnit's `test*` and `@test`,
@@ -5343,6 +6280,356 @@ mod language_tests {
         assert_eq!(
             unqualified("<T as core::ops::Add>::Output"),
             "<T as Add>::Output"
+        );
+    }
+}
+
+#[cfg(test)]
+mod test_block_outline_tests {
+    /// A test's or a group's `(line, end_line, kind, name)`.
+    type Row = (usize, usize, String, String);
+
+    /// Each row of `src`'s outline read as `key` that is a test or a group
+    /// of tests.
+    fn tests(src: &str, key: &str) -> Vec<Row> {
+        super::extract(src, key)
+            .into_iter()
+            .filter(|s| matches!(s.kind.as_str(), "test" | "suite"))
+            .map(|s| (s.line, s.end_line, s.kind, s.name))
+            .collect()
+    }
+
+    fn row(line: usize, end: usize, kind: &str, name: &str) -> Row {
+        (line, end, kind.to_string(), name.to_string())
+    }
+
+    /// A test file's outline holds its tests and their groups, in every
+    /// language whose tests are blocks a runner's call opens, each titled
+    /// as its runner says it (no quotes) and spanning its block: ExUnit's,
+    /// RSpec's, MUnit's and ScalaTest's, Kotest's, package:test's, hspec's,
+    /// Zig's (a declaration's test too), GoogleTest's (`Suite.Name`, no
+    /// longer a function `TEST`) and Catch2's.
+    #[test]
+    fn each_languages_test_blocks_are_tests() {
+        let cases: &[(&str, &str, Vec<Row>)] = &[
+            (
+                "elixir",
+                "defmodule CartTest do\n  describe \"cart\" do\n    test \"adds\" do\n      :ok\n    end\n  end\n  test \"breaks\", %{x: _} do\n    :ok\n  end\nend\n",
+                vec![
+                    row(2, 6, "suite", "cart"),
+                    row(3, 5, "test", "adds"),
+                    row(7, 9, "test", "breaks"),
+                ],
+            ),
+            (
+                "ruby",
+                "RSpec.describe Cart do\n  context 'when empty' do\n    it 'adds' do\n      x\n    end\n  end\nend\n",
+                vec![
+                    row(1, 7, "suite", "Cart"),
+                    row(2, 6, "suite", "when empty"),
+                    row(3, 5, "test", "adds"),
+                ],
+            ),
+            (
+                "scala",
+                "class S extends AnyFunSpec {\n  describe(\"Cart\") {\n    it(\"adds\") {\n      x\n    }\n  }\n  test(\"breaks\") {\n    y\n  }\n}\n",
+                vec![
+                    row(2, 6, "suite", "Cart"),
+                    row(3, 5, "test", "adds"),
+                    row(7, 9, "test", "breaks"),
+                ],
+            ),
+            (
+                "kotlin",
+                "class T : FunSpec({\n  context(\"cart\") {\n    test(\"adds\") {\n      x()\n    }\n  }\n})\n",
+                vec![row(2, 6, "suite", "cart"), row(3, 5, "test", "adds")],
+            ),
+            (
+                "dart",
+                "void main() {\n  group('cart', () {\n    test('adds', () {\n      x();\n    });\n  });\n}\n",
+                vec![row(2, 6, "suite", "cart"), row(3, 5, "test", "adds")],
+            ),
+            (
+                "haskell",
+                "spec :: Spec\nspec = describe \"Cart\" $ do\n  it \"adds\" $ x `shouldBe` 1\n  it \"breaks\" (y `shouldBe` 2)\n",
+                vec![
+                    row(2, 4, "suite", "Cart"),
+                    row(3, 3, "test", "adds"),
+                    row(4, 4, "test", "breaks"),
+                ],
+            ),
+            (
+                "zig",
+                "test \"adds\" {\n    x();\n}\ntest add {\n    y();\n}\n",
+                vec![row(1, 3, "test", "adds"), row(4, 6, "test", "add")],
+            ),
+            (
+                "cpp",
+                "TEST(Cart, Adds) {\n  x();\n}\nTEST_F(CartF, Breaks) {\n  y();\n}\nTEST_CASE(\"catches\", \"[cart]\") {\n  z();\n}\n",
+                vec![
+                    row(1, 3, "test", "Cart.Adds"),
+                    row(4, 6, "test", "CartF.Breaks"),
+                    row(7, 9, "test", "catches"),
+                ],
+            ),
+        ];
+        for (key, src, want) in cases {
+            assert_eq!(&tests(src, key), want, "{key}");
+        }
+        // GoogleTest's macro is no function of the file's.
+        assert!(
+            !super::extract("TEST(Cart, Adds) {\n  x();\n}\n", "cpp")
+                .iter()
+                .any(|s| s.name == "TEST"),
+        );
+    }
+}
+
+#[cfg(test)]
+mod frontend_outline_tests {
+    /// Each outline entry of `src` read as `key`: (line, kind, name).
+    fn outline(src: &str, key: &str) -> Vec<(usize, String, String)> {
+        super::extract(src, key)
+            .into_iter()
+            .map(|s| (s.line, s.kind, s.name))
+            .collect()
+    }
+
+    fn has(outline: &[(usize, String, String)], line: usize, kind: &str, name: &str) -> bool {
+        outline
+            .iter()
+            .any(|(l, k, n)| *l == line && k == kind && n == name)
+    }
+
+    /// A TypeScript module's outline holds what a reader looks for: its
+    /// own bindings by what they hold, its namespaces and ambient modules,
+    /// an enum's members, a type's object members, a class's `#private`
+    /// members, and a test file's suites and tests — and not a function's
+    /// locals.
+    #[test]
+    fn a_typescript_modules_bindings_namespaces_members_and_tests() {
+        let src = "/** The API's base. */\nexport const API_URL = 'https://x';\nlet cache = new Map();\nexport const Card = memo(function Card() { return null });\nconst Button = styled.button`color: red;`;\nexport default function () {}\nnamespace Api { export function get() {} }\ndeclare module \"vue\" { interface X {} }\nenum Color { Red, Green = 2 }\ntype Props = { title: string; onClose(): void };\nclass Store { #items = []; #add() {} count = 0; inc = () => {} }\ndescribe('cart', () => {\n  it('adds', () => {});\n  test.each([1])('adds %i', () => {});\n  it.skip('skips', () => {});\n});\ntest.describe('login', () => { test('works', async () => {}); });\nDeno.test('parses', () => {});\nfunction helper() { const local = 1; }\n";
+        let o = outline(src, "typescript");
+        for (line, kind, name) in [
+            (2, "constant", "API_URL"),
+            (3, "variable", "cache"),
+            (4, "function", "Card"),
+            (5, "constant", "Button"),
+            (6, "function", "default"),
+            (7, "module", "Api"),
+            (7, "function", "get"),
+            (8, "module", "vue"),
+            (9, "variant", "Red"),
+            (9, "variant", "Green"),
+            (10, "property", "title"),
+            (11, "field", "#items"),
+            (11, "method", "#add"),
+            (11, "field", "count"),
+            (11, "method", "inc"),
+            (12, "suite", "cart"),
+            (13, "test", "adds"),
+            (14, "test", "adds %i"),
+            (15, "test", "skips"),
+            (17, "suite", "login"),
+            (17, "test", "works"),
+            (18, "test", "parses"),
+            (19, "function", "helper"),
+        ] {
+            assert!(
+                has(&o, line, kind, name),
+                "no {kind} {name} on line {line} in {o:?}"
+            );
+        }
+        assert!(
+            !o.iter().any(|(_, _, n)| n == "local"),
+            "a function's local: {o:?}"
+        );
+        assert_eq!(
+            o.iter().filter(|(_, _, n)| n == "Card").count(),
+            1,
+            "a binding once, whatever matched it: {o:?}"
+        );
+        let suite = super::extract(src, "typescript")
+            .into_iter()
+            .find(|s| s.name == "cart")
+            .unwrap();
+        assert_eq!(
+            (suite.line, suite.end_line),
+            (12, 16),
+            "a suite spans its tests"
+        );
+    }
+
+    #[test]
+    fn a_javascript_modules_bindings_fields_and_default_export() {
+        let o = outline(
+            "export const routes = [];\nclass A { count = 0; #secret = 1; onClick = () => {}; #hide() {} }\nexport default () => {};\nconst Comp = forwardRef((props, ref) => null);\n",
+            "javascript",
+        );
+        for (line, kind, name) in [
+            (1, "constant", "routes"),
+            (2, "field", "count"),
+            (2, "field", "#secret"),
+            (2, "method", "onClick"),
+            (2, "method", "#hide"),
+            (3, "function", "default"),
+            (4, "function", "Comp"),
+        ] {
+            assert!(
+                has(&o, line, kind, name),
+                "no {kind} {name} on line {line} in {o:?}"
+            );
+        }
+    }
+
+    /// A stylesheet's outline: its rules by their selectors, nested in the
+    /// at-rules that hold them, its keyframes and custom properties; SCSS's
+    /// mixins, functions and variables, Less's mixins and variables.
+    #[test]
+    fn a_stylesheets_rules_at_rules_and_variables() {
+        let o = outline(
+            ":root {\n  --brand: #333;\n}\n.card > h2,\n.card   h3 { color: red; }\n@media (max-width: 600px) {\n  .card { padding: 0; }\n}\n@keyframes spin { from { opacity: 0 } }\n@layer base {\n  a { color: blue }\n}\n",
+            "css",
+        );
+        for (line, kind, name) in [
+            (1, "rule", ":root"),
+            (2, "variable", "--brand"),
+            (4, "rule", ".card > h2, .card h3"),
+            (6, "module", "@media (max-width: 600px)"),
+            (7, "rule", ".card"),
+            (9, "module", "@keyframes spin"),
+            (10, "module", "@layer base"),
+            (11, "rule", "a"),
+        ] {
+            assert!(
+                has(&o, line, kind, name),
+                "no {kind} {name} on line {line} in {o:?}"
+            );
+        }
+        let o = outline(
+            "$gap: 4px;\n@mixin pad($n) { padding: $n; }\n@function double($n) { @return $n * 2; }\n.card { &__title { color: red; } }\n",
+            "scss",
+        );
+        for (line, kind, name) in [
+            (1, "variable", "$gap"),
+            (2, "macro", "pad"),
+            (3, "function", "double"),
+            (4, "rule", ".card"),
+            (4, "rule", "&__title"),
+        ] {
+            assert!(
+                has(&o, line, kind, name),
+                "no {kind} {name} on line {line} in {o:?}"
+            );
+        }
+        let o = outline(
+            "@gap: 4px;\n.bordered() { border: 1px; }\n.card { .bordered(); }\n",
+            "less",
+        );
+        for (line, kind, name) in [
+            (1, "variable", "@gap"),
+            (2, "macro", "bordered"),
+            (3, "rule", ".card"),
+        ] {
+            assert!(
+                has(&o, line, kind, name),
+                "no {kind} {name} on line {line} in {o:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pages_headings_and_ids_and_a_json_files_keys() {
+        let o = outline(
+            "<html><body>\n<h1>Pricing   plans</h1>\n<section id=\"faq\"><h2>FAQ</h2></section>\n<div id=app></div>\n</body></html>\n",
+            "html",
+        );
+        for (line, kind, name) in [
+            (2, "section", "Pricing plans"),
+            (3, "field", "#faq"),
+            (3, "section", "FAQ"),
+            (4, "field", "#app"),
+        ] {
+            assert!(
+                has(&o, line, kind, name),
+                "no {kind} {name} on line {line} in {o:?}"
+            );
+        }
+        let o = outline(
+            "{\n  \"name\": \"web\",\n  \"scripts\": {\n    \"build\": \"vite build\"\n  },\n  \"deep\": { \"a\": { \"b\": 1 } }\n}\n",
+            "json",
+        );
+        for (line, name) in [
+            (2, "name"),
+            (3, "scripts"),
+            (4, "build"),
+            (6, "deep"),
+            (6, "a"),
+        ] {
+            assert!(
+                has(&o, line, "field", name),
+                "no {name} on line {line} in {o:?}"
+            );
+        }
+        assert!(!o.iter().any(|(_, _, n)| n == "b"), "two levels: {o:?}");
+    }
+
+    /// A component file's outline is its script's, each symbol on the line
+    /// the file has it.
+    #[test]
+    fn a_component_files_outline_is_its_scripts() {
+        let o = outline(
+            "<template>\n  <p>{{ n }}</p>\n</template>\n<script setup lang=\"ts\">\nconst n = ref(0)\nfunction inc() { n.value++ }\n</script>\n<style>p { color: red }</style>\n",
+            "vue",
+        );
+        assert_eq!(
+            o,
+            [
+                (5, "constant".into(), "n".into()),
+                (6, "function".into(), "inc".into())
+            ]
+        );
+        let o = outline(
+            "<script>\n  export let name = 'x';\n  function greet() {}\n</script>\n<h1>{name}</h1>\n",
+            "svelte",
+        );
+        assert_eq!(
+            o,
+            [
+                (2, "variable".into(), "name".into()),
+                (3, "function".into(), "greet".into())
+            ]
+        );
+        let o = outline(
+            "---\nconst title = 'Hi'\nfunction slug(s: string) { return s }\n---\n<h1>{title}</h1>\n",
+            "astro",
+        );
+        assert_eq!(
+            o,
+            [
+                (2, "constant".into(), "title".into()),
+                (3, "function".into(), "slug".into())
+            ]
+        );
+        let (lang, view) = crate::highlight::read_as(
+            "vue",
+            "<template><a/></template>\n<script>\nlet x = 1\n</script>\n",
+        )
+        .unwrap();
+        assert_eq!(lang, crate::highlight::Lang::JavaScript);
+        assert_eq!(
+            view.lines().nth(2),
+            Some("let x = 1"),
+            "every line where the file has it"
+        );
+        assert_eq!(
+            view.len(),
+            "<template><a/></template>\n<script>\nlet x = 1\n</script>\n".len()
+        );
+        assert!(
+            crate::highlight::read_as("vue", "<template><a/></template>\n")
+                .is_some_and(|(l, _)| l == crate::highlight::Lang::Vue),
+            "no script: the component as it is"
         );
     }
 }

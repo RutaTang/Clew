@@ -61,10 +61,16 @@ pub enum Lang {
     Php,
     /// Erlang via OTP's interpreter, through clew-server's own adapter.
     Erlang,
+    /// Elixir via OTP's interpreter, through the same adapter: its node
+    /// started by Elixir (by Mix, in a Mix project).
+    Elixir,
     /// Java via JDWP, through clew-server's own adapter.
     Java,
     /// Haskell via GHCi's debugger, through clew-server's own adapter.
     Haskell,
+    /// A page in Chrome or Edge via vscode-js-debug: a launch file's
+    /// `"type": "chrome"` (or `"msedge"`) and its `url`.
+    Browser,
 }
 
 impl Lang {
@@ -80,12 +86,16 @@ impl Lang {
                 "coreclr" | "netcoredbg" | "csharp" | "cs" | "dotnet" => Some(Lang::CSharp),
                 "php" | "xdebug" => Some(Lang::Php),
                 "erlang" | "erl" => Some(Lang::Erlang),
+                "elixir" | "mix_task" => Some(Lang::Elixir),
                 "java" | "jdwp" => Some(Lang::Java),
                 "haskell" | "ghc" | "ghci" | "hs" => Some(Lang::Haskell),
                 "python" | "debugpy" => Some(Lang::Python),
                 "go" | "delve" | "dlv" => Some(Lang::Go),
                 "dart" | "flutter" => Some(Lang::Dart),
                 "node" | "js" | "ts" | "javascript" | "typescript" | "pwa-node" => Some(Lang::Node),
+                "chrome" | "pwa-chrome" | "msedge" | "edge" | "pwa-msedge" | "browser" => {
+                    Some(Lang::Browser)
+                }
                 _ => None,
             };
         }
@@ -102,10 +112,21 @@ impl Lang {
             Some("rb") => Some(Lang::Ruby),
             Some("php") => Some(Lang::Php),
             Some("erl") => Some(Lang::Erlang),
+            Some("ex" | "exs") => Some(Lang::Elixir),
             Some("java") => Some(Lang::Java),
             Some("hs" | "lhs") => Some(Lang::Haskell),
             // A .NET assembly: what netcoredbg runs.
             Some("dll") => Some(Lang::CSharp),
+            // A page, a component or a stylesheet runs in a browser, from
+            // a launch file that names its URL: no program to start.
+            Some(
+                "vue" | "svelte" | "astro" | "html" | "htm" | "css" | "scss" | "sass" | "less",
+            ) => None,
+            // Kotlin and Scala run by their project's build or runner
+            // (`ProjectTask::Main`), their JVM debugged through it: no
+            // program a launch file can start on its own. An unknown
+            // extension read as a native binary sent them to lldb.
+            Some("kt" | "kts" | "scala" | "sc" | "sbt" | "mill") => None,
             None => Some(Lang::Native),
             _ => Some(Lang::Native),
         }
@@ -122,8 +143,10 @@ impl Lang {
             Lang::CSharp => "C# (netcoredbg)",
             Lang::Php => "PHP (Xdebug)",
             Lang::Erlang => tr_noop!("Erlang (OTP interpreter)"),
+            Lang::Elixir => tr_noop!("Elixir (OTP interpreter)"),
             Lang::Java => "Java (JDWP)",
             Lang::Haskell => "Haskell (GHCi)",
+            Lang::Browser => tr_noop!("Browser (js-debug)"),
         }
     }
 
@@ -140,8 +163,10 @@ impl Lang {
             Lang::CSharp => "csharp",
             Lang::Php => "php",
             Lang::Erlang => "erlang",
+            Lang::Elixir => "elixir",
             Lang::Java => "java",
             Lang::Haskell => "haskell",
+            Lang::Browser => "browser",
         }
     }
 }

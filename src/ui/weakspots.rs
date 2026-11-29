@@ -28,6 +28,7 @@ pub(crate) fn reason_words(reason: &Reason) -> String {
             Risk::RawHtml => trn!("writes raw HTML once", "writes raw HTML {n} times", n),
             Risk::CatchAll => trn!("1 catch-all", "{n} catch-alls", n),
             Risk::Sorry => trn!("1 unfinished proof", "{n} unfinished proofs", n),
+            Risk::Unchecked => trn!("1 check turned off", "{n} checks turned off", n),
             Risk::NoPrimaryKey => tr!("no primary key").to_string(),
             Risk::UnindexedKey => trn!(
                 "1 foreign key no index leads with",
@@ -57,6 +58,26 @@ pub(crate) fn reason_words(reason: &Reason) -> String {
         Reason::Marked(n) => trn!("1 TODO or FIXME", "{n} TODOs or FIXMEs", n),
         Reason::Churn(n) => trn!("changed in 1 commit", "changed in {n} commits", n as usize),
     }
+}
+
+/// What a spot is called: its function's name; for the rest of a file,
+/// its notes when they are all it has, else the code outside any function
+/// (a template's raw HTML, a file-wide `@ts-nocheck`, a loose `sorry`).
+pub(crate) fn spot_name(spot: &clew_core::weakspots::Spot) -> String {
+    if !spot.name.is_empty() {
+        return spot.name.clone();
+    }
+    match only_notes(spot) {
+        true => tr!("notes in the file").to_string(),
+        false => tr!("code outside any function").to_string(),
+    }
+}
+
+/// Whether all a file's spot says is that notes were left in it.
+pub(crate) fn only_notes(spot: &clew_core::weakspots::Spot) -> bool {
+    spot.reasons
+        .iter()
+        .all(|r| matches!(r, Reason::Marked(_) | Reason::Churn(_)))
 }
 
 /// The page: what it is, then each spot, highest first.
@@ -120,11 +141,7 @@ pub(crate) fn weak_home(app: &App) -> Element<'_, Message> {
     }
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
     for (i, spot) in spots.iter().enumerate() {
-        let name = if spot.name.is_empty() {
-            tr!("notes in the file").to_string()
-        } else {
-            spot.name.clone()
-        };
+        let name = spot_name(spot);
         let place = format!("{}:{}", spot.rel, spot.line);
         let chips = Row::with_children(spot.reasons.iter().map(|r| {
             container(
@@ -186,15 +203,10 @@ pub(crate) fn weak_home(app: &App) -> Element<'_, Message> {
         column![
             header,
             count,
-            scrollable(
-                Column::with_children(rows)
-                    .spacing(2)
-                    .width(Fill)
-                    .max_width(960)
-            )
-            .direction(thin_scroll())
-            .style(theme::overlay_scrollbar)
-            .height(Fill),
+            scrollable(Column::with_children(rows).spacing(2).width(Fill))
+                .direction(thin_scroll())
+                .style(theme::overlay_scrollbar)
+                .height(Fill),
         ]
         .spacing(12),
     )

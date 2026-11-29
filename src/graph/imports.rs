@@ -21,12 +21,13 @@
 //!     This runs over the known file set, so creating/deleting a file can change
 //!     how *other* files resolve; the graph re-resolves on such structural change.
 
+use clew_core::imports::strip_jsonc;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use clew_core::imports::{ERLANG_LIB, PY_NAME_SEP};
+use clew_core::imports::{DART_PART_OF, ERLANG_LIB, PY_NAME_SEP};
 use clew_core::rustscope::RustUse;
 
 use crate::{tr, trn};
@@ -176,6 +177,15 @@ pub struct Resolver {
     /// use one another's items through these. What the project's manifests
     /// say ([`Resolver::with_manifests`]); empty without them.
     rust_libs: HashMap<String, PathBuf>,
+    /// The modules each `build.zig` names, by the folder it is in (the
+    /// deepest first): a file `@import`s one its nearest build.zig names by
+    /// that name (`@import("greet")`), the module's root file — a nested
+    /// package sees its own build's names, not those of the build around it. What the project's
+    /// manifests say ([`Resolver::with_manifests`]); empty without them.
+    zig_modules: Vec<(PathBuf, HashMap<String, PathBuf>)>,
+    /// Each Dart package of the project by its name, with its `lib/`
+    /// folder: what `package:<name>/…` names. See [`Resolver::resolve_dart`].
+    dart_packages: HashMap<String, PathBuf>,
     /// The Python source roots the project's `pyproject.toml`s name
     /// (`src`, `lib`, maturin's `python`, pytest's `pythonpath`, …), that
     /// exist: where an absolute import is looked for after the project's
@@ -186,10 +196,21 @@ pub struct Resolver {
     erlang_modules: HashMap<String, Vec<PathBuf>>,
     /// Each Erlang header's file name (`x.hrl`) with the files so named.
     erlang_headers: HashMap<String, Vec<PathBuf>>,
+    /// Each file a C or C++ `#include` can name (a header, or a source file
+    /// included whole), by its file name, with the files so named, sorted.
+    c_headers: HashMap<String, Vec<PathBuf>>,
     /// Each Erlang application the project holds by its `src/<app>.app.src`,
     /// with the application's directory — whatever that directory is called.
     erlang_apps: HashMap<String, PathBuf>,
+    /// Each JavaScript package of the project's, by its name, with its
+    /// folder and what it exports ([`clew_protocol::JsPackage`]): a
+    /// workspace's packages import one another by name, not by path.
+    js_packages: HashMap<String, JsPackageAt>,
 }
+
+/// One of the project's JavaScript packages: its folder, and each subpath
+/// it exports with the files that may be it.
+type JsPackageAt = (PathBuf, Vec<(String, Vec<String>)>);
 
 impl Resolver {
     /// Whether `path` is a file one of this resolver's tsconfig/jsconfig
@@ -646,7 +667,7 @@ pub struct Declared<'a> {
 /// file is part of (a Java package, a C# namespace) rather than an import:
 /// no edge of its own. A Rust `mod x;` is an edge — the module tree's.
 fn is_declaration(lang: &str, raw: &RawImport) -> bool {
-    raw.is_mod_decl && matches!(lang, "java" | "csharp")
+    raw.is_mod_decl && matches!(lang, "java" | "kotlin" | "scala" | "csharp" | "elixir")
 }
 
 /// The C# namespaces the graph's files declare (`namespace A.B { … }`,
@@ -813,6 +834,36 @@ impl Resolver {
         roots.dedup();
         self.rust_crate_roots = roots;
         self.rust_libs = libs;
+        let mut zig: Vec<(PathBuf, HashMap<String, PathBuf>)> = Vec::new();
+        for (rel, modules) in &manifests.zig {
+            let Some(base) = self.root.join(rel).parent().map(Path::to_path_buf) else {
+                continue;
+            };
+            let named: HashMap<String, PathBuf> = modules
+                .iter()
+                .filter_map(|(name, path)| {
+                    let file = inside(&base, path).filter(|f| self.has_file(f))?;
+                    Some((name.clone(), file))
+                })
+                .collect();
+            zig.push((base, named));
+        }
+        zig.sort_by_key(|(dir, _)| std::cmp::Reverse(dir.components().count()));
+        self.zig_modules = zig;
+        let mut dart = HashMap::new();
+        for (rel, name) in &manifests.dart {
+            if let Some(lib) = self
+                .root
+                .join(rel)
+                .parent()
+                .map(|dir| dir.join("lib"))
+                .filter(|lib| lib.starts_with(&self.root))
+            {
+                // Two packages of one name: the shallowest, read first.
+                dart.entry(name.clone()).or_insert(lib);
+            }
+        }
+        self.dart_packages = dart;
         let mut python_roots: Vec<PathBuf> = Vec::new();
         for (rel, named) in &manifests.python {
             let Some(base) = self.root.join(rel).parent().map(Path::to_path_buf) else {
@@ -844,6 +895,20 @@ impl Resolver {
             }
         }
         self.lean_roots = (!lean_roots.is_empty()).then_some(lean_roots);
+        let mut js_packages = HashMap::new();
+        for (rel, package) in &manifests.js {
+            let Some(dir) = self.root.join(rel).parent().map(normalize) else {
+                continue;
+            };
+            if dir.starts_with(&self.root) {
+                // The shallowest of two of one name: a fixture's copy of
+                // a package is not the package.
+                js_packages
+                    .entry(package.name.clone())
+                    .or_insert((dir, package.exports.clone()));
+            }
+        }
+        self.js_packages = js_packages;
         self
     }
 
@@ -899,17 +964,34 @@ impl Resolver {
         }
         let mut java_roots: Vec<PathBuf> = dirs
             .iter()
-            .filter(|d| d.ends_with("src/main/java") || d.ends_with("src/test/java"))
+            .filter(|d| {
+                ["main", "test"].iter().any(|set| {
+                    ["java", "kotlin", "scala"]
+                        .iter()
+                        .any(|lang| d.ends_with(Path::new("src").join(set).join(lang)))
+                })
+            })
             .cloned()
             .collect();
         java_roots.sort();
         let mut erlang_modules: HashMap<String, Vec<PathBuf>> = HashMap::new();
         let mut erlang_headers: HashMap<String, Vec<PathBuf>> = HashMap::new();
         let mut erlang_apps: HashMap<String, PathBuf> = HashMap::new();
+        let mut c_headers: HashMap<String, Vec<PathBuf>> = HashMap::new();
         for file in &file_set {
             let Some(name) = file.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
+            if file
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| C_INCLUDABLE.contains(&e))
+            {
+                c_headers
+                    .entry(name.to_string())
+                    .or_default()
+                    .push(file.clone());
+            }
             if let Some(module) = name.strip_suffix(".erl") {
                 erlang_modules
                     .entry(module.to_string())
@@ -935,6 +1017,7 @@ impl Resolver {
         for files in erlang_modules
             .values_mut()
             .chain(erlang_headers.values_mut())
+            .chain(c_headers.values_mut())
         {
             files.sort();
         }
@@ -977,10 +1060,14 @@ impl Resolver {
             php_psr4: Vec::new(),
             haskell_roots,
             rust_libs: HashMap::new(),
+            zig_modules: Vec::new(),
+            dart_packages: HashMap::new(),
             python_roots: Vec::new(),
             erlang_modules,
             erlang_headers,
             erlang_apps,
+            c_headers,
+            js_packages: HashMap::new(),
         }
     }
 
@@ -1028,19 +1115,122 @@ impl Resolver {
         match lang {
             "rust" => self.resolve_rust(raw, from, &Consulted::new(ctx)),
             "python" => self.resolve_python(raw, from),
-            "javascript" | "typescript" | "tsx" => self.resolve_js(raw, from),
+            "javascript" | "typescript" | "tsx" | "vue" | "svelte" | "astro" => {
+                self.resolve_js(raw, from)
+            }
             "go" => self.resolve_go(raw),
             "dart" => self.resolve_dart(raw, from),
             "lean" => self.resolve_lean(raw, from),
-            "java" => self.resolve_java(raw, from, declared.package),
+            // Kotlin's and Scala's packages and classes are Java's.
+            "java" | "kotlin" | "scala" => self.resolve_java(raw, from, declared),
+            "elixir" => self.resolve_elixir(raw, declared),
             "csharp" => self.resolve_csharp(raw, from, declared.namespaces),
             "php" => self.resolve_php(raw, from),
             "ruby" => self.resolve_ruby(raw, from),
             "erlang" => self.resolve_erlang(raw, from),
             "haskell" => self.resolve_haskell(raw, from),
             "zig" => self.resolve_zig(raw, from),
+            "c" | "cpp" => self.resolve_c(raw, from),
+            "html" | "css" | "scss" | "less" => self.resolve_web(raw, from, lang),
             _ => Target::External(raw.module.clone()),
         }
+    }
+
+    // --- Pages and stylesheets ---
+
+    /// What a page or a stylesheet loads, as the browser, Vite and Sass
+    /// read it. A URL of the web (`https://`, `//cdn…`) is that host's, and
+    /// a Sass built-in (`sass:math`) is Sass's. `/src/main.ts` is from the
+    /// page's folder — Vite's root — or a folder above it in the project,
+    /// or their `public/` (`/main.css`).
+    /// Anything else is beside the importer first (`@import "variables"`
+    /// is), with Sass's and Less's extensions, partials (`_variables.scss`)
+    /// and index files (`_index.scss`); then, unprefixed, an alias the
+    /// scripts' resolution knows (`@/styles/x`, a tsconfig path); a
+    /// package's path (`bootstrap/scss/bootstrap`, webpack's `~bootstrap`)
+    /// is that package's.
+    fn resolve_web(&self, raw: &RawImport, from: &Path, lang: &str) -> Target {
+        let spec = raw.module.split(['?', '#']).next().unwrap_or("").trim();
+        if spec.is_empty() {
+            return Target::Unresolved(raw.module.clone());
+        }
+        if let Some(rest) = ["https://", "http://", "//"]
+            .iter()
+            .find_map(|p| spec.strip_prefix(p))
+        {
+            return Target::External(rest.split('/').next().unwrap_or(rest).to_string());
+        }
+        if spec.contains(':') {
+            return Target::External(spec.to_string());
+        }
+        let dir = from.parent().unwrap_or(&self.root);
+        if let Some(rest) = spec.strip_prefix('/') {
+            // From the page's folder up — and its `public/`, which Vite,
+            // Create React App, Next.js and Nuxt serve at `/`.
+            let mut at = Some(dir);
+            while let Some(d) = at.filter(|d| d.starts_with(&self.root)) {
+                for base in [d.to_path_buf(), d.join("public")] {
+                    if let Some(found) = self.web_file(&normalize(&base.join(rest)), lang) {
+                        return Target::Internal(found);
+                    }
+                }
+                at = d.parent();
+            }
+            return Target::Unresolved(spec.to_string());
+        }
+        if let Some(package) = spec.strip_prefix('~').filter(|p| !p.starts_with('/')) {
+            return Target::External(js_package(package));
+        }
+        if let Some(found) = self.web_file(&normalize(&dir.join(spec)), lang) {
+            return Target::Internal(found);
+        }
+        if spec.starts_with('.') {
+            return Target::Unresolved(spec.to_string());
+        }
+        if let Some(rest) = spec.strip_prefix("@/").or_else(|| spec.strip_prefix("~/"))
+            && let Some(found) = ["src", "app", ""]
+                .iter()
+                .find_map(|d| self.web_file(&normalize(&self.root.join(d).join(rest)), lang))
+        {
+            return Target::Internal(found);
+        }
+        match self.resolve_js(raw, from) {
+            Target::Internal(found) => Target::Internal(found),
+            _ => Target::External(js_package(spec)),
+        }
+    }
+
+    /// The file a page's or stylesheet's path names: as written, else with
+    /// the extensions, partials and index files its language reads.
+    fn web_file(&self, path: &Path, lang: &str) -> Option<PathBuf> {
+        if self.files.contains(path) {
+            return Some(path.to_path_buf());
+        }
+        let extensions: &[&str] = match lang {
+            "scss" => &["scss", "sass", "css"],
+            "less" => &["less", "css"],
+            "css" => &["css"],
+            _ => &[],
+        };
+        let name = path.file_name()?.to_str()?;
+        let parent = path.parent()?;
+        // `@use "x.scss"` of `_x.scss`.
+        if lang == "scss" {
+            let partial = parent.join(format!("_{name}"));
+            if self.files.contains(&partial) {
+                return Some(partial);
+            }
+        }
+        extensions.iter().find_map(|ext| {
+            [
+                parent.join(format!("{name}.{ext}")),
+                parent.join(format!("_{name}.{ext}")),
+                path.join(format!("_index.{ext}")),
+                path.join(format!("index.{ext}")),
+            ]
+            .into_iter()
+            .find(|candidate| self.files.contains(candidate))
+        })
     }
 
     // --- Java ---
@@ -1057,7 +1247,8 @@ impl Resolver {
     /// ([`ImportGraph::packages`]). A name in a package of the project's own
     /// that no file is stays unresolved; any other is a library's, named by
     /// its package (`java.util`).
-    fn resolve_java(&self, raw: &RawImport, from: &Path, package: Option<&str>) -> Target {
+    fn resolve_java(&self, raw: &RawImport, from: &Path, declared: &Declared<'_>) -> Target {
+        let package = declared.package;
         let spec = raw.module.as_str();
         let (name, star) = match spec.strip_suffix(".*") {
             Some(name) => (name, true),
@@ -1069,6 +1260,29 @@ impl Resolver {
         }
         let own = self.java_own_root(from, package);
         let roots = self.java_roots_for(from, own.as_ref());
+        // A package filed under one root may have files under others too —
+        // `src/main/kotlin` and `src/test/kotlin`, another module's — so a
+        // star import or a top-level member reaches the package's node,
+        // every file declaring it, where any is outside the folder found.
+        let package_target = |segs: &[&str], dir: PathBuf| -> Target {
+            let node = self.package_node(&segs.join("."));
+            // The files are sorted, so those under `dir` are one run: found
+            // by two binary searches, not a scan per import.
+            let outside = |files: &[PathBuf]| {
+                let start = files.partition_point(|f| f.as_path() < dir.as_path());
+                let end =
+                    files.partition_point(|f| f.as_path() < dir.as_path() || f.starts_with(&dir));
+                end - start != files.len()
+            };
+            match declared
+                .namespaces
+                .and_then(|namespaces| namespaces.files(&node))
+                .is_some_and(outside)
+            {
+                true => Target::Internal(node),
+                false => Target::Internal(dir),
+            }
+        };
         for root in &roots {
             // A root without the name's first package is passed over in one
             // lookup: most imports are a library's, tried under every root.
@@ -1078,30 +1292,69 @@ impl Resolver {
             if star {
                 let dir = join_all(root, &segs);
                 if self.packages.contains_key(&dir) {
-                    return Target::Internal(dir);
+                    return package_target(&segs, dir);
                 }
             }
             // The importer's own class (a static import of its own members)
-            // is found too: the graph drops it as no dependency.
+            // is found too: the graph drops it as no dependency. A Kotlin
+            // or Scala class is its file's, as a Java one is.
             for end in (1..=segs.len()).rev() {
                 let (class, dirs) = segs[..end].split_last().expect("one segment at least");
-                let file = join_all(root, dirs).join(format!("{class}.java"));
-                if self.has_file(&file) {
-                    return Target::Internal(file);
+                for ext in ["java", "kt", "scala"] {
+                    let file = join_all(root, dirs).join(format!("{class}.{ext}"));
+                    if self.has_file(&file) {
+                        return Target::Internal(file);
+                    }
+                }
+            }
+            // A Kotlin top-level function or property (`import a.b.format`),
+            // or a Scala package object's member: its package's.
+            if !star
+                && segs.len() > 1
+                && segs
+                    .last()
+                    .is_some_and(|s| s.starts_with(char::is_lowercase))
+            {
+                let dir = join_all(root, &segs[..segs.len() - 1]);
+                if self.packages.contains_key(&dir) {
+                    return package_target(&segs[..segs.len() - 1], dir);
                 }
             }
         }
-        // The package is the name up to its first capitalised part, a class.
+        // The package is the name up to its first capitalised part, a class
+        // — or, with none, up to a Kotlin top-level function's own name.
         let package_len = segs
             .iter()
             .position(|s| s.starts_with(char::is_uppercase))
-            .unwrap_or(segs.len())
+            .unwrap_or(match star {
+                true => segs.len(),
+                false => segs.len().saturating_sub(1),
+            })
             .max(1);
         let package = &segs[..package_len];
-        if roots
+        let filed = roots
             .iter()
-            .any(|root| self.dirs.contains(&join_all(root, package)))
-        {
+            .any(|root| self.dirs.contains(&join_all(root, package)));
+        // A package the project's files declare wherever they are: its node,
+        // which reaches them — the longest of the name's prefixes that is
+        // one. Kotlin and Scala put a package's files anywhere, a class in
+        // any file of it; a Java class is its own file, so a Java package
+        // filed under its name with no file of the class is missing it.
+        if let Some(namespaces) = declared.namespaces {
+            for end in (1..=segs.len()).rev() {
+                let node = self.package_node(&segs[..end].join("."));
+                let Some(files) = namespaces.files(&node).filter(|f| !f.is_empty()) else {
+                    continue;
+                };
+                let java_only = files
+                    .iter()
+                    .all(|f| f.extension().is_some_and(|e| e == "java"));
+                if !(filed && java_only) {
+                    return Target::Internal(node);
+                }
+            }
+        }
+        if filed {
             return Target::Unresolved(spec.to_string());
         }
         Target::External(package.join("."))
@@ -1133,7 +1386,28 @@ impl Resolver {
         let mut own_module: Vec<&PathBuf> =
             self.java_roots.iter().filter(|r| in_module(r)).collect();
         own_module.sort_by_key(|r| std::cmp::Reverse(r.components().count()));
-        let others = self.java_roots.iter().filter(|r| !in_module(r));
+        // Of a class cross-built for several platforms (Scala's `core/js`
+        // and `core/jvm-native`, Kotlin's `jsMain` and `jvmMain`), the
+        // importer's own platform's first, then a shared one's — the JVM's
+        // for an importer of none, as a benchmark or test module is.
+        let wanted = platforms_of(from);
+        let wanted: Vec<&str> = if wanted.is_empty() {
+            vec!["jvm"]
+        } else {
+            wanted
+        };
+        let rank = |r: &PathBuf| {
+            let of = platforms_of(r);
+            if of.is_empty() {
+                1
+            } else if of.iter().any(|p| wanted.contains(p)) {
+                0
+            } else {
+                2
+            }
+        };
+        let mut others: Vec<&PathBuf> = self.java_roots.iter().filter(|r| !in_module(r)).collect();
+        others.sort_by_key(|r| rank(r));
         let conventional = own_module.into_iter().chain(others);
         own.into_iter()
             .chain(conventional.filter(|r| Some(*r) != own))
@@ -1182,6 +1456,13 @@ impl Resolver {
     /// namespace (`Acme.Core/`, a project's) is common.
     pub fn namespace_node(&self, namespace: &str) -> PathBuf {
         self.root.join(format!("namespace {namespace}"))
+    }
+
+    /// The node a Java, Kotlin or Scala package is in the graph when its
+    /// files are not filed under its name (`<root>/package os`): Kotlin and
+    /// Scala put a package's files wherever they like.
+    pub fn package_node(&self, package: &str) -> PathBuf {
+        self.root.join(format!("package {package}"))
     }
 
     // --- PHP ---
@@ -1303,6 +1584,41 @@ impl Resolver {
     /// `src/app.app.src`, or any directory named `app` (`apps/app`,
     /// `deps/app`, `_build/default/lib/app`) — else, as Erlang does, where an
     /// `-include` would find it, else in that application outside the project.
+    /// An Elixir module by Mix's convention: `Shop.Pricing.Tax` is
+    /// `shop/pricing/tax.ex` under a `lib/` — the project's, or an umbrella
+    /// app's — or `test/support/`; a module found in none is its library's
+    /// (`Ecto.Query` is Ecto's, `GenServer` Elixir's own).
+    fn resolve_elixir(&self, raw: &RawImport, declared: &Declared<'_>) -> Target {
+        let spec = raw.module.as_str();
+        let parts: Vec<String> = spec.split('.').map(snake_case).collect();
+        if parts.iter().any(|p| p.is_empty()) {
+            return Target::Unresolved(spec.to_string());
+        }
+        let rel: PathBuf = parts.iter().collect::<PathBuf>().with_extension("ex");
+        let mut roots: Vec<&PathBuf> = self
+            .dirs
+            .iter()
+            .filter(|d| d.ends_with("lib") || d.ends_with("test/support"))
+            .collect();
+        roots.sort();
+        roots
+            .into_iter()
+            .map(|root| root.join(&rel))
+            .find(|file| self.has_file(file))
+            // Not where Mix's convention puts it (`HexpmWeb` in
+            // `lib/hexpm_web/web.ex`, `Hexpm.OAuth` under `oauth/`): the
+            // file that defines it.
+            .or_else(|| {
+                declared
+                    .namespaces?
+                    .files(&self.package_node(spec))?
+                    .first()
+                    .cloned()
+            })
+            .map(Target::Internal)
+            .unwrap_or_else(|| Target::External(spec.split('.').next().unwrap_or(spec).to_string()))
+    }
+
     fn resolve_erlang(&self, raw: &RawImport, from: &Path) -> Target {
         let spec = raw.module.as_str();
         if let Some(path) = spec.strip_prefix(ERLANG_LIB) {
@@ -1396,19 +1712,80 @@ impl Resolver {
     // --- Zig ---
 
     /// A Zig `@import` of a path (`x.zig`, `../y.zig`, a `.zon`) is the file
-    /// relative to the importer; a bare name — `std`, `builtin`, `root`, a
-    /// `build.zig.zon` dependency — is a package.
+    /// relative to the importer; a bare name the importer's `build.zig`
+    /// gives one of the project's modules (`@import("greet")`) is that
+    /// module's root file; any other — `std`, `builtin`, `root`, a
+    /// `build.zig.zon` dependency's module — is a package.
     fn resolve_zig(&self, raw: &RawImport, from: &Path) -> Target {
         let spec = raw.module.as_str();
         let is_path = spec.contains('/') || spec.ends_with(".zig") || spec.ends_with(".zon");
         if !is_path {
-            return Target::External(spec.to_string());
+            let declared = self
+                .zig_modules
+                .iter()
+                .find(|(dir, _)| from.starts_with(dir))
+                .and_then(|(_, named)| named.get(spec));
+            return match declared {
+                Some(file) => Target::Internal(file.clone()),
+                None => Target::External(spec.to_string()),
+            };
         }
         let file = normalize(&from.parent().unwrap_or(&self.root).join(spec));
         if !spec.starts_with('/') && self.has_file(&file) {
             return Target::Internal(file);
         }
         Target::Unresolved(spec.to_string())
+    }
+
+    // --- C and C++ ---
+
+    /// An `#include "cart.hpp"` is the file beside the includer first, as
+    /// the preprocessor looks; then, as an `#include <shop/cart.hpp>` is, a
+    /// project file the include path reaches — one whose path ends in the
+    /// include's (under `include/`, `src/`, a library's folder: wherever a
+    /// `-I` points, the path's end finds it), of several the one nearest
+    /// the includer. A header that is no project file is a library's: the
+    /// C++ standard library's (`<vector>`), the C library's (`<stdio.h>`),
+    /// POSIX's (`<unistd.h>`, `<sys/stat.h>`), or a package's by its first
+    /// folder or name (`<boost/asio.hpp>` is `boost`, `<zlib.h>` `zlib`).
+    fn resolve_c(&self, raw: &RawImport, from: &Path) -> Target {
+        let spec = raw.module.trim();
+        let (angle, path) = match spec.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
+            Some(inner) => (true, inner.trim()),
+            None => (false, spec),
+        };
+        let path = path.strip_prefix("./").unwrap_or(path);
+        if path.is_empty() {
+            return Target::Unresolved(spec.to_string());
+        }
+        if !angle && !path.starts_with('/') {
+            let beside = normalize(&from.parent().unwrap_or(&self.root).join(path));
+            if self.has_file(&beside) {
+                return Target::Internal(beside);
+            }
+        }
+        let rel = Path::new(path);
+        let shared = |f: &Path| {
+            f.components()
+                .zip(from.components())
+                .take_while(|(a, b)| a == b)
+                .count()
+        };
+        let found = rel
+            .is_relative()
+            .then(|| rel.file_name().and_then(|n| n.to_str()))
+            .flatten()
+            .and_then(|name| self.c_headers.get(name))
+            .and_then(|files| {
+                files
+                    .iter()
+                    .filter(|f| f.as_path() != from && f.ends_with(rel))
+                    .max_by_key(|f| (shared(f), std::cmp::Reverse(f.components().count())))
+            });
+        match found {
+            Some(file) => Target::Internal(file.clone()),
+            None => Target::External(c_library(path)),
+        }
     }
 
     // --- Lean ---
@@ -1479,19 +1856,28 @@ impl Resolver {
     // --- Dart ---
 
     fn resolve_dart(&self, raw: &RawImport, from: &Path) -> Target {
+        // A part's library, by its URI.
         let spec = raw.module.as_str();
+        let spec = spec.strip_prefix(DART_PART_OF).unwrap_or(spec);
         // `dart:core`, `dart:async` — the SDK, always external.
         if let Some(rest) = spec.strip_prefix("dart:") {
             return Target::External(format!("dart:{}", rest.split('/').next().unwrap_or(rest)));
         }
-        // `package:<name>/<path>` — another package, except a file referring to its
-        // own package by name, which maps back into `lib/<path>`.
+        // `package:<name>/<path>` — another package, except one of the
+        // project's: its own (the root's pubspec) or a workspace's other
+        // package by its pubspec's name, whose `lib/<path>` it names.
         if let Some(rest) = spec.strip_prefix("package:") {
             let (pkg, path) = rest.split_once('/').unwrap_or((rest, ""));
-            if self.dart_package.as_deref() == Some(pkg) && !path.is_empty() {
-                let cand = normalize(&self.root.join("lib").join(path));
-                if self.has_file(&cand) {
-                    return Target::Internal(cand);
+            if !path.is_empty() {
+                let lib = match self.dart_package.as_deref() == Some(pkg) {
+                    true => Some(self.root.join("lib")),
+                    false => self.dart_packages.get(pkg).cloned(),
+                };
+                if let Some(lib) = lib {
+                    let cand = normalize(&lib.join(path));
+                    if self.has_file(&cand) {
+                        return Target::Internal(cand);
+                    }
                 }
             }
             return Target::External(format!("package:{pkg}"));
@@ -2049,16 +2435,82 @@ impl Resolver {
                 return Target::Internal(p);
             }
         }
-        // `@/x` can never be a package (a scope needs a name), so it is an
-        // alias; unconfigured, it means what the common bundler templates
-        // (Vite, Vue CLI, Nuxt, Next) point it at: the project's `src/`.
-        if let Some(rest) = spec.strip_prefix("@/") {
-            return self
-                .js_file(&normalize(&self.root.join("src").join(rest)))
+        // One of the project's own packages, by its name.
+        if let Some(found) = self.resolve_js_package(spec) {
+            return found;
+        }
+        // `@/x` and `~/x` can never be packages (a scope needs a name; npm
+        // names have no `~`), so they are aliases; unconfigured, they mean
+        // what the common templates point them at (Vite, Vue CLI, Next and
+        // Nuxt `@/`, Nuxt and Remix `~/`): the project's `src/` (or Remix's
+        // `app/`), else its root.
+        if let Some(rest) = spec.strip_prefix("@/").or_else(|| spec.strip_prefix("~/")) {
+            return ["src", "app", ""]
+                .iter()
+                .find_map(|dir| self.js_file(&normalize(&self.root.join(dir).join(rest))))
                 .map(Target::Internal)
                 .unwrap_or_else(|| Target::Unresolved(spec.to_string()));
         }
         Target::External(js_package(spec))
+    }
+
+    /// `spec` (`@acme/api`, `@acme/ui/button`) as one of the project's own
+    /// packages exports it: the file its `exports` (or `main`, `module`,
+    /// `types`) names for that subpath — a source file before a built one,
+    /// and a built `dist/x.js` read as the `src/x.ts` it was built from —
+    /// else, unexported, the file of that path in its `src/`, or in its
+    /// folder. A package of the project's that has none is still the
+    /// package: an external one, as before. `None` for a specifier that
+    /// names none of the project's packages.
+    fn resolve_js_package(&self, spec: &str) -> Option<Target> {
+        let name = js_package(spec);
+        let (dir, exports) = self.js_packages.get(&name)?;
+        let rest = spec[name.len()..].trim_start_matches('/');
+        let subpath = if rest.is_empty() {
+            ".".to_string()
+        } else {
+            format!("./{rest}")
+        };
+        // The exported subpath: as written, or by a `*` pattern.
+        let mut wanted: Vec<String> = Vec::new();
+        for (pattern, files) in exports {
+            if *pattern == subpath {
+                wanted.extend(files.iter().cloned());
+            } else if let Some((pre, post)) = pattern.split_once('*')
+                && subpath.len() >= pre.len() + post.len()
+                && subpath.starts_with(pre)
+                && subpath.ends_with(post)
+            {
+                let captured = &subpath[pre.len()..subpath.len() - post.len()];
+                wanted.extend(files.iter().map(|f| f.replacen('*', captured, 1)));
+            }
+        }
+        let file = |f: &str| self.js_file(&normalize(&dir.join(f)));
+        let found = wanted
+            .iter()
+            .find_map(|f| {
+                file(f).or_else(|| {
+                    // What a build made, read as what it was made from.
+                    let f = f.trim_start_matches("./");
+                    ["dist/", "build/", "out/", "lib/"]
+                        .iter()
+                        .find_map(|d| f.strip_prefix(d))
+                        .and_then(|rest| {
+                            let rest = rest.trim_end_matches(".d.ts");
+                            file(&format!("src/{rest}"))
+                        })
+                })
+            })
+            .or_else(|| match rest {
+                "" => ["src/index", "index", "src/main", "src/lib"]
+                    .iter()
+                    .find_map(|f| file(f)),
+                rest => file(&format!("src/{rest}")).or_else(|| file(rest)),
+            });
+        Some(match found {
+            Some(path) => Target::Internal(path),
+            None => Target::External(name),
+        })
     }
 
     /// The nearest tsconfig/jsconfig whose directory contains `from`.
@@ -2195,6 +2647,97 @@ const JS_EXTS: &[&str] = &[
     "ts", "tsx", "d.ts", "mts", "cts", "js", "jsx", "mjs", "cjs", "json",
 ];
 
+/// What a C or C++ `#include` can name: headers, and source files a build
+/// includes whole (`x.inc`, `x.def`, a template's `.tpp`).
+const C_INCLUDABLE: &[&str] = &[
+    "h", "hh", "hpp", "hxx", "h++", "ipp", "tpp", "inl", "inc", "def", "c", "cc", "cpp", "cxx",
+];
+
+/// The C standard library's headers.
+const C_STANDARD_HEADERS: &[&str] = &[
+    "assert.h",
+    "complex.h",
+    "ctype.h",
+    "errno.h",
+    "fenv.h",
+    "float.h",
+    "inttypes.h",
+    "iso646.h",
+    "limits.h",
+    "locale.h",
+    "math.h",
+    "setjmp.h",
+    "signal.h",
+    "stdalign.h",
+    "stdarg.h",
+    "stdatomic.h",
+    "stdbit.h",
+    "stdbool.h",
+    "stdckdint.h",
+    "stddef.h",
+    "stdint.h",
+    "stdio.h",
+    "stdlib.h",
+    "stdnoreturn.h",
+    "string.h",
+    "tgmath.h",
+    "threads.h",
+    "time.h",
+    "uchar.h",
+    "wchar.h",
+    "wctype.h",
+];
+
+/// POSIX's own headers (beside its `sys/`, `arpa/`, `net/` and `netinet/`).
+const POSIX_HEADERS: &[&str] = &[
+    "unistd.h",
+    "fcntl.h",
+    "pthread.h",
+    "dirent.h",
+    "dlfcn.h",
+    "poll.h",
+    "termios.h",
+    "netdb.h",
+    "strings.h",
+    "syslog.h",
+    "sched.h",
+    "semaphore.h",
+    "spawn.h",
+    "glob.h",
+    "grp.h",
+    "pwd.h",
+    "regex.h",
+    "libgen.h",
+    "fnmatch.h",
+    "utime.h",
+    "aio.h",
+    "mqueue.h",
+    "ftw.h",
+];
+
+/// The library a header that is no project file belongs to (see
+/// [`Resolver::resolve_c`]).
+fn c_library(path: &str) -> String {
+    let first = path.split('/').next().unwrap_or(path);
+    if (!path.contains('/') && !path.contains('.')) || first == "bits" {
+        // `<vector>`, `<cstdio>`; GCC's own `<bits/…>`.
+        return "std".into();
+    }
+    if C_STANDARD_HEADERS.contains(&path) {
+        return "libc".into();
+    }
+    if POSIX_HEADERS.contains(&path) || matches!(first, "sys" | "arpa" | "net" | "netinet") {
+        return "posix".into();
+    }
+    match path.contains('/') {
+        true => first.to_string(),
+        false => path
+            .rsplit_once('.')
+            .map_or(path, |(stem, _)| stem)
+            .to_string(),
+    }
+}
+
 fn normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in p.components() {
@@ -2218,6 +2761,27 @@ fn with_added_ext(p: &Path, ext: &str) -> PathBuf {
 }
 
 /// `base` joined with each of `parts` in turn (`a.b.C`'s parts: `a/b/C`).
+/// An Elixir alias as Mix names its file: `OrderItem` is `order_item`,
+/// `HTTPClient` `http_client` (Macro.underscore's rule).
+fn snake_case(part: &str) -> String {
+    let chars: Vec<char> = part.chars().collect();
+    let mut out = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if c.is_uppercase() {
+            let after_lower =
+                i > 0 && (chars[i - 1].is_lowercase() || chars[i - 1].is_ascii_digit());
+            let before_lower = chars.get(i + 1).is_some_and(|n| n.is_lowercase());
+            if i > 0 && (after_lower || (before_lower && chars[i - 1].is_uppercase())) {
+                out.push('_');
+            }
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn join_all(base: &Path, parts: &[&str]) -> PathBuf {
     parts
         .iter()
@@ -2413,6 +2977,7 @@ fn ts_config_candidates(files: &[PathBuf]) -> Vec<&PathBuf> {
 /// go.mod, pubspec.yaml, a composer.json (PHP's PSR-4 map), a Haskell
 /// package description (`.cabal`, `package.yaml`), a Cargo.toml (a crate's
 /// library name and targets), a pyproject.toml (Python's source roots), a
+/// build.zig (the modules it names), a
 /// tsconfig/jsconfig or a base one extends by the usual naming
 /// (`tsconfig.base.json`) — so a change to it re-resolves every file against
 /// a resolver that reads it again.
@@ -2422,7 +2987,13 @@ pub fn is_resolution_metadata(path: &Path) -> bool {
     };
     matches!(
         name,
-        "go.mod" | "pubspec.yaml" | "composer.json" | "Cargo.toml" | "pyproject.toml"
+        "go.mod"
+            | "pubspec.yaml"
+            | "composer.json"
+            | "Cargo.toml"
+            | "pyproject.toml"
+            | "package.json"
+            | "build.zig"
     ) || clew_core::imports::is_haskell_manifest(name)
         || ((name.starts_with("tsconfig") || name.starts_with("jsconfig"))
             && name.ends_with(".json"))
@@ -2618,6 +3189,10 @@ struct TsFile {
     base_url: Option<PathBuf>,
     /// `compilerOptions.paths` in file order, with this file's directory.
     paths: Option<Rc<(TsPaths, PathBuf)>>,
+    /// The project configs its `references` name (`./tsconfig.app.json`),
+    /// inside the project: a "solution" config — Vite's — sets no paths of
+    /// its own, and its app's config does.
+    references: Vec<PathBuf>,
 }
 
 /// A config merged with the chain it extends, its `paths` not yet anchored:
@@ -2679,6 +3254,25 @@ impl<'a, R: Fn(&Path) -> Option<String>> TsLoader<'a, R> {
     fn config(&mut self, path: &Path, depth: usize) -> Option<TsConfig> {
         let dir = path.parent()?.to_path_buf();
         let layer = self.layer(path, depth)?;
+        // A solution config, of no aliases of its own: those of the first
+        // config it references that has some — the app's, whose files are
+        // the ones that use them.
+        if layer.paths.is_none() && layer.base_url.is_none() && depth < MAX_TS_EXTENDS_DEPTH {
+            let references = self
+                .file(path)
+                .map(|f| f.references.clone())
+                .unwrap_or_default();
+            for reference in references {
+                if !self.admit(&reference) {
+                    continue;
+                }
+                if let Some(found) = self.config(&reference, depth + 1)
+                    && (!found.paths.is_empty() || found.base_url.is_some())
+                {
+                    return Some(TsConfig { dir, ..found });
+                }
+            }
+        }
         let (paths, declared_in) = match &layer.paths {
             Some(paths) => paths.as_ref().clone(),
             None => (Vec::new(), dir.clone()),
@@ -2755,11 +3349,28 @@ impl<'a, R: Fn(&Path) -> Option<String>> TsLoader<'a, R> {
                     .collect();
                 Rc::new((paths, dir.to_path_buf()))
             });
+        let references = json
+            .get("references")
+            .and_then(|r| r.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.get("path")?.as_str())
+            .filter(|r| r.starts_with("./") || r.starts_with("../"))
+            .take(MAX_TS_EXTENDS_ENTRIES)
+            .filter_map(|r| {
+                let mut p = normalize(&dir.join(r));
+                if p.extension().is_none_or(|e| e != "json") {
+                    p = p.join("tsconfig.json");
+                }
+                p.starts_with(self.root).then_some(p)
+            })
+            .collect();
         Some(TsFile {
             bases,
             extends_ignored,
             base_url,
             paths,
+            references,
         })
     }
 
@@ -2805,83 +3416,6 @@ impl<'a, R: Fn(&Path) -> Option<String>> TsLoader<'a, R> {
         }
         out
     }
-}
-
-/// JSON with comments (`//`, `/* */`) and trailing commas → strict JSON, the
-/// dialect tsconfig files are written in. String contents are left alone.
-fn strip_jsonc(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    let mut last = 0; // start of the pending verbatim run
-    let mut in_string = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_string {
-            match b {
-                b'\\' => i += 1,
-                b'"' => in_string = false,
-                _ => {}
-            }
-            i += 1;
-            continue;
-        }
-        match b {
-            b'"' => {
-                in_string = true;
-                i += 1;
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                out.push_str(&text[last..i]);
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                last = i;
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                out.push_str(&text[last..i]);
-                i += 2;
-                while i < bytes.len() && !(bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/')) {
-                    i += 1;
-                }
-                i = (i + 2).min(bytes.len());
-                last = i;
-            }
-            b',' => {
-                // A comma whose next significant character closes the
-                // container is a trailing comma: drop it.
-                let mut j = i + 1;
-                loop {
-                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                        j += 1;
-                    }
-                    if bytes.get(j) == Some(&b'/') && bytes.get(j + 1) == Some(&b'/') {
-                        while j < bytes.len() && bytes[j] != b'\n' {
-                            j += 1;
-                        }
-                    } else if bytes.get(j) == Some(&b'/') && bytes.get(j + 1) == Some(&b'*') {
-                        j += 2;
-                        while j < bytes.len()
-                            && !(bytes[j] == b'*' && bytes.get(j + 1) == Some(&b'/'))
-                        {
-                            j += 1;
-                        }
-                        j = (j + 2).min(bytes.len());
-                    } else {
-                        break;
-                    }
-                }
-                if matches!(bytes.get(j), Some(b'}' | b']')) {
-                    out.push_str(&text[last..i]);
-                    last = i + 1;
-                }
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    out.push_str(&text[last..]);
-    out
 }
 
 // ---------------------------------------------------------------------------
@@ -3346,6 +3880,19 @@ impl ImportGraph {
                     .filter(|r| r.is_mod_decl)
                     .map(|r| resolver.namespace_node(&r.module))
                     .collect(),
+                Some("java" | "kotlin" | "scala") => queued
+                    .raw
+                    .iter()
+                    .filter(|r| r.is_mod_decl)
+                    .map(|r| resolver.package_node(&r.module))
+                    .collect(),
+                // Each module an Elixir file defines, wherever it is.
+                Some("elixir") => queued
+                    .raw
+                    .iter()
+                    .filter(|r| r.is_mod_decl)
+                    .map(|r| resolver.package_node(&r.module))
+                    .collect(),
                 _ => Vec::new(),
             };
             namespaces_changed.extend(self.namespaces.set(file, declares));
@@ -3440,14 +3987,29 @@ impl ImportGraph {
             let parent = r.module.rsplit_once('.').map(|(namespace, _)| namespace);
             [Some(r.module.as_str()), parent].into_iter().flatten()
         }
+        // A JVM import's packages: each prefix of its name.
+        fn packages(r: &RawImport) -> impl Iterator<Item = &str> {
+            let name = r.module.as_str();
+            name.match_indices('.').map(move |(at, _)| &name[..at])
+        }
         self.raw
             .iter()
-            .filter(|(file, _)| lang_of(file) == Some("csharp"))
-            .filter(|(_, raws)| {
-                raws.iter()
+            .filter(|(file, raws)| match lang_of(file) {
+                Some("csharp") => raws
+                    .iter()
                     .filter(|r| !r.is_mod_decl)
                     .flat_map(names)
-                    .any(|name| changed.contains(&resolver.namespace_node(name)))
+                    .any(|name| changed.contains(&resolver.namespace_node(name))),
+                Some("java" | "kotlin" | "scala") => raws
+                    .iter()
+                    .filter(|r| !r.is_mod_decl)
+                    .flat_map(packages)
+                    .any(|name| changed.contains(&resolver.package_node(name))),
+                Some("elixir") => raws
+                    .iter()
+                    .filter(|r| !r.is_mod_decl)
+                    .any(|r| changed.contains(&resolver.package_node(&r.module))),
+                _ => false,
             })
             .map(|(file, _)| file.clone())
             .collect()
@@ -3499,7 +4061,7 @@ impl ImportGraph {
         let consulted = Consulted::new(&self.ctx);
         let raws = self.raw.get(file).map(|r| r.as_slice()).unwrap_or(&[]);
         // A Java file's own `package` line says where its source root is.
-        let package = (lang == "java")
+        let package = matches!(lang, "java" | "kotlin" | "scala")
             .then(|| raws.iter().find(|r| r.is_mod_decl))
             .flatten()
             .map(|r| r.module.as_str());
@@ -3521,6 +4083,10 @@ impl ImportGraph {
                     EdgeKind::ModDecl
                 } else if lang == "rust" {
                     resolver.rust_use_kind(r, file, &target, inferred)
+                } else if lang == "dart" && r.module.starts_with(DART_PART_OF) {
+                    // A part reaching its own library: inside the library,
+                    // no dependency (with the library's `part`, no cycle).
+                    EdgeKind::Enclosing
                 } else {
                     EdgeKind::Use
                 };
@@ -3536,7 +4102,7 @@ impl ImportGraph {
             // Java static import of the file's own class, is not a
             // dependency.
             .filter(|e| {
-                !(matches!(lang, "rust" | "java")
+                !(matches!(lang, "rust" | "java" | "kotlin" | "scala" | "elixir")
                     && e.target == Target::Internal(file.to_path_buf()))
             })
             .collect();
@@ -3974,7 +4540,7 @@ fn is_package_source(file: &Path) -> bool {
         Some("go") => !file
             .file_name()
             .is_some_and(|n| n.to_string_lossy().ends_with("_test.go")),
-        Some("java") => true,
+        Some("java" | "kt" | "scala") => true,
         _ => false,
     }
 }
@@ -4339,6 +4905,28 @@ const PY_STDLIB: &[&str] = &[
     "venv", "warnings", "wave", "weakref", "webbrowser", "winreg", "winsound", "wsgiref",
     "xdrlib", "xml", "xmlrpc", "zipapp", "zipfile", "zipimport", "zlib", "zoneinfo",
 ];
+
+/// The platforms a path's folders name it built for: Scala's cross-built
+/// `js`, `jvm`, `native`, `jvm-native` folders, Kotlin's `jsMain`,
+/// `jvmTest`, `nativeMain` — none for a shared one (`shared`, `commonMain`)
+/// or a path outside any.
+fn platforms_of(path: &Path) -> Vec<&str> {
+    const PLATFORMS: [&str; 4] = ["js", "jvm", "native", "wasm"];
+    for c in path.components() {
+        let Some(name) = c.as_os_str().to_str() else {
+            continue;
+        };
+        let base = name
+            .strip_suffix("Main")
+            .or_else(|| name.strip_suffix("Test"))
+            .unwrap_or(name);
+        let tokens: Vec<&str> = base.split('-').collect();
+        if tokens.iter().all(|t| PLATFORMS.contains(t)) {
+            return tokens;
+        }
+    }
+    Vec::new()
+}
 
 #[cfg(test)]
 mod tests {
@@ -5483,6 +6071,73 @@ mod tests {
 
     /// A Zig `@import` of a path is the file beside the importer; a bare
     /// name is a package.
+    /// A C or C++ `#include "x.h"` is the file beside the includer, then —
+    /// as an `#include <x.h>` is — the project file whose path ends in the
+    /// include's, the nearest of several; a header no project file is, is
+    /// its library's.
+    #[test]
+    fn c_includes_resolve_beside_then_by_path_and_name_libraries() {
+        let root = Path::new("/p");
+        let r = resolver(
+            root,
+            &[
+                "src/main.cpp",
+                "src/cart.hpp",
+                "src/detail/util.h",
+                "include/shop/order.hpp",
+                "include/shop/cart.hpp",
+                "lib/a/config.h",
+                "lib/b/config.h",
+                "lib/b/b.c",
+                "x.inc",
+            ],
+        );
+        let at = |spec: &str, from: &str| r.resolve(&ri(spec), &root.join(from), "cpp");
+        let file = |f: &str| Target::Internal(root.join(f));
+        assert_eq!(at("cart.hpp", "src/main.cpp"), file("src/cart.hpp"));
+        assert_eq!(at("./cart.hpp", "src/main.cpp"), file("src/cart.hpp"));
+        assert_eq!(
+            at("detail/util.h", "src/main.cpp"),
+            file("src/detail/util.h")
+        );
+        assert_eq!(at("../x.inc", "src/main.cpp"), file("x.inc"));
+        // Through the include path: by the path's end.
+        assert_eq!(
+            at("shop/order.hpp", "src/main.cpp"),
+            file("include/shop/order.hpp")
+        );
+        assert_eq!(
+            at("<shop/cart.hpp>", "src/main.cpp"),
+            file("include/shop/cart.hpp")
+        );
+        // An angle include is never the file beside the includer first.
+        assert_eq!(
+            at("<cart.hpp>", "include/shop/order.hpp"),
+            file("include/shop/cart.hpp")
+        );
+        // Of two, the one nearest the includer.
+        assert_eq!(at("config.h", "lib/b/b.c"), file("lib/b/config.h"));
+        // Libraries.
+        for (spec, library) in [
+            ("<vector>", "std"),
+            ("<cstdio>", "std"),
+            ("<bits/stdc++.h>", "std"),
+            ("<stdio.h>", "libc"),
+            ("<unistd.h>", "posix"),
+            ("<sys/stat.h>", "posix"),
+            ("<boost/asio.hpp>", "boost"),
+            ("<zlib.h>", "zlib"),
+            ("gtest/gtest.h", "gtest"),
+        ] {
+            assert_eq!(
+                at(spec, "src/main.cpp"),
+                Target::External(library.into()),
+                "{spec}"
+            );
+        }
+        assert_eq!(at("<>", "src/main.cpp"), Target::Unresolved("<>".into()));
+    }
+
     #[test]
     fn zig_imports_resolve_files_and_leave_packages_external() {
         let root = Path::new("/p");
@@ -5502,6 +6157,65 @@ mod tests {
         );
     }
 
+    /// A name a project's `build.zig` gives one of its modules is that
+    /// module's root file, for the files under that build.zig (a nested
+    /// package's own first); a name it gives none, or a module out of the
+    /// project, stays a package.
+    #[test]
+    fn zig_imports_of_a_module_the_build_names_resolve_to_its_file() {
+        let root = Path::new("/p");
+        let r = resolver(
+            root,
+            &[
+                "build.zig",
+                "src/main.zig",
+                "src/greet.zig",
+                "lib/util.zig",
+                "pkg/build.zig",
+                "pkg/src/main.zig",
+                "pkg/src/greet.zig",
+            ],
+        )
+        .with_manifests(&clew_protocol::SourceManifests {
+            zig: vec![
+                (
+                    "build.zig".into(),
+                    vec![
+                        ("greet".into(), "src/greet.zig".into()),
+                        ("util".into(), "lib/util.zig".into()),
+                        ("gone".into(), "src/gone.zig".into()),
+                    ],
+                ),
+                (
+                    "pkg/build.zig".into(),
+                    vec![("greet".into(), "src/greet.zig".into())],
+                ),
+            ],
+            ..Default::default()
+        });
+        let at = |from: &str, spec: &str| r.resolve(&ri(spec), &root.join(from), "zig");
+        assert_eq!(
+            at("src/main.zig", "greet"),
+            Target::Internal(root.join("src/greet.zig"))
+        );
+        assert_eq!(
+            at("src/main.zig", "util"),
+            Target::Internal(root.join("lib/util.zig"))
+        );
+        assert_eq!(
+            at("pkg/src/main.zig", "greet"),
+            Target::Internal(root.join("pkg/src/greet.zig"))
+        );
+        assert_eq!(
+            at("pkg/src/main.zig", "util"),
+            Target::External("util".into()),
+            "a nested package sees its own build's names"
+        );
+        assert_eq!(at("src/main.zig", "gone"), Target::External("gone".into()));
+        assert_eq!(at("src/main.zig", "std"), Target::External("std".into()));
+        assert!(is_resolution_metadata(Path::new("pkg/build.zig")));
+    }
+
     /// The manifests a local resolver reads for the whole project re-resolve
     /// it when they change.
     #[test]
@@ -5513,11 +6227,12 @@ mod tests {
             "go.mod",
             "Cargo.toml",
             "pyproject.toml",
+            "package.json",
         ] {
             assert!(is_resolution_metadata(Path::new(name)), "{name}");
         }
         assert!(!is_resolution_metadata(Path::new(".cabal")));
-        assert!(!is_resolution_metadata(Path::new("package.json")));
+        assert!(!is_resolution_metadata(Path::new("package-lock.json")));
     }
 
     #[test]
@@ -6399,6 +7114,42 @@ mod resolution_tests {
         assert!(g.cycles().is_empty(), "{:?}", g.cycles());
     }
 
+    /// A Dart library's `part` is its own, as a Rust `mod` is; the part's
+    /// `part of` reaches its library from inside — neither a dependency, and
+    /// the two no cycle. The call graph's scope holds both ways, so a part
+    /// sees the library's imports.
+    #[test]
+    fn a_dart_part_and_its_library_are_one_library() {
+        let root = Path::new("/d");
+        let g = graph_from_sources(
+            root,
+            &[
+                (
+                    "lib/cart_bloc.dart",
+                    "import 'src/repo.dart';\npart 'cart_state.dart';\nclass CartBloc {}\n",
+                ),
+                (
+                    "lib/cart_state.dart",
+                    "part of 'cart_bloc.dart';\nclass CartState {}\n",
+                ),
+                ("lib/src/repo.dart", "class Repo {}\n"),
+            ],
+        );
+        let p = |f: &str| root.join(f);
+        assert_eq!(
+            kinds(&g, &p("lib/cart_bloc.dart"), &p("lib/cart_state.dart")),
+            [EdgeKind::ModDecl]
+        );
+        assert_eq!(
+            kinds(&g, &p("lib/cart_state.dart"), &p("lib/cart_bloc.dart")),
+            [EdgeKind::Enclosing]
+        );
+        assert!(g.cycles().is_empty(), "{:?}", g.cycles());
+        let scope = g.scope_map();
+        assert!(scope[&p("lib/cart_bloc.dart")].contains(&p("lib/cart_state.dart")));
+        assert!(scope[&p("lib/cart_state.dart")].contains(&p("lib/cart_bloc.dart")));
+    }
+
     /// Input extraction did not scope and dropped the glob's star (an older
     /// server or cache): the test module's `use super::*` arrives as
     /// `super`, resolves to the parent — and still counts as the glob of an
@@ -7164,6 +7915,102 @@ mod resolution_tests {
 
     // --- JS / TS ---
 
+    /// A workspace's packages import one another by name: `@acme/api` is
+    /// the file its `package.json` exports — its source, before what a
+    /// build makes of it, and a `dist/` file read as the `src/` one it was
+    /// built from — a subpath by its own export or a `*` pattern, an
+    /// unexported one by its path in `src/`; a package of the project's
+    /// with none of those files is still the package; any other name, a
+    /// package from npm. A Vue or Svelte file's imports resolve as a
+    /// TypeScript file's.
+    #[test]
+    fn workspace_packages_resolve_by_name() {
+        let root = Path::new("/p");
+        let package = |name: &str, exports: &[(&str, &[&str])]| clew_protocol::JsPackage {
+            name: name.into(),
+            exports: exports
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.iter().map(|f| f.to_string()).collect()))
+                .collect(),
+        };
+        let r = resolver(
+            root,
+            &[
+                "apps/web/src/page.tsx",
+                "apps/web/src/Card.vue",
+                "packages/api/src/index.ts",
+                "packages/api/src/client.ts",
+                "packages/api/src/routers/post.ts",
+                "packages/ui/src/index.ts",
+                "packages/ui/src/button.tsx",
+                "packages/db/index.ts",
+            ],
+        )
+        .with_manifests(&clew_protocol::SourceManifests {
+            js: vec![
+                (
+                    "packages/api/package.json".into(),
+                    package(
+                        "@acme/api",
+                        &[
+                            (".", &["./dist/index.d.ts"]),
+                            ("./client", &["./src/client.ts"]),
+                            ("./routers/*", &["./src/routers/*.ts"]),
+                        ],
+                    ),
+                ),
+                ("packages/ui/package.json".into(), package("@acme/ui", &[])),
+                ("packages/db/package.json".into(), package("db", &[])),
+                (
+                    "packages/gone/package.json".into(),
+                    package("@acme/gone", &[]),
+                ),
+            ],
+            ..Default::default()
+        });
+        let from = root.join("apps/web/src/page.tsx");
+        let res = |s: &str| r.resolve(&ri(s), &from, "tsx");
+        let at = |rel: &str| Target::Internal(root.join(rel));
+        assert_eq!(
+            res("@acme/api"),
+            at("packages/api/src/index.ts"),
+            "dist read as src"
+        );
+        assert_eq!(res("@acme/api/client"), at("packages/api/src/client.ts"));
+        assert_eq!(
+            res("@acme/api/routers/post"),
+            at("packages/api/src/routers/post.ts")
+        );
+        assert_eq!(
+            res("@acme/ui"),
+            at("packages/ui/src/index.ts"),
+            "no exports: src/index"
+        );
+        assert_eq!(res("@acme/ui/button"), at("packages/ui/src/button.tsx"));
+        assert_eq!(res("db"), at("packages/db/index.ts"), "its folder's index");
+        assert_eq!(res("@acme/gone"), Target::External("@acme/gone".into()));
+        assert_eq!(res("react"), Target::External("react".into()));
+        assert_eq!(
+            res("@tanstack/react-query/devtools"),
+            Target::External("@tanstack/react-query".into())
+        );
+        // A Vue file's script imports as TypeScript's do.
+        let vue = root.join("apps/web/src/Card.vue");
+        assert_eq!(
+            r.resolve(&ri("@acme/ui"), &vue, "vue"),
+            at("packages/ui/src/index.ts")
+        );
+        assert_eq!(
+            r.resolve(&ri("./page"), &vue, "vue"),
+            at("apps/web/src/page.tsx")
+        );
+        assert_eq!(
+            r.resolve(&ri("./Card.vue"), &from, "tsx"),
+            at("apps/web/src/Card.vue"),
+            "a component file by its own name"
+        );
+    }
+
     #[test]
     fn js_emitted_extensions_map_to_their_typescript_sources() {
         let root = Path::new("/p");
@@ -7475,6 +8322,38 @@ mod resolution_tests {
             .collect();
         let files: Vec<PathBuf> = texts.keys().cloned().collect();
         ts_configs_from(root, &files, &|p: &Path| texts.get(p).cloned())
+    }
+
+    /// A solution config — Vite's `tsconfig.json`, of `references` and no
+    /// aliases — takes those of the config it references that has them:
+    /// `@/x` is the app's `src/x`.
+    #[test]
+    fn a_solution_config_takes_its_apps_aliases() {
+        let root = Path::new("/p");
+        let configs = configs_of(
+            root,
+            &[
+                (
+                    "tsconfig.json",
+                    r#"{ "files": [], "references": [{ "path": "./tsconfig.node.json" }, { "path": "./tsconfig.app.json" }] }"#,
+                ),
+                ("tsconfig.node.json", r#"{ "include": ["vite.config.ts"] }"#),
+                (
+                    "tsconfig.app.json",
+                    r#"{ "compilerOptions": { "paths": { "~/*": ["./src/*"] } } }"#,
+                ),
+            ],
+        );
+        let r =
+            resolver(root, &["src/main.ts", "src/lib/utils.ts"]).with_ts_configs(configs.clone());
+        assert_eq!(
+            r.resolve(&ri("~/lib/utils"), &root.join("src/main.ts"), "typescript"),
+            Target::Internal(root.join("src/lib/utils.ts"))
+        );
+        assert!(
+            configs.reads(&root.join("tsconfig.app.json")),
+            "an edit to it re-resolves"
+        );
     }
 
     /// TypeScript's merge: `paths` resolve against the FINAL `baseUrl`,
@@ -8152,6 +9031,55 @@ mod resolution_tests {
 
     // --- Dart ---
 
+    /// A pub workspace's packages import one another by name: the file under
+    /// the named package's `lib/`, as its pubspec says it is named; a name
+    /// no pubspec gives stays another's.
+    #[test]
+    fn dart_workspace_packages_import_one_another() {
+        let root = Path::new("/w");
+        let paths: Vec<PathBuf> = [
+            "pkgs/shelf/pubspec.yaml",
+            "pkgs/shelf/lib/shelf.dart",
+            "pkgs/shelf/lib/src/request.dart",
+            "pkgs/shelf_router/pubspec.yaml",
+            "pkgs/shelf_router/lib/src/router.dart",
+        ]
+        .iter()
+        .map(|f| root.join(f))
+        .collect();
+        let r = Resolver::with_meta(root, &paths, None, None).with_manifests(
+            &clew_protocol::SourceManifests {
+                dart: vec![
+                    ("pkgs/shelf/pubspec.yaml".into(), "shelf".into()),
+                    (
+                        "pkgs/shelf_router/pubspec.yaml".into(),
+                        "shelf_router".into(),
+                    ),
+                ],
+                ..Default::default()
+            },
+        );
+        let res = |s: &str| {
+            r.resolve(
+                &ri(s),
+                &root.join("pkgs/shelf_router/lib/src/router.dart"),
+                "dart",
+            )
+        };
+        assert_eq!(
+            res("package:shelf/shelf.dart"),
+            Target::Internal(root.join("pkgs/shelf/lib/shelf.dart"))
+        );
+        assert_eq!(
+            res("package:shelf/src/request.dart"),
+            Target::Internal(root.join("pkgs/shelf/lib/src/request.dart"))
+        );
+        assert_eq!(
+            res("package:meta/meta.dart"),
+            Target::External("package:meta".into())
+        );
+    }
+
     #[test]
     fn dart_package_relative_and_sdk_imports() {
         let root = Path::new("/d");
@@ -8285,12 +9213,202 @@ mod resolution_tests {
         assert_eq!(targets(&g, &at(app_it)), [Target::Internal(at(fixtures))]);
     }
 
+    /// Kotlin and Scala resolve as Java does, across the three: a class is
+    /// its file under its source root (`src/main/kotlin`, `src/main/scala`,
+    /// or `src/main/java` beside Java), a star its package, and a Kotlin
+    /// top-level function its package. An Elixir module is its file by
+    /// Mix's convention under a `lib/` (an umbrella app's too); a library's
+    /// module is its library's.
+    /// A class cross-built for several platforms (cats-effect's `ArrayStack`
+    /// in `core/js` and `core/jvm-native`): an importer of no platform (a
+    /// benchmark module) reaches the JVM's, one under `js` the Scala.js one.
+    #[test]
+    fn a_cross_built_class_is_the_importers_platforms() {
+        let root = Path::new("/ce");
+        let js = "core/js/src/main/scala/cats/effect/ArrayStack.scala";
+        let jvm = "core/jvm-native/src/main/scala/cats/effect/ArrayStack.scala";
+        let bench = "benchmarks/src/main/scala/cats/effect/benchmarks/StackBench.scala";
+        let js_test = "tests/js/src/test/scala/cats/effect/JsStackSpec.scala";
+        let class = "package cats.effect\nclass ArrayStack[A] {\n  def push(a: A): Unit = ()\n}\n";
+        let user = |pkg: &str| format!("package {pkg}\n\nimport cats.effect.ArrayStack\n");
+        let bench_src = user("cats.effect.benchmarks");
+        let js_src = user("cats.effect.tests");
+        let g = graph_with(
+            root,
+            &[
+                (js, class),
+                (jvm, class),
+                (bench, &bench_src),
+                (js_test, &js_src),
+            ],
+            false,
+        );
+        let at = |f: &str| root.join(f);
+        assert_eq!(internal_uses(&g, &at(bench)), [at(jvm)]);
+        assert_eq!(internal_uses(&g, &at(js_test)), [at(js)]);
+        assert_eq!(platforms_of(Path::new("a/jvmMain/kotlin/X.kt")), ["jvm"]);
+        assert!(platforms_of(Path::new("a/commonMain/kotlin/X.kt")).is_empty());
+    }
+
+    #[test]
+    fn kotlin_scala_and_elixir_imports_resolve() {
+        let root = Path::new("/k");
+        let app = "app/src/main/kotlin/com/acme/app/App.kt";
+        let util = "app/src/main/kotlin/com/acme/util/Strings.kt";
+        let format = "app/src/main/kotlin/com/acme/util/format.kt";
+        let model = "app/src/main/java/com/acme/model/User.java";
+        let order = "app/src/main/scala/com/acme/model/Order.scala";
+        let shop = "shop/src/main/scala/com/acme/shop/Shop.scala";
+        // A package in two roots: a test importing a helper `src/main`
+        // defines, its package's folder under `src/test` too.
+        let assert = "app/src/main/kotlin/com/acme/shared/Assert.kt";
+        let fixtures = "app/src/test/kotlin/com/acme/shared/Fixtures.kt";
+        let cache_test = "app/src/test/kotlin/com/acme/h2/CacheTest.kt";
+        let g = graph_with(
+            root,
+            &[
+                (assert, "package com.acme.shared\nfun assertSame() = 1\n"),
+                (fixtures, "package com.acme.shared\nobject Fixtures\n"),
+                (
+                    cache_test,
+                    "package com.acme.h2\n\nimport com.acme.shared.assertSame\n",
+                ),
+                (
+                    app,
+                    "package com.acme.app\n\nimport com.acme.util.Strings\nimport com.acme.util.formatPrice\n\
+                     import com.acme.model.User\nimport com.acme.model.*\nimport kotlinx.coroutines.launch\n",
+                ),
+                (util, "package com.acme.util\nobject Strings\n"),
+                (format, "package com.acme.util\nfun formatPrice() = 1\n"),
+                (model, "package com.acme.model;\npublic class User {}\n"),
+                (
+                    order,
+                    "package com.acme.model\ncase class Order(id: Long)\n",
+                ),
+                (
+                    shop,
+                    "package com.acme\npackage shop\n\nimport com.acme.model.{Order, User}\nimport scala.util.Try\n",
+                ),
+            ],
+            false,
+        );
+        let at = |f: &str| root.join(f);
+        assert_eq!(
+            targets(&g, &at(app)),
+            [
+                Target::Internal(at(util)),
+                Target::Internal(at("app/src/main/kotlin/com/acme/util")),
+                Target::Internal(at(model)),
+                // The package's Scala file is under another root.
+                Target::Internal(at("package com.acme.model")),
+                Target::External("kotlinx.coroutines".into()),
+            ]
+        );
+        assert_eq!(
+            targets(&g, &at(cache_test)),
+            [Target::Internal(at("package com.acme.shared"))]
+        );
+        assert_eq!(
+            targets(&g, &at(shop)),
+            [
+                Target::Internal(at(order)),
+                Target::Internal(at(model)),
+                Target::External("scala.util".into()),
+            ]
+        );
+
+        let root = Path::new("/ex");
+        let checkout = "lib/shop/checkout.ex";
+        let tax = "lib/shop/pricing/tax.ex";
+        let item = "apps/store/lib/store/order_item.ex";
+        let client = "lib/shop/http_client.ex";
+        let g = graph_with(
+            root,
+            &[
+                (
+                    checkout,
+                    "defmodule Shop.Checkout do\n  alias Shop.Pricing.Tax\n  alias Store.{OrderItem}\n\
+                     alias Shop.HTTPClient\n  use GenServer\n  import Ecto.Query\nend\n",
+                ),
+                (tax, "defmodule Shop.Pricing.Tax do\nend\n"),
+                (item, "defmodule Store.OrderItem do\nend\n"),
+                (client, "defmodule Shop.HTTPClient do\nend\n"),
+            ],
+            false,
+        );
+        assert_eq!(
+            targets(&g, &root.join(checkout)),
+            [
+                Target::Internal(root.join(tax)),
+                Target::Internal(root.join(item)),
+                Target::Internal(root.join(client)),
+                Target::External("GenServer".into()),
+                Target::External("Ecto".into()),
+            ]
+        );
+    }
+
     /// A C# `using` of a namespace points at the namespace's node, which
     /// reaches every file declaring it — wherever it is, block-bodied or
     /// file-scoped; a `using static` reaches its type's file. A namespace no
     /// project file declares is a library's. A file whose namespaces change
     /// moves the `using`s of them with it, as a build from scratch would
     /// have them.
+    /// A Kotlin or Scala package is wherever its files say they are: an
+    /// import of it, or of a class or member of it, that no folder of its
+    /// name holds, reaches the files declaring it (`package os` under
+    /// `os/src/`), as a C# `using` reaches its namespace's; a name no file
+    /// declares stays a library's.
+    #[test]
+    fn jvm_imports_reach_the_files_declaring_their_package() {
+        let root = Path::new("/jvm");
+        let model = "os/src/Model.scala";
+        let ops = "os/src/FileOps.scala";
+        let tests = "os/test/src/PathTests.scala";
+        let repo = "lib/data/Repo.kt";
+        let service = "app/web/Service.kt";
+        let sources = [
+            (model, "package os\n\nclass Path(s: String)\n"),
+            (
+                ops,
+                "package os\n\nobject read {\n  def apply(p: Path): String = \"\"\n}\n",
+            ),
+            (
+                tests,
+                "package test.os\n\nimport os._\nimport os.Path\nimport utest._\n\nobject PathTests\n",
+            ),
+            (repo, "package shop.data\n\nclass Repo\n"),
+            (
+                service,
+                "package shop.web\n\nimport shop.data.Repo\nimport kotlinx.coroutines.launch\n\nclass Service(val repo: Repo)\n",
+            ),
+        ];
+        let g = graph_with(root, &sources, false);
+        let at = |f: &str| root.join(f);
+        let names: Vec<&str> = sources.iter().map(|(f, _)| *f).collect();
+        let r = resolver(root, &names);
+        let os = r.package_node("os");
+        assert_eq!(
+            targets(&g, &at(tests)),
+            [
+                Target::Internal(os.clone()),
+                Target::Internal(os.clone()),
+                Target::External("utest".into()),
+            ]
+        );
+        let mut reached = g.imported_files(&at(tests), &g.packages());
+        reached.sort();
+        assert_eq!(reached, [at(ops), at(model)]);
+        assert_eq!(
+            targets(&g, &at(service)),
+            [
+                Target::Internal(r.package_node("shop.data")),
+                Target::External("kotlinx.coroutines".into()),
+            ]
+        );
+        assert_eq!(g.imported_files(&at(service), &g.packages()), [at(repo)]);
+    }
+
     #[test]
     fn csharp_usings_reach_the_files_declaring_their_namespace() {
         let root = Path::new("/cs");
@@ -8369,5 +9487,94 @@ mod resolution_tests {
         for file in [user, order, strings, program] {
             assert_eq!(g.imports(&at(file)), scratch.imports(&at(file)), "{file}");
         }
+    }
+}
+
+#[cfg(test)]
+mod web_resolution_tests {
+    use super::*;
+
+    /// A page's `/src/main.ts` from Vite's root, its stylesheet and a CDN
+    /// script; a stylesheet's partials, index files, aliases, packages and
+    /// Sass's built-ins.
+    #[test]
+    fn pages_and_stylesheets_resolve_as_browsers_and_sass_read_them() {
+        let root = PathBuf::from("/p");
+        let files: Vec<PathBuf> = [
+            "web/index.html",
+            "web/src/main.ts",
+            "web/style.css",
+            "web/public/main.css",
+            "web/src/styles/main.scss",
+            "web/src/styles/_variables.scss",
+            "web/src/styles/mixins/_index.scss",
+            "web/src/styles/theme.less",
+            "web/src/styles/base.less",
+            "src/styles/tokens.scss",
+        ]
+        .iter()
+        .map(|f| root.join(f))
+        .collect();
+        let r = Resolver::new(&root, &files);
+        let at = |from: &str, spec: &str, lang: &str| {
+            let raw = RawImport {
+                module: spec.to_string(),
+                line: 1,
+                is_mod_decl: false,
+            };
+            r.resolve(&raw, &root.join(from), lang)
+        };
+        let internal = |f: &str| Target::Internal(root.join(f));
+        let page = "web/index.html";
+        assert_eq!(
+            at(page, "/src/main.ts", "html"),
+            internal("web/src/main.ts")
+        );
+        assert_eq!(
+            at(page, "./style.css?v=2", "html"),
+            internal("web/style.css")
+        );
+        assert_eq!(
+            at(page, "/main.css", "html"),
+            internal("web/public/main.css")
+        );
+        assert_eq!(
+            at(page, "https://cdn.example.com/x.js", "html"),
+            Target::External("cdn.example.com".into())
+        );
+        let scss = "web/src/styles/main.scss";
+        assert_eq!(
+            at(scss, "variables", "scss"),
+            internal("web/src/styles/_variables.scss")
+        );
+        assert_eq!(
+            at(scss, "./mixins", "scss"),
+            internal("web/src/styles/mixins/_index.scss")
+        );
+        assert_eq!(
+            at(scss, "@/styles/tokens", "scss"),
+            internal("src/styles/tokens.scss")
+        );
+        assert_eq!(
+            at(scss, "sass:math", "scss"),
+            Target::External("sass:math".into())
+        );
+        assert_eq!(
+            at(scss, "bootstrap/scss/bootstrap", "scss"),
+            Target::External("bootstrap".into())
+        );
+        assert_eq!(
+            at(scss, "~bootstrap/scss/x", "scss"),
+            Target::External("bootstrap".into())
+        );
+        let less = "web/src/styles/theme.less";
+        assert_eq!(
+            at(less, "base", "less"),
+            internal("web/src/styles/base.less")
+        );
+        assert_eq!(
+            at(less, "./missing", "less"),
+            Target::Unresolved("./missing".into())
+        );
     }
 }

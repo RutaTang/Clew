@@ -304,6 +304,100 @@ pub fn module_doc(source: &str, lang_key: &str) -> String {
                 .trim()
                 .to_string()
         }
+        // Its `@moduledoc`: a heredoc (`"""`, `~S"""`), dedented, or one
+        // string; `@moduledoc false` hides the module, and says nothing.
+        "elixir" => elixir_moduledoc(&lines.collect::<Vec<_>>()),
+        // The `///` lines on its `library` directive: a Dart library's doc.
+        "dart" => {
+            let all: Vec<&str> = lines.collect();
+            let Some(library) = all.iter().position(|l| {
+                let t = l.trim_start();
+                t.starts_with("library;") || t.starts_with("library ")
+            }) else {
+                return String::new();
+            };
+            let mut doc: Vec<&str> = all[..library]
+                .iter()
+                .rev()
+                .map(|l| l.trim_start())
+                .filter(|l| !l.starts_with('@'))
+                .take_while(|l| l.starts_with("///"))
+                .map(|l| {
+                    let rest = &l[3..];
+                    rest.strip_prefix(' ').unwrap_or(rest)
+                })
+                .collect();
+            doc.reverse();
+            doc.join("\n").trim().to_string()
+        }
+        // A package's Javadoc: the `/** … */` on `package …;`
+        // (`package-info.java`'s).
+        "java" => {
+            let all: Vec<&str> = lines.collect();
+            let Some(package) = all
+                .iter()
+                .position(|l| l.trim_start().starts_with("package "))
+            else {
+                return String::new();
+            };
+            let before: Vec<&str> = all[..package]
+                .iter()
+                .rev()
+                .skip_while(|l| l.trim().is_empty() || l.trim_start().starts_with('@'))
+                .copied()
+                .collect();
+            match before.first().map(|l| l.trim_end()) {
+                Some(last) if last.ends_with("*/") => {
+                    let start = before.iter().position(|l| l.trim_start().starts_with("/*"));
+                    match start {
+                        Some(i) if before[i].trim_start().starts_with("/**") => {
+                            let mut block: Vec<&str> = before[..=i].to_vec();
+                            block.reverse();
+                            block_comment_text(&block)
+                        }
+                        _ => String::new(),
+                    }
+                }
+                _ => String::new(),
+            }
+        }
+        // Doxygen's file comment: the `/** … */` (or `/*! … */`) that says
+        // `@file` (`\file`), its tags taken off.
+        "c" | "cpp" => {
+            let all: Vec<&str> = lines.collect();
+            let mut i = 0;
+            while i < all.len() {
+                let t = all[i].trim_start();
+                if t.starts_with("/**") || t.starts_with("/*!") {
+                    let end = (i..all.len())
+                        .find(|&j| all[j].contains("*/"))
+                        .unwrap_or(all.len() - 1);
+                    let block = &all[i..=end];
+                    let says_file = block.iter().any(|l| {
+                        let l = l
+                            .trim_start()
+                            .trim_start_matches(['/', '*', '!'])
+                            .trim_start();
+                        l.starts_with("@file") || l.starts_with("\\file")
+                    });
+                    if says_file {
+                        return doxygen_file_doc(&block_comment_text(block));
+                    }
+                    i = end + 1;
+                    continue;
+                }
+                // Its comments come before its code.
+                if !t.is_empty()
+                    && !t.starts_with("//")
+                    && !t.starts_with("/*")
+                    && !t.starts_with('*')
+                {
+                    break;
+                }
+                i += 1;
+            }
+            String::new()
+        }
         // The Haddock (`-- |`) before `module … where`.
         "haskell" => {
             let all: Vec<&str> = lines.collect();
@@ -383,9 +477,18 @@ fn lean_module_doc<'a>(lines: impl Iterator<Item = &'a str>) -> String {
 /// under their enclosing type/module by source-range containment. Returns an
 /// empty list when the language has no outline.
 pub fn build_file(source: &str, lang_key: &str) -> Vec<DocItem> {
-    let Some(lang) = Lang::for_source(lang_key, source) else {
+    let Some((lang, source)) = crate::highlight::read_as(lang_key, source) else {
         return Vec::new();
     };
+    let source = &*source;
+    // A stylesheet's rules, a page's headings and a JSON file's keys are its
+    // outline, not an API to document.
+    if matches!(
+        lang,
+        Lang::Css | Lang::Scss | Lang::Less | Lang::Html | Lang::Json
+    ) {
+        return Vec::new();
+    }
     // A SQL file's tree is read twice, for its outline and its foreign keys:
     // parsed once.
     let sql_tree = match lang {
@@ -443,13 +546,19 @@ pub fn build_file(source: &str, lang_key: &str) -> Vec<DocItem> {
                 },
                 line: s.line,
                 end_line: s.end_line,
-                signature: source
-                    .get(l.declaration.0..l.signature_end)
-                    .unwrap_or_default()
-                    .trim_end_matches([';', ','])
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" "),
+                signature: {
+                    let text = source
+                        .get(l.declaration.0..l.signature_end)
+                        .unwrap_or_default();
+                    match lang {
+                        Lang::Go => go_signature(text),
+                        _ => text
+                            .trim_end_matches([';', ','])
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    }
+                },
                 doc: docs.get(&s.line).cloned().unwrap_or_default(),
                 container: l.container,
             }
@@ -520,6 +629,9 @@ pub fn build_file(source: &str, lang_key: &str) -> Vec<DocItem> {
         Lang::Lean => crate::lean::module_publics(source),
         _ => None,
     };
+    // An Erlang module's `-export` and a Haskell module's export list say
+    // what the module gives others, file-wide, not at each declaration.
+    let module_exports = ModuleExports::of(source, lang);
     // In index order, so a parent's verdict exists before its members'.
     let mut public: Vec<bool> = vec![false; n];
     for i in 0..n {
@@ -563,6 +675,12 @@ pub fn build_file(source: &str, lang_key: &str) -> Vec<DocItem> {
                     || (parent[i].is_none() && exported.contains(raws[i].name.as_str()))
             }
         };
+        if let Some(exports) = &module_exports
+            && !local
+        {
+            let owner = member_of.map(|p| (raws[p].name.as_str(), public[p]));
+            public[i] = exports.allows(&raws[i].name, &raws[i].kind, owner);
+        }
         // Lean's module system: in a file that is a `module`, a declaration
         // is public only marked so or in a `public section`.
         if let Some(publics) = &lean_publics
@@ -1550,6 +1668,285 @@ fn is_plain_ident(s: &str) -> bool {
 /// `decl` is its declaration text (its signature), `name` its identifier, and
 /// `is_member` says whether it is nested inside a type-like item (a class
 /// member) rather than declared at the top level of the file.
+/// A Go declaration on one line, a struct's or an interface's members kept
+/// apart as Go would with semicolons — `Admin struct { User; *Logger; Level
+/// int }` — where spaces alone left `User *Logger` a field of that type or
+/// two embedded ones. Comments are dropped.
+fn go_signature(text: &str) -> String {
+    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let Some(open) = text.find('{') else {
+        return flat(text.trim_end_matches([';', ',']));
+    };
+    let close = text.rfind('}').filter(|&c| c > open).unwrap_or(text.len());
+    let members: Vec<String> = text[open + 1..close]
+        .lines()
+        .map(|l| flat(l.split("//").next().unwrap_or("")))
+        .filter(|l| !l.is_empty())
+        .collect();
+    let head = flat(&text[..open]);
+    match members.is_empty() {
+        true => format!("{head} {{}}"),
+        false => format!("{head} {{ {} }}", members.join("; ")),
+    }
+}
+
+/// What an Erlang or Haskell module exports, read off its file: Erlang's
+/// `-export([add/2])` and `-export_type([money/0])`, Haskell's module
+/// header `module Cart (add, Shape(..), Mode(Fast)) where`. `None` where
+/// everything is exported — `-compile(export_all)`'s functions, a Haskell
+/// module with no export list — or where a file says nothing (an Erlang
+/// header, whose records and macros are every includer's).
+struct ModuleExports {
+    lang: Lang,
+    /// Exported by name: Erlang's functions (any arity), Haskell's values,
+    /// types and classes.
+    names: HashSet<String>,
+    /// Erlang's `-export_type`.
+    types: HashSet<String>,
+    /// Erlang's `-compile(export_all)`: every function.
+    all_functions: bool,
+    /// Haskell's `T(..)`: the type or class with every constructor, field or
+    /// method.
+    whole: HashSet<String>,
+    /// Haskell's `T(A, b)`: the type or class with the ones named.
+    some: HashMap<String, HashSet<String>>,
+}
+
+impl ModuleExports {
+    fn of(source: &str, lang: Lang) -> Option<ModuleExports> {
+        match lang {
+            Lang::Erlang => Self::erlang(source),
+            Lang::Haskell => Self::haskell(source),
+            _ => None,
+        }
+    }
+
+    fn empty(lang: Lang) -> ModuleExports {
+        ModuleExports {
+            lang,
+            names: HashSet::new(),
+            types: HashSet::new(),
+            all_functions: false,
+            whole: HashSet::new(),
+            some: HashMap::new(),
+        }
+    }
+
+    fn erlang(source: &str) -> Option<ModuleExports> {
+        // Comments out, a `%` in a string aside (none in an attribute).
+        let text: String = source
+            .lines()
+            .map(|l| l.split('%').next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        // A header (no `-module`) is every includer's: nothing to judge.
+        text.contains("-module(").then_some(())?;
+        let mut out = Self::empty(Lang::Erlang);
+        let attribute = |name: &str| {
+            let mut found = Vec::new();
+            let mut rest = text.as_str();
+            while let Some(at) = rest.find(name) {
+                let after = &rest[at + name.len()..];
+                let end = after.find(").").unwrap_or(after.len());
+                found.push(after[..end].to_string());
+                rest = &after[end..];
+            }
+            found
+        };
+        let names_in = |list: &str| -> Vec<String> {
+            list.trim()
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .split(',')
+                .filter_map(|entry| entry.split('/').next())
+                .map(|name| name.trim().trim_matches('\'').to_string())
+                .filter(|name| !name.is_empty())
+                .collect()
+        };
+        for list in attribute("-export(") {
+            out.names.extend(names_in(&list));
+        }
+        for list in attribute("-export_type(") {
+            out.types.extend(names_in(&list));
+        }
+        out.all_functions = attribute("-compile(")
+            .iter()
+            .any(|options| options.contains("export_all"));
+        Some(out)
+    }
+
+    fn haskell(source: &str) -> Option<ModuleExports> {
+        let text = haskell_without_comments(source);
+        let mut out = Self::empty(Lang::Haskell);
+        // The header is the file's first word (its pragmas are comments
+        // here); with none, the module is `module Main (main) where`.
+        let body = text.trim_start();
+        let Some(after) = body
+            .strip_prefix("module")
+            .filter(|rest| rest.starts_with(char::is_whitespace))
+        else {
+            out.names.insert("main".into());
+            return Some(out);
+        };
+        let where_at = find_keyword(after, "where")?;
+        let head = &after[..where_at];
+        let open = head.find('(')?; // no list: everything is exported
+        let close = head.rfind(')')?;
+        let list = &head[open + 1..close];
+        for entry in split_top_level(list) {
+            let entry = entry.trim();
+            if entry.is_empty() || entry.starts_with("module ") {
+                continue;
+            }
+            let entry = ["type ", "pattern "]
+                .iter()
+                .find_map(|k| entry.strip_prefix(k))
+                .unwrap_or(entry)
+                .trim();
+            let (name, subs) = match entry.strip_prefix('(') {
+                // `(<+>)`, `(:+:)(..)`.
+                Some(op) => {
+                    let end = op.find(')').unwrap_or(op.len());
+                    (
+                        op[..end].trim().to_string(),
+                        op.get(end + 1..).unwrap_or(""),
+                    )
+                }
+                None => {
+                    let end = entry
+                        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\'' || c == '.'))
+                        .unwrap_or(entry.len());
+                    let name = entry[..end].rsplit('.').next().unwrap_or("").to_string();
+                    (name, &entry[end..])
+                }
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let subs = subs.trim();
+            match subs.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+                Some(inner) if inner.trim() == ".." => {
+                    out.whole.insert(name.clone());
+                }
+                Some(inner) => {
+                    let named = inner
+                        .split(',')
+                        .map(|m| {
+                            m.trim()
+                                .trim_start_matches('(')
+                                .trim_end_matches(')')
+                                .trim()
+                        })
+                        .filter(|m| !m.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    out.some.insert(name.clone(), named);
+                }
+                None => {}
+            }
+            out.names.insert(name);
+        }
+        Some(out)
+    }
+
+    /// Whether `name`, a `kind` (of `owner`, a type or class, with that
+    /// owner's verdict), is exported.
+    fn allows(&self, name: &str, kind: &str, owner: Option<(&str, bool)>) -> bool {
+        match self.lang {
+            Lang::Erlang => match owner {
+                // A record's fields go with their record.
+                Some((_, owner_public)) => owner_public,
+                None => match kind {
+                    "function" => self.all_functions || self.names.contains(name),
+                    "type" => self.types.contains(name),
+                    // A module's own records and macros are its own.
+                    "struct" | "macro" => false,
+                    _ => true,
+                },
+            },
+            _ => match owner {
+                Some((owner, owner_public)) => {
+                    owner_public
+                        && (self.whole.contains(owner)
+                            || self.some.get(owner).is_some_and(|s| s.contains(name))
+                            || self.names.contains(name))
+                }
+                None => self.names.contains(name),
+            },
+        }
+    }
+}
+
+/// Haskell source without its comments (`-- …`, nested `{- … -}`), each
+/// replaced by a space; `{-# … #-}` pragmas too.
+fn haskell_without_comments(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out = String::with_capacity(source.len());
+    let (mut i, mut depth) = (0, 0usize);
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"{-") {
+            depth += 1;
+            i += 2;
+            continue;
+        }
+        if depth > 0 {
+            if bytes[i..].starts_with(b"-}") {
+                depth -= 1;
+                i += 2;
+                if depth == 0 {
+                    out.push(' ');
+                }
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        // `--` starts a comment unless more symbol characters make it an
+        // operator (`-->`).
+        if bytes[i..].starts_with(b"--") {
+            let dashes = bytes[i..].iter().take_while(|&&b| b == b'-').count();
+            let next = bytes.get(i + dashes).copied().unwrap_or(b' ');
+            if !b"!#$%&*+./<=>?@\\^|~:".contains(&next) {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        let ch = source[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Where `word` first stands as a word of its own in `text`.
+fn find_keyword(text: &str, word: &str) -> Option<usize> {
+    let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '\'' || c == '.';
+    text.match_indices(word)
+        .map(|(i, _)| i)
+        .find(|&i| !text[..i].ends_with(ident) && !text[i + word.len()..].starts_with(ident))
+}
+
+/// `text` split at its commas outside parentheses.
+fn split_top_level(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0i32, 0);
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
 fn is_public(decl: &str, name: &str, lang: Lang, is_member: bool) -> bool {
     let d = decl.trim_start();
     match lang {
@@ -1618,12 +2015,32 @@ fn is_public(decl: &str, name: &str, lang: Lang, is_member: bool) -> bool {
         // `private` sections a class opens are decided in `build_file`'s
         // caller as they are for C++.
         Lang::Ruby => !name.starts_with('_'),
-        // The export list says (a module without one exports everything):
-        // not seen from one declaration, so every one counts.
+        // The export list says, file-wide (`ModuleExports`); without one,
+        // everything counts.
         Lang::Erlang | Lang::Haskell => true,
+        // Public unless it says otherwise; `internal` is its module's own.
+        Lang::Kotlin => !modifiers(d).any(|w| matches!(w, "private" | "protected" | "internal")),
+        // Public unless it says otherwise (`private[pkg]` too).
+        Lang::Scala => {
+            !modifiers(d).any(|w| w.starts_with("private") || w.starts_with("protected"))
+        }
+        // `def` is public, its `p` forms private.
+        Lang::Elixir => !["defp ", "defmacrop ", "defguardp ", "defnp "]
+            .iter()
+            .any(|p| d.starts_with(p)),
         // No outline, so no items to judge; the benefit of the doubt keeps a
         // Docs view from coming up empty if one ever appears.
-        Lang::Json | Lang::Bash | Lang::Yaml | Lang::Toml | Lang::Html | Lang::Css => true,
+        Lang::Json
+        | Lang::Bash
+        | Lang::Yaml
+        | Lang::Toml
+        | Lang::Html
+        | Lang::Css
+        | Lang::Scss
+        | Lang::Less
+        | Lang::Vue
+        | Lang::Svelte
+        | Lang::Astro => true,
     }
 }
 
@@ -1646,9 +2063,230 @@ fn modifiers(decl: &str) -> impl Iterator<Item = &str> {
     decl.split('(').next().unwrap_or(decl).split_whitespace()
 }
 
+/// The text of a `/** … */` block's lines, its comment marks taken off.
+fn block_comment_text(block: &[&str]) -> String {
+    let text: Vec<&str> = block
+        .iter()
+        .map(|l| {
+            let t = l.trim();
+            let t = t
+                .strip_prefix("/**")
+                .or_else(|| t.strip_prefix("/*!"))
+                .unwrap_or(t);
+            let t = t.strip_suffix("*/").unwrap_or(t).trim_end();
+            let t = t.trim_start();
+            let t = t.strip_prefix('*').unwrap_or(t);
+            t.strip_prefix(' ').unwrap_or(t)
+        })
+        .collect();
+    text.join("\n").trim().to_string()
+}
+
+/// A Doxygen file comment as a doc: its `@file` line gone, `@brief`'s
+/// word dropped.
+fn doxygen_file_doc(text: &str) -> String {
+    let lines: Vec<String> = text
+        .lines()
+        .filter(|l| {
+            let t = l.trim_start();
+            !t.starts_with("@file") && !t.starts_with("\\file")
+        })
+        .map(|l| {
+            let t = l.trim_start();
+            match t
+                .strip_prefix("@brief")
+                .or_else(|| t.strip_prefix("\\brief"))
+            {
+                Some(rest) => rest.trim_start().to_string(),
+                None => l.to_string(),
+            }
+        })
+        .collect();
+    lines.join("\n").trim().to_string()
+}
+
+/// An Elixir module's `@moduledoc`, as written: a heredoc's lines, their
+/// indentation taken off, or a string's text; none when it says `false`.
+fn elixir_moduledoc(lines: &[&str]) -> String {
+    let Some(at) = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("@moduledoc"))
+    else {
+        return String::new();
+    };
+    let rest = lines[at].trim_start()["@moduledoc".len()..].trim();
+    let heredoc = rest
+        .trim_start_matches("~S")
+        .trim_start_matches("~s")
+        .starts_with("\"\"\"");
+    if heredoc {
+        let body: Vec<&str> = lines[at + 1..]
+            .iter()
+            .take_while(|l| l.trim() != "\"\"\"")
+            .copied()
+            .collect();
+        let indent = body
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| l.len() - l.trim_start().len())
+            .min()
+            .unwrap_or(0);
+        let text: Vec<&str> = body
+            .iter()
+            .map(|l| l.get(indent..).unwrap_or("").trim_end())
+            .collect();
+        return text.join("\n").trim().to_string();
+    }
+    match rest
+        .strip_prefix('"')
+        .and_then(|r| r.rfind('"').map(|end| &r[..end]))
+    {
+        Some(text) => text.replace("\\\"", "\"").trim().to_string(),
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod module_export_tests {
+    use super::build_file;
+
+    /// (name, public) of every item and child, in order.
+    fn verdicts(source: &str, lang: &str) -> Vec<(String, bool)> {
+        let mut out = Vec::new();
+        for item in build_file(source, lang) {
+            out.push((item.name.clone(), item.public));
+            for child in &item.children {
+                out.push((child.name.clone(), child.public));
+            }
+        }
+        out
+    }
+
+    fn public(items: &[(String, bool)], name: &str) -> bool {
+        items
+            .iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("{name} in {items:?}"))
+            .1
+    }
+
+    /// An Erlang module's API is what it exports: `helper` and a type not
+    /// in `-export_type` are its own, as are its records and macros; a
+    /// header's are every includer's, and `export_all` exports every
+    /// function.
+    #[test]
+    fn an_erlang_modules_api_is_what_it_exports() {
+        let module = "-module(cart).\n-export([add/2,\n         total/1]). % the API\n-export_type([money/0]).\n-type money() :: integer().\n-type secret() :: atom().\n-record(item, {name, price}).\n-define(TAX, 2).\n\nadd(A, B) -> A + B.\n\ntotal(Xs) -> lists:foldl(fun add/2, 0, Xs).\n\nhelper(X) -> X.\n";
+        let items = verdicts(module, "erlang");
+        for (name, want) in [
+            ("add", true),
+            ("total", true),
+            ("helper", false),
+            ("money", true),
+            ("secret", false),
+            ("item", false),
+            ("price", false),
+            ("TAX", false),
+        ] {
+            assert_eq!(public(&items, name), want, "{name}: {items:?}");
+        }
+        let all = "-module(t).\n-compile([export_all, nowarn_export_all]).\nhelper(X) -> X.\n";
+        assert!(public(&verdicts(all, "erlang"), "helper"));
+        let header = "-record(item, {name}).\n-define(TAX, 2).\n";
+        let items = verdicts(header, "erlang");
+        assert!(
+            public(&items, "item") && public(&items, "name"),
+            "{items:?}"
+        );
+    }
+
+    /// A Haskell module's API is its export list: `T(..)` with every
+    /// constructor or method, `T(A)` with the ones named, an operator in
+    /// parentheses; a module with no list exports everything, and a file
+    /// with no header is `Main`, exporting `main`.
+    #[test]
+    fn a_haskell_modules_api_is_its_export_list() {
+        let module = "{-# LANGUAGE OverloadedStrings #-}\n-- | Carts.\nmodule Cart\n  ( add -- adds\n  , Shape(..)\n  , Mode(Fast)\n  , HasArea(area)\n  , (<+>)\n  , module Data.List\n  ) where\n\nimport Data.List\n\n-- | Adds.\nadd :: Int -> Int -> Int\nadd a b = a + b\n\nhelper :: Int -> Int\nhelper = id\n\ndata Shape = Circle Double | Square Double\n\ndata Mode = Fast | Slow\n\nclass HasArea a where\n  area :: a -> Double\n  perimeter :: a -> Double\n\n(<+>) :: Int -> Int -> Int\na <+> b = a + b\n\nx `plus` y = x + y\n";
+        let items = verdicts(module, "haskell");
+        for (name, want) in [
+            ("add", true),
+            ("helper", false),
+            ("Shape", true),
+            ("Circle", true),
+            ("Square", true),
+            ("Mode", true),
+            ("Fast", true),
+            ("Slow", false),
+            ("HasArea", true),
+            ("area", true),
+            ("perimeter", false),
+            ("<+>", true),
+            ("plus", false),
+        ] {
+            assert_eq!(public(&items, name), want, "{name}: {items:?}");
+        }
+        let open = "module Cart where\nhelper = id\n";
+        assert!(public(&verdicts(open, "haskell"), "helper"));
+        let main = "import Cart\nmain = print 1\nhelper = id\n";
+        let items = verdicts(main, "haskell");
+        assert!(
+            public(&items, "main") && !public(&items, "helper"),
+            "{items:?}"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A module's own doc in Elixir (`@moduledoc`), Dart (its `library`'s
+    /// `///`), Java (`package-info.java`'s Javadoc) and C and C++
+    /// (Doxygen's `@file` comment).
+    #[test]
+    fn module_docs_of_elixir_dart_java_and_c() {
+        let ex = "defmodule Shop.Cart do\n  @moduledoc \"\"\"\n  A cart.\n\n  Holds items.\n  \"\"\"\n  def add, do: 1\nend\n";
+        assert_eq!(module_doc(ex, "elixir"), "A cart.\n\nHolds items.");
+        assert_eq!(
+            module_doc(
+                "defmodule A do\n  @moduledoc \"One line.\"\nend\n",
+                "elixir"
+            ),
+            "One line."
+        );
+        assert_eq!(
+            module_doc("defmodule A do\n  @moduledoc false\nend\n", "elixir"),
+            ""
+        );
+        assert_eq!(
+            module_doc(
+                "/// A shop.\n///\n/// Carts and orders.\nlibrary;\n\nimport 'a.dart';\n",
+                "dart"
+            ),
+            "A shop.\n\nCarts and orders."
+        );
+        assert_eq!(module_doc("import 'a.dart';\n", "dart"), "");
+        assert_eq!(
+            module_doc(
+                "/**\n * The shop's carts.\n */\npackage com.acme.cart;\n",
+                "java"
+            ),
+            "The shop's carts."
+        );
+        assert_eq!(
+            module_doc("/* Licence. */\npackage com.acme;\n", "java"),
+            "",
+            "a licence is no doc"
+        );
+        assert_eq!(
+            module_doc(
+                "/**\n * @file cart.h\n * @brief A cart.\n *\n * Holds items.\n */\n#include <x>\n",
+                "cpp"
+            ),
+            "A cart.\n\nHolds items."
+        );
+        assert_eq!(module_doc("/** A function. */\nint f();\n", "c"), "");
+    }
 
     /// A module's own doc in Zig (`//!`), Erlang (EDoc above `-module`) and
     /// Haskell (Haddock above `module … where`).

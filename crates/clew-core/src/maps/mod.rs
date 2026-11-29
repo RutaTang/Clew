@@ -25,16 +25,19 @@ use crate::fs_scan::FileEntry;
 pub mod cfamily;
 pub mod dart;
 pub mod defs;
+pub mod elixir;
 pub mod erlang;
 pub mod frameworks;
 pub mod go;
 pub mod haskell;
 pub mod js;
 pub mod lean;
+pub mod oop;
 pub mod python;
 pub mod routes;
 pub mod ruby;
 pub mod rust;
+pub mod scala;
 pub mod sql;
 pub mod zig;
 use crate::highlight::{self, Lang};
@@ -59,6 +62,10 @@ pub struct Source {
     pub text: String,
     /// Its parse tree, made once for every map that reads it.
     parsed: std::cell::OnceCell<Option<Tree>>,
+    /// A component file's script, blanked around and parsed once.
+    script: std::cell::OnceCell<Option<(Lang, String, Tree)>>,
+    /// Its definitions, outlined once — when a name it says is looked for.
+    defs: std::cell::OnceCell<Vec<defs::Def>>,
 }
 
 impl Source {
@@ -68,6 +75,8 @@ impl Source {
             lang,
             text,
             parsed: Default::default(),
+            script: Default::default(),
+            defs: Default::default(),
         }
     }
 
@@ -76,6 +85,35 @@ impl Source {
         self.parsed
             .get_or_init(|| highlight::parse(&self.text, self.lang?))
             .clone()
+    }
+
+    /// The JavaScript or TypeScript the file runs, and its parse tree: a
+    /// script file's own text, or a Vue, Svelte or Astro component's
+    /// scripts with the rest blanked (every byte where the file has it,
+    /// see [`highlight::script_view`]) — parsed once.
+    pub fn script(&self) -> Option<(Lang, &str, Tree)> {
+        match self.lang? {
+            l @ (Lang::JavaScript | Lang::TypeScript | Lang::Tsx) => {
+                Some((l, self.text.as_str(), self.tree()?))
+            }
+            l @ (Lang::Vue | Lang::Svelte | Lang::Astro) => {
+                let (lang, text, tree) = self
+                    .script
+                    .get_or_init(|| {
+                        let (lang, text) = highlight::script_view(&self.text, l)?;
+                        let tree = highlight::parse(&text, lang)?;
+                        Some((lang, text, tree))
+                    })
+                    .as_ref()?;
+                Some((*lang, text.as_str(), tree.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The file's definitions ([`defs::of_file`]), outlined once.
+    pub fn defs(&self) -> &[defs::Def] {
+        self.defs.get_or_init(|| defs::of_file(self))
     }
 
     /// The file's name (its last path component).
@@ -88,8 +126,6 @@ impl Source {
 #[derive(Debug, Clone, Default)]
 pub struct Corpus {
     pub files: Vec<Source>,
-    /// Every definition in the files, indexed once for every map.
-    defs: std::cell::OnceCell<defs::Defs>,
 }
 
 impl Corpus {
@@ -120,13 +156,16 @@ impl Corpus {
             }
             let text = String::from_utf8_lossy(&bytes).into_owned();
             let lang = lang.and_then(|l| Lang::for_source(l.key(), &text));
-            out.push(Source::new(&entry.rel.replace('\\', "/"), lang, text));
+            let rel = entry.rel.replace('\\', "/");
+            if matches!(lang, Some(Lang::JavaScript | Lang::TypeScript | Lang::Tsx))
+                && is_build_output(&rel, &text)
+            {
+                continue;
+            }
+            out.push(Source::new(&rel, lang, text));
         }
         out.sort_by(|a, b| a.rel.cmp(&b.rel));
-        Corpus {
-            files: out,
-            defs: Default::default(),
-        }
+        Corpus { files: out }
     }
 
     /// A corpus of in-memory files, for tests and callers that hold the
@@ -141,15 +180,13 @@ impl Corpus {
             })
             .collect();
         out.sort_by(|a, b| a.rel.cmp(&b.rel));
-        Corpus {
-            files: out,
-            defs: Default::default(),
-        }
+        Corpus { files: out }
     }
 
-    /// Every definition in the corpus — indexed once.
-    pub fn defs(&self) -> &defs::Defs {
-        self.defs.get_or_init(|| defs::Defs::of(self))
+    /// The corpus's definitions, looked up by name (each file outlined
+    /// once, when a name it says is first looked for).
+    pub fn defs(&self) -> defs::Defs<'_> {
+        defs::Defs::of(self)
     }
 
     /// The files in any of `langs`.
@@ -165,6 +202,45 @@ impl Corpus {
     }
 }
 
+/// Whether a JavaScript or TypeScript file is a test's, a story's or a
+/// mock's: their routes, components and stores are fixtures, not the app's
+/// (`request(app).get('/users')` in a test is no route) — and the test
+/// files of a front-end project are its largest, so not parsing them for
+/// the maps is most of what they cost.
+pub fn is_js_test(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    [".test.", ".spec.", ".stories.", ".story.", ".cy.", ".e2e."]
+        .iter()
+        .any(|m| name.contains(m))
+        || rel.split('/').any(|d| {
+            matches!(
+                d,
+                "__tests__"
+                    | "__mocks__"
+                    | "__fixtures__"
+                    | "__e2e__"
+                    | "fixtures"
+                    | "e2e"
+                    | "cypress"
+            )
+        })
+}
+
+/// Whether a JavaScript file is a build's output, not code anyone wrote: a
+/// bundle or a minified file (`dist/js/bootstrap.bundle.js`, `*.min.js`),
+/// or one a generator marked. Its routes, components and stores are its
+/// sources' again, under names a reader cannot look up — and parsing a
+/// few hundred KiB of it is most of what reading a project's maps costs.
+fn is_build_output(rel: &str, text: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    name.contains(".min.")
+        || name.contains(".bundle.")
+        || name.ends_with("-min.js")
+        || rel.split('/').rev().skip(1).any(|dir| dir == "dist")
+        || crate::fs_scan::is_minified_source(text)
+        || crate::fs_scan::is_generated_source(text.get(..text.len().min(4096)).unwrap_or(text))
+}
+
 /// Files read though Clew parses no language of theirs: what a map is
 /// built from that is not code (a Rails app's routes are Ruby; these are
 /// manifests and templates).
@@ -177,6 +253,25 @@ fn wanted_without_language(rel: &str) -> bool {
         || name == "go.mod"
         || name.ends_with(".lean")
         || name.ends_with(".prisma")
+        || is_play_routes(rel)
+        || is_yesod_routes(rel)
+        || sql::is_models_file(rel)
+}
+
+/// Whether `rel` is a Yesod application's routes file: `config/routes`, or
+/// one named `*.yesodroutes`.
+pub(crate) fn is_yesod_routes(rel: &str) -> bool {
+    let rel = rel.replace('\\', "/");
+    rel == "config/routes" || rel.ends_with("/config/routes") || rel.ends_with(".yesodroutes")
+}
+
+/// Whether `rel` is a Play application's routes file: `conf/routes`, or a
+/// sub-router's `conf/api.routes`.
+pub(crate) fn is_play_routes(rel: &str) -> bool {
+    let rel = rel.replace('\\', "/");
+    let name = rel.rsplit('/').next().unwrap_or(&rel);
+    let in_conf = rel == format!("conf/{name}") || rel.ends_with(&format!("/conf/{name}"));
+    in_conf && (name == "routes" || name.ends_with(".routes"))
 }
 
 /// Every map of `files` (under `root`), none empty.
@@ -195,8 +290,11 @@ pub fn build_from(corpus: &Corpus) -> Vec<ProjectMap> {
         js::maps,
         rust::maps,
         cfamily::maps,
+        oop::maps,
         erlang::maps,
+        elixir::maps,
         haskell::maps,
+        scala::maps,
         zig::maps,
         ruby::maps,
         dart::maps,
@@ -204,7 +302,19 @@ pub fn build_from(corpus: &Corpus) -> Vec<ProjectMap> {
     ];
     extractors
         .iter()
-        .flat_map(|extract| extract(corpus))
+        .flat_map(|extract| {
+            // How long each took, for a reader of a live run
+            // (`CLEW_TEST_MAP_TIMES`).
+            #[cfg(test)]
+            let started = std::time::Instant::now();
+            let maps = extract(corpus);
+            #[cfg(test)]
+            if std::env::var_os("CLEW_TEST_MAP_TIMES").is_some() {
+                let ids: Vec<&str> = maps.iter().map(|m| m.id.as_str()).collect();
+                println!("{ids:?}: {:?}", started.elapsed());
+            }
+            maps
+        })
         .filter(|map| !map.nodes.is_empty())
         .collect()
 }
@@ -482,6 +592,54 @@ pub fn ident(s: &str) -> &str {
 mod tests {
     use super::*;
 
+    /// Every map of a real project (`CLEW_TEST_PROJECT=path`) as Clew builds
+    /// it, printed for a reader to check against the project: each map's
+    /// nodes with their places and its arrows, and how long each took.
+    #[test]
+    #[ignore = "reads a project (CLEW_TEST_PROJECT=path); run explicitly"]
+    fn live_a_projects_maps() {
+        let root = std::path::PathBuf::from(
+            std::env::var("CLEW_TEST_PROJECT").expect("CLEW_TEST_PROJECT names a folder"),
+        );
+        let only = std::env::var("CLEW_TEST_MAP").unwrap_or_default();
+        let scanned = crate::fs_scan::scan(root);
+        let started = std::time::Instant::now();
+        let corpus = Corpus::read(&scanned.files);
+        println!(
+            "read {} files in {:?}",
+            scanned.files.len(),
+            started.elapsed()
+        );
+        let started = std::time::Instant::now();
+        let built = build_from(&corpus);
+        println!("built {} maps in {:?}", built.len(), started.elapsed());
+        for m in &built {
+            assert!(m.is_well_formed(), "{}", m.id);
+            println!(
+                "== {} ({}): {} nodes, {} arrows",
+                m.title,
+                m.id,
+                m.nodes.len(),
+                m.edges.len()
+            );
+            if !only.is_empty() && !m.id.starts_with(&only) {
+                continue;
+            }
+            for n in m.nodes.iter().take(80) {
+                println!("  [{}] {} ({}:{})", n.kind, n.label, n.file, n.line);
+                for line in n.detail.lines().take(4) {
+                    println!("      · {line}");
+                }
+            }
+            for e in m.edges.iter().take(120) {
+                println!(
+                    "  {} -> {} : {}",
+                    m.nodes[e.from].label, m.nodes[e.to].label, e.label
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_map_holds_each_node_and_edge_once() {
         let mut map = MapBuilder::new("t", "Test", "how to read it");
@@ -549,7 +707,7 @@ mod tests {
         let rels: Vec<&str> = corpus.files.iter().map(|s| s.rel.as_str()).collect();
         assert_eq!(rels, ["App.vue", "a.sql"]);
         assert_eq!(corpus.get("a.sql").unwrap().lang, Some(Lang::Sql));
-        assert_eq!(corpus.get("App.vue").unwrap().lang, None);
+        assert_eq!(corpus.get("App.vue").unwrap().lang, Some(Lang::Vue));
     }
 
     #[test]

@@ -144,7 +144,26 @@ pub fn index_language(rel: &str, abs: &Path) -> Option<&'static str> {
         return None;
     }
     let lang = crate::highlight::detect(abs)?;
-    crate::highlight::tags_for(lang).map(|_| lang)
+    // A JSON file's keys are its outline, not symbols to look for: such
+    // files would spend the index's cap. A page and a stylesheet are
+    // indexed for what they load — `index.html`'s `/src/main.ts`, a
+    // stylesheet's `@import`s — and with no symbols ([`crate::outline`]).
+    (crate::highlight::is_code(lang) || matches!(lang, "html" | "css" | "scss" | "less"))
+        .then_some(lang)
+}
+
+/// The files the indexers take ([`index_language`]), each with its
+/// language, in the order the file cap ([`MAX_INDEX_FILES`]) takes them:
+/// code first, then pages and stylesheets — indexed for what they load,
+/// they get what room the code leaves.
+pub fn index_order<'a>(
+    files: impl IntoIterator<Item = &'a FileEntry>,
+) -> Vec<(&'a FileEntry, &'static str)> {
+    let (code, pages): (Vec<_>, Vec<_>) = files
+        .into_iter()
+        .filter_map(|f| index_language(&f.rel, &f.abs).map(|lang| (f, lang)))
+        .partition(|(_, lang)| crate::highlight::is_code(lang));
+    code.into_iter().chain(pages).collect()
 }
 
 /// Whether `rel` sits under one of [`NOISE_DIRS`] at any depth: what the walk
@@ -217,7 +236,101 @@ pub const NOISE_DIRS: &[&str] = &[
     // files — under `.lake`, and `lake-packages` before Lake 4.3.
     ".lake",
     "lake-packages",
+    // The JavaScript tools' builds and caches, made by them and never
+    // written by hand: Next.js's, Nuxt's and Nitro's, SvelteKit's, Astro's
+    // generated types, Angular's, Docusaurus's, Turborepo's and Parcel's
+    // caches, Vercel's and Netlify's deploy output, and Yarn's and pnpm's
+    // stores (Yarn's minified release and its zipped cache). Plain `dist`,
+    // `build` and `out` are not among them: a project may keep its build's
+    // own scripts in `build/` (Bootstrap does).
+    ".next",
+    ".nuxt",
+    ".output",
+    ".svelte-kit",
+    ".astro",
+    ".angular",
+    ".docusaurus",
+    ".turbo",
+    ".parcel-cache",
+    ".vercel",
+    ".netlify",
+    ".yarn",
+    ".pnpm-store",
+    // The compiled languages' builds and tools' caches, only ever
+    // generated: CMake's `CMakeFiles` (its `compiler_depend.ts` is a
+    // timestamp, and made a C++ project look like TypeScript's), Gradle's
+    // and Kotlin's caches, Scala's build servers (BSP, Bloop, Metals,
+    // scala-cli), Mix's and rebar3's `_build`, ElixirLS's, Zig's cache
+    // and output, Cabal's and Stack's builds, clangd's index (`.cache`).
+    "CMakeFiles",
+    ".gradle",
+    ".kotlin",
+    ".bsp",
+    ".bloop",
+    ".metals",
+    ".scala-build",
+    "_build",
+    ".elixir_ls",
+    ".zig-cache",
+    "zig-cache",
+    "zig-out",
+    "dist-newstyle",
+    ".stack-work",
+    ".cache",
 ];
+
+/// Whether `dir` is a .NET project's build output: its `bin` or `obj`
+/// beside a `.csproj`, `.fsproj` or `.vbproj`. Their names alone say too
+/// little to skip them everywhere — a `bin/` of scripts is a project's own.
+pub fn is_dotnet_build_dir(dir: &Path) -> bool {
+    let named = dir.file_name().is_some_and(|n| n == "bin" || n == "obj");
+    named
+        && dir
+            .parent()
+            .and_then(|p| std::fs::read_dir(p).ok())
+            .is_some_and(|entries| {
+                entries.flatten().any(|e| {
+                    let name = e.file_name();
+                    let name = name.to_string_lossy();
+                    name.ends_with(".csproj")
+                        || name.ends_with(".fsproj")
+                        || name.ends_with(".vbproj")
+                })
+            })
+}
+
+/// Whether `dir` is a build's output, by what is beside it or in it: a
+/// .NET project's `bin`/`obj` ([`is_dotnet_build_dir`]), Gradle's and
+/// Flutter's `build/` beside their build file (its test reports' pages and
+/// scripts, its generated sources), a CMake build folder (its
+/// `CMakeCache.txt`) and Mill's `out/`. A `build/` of a project's own
+/// scripts (Bootstrap's) is none of these.
+pub fn is_build_output_dir(dir: &Path) -> bool {
+    if is_dotnet_build_dir(dir) {
+        return true;
+    }
+    let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let beside = |files: &[&str]| {
+        dir.parent()
+            .is_some_and(|p| files.iter().any(|f| p.join(f).is_file()))
+    };
+    match name {
+        "build" => {
+            dir.join("CMakeCache.txt").is_file()
+                || beside(&[
+                    "build.gradle",
+                    "build.gradle.kts",
+                    "settings.gradle",
+                    "settings.gradle.kts",
+                    "pubspec.yaml",
+                ])
+        }
+        "out" => beside(&["build.mill", "build.sc"]),
+        _ => dir.join("CMakeCache.txt").is_file(),
+    }
+}
 
 /// Whether a directory with this name is one of [`NOISE_DIRS`].
 pub fn is_noise_dir(name: &OsStr) -> bool {
@@ -405,7 +518,8 @@ pub fn scan_with_report(root: PathBuf) -> (ScanResult, ScanReport) {
                 skipped.fetch_add(1, Ordering::Relaxed);
                 return false;
             }
-            !(entry.file_type().is_some_and(|t| t.is_dir()) && is_noise_dir(entry.file_name()))
+            !(entry.file_type().is_some_and(|t| t.is_dir())
+                && (is_noise_dir(entry.file_name()) || is_build_output_dir(entry.path())))
         })
         .build();
 
@@ -780,6 +894,31 @@ mod tests {
         ));
     }
 
+    /// A build's output folders, told by what is beside them or in them;
+    /// a `build/` of a project's own scripts kept.
+    #[test]
+    fn a_builds_output_is_told_by_its_build() {
+        let scratch = TempDir::new("scan-build-output");
+        let dir = scratch.to_path_buf();
+        let make = |rel: &str| std::fs::create_dir_all(dir.join(rel)).unwrap();
+        let write = |rel: &str| std::fs::write(dir.join(rel), "").unwrap();
+        make("gradle/build/reports");
+        write("gradle/build.gradle.kts");
+        make("flutter/build");
+        write("flutter/pubspec.yaml");
+        make("cmake/cmake-build-debug");
+        write("cmake/cmake-build-debug/CMakeCache.txt");
+        make("mill/out");
+        write("mill/build.mill");
+        make("site/build");
+        write("site/package.json");
+        assert!(is_build_output_dir(&dir.join("gradle/build")));
+        assert!(is_build_output_dir(&dir.join("flutter/build")));
+        assert!(is_build_output_dir(&dir.join("cmake/cmake-build-debug")));
+        assert!(is_build_output_dir(&dir.join("mill/out")));
+        assert!(!is_build_output_dir(&dir.join("site/build")));
+    }
+
     #[test]
     fn scan_respects_gitignore_and_builds_tree() {
         let scratch = TempDir::new("scan-gitignore");
@@ -839,13 +978,30 @@ mod tests {
             (".mypy_cache/3.12", "x.json"),
             (".pytest_cache/v", "x"),
             (".ruff_cache/0.5", "x"),
+            // The compiled languages' builds: CMake's timestamp named
+            // `.ts` (a C++ project read as TypeScript's), Mix's build,
+            // Gradle's and Zig's caches, Stack's build.
+            ("build/CMakeFiles/cart.dir", "compiler_depend.ts"),
+            ("_build/dev/lib/cart/ebin", "Elixir.Cart.beam"),
+            (".gradle/8.14", "x.bin"),
+            (".zig-cache/o", "x"),
+            (".stack-work/dist", "x.hs"),
+            // A .NET project's build, beside its project file.
+            ("Shop/bin/Debug/net8.0", "Shop.dll"),
+            ("Shop/obj", "project.assets.json"),
         ] {
             std::fs::create_dir_all(dir.join(folder)).unwrap();
             std::fs::write(dir.join(folder).join(file), "x\n").unwrap();
         }
 
+        std::fs::write(dir.join("Shop/Shop.csproj"), "<Project/>\n").unwrap();
+        // A `bin/` of a project's own scripts, beside no project file, stays.
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin/deploy.sh"), "echo\n").unwrap();
         let result = scan(dir);
         let rels: Vec<&str> = result.files.iter().map(|f| f.rel.as_str()).collect();
+        assert!(rels.contains(&"bin/deploy.sh"), "{rels:?}");
+        assert!(rels.contains(&"Shop/Shop.csproj"), "{rels:?}");
         for noise in [
             ".lake",
             "lake-packages",
@@ -854,6 +1010,13 @@ mod tests {
             ".mypy_cache",
             ".pytest_cache",
             ".ruff_cache",
+            "build/CMakeFiles",
+            "_build",
+            ".gradle",
+            ".zig-cache",
+            ".stack-work",
+            "Shop/bin",
+            "Shop/obj",
         ] {
             assert!(
                 !rels.iter().any(|r| r.starts_with(noise)),

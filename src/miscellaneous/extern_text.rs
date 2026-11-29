@@ -43,14 +43,13 @@ pub(crate) const VOICE_MODELS: &[&str] = &[
 /// what it is for.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const SPEECH_MODELS: &[&str] = &[
-    tr_noop!("Qwen3-TTS"),
-    tr_noop!(
-        "Natural-sounding speech that plays as it's generated, in English, Chinese, Japanese, Korean and six more languages."
-    ),
-    tr_noop!("Native to each language"),
     tr_noop!("Supertonic 3"),
     tr_noop!(
-        "A smaller download for 31 languages, including English, French, Korean, Japanese, Dutch and Arabic, but not Chinese. If Qwen3-TTS is also downloaded, it reads the languages they share."
+        "A small download for 31 languages, including English, French, Korean, Japanese, Dutch and Arabic. Chinese is read by Kokoro Chinese."
+    ),
+    tr_noop!("Kokoro Chinese"),
+    tr_noop!(
+        "Natural Chinese speech, with the English words in it read as English, in ten voices. Its first words play within a second or two."
     ),
     // The wake phrase's model (`wake::MODEL`).
     tr_noop!("Keyword Spotter"),
@@ -82,12 +81,16 @@ pub(crate) const ENTRY_KINDS: &[&str] = &[
 pub(crate) const MAP_TITLES: &[&str] = &[
     tr_noop!("Include cost"),
     tr_noop!("Virtual overrides"),
+    tr_noop!("Overrides"),
     tr_noop!("Template instantiations"),
     tr_noop!("Widget tree"),
     tr_noop!("State management"),
     tr_noop!("Supervision tree"),
     tr_noop!("Messages"),
     tr_noop!("gen_server calls"),
+    tr_noop!("GenServer calls"),
+    tr_noop!("Protocols and behaviours"),
+    tr_noop!("Behaviours"),
     tr_noop!("Dependency injection"),
     tr_noop!("Entity relations"),
     tr_noop!("WordPress hooks"),
@@ -120,6 +123,24 @@ pub(crate) const MAP_TITLES: &[&str] = &[
 /// What each project map draws (clew-core's `maps`).
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const MAP_DESCRIPTIONS: &[&str] = &[
+    tr_noop!(
+        "each behaviour (a module of callbacks, or one a -behaviour names) and an arrow to each module that adopts it"
+    ),
+    tr_noop!(
+        "each type and an arrow to each type class it has an instance of, from given and implicit definitions and derives clauses"
+    ),
+    tr_noop!(
+        "each method that overrides one of a base class or implements one of an interface, with an arrow to the nearest one up its type's ancestry (Java, Kotlin, Scala and C#)"
+    ),
+    tr_noop!(
+        "each supervisor and application and an arrow to each child it starts (labelled worker or supervisor), and from each DynamicSupervisor to what is started under it"
+    ),
+    tr_noop!(
+        "each function that calls or casts to a GenServer, an arrow to the handle_call or handle_cast clause that answers its request"
+    ),
+    tr_noop!(
+        "each protocol and an arrow to each type it is implemented for, and each behaviour and an arrow to each module that adopts it"
+    ),
     tr_noop!(
         "each file and an arrow to each file it includes. Its detail counts every file it pulls in, directly or indirectly, and every file that includes it pulls those in too"
     ),
@@ -170,6 +191,9 @@ pub(crate) const MAP_DESCRIPTIONS: &[&str] = &[
     ),
     tr_noop!(
         "each component and an arrow to each of the project's components it renders, labelled with the props it passes"
+    ),
+    tr_noop!(
+        "each store — Pinia, Redux, Zustand, Vuex, Svelte, Jotai, nanostores, MobX, NgRx, contexts — with the state and actions it holds, and an arrow from each component, hook or module that uses it, labelled with what it uses"
     ),
     tr_noop!(
         "each package of the monorepo (its version and exports in the detail) and an arrow to each of the others it depends on"
@@ -227,6 +251,7 @@ pub(crate) const MAP_DESCRIPTIONS: &[&str] = &[
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const MAP_KINDS: &[&str] = &[
     tr_noop!("action"),
+    tr_noop!("behaviour"),
     tr_noop!("callback"),
     tr_noop!("channel"),
     tr_noop!("class"),
@@ -255,6 +280,7 @@ pub(crate) const MAP_KINDS: &[&str] = &[
     tr_noop!("notation"),
     tr_noop!("package"),
     tr_noop!("process"),
+    tr_noop!("protocol"),
     tr_noop!("provider"),
     tr_noop!("registry"),
     tr_noop!("re-export"),
@@ -281,6 +307,12 @@ pub(crate) const MAP_KINDS: &[&str] = &[
 pub(crate) const NOTICES: &[&str] = &[
     tr_noop!(
         "This program's debug information comes from Zig's built-in code generator (the default for Debug builds on x86-64), and lldb can't read variables from it. Breakpoints and stepping work, but no variables show. Build it with -fllvm (or .use_llvm = true in build.zig) to see them."
+    ),
+    tr_noop!(
+        "This is a Bun project, and Bun's debugger speaks WebKit's inspector protocol, which Clew's JavaScript debugger does not: the file is debugged under Node.js, where Bun's own APIs (Bun.serve, Bun.file) are missing. Run runs it with Bun."
+    ),
+    tr_noop!(
+        "This program was built without debug information, so breakpoints won't bind and variables can't be read. Build it for debugging (CMake: -DCMAKE_BUILD_TYPE=Debug; a compiler: -g), then debug it again."
     ),
     tr_noop!("larger than 64 MB"),
     tr_noop!("not a regular file inside the project (a link, or moved since the scan)"),
@@ -341,6 +373,7 @@ pub(crate) const MAP_WORDS: &[&str] = &[
     tr_noop!("inherits"),
     tr_noop!("instantiates"),
     tr_noop!("overrides"),
+    tr_noop!("implements"),
     tr_noop!("creates"),
     tr_noop!("sends"),
     tr_noop!("starts"),
@@ -357,6 +390,8 @@ pub(crate) const MAP_WORDS: &[&str] = &[
     tr_noop!("rewrites"),
     tr_noop!("uses"),
     tr_noop!("handled by"),
+    tr_noop!("implemented for"),
+    tr_noop!("adopted by"),
     tr_noop!("includes"),
     tr_noop!("calls"),
     tr_noop!("reads"),
@@ -380,4 +415,18 @@ pub(crate) const MAP_WORDS: &[&str] = &[
     tr_noop!("inferred error set"),
     tr_noop!("system library"),
     tr_noop!("no consistent method resolution order, so Python can't create this class"),
+    tr_noop!("derives from"),
+    tr_noop!("Pinia store"),
+    tr_noop!("Redux slice"),
+    tr_noop!("Redux store"),
+    tr_noop!("Zustand store"),
+    tr_noop!("Vuex store"),
+    tr_noop!("Vuex module"),
+    tr_noop!("Svelte store"),
+    tr_noop!("Jotai atom"),
+    tr_noop!("Nanostore"),
+    tr_noop!("Context"),
+    tr_noop!("MobX store"),
+    tr_noop!("NgRx feature"),
+    tr_noop!("NgRx signal store"),
 ];

@@ -230,6 +230,11 @@ fn project_task_index(t: &ProjectTask) -> usize {
         ProjectTask::MathlibCache { .. } => 2,
         ProjectTask::RustMain { .. } => 3,
         ProjectTask::RustTest { .. } => 4,
+        ProjectTask::JsTest { .. } => 5,
+        ProjectTask::JsMain { .. } => 6,
+        ProjectTask::PackageScript { .. } => 7,
+        ProjectTask::Test { .. } => 8,
+        ProjectTask::Main { .. } => 9,
     }
 }
 
@@ -251,6 +256,24 @@ fn project_tasks() -> Vec<ProjectTask> {
         ProjectTask::RustTest {
             file: "src/lib.rs".into(),
             line: 12,
+        },
+        ProjectTask::JsTest {
+            file: "src/cart.test.ts".into(),
+            line: 7,
+        },
+        ProjectTask::JsMain {
+            file: "scripts/seed.ts".into(),
+        },
+        ProjectTask::PackageScript {
+            dir: "packages/web".into(),
+            script: "dev".into(),
+        },
+        ProjectTask::Test {
+            file: "cart/cart_test.go".into(),
+            line: 9,
+        },
+        ProjectTask::Main {
+            file: "scripts/seed.exs".into(),
         },
     ]
 }
@@ -981,7 +1004,7 @@ fn project_symbols(
         go_module,
         dart_package,
         manifests: match seq {
-            1 => Patch::Set(Some(SourceManifests {
+            1 => Patch::Set(Some(Box::new(SourceManifests {
                 psr4: vec![(
                     "composer.json".into(),
                     vec![("App\\".into(), vec!["src/".into()])],
@@ -997,7 +1020,19 @@ fn project_symbols(
                 )],
                 python: vec![("pyproject.toml".into(), vec!["src".into()])],
                 lean: vec![("proofs/lakefile.lean".into(), vec!["lib".into()])],
-            })),
+                js: vec![(
+                    "packages/api/package.json".into(),
+                    JsPackage {
+                        name: "@acme/api".into(),
+                        exports: vec![(".".into(), vec!["./src/index.ts".into()])],
+                    },
+                )],
+                zig: vec![(
+                    "build.zig".into(),
+                    vec![("greet".into(), "src/greet.zig".into())],
+                )],
+                dart: vec![("pkgs/shelf/pubspec.yaml".into(), "shelf".into())],
+            }))),
             _ => Patch::Unchanged,
         },
         structure,

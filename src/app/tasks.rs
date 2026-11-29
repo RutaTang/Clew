@@ -1372,6 +1372,11 @@ pub(crate) fn gather_explain_inputs_from(
     let analyzed: Vec<(PathBuf, String, outline::Analysis)> = sources
         .into_iter()
         .filter_map(|(path, text, lang)| {
+            // Code only: a stylesheet's rules, a page's headings and a
+            // config file's keys are not what Explain explains.
+            if !highlight::is_code(lang) {
+                return None;
+            }
             let analysis = outline::analyze(&text, lang)?;
             Some((path, text, analysis))
         })
@@ -1390,13 +1395,16 @@ pub(crate) fn gather_explain_inputs_from(
                 line: item.symbol.line,
             });
         }
-        file_calls.push(projectcalls::FileCalls::new(
-            path.clone(),
-            analysis.lang,
-            analysis.calls.clone(),
-            &analysis.symbols,
-            analysis.owners.clone(),
-        ));
+        file_calls.push(
+            projectcalls::FileCalls::new(
+                path.clone(),
+                analysis.lang,
+                analysis.calls.clone(),
+                &analysis.symbols,
+                analysis.owners.clone(),
+            )
+            .with_context(analysis.context.clone()),
+        );
     }
     let (stand_in_defs, stand_in_calls) = unread_stand_ins(&unread, recorded);
     all_defs.extend(stand_in_defs);
@@ -1702,18 +1710,87 @@ pub(crate) fn function_body<'a>(
 
 /// A short, readable name for a debug stack frame — the last path segment, with
 /// a trailing mangling hash (`::h1a2b3…`) dropped. "main::factorial::hd89…" →
-/// "factorial".
+/// "factorial". A C++ frame is named by its signature, as lldb names it:
+/// its parameter list and qualifiers go, and its path is split only
+/// outside `<…>` and `(…)` — `greet(std::basic_string<char> const&)` is
+/// "greet", `ns::Box<std::string>::get() const` "get".
 pub fn short_frame_name(name: &str) -> String {
-    let parts: Vec<&str> = name.split("::").collect();
+    let name = without_parameters(name.trim());
+    let mut parts: Vec<&str> = Vec::new();
+    let (mut depth, mut start) = (0i32, 0);
+    let bytes = name.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'<' | b'(' | b'[' => depth += 1,
+            b'>' | b')' | b']' => depth -= 1,
+            b':' if depth == 0 && bytes.get(i + 1) == Some(&b':') => {
+                parts.push(&name[start..i]);
+                start = i + 2;
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    parts.push(&name[start..]);
     let drop_hash = parts.last().is_some_and(|s| {
         s.len() > 3 && s.starts_with('h') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
     });
-    let end = if drop_hash {
+    let end = if drop_hash && parts.len() > 1 {
         parts.len() - 1
     } else {
         parts.len()
     };
-    parts[..end].last().copied().unwrap_or(name).to_string()
+    let last = parts[..end].last().copied().unwrap_or(name);
+    // A template's arguments (`get_as<int>`), not an operator's `<`.
+    let last = match last.find('<') {
+        Some(at) if last.ends_with('>') && !last.starts_with("operator") && at > 0 => &last[..at],
+        _ => last,
+    };
+    last.to_string()
+}
+
+/// A C++ signature's name without its parameter list and the qualifiers
+/// after it (`const`, `&`, `noexcept`): what precedes the `(` the closing
+/// `)` matches. A name that does not end in a parameter list (Go's
+/// `main.(*Server).Handle`) is kept whole.
+fn without_parameters(name: &str) -> &str {
+    let mut end = name;
+    loop {
+        let trimmed = end.trim_end();
+        let shorter = ["const", "volatile", "noexcept", "&&", "&"]
+            .iter()
+            .find_map(|q| trimmed.strip_suffix(q));
+        match shorter {
+            Some(rest) => end = rest,
+            None => {
+                end = trimmed;
+                break;
+            }
+        }
+    }
+    if !end.ends_with(')') {
+        return name;
+    }
+    let mut depth = 0i32;
+    for (i, c) in end.char_indices().rev() {
+        match c {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if depth == 0 {
+                    // `operator()(…)`: the call operator keeps its own `()`.
+                    return match end[..i].trim_end() {
+                        "" => name,
+                        head => head,
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+    name
 }
 
 /// Resolve a possibly-relative path from the launch config against the root.
@@ -1804,6 +1881,17 @@ pub(crate) fn launch_example(root: &Path, lang: Option<&str>) -> String {
         .find(|(manifest, _)| root.join(manifest).is_file())
         .map(|(_, lang)| lang)
     });
+    // A web app's page, component or stylesheet is debugged in a browser,
+    // at the URL its dev server serves it on.
+    let front_end = matches!(
+        lang,
+        Some("vue" | "svelte" | "astro" | "html" | "css" | "scss" | "less" | "tsx")
+    );
+    if front_end && let Some(url) = dev_server_url(root) {
+        return format!(
+            r#"{{"type": "chrome", "url": "{url}", "webRoot": "${{workspaceFolder}}"}}"#
+        );
+    }
     let program = match lang {
         // The binary Cargo builds, by its own name: the folder's was a
         // guess, often wrong.
@@ -1822,19 +1910,107 @@ pub(crate) fn launch_example(root: &Path, lang: Option<&str>) -> String {
     format!(r#"{{"program": "{program}"}}"#)
 }
 
+/// The URL a web app's dev server serves it on by default, from what its
+/// `package.json` builds it with: Vite's and SvelteKit's 5173, Next.js's,
+/// Nuxt's, Remix's and Create React App's 3000, Astro's 4321, Angular's
+/// 4200. `None` for a project that is no web app.
+pub(crate) fn dev_server_url(root: &Path) -> Option<String> {
+    let text = clew_core::statefile::read_capped(&root.join("package.json"), 1024 * 1024)?;
+    let manifest: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let has = |name: &str| {
+        ["dependencies", "devDependencies"]
+            .iter()
+            .any(|k| manifest.get(k).and_then(|d| d.get(name)).is_some())
+    };
+    let port = [
+        ("next", 3000),
+        ("nuxt", 3000),
+        ("@remix-run/dev", 3000),
+        ("react-scripts", 3000),
+        ("astro", 4321),
+        ("@angular/core", 4200),
+        ("@sveltejs/kit", 5173),
+        ("vite", 5173),
+        ("parcel", 1234),
+        ("webpack-dev-server", 8080),
+    ]
+    .into_iter()
+    .find(|(name, _)| has(name))
+    .map(|(_, port)| port)?;
+    Some(format!("http://localhost:{port}"))
+}
+
 /// Read `.clew/launch.json`, resolving relative paths against the project root.
 /// A missing/invalid file yields a helpful message. `file` is the file
 /// being read, for the `${file}` a launch file may name.
 pub(crate) fn read_launch_config(root: &Path, file: Option<&Path>) -> Result<LaunchConfig, String> {
-    let path = root.join(".clew").join("launch.json");
-    let text = clew_core::statefile::read_capped(&path, 1024 * 1024).ok_or_else(|| {
-        tr!(
-            "Create {path} with {example}",
-            path = Path::new(".clew").join("launch.json").display(),
-            example = r#"{"program": "path", "type": "python"}"#
-        )
-    })?;
-    parse_launch_config(root, &text, file, true)
+    let text = launch_file_path(root)
+        .and_then(|path| clew_core::statefile::read_capped(&path, 1024 * 1024))
+        .ok_or_else(|| {
+            tr!(
+                "Create {path} with {example}",
+                path = Path::new(".clew").join("launch.json").display(),
+                example = r#"{"program": "path", "type": "python"}"#
+            )
+        })?;
+    // VS Code's is JSON with comments and trailing commas.
+    parse_launch_config(root, &clew_core::imports::strip_jsonc(&text), file, true)
+}
+
+/// The project's launch file: Clew's own (`.clew/launch.json`), else the
+/// one VS Code reads (`.vscode/launch.json`) — where a web project keeps
+/// its browser's, and was told to write another.
+pub(crate) fn launch_file_path(root: &Path) -> Option<PathBuf> {
+    [
+        root.join(".clew").join("launch.json"),
+        root.join(".vscode").join("launch.json"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
+/// Of a VS Code launch file's `configurations`, the one Debug runs: of
+/// those that launch (not attach), the one in the language of the file
+/// being read that runs it, else one in its language — a browser's for a
+/// web page or a script one loads — else the first.
+fn chosen_configuration<'a>(
+    list: &'a [serde_json::Value],
+    root: &Path,
+    file: Option<&Path>,
+) -> Option<&'a serde_json::Value> {
+    let launches = list.iter().filter(|c| {
+        c.is_object()
+            && c.get("request")
+                .and_then(|r| r.as_str())
+                .is_none_or(|r| r == "launch")
+    });
+    let file_lang = file.and_then(|f| {
+        let page = f
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+        match page || clew_core::pageserver::page_of_script(root, f).is_some() {
+            true => Some(crate::dap::Lang::Browser),
+            false => crate::dap::Lang::detect(None, f),
+        }
+    });
+    launches
+        .enumerate()
+        .max_by_key(|(i, c)| {
+            let program = c
+                .get("program")
+                .and_then(|p| p.as_str())
+                .map(|p| resolve_rel(root, p));
+            let runs_file = file.is_some_and(|f| program.as_deref() == Some(f));
+            let lang = crate::dap::Lang::detect(
+                c.get("type").and_then(|t| t.as_str()),
+                program.as_deref().unwrap_or(Path::new("")),
+            );
+            let in_lang = file_lang.is_some() && lang == file_lang;
+            // `${file}` runs whatever is read — in its own language only:
+            // Python's ran a page's script.
+            (runs_file && in_lang, in_lang, std::cmp::Reverse(*i))
+        })
+        .map(|(_, c)| c)
 }
 
 /// What a launch file asks of a Python run beyond its program and its
@@ -1861,6 +2037,10 @@ pub(crate) fn with_launch_file(launch: &mut serde_json::Value, extras: &LaunchEx
     if let Some(module) = &extras.module {
         body.remove("program");
         body.insert("module".into(), serde_json::json!(module));
+    }
+    // A browser opening a page's file opens no URL.
+    if extras.fields.contains_key("file") && !extras.fields.contains_key("url") {
+        body.remove("url");
     }
     for (key, value) in &extras.fields {
         match (key.as_str(), body.get_mut(key), value) {
@@ -1892,6 +2072,34 @@ pub(crate) const PYTHON_LAUNCH_KEYS: &[&str] = &[
     "subProcess",
     "showReturnValue",
     "redirectOutput",
+];
+
+/// The fields of a browser launch file (`"type": "chrome"` or `"msedge"`)
+/// js-debug takes as they are written — VS Code's: the page to open, where
+/// its sources are, and the browser to open it in.
+pub(crate) const BROWSER_LAUNCH_KEYS: &[&str] = &[
+    "url",
+    "file",
+    "webRoot",
+    "runtimeExecutable",
+    "runtimeArgs",
+    "userDataDir",
+    "env",
+    "sourceMaps",
+    "pathMapping",
+    "sourceMapPathOverrides",
+    "resolveSourceMapLocations",
+    "outFiles",
+    "skipFiles",
+    "smartStep",
+    "port",
+    "timeout",
+    "urlFilter",
+    "disableNetworkCache",
+    "includeDefaultArgs",
+    "cleanUp",
+    "perScriptSourcemaps",
+    "vueComponentPaths",
 ];
 
 /// Most bytes of an `envFile` read.
@@ -2063,16 +2271,70 @@ pub(crate) fn parse_launch_config(
     let mut v: serde_json::Value =
         serde_json::from_str(text).map_err(|e| format!("launch.json: {e}"))?;
     substitute_all(&mut v, &|name| launch_var(name, root, file, local));
+    // VS Code's form: a list of configurations, of which one is run — and
+    // said, where there is a choice.
+    let mut said = Vec::new();
+    if let Some(list) = v.get("configurations").and_then(|c| c.as_array()) {
+        let chosen = chosen_configuration(list, root, file)
+            .cloned()
+            .ok_or_else(|| {
+                tr!("launch.json has no configuration that launches a program.").to_string()
+            })?;
+        let launches = list
+            .iter()
+            .filter(|c| c.get("request").and_then(|r| r.as_str()) != Some("attach"))
+            .count();
+        if let Some(name) = chosen.get("name").and_then(|n| n.as_str())
+            && launches > 1
+        {
+            said.push(tr!(
+                "Running the launch configuration “{name}”.",
+                name = name
+            ));
+        }
+        // A task VS Code runs first is not Clew's to run.
+        if let Some(task) = chosen.get("preLaunchTask").and_then(|t| t.as_str()) {
+            said.push(tr!(
+                "Its preLaunchTask “{task}” was not run: run it first if the program needs it.",
+                task = task
+            ));
+        }
+        v = chosen;
+    }
     let module = v
         .get("module")
         .and_then(|m| m.as_str())
         .map(str::trim)
         .filter(|m| !m.is_empty())
         .map(str::to_string);
+    // A page debugged in a browser: Chrome's or Edge's, as js-debug
+    // names them.
+    let browser = v.get("type").and_then(|t| t.as_str()).and_then(|t| {
+        match t.to_ascii_lowercase().as_str() {
+            "chrome" | "pwa-chrome" => Some("pwa-chrome"),
+            "msedge" | "edge" | "pwa-msedge" => Some("pwa-msedge"),
+            _ => None,
+        }
+    });
     let program = match (v.get("program").and_then(|p| p.as_str()), &module) {
         (Some(program), _) => program.to_string(),
         // Named for the module it runs: its tab says so.
         (None, Some(module)) => module.clone(),
+        // A browser opens a URL (or a page's file).
+        (None, None) if browser.is_some() => {
+            match ["url", "file"]
+                .iter()
+                .find_map(|k| v.get(*k).and_then(|u| u.as_str()))
+            {
+                Some(url) => url.to_string(),
+                None => {
+                    return Err(tr!(
+                        "A browser's launch.json needs a \"url\" to open (or a page's \"file\")"
+                    )
+                    .into());
+                }
+            }
+        }
         (None, None) => {
             return Err(
                 tr!("launch.json needs a \"program\" field (or a \"module\" to run)").into(),
@@ -2099,11 +2361,25 @@ pub(crate) fn parse_launch_config(
         .map(str::to_string)
         // A module is Python's to run.
         .or_else(|| module.as_ref().map(|_| "python".to_string()));
-    let mut notes = Vec::new();
+    let mut notes = said;
     let mut fields = serde_json::Map::new();
-    for key in PYTHON_LAUNCH_KEYS {
+    let keys = match browser {
+        Some(_) => BROWSER_LAUNCH_KEYS,
+        None => PYTHON_LAUNCH_KEYS,
+    };
+    for key in keys {
         if let Some(value) = v.get(*key) {
             fields.insert(key.to_string(), value.clone());
+        }
+    }
+    if let Some(kind) = browser {
+        fields.insert("type".into(), serde_json::json!(kind));
+        // A page's file, from the project's folder.
+        if let Some(file) = v.get("file").and_then(|f| f.as_str())
+            && v.get("url").is_none()
+        {
+            let file = resolve_rel(root, file);
+            fields.insert("file".into(), serde_json::json!(file.to_string_lossy()));
         }
     }
     // The environment: the `envFile`'s variables, under those `env` sets.
@@ -2148,6 +2424,8 @@ pub(crate) fn parse_launch_config(
     }
     let program = match &module {
         Some(_) if v.get("program").is_none() => cwd.join(&program),
+        // A URL is no path of the project's.
+        _ if browser.is_some() && v.get("program").is_none() => PathBuf::from(&program),
         _ => resolve_rel(root, &program),
     };
     Ok(LaunchConfig {
@@ -3871,6 +4149,34 @@ pub(crate) fn read_text_file(path: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    /// A frame's short name: Rust's path without its hash, C++'s signature
+    /// without its parameters and qualifiers, its path split outside its
+    /// templates; Go's whole.
+    #[test]
+    fn a_frames_short_name_is_its_functions() {
+        use super::short_frame_name as short;
+        assert_eq!(short("main::factorial::hd89a1b2c3d4e5f60"), "factorial");
+        assert_eq!(
+            short(
+                "greet(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char>> const&)"
+            ),
+            "greet"
+        );
+        assert_eq!(short("shop::Cart<std::string>::total() const"), "total");
+        assert_eq!(short("(anonymous namespace)::helper(int)"), "helper");
+        assert_eq!(short("main"), "main");
+        assert_eq!(short("main.(*Server).Handle"), "main.(*Server).Handle");
+        assert_eq!(
+            short("core::ptr::drop_in_place<alloc::string::String>"),
+            "drop_in_place"
+        );
+        assert_eq!(
+            short("operator<<(std::ostream&, Point const&)"),
+            "operator<<"
+        );
+        assert_eq!(short("main::$_0::operator()() const"), "operator()");
+    }
+
     use super::*;
     use crate::app::tests::test_dir;
 

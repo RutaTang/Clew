@@ -192,6 +192,9 @@ pub struct PendingAsk {
 pub struct DebugState {
     /// The active debug session (DAP), if any.
     pub session: Option<DebugSession>,
+    /// Each page run's own web server, by its run's tab: it serves the page
+    /// while the run goes on, and stops as the run ends.
+    pub page_servers: HashMap<u64, clew_core::pageserver::PageServer>,
     /// The session ended by the reader's Stop, not by itself: its output
     /// says it was stopped, not that the program printed nothing.
     pub stopped_by_reader: bool,
@@ -204,6 +207,10 @@ pub struct DebugState {
     /// what its end is said as ("Test adds passed"). `None` for a run of
     /// the launch file's program or a script as it is.
     pub plan: Option<crate::app::runplan::RunPlan>,
+    /// The test Run Test or Debug Test was asked for (its 1-based line, and
+    /// whether to run it without the debugger) while the project's
+    /// dependencies were being installed: asked for again once they are.
+    pub retry_test: Option<(usize, bool)>,
     /// The last run's stops, in order (see [`TraceStop`]): what the program
     /// actually did, kept after the session ends so a walkthrough can be
     /// made of it; cleared when the next run starts.
@@ -218,6 +225,14 @@ pub struct DebugState {
     /// Why the program last stopped (the adapter's reason), for the stop
     /// the trace records once its stack arrives.
     pub pending_reason: String,
+    /// Where the Step Over in flight started: a step that stops further
+    /// along the same line of the same frame steps on (see
+    /// [`crate::app::model::StepFrom`]).
+    pub step_from: Option<crate::app::model::StepFrom>,
+    /// The file whose breakpoint on the stopped line the step in flight
+    /// was taken from, to be given back at the next stop (see
+    /// `App::debug_control`, rdbg's steps).
+    pub lifted_bp: Option<std::path::PathBuf>,
     /// What the debugger last put on the status line about the run —
     /// "Debugger running…", "Paused: breakpoint" — taken down when the run
     /// ends: it went on saying "Debugger running…" over a program that had
@@ -281,6 +296,11 @@ pub struct DebugState {
     /// The tabs whose program was built, and whose test was then not found
     /// in it: said "not run" — "build failed" said of a build that worked.
     pub not_run: std::collections::HashSet<u64>,
+    /// What the adapter said of a breakpoint (`breakpoint` events) before
+    /// its answer gave the handle it is known by — sent while it was being
+    /// configured (Clew's Erlang adapter, setting an Elixir test file's as
+    /// it compiles): applied when the answer comes, not dropped.
+    pub early_bp_changes: HashMap<i64, (bool, Option<usize>, Option<String>)>,
 }
 
 /// A tab of the bottom panel: a run of the program (Run or Debug), or one
@@ -322,6 +342,8 @@ pub struct ParkedDebug {
     pub trace_cut: bool,
     pub trace_program: Option<String>,
     pub pending_reason: String,
+    pub step_from: Option<crate::app::model::StepFrom>,
+    pub lifted_bp: Option<std::path::PathBuf>,
     pub said: Option<String>,
     pub ran_for: Option<String>,
     pub trail_fns: std::collections::HashSet<(std::path::PathBuf, String)>,
@@ -577,13 +599,15 @@ pub struct OverviewState {
     /// The module diagram is injected fresh at prepare time from the current
     /// import graph (never baked into the cache), so it can't go stale.
     pub markdown: Option<String>,
-    /// The module map, drawn natively on a canvas in the overview home (like the
-    /// Import Graph overlay) — laid out from the current import graph, not baked
-    /// into the prose or a mermaid diagram.
-    pub map: Option<graphlayout::Layout>,
-    /// The revision of `map`'s content (`ui::next_layout_rev`), bumped where
-    /// it is laid out — what tells the map's cached drawing it is stale.
-    pub map_rev: u64,
+    /// The project's architecture, drawn on the overview above its prose
+    /// (`architecture::read`): its packages or its source's parts, what each
+    /// is and uses — read from the files, the import graph, the manifests
+    /// and the folders' summaries while the overview is shown, and let go
+    /// while it is not, to be read afresh on Show.
+    pub architecture: Option<Arc<crate::architecture::Architecture>>,
+    /// The revision of `architecture` (`ui::next_layout_rev`), bumped where
+    /// it is read: what tells the diagram's layout and hover it is stale.
+    pub arch_rev: u64,
     /// The overview prepared for display (markdown + math/mermaid SVG segments).
     pub prepared: Vec<PreparedSeg>,
     /// True while the overview is being generated.
@@ -2226,6 +2250,10 @@ pub type FileHistory = Result<Vec<crate::git::HistCommit>, String>;
 /// session.
 #[derive(Debug)]
 pub struct ProjectSession {
+    /// The scripts of the project's packages, read when the command bar
+    /// opens (`App::refresh_package_scripts`): each package's folder (the
+    /// root's empty), the package manager it uses, and its scripts' names.
+    pub package_scripts: Vec<(String, &'static str, Vec<String>)>,
     // -- The project and its index -----------------------------------------------
     /// The open project: its root, tree and file list (`None` while none is).
     pub project: Option<Project>,
@@ -2932,6 +2960,7 @@ impl Default for ProjectSession {
             project: None,
             derived_dir: Default::default(),
             project_languages: Default::default(),
+            package_scripts: Vec::new(),
             code_languages: Default::default(),
             setup_missing: Vec::new(),
             setup_look: 0,

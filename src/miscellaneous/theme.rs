@@ -1533,10 +1533,11 @@ pub fn kind_color(kind: &str) -> Color {
 /// The syntax ink a symbol kind echoes, or `None` for kinds shown neutrally.
 fn kind_ink(t: &TokenColors, kind: &str) -> Option<u32> {
     match kind {
-        "function" | "method" | "macro" => Some(t.function),
+        "function" | "method" | "macro" | "test" => Some(t.function),
         "class" | "struct" | "enum" | "union" | "trait" | "interface" | "type" | "table"
         | "view" | "inductive" => Some(t.type_),
-        "module" | "implementation" => Some(t.keyword),
+        "module" | "implementation" | "instance" | "suite" => Some(t.keyword),
+        "rule" => Some(t.type_),
         "field" => Some(t.property),
         "constant" | "static" | "variant" | "theorem" | "example" | "axiom" => Some(t.number),
         _ => None,
@@ -1584,6 +1585,9 @@ pub fn language_hue(lang: Option<&str>) -> Color {
         Some("haskell") => rgb(0xc07cf0),
         Some("erlang") => rgb(0xc65bd6),
         Some("ruby") => rgb(0xe04654),
+        Some("kotlin") => rgb(0xa97bff),
+        Some("scala") => rgb(0xdc3d4b),
+        Some("elixir") => rgb(0x8e6bbf),
         _ => rgb(0x8a93a6),
     }
 }

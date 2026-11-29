@@ -1042,6 +1042,11 @@ pub(crate) fn calls(
                         callee: callee.to_string(),
                         method,
                         receiver,
+                        qualifier: None,
+                        arity: None,
+                        arguments: None,
+                        more_lists: 0,
+                        constant: None,
                         line,
                     });
                 }

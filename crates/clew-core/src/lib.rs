@@ -92,10 +92,13 @@ pub mod framing;
 pub mod fs_scan;
 pub mod git;
 pub mod globalconfig;
+pub mod heritage;
 pub mod highlight;
 pub mod imports;
 pub mod inactive;
 pub mod incremental;
+pub mod jsrun;
+pub mod langtests;
 pub(crate) mod lean;
 pub use lean::{
     RunEnd as LeanRunEnd, blocks as lean_blocks, has_main as lean_has_main,
@@ -111,6 +114,7 @@ pub mod mcp;
 pub mod net;
 pub mod notebook;
 pub mod outline;
+pub mod pageserver;
 pub mod procgroup;
 pub mod projectcalls;
 pub mod runnables;

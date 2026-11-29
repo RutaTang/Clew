@@ -1398,7 +1398,8 @@ fn settings_say_what_closing_keeps_and_offer_to_discard_it() {
         app.settings.model = "typed".into();
         let mut sim = sim_of(&app);
         assert!(shows(&mut sim, "Not saved yet"), "{page:?}");
-        assert!(shows(&mut sim, "Saved when Settings closes."), "{page:?}");
+        // When it is saved: behind its ⓘ, not a line under it.
+        assert!(!shows(&mut sim, "Saved when Settings closes."), "{page:?}");
         assert!(
             matches!(
                 click(sim_of(&app), "Discard changes").as_slice(),
@@ -1611,7 +1612,7 @@ fn the_ask_card_says_what_keeps_answers_from_being_heard() {
     let _ = std::fs::remove_dir_all(&dir);
     let store = clew_voice::models::Store::new(dir);
     app.voice.store = Some(store.clone());
-    let qwen = speech::find("qwen3-tts").unwrap();
+    let kokoro = speech::find("kokoro-v1.1-zh").unwrap();
     // Said of the last answer.
     app.proj.ask_turns.push(crate::app::model::AskTurn {
         stream: 1,
@@ -1619,21 +1620,23 @@ fn the_ask_card_says_what_keeps_answers_from_being_heard() {
         spoken: true,
         ..Default::default()
     });
-    let missing = |lang| Blocked::Missing {
-        model: "qwen3-tts",
+    let missing = |model, lang| Blocked::Missing {
+        model,
         lang,
         stream: 1,
     };
-    // No voice here: no answer is heard.
-    app.voice.speech.blocked = Some(missing("en"));
-    let needed = "To hear answers read aloud, download Qwen3-TTS";
+    // No voice here: no answer — this one, in Chinese — is heard.
+    app.voice.speech.blocked = Some(missing("kokoro-v1.1-zh", "zh"));
+    let needed = "To hear answers read aloud, download Kokoro Chinese";
     assert!(shows(&mut sim_of(&app), needed));
-    let download = format!("Download ({} MB)", qwen.size_mb());
+    let download = format!("Download ({} MB)", kokoro.size_mb());
     let sent = click(sim_of(&app), &download);
     assert!(
         matches!(
             sent.as_slice(),
-            [Message::Voice(crate::VoiceMsg::DownloadSpeech("qwen3-tts"))]
+            [Message::Voice(crate::VoiceMsg::DownloadSpeech(
+                "kokoro-v1.1-zh"
+            ))]
         ),
         "{sent:?}"
     );
@@ -1644,8 +1647,8 @@ fn the_ask_card_says_what_keeps_answers_from_being_heard() {
             matches!(
                 m,
                 Message::Voice(crate::VoiceMsg::DismissBlocked(Blocked::Missing {
-                    model: "qwen3-tts",
-                    lang: "en",
+                    model: "kokoro-v1.1-zh",
+                    lang: "zh",
                     stream: 1
                 }))
             )
@@ -1654,11 +1657,13 @@ fn the_ask_card_says_what_keeps_answers_from_being_heard() {
     assert!(!sent.is_empty(), "its ✕ puts it away");
     // Downloading: that it is, how far it has come, and Cancel, where
     // Download was — not still to download it.
-    let _ = app.update(Message::Voice(crate::VoiceMsg::DownloadSpeech("qwen3-tts")));
+    let _ = app.update(Message::Voice(crate::VoiceMsg::DownloadSpeech(
+        "kokoro-v1.1-zh",
+    )));
     assert!(shows(&mut sim_of(&app), "0%"));
     assert!(shows(
         &mut sim_of(&app),
-        &format!("Downloading Qwen3-TTS ({} MB)…", qwen.size_mb())
+        &format!("Downloading Kokoro Chinese ({} MB)…", kokoro.size_mb())
     ));
     assert!(!shows(&mut sim_of(&app), needed));
     assert!(!shows(&mut sim_of(&app), &download));
@@ -1667,41 +1672,41 @@ fn the_ask_card_says_what_keeps_answers_from_being_heard() {
         matches!(
             sent.as_slice(),
             [Message::Voice(crate::VoiceMsg::CancelSpeechDownload(
-                "qwen3-tts"
+                "kokoro-v1.1-zh"
             ))]
         ),
         "{sent:?}"
     );
     let _ = app.update(Message::Voice(crate::VoiceMsg::CancelSpeechDownload(
-        "qwen3-tts",
+        "kokoro-v1.1-zh",
     )));
     // Its download failed: why, under it.
     app.voice
         .speech
         .download_errors
-        .insert("qwen3-tts", "the connection was reset".into());
+        .insert("kokoro-v1.1-zh", "the connection was reset".into());
     assert!(shows(&mut sim_of(&app), "the connection was reset"));
-    // Supertonic here: a Chinese answer — this one — needs Qwen3-TTS; an
-    // English one is read, and nothing is said.
+    // Supertonic here: a Chinese answer — this one — needs Kokoro
+    // Chinese; an English one is read, and nothing is said.
     let supertonic = speech::find("supertonic-3").unwrap();
     for file in supertonic.files {
         let path = speech::path(&store, supertonic, file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"x").unwrap();
     }
-    app.voice.speech.blocked = Some(missing("zh"));
+    app.voice.speech.blocked = Some(missing("kokoro-v1.1-zh", "zh"));
     assert!(shows(
         &mut sim_of(&app),
-        "Qwen3-TTS is needed to read this answer aloud"
+        "Kokoro Chinese is needed to read this answer aloud"
     ));
     // Supertonic reading the answer's English sentences: still said.
     app.voice.speech.speak_for_test(Box::new(Playing), 0.5);
     assert!(app.voice.speech.is_speaking());
     assert!(shows(
         &mut sim_of(&app),
-        "Qwen3-TTS is needed to read this answer aloud"
+        "Kokoro Chinese is needed to read this answer aloud"
     ));
-    app.voice.speech.blocked = Some(missing("en"));
+    app.voice.speech.blocked = Some(missing("supertonic-3", "en"));
     assert!(!shows(&mut sim_of(&app), "is needed to read"));
     // The voice failing: why, in its own words, and Settings.
     app.voice.speech.blocked = Some(Blocked::Failed {
@@ -3889,38 +3894,71 @@ fn finder_rows_stay_aligned_with_their_results() {
     );
 }
 
-/// The overview's module map stands without a caption telling how to use
-/// it, drawn flat or in 3D.
+/// The overview opens on the project's architecture: its title, and how to
+/// read it — of packages or of the source's parts, as it was read — behind
+/// an ⓘ beside it, not in a grey line under it; a click on the ⓘ shows it,
+/// and keeps it up as the pointer goes.
 #[test]
-fn the_overview_map_has_no_caption() {
+fn the_overview_opens_on_the_architecture() {
+    use crate::architecture::{Architecture, Basis, Component, Link};
     let mut app = reader_app();
     app.proj.overview.showing = true;
     app.proj.overview.markdown = Some("## What it does\nA thing.".into());
-    let node = |name: &str| crate::graphlayout::NodeInput {
-        label: name.into(),
-        file: PathBuf::from("/nonexistent/clew-ui-test").join(name),
-        line: 1,
-        weight: 1.0,
-        cyclic: false,
+    let component = |name: &str| Component {
+        name: name.into(),
+        rel: name.into(),
+        kind: None,
+        language: Some("rust"),
+        files: 3,
+        about: None,
+        parts: Vec::new(),
+        more_parts: 0,
+        entry: None,
+        built_on: Vec::new(),
+        members: 1,
     };
-    app.proj.overview.map = Some(crate::graphlayout::layout(
-        vec![node("a.rs"), node("b.rs")],
-        vec![(0, 1)],
-    ));
-    for graph_3d in [false, true] {
-        app.graph_3d = graph_3d;
+    for (basis, how) in [
+        (Basis::Packages, "Each box is one of the project's packages"),
+        (Basis::Folders, "Each box is a part of the project's source"),
+    ] {
+        app.proj.overview.architecture = Some(std::sync::Arc::new(Architecture {
+            components: vec![component("app"), component("core")],
+            links: vec![Link {
+                from: 0,
+                to: 1,
+                imports: 2,
+            }],
+            basis,
+        }));
+        app.proj.overview.arch_rev += 1;
         let mut sim = sim_of(&app);
-        assert!(shows(&mut sim, "Module graph"), "3D {graph_3d}: no map");
-        assert!(
-            text_at(
-                &mut sim,
-                |t| t.contains("drag") || t.contains("click") || t.contains("size ="),
-                0
-            )
-            .is_none(),
-            "3D {graph_3d}: a caption says how to use the map"
-        );
+        assert!(shows(&mut sim, "Architecture"));
+        assert!(!shows(&mut sim, how), "{basis:?}: said only when asked");
+        assert!(!shows(&mut sim, "Module graph"));
+        // The ⓘ just after the title: clicked, its words; the pointer
+        // gone, still there.
+        let title = text_at(&mut sim, |t| t == "Architecture", 0).expect("the title");
+        let info = Point::new(title.x + title.width + 6.0 + 8.0, title.center_y());
+        let mut sim = sim_of(&app);
+        sim.point_at(info);
+        let _ = sim.simulate([
+            Event::Mouse(iced::mouse::Event::CursorMoved { position: info }),
+            Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+            Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            )),
+        ]);
+        assert!(shows(&mut sim, how), "{basis:?}: clicked");
+        let away = Point::new(title.x, title.y + 200.0);
+        sim.point_at(away);
+        let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: away,
+        })]);
+        assert!(shows(&mut sim, how), "{basis:?}: kept up");
     }
+    // Nothing read: no section.
+    app.proj.overview.architecture = None;
+    assert!(!shows(&mut sim_of(&app), "Each box is"));
 }
 
 /// E2-12: the chrome geometry the tutorial's spotlight places its holes with
@@ -4766,11 +4804,22 @@ fn the_weak_spots_page_lists_each_spot_with_why() {
             score: 3,
             reasons: vec![Reason::Marked(1)],
         },
+        Spot {
+            rel: "src/Post.vue".into(),
+            name: String::new(),
+            line: 1,
+            end_line: 1,
+            score: 4,
+            reasons: vec![
+                Reason::Risky(Risk::RawHtml, 1),
+                Reason::Risky(Risk::Unchecked, 1),
+            ],
+        },
     ]));
     let mut sim = sim_of(&app);
     for words in [
         "Weak Spots",
-        "2 spots in 12 files checked",
+        "3 spots in 12 files checked",
         "load",
         "src/load.rs:4",
         "87 lines",
@@ -4779,6 +4828,10 @@ fn the_weak_spots_page_lists_each_spot_with_why() {
         "changed in 24 commits",
         "notes in the file",
         "1 TODO or FIXME",
+        // The rest of a file that is more than notes is its code.
+        "code outside any function",
+        "writes raw HTML once",
+        "1 check turned off",
     ] {
         assert!(shows(&mut sim, words), "{words} is not shown");
     }
@@ -6715,6 +6768,41 @@ fn the_consent_modal_says_how_many_more_wait() {
         click(sim, "Not now").as_slice(),
         [Message::Lsp(crate::LspMsg::ConsentDismissed(7))]
     ));
+}
+
+/// A remote host's download is said as this computer's is — "Download
+/// clangd-linux-22.1.6.zip (on the remote host)" — not as the host's server
+/// writes it, "download https://github.com/…" in lowercase and the URL
+/// whole. Anything else the host says is shown as it says it.
+#[test]
+fn a_remote_download_is_said_as_a_local_one_is() {
+    let consent = |describe: &str| crate::LspConsent {
+        on_path: None,
+        language: "cpp".into(),
+        server_name: "clangd".into(),
+        version: "22.1.6".into(),
+        provision: crate::LspProvision::Remote {
+            describe: describe.into(),
+            consent: "digest".into(),
+        },
+        dest_dir: PathBuf::new(),
+    };
+    let url = "https://github.com/clangd/clangd/releases/download/22.1.6/clangd-linux-22.1.6.zip";
+    for said in [format!("download {url}"), format!("Download {url}")] {
+        assert_eq!(
+            consent(&said).describe(),
+            "Download clangd-linux-22.1.6.zip (on the remote host)"
+        );
+    }
+    assert_eq!(
+        consent("npm install -g x (requires npm on PATH)").describe(),
+        "npm install -g x (requires npm on PATH) (on the remote host)"
+    );
+    // Not a download of a file: as said.
+    assert_eq!(
+        consent("download http://x/y").describe(),
+        "download http://x/y (on the remote host)"
+    );
 }
 
 /// A first open's setup sheet for `root`, before its look at the project
@@ -13182,8 +13270,8 @@ fn a_long_glossary_section_does_not_hide_the_next() {
     );
     assert!(shows(&mut sim, "Talks to the server"));
     drop(sim);
-    // L20: on a page wider than its column, the column is in the middle:
-    // held to the left, the page's right was a band of nothing.
+    // On a wide page the glossary is as wide as the page: held to a
+    // column, its sides were bands of nothing.
     let wide = 1600.0;
     let mut sim = iced_test::Simulator::with_size(
         Default::default(),
@@ -13191,12 +13279,7 @@ fn a_long_glossary_section_does_not_hide_the_next() {
         super::glossary_home(&app),
     );
     let title = text_at(&mut sim, |t| t == "Glossary", 0).expect("its title");
-    let left = title.x;
-    let right = wide - (left + super::docs_stats::GLOSSARY_W);
-    assert!(
-        (left - right).abs() < 4.0,
-        "in the middle: {left} left, {right} right"
-    );
+    assert!(title.x < 40.0, "at the page's left: {}", title.x);
 }
 
 /// The settings' build choices, language by language: what each group
@@ -13265,24 +13348,32 @@ fn the_languages_section_offers_each_languages_build_choices() {
     }));
     let mut sim = sim_tall(super::connect::languages_section(&app));
     for shown in [
-        "What rust-analyzer checks the project with. \
-         .clew/lsp.toml also sets cargo.features. The settings here take precedence.",
+        ".clew/lsp.toml also sets cargo.features. The settings here take precedence.",
         "Features",
         "Target",
         "cli:",
         "tls (default)",
-        "The build tags and platform gopls uses for the project.",
         "e2e",
         "GOOS",
-        "The compilation database and flags clangd compiles with.",
         "Automatic",
         "/p/build",
-        "The toolchain the language server runs from.",
         "The lake found on the PATH",
         "elan (set by the project)",
         "Add a server program",
     ] {
         assert!(sim.find(shown).is_ok(), "{shown:?} is shown");
+    }
+    // What each group is for: behind the ⓘ by its title, not under it.
+    for behind in [
+        "What rust-analyzer checks the project with.",
+        "The build tags and platform gopls uses for the project.",
+        "The compilation database and flags clangd compiles with.",
+        "The toolchain the language server runs from.",
+    ] {
+        assert!(
+            sim.find(behind).is_err(),
+            "{behind:?} is said only when asked"
+        );
     }
     let _ = sim.click("serde");
     let _ = sim.click("integration");
@@ -13422,15 +13513,23 @@ fn the_languages_section_picks_a_jdk_a_php_a_solution_and_programs() {
         "PHP 8.2 — composer.json's floor",
         "C#",
         "src/App.sln",
-        "The Ruby that runs Ruby LSP.",
         "Ruby 3.3.0 (rbenv)",
         "The ruby-lsp found on the PATH",
-        "The Erlang Language Platform build to run.",
         "The elp found on the PATH",
-        "The Haskell language server to run.",
         "The haskell-language-server-wrapper found on the PATH",
     ] {
         assert!(sim.find(shown).is_ok(), "{shown:?} is shown");
+    }
+    // What each group is for: behind the ⓘ by its title.
+    for behind in [
+        "The Ruby that runs Ruby LSP.",
+        "The Erlang Language Platform build to run.",
+        "The Haskell language server to run.",
+    ] {
+        assert!(
+            sim.find(behind).is_err(),
+            "{behind:?} is said only when asked"
+        );
     }
     let _ = sim.click("Ruby 3.3.0 (rbenv)");
     let chosen: Vec<LanguageChoices> = sim
@@ -14761,6 +14860,11 @@ fn the_raised_note_says_when_its_function_changed() {
         callee: callee.into(),
         method: false,
         receiver: None,
+        qualifier: None,
+        arity: None,
+        arguments: None,
+        more_lists: 0,
+        constant: None,
         line,
     };
     let lib = root.join("src/lib.rs");
@@ -14791,6 +14895,11 @@ fn the_raised_note_says_when_its_function_changed() {
         callee: callee.into(),
         method,
         receiver: None,
+        qualifier: None,
+        arity: None,
+        arguments: None,
+        more_lists: 0,
+        constant: None,
         line,
     };
     app.proj.calls_by_file.insert(
@@ -15386,7 +15495,10 @@ fn smart_turn_is_offered_in_voice_settings() {
     app.voice.store = Some(store.clone());
     let mut sim = sim_elem(super::voice_section(&app));
     assert!(shows(&mut sim, "Smart Turn"));
-    assert!(shows(&mut sim, "waits through a pause to think"));
+    assert!(
+        !shows(&mut sim, "waits through a pause to think"),
+        "what it is for, behind its ⓘ"
+    );
     assert!(matches!(
         click(sim, "Download (9 MB)").as_slice(),
         [Message::Voice(VoiceMsg::DownloadTurn)]
@@ -21846,17 +21958,6 @@ fn a_long_search_result_ends_in_an_ellipsis() {
         super::sidebar::fit_pieces(pieces.clone(), shown, 10_000.0),
         pieces
     );
-}
-
-/// The Overview's module map takes over half the window's height, within
-/// bounds: at a fixed 320 it was a knot some 200 high across a page 900
-/// wide, its labels running into one another.
-#[test]
-fn the_overview_map_takes_room_from_the_window() {
-    use super::docs_stats::overview_map_h;
-    assert!(overview_map_h(860.0) > 450.0, "{}", overview_map_h(860.0));
-    assert_eq!(overview_map_h(400.0), super::chrome::OVERVIEW_MAP_H);
-    assert_eq!(overview_map_h(4000.0), 640.0);
 }
 
 /// A server program of the reader's own is added from a form of its own,

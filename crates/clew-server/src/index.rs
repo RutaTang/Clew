@@ -29,7 +29,7 @@ pub(crate) struct SymbolPayload {
     pub(crate) files: Vec<clew_protocol::FileSymbols>,
     pub(crate) go_module: clew_protocol::Patch<String>,
     pub(crate) dart_package: clew_protocol::Patch<String>,
-    pub(crate) manifests: clew_protocol::Patch<clew_protocol::SourceManifests>,
+    pub(crate) manifests: clew_protocol::Patch<Box<clew_protocol::SourceManifests>>,
     pub(crate) structure: clew_protocol::Patch<StructureIndex>,
 }
 
@@ -100,10 +100,10 @@ pub(crate) fn full_symbol_payload(root: &Path, files: &[FileEntry]) -> SymbolPay
 pub(crate) fn manifests_patch(
     root: &Path,
     files: &[FileEntry],
-) -> Patch<clew_protocol::SourceManifests> {
+) -> Patch<Box<clew_protocol::SourceManifests>> {
     let rels: Vec<&str> = files.iter().map(|f| f.rel.as_str()).collect();
     let manifests = clew_core::imports::source_manifests(root, &rels);
-    Patch::Set((!manifests.is_empty()).then_some(manifests))
+    Patch::Set((!manifests.is_empty()).then(|| Box::new(manifests)))
 }
 
 /// The type/trait structure index as a `ProjectSymbols` patch: always `Set`,
@@ -123,7 +123,11 @@ pub(crate) fn build_project_symbols(
     files: &[FileEntry],
 ) -> Vec<clew_protocol::FileSymbols> {
     let mut snapshot = Vec::new();
-    for f in files.iter().filter(|f| indexable(f)).take(MAX_INDEX_FILES) {
+    // Code first: pages and stylesheets take what room it leaves.
+    for (f, _) in clew_core::fs_scan::index_order(files)
+        .into_iter()
+        .take(MAX_INDEX_FILES)
+    {
         let Some(entry) = file_symbols_for(root, &f.abs, &f.rel) else {
             continue;
         };
@@ -162,7 +166,14 @@ fn analyze_indexable(root: &Path, abs: &Path, rel: &str) -> Option<Analyzed> {
     // nothing a reader looks up.
     let analysis = (!clew_core::fs_scan::is_minified_source(&content))
         .then(|| outline::analyze_scoped(&content, lang))
-        .flatten();
+        .flatten()
+        .map(|mut analysis| {
+            // A Play template is the function it compiles to.
+            analysis
+                .symbols
+                .extend(outline::twirl_template(rel, &content));
+            analysis
+        });
     Some(Analyzed {
         lang,
         content,
@@ -248,7 +259,7 @@ pub(crate) fn build_project_calls_graph(
             analysis
                 .symbols
                 .iter()
-                .filter(|l| outline::is_callable(&l.symbol.kind))
+                .filter(|l| clew_core::projectcalls::is_node_kind(&l.symbol.kind))
                 .map(|l| Def {
                     name: l.symbol.name.clone(),
                     kind: l.symbol.kind.clone(),
@@ -264,6 +275,7 @@ pub(crate) fn build_project_calls_graph(
                 &analysis.symbols,
                 analysis.owners,
             )
+            .map(|c| c.with_context(analysis.context))
             .filter(|c| !c.is_empty()),
         );
     }
@@ -396,6 +408,19 @@ mod tests {
             "pub use crate::a::*;\npub fn boot() {}\nfn main() {}\n#[cfg(test)]\nmod tests {\n    use super::*;\n}\n",
         )
         .unwrap();
+        // A Play template is indexed as the function it compiles to, as the
+        // client's own index has it.
+        let view = root.join("app/views/index.scala.html");
+        std::fs::create_dir_all(view.parent().unwrap()).unwrap();
+        std::fs::write(&view, "@(title: String)\n<h1>@title</h1>\n").unwrap();
+        let entry =
+            super::file_symbols_for(&root, &view, "app/views/index.scala.html").expect("indexable");
+        assert!(
+            entry
+                .symbols
+                .iter()
+                .any(|s| s.name == "index" && s.kind == "function")
+        );
         let entry = super::file_symbols_for(&root, &abs, "src/shell.rs").expect("indexable");
         let imports: Vec<&str> = entry.imports.iter().map(|i| i.module.as_str()).collect();
         assert_eq!(imports, ["pub crate::a::*", "self::*"]);
@@ -546,7 +571,7 @@ mod tests {
             defs.extend(
                 clew_core::outline::extract(&text, lang)
                     .into_iter()
-                    .filter(|s| clew_core::outline::is_callable(&s.kind))
+                    .filter(|s| clew_core::projectcalls::is_node_kind(&s.kind))
                     .map(|s| Def {
                         name: s.name,
                         kind: s.kind,

@@ -3231,7 +3231,7 @@ pub(crate) fn project_calls_body(app: &App) -> Element<'_, Message> {
     rows.push(
         text(format!(
             "{}, {}",
-            trn!("1 function", "{n} functions", g.node_count()),
+            trn!("1 function", "{n} functions", g.function_count()),
             trn!("1 call edge", "{n} call edges", g.edge_count()),
         ))
         .size(ts::BODY)
@@ -3352,6 +3352,23 @@ pub(crate) fn map_text(english: &str) -> String {
     }
     if let Some(props) = english.strip_prefix("props: ") {
         return tr!("props: {props}", props = props).to_string();
+    }
+    // A store's parts (`clew_core::maps`' state map), and its kind with its
+    // own id: `Pinia store · cart`.
+    if let Some(names) = english.strip_prefix("state: ") {
+        return tr!("state: {names}", names = names).to_string();
+    }
+    if let Some(names) = english.strip_prefix("getters: ") {
+        return tr!("getters: {names}", names = names).to_string();
+    }
+    if let Some(names) = english.strip_prefix("actions: ") {
+        return tr!("actions: {names}", names = names).to_string();
+    }
+    if let Some((kind, id)) = english.split_once(" · ") {
+        let said = crate::i18n::lookup(kind);
+        if said != kind {
+            return format!("{said} · {id}");
+        }
     }
     if let Some(sources) = english.strip_prefix("reads ") {
         return tr!("reads {sources}", sources = sources).to_string();

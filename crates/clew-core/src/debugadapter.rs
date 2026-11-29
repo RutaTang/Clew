@@ -128,6 +128,11 @@ pub enum AdapterInstall {
     /// `# /// script`) into the environment `uv` keeps for it
     /// (`uv sync --script`): what `uv run` would run it in.
     ScriptEnv { uv: PathBuf, script: PathBuf },
+    /// Install a JavaScript project's own dependencies with its package
+    /// manager (`pm install` in `dir`): its test runner, `tsx` and what its
+    /// programs import are among them. The project's own install scripts
+    /// run with it, as they do when it is installed by hand.
+    JsDependencies { pm: PathBuf, dir: PathBuf },
 }
 
 /// What installs a package into a Python environment.
@@ -149,6 +154,7 @@ impl AdapterInstall {
             AdapterInstall::Pytest { .. } => "pytest",
             AdapterInstall::JsDebug => "vscode-js-debug",
             AdapterInstall::ScriptEnv { .. } => "uv",
+            AdapterInstall::JsDependencies { .. } => "dependencies",
         }
     }
 
@@ -157,8 +163,8 @@ impl AdapterInstall {
             AdapterInstall::Debugpy => DEBUGPY_VERSION,
             AdapterInstall::Pytest { .. } => PYTEST_VERSION,
             AdapterInstall::JsDebug => JS_DEBUG_VERSION,
-            // Whatever the script asks for.
-            AdapterInstall::ScriptEnv { .. } => "",
+            // Whatever the script (or the project) asks for.
+            AdapterInstall::ScriptEnv { .. } | AdapterInstall::JsDependencies { .. } => "",
         }
     }
 
@@ -166,6 +172,12 @@ impl AdapterInstall {
     /// the consent prompt and the status line then say.
     pub fn is_script_packages(&self) -> bool {
         matches!(self, AdapterInstall::ScriptEnv { .. })
+    }
+
+    /// Whether this installs a project's own dependencies: what the consent
+    /// prompt and the status line then say.
+    pub fn is_dependencies(&self) -> bool {
+        matches!(self, AdapterInstall::JsDependencies { .. })
     }
 
     /// Whether this installs what runs tests rather than a debugger: what
@@ -200,6 +212,9 @@ impl AdapterInstall {
             AdapterInstall::ScriptEnv { uv, script } => {
                 format!("{} sync --script {}", uv.display(), script.display())
             }
+            AdapterInstall::JsDependencies { pm, dir } => {
+                format!("cd {} && {} install", dir.display(), pm.display())
+            }
         }
     }
 
@@ -220,6 +235,7 @@ impl AdapterInstall {
             AdapterInstall::Pytest { python, via } => install_pytest(python, via, cancel),
             AdapterInstall::JsDebug => install_js_debug(cancel).map(|_| ()),
             AdapterInstall::ScriptEnv { uv, script } => install_script_env(uv, script, cancel),
+            AdapterInstall::JsDependencies { pm, dir } => install_js_dependencies(pm, dir, cancel),
         }
     }
 }
@@ -268,6 +284,11 @@ pub fn resolve(
                 .file_name()
                 .is_some_and(|n| n.to_string_lossy().starts_with("lldb-dap"));
             let mut spec = native_spec(command, &binary.to_string_lossy(), args, cwd);
+            // Built without debug information, no breakpoint binds and no
+            // variable reads: said, with how to build it for debugging.
+            if has_debug_info(&in_dir(cwd, &binary.to_string_lossy())) == Some(false) {
+                spec.launch[NOTICE] = json!(NO_DEBUG_INFO_NOTICE);
+            }
             match dwarf_language(&in_dir(cwd, &binary.to_string_lossy())) {
                 Some(DW_LANG_ZIG) => spec.launch[NOTICE] = json!(ZIG_BACKEND_NOTICE),
                 Some(DW_LANG_RUST) => {
@@ -325,6 +346,17 @@ pub fn resolve(
                 None => store::find_on_path_unresolved("dart")
                     .ok_or("dart not found — install the Dart/Flutter SDK")?,
             };
+            // A Flutter app's program: Flutter's own adapter, on a device
+            // of the app's (Dart alone has no `dart:ui` to run it with).
+            if let Some(package) = flutter_app(root, &in_dir(cwd, program)) {
+                let flutter = flutter_beside(&command)
+                    .or_else(|| store::find_on_path_unresolved("flutter"))
+                    .ok_or("flutter not found — install the Flutter SDK")?;
+                let device = flutter_device(&flutter, &package)?;
+                return Ok(Resolution::Ready(flutter_spec(
+                    flutter, program, args, &package, &device,
+                )));
+            }
             Ok(Resolution::Ready(dart_spec(command, program, args, cwd)))
         }
         "go" => {
@@ -343,7 +375,51 @@ pub fn resolve(
         "node" => {
             let node =
                 store::find_on_path_unresolved("node").ok_or("node not found — install Node.js")?;
-            Ok(node_with(node, program, args, cwd))
+            // A script is debugged under the runtime its project runs it
+            // with (Run's: `jsrun::main_command`).
+            let script = in_dir(cwd, program);
+            let is_script = matches!(
+                script.extension().and_then(|e| e.to_str()),
+                Some("js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx")
+            );
+            match is_script.then(|| crate::jsrun::runtime_of(root, &script)) {
+                Some("deno") => {
+                    let deno = store::find_on_path_unresolved("deno")
+                        .ok_or("deno not found — install Deno")?;
+                    Ok(deno_with(node, &deno, program, args, cwd))
+                }
+                runtime => {
+                    // TypeScript and JSX as Node can run them: by the
+                    // project's tsx, or with the types stripped — or why not.
+                    let loader = match is_script {
+                        true => {
+                            crate::jsrun::node_loader(root, &script, crate::jsrun::Then::Debug)?
+                        }
+                        false => crate::jsrun::NodeLoader::Plain,
+                    };
+                    let mut resolution = node_with(node, program, args, cwd);
+                    if let Resolution::Ready(spec) = &mut resolution {
+                        if let crate::jsrun::NodeLoader::Tsx(tsx) = loader {
+                            // tsx starts Node with its loader, js-debug
+                            // attaching to it, as VS Code's guide sets it up.
+                            spec.launch["runtimeExecutable"] = json!(tsx.to_string_lossy());
+                            if let Some(launch) = spec.launch.as_object_mut() {
+                                launch.remove("runtimeArgs");
+                            }
+                        }
+                        if runtime == Some("bun") {
+                            spec.launch[NOTICE] = json!(BUN_NOTICE);
+                        }
+                    }
+                    Ok(resolution)
+                }
+            }
+        }
+        "browser" => {
+            // js-debug runs under Node and drives the browser itself.
+            let node =
+                store::find_on_path_unresolved("node").ok_or("node not found — install Node.js")?;
+            Ok(browser_with(node, program, cwd))
         }
         "ruby" => {
             // The Ruby whose Ruby LSP the user chose has its own `rdbg`, its
@@ -397,6 +473,31 @@ pub fn resolve(
                 java.to_string_lossy().into_owned(),
                 "--javac".to_string(),
                 javac.to_string_lossy().into_owned(),
+            ];
+            Ok(Resolution::Ready(own_spec(
+                server, args_out, program, args, cwd,
+            )))
+        }
+        // Elixir's programs and tests, under OTP's interpreter as Erlang's
+        // are: clew-server's adapter, its node started by Elixir (by Mix
+        // in a Mix project).
+        "elixir" => {
+            let elixir = store::find_on_path_unresolved("elixir")
+                .ok_or("elixir not found — install Elixir")?;
+            let erl = store::find_on_path_unresolved("erl")
+                .ok_or("erl not found — install Erlang/OTP, with its debugger application")?;
+            let erlc = store::find_on_path_unresolved("erlc")
+                .ok_or("erlc not found — install Erlang/OTP")?;
+            let server =
+                server.ok_or("clew's Erlang debug adapter (clew-server) is not available")?;
+            let args_out = vec![
+                "erlang-debug".to_string(),
+                "--erl".to_string(),
+                erl.to_string_lossy().into_owned(),
+                "--erlc".to_string(),
+                erlc.to_string_lossy().into_owned(),
+                "--elixir".to_string(),
+                elixir.to_string_lossy().into_owned(),
             ];
             Ok(Resolution::Ready(own_spec(
                 server, args_out, program, args, cwd,
@@ -631,6 +732,52 @@ fn rust_setup(launch: &mut serde_json::Value, sysroot: Option<&Path>, quiet: boo
     launch["preRunCommands"] = json!([format!("{mark}breakpoint set --name rust_panic")]);
 }
 
+/// A test's session, as `test` asks it debugged
+/// ([`crate::langtests::debug_test`]): its `launch` fields set over the
+/// program's (Delve's test mode, the JVM build to run), rdbg told its
+/// program is a command, Dart's or Flutter's test adapter in place of its
+/// program adapter.
+pub fn set_up_for_test(
+    test: &crate::langtests::DebugTest,
+    command: &mut PathBuf,
+    args: &mut Vec<String>,
+    launch: &mut serde_json::Value,
+    server: Option<&Path>,
+) {
+    use crate::langtests::DebugStart;
+    if let Some(fields) = launch.as_object_mut() {
+        for (key, value) in &test.launch {
+            fields.insert(key.clone(), value.clone());
+        }
+    }
+    match &test.start {
+        DebugStart::Program => {}
+        DebugStart::RubyCommand => {
+            if let Some(at) = args.iter().position(|a| a == "--") {
+                args.insert(at, "--command".into());
+            }
+        }
+        DebugStart::DartTests { flutter } => {
+            if let Some(flutter) = flutter {
+                *command = flutter.clone();
+            }
+            *args = vec!["debug_adapter".into(), "--test".into()];
+        }
+        // clew-server's `dotnet-test-debug` in front of the netcoredbg
+        // resolved for it.
+        DebugStart::DotnetTests => {
+            if let Some(server) = server {
+                *args = vec![
+                    "dotnet-test-debug".into(),
+                    "--netcoredbg".into(),
+                    command.to_string_lossy().into_owned(),
+                ];
+                *command = server.to_path_buf();
+            }
+        }
+    }
+}
+
 /// A native launch (lldb-dap's, `adapter` the adapter run) for a program
 /// known to be Rust's — Cargo built it — set up as [`resolve`] sets up one
 /// whose debug information says Rust: Rust's type summaries and the stop at
@@ -669,6 +816,12 @@ fn rust_sysroot(cwd: &Path) -> Option<PathBuf> {
 const DW_LANG_ZIG: u16 = 0x27;
 
 /// What a Zig program built by Zig's own code generator is told.
+/// Said when a Bun project's script is debugged: under Node, as js-debug
+/// speaks V8's inspector protocol and Bun's inspector speaks WebKit's.
+const BUN_NOTICE: &str = "This is a Bun project, and Bun's debugger speaks WebKit's inspector protocol, which Clew's JavaScript debugger does not: the file is debugged under Node.js, where Bun's own APIs (Bun.serve, Bun.file) are missing. Run runs it with Bun.";
+
+const NO_DEBUG_INFO_NOTICE: &str = "This program was built without debug information, so breakpoints won't bind and variables can't be read. Build it for debugging (CMake: -DCMAKE_BUILD_TYPE=Debug; a compiler: -g), then debug it again.";
+
 const ZIG_BACKEND_NOTICE: &str = "This program's debug information comes from Zig's built-in code generator (the default for Debug builds on x86-64), and lldb can't read variables from it. Breakpoints and stepping work, but no variables show. Build it with -fllvm (or .use_llvm = true in build.zig) to see them.";
 
 /// Whether the test file at `path` runs its own tests when run as a script
@@ -699,7 +852,7 @@ fn is_zig_source(program: &str) -> bool {
 
 /// The `zig` compiler: the one chosen for the project (Settings →
 /// Languages), else the PATH's.
-fn zig_for(choices: &clew_protocol::LanguageChoices) -> Result<PathBuf, String> {
+pub(crate) fn zig_for(choices: &clew_protocol::LanguageChoices) -> Result<PathBuf, String> {
     match choices.zig.as_deref().filter(|z| !z.trim().is_empty()) {
         Some(chosen) => store::find_program(chosen)
             .map_err(|why| format!("the Zig toolchain you chose cannot be run: {why}")),
@@ -713,9 +866,33 @@ fn zig_for(choices: &clew_protocol::LanguageChoices) -> Result<PathBuf, String> 
 /// a Zig built without LLVM builds it its own way. The build and Zig's cache
 /// for it go in Clew's data directory, not the project.
 fn build_zig(zig: &Path, source: &Path, cwd: &Path) -> Result<PathBuf, String> {
+    build_zig_as(zig, source, cwd, None)
+}
+
+/// Build `source`'s tests for a session as [`build_zig`] builds a program:
+/// `zig test`, built and not run (`--test-no-exec`), keeping the tests
+/// `filter` names (`--test-filter`). The binary runs them as `zig test`
+/// would.
+pub(crate) fn build_zig_test(
+    zig: &Path,
+    source: &Path,
+    filter: Option<&str>,
+    cwd: &Path,
+) -> Result<PathBuf, String> {
+    build_zig_as(zig, source, cwd, Some(filter))
+}
+
+/// [`build_zig`], or with `test` its tests (and the filter for them).
+fn build_zig_as(
+    zig: &Path,
+    source: &Path,
+    cwd: &Path,
+    test: Option<Option<&str>>,
+) -> Result<PathBuf, String> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     source.hash(&mut hasher);
+    test.hash(&mut hasher);
     let out = store::data_root()
         .ok_or("no data directory to build the Zig program in")?
         .join("debug-builds")
@@ -732,7 +909,17 @@ fn build_zig(zig: &Path, source: &Path, cwd: &Path) -> Result<PathBuf, String> {
     });
     let build = |llvm: bool| {
         let mut cmd = crate::spawn::command(zig);
-        cmd.args(["build-exe", "-O", "Debug"]);
+        match test {
+            None => {
+                cmd.args(["build-exe", "-O", "Debug"]);
+            }
+            Some(filter) => {
+                cmd.args(["test", "-O", "Debug", "--test-no-exec"]);
+                if let Some(filter) = filter {
+                    cmd.arg("--test-filter").arg(filter);
+                }
+            }
+        }
         if llvm {
             cmd.arg("-fllvm");
         }
@@ -748,6 +935,14 @@ fn build_zig(zig: &Path, source: &Path, cwd: &Path) -> Result<PathBuf, String> {
     if !built.status.success() && said(&built).contains("LLVM") {
         built = build(false)?;
     }
+    // A file of a `build.zig` project that does not build alone — it
+    // imports a module the build declares, or a dependency, or links C the
+    // build adds — is built by the project's own build.
+    if !built.status.success()
+        && let Some(project) = zig_project_of(source)
+    {
+        return build_zig_project(zig, &project, source, test);
+    }
     if !built.status.success() {
         let said = said(&built);
         let tail: Vec<&str> = said.lines().rev().take(40).collect();
@@ -761,10 +956,351 @@ fn build_zig(zig: &Path, source: &Path, cwd: &Path) -> Result<PathBuf, String> {
     Ok(binary)
 }
 
+/// The folder of the `build.zig` the Zig file `source` is built by: the
+/// nearest above it.
+fn zig_project_of(source: &Path) -> Option<PathBuf> {
+    source
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.join("build.zig").is_file())
+        .map(Path::to_path_buf)
+}
+
+/// The build Clew runs a `build.zig` project's program or tests through:
+/// the project as a dependency (`b.dependency`), so its `build.zig` runs as
+/// it is, untouched, with its own defaults (the wrapper declares none of its
+/// options); every compile step it makes is set to build through LLVM
+/// (`use_llvm`), whose debug information lldb reads — `zig build` has no
+/// flag for it, and Zig's own code generator, its Debug default on x86-64,
+/// leaves lldb no variables. What is built for `-Dclew-file` (the file, from
+/// the project's folder), Debug and not run, and installed as
+/// `bin/clew-debug`:
+///
+/// - the project's program (with `-Dclew-kind=test`, its test binary) whose
+///   root is that file;
+/// - else one made from the project's module rooted at that file;
+/// - else one rooted at the file itself, with the imports, target and C
+///   settings of the project's module that holds it (the nearest root
+///   folder above it): a file of a module sees that module's imports.
+///
+/// Tests keep the ones `-Dclew-filter` names. Paths are compared as text
+/// from the project's folder, so the wrapper needs nothing of the file
+/// system's API, which Zig 0.16 changed; it builds with Zig 0.14 to 0.17.
+const ZIG_WRAPPER_BUILD: &str = r#"const std = @import("std");
+const Compile = std.Build.Step.Compile;
+const Module = std.Build.Module;
+
+pub fn build(b: *std.Build) void {
+    const file = b.option([]const u8, "clew-file", "the file, from the project's folder") orelse return;
+    const root = b.option([]const u8, "clew-root", "the project's folder") orelse "";
+    const kind = b.option([]const u8, "clew-kind", "exe or test") orelse "exe";
+    const filter = b.option([]const u8, "clew-filter", "the tests to keep");
+    const dep = b.dependency("project", .{});
+    var search: Search = .{
+        .b = b,
+        .project = dep.builder,
+        .file = normal(b.allocator, file),
+        .root = root,
+        .tests = std.mem.eql(u8, kind, "test"),
+    };
+    var it = dep.builder.top_level_steps.iterator();
+    while (it.next()) |entry| search.step(&entry.value_ptr.*.step);
+    const compile = search.compile orelse made: {
+        const module = search.module orelse if (search.holder) |holder| search.moduleFor(holder) else {
+            std.debug.print("no module of the project's build.zig holds {s}\n", .{file});
+            std.process.exit(3);
+        };
+        const made = if (search.tests)
+            b.addTest(.{ .root_module = module })
+        else
+            b.addExecutable(.{ .name = "clew-debug", .root_module = module });
+        break :made made;
+    };
+    compile.use_llvm = true;
+    compile.root_module.optimize = .Debug;
+    if (filter) |f| compile.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("out of memory");
+    const install = b.addInstallArtifact(compile, .{ .dest_sub_path = "clew-debug" });
+    b.getInstallStep().dependOn(&install.step);
+}
+
+const Search = struct {
+    b: *std.Build,
+    project: *std.Build,
+    file: []const u8,
+    root: []const u8,
+    tests: bool,
+    compile: ?*Compile = null,
+    module: ?*Module = null,
+    holder: ?*Module = null,
+    holder_depth: usize = 0,
+    steps: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .{},
+    modules: std.AutoHashMapUnmanaged(*Module, void) = .{},
+
+    fn step(s: *Search, st: *std.Build.Step) void {
+        if (s.steps.contains(st)) return;
+        s.steps.put(s.b.allocator, st, {}) catch return;
+        if (st.cast(Compile)) |c| {
+            c.use_llvm = true;
+            const wanted = if (s.tests) c.kind == .@"test" else c.kind == .exe;
+            if (wanted and s.compile == null) {
+                if (s.path(c.root_module.root_source_file)) |p| {
+                    if (std.mem.eql(u8, p, s.file)) s.compile = c;
+                }
+            }
+            s.walk(c.root_module);
+        }
+        for (st.dependencies.items) |d| s.step(d);
+    }
+
+    fn walk(s: *Search, m: *Module) void {
+        if (s.modules.contains(m)) return;
+        s.modules.put(s.b.allocator, m, {}) catch return;
+        if (s.path(m.root_source_file)) |p| {
+            if (std.mem.eql(u8, p, s.file)) {
+                if (s.module == null) s.module = m;
+            } else {
+                const dir = if (std.mem.lastIndexOfScalar(u8, p, '/')) |i| p[0..i] else "";
+                const inside = dir.len == 0 or (s.file.len > dir.len and
+                    std.mem.startsWith(u8, s.file, dir) and s.file[dir.len] == '/');
+                const depth = if (dir.len == 0) 1 else dir.len + 2;
+                if (inside and depth > s.holder_depth) {
+                    s.holder = m;
+                    s.holder_depth = depth;
+                }
+            }
+        }
+        var imports = m.import_table.iterator();
+        while (imports.next()) |entry| s.walk(entry.value_ptr.*);
+    }
+
+    /// A root source file of the project's, from its folder.
+    fn path(s: *Search, lazy: ?std.Build.LazyPath) ?[]const u8 {
+        const l = lazy orelse return null;
+        switch (l) {
+            .src_path => |sp| if (sp.owner == s.project) return normal(s.b.allocator, sp.sub_path),
+            .cwd_relative => |p| if (s.root.len > 0 and p.len > s.root.len and
+                std.mem.startsWith(u8, p, s.root) and p[s.root.len] == '/')
+                return normal(s.b.allocator, p[s.root.len + 1 ..]),
+            else => {},
+        }
+        return null;
+    }
+
+    fn moduleFor(s: *Search, holder: *Module) *Module {
+        const m = s.b.createModule(.{
+            .root_source_file = s.project.path(s.file),
+            .target = holder.resolved_target orelse s.b.graph.host,
+            .optimize = .Debug,
+            .link_libc = holder.link_libc,
+            .link_libcpp = holder.link_libcpp,
+        });
+        var imports = holder.import_table.iterator();
+        while (imports.next()) |entry| m.addImport(entry.key_ptr.*, entry.value_ptr.*);
+        const a = s.b.allocator;
+        m.link_objects.appendSlice(a, holder.link_objects.items) catch @panic("out of memory");
+        m.include_dirs.appendSlice(a, holder.include_dirs.items) catch @panic("out of memory");
+        m.c_macros.appendSlice(a, holder.c_macros.items) catch @panic("out of memory");
+        m.lib_paths.appendSlice(a, holder.lib_paths.items) catch @panic("out of memory");
+        m.rpaths.appendSlice(a, holder.rpaths.items) catch @panic("out of memory");
+        return m;
+    }
+};
+
+/// `./src//main.zig` as `src/main.zig`.
+fn normal(a: std.mem.Allocator, p: []const u8) []const u8 {
+    var parts: [128][]const u8 = undefined;
+    var n: usize = 0;
+    var it = std.mem.tokenizeAny(u8, p, "/\\");
+    while (it.next()) |part| {
+        if (std.mem.eql(u8, part, ".")) continue;
+        if (std.mem.eql(u8, part, "..")) {
+            if (n > 0) n -= 1;
+            continue;
+        }
+        if (n == parts.len) return p;
+        parts[n] = part;
+        n += 1;
+    }
+    return std.mem.join(a, "/", parts[0..n]) catch p;
+}
+"#;
+
+/// The wrapper's package name, and the fingerprint Zig (0.14 and later)
+/// asks of it: CRC-32 of the name above an id of its own.
+const ZIG_WRAPPER_NAME: &str = "clew_debug";
+const ZIG_WRAPPER_FINGERPRINT: &str = "0x8596ef575fe11909";
+
+/// `to` from `from` (both absolute): `../../work/shop`.
+fn relative_path(from: &Path, to: &Path) -> PathBuf {
+    let from: Vec<_> = from.components().collect();
+    let to: Vec<_> = to.components().collect();
+    let common = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let mut out = PathBuf::new();
+    for _ in common..from.len() {
+        out.push("..");
+    }
+    for part in &to[common..] {
+        out.push(part.as_os_str());
+    }
+    out
+}
+
+/// The manifest of the wrapper build in `dir`: the project at `project` its
+/// one dependency, by a relative path as Zig requires. Zig 0.14 and later
+/// name a package with an enum literal and a fingerprint; earlier ones with
+/// a string.
+fn zig_wrapper_manifest(dir: &Path, project: &Path, zig_version: &str) -> String {
+    let path = relative_path(dir, project)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let mut parts = zig_version.trim().split(['.', '-']);
+    let major: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let minor: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let named = match (major, minor) {
+        (0, m) if m < 14 => format!(".name = \"{ZIG_WRAPPER_NAME}\","),
+        _ => format!(".name = .{ZIG_WRAPPER_NAME},\n    .fingerprint = {ZIG_WRAPPER_FINGERPRINT},"),
+    };
+    format!(
+        ".{{\n    {named}\n    .version = \"0.0.0\",\n    .dependencies = .{{ .project = .{{ .path = \"{path}\" }} }},\n    .paths = .{{\"\"}},\n}}\n"
+    )
+}
+
+/// Build the program (or tests) of `source`, a file of the `build.zig`
+/// project at `project`, through [`ZIG_WRAPPER_BUILD`]: in Clew's data
+/// directory, the project untouched.
+fn build_zig_project(
+    zig: &Path,
+    project: &Path,
+    source: &Path,
+    test: Option<Option<&str>>,
+) -> Result<PathBuf, String> {
+    use std::hash::{Hash, Hasher};
+    let project = project
+        .canonicalize()
+        .unwrap_or_else(|_| project.to_path_buf());
+    let source = source
+        .canonicalize()
+        .unwrap_or_else(|_| source.to_path_buf());
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    project.hash(&mut hasher);
+    let dir = store::data_root()
+        .ok_or("no data directory to build the Zig program in")?
+        .join("debug-builds")
+        .join("zig-project")
+        .join(format!("{:016x}", hasher.finish()));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    // Zig takes the dependency's path relative to the wrapper: both real
+    // paths, so a link on the way does not throw it off.
+    let dir = dir.canonicalize().unwrap_or(dir);
+    let mut version = crate::spawn::command(zig);
+    version.arg("version");
+    let version = store::run_bounded(version, Duration::from_secs(30))
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let write = |name: &str, text: &str| {
+        std::fs::write(dir.join(name), text)
+            .map_err(|e| format!("cannot write {}: {e}", dir.join(name).display()))
+    };
+    write("build.zig", ZIG_WRAPPER_BUILD)?;
+    write(
+        "build.zig.zon",
+        &zig_wrapper_manifest(&dir, &project, &version),
+    )?;
+    let from_project = source
+        .strip_prefix(&project)
+        .map_err(|_| {
+            format!(
+                "zig could not build {} by its project's build.zig:\n{}",
+                source.display(),
+                project.display()
+            )
+        })?
+        .to_string_lossy()
+        .replace('\\', "/");
+    let prefix = dir.join("out");
+    let binary = prefix.join("bin").join(match cfg!(windows) {
+        true => "clew-debug.exe",
+        false => "clew-debug",
+    });
+    let _ = std::fs::remove_file(&binary);
+    let mut cmd = crate::spawn::command(zig);
+    cmd.arg("build")
+        .arg(format!("-Dclew-file={from_project}"))
+        .arg(format!("-Dclew-root={}", project.display()))
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--cache-dir")
+        .arg(dir.join("cache"))
+        .current_dir(&dir);
+    match test {
+        None => {
+            cmd.arg("-Dclew-kind=exe");
+        }
+        Some(filter) => {
+            cmd.arg("-Dclew-kind=test");
+            if let Some(filter) = filter {
+                cmd.arg(format!("-Dclew-filter={filter}"));
+            }
+        }
+    }
+    let built = store::run_bounded(cmd, ZIG_BUILD_TIMEOUT)?;
+    if !built.status.success() || !binary.is_file() {
+        let said = String::from_utf8_lossy(&built.stderr);
+        let tail: Vec<&str> = said.lines().rev().take(40).collect();
+        let tail: Vec<&str> = tail.into_iter().rev().collect();
+        return Err(format!(
+            "zig could not build {} by its project's build.zig:\n{}",
+            source.display(),
+            tail.join("\n")
+        ));
+    }
+    Ok(binary)
+}
+
 /// The language DWARF names for an ELF binary's first compile unit
 /// (`DW_AT_language`), if it has one this can read: 64-bit little-endian
 /// ELF, DWARF 2 to 5, sections not compressed.
 fn dwarf_language(binary: &Path) -> Option<u16> {
+    let (mut file, sections) = elf_sections(binary)?;
+    let find = |wanted: &[u8]| {
+        sections
+            .iter()
+            // SHF_COMPRESSED: not read here.
+            .find(|(name, flags, ..)| name == wanted && flags & 0x800 == 0)
+            .map(|(_, _, offset, size)| (*offset, *size))
+    };
+    let (info_at, info_size) = find(b".debug_info")?;
+    let (abbrev_at, abbrev_size) = find(b".debug_abbrev")?;
+    let info = read_at(&mut file, info_at, info_size, 1 << 16)?;
+    let abbrev = read_at(&mut file, abbrev_at, abbrev_size, 16 << 20)?;
+    first_unit_language(&info, &abbrev)
+}
+
+/// Whether an ELF program carries debug information — in itself, or in a
+/// file it names (`.gnu_debuglink`); none when it is not one this reads.
+fn has_debug_info(binary: &Path) -> Option<bool> {
+    let (_, sections) = elf_sections(binary)?;
+    Some(sections.iter().any(|(name, ..)| {
+        matches!(
+            name.as_slice(),
+            b".debug_info" | b".zdebug_info" | b".gnu_debuglink" | b".gnu_debugaltlink"
+        )
+    }))
+}
+
+/// `size` bytes of `file` from `offset`, at most `cap`.
+fn read_at(file: &mut std::fs::File, offset: u64, size: u64, cap: u64) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut bytes = vec![0u8; size.min(cap) as usize];
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    file.read_exact(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// An ELF file's sections — 64-bit, little-endian — each one's name,
+/// flags, file offset and size, with the file open to read them.
+#[allow(clippy::type_complexity)]
+fn elf_sections(binary: &Path) -> Option<(std::fs::File, Vec<(Vec<u8>, u64, u64, u64)>)> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(binary).ok()?;
     let mut head = [0u8; 64];
@@ -801,35 +1337,16 @@ fn dwarf_language(binary: &Path) -> Option<u16> {
             u64_at(&table, at + 0x20)?,
         ))
     };
-    let mut read = |offset: u64, size: u64, cap: u64| -> Option<Vec<u8>> {
-        let mut bytes = vec![0u8; size.min(cap) as usize];
-        file.seek(SeekFrom::Start(offset)).ok()?;
-        file.read_exact(&mut bytes).ok()?;
-        Some(bytes)
-    };
     let (_, _, names_at, names_size) = section(shstrndx)?;
-    let names = read(names_at, names_size, 1 << 20)?;
-    let mut info = None;
-    let mut abbrev = None;
+    let names = read_at(&mut file, names_at, names_size, 1 << 20)?;
+    let mut sections = Vec::with_capacity(shnum);
     for i in 0..shnum {
         let (name, flags, offset, size) = section(i)?;
         let name = names.get(name as usize..)?;
-        let name = &name[..name.iter().position(|b| *b == 0)?];
-        // SHF_COMPRESSED: not read here.
-        if flags & 0x800 != 0 {
-            continue;
-        }
-        match name {
-            b".debug_info" => info = Some((offset, size)),
-            b".debug_abbrev" => abbrev = Some((offset, size)),
-            _ => {}
-        }
+        let name = name[..name.iter().position(|b| *b == 0)?].to_vec();
+        sections.push((name, flags, offset, size));
     }
-    let (info_at, info_size) = info?;
-    let (abbrev_at, abbrev_size) = abbrev?;
-    let info = read(info_at, info_size, 1 << 16)?;
-    let abbrev = read(abbrev_at, abbrev_size, 16 << 20)?;
-    first_unit_language(&info, &abbrev)
+    Some((file, sections))
 }
 
 /// The `DW_AT_language` of the first compile unit in `info` (a
@@ -1369,6 +1886,105 @@ fn src_layout(root: &Path) -> Option<PathBuf> {
 /// thousands is no Python layout, and the look happens before each run.
 const MAX_SRC_ENTRIES: usize = 512;
 
+/// The Flutter package `file` is in: the nearest `pubspec.yaml` above it
+/// that depends on Flutter's SDK.
+fn flutter_app(root: &Path, file: &Path) -> Option<PathBuf> {
+    let mut dir = file.parent()?.to_path_buf();
+    loop {
+        if let Some(pubspec) = crate::statefile::read_capped(&dir.join("pubspec.yaml"), 1 << 20) {
+            return pubspec.contains("sdk: flutter").then_some(dir);
+        }
+        if dir == root || !dir.pop() || !dir.starts_with(root) {
+            return None;
+        }
+    }
+}
+
+/// The `flutter` beside a Flutter SDK's `dart` (`flutter/bin/dart`).
+fn flutter_beside(dart: &Path) -> Option<PathBuf> {
+    let flutter = dart.with_file_name(if cfg!(windows) {
+        "flutter.bat"
+    } else {
+        "flutter"
+    });
+    flutter.is_file().then_some(flutter)
+}
+
+/// The device a Flutter app runs on, of `flutter devices`': this
+/// computer's own desktop where the app has that platform, else the web
+/// where it has that, else the first there is. More than one device made
+/// `flutter run` ask which, and no one answered.
+fn flutter_device(flutter: &Path, package: &Path) -> Result<String, String> {
+    let mut cmd = crate::spawn::command(flutter);
+    cmd.args(["devices", "--machine"]).current_dir(package);
+    let out = store::run_bounded(cmd, std::time::Duration::from_secs(120))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let listed: serde_json::Value = text
+        .find('[')
+        .and_then(|at| serde_json::from_str(&text[at..]).ok())
+        .unwrap_or(serde_json::Value::Null);
+    let devices: Vec<(String, String)> = listed
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["isSupported"].as_bool() != Some(false))
+        .filter_map(|d| {
+            Some((
+                d["id"].as_str()?.to_string(),
+                d["targetPlatform"].as_str().unwrap_or("").to_string(),
+            ))
+        })
+        .collect();
+    match pick_flutter_device(&devices, |platform| package.join(platform).is_dir()) {
+        Some(device) => Ok(device),
+        None => Err("Flutter found no device to run this app on.".to_string()),
+    }
+}
+
+/// [`flutter_device`]'s choice among `devices` (id, target platform), by
+/// the platforms the app `has` a folder for.
+fn pick_flutter_device(devices: &[(String, String)], has: impl Fn(&str) -> bool) -> Option<String> {
+    let desktop = if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(windows) {
+        "windows"
+    } else {
+        "linux"
+    };
+    let own = devices
+        .iter()
+        .find(|(id, _)| id == desktop)
+        .filter(|_| has(desktop));
+    let web = devices
+        .iter()
+        .find(|(_, platform)| platform.starts_with("web"))
+        .filter(|_| has("web"));
+    own.or(web).or(devices.first()).map(|(id, _)| id.clone())
+}
+
+/// Flutter's DAP adapter for an app (`flutter debug_adapter` over stdio),
+/// run on `device` from its package.
+fn flutter_spec(
+    command: PathBuf,
+    program: &str,
+    args: &[String],
+    package: &Path,
+    device: &str,
+) -> AdapterSpec {
+    AdapterSpec {
+        command,
+        args: vec!["debug_adapter".into()],
+        launch: json!({
+            "request": "launch",
+            "program": program,
+            "args": args,
+            "cwd": package.to_string_lossy(),
+            "toolArgs": ["-d", device],
+        }),
+        transport: AdapterTransport::Stdio,
+    }
+}
+
 /// Dart's SDK ships a DAP adapter: `dart debug_adapter` over stdio.
 fn dart_spec(command: PathBuf, program: &str, args: &[String], cwd: &Path) -> AdapterSpec {
     AdapterSpec {
@@ -1405,6 +2021,11 @@ fn go_spec(
         // The program's output as DAP output, not on delve's own stdout —
         // which no one reads (and, remotely, which is on another host).
         "outputMode": "remote",
+        // The binary Delve builds, in the temporary folder: by default it
+        // was `__debug_bin…` in the project's folder, in its file tree for
+        // as long as the session ran. Delve deletes it when the session
+        // ends.
+        "output": go_debug_binary().to_string_lossy(),
     });
     if let Some(tags) = tags {
         launch["buildFlags"] = json!(tags);
@@ -1417,13 +2038,176 @@ fn go_spec(
     }
 }
 
+/// Where Delve builds a session's program: a name of its own in the
+/// temporary folder.
+fn go_debug_binary() -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let name = format!("clew-go-debug-{}-{n}", std::process::id());
+    std::env::temp_dir().join(match cfg!(windows) {
+        true => format!("{name}.exe"),
+        false => name,
+    })
+}
+
 /// vscode-js-debug for JS/TS: `node dapDebugServer.js <port> <host>` listens
 /// on TCP — port 0, announced as `Debug server listening at <addr>`. It is
 /// provisioned under clew's data dir; until it is, this is a
 /// [`Resolution::NeedsInstall`].
+///
+/// A program that is a JavaScript or TypeScript file runs under Node — a
+/// TypeScript one with its types stripped, as Run runs it; any other (a
+/// test runner the project installed, `node_modules/.bin/vitest`) is run
+/// as it is, js-debug attaching to the Node processes it starts.
+/// A Deno project's script under vscode-js-debug: Deno runs it with its V8
+/// inspector waiting on a free local port (`--inspect-wait`), as Deno's
+/// own guide has VS Code do it, and js-debug attaches there.
+fn deno_with(node: PathBuf, deno: &Path, program: &str, args: &[String], cwd: &Path) -> Resolution {
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .unwrap_or(9229);
+    let Resolution::Ready(mut spec) = node_with(node, program, args, cwd) else {
+        return Resolution::NeedsInstall(AdapterInstall::JsDebug);
+    };
+    spec.launch = json!({
+        "type": "pwa-node",
+        "request": "launch",
+        "program": program,
+        "args": args,
+        "cwd": cwd.to_string_lossy(),
+        "runtimeExecutable": deno.to_string_lossy(),
+        "runtimeArgs": ["run", format!("--inspect-wait=127.0.0.1:{port}"), "--allow-all"],
+        "attachSimplePort": port,
+        "console": "internalConsole",
+    });
+    Resolution::Ready(spec)
+}
+
+/// The browser a page with no launch file is debugged in, as js-debug
+/// names it, and its program where Clew found it: Chrome (or Chromium)
+/// where it is installed, else Edge where that is — every Windows has it,
+/// and a Linux desktop may have it alone.
+pub fn page_browser() -> (&'static str, Option<PathBuf>) {
+    let on_path = |names: &[&str]| {
+        names
+            .iter()
+            .find_map(|n| crate::lsp::store::find_on_path(n))
+    };
+    let installed = |paths: Vec<PathBuf>| paths.into_iter().find(|p| p.exists());
+    let program_dirs = || -> Vec<PathBuf> {
+        ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .map(PathBuf::from)
+            .collect()
+    };
+    let chrome = std::env::var_os("CHROME_PATH").is_some()
+        || on_path(&[
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium",
+            "chromium-browser",
+        ])
+        .is_some()
+        || match () {
+            _ if cfg!(target_os = "macos") => installed(vec![
+                "/Applications/Google Chrome.app".into(),
+                "/Applications/Chromium.app".into(),
+            ]),
+            _ if cfg!(windows) => installed(
+                program_dirs()
+                    .iter()
+                    .map(|d| d.join("Google/Chrome/Application/chrome.exe"))
+                    .collect(),
+            ),
+            _ => None,
+        }
+        .is_some();
+    if chrome {
+        return ("pwa-chrome", None);
+    }
+    // On Linux js-debug is given the program it would look for; elsewhere
+    // it finds Edge where Edge installs itself.
+    if let Some(edge) = on_path(&["microsoft-edge", "microsoft-edge-stable", "msedge"])
+        .or_else(|| installed(vec!["/opt/microsoft/msedge/msedge".into()]))
+    {
+        return ("pwa-msedge", cfg!(target_os = "linux").then_some(edge));
+    }
+    let edge = match () {
+        _ if cfg!(target_os = "macos") => {
+            installed(vec!["/Applications/Microsoft Edge.app".into()])
+        }
+        _ if cfg!(windows) => installed(
+            program_dirs()
+                .iter()
+                .map(|d| d.join("Microsoft/Edge/Application/msedge.exe"))
+                .collect(),
+        ),
+        _ => None,
+    };
+    match edge {
+        Some(_) => ("pwa-msedge", None),
+        None => ("pwa-chrome", None),
+    }
+}
+
+/// A page debugged in a browser under vscode-js-debug: `url` opened in
+/// Chrome (a launch file's `"type": "msedge"` opens Edge, and its own
+/// fields — `webRoot`, `runtimeExecutable`, `userDataDir`… — are its), the
+/// project's folder its web root, so the source maps the dev server sends
+/// lead breakpoints in its `.tsx` and `.vue` files to the code the page
+/// runs.
+fn browser_with(node: PathBuf, url: &str, cwd: &Path) -> Resolution {
+    let Resolution::Ready(mut spec) = node_with(node, url, &[], cwd) else {
+        return Resolution::NeedsInstall(AdapterInstall::JsDebug);
+    };
+    spec.launch = json!({
+        "type": "pwa-chrome",
+        "request": "launch",
+        "url": url,
+        "webRoot": cwd.to_string_lossy(),
+    });
+    Resolution::Ready(spec)
+}
+
 fn node_with(node: PathBuf, program: &str, args: &[String], cwd: &Path) -> Resolution {
     let Some(server) = js_debug_server() else {
         return Resolution::NeedsInstall(AdapterInstall::JsDebug);
+    };
+    let ext = Path::new(program)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let launch = match ext.as_str() {
+        "js" | "mjs" | "cjs" | "jsx" => json!({
+            "type": "pwa-node",
+            "request": "launch",
+            "program": program,
+            "args": args,
+            "cwd": cwd.to_string_lossy(),
+            "console": "internalConsole",
+        }),
+        "ts" | "mts" | "cts" | "tsx" => json!({
+            "type": "pwa-node",
+            "request": "launch",
+            "program": program,
+            "args": args,
+            "runtimeArgs": ["--experimental-strip-types"],
+            "cwd": cwd.to_string_lossy(),
+            "console": "internalConsole",
+        }),
+        _ => json!({
+            "type": "pwa-node",
+            "request": "launch",
+            "runtimeExecutable": program,
+            "runtimeArgs": args,
+            "cwd": cwd.to_string_lossy(),
+            "console": "internalConsole",
+            "autoAttachChildProcesses": true,
+        }),
     };
     Resolution::Ready(AdapterSpec {
         command: node,
@@ -1432,14 +2216,7 @@ fn node_with(node: PathBuf, program: &str, args: &[String], cwd: &Path) -> Resol
             "0".into(),
             "127.0.0.1".into(),
         ],
-        launch: json!({
-            "type": "pwa-node",
-            "request": "launch",
-            "program": program,
-            "args": args,
-            "cwd": cwd.to_string_lossy(),
-            "console": "internalConsole",
-        }),
+        launch,
         transport: AdapterTransport::Tcp,
     })
 }
@@ -1555,6 +2332,43 @@ fn pytest_command(python: &Path, via: &PyInstaller) -> Command {
     cmd.args(args);
     neutral(&mut cmd);
     cmd
+}
+
+/// `pm install` in `dir`, with the tools' `PATH` (the Node a package
+/// manager runs on): a project's dependencies, as its package manager
+/// installs them.
+fn install_js_dependencies(pm: &Path, dir: &Path, cancel: &AtomicBool) -> Result<(), String> {
+    let mut cmd = crate::spawn::command(pm);
+    cmd.arg("install").current_dir(dir);
+    if let Some(path) = crate::linerpc::spawn_path() {
+        cmd.env("PATH", path);
+    }
+    let out = store::run_bounded_cancellable(cmd, PIP_TIMEOUT, cancel)?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    let last = said
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("it ended with an error");
+    let name = pm.file_stem().map_or_else(
+        || pm.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    Err(format!("{name} install failed: {last}"))
+}
+
+/// The install of `file`'s project's dependencies, when they are not
+/// there ([`crate::jsrun::missing_dependencies`]) and its package manager
+/// is found.
+pub fn js_dependencies(root: &Path, file: &Path) -> Option<AdapterInstall> {
+    let dir = crate::jsrun::missing_dependencies(root, file)?;
+    let name = crate::jsrun::package_manager(root, &dir);
+    let pm = store::find_on_path_unresolved(name)?;
+    Some(AdapterInstall::JsDependencies { pm, dir })
 }
 
 fn install_pytest(python: &Path, via: &PyInstaller, cancel: &AtomicBool) -> Result<(), String> {
@@ -1717,12 +2531,6 @@ pub fn resolve_stdio_in(
     choices: &clew_protocol::LanguageChoices,
     bridge: Option<&Path>,
 ) -> Result<StdioAdapter, String> {
-    let tcp_refusal = || {
-        format!(
-            "the {lang} debug adapter speaks DAP over a TCP port on this host, \
-             which a remote client cannot reach"
-        )
-    };
     if lang == "node" {
         let server = bridge.ok_or_else(|| {
             "Node is debugged on a remote host by clew-server's own adapter, \
@@ -1748,22 +2556,66 @@ pub fn resolve_stdio_in(
             launch: spec.launch.to_string(),
         });
     }
+    stdio_adapter(lang, program, args, root, cwd, choices, bridge, None)
+}
+
+/// The debugger a test or program of a project on this host is debugged
+/// under, as [`resolve_stdio_in`] starts one for a remote client: its
+/// language's ([`crate::langtests::DebugTest::adapter`]), given what
+/// Debug Test or Debug worked out for it ([`set_up_for_test`]) before a
+/// TCP adapter is put behind `bridge` — its own command line, not the
+/// bridge's, is the one that test set-up changes.
+pub fn resolve_stdio_for(
+    test: &crate::langtests::DebugTest,
+    root: &Path,
+    choices: &clew_protocol::LanguageChoices,
+    bridge: Option<&Path>,
+) -> Result<StdioAdapter, String> {
+    stdio_adapter(
+        test.adapter,
+        &test.program.to_string_lossy(),
+        &test.args,
+        root,
+        &test.cwd,
+        choices,
+        bridge,
+        Some(test),
+    )
+}
+
+/// [`resolve_stdio_in`], and [`resolve_stdio_for`] given its `test`.
+#[allow(clippy::too_many_arguments)]
+fn stdio_adapter(
+    lang: &str,
+    program: &str,
+    args: &[String],
+    root: &Path,
+    cwd: &Path,
+    choices: &clew_protocol::LanguageChoices,
+    bridge: Option<&Path>,
+    test: Option<&crate::langtests::DebugTest>,
+) -> Result<StdioAdapter, String> {
+    let tcp_refusal = || {
+        format!(
+            "the {lang} debug adapter speaks DAP over a TCP port on this host, \
+             which a remote client cannot reach"
+        )
+    };
     match resolve(lang, program, args, root, cwd, choices, bridge)
         .map_err(|e| format!("on the remote host: {e}"))?
     {
-        Resolution::Ready(spec) => match (spec.transport, bridge) {
-            (AdapterTransport::Stdio, _) => Ok(StdioAdapter {
-                command: spec.command,
-                args: spec.args,
-                launch: spec.launch.to_string(),
-            }),
-            (transport, Some(bridge)) => Ok(StdioAdapter {
-                command: bridge.to_path_buf(),
-                args: bridge_args(transport, &spec.command, &spec.args),
-                launch: spec.launch.to_string(),
-            }),
-            (_, None) => Err(tcp_refusal()),
-        },
+        Resolution::Ready(mut spec) => {
+            if let Some(test) = test {
+                set_up_for_test(
+                    test,
+                    &mut spec.command,
+                    &mut spec.args,
+                    &mut spec.launch,
+                    bridge,
+                );
+            }
+            stdio_of(spec, bridge).ok_or_else(tcp_refusal)
+        }
         Resolution::NeedsInstall(AdapterInstall::Debugpy) => Err(
             "debugpy is not installed on the remote host. Install it there \
              (python3 -m pip install debugpy, or uv pip install debugpy)"
@@ -1779,6 +2631,24 @@ pub fn resolve_stdio_in(
             install.name(),
             install.describe()
         )),
+    }
+}
+
+/// An adapter as it is run over stdio: itself, when it speaks DAP there;
+/// a TCP one behind clew-server's `bridge` (`None` with no bridge).
+fn stdio_of(spec: AdapterSpec, bridge: Option<&Path>) -> Option<StdioAdapter> {
+    match (spec.transport, bridge) {
+        (AdapterTransport::Stdio, _) => Some(StdioAdapter {
+            command: spec.command,
+            args: spec.args,
+            launch: spec.launch.to_string(),
+        }),
+        (transport, Some(bridge)) => Some(StdioAdapter {
+            command: bridge.to_path_buf(),
+            args: bridge_args(transport, &spec.command, &spec.args),
+            launch: spec.launch.to_string(),
+        }),
+        (_, None) => None,
     }
 }
 
@@ -2071,10 +2941,224 @@ mod tests {
         std::fs::write(dir.join("cut"), &whole[..whole.len() - 70]).unwrap();
         assert_eq!(dwarf_language(&dir.join("cut")), None);
         assert_eq!(dwarf_language(&dir.join("missing")), None);
+        // Whether a program has debug information at all: a binary built
+        // without it has no `.debug_info`; what is not ELF says nothing.
+        assert_eq!(has_debug_info(&c), Some(true));
+        let mut stripped = whole.clone();
+        let at = stripped
+            .windows(11)
+            .position(|w| w == b".debug_info")
+            .unwrap();
+        stripped[at..at + 11].copy_from_slice(b".comment\0\0\0");
+        std::fs::write(dir.join("stripped"), &stripped).unwrap();
+        assert_eq!(has_debug_info(&dir.join("stripped")), Some(false));
+        assert_eq!(has_debug_info(&dir.join("script")), None);
         let (mut info, abbrev) = dwarf_unit(5, 0x27, 0x0b);
         info[12] = 9;
         assert_eq!(first_unit_language(&info, &abbrev), None);
         assert_eq!(first_unit_language(&info[..7], &abbrev), None);
+    }
+
+    /// A file of a `build.zig` project that does not build alone (it imports
+    /// a module the build declares) is built by the project's build, through
+    /// Clew's wrapper in its data directory: the project its dependency by a
+    /// relative path, the file named, an executable or the tests a filter
+    /// keeps; the binary installed as `clew-debug` is what is debugged, and
+    /// nothing is written into the project.
+    #[test]
+    #[cfg(unix)]
+    fn a_build_zig_projects_file_is_built_by_its_build_through_llvm() {
+        with_store("zig-project", |data| {
+            let dir = TempDir::new("debug-zig-project");
+            let bin = dir.join("bin");
+            script(&bin.join("lldb-dap"), "#!/bin/sh\n");
+            let (info, abbrev) = dwarf_unit(4, 0x0c, 0x05);
+            std::fs::write(dir.join("llvm.elf"), elf_with(&info, &abbrev)).unwrap();
+            let log = dir.join("zig.log");
+            script(
+                &bin.join("zig"),
+                &format!(
+                    "#!/bin/sh\ncase \"$1\" in\n  version) echo 0.15.2; exit 0 ;;\n  build-exe|test) echo \"error: no module named 'greet' available\" >&2; exit 1 ;;\nesac\necho \"$PWD $*\" >> '{log}'\nwhile [ $# -gt 0 ]; do [ \"$1\" = --prefix ] && prefix=\"$2\"; shift; done\n/bin/mkdir -p \"$prefix/bin\" && /bin/cp '{elf}' \"$prefix/bin/clew-debug\"\n",
+                    log = log.display(),
+                    elf = dir.join("llvm.elf").display()
+                ),
+            );
+            let _env = EnvVars::new().set("PATH", bin.as_os_str());
+            let project = dir.join("shop");
+            std::fs::create_dir_all(project.join("src")).unwrap();
+            std::fs::write(project.join("build.zig"), "// the project's\n").unwrap();
+            std::fs::write(
+                project.join("src/main.zig"),
+                "const greet = @import(\"greet\");\npub fn main() void {}\n",
+            )
+            .unwrap();
+            let spec = match resolve(
+                "native",
+                "src/main.zig",
+                &[],
+                &project,
+                &project,
+                &Default::default(),
+                None,
+            ) {
+                Ok(Resolution::Ready(spec)) => spec,
+                other => panic!("{other:?}"),
+            };
+            let built = PathBuf::from(spec.launch["program"].as_str().unwrap());
+            let wrapper = built.parent().unwrap().parent().unwrap().parent().unwrap();
+            assert!(
+                wrapper.starts_with(data.join("debug-builds/zig-project")),
+                "{built:?}"
+            );
+            assert_eq!(built.file_name().unwrap(), "clew-debug");
+            assert!(spec.launch.get(NOTICE).is_none(), "LLVM's: variables show");
+            let manifest = std::fs::read_to_string(wrapper.join("build.zig.zon")).unwrap();
+            let canonical = project.canonicalize().unwrap();
+            let relative = relative_path(&wrapper.canonicalize().unwrap(), &canonical);
+            assert!(
+                manifest.contains(&format!(".path = \"{}\"", relative.display()))
+                    && manifest.contains(".name = .clew_debug")
+                    && manifest.contains(ZIG_WRAPPER_FINGERPRINT),
+                "{manifest}"
+            );
+            assert!(wrapper.join(relative).join("build.zig").is_file());
+            assert_eq!(
+                std::fs::read_to_string(wrapper.join("build.zig")).unwrap(),
+                ZIG_WRAPPER_BUILD
+            );
+            let ran = std::fs::read_to_string(&log).unwrap();
+            let main = canonical.join("src/main.zig");
+            assert!(
+                ran.contains("-Dclew-file=src/main.zig")
+                    && ran.contains(&format!("-Dclew-root={}", canonical.display()))
+                    && ran.contains("-Dclew-kind=exe"),
+                "{ran}"
+            );
+            assert_eq!(
+                std::fs::read_dir(&project).unwrap().count(),
+                2,
+                "nothing written into the project"
+            );
+            // Its tests, by the filter.
+            let tests = build_zig_test(&bin.join("zig"), &main, Some("adds"), &project).unwrap();
+            assert!(tests.is_file());
+            let ran = std::fs::read_to_string(&log).unwrap();
+            assert!(
+                ran.contains("-Dclew-kind=test") && ran.contains("-Dclew-filter=adds"),
+                "{ran}"
+            );
+        });
+    }
+
+    /// The manifest names the wrapper as each Zig wants it, and the project
+    /// by a path relative to the wrapper.
+    #[test]
+    fn the_zig_wrapper_manifest_fits_its_zig() {
+        let dir = Path::new("/data/clew/debug-builds/zig-project/ab");
+        let project = Path::new("/home/me/shop");
+        let new = zig_wrapper_manifest(dir, project, "0.15.2\n");
+        assert!(
+            new.contains(".name = .clew_debug,")
+                && new.contains(".fingerprint = 0x8596ef575fe11909"),
+            "{new}"
+        );
+        assert!(
+            new.contains(".path = \"../../../../../home/me/shop\""),
+            "{new}"
+        );
+        let old = zig_wrapper_manifest(dir, project, "0.13.0");
+        assert!(
+            old.contains(".name = \"clew_debug\",") && !old.contains("fingerprint"),
+            "{old}"
+        );
+        assert_eq!(
+            relative_path(Path::new("/a/b/c"), Path::new("/a/x")),
+            PathBuf::from("../../x")
+        );
+    }
+
+    /// Live: a `build.zig` project whose program imports a module its build
+    /// declares, built by Zig and read by lldb — its variables there, as
+    /// Zig's own code generator leaves none: the program; a test of the
+    /// program's file, by its filter; and a test of a file that is no root
+    /// at all, built with the imports of the module that holds it. Needs
+    /// `zig` (0.14 to 0.17) and `lldb` on the PATH.
+    #[test]
+    #[ignore]
+    fn live_a_build_zig_projects_program_shows_its_variables() {
+        with_store("zig-project-live", |_| {
+            let dir = TempDir::new("debug-zig-live");
+            let project = dir.join("shop");
+            std::fs::create_dir_all(project.join("src")).unwrap();
+            std::fs::write(
+                project.join("build.zig"),
+                "const std = @import(\"std\");\npub fn build(b: *std.Build) void {\n    const target = b.standardTargetOptions(.{});\n    const optimize = b.standardOptimizeOption(.{});\n    const greet = b.createModule(.{ .root_source_file = b.path(\"src/greet.zig\") });\n    const exe = b.addExecutable(.{ .name = \"shop\", .root_module = b.createModule(.{ .root_source_file = b.path(\"src/main.zig\"), .target = target, .optimize = optimize, .imports = &.{.{ .name = \"greet\", .module = greet }} }) });\n    b.installArtifact(exe);\n    const tests = b.addTest(.{ .root_module = exe.root_module });\n    b.step(\"test\", \"Run the tests\").dependOn(&b.addRunArtifact(tests).step);\n}\n",
+            )
+            .unwrap();
+            std::fs::write(
+                project.join("src/greet.zig"),
+                "pub fn twice(n: u32) u32 {\n    return n * 2;\n}\n",
+            )
+            .unwrap();
+            std::fs::write(
+                project.join("src/main.zig"),
+                "const std = @import(\"std\");\nconst greet = @import(\"greet\");\npub fn main() void {\n    var total: u32 = 0;\n    total += greet.twice(21);\n    std.debug.print(\"{d}\\n\", .{total});\n}\ntest \"main adds\" {\n    var sum: u32 = 1;\n    sum += greet.twice(2);\n    try std.testing.expect(sum == 5);\n}\ntest \"main other\" {\n    try std.testing.expect(false);\n}\n",
+            )
+            .unwrap();
+            std::fs::write(
+                project.join("src/calc.zig"),
+                "const std = @import(\"std\");\nconst greet = @import(\"greet\");\npub fn quad(n: u32) u32 { return greet.twice(greet.twice(n)); }\ntest \"calc quads\" {\n    var got: u32 = 0;\n    got = quad(3);\n    try std.testing.expectEqual(@as(u32, 12), got);\n}\n",
+            )
+            .unwrap();
+            let lldb = |binary: &Path, at: &str, variable: &str| {
+                let commands = dir.join("lldb.txt");
+                std::fs::write(
+                    &commands,
+                    format!("breakpoint set --file {at}\nrun\nframe variable {variable}\nquit\n")
+                        .replacen(":", " --line ", 1),
+                )
+                .unwrap();
+                let out = std::process::Command::new("lldb")
+                    .arg("-b")
+                    .arg("-s")
+                    .arg(&commands)
+                    .arg(binary)
+                    .output()
+                    .unwrap();
+                String::from_utf8_lossy(&out.stdout).into_owned()
+            };
+            let zig = store::find_on_path_unresolved("zig").expect("zig on the PATH");
+            let binary = build_zig(&zig, &project.join("src/main.zig"), &project).unwrap();
+            assert_eq!(binary.file_name().unwrap(), "clew-debug");
+            assert_ne!(dwarf_language(&binary), Some(DW_LANG_ZIG), "built by LLVM");
+            let said = lldb(&binary, "main.zig:6", "total");
+            assert!(said.contains("total = 42"), "{said}");
+
+            let tests = build_zig_test(
+                &zig,
+                &project.join("src/main.zig"),
+                Some("main adds"),
+                &project,
+            )
+            .unwrap();
+            let said = lldb(&tests, "main.zig:11", "sum");
+            assert!(said.contains("sum = 5"), "{said}");
+            let ran = std::process::Command::new(&tests).output().unwrap();
+            assert!(
+                ran.status.success(),
+                "the filter keeps the failing test out"
+            );
+
+            let tests =
+                build_zig_test(&zig, &project.join("src/calc.zig"), None, &project).unwrap();
+            let said = lldb(&tests, "calc.zig:7", "got");
+            assert!(said.contains("got = 12"), "{said}");
+            assert_eq!(
+                std::fs::read_dir(&project).unwrap().count(),
+                2,
+                "the project untouched"
+            );
+        });
     }
 
     /// A `.zig` program is built for the session through LLVM — its cache
@@ -2316,6 +3400,55 @@ mod tests {
         let err =
             resolve_stdio("ruby", "app.rb", &[], &dir, &Default::default(), None).unwrap_err();
         assert!(err.contains("TCP"), "{err}");
+    }
+
+    /// A remote project's test is set up on its host as Debug Test sets it
+    /// up here, on the adapter's own command line before a TCP adapter goes
+    /// behind the bridge: rdbg told to run RSpec's command, not a script —
+    /// its `--command` among rdbg's words, not the bridge's — the test's
+    /// launch fields over the program's.
+    #[test]
+    #[cfg(unix)]
+    fn a_remote_test_is_set_up_before_its_adapter_goes_behind_the_bridge() {
+        let dir = TempDir::new("debug-bridge-test");
+        let bin = dir.join("bin");
+        let rdbg = script(&bin.join("rdbg"), "#!/bin/sh\n");
+        let _env = EnvVars::new().set("PATH", bin.as_os_str());
+        let bridge = Path::new("/opt/clew/clew-server");
+        let mut fields = serde_json::Map::new();
+        fields.insert("stopOnEntry".into(), false.into());
+        let test = crate::langtests::DebugTest {
+            adapter: "ruby",
+            program: PathBuf::from("bundle"),
+            args: vec!["exec".into(), "rspec".into(), "spec/cart_spec.rb:4".into()],
+            cwd: dir.to_path_buf(),
+            launch: fields,
+            start: crate::langtests::DebugStart::RubyCommand,
+        };
+        let ruby = resolve_stdio_for(&test, &dir, &Default::default(), Some(bridge)).unwrap();
+        assert_eq!(ruby.command, bridge);
+        let rdbg = rdbg.to_string_lossy().into_owned();
+        let at = ruby.args.iter().position(|a| *a == rdbg).unwrap();
+        assert_eq!(
+            ruby.args[..at],
+            ["dap-bridge", "--announce", "stderr", "--"]
+        );
+        let own = &ruby.args[at + 1..];
+        let command = own.iter().position(|a| a == "--command").unwrap();
+        let program = own.iter().position(|a| a == "--").unwrap();
+        assert!(command < program, "{own:?}");
+        assert!(
+            own.ends_with(&[
+                "--".into(),
+                "bundle".into(),
+                "exec".into(),
+                "rspec".into(),
+                "spec/cart_spec.rb:4".into()
+            ]),
+            "{own:?}"
+        );
+        let launch: Value = serde_json::from_str(&ruby.launch).unwrap();
+        assert_eq!(launch["stopOnEntry"], false);
     }
 
     /// F3: consent is given to the prompt's text, so every argument the
@@ -2909,6 +4042,35 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
+    /// The project's dependencies installed for real, by Bun when it is
+    /// on this computer: `CLEW_LIVE_JS_INSTALL=1` (it reaches the npm
+    /// registry for one small package with no install scripts).
+    #[test]
+    #[ignore = "reaches the npm registry; CLEW_LIVE_JS_INSTALL=1"]
+    fn live_js_dependencies_install() {
+        if std::env::var_os("CLEW_LIVE_JS_INSTALL").is_none() {
+            return;
+        }
+        let dir = TempDir::new("live-js-deps");
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"name": "live", "dependencies": {"is-number": "7.0.0"}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("bun.lock"), "").unwrap();
+        let file = dir.join("index.js");
+        std::fs::write(&file, "require('is-number')\n").unwrap();
+        let install = js_dependencies(&dir, &file).expect("bun is found, the dependencies are not");
+        let AdapterInstall::JsDependencies { pm, .. } = &install else {
+            panic!("{install:?}");
+        };
+        assert_eq!(pm.file_stem().unwrap(), "bun");
+        println!("{}", install.describe());
+        install.install().unwrap();
+        assert!(dir.join("node_modules/is-number/package.json").is_file());
+        assert_eq!(js_dependencies(&dir, &file), None, "installed now");
+    }
+
     /// F3/F9/F10: js-debug is a consent request until installed (into a
     /// versioned directory of its own), and then listens on an OS-chosen
     /// port — no fixed fallback port.
@@ -2932,6 +4094,69 @@ mod tests {
             assert_eq!(spec.transport, AdapterTransport::Tcp);
             assert_eq!(Path::new(&spec.args[0]), entry);
             assert_eq!(&spec.args[1..], ["0", "127.0.0.1"]);
+            assert_eq!(spec.launch["program"], "/p/app.js");
+            // TypeScript, with its types stripped, as Run runs it.
+            let Resolution::Ready(ts) =
+                node_with(PathBuf::from("node"), "/p/app.ts", &[], Path::new("/p"))
+            else {
+                panic!("installed");
+            };
+            assert_eq!(
+                ts.launch["runtimeArgs"],
+                json!(["--experimental-strip-types"])
+            );
+            // A test runner the project installed: run as it is, js-debug
+            // attaching to the Node it starts.
+            let args = vec!["run".to_string(), "./a.test.ts".to_string()];
+            let Resolution::Ready(runner) = node_with(
+                PathBuf::from("node"),
+                "/p/node_modules/.bin/vitest",
+                &args,
+                Path::new("/p"),
+            ) else {
+                panic!("installed");
+            };
+            assert_eq!(
+                runner.launch["runtimeExecutable"],
+                "/p/node_modules/.bin/vitest"
+            );
+            assert_eq!(runner.launch["runtimeArgs"], json!(args));
+            assert_eq!(runner.launch["autoAttachChildProcesses"], true);
+            assert_eq!(runner.launch.get("program"), None);
+            // A Deno project's script under Deno, its inspector waiting on
+            // the port js-debug attaches to.
+            let Resolution::Ready(deno) = deno_with(
+                PathBuf::from("node"),
+                Path::new("/opt/deno"),
+                "/p/main.ts",
+                &[],
+                Path::new("/p"),
+            ) else {
+                panic!("installed");
+            };
+            assert_eq!(deno.launch["runtimeExecutable"], "/opt/deno");
+            let port = deno.launch["attachSimplePort"].as_u64().unwrap();
+            assert_eq!(
+                deno.launch["runtimeArgs"],
+                json!([
+                    "run",
+                    format!("--inspect-wait=127.0.0.1:{port}"),
+                    "--allow-all"
+                ])
+            );
+            assert_eq!(deno.launch["program"], "/p/main.ts");
+            // A page in a browser: its URL, the project its web root.
+            let Resolution::Ready(page) = browser_with(
+                PathBuf::from("node"),
+                "http://localhost:5173",
+                Path::new("/p"),
+            ) else {
+                panic!("installed");
+            };
+            assert_eq!(page.launch["type"], "pwa-chrome");
+            assert_eq!(page.launch["url"], "http://localhost:5173");
+            assert_eq!(page.launch["webRoot"], "/p");
+            assert_eq!(Path::new(&page.args[0]), entry);
         });
         let go = go_spec(PathBuf::from("/bin/dlv"), "/p", &[], Path::new("/p"), None);
         assert_eq!(go.args, ["dap", "--listen", "127.0.0.1:0"]);
@@ -3001,6 +4226,26 @@ mod tests {
         };
         assert_eq!(spec.command, dart);
         assert_eq!(spec.args, ["debug_adapter"]);
+        // A Flutter app runs on this computer's desktop where it has that
+        // platform, else the web, else the first device.
+        let devices = [
+            ("chrome".to_string(), "web-javascript".to_string()),
+            ("linux".to_string(), "linux-x64".to_string()),
+        ];
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            pick_flutter_device(&devices, |_| true).as_deref(),
+            Some("linux")
+        );
+        assert_eq!(
+            pick_flutter_device(&devices, |p| p == "web").as_deref(),
+            Some("chrome")
+        );
+        assert_eq!(
+            pick_flutter_device(&devices, |_| false).as_deref(),
+            Some("chrome")
+        );
+        assert_eq!(pick_flutter_device(&[], |_| true), None);
         let gone = resolve(
             "dart",
             "/p/main.dart",
