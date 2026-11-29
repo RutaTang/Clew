@@ -6238,6 +6238,10 @@ impl ProjectCallGraph {
                 let callee_key: &str = cs.callee.as_str();
                 let qualifier_key: Option<&str> = cs.qualifier.as_deref();
                 let typed_call: CallSite;
+                // Whether the call names a value it is made on (`x.f()`,
+                // `x->f()`), its type known or not.
+                let on_value =
+                    matches!(cs.receiver, Some(Receiver::Type(_) | Receiver::Declared(_)));
                 // Whether the receiver's type is a factory's guess.
                 let mut guessed = false;
                 let cs = match &cs.receiver {
@@ -6247,6 +6251,53 @@ impl ProjectCallGraph {
                         let (function, fallback) = match t[RETURNED.len()..].split_once('|') {
                             Some((function, fallback)) => (function, Some(fallback)),
                             None => (&t[RETURNED.len()..], None),
+                        };
+                        // (A C++ template's type its call names,
+                        // `duration_cast<std::chrono::seconds>(d)`: the
+                        // result only where every definition returns a
+                        // template parameter, `-> To` — `create<Sink>(…)` is
+                        // a logger, never the sink — and a type a value can
+                        // be: the library's, or a project class by its name;
+                        // no parameter's, `make_emphasis<Char>(…)`.)
+                        let fallback = match fallback {
+                            Some(ty) if fc.lang == Lang::Cpp => {
+                                let parameter_like = |r: &str| {
+                                    is_plain_name(r)
+                                        && !declared_types.contains(r)
+                                        && !project_types.contains(r)
+                                        && !alias_of.contains_key(r)
+                                };
+                                let returns_parameter = defs
+                                    .named
+                                    .get(logical_name(function, Some(fc.lang)))
+                                    .is_some_and(|named| {
+                                        !named.all.is_empty()
+                                            && named.all.iter().all(|&i| {
+                                                node_returns[i]
+                                                    .as_deref()
+                                                    .is_some_and(parameter_like)
+                                            })
+                                    });
+                                let base = ty
+                                    .split('<')
+                                    .next()
+                                    .unwrap_or(ty)
+                                    .trim_end_matches(['*', '&', ' '])
+                                    .rsplit("::")
+                                    .next()
+                                    .unwrap_or(ty);
+                                match () {
+                                    _ if !returns_parameter => None,
+                                    _ if ty.starts_with("std::") => Some(ty),
+                                    _ if declared_types.contains(base)
+                                        || project_types.contains(base) =>
+                                    {
+                                        Some(base)
+                                    }
+                                    _ => None,
+                                }
+                            }
+                            other => other,
                         };
                         // `Type#method`: that type's method (or the one it
                         // inherits), before every method of the name.
@@ -7660,11 +7711,15 @@ impl ProjectCallGraph {
                 // A C++ call through `.` or `->` is a member's: among
                 // candidates that hold some class's member, a free function
                 // of the same name (`spdlog::info` for `logger->info(…)`) is
-                // not one. With no member in sight, the free ones stay: the
-                // member may be one no outline sees (a macro's).
+                // not one. With no member in sight, the free ones stay where
+                // nothing names the value (a bare `.f()` in a chain this
+                // cannot read): the member may be one no outline sees (a
+                // macro's). On a value the call names (`it->
+                // expectation_base().get()`), a member always: C++ calls no
+                // free function so.
                 let cpp_member = cs.method
                     && fc.lang == Lang::Cpp
-                    && targets.iter().any(|&c| owner[c].is_some())
+                    && (on_value || targets.iter().any(|&c| owner[c].is_some()))
                     && targets.iter().any(|&c| owner[c].is_none());
                 // A C++ call that names its scope (`spdlog::info(…)`,
                 // `Cart::make(…)`, `Base::draw()`): a member of that class or
@@ -16910,8 +16965,17 @@ fn binding_at(head: &str, after: &str, lang: Lang) -> Binding {
         .iter()
         .any(|k| line.starts_with(k) || line.contains(&format!(" {k}")))
     };
+    // (Not where a type is declared before the name, `(ServiceLifetime
+    // lifetime = ServiceLifetime.Transient)`, C++'s `(const Cart& c =
+    // Cart())`, Java's `try (Reader r = …)`: of that type, as a parameter
+    // with no default is.)
+    let typed_here = statically_typed(lang) && declares(head, lang);
     if depth > 0 {
-        if after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>") {
+        if after.starts_with('=')
+            && !after.starts_with("==")
+            && !after.starts_with("=>")
+            && !typed_here
+        {
             return if keyword_line || pattern_line {
                 Binding::Unknown
             } else {
@@ -16959,6 +17023,20 @@ fn binding_at(head: &str, after: &str, lang: Lang) -> Binding {
         Some(&after[1..])
     } else {
         None
+    };
+    // A Scala for-comprehension's value (`val test = for { f <-
+    // IO.pure(42).start … } yield …`): of the monad its first generator's
+    // is, whose `flatMap` and `map` it is — `IO.pure(42).start`'s.
+    let generator: String;
+    let assigned = match assigned {
+        Some(rhs) if lang == Lang::Scala => match scala_first_generator(rhs) {
+            Some(first) => {
+                generator = first;
+                Some(generator.as_str())
+            }
+            None => Some(rhs),
+        },
+        other => other,
     };
     // A string literal, whole (`val json = "{…}"`): a string.
     if matches!(
@@ -17172,8 +17250,15 @@ fn binding_at(head: &str, after: &str, lang: Lang) -> Binding {
                     Some(ty) => Binding::Typed(factory_guess(rhs, &ty, lang), false),
                     // A function's result: the type it declares, once the
                     // project is read.
+                    // (A C++ template's called with its type named, `auto s =
+                    // duration_cast<std::chrono::seconds>(d)`: that type,
+                    // where the function declares none the project knows —
+                    // its `-> To` is the argument's.)
                     None => match returned_call(rhs, lang) {
-                        Some(function) => Binding::Typed(format!("{RETURNED}{function}"), false),
+                        Some(function) => match cpp_explicit_type_argument(rhs, lang) {
+                            Some(ty) => Binding::Typed(format!("{RETURNED}{function}|{ty}"), false),
+                            None => Binding::Typed(format!("{RETURNED}{function}"), false),
+                        },
                         None => Binding::Unknown,
                     },
                 },
@@ -17277,6 +17362,117 @@ fn plainly_assigned(head: &str, after: &str) -> bool {
         .unwrap_or(before)
         .trim_end();
     before.is_empty() || before.ends_with(['{', '}', ';', ')']) || before.ends_with("else")
+}
+
+/// The first type a C++ call names for its template's parameters, where
+/// the statement `rhs` is that call whole: `std::chrono::seconds` of
+/// `detail::duration_cast<std::chrono::seconds>(d);`. None for a call with
+/// none, a value's (`v.get<int>()`) or a number (`get<0>(t)`).
+fn cpp_explicit_type_argument(rhs: &str, lang: Lang) -> Option<String> {
+    if lang != Lang::Cpp {
+        return None;
+    }
+    let statement = rhs.trim_start();
+    let statement = statement[..statement.find(';').unwrap_or(statement.len())].trim_end();
+    let open = statement.find('<')?;
+    let path = statement[..open].trim_end().trim_start_matches("::");
+    if path.is_empty()
+        || !path
+            .split("::")
+            .all(|part| is_plain_name(part) && !part.is_empty())
+    {
+        return None;
+    }
+    let mut depth = 0i32;
+    let close = statement[open..].char_indices().find_map(|(i, c)| {
+        match c {
+            '<' => depth += 1,
+            '>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + i);
+                }
+            }
+            _ => {}
+        }
+        None
+    })?;
+    let call = statement[close + 1..].trim_start();
+    if !call.starts_with('(') || !call.ends_with(')') || !whole_expression(call) {
+        return None;
+    }
+    let arguments = &statement[open + 1..close];
+    let first = split_top_level_at(arguments, ',').trim();
+    let first = first.trim_start_matches("typename ").trim();
+    let name = first
+        .split('<')
+        .next()
+        .unwrap_or(first)
+        .trim()
+        .trim_start_matches("::");
+    let typed = !name.is_empty()
+        && name.split("::").all(|part| {
+            is_plain_name(part) && part.starts_with(|c: char| c == '_' || c.is_alphabetic())
+        });
+    typed.then(|| first.to_string())
+}
+
+/// The expression of a Scala for-comprehension's first generator, where
+/// `rhs` is one that yields (`for { f <- IO.pure(42).start … } yield …`,
+/// `for (x <- xs) yield …`): `IO.pure(42).start()` — a member named with
+/// no list after a call's result is a method called (`start`). None for a
+/// loop, which yields nothing.
+fn scala_first_generator(rhs: &str) -> Option<String> {
+    let t = rhs.trim_start();
+    let rest = t.strip_prefix("for")?.trim_start();
+    let close = match rest.chars().next()? {
+        '{' => '}',
+        '(' => ')',
+        _ => return None,
+    };
+    let open = rest.chars().next()?;
+    let mut depth = 0i32;
+    let end = rest.char_indices().find_map(|(i, c)| {
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        None
+    })?;
+    if !rest[end + 1..].trim_start().starts_with("yield") {
+        return None;
+    }
+    let body = &rest[1..end];
+    let arrow = body.find("<-")?;
+    let expr = &body[arrow + 2..];
+    let mut depth = 0i32;
+    let stop = expr
+        .char_indices()
+        .find_map(|(i, c)| {
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                '\n' | ';' if depth == 0 => return Some(i),
+                _ => {}
+            }
+            None
+        })
+        .unwrap_or(expr.len());
+    let expr = expr[..stop].trim();
+    if expr.is_empty() {
+        return None;
+    }
+    let called = expr.rsplit_once('.').is_some_and(|(before, member)| {
+        before.ends_with(')') && is_plain_name(member) && member.starts_with(char::is_lowercase)
+    });
+    Some(match called {
+        true => format!("{expr}()"),
+        false => expr.to_string(),
+    })
 }
 
 /// Whether the occurrence between `head` and `after` declares a name of
@@ -26088,6 +26284,139 @@ def main():
         assert_eq!(csharp_constraint(" where T : new()\n{", "T"), None);
     }
 
+    /// A C++ call on a value through `.` or `->` is a member's, never a free
+    /// function's: `it->expectation_base().get()`, its value of no type
+    /// read, is no `template <typename T> void get()` of a namespace.
+    #[test]
+    fn a_cpp_call_on_a_value_reaches_no_free_function() {
+        let src = "namespace variant_matcher {\ntemplate <typename T>\nvoid get() {}\n}  // namespace variant_matcher\n\nvoid RetireAll(const ExpectationSet& expectations) {\n  for (ExpectationSet::const_iterator it = expectations.begin();\n       it != expectations.end(); ++it) {\n    ExpectationBase* next = it->expectation_base().get();\n  }\n}\n";
+        let g = graph(&[("/p/test/gmock.h", src)]);
+        let id = g.id_of(Path::new("/p/test/gmock.h"), "RetireAll").unwrap();
+        assert!(g.callees_of(id).is_empty(), "{:?}", edges(&g));
+    }
+
+    /// A C++ template's result of the type its call names (`template
+    /// <typename To, …> auto duration_cast(…) -> To`): `duration_cast<std::
+    /// chrono::seconds>(d).count()` is the standard library's, no buffer's
+    /// `count`; `make<Widget>()` a `Widget`, whose `draw` it is alone.
+    #[test]
+    fn a_cpp_templates_result_is_the_type_its_call_names() {
+        let src = "#include <chrono>\n\nnamespace detail {\ntemplate <typename To, typename FromRep, typename FromPeriod>\nauto duration_cast(std::chrono::duration<FromRep, FromPeriod> from) -> To {\n  return std::chrono::duration_cast<To>(from);\n}\n}  // namespace detail\n\ntemplate <typename T> class buffer {\n public:\n  size_t count() const { return 0; }\n};\n\nclass counting_buffer {\n public:\n  size_t count() const { return 0; }\n};\n\nclass Widget {\n public:\n  void draw() {}\n};\n\nclass Gadget {\n public:\n  void draw() {}\n};\n\ntemplate <typename To> auto make() -> To { return To(); }\n\nvoid show(std::chrono::nanoseconds d) {\n  auto seconds_since_epoch =\n      detail::duration_cast<std::chrono::seconds>(d);\n  seconds_since_epoch.count();\n  auto w = make<Widget>();\n  w.draw();\n}\n";
+        let g = graph(&[("/p/include/chrono.h", src)]);
+        let id = g.id_of(Path::new("/p/include/chrono.h"), "show").unwrap();
+        let mut reached: Vec<String> = g
+            .callees_of(id)
+            .iter()
+            .map(|&c| format!("{}:{}", g.node(c).name, g.node(c).line))
+            .collect();
+        reached.sort();
+        assert_eq!(
+            reached,
+            ["draw:22", "duration_cast:5", "make:30"],
+            "{:?}",
+            edges(&g)
+        );
+        // (A function returning no parameter of its template says its own:
+        // `create<Sink>(…)` is a logger's, never the sink's alone.)
+        let spd = "#include <memory>\n\nclass logger {\n public:\n  void flush() {}\n};\n\nclass test_sink {\n public:\n  void flush() {}\n};\n\ntemplate <typename Sink>\nstd::shared_ptr<logger> create(const char* name) {\n  return std::make_shared<logger>();\n}\n\nclass registry {\n public:\n  int create(int n) { return n; }\n};\n\nvoid run() {\n  auto l1 = create<test_sink>(\"l1\");\n  l1->flush();\n}\n";
+        let g = graph(&[("/p/include/spdlog.h", spd)]);
+        let id = g.id_of(Path::new("/p/include/spdlog.h"), "run").unwrap();
+        let flushes: Vec<usize> = g
+            .callees_of(id)
+            .iter()
+            .filter(|&&c| g.node(c).name == "flush")
+            .map(|&c| g.node(c).line)
+            .collect();
+        assert!(flushes.contains(&5), "{:?}", edges(&g));
+        assert_eq!(
+            cpp_explicit_type_argument(
+                " detail::duration_cast<std::chrono::seconds>(d);",
+                Lang::Cpp
+            ),
+            Some("std::chrono::seconds".to_string())
+        );
+        assert_eq!(
+            cpp_explicit_type_argument(" std::get<0>(t);", Lang::Cpp),
+            None
+        );
+        assert_eq!(
+            cpp_explicit_type_argument(" v.get<int>();", Lang::Cpp),
+            None
+        );
+        assert_eq!(
+            cpp_explicit_type_argument(" make<Widget>().draw();", Lang::Cpp),
+            None
+        );
+    }
+
+    /// A Scala for-comprehension's value is of its first generator's monad:
+    /// `test.flatMap(…)` after `val test = for { f <- IO.pure(42).start … }
+    /// yield …` is `IO`'s, no `SyncIO`'s; a loop, which yields nothing, says
+    /// nothing.
+    #[test]
+    fn a_scala_for_comprehensions_value_is_its_first_generators_monad() {
+        let io = "package cats.effect\n\nsealed abstract class IO[+A] {\n  def flatMap[B](f: A => IO[B]): IO[B] = ???\n  def start: IO[Int] = ???\n}\n\nobject IO {\n  def pure[A](a: A): IO[A] = ???\n}\n";
+        let sync = "package cats.effect\n\nsealed abstract class SyncIO[+A] {\n  def flatMap[B](f: A => SyncIO[B]): SyncIO[B] = ???\n}\n";
+        let test = "package cats.effect\n\nclass IOSuite {\n  def joins() = {\n    val test = for {\n      f <- IO.pure(42).start\n\n      r1 <- IO.pure(f)\n    } yield List(r1)\n\n    test.flatMap { results => IO.pure(results) }\n  }\n}\n";
+        let g = graph(&[
+            ("/p/core/IO.scala", io),
+            ("/p/core/SyncIO.scala", sync),
+            ("/p/tests/IOSuite.scala", test),
+        ]);
+        let id = g
+            .id_of(Path::new("/p/tests/IOSuite.scala"), "joins")
+            .unwrap();
+        let flat_maps: Vec<String> = g
+            .callees_of(id)
+            .iter()
+            .filter(|&&c| g.node(c).name == "flatMap")
+            .map(|&c| g.node(c).file.display().to_string())
+            .collect();
+        assert_eq!(flat_maps, ["/p/core/IO.scala"], "{:?}", edges(&g));
+        assert_eq!(
+            scala_first_generator(" for {\n  f <- IO.pure(42).start\n  g <- f.join\n} yield g\n"),
+            Some("IO.pure(42).start()".to_string())
+        );
+        assert_eq!(
+            scala_first_generator(" for (x <- xs) yield x * 2"),
+            Some("xs".to_string())
+        );
+        assert_eq!(scala_first_generator(" for (x <- xs) println(x)"), None);
+    }
+
+    /// A C# parameter given a default value (`ServiceLifetime lifetime =
+    /// ServiceLifetime.Transient`) is of its declared type where it is
+    /// passed on, in an expression body too: `Add(typeof(T), lifetime)` fits
+    /// `Add(Type, ServiceLifetime = …)` alone, no `Add(Type, Type,
+    /// ServiceLifetime = …)`.
+    #[test]
+    fn a_csharp_parameter_with_a_default_is_of_its_declared_type() {
+        let cs = "public enum ServiceLifetime { Singleton, Transient }
+public class Config
+{
+    public Config Add(Type serviceType, Type implementationType, ServiceLifetime serviceLifetime = ServiceLifetime.Transient)
+    {
+        return this;
+    }
+
+    public Config Add<TImplementation>(ServiceLifetime serviceLifetime = ServiceLifetime.Transient)
+        => Add(typeof(TImplementation), serviceLifetime);
+
+    public Config Add(Type implementationType, ServiceLifetime serviceLifetime = ServiceLifetime.Transient)
+    {
+        return this;
+    }
+}
+";
+        let g = graph(&[("/p/src/Config.cs", cs)]);
+        let generic = g.id_of(Path::new("/p/src/Config.cs"), "Add");
+        let at = (0..g.node_count())
+            .find(|&n| g.node(n).name == "Add" && g.node(n).line == 9)
+            .unwrap_or_else(|| panic!("{generic:?} {:?}", edges(&g)));
+        let reached: Vec<usize> = g.callees_of(at).iter().map(|&c| g.node(c).line).collect();
+        assert_eq!(reached, [12], "{:?}", edges(&g));
+    }
+
     /// Of the overloads an argument of a known class fits, the most specific:
     /// its own class, then a class it extends or implements, before
     /// `Object`/`object`/`Any` or a class the project knows nothing of.
@@ -26693,8 +27022,8 @@ def main():
             edges(&g)
         );
         // A member call on a value of no known type: a class's `info`, not
-        // the free `info` of a namespace; with no member of the name, the
-        // free one stays.
+        // the free `info` of a namespace; with no member of the name, no
+        // free one either (`->` calls none).
         let src = "namespace spdlog {\nvoid info(int m) {}\nvoid warn(int m) {}\nclass logger {\n public:\n  void info(int m) {}\n};\n}\nvoid use(Thing t) {\n  t.get()->info(1);\n  t.get()->warn(2);\n}\nvoid plain() {\n  spdlog::info(3);\n}\n";
         let g = graph(&[("/p/src/use.cpp", src)]);
         let reached = |name: &str| {
@@ -26711,7 +27040,7 @@ def main():
         };
         assert_eq!(
             reached("use"),
-            [("info".to_string(), 6), ("warn".to_string(), 3)],
+            [("info".to_string(), 6)],
             "{:?}",
             edges(&g)
         );

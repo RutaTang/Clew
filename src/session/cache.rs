@@ -277,7 +277,10 @@ use crate::incremental::Version;
 /// result on another value.
 /// 94: Ruby's Forwardable `def_delegators` and `def_delegator` methods.
 /// 95: a Ruby `attr_writer`'s method is its setter, `name=`.
-pub(crate) const CACHE_VERSION: u32 = 95;
+/// 96: a C# or C++ parameter with a default of its declared type; a Scala
+///     for-comprehension's value of its first generator's; a C++ template's
+///     result of the type its call names.
+pub(crate) const CACHE_VERSION: u32 = 96;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).
