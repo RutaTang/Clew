@@ -270,7 +270,10 @@ use crate::incremental::Version;
 /// written type and typed constants; JVM bases by a standard library's
 /// path.
 /// 90: a header of such macros alone is kept.
-pub(crate) const CACHE_VERSION: u32 = 90;
+/// 91: a Kotlin object expression passed as an argument, of its supertype
+/// or of `Any`.
+/// 92: a Kotlin elvis's value, its left side's.
+pub(crate) const CACHE_VERSION: u32 = 92;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).

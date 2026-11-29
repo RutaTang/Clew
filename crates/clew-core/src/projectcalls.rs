@@ -5166,6 +5166,18 @@ impl ProjectCallGraph {
                     .map(move |(_, field, ty)| ((f.file.as_path(), field.as_str()), ty.as_str()))
             })
             .collect();
+        // Each Zig file's own structs (`pub const Context = struct`): what
+        // a path through an import of the file names (`t.Context.init(…)`).
+        let file_types: HashSet<(&Path, &str)> = files
+            .iter()
+            .filter(|f| f.lang == Lang::Zig)
+            .flat_map(|f| {
+                f.context
+                    .types
+                    .iter()
+                    .map(move |(name, _)| (f.file.as_path(), name.as_str()))
+            })
+            .collect();
         // A library's type, whose fields and methods are the library's: Go's
         // of a package not the project's, Zig's standard library's.
         let library = |ty: &str, lang: Lang| match lang {
@@ -5221,7 +5233,12 @@ impl ProjectCallGraph {
                 Some(path) => {
                     let file = lexical_join(from.parent()?, path);
                     let field = parts.next()?;
-                    file_fields.get(&(file.as_path(), field))?.to_string()
+                    match file_fields.get(&(file.as_path(), field)) {
+                        Some(ty) => ty.to_string(),
+                        // (Or a struct the file declares: `t.Context`.)
+                        None if file_types.contains(&(file.as_path(), field)) => field.to_string(),
+                        None => return None,
+                    }
                 }
                 // What a function returns (`→PerformRequest`, `→T#m`), where
                 // its definitions agree.
@@ -6394,9 +6411,27 @@ impl ProjectCallGraph {
                             })
                             .flatten()
                         });
+                        // A standard library's collection factory the project
+                        // defines none of (Kotlin's `mutableListOf<T>()`,
+                        // Scala's `List(…)`): a value of the library's
+                        // collection, whose methods are the library's but for
+                        // the project's extensions — moshi's
+                        // `fromAdapters.add(a)` is no `Moshi.Builder.add`.
+                        // (Exactly the library's: no project class of the
+                        // collection's — `LinkedIdentityHashSet : MutableSet`
+                        // — is what `mutableSetOf()` built.)
+                        let built = (returned.is_none()
+                            && fallback.is_none()
+                            && !defs
+                                .named
+                                .contains_key(logical_name(function, Some(fc.lang))))
+                        .then(|| library_collection_factory(function, fc.lang))
+                        .flatten();
+                        let returned = returned.or_else(|| built.map(str::to_string));
                         guessed = returned.is_none() && fallback.is_some();
                         let returned = returned.or_else(|| fallback.map(str::to_string));
-                        let exact = matches!(cs.receiver, Some(Receiver::Type(_)));
+                        let exact =
+                            matches!(cs.receiver, Some(Receiver::Type(_))) || built.is_some();
                         typed_call = CallSite {
                             receiver: returned.map(|ty| match exact {
                                 true => Receiver::Type(ty),
@@ -11459,6 +11494,39 @@ fn zig_global_type(src: &str, name: &str) -> Option<String> {
 
 /// The JVM's and .NET's library types no class can extend (final, sealed,
 /// a value type): a value of one runs the library's methods alone.
+/// The collection a Kotlin or Scala standard library factory builds
+/// (`mutableListOf` a `MutableList`, Scala's `List(…)` a `List`).
+fn library_collection_factory(function: &str, lang: Lang) -> Option<&'static str> {
+    const SCALA: [&str; 10] = [
+        "List",
+        "Seq",
+        "Vector",
+        "Map",
+        "Set",
+        "Array",
+        "ArrayBuffer",
+        "ListBuffer",
+        "IndexedSeq",
+        "Iterator",
+    ];
+    match lang {
+        Lang::Kotlin => Some(match function {
+            "listOf" | "emptyList" | "listOfNotNull" | "buildList" => "List",
+            "mutableListOf" | "arrayListOf" => "MutableList",
+            "setOf" | "emptySet" | "buildSet" => "Set",
+            "mutableSetOf" | "hashSetOf" | "linkedSetOf" | "sortedSetOf" => "MutableSet",
+            "mapOf" | "emptyMap" | "buildMap" => "Map",
+            "mutableMapOf" | "hashMapOf" | "linkedMapOf" | "sortedMapOf" => "MutableMap",
+            "arrayOf" | "emptyArray" | "arrayOfNulls" => "Array",
+            "sequenceOf" | "emptySequence" | "sequence" => "Sequence",
+            "buildString" => "String",
+            _ => return None,
+        }),
+        Lang::Scala => SCALA.iter().find(|c| **c == function).copied(),
+        _ => None,
+    }
+}
+
 const FINAL_LIBRARY_TYPES: &[&str] = &[
     "String",
     "string",
@@ -11608,6 +11676,26 @@ fn argument_kind(
     // A Kotlin lambda (`{ it.name }`).
     if lang == Lang::Kotlin && t.starts_with('{') && t.ends_with('}') {
         return "L".to_string();
+    }
+    // A Kotlin object expression: of its first supertype (`object :
+    // JsonAdapter.Factory { … }`), else of `Any` alone (`object { @FromJson
+    // fun … }`, no `JsonAdapter.Factory`).
+    if lang == Lang::Kotlin
+        && let Some(rest) = t.strip_prefix("object")
+        && rest.starts_with([' ', '\n', '{', ':'])
+    {
+        let rest = rest.trim_start();
+        return match rest.strip_prefix(':') {
+            Some(bases) => {
+                let first = bases.split([',', '{', '(']).next().unwrap_or("").trim();
+                match first.is_empty() {
+                    true => "?".to_string(),
+                    false => type_kind(first, lang),
+                }
+            }
+            None if rest.starts_with('{') => "o".to_string(),
+            None => "?".to_string(),
+        };
     }
     // A class literal: Java's `Pizza.class` and Kotlin's `Pizza::class.java`
     // are a `Class`, Kotlin's `Pizza::class` a `KClass`, Scala's
@@ -17563,6 +17651,12 @@ fn returned_call(rhs: &str, lang: Lang) -> Option<String> {
     for prefix in ["await ", "try "] {
         expr = expr.strip_prefix(prefix).unwrap_or(expr).trim_start();
     }
+    // A Kotlin elvis's left side: the value, of which the right is only a
+    // fallback, or none at all (`adapterGenerator(…) ?: return
+    // emptyList()` is an `adapterGenerator`'s result).
+    if lang == Lang::Kotlin {
+        expr = elvis_left(expr);
+    }
     // The statement's end.
     let mut depth = 0i32;
     let mut end = expr.len();
@@ -17810,6 +17904,25 @@ fn scala_self_alias(call: Node, name: &str, src: &str) -> bool {
 }
 
 /// [`returned_call`]'s function alone, its receiver dropped.
+/// What precedes a Kotlin expression's first `?:` outside brackets and
+/// strings: the elvis's left side, or the whole expression.
+fn elvis_left(expr: &str) -> &str {
+    let mut depth = 0i32;
+    let mut quote = false;
+    let bytes = expr.as_bytes();
+    for (i, c) in expr.char_indices() {
+        match c {
+            '"' => quote = !quote,
+            _ if quote => {}
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '?' if depth == 0 && bytes.get(i + 1) == Some(&b':') => return expr[..i].trim_end(),
+            _ => {}
+        }
+    }
+    expr
+}
+
 fn returned_function(rhs: &str, lang: Lang) -> Option<String> {
     returned_call(rhs, lang).map(|f| match f.split_once('#') {
         Some((_, name)) => name.to_string(),
@@ -28082,6 +28195,55 @@ function build() {
                 ("sds".to_string(), "hisds".to_string()),
                 ("a".to_string(), "b".to_string())
             ]
+        );
+    }
+
+    /// A Kotlin standard library collection built (`mutableListOf<T>()`) is
+    /// the library's, whose `add` is no project class's; an object
+    /// expression of no supertype passed (`add(object { … })`) is of `Any`
+    /// alone — `add(adapter: Any)`, never `add(factory: Factory)`.
+    #[test]
+    fn kotlin_library_collections_and_object_expressions() {
+        let src = "package t\n\nclass Builder {\n    fun add(factory: Factory): Builder = this\n    fun add(adapter: Any): Builder = this\n}\n\ninterface Factory\n\nclass AvlBuilder {\n    fun add(x: Any) {}\n}\n\nfun invoke(adapters: List<Any>) {\n    val fromAdapters = mutableListOf<String>()\n    fromAdapters.add(adapters.first())\n}\n\nfun build() {\n    Builder().add(object {\n        fun x() = 1\n    })\n}\n";
+        let g = graph(&[("/p/t/A.kt", src)]);
+        let lines = |caller: &str| -> Vec<usize> {
+            let id = g.id_of(Path::new("/p/t/A.kt"), caller).unwrap();
+            g.callees_of(id).iter().map(|&c| g.node(c).line).collect()
+        };
+        assert!(
+            lines("invoke").iter().all(|&l| l != 4 && l != 5 && l != 11),
+            "{:?}",
+            edges(&g)
+        );
+        assert_eq!(lines("build"), [5], "{:?}", edges(&g));
+        // (Exactly the library's, no project class of its kind: `clear` on
+        // `mutableSetOf()` is no `LinkedIdentityHashSet.clear`. And an
+        // elvis's value is its left side's: `generator() ?: return
+        // emptyList()` is a `Generator`.)
+        let set = "package t\n\nclass LinkedIdentityHashSet<T> : MutableSet<T> {\n    override fun clear() {}\n}\n\nclass Generator {\n    fun prepare(rules: Boolean): Int = 0\n}\n\nfun generator(): Generator? = null\n\nfun process(): List<Int> {\n    val all = mutableSetOf<Int>()\n    all.clear()\n    val g = generator() ?: return emptyList()\n    g.prepare(true)\n    return emptyList()\n}\n";
+        let g = graph(&[("/p/t/B.kt", set)]);
+        let id = g.id_of(Path::new("/p/t/B.kt"), "process").unwrap();
+        let mut reached: Vec<&str> = g
+            .callees_of(id)
+            .iter()
+            .map(|&c| g.node(c).name.as_str())
+            .collect();
+        reached.sort();
+        assert_eq!(reached, ["generator", "prepare"], "{:?}", edges(&g));
+    }
+
+    /// A Zig path through an imported file to a struct it declares
+    /// (`t.Context.init(…)` with `const t = @import("t.zig")`) is that
+    /// struct's function.
+    #[test]
+    fn a_zig_struct_through_a_file_import_is_its_files() {
+        let t = "const std = @import(\"std\");\n\npub const Context = struct {\n    fake: bool,\n\n    pub fn init(config: u32) Context {\n        _ = config;\n        return .{ .fake = false };\n    }\n};\n";
+        let req = "const std = @import(\"std\");\nconst t = @import(\"t.zig\");\n\npub const Request = struct {\n    pub fn init(a: u32) Request {\n        _ = a;\n        return .{};\n    }\n};\n\ntest \"request: parse\" {\n    var ctx = t.Context.init(5);\n    _ = &ctx;\n    const r = Request.init(3);\n    _ = r;\n}\n";
+        let g = graph(&[("/p/src/t.zig", t), ("/p/src/request.zig", req)]);
+        assert!(
+            has(&g, "/p/src/request.zig:request: parse", "/p/src/t.zig:init"),
+            "{:?}",
+            edges(&g)
         );
     }
 
