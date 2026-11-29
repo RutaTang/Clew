@@ -209,6 +209,12 @@ pub struct FileContext {
     /// file declares inside another (a local `def`, an anonymous class's
     /// method): no method call on some other value reaches them.
     pub nested: Vec<usize>,
+    /// Of those, the definition lines of the ones local to a function's
+    /// body (a `def` in a block, Kotlin's local `fun`) — not an anonymous
+    /// class's or a local class's method, which a call through its class
+    /// may reach ([`local_functions`]): no bare call from another file
+    /// reaches them.
+    pub locals: Vec<usize>,
     /// What a C++ literal converts to: each class's (struct's, enum's)
     /// name, and the kinds of the first parameter of each constructor of
     /// it a value converts by, comma-separated ([`cpp_conversions`]).
@@ -1338,6 +1344,59 @@ fn nested_functions(symbols: &[Located]) -> Vec<usize> {
             spans
                 .iter()
                 .any(|&(first, last)| first < line && end <= last && (first, last) != (line, end))
+        })
+        .map(|l| l.symbol.line)
+        .collect()
+}
+
+/// The definition lines of the nested callables ([`nested_functions`])
+/// local to a function's body ([`FileContext::locals`]): those whose
+/// innermost block is opened by no class's body — not `new LiftIO[IO] {`,
+/// Kotlin's `object : TransactionInterface {`, a local `class` or
+/// `object`, whose methods a call through the class reaches.
+fn local_functions(src: &str, symbols: &[Located]) -> Vec<usize> {
+    let nested: HashSet<usize> = nested_functions(symbols).into_iter().collect();
+    let bytes = src.as_bytes();
+    symbols
+        .iter()
+        .filter(|l| nested.contains(&l.symbol.line) && is_callable(&l.symbol.kind))
+        .filter(|l| {
+            // The innermost `{` open before the definition.
+            let mut depth = 0i32;
+            let Some(open) = (0..l.declaration.0.min(bytes.len())).rev().find(|&i| {
+                match bytes[i] {
+                    b'}' => depth += 1,
+                    b'{' if depth == 0 => return true,
+                    b'{' => depth -= 1,
+                    _ => {}
+                }
+                false
+            }) else {
+                return false;
+            };
+            // The statement that opens it: back to the last `{`, `}` or `;`.
+            let start = src[..open].rfind(['{', '}', ';']).map_or(0, |i| i + 1);
+            let statement = &src[start..open];
+            let word = |w: &str| {
+                statement.match_indices(w).any(|(at, _)| {
+                    let before = statement[..at].chars().next_back();
+                    let after = statement[at + w.len()..].chars().next();
+                    !before.is_some_and(|c| c == '_' || c.is_alphanumeric())
+                        && !after.is_some_and(|c| c == '_' || c.is_alphanumeric())
+                })
+            };
+            ![
+                "new",
+                "object",
+                "class",
+                "trait",
+                "interface",
+                "enum",
+                "record",
+                "struct",
+            ]
+            .iter()
+            .any(|w| word(w))
         })
         .map(|l| l.symbol.line)
         .collect()
@@ -2668,6 +2727,12 @@ pub fn context_in(src: &str, lang: Lang, symbols: &[Located]) -> FileContext {
         nested: match lang {
             Lang::Scala | Lang::Kotlin | Lang::Java | Lang::CSharp | Lang::Dart => {
                 nested_functions(symbols)
+            }
+            _ => Vec::new(),
+        },
+        locals: match lang {
+            Lang::Scala | Lang::Kotlin | Lang::Java | Lang::CSharp | Lang::Dart => {
+                local_functions(src, symbols)
             }
             _ => Vec::new(),
         },
@@ -4219,6 +4284,9 @@ impl ProjectCallGraph {
         // The files declaring each type: one in several is a twin (a
         // library's jdbc and r2dbc `SizedIterable`s).
         let mut type_files: HashMap<&str, HashSet<&Path>> = HashMap::new();
+        // Each type's bases as the file declaring it writes them: which of
+        // two namesakes extends what.
+        let mut file_bases: HashMap<(&Path, &str), &Vec<String>> = HashMap::new();
         for f in files.iter().copied() {
             for (ty, bases) in &f.context.types {
                 declared_types.insert(ty.as_str());
@@ -4226,6 +4294,7 @@ impl ProjectCallGraph {
                     .entry(ty.as_str())
                     .or_default()
                     .insert(f.file.as_path());
+                file_bases.insert((f.file.as_path(), ty.as_str()), bases);
                 for base in bases {
                     exact_bases_of
                         .entry(ty.as_str())
@@ -5104,6 +5173,20 @@ impl ProjectCallGraph {
         let nested_node: Vec<bool> = nodes
             .iter()
             .map(|n| nested_lines.contains(&(n.file.as_path(), n.line)))
+            .collect();
+        // Those local to a function's body ([`FileContext::locals`]).
+        let local_lines: HashSet<(&Path, usize)> = files
+            .iter()
+            .flat_map(|f| {
+                f.context
+                    .locals
+                    .iter()
+                    .map(move |&line| (f.file.as_path(), line))
+            })
+            .collect();
+        let local_node: Vec<bool> = nodes
+            .iter()
+            .map(|n| local_lines.contains(&(n.file.as_path(), n.line)))
             .collect();
         // Each C++ function's namespaces, by its definition.
         let node_namespace: HashMap<(&Path, usize), &str> = files
@@ -6591,18 +6674,99 @@ impl ProjectCallGraph {
                         .then(|| library_collection_factory(function, fc.lang))
                         .flatten();
                         let returned = returned.or_else(|| built.map(str::to_string));
-                        guessed = returned.is_none() && fallback.is_some();
-                        let returned = returned.or_else(|| fallback.map(str::to_string));
-                        let exact =
-                            matches!(cs.receiver, Some(Receiver::Type(_))) || built.is_some();
-                        typed_call = CallSite {
-                            receiver: returned.map(|ty| match exact {
-                                true => Receiver::Type(ty),
-                                false => Receiver::Declared(ty),
-                            }),
-                            ..cs.clone()
-                        };
-                        &typed_call
+                        // (A Kotlin or Java function named through its class,
+                        // of a class two modules declare alike — Exposed's
+                        // jdbc and r2dbc `TransactionManager.currentOrNew()`:
+                        // the one in the package the file imports the class
+                        // from, whose result it is.)
+                        let returned = returned.or_else(|| {
+                            let ty = fallback?;
+                            if !matches!(fc.lang, Lang::Kotlin | Lang::Java) {
+                                return None;
+                            }
+                            let last = ty.rsplit('.').next().unwrap_or(ty);
+                            let packages: Vec<&str> = fc
+                                .context
+                                .imports
+                                .iter()
+                                .filter_map(|i| i.strip_suffix(last)?.strip_suffix('.'))
+                                .collect();
+                            if packages.is_empty() {
+                                return None;
+                            }
+                            let mut results = defs
+                                .named
+                                .get(logical_name(function, Some(fc.lang)))?
+                                .all
+                                .iter()
+                                .copied()
+                                .filter(|&i| {
+                                    package_of_file
+                                        .get(nodes[i].file.as_path())
+                                        .is_some_and(|p| packages.contains(p))
+                                })
+                                .map(|i| node_returns[i].as_deref());
+                            let first = results.next().flatten()?;
+                            results.all(|t| t == Some(first)).then(|| first.to_string())
+                        });
+                        // (A Scala method's result on a type the project
+                        // declares none of — a library's, `→Compiled#apply` —
+                        // is a library's value: the call on it is the
+                        // library's, but for the project's extensions.)
+                        // (Or a `val` of the calling file's applied, of such a
+                        // type: `queryById(id)` with `val queryById =
+                        // Compiled(…)`.)
+                        let applied = (fc.lang == Lang::Scala
+                            && !function.contains(['#', '@', '.'])
+                            && !defs
+                                .named
+                                .contains_key(logical_name(function, Some(fc.lang))))
+                        .then(|| {
+                            fc.context
+                                .fields
+                                .iter()
+                                .find(|(_, field, ty)| field == function && !ty.is_empty())
+                                .map(|(_, _, ty)| ty.as_str())
+                        })
+                        .flatten();
+                        if fc.lang == Lang::Scala
+                            && returned.is_none()
+                            && fallback.is_none()
+                            && let Some(ty) =
+                                applied.or_else(|| function.split_once('#').map(|(ty, _)| ty))
+                            && !ty.starts_with('@')
+                            && {
+                                let last = ty.rsplit(['.', ':']).next().unwrap_or(ty);
+                                is_plain_name(last)
+                                    && last.chars().count() > 2
+                                    && !declared_types.contains(last)
+                                    && !project_types.contains(last)
+                                    && !alias_of.contains_key(last)
+                                    // (A collection's element is no
+                                    // library's value: `processes(i)
+                                    // .destroy()`.)
+                                    && !SCALA_CONTAINERS.contains(&last)
+                            }
+                        {
+                            typed_call = CallSite {
+                                receiver: Some(Receiver::Type(format!("{ty}#result"))),
+                                ..cs.clone()
+                            };
+                            &typed_call
+                        } else {
+                            guessed = returned.is_none() && fallback.is_some();
+                            let returned = returned.or_else(|| fallback.map(str::to_string));
+                            let exact =
+                                matches!(cs.receiver, Some(Receiver::Type(_))) || built.is_some();
+                            typed_call = CallSite {
+                                receiver: returned.map(|ty| match exact {
+                                    true => Receiver::Type(ty),
+                                    false => Receiver::Declared(ty),
+                                }),
+                                ..cs.clone()
+                            };
+                            &typed_call
+                        }
                     }
                     // A chain of fields: its last field's type. Another
                     // package's (`http.Header`) is a library's value, whose
@@ -7265,6 +7429,42 @@ impl ProjectCallGraph {
                         }
                     }
                     prefer_seen_twins(&mut found, ty);
+                    // (A twin below the type — a class two modules declare
+                    // alike — is the type's only where its own file says it
+                    // extends it, or one below it: r2dbc's `TransactionManager
+                    // : R2dbcTransactionManager` is no `JdbcTransactionManager`
+                    // the way jdbc's namesake is.)
+                    // (Kotlin's and Java's, where a module's classes are its
+                    // own: Scala's platform copies, `jvm/` and `js/`, are one
+                    // class; and no anonymous object's method, which its
+                    // enclosing class's bases say nothing of.)
+                    if matches!(fc.lang, Lang::Java | Lang::Kotlin) {
+                        let ty_last = ty.rsplit(['.', ':']).next().unwrap_or(ty);
+                        found.retain(|&c| {
+                            let Some(o) = owner[c] else {
+                                return true;
+                            };
+                            if nested_node[c] {
+                                return true;
+                            }
+                            let o = o.rsplit(['.', ':']).next().unwrap_or(o);
+                            let below = o != ty_last
+                                && descends(o, ty_last)
+                                && !descends(ty_last, o)
+                                && type_files.get(o).is_some_and(|files| files.len() > 1);
+                            if !below {
+                                return true;
+                            }
+                            match file_bases.get(&(nodes[c].file.as_path(), o)) {
+                                Some(bases) => bases.iter().any(|base| {
+                                    let base = base.split('<').next().unwrap_or(base);
+                                    let base = base.rsplit(['.', ':']).next().unwrap_or(base);
+                                    base == ty_last || descends(base, ty_last)
+                                }),
+                                None => true,
+                            }
+                        });
+                    }
                     let declared_here = declared_types
                         .contains(ty.rsplit(['.', ':']).next().unwrap_or(ty))
                         || project_types.contains(ty);
@@ -7801,6 +8001,22 @@ impl ProjectCallGraph {
                     &outer_only
                 } else if !cs.method && targets.iter().any(|&c| local(c)) {
                     outer_only = targets.iter().copied().filter(|&c| local(c)).collect();
+                    &outer_only
+                } else if !cs.method
+                    && targets
+                        .iter()
+                        .any(|&c| local_node[c] && nodes[c].file != fc.file)
+                {
+                    // A function local to another's body in another file (a
+                    // `def test(fin: IO[Unit])` in another suite's test): no
+                    // bare call from here reaches it — munit's `test("…") {
+                    // … }` is the library's. (An anonymous class's method,
+                    // which a call through its class reaches, is none.)
+                    outer_only = targets
+                        .iter()
+                        .copied()
+                        .filter(|&c| !(local_node[c] && nodes[c].file != fc.file))
+                        .collect();
                     &outer_only
                 } else if !cs.method
                     && targets
@@ -9357,11 +9573,36 @@ fn scala_class_fields(src: &str, symbols: &[Located]) -> Vec<(String, String, St
             .filter(|c| c.declaration.0 < l.declaration.0 && l.declaration.1 <= c.declaration.1)
             .max_by_key(|c| c.declaration.0);
         if let Some(class) = around {
-            let ty = src
-                .get(l.declaration.0..l.declaration.1)
-                .and_then(|t| t.split_once(':'))
-                .map(|(_, t)| type_of(t.lines().next().unwrap_or("")))
-                .unwrap_or_default();
+            // Its type as written after its name (`val x: Pool[F] = …`), or
+            // else the class its value builds (`val q = Compiled(…)`, `new
+            // Cart(…)`) — never a type written inside the value (a lambda's
+            // `(id: Rep[String]) => …`).
+            let text = src.get(l.declaration.0..l.declaration.1).unwrap_or("");
+            let after = ["val ", "var "].iter().find_map(|keyword| {
+                let head = format!("{keyword}{}", l.symbol.name);
+                let at = text.find(&head)?;
+                let rest = &text[at + head.len()..];
+                (!rest.starts_with(|c: char| c == '_' || c.is_alphanumeric())).then_some(rest)
+            });
+            let ty = match after.map(str::trim_start) {
+                Some(rest) if rest.starts_with(':') => {
+                    type_of(rest[1..].lines().next().unwrap_or(""))
+                }
+                Some(rest) if rest.starts_with('=') && !rest.starts_with("=>") => {
+                    let value = rest[1..].trim_start();
+                    let value = value.strip_prefix("new ").unwrap_or(value).trim_start();
+                    let callee = value
+                        .split(['(', '[', '{', ' ', '\n', '\r'])
+                        .next()
+                        .unwrap_or("");
+                    let last = callee.rsplit('.').next().unwrap_or(callee);
+                    match is_plain_name(last) && last.starts_with(char::is_uppercase) {
+                        true => last.to_string(),
+                        false => String::new(),
+                    }
+                }
+                _ => String::new(),
+            };
             out.push((class.symbol.name.clone(), l.symbol.name.clone(), ty));
         }
     }
@@ -15238,6 +15479,27 @@ fn receiver_of(
                             _ => None,
                         };
                     }
+                    // (A Scala value of a type known, applied: `queryById(id)`
+                    // with `val queryById = Compiled(…)` is that type's
+                    // `apply`, `→Compiled#apply`.)
+                    if lang == Lang::Scala
+                        && let Some(name) = root
+                            .split_once('(')
+                            .map(|(name, _)| name.trim())
+                            .filter(|name| {
+                                is_plain_name(name) && name.starts_with(char::is_lowercase)
+                            })
+                        && let Said::Type(ty, _) =
+                            said_around(name, call.start_byte(), scope, src, lang, bindings).1
+                        && !ty.starts_with(RETURNED)
+                        && !ty.starts_with(THROUGH)
+                        && !ty.contains(['|', '#'])
+                        // (Not a collection's, whose `apply` is an element:
+                        // `heap(1).get()` with `heap: Array[Node]`.)
+                        && !SCALA_CONTAINERS.contains(&ty.rsplit('.').next().unwrap_or(&ty))
+                    {
+                        return Some(format!("{RETURNED}{ty}#apply"));
+                    }
                     match returned_call(root, lang)? {
                         named if named.starts_with('@') => None,
                         named => Some(format!("{RETURNED}{named}")),
@@ -16633,7 +16895,11 @@ fn cpp_declaration_of<'h>(head: &'h str, name: &str) -> Option<(usize, &'h str, 
         if trimmed.ends_with(['.', ':']) || trimmed.ends_with("->") {
             continue;
         }
-        if !after.starts_with([';', ',', ')', '=', '{', '[']) || after.starts_with("==") {
+        // (A range-for's name, `for (auto* suite : suites_)`, too.)
+        let range_for = after.starts_with(':') && !after.starts_with("::");
+        if !(after.starts_with([';', ',', ')', '=', '{', '[']) || range_for)
+            || after.starts_with("==")
+        {
             continue;
         }
         let Some(ty) = trailing_type_text(before) else {
@@ -19435,6 +19701,42 @@ fn resolve_callees_by_scope(
     }
     Vec::new()
 }
+
+/// Scala's standard containers, whose `apply` (and `head`, `get`, …) gives
+/// an element — a value of whatever the container holds, the project's
+/// classes too — not a library's value.
+const SCALA_CONTAINERS: &[&str] = &[
+    "Array",
+    "ArraySeq",
+    "ArrayBuffer",
+    "ArrayDeque",
+    "Buffer",
+    "Chain",
+    "Iterable",
+    "Iterator",
+    "IndexedSeq",
+    "LazyList",
+    "List",
+    "ListBuffer",
+    "Map",
+    "HashMap",
+    "TreeMap",
+    "LinkedHashMap",
+    "NonEmptyChain",
+    "NonEmptyList",
+    "NonEmptyVector",
+    "Option",
+    "Queue",
+    "Seq",
+    "Set",
+    "HashSet",
+    "TreeSet",
+    "SortedMap",
+    "SortedSet",
+    "Stream",
+    "Vector",
+    "WrappedArray",
+];
 
 /// The C standard library's and POSIX's common functions, by name: a
 /// project's definition of one in a source file no header declares is a
@@ -26487,6 +26789,157 @@ def main():
             .map(|&c| g.node(c).name.clone())
             .collect();
         assert_eq!(reached, ["helper_count"], "{:?}", edges(&g));
+    }
+
+    /// A Kotlin function named through its class, of a class two modules
+    /// declare alike (Exposed's jdbc and r2dbc `TransactionManager`): the
+    /// one the file imports, its result typing the value — `tx.close()`
+    /// after `TransactionManager.currentOrNew()` is `JdbcTransaction`'s.
+    #[test]
+    fn a_kotlin_factory_of_twin_classes_is_the_imported_ones() {
+        let jdbc = "package org.x.jdbc.transactions\n\nimport org.x.jdbc.JdbcTransaction\n\nclass TransactionManager {\n    companion object {\n        fun currentOrNew(): JdbcTransaction = JdbcTransaction()\n    }\n}\n";
+        let r2dbc = "package org.x.r2dbc.transactions\n\nimport org.x.r2dbc.R2dbcTransaction\n\nclass TransactionManager {\n    companion object {\n        fun currentOrNew(): R2dbcTransaction = R2dbcTransaction()\n    }\n}\n";
+        let tx = "package org.x.jdbc\n\nopen class JdbcTransaction {\n    fun close() {}\n}\n";
+        let rtx = "package org.x.r2dbc\n\nopen class R2dbcTransaction {\n    fun close() {}\n}\n";
+        let spy = "package org.x.tests\n\nabstract class ConnectionSpy {\n    fun close() {}\n}\n";
+        let test = "package org.x.tests\n\nimport org.x.jdbc.transactions.TransactionManager\n\nclass UserCreatedTransactionsTests {\n    fun testExecQuery() {\n        val tx = TransactionManager.currentOrNew()\n        tx.close()\n    }\n}\n";
+        let g = graph(&[
+            ("/p/jdbc/TransactionManager.kt", jdbc),
+            ("/p/r2dbc/TransactionManager.kt", r2dbc),
+            ("/p/jdbc/JdbcTransaction.kt", tx),
+            ("/p/r2dbc/R2dbcTransaction.kt", rtx),
+            ("/p/tests/ConnectionSpy.kt", spy),
+            ("/p/tests/UserCreatedTransactionsTests.kt", test),
+        ]);
+        let id = g
+            .id_of(
+                Path::new("/p/tests/UserCreatedTransactionsTests.kt"),
+                "testExecQuery",
+            )
+            .unwrap();
+        let closes: Vec<String> = g
+            .callees_of(id)
+            .iter()
+            .filter(|&&c| g.node(c).name == "close")
+            .map(|&c| g.node(c).file.display().to_string())
+            .collect();
+        assert_eq!(closes, ["/p/jdbc/JdbcTransaction.kt"], "{:?}", edges(&g));
+    }
+
+    /// A Scala collection's element is no library's value: `heap(1).get()`
+    /// with `heap: Array[Node]` reaches `Node`'s `get`, though `queryById(
+    /// id)` with `val queryById = Compiled(…)` is Slick's.
+    #[test]
+    fn a_scala_collections_element_is_its_elements_class() {
+        let src = "package cats.effect.unsafe\n\nfinal class TimerHeap {\n  private[this] var heap: Array[Node] = new Array(8)\n\n  def peekFirstQuiescent(): Int = {\n    heap(1).get()\n  }\n}\n\nfinal class Node {\n  def get(): Int = 1\n}\n\nfinal class Other {\n  def get(): Int = 2\n}\n";
+        let g = graph(&[("/p/TimerHeap.scala", src)]);
+        let id = g
+            .id_of(Path::new("/p/TimerHeap.scala"), "peekFirstQuiescent")
+            .unwrap();
+        let gets: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+        assert!(gets.contains(&12), "{:?}", edges(&g));
+    }
+
+    /// A C++ range-for's name says its constness as a declaration does:
+    /// `for (auto* suite : test_suites_)` in a member function not `const`
+    /// calls the non-`const` `test_info_list()` alone, not its `const` twin.
+    #[test]
+    fn a_cpp_range_for_names_constness_picks_the_twin() {
+        let src = "#include <vector>\n\nclass TestSuite {\n public:\n  std::vector<int>& test_info_list() { return list_; }\n  const std::vector<int>& test_info_list() const { return list_; }\n private:\n  std::vector<int> list_;\n};\n\nclass UnitTestImpl {\n public:\n  int FilterTests() {\n    for (auto* test_suite : test_suites_) {\n      test_suite->test_info_list();\n    }\n    for (const auto* test_suite : test_suites_) {\n      test_suite->test_info_list();\n    }\n    return 0;\n  }\n private:\n  std::vector<TestSuite*> test_suites_;\n};\n";
+        let calls = calls_of(src, "cpp");
+        let mut constants: Vec<(usize, Option<bool>)> = calls
+            .iter()
+            .filter(|c| c.callee == "test_info_list")
+            .map(|c| (c.line, c.constant))
+            .collect();
+        constants.sort_unstable();
+        let constants: Vec<Option<bool>> = constants.into_iter().map(|(_, c)| c).collect();
+        assert_eq!(constants, [Some(false), Some(true)]);
+    }
+
+    /// A twin below a value's type is the type's only where its own file
+    /// says it extends it: `managerFor(db).newTransaction()`, of jdbc's
+    /// `JdbcTransactionManager`, reaches jdbc's `TransactionManager`, never
+    /// r2dbc's namesake, which implements `R2dbcTransactionManager`.
+    #[test]
+    fn a_twin_below_a_type_is_its_only_where_its_file_extends_it() {
+        let api = "package org.x.core\n\ninterface TransactionManagerApi {\n    fun defaultIsolationLevel(): Int\n}\n";
+        let jdbc_api = "package org.x.jdbc\n\nimport org.x.core.TransactionManagerApi\n\ninterface JdbcTransactionManager : TransactionManagerApi {\n    fun newTransaction(): Int\n}\n";
+        let r2dbc_api = "package org.x.r2dbc\n\nimport org.x.core.TransactionManagerApi\n\ninterface R2dbcTransactionManager : TransactionManagerApi {\n    fun newTransaction(): Int\n}\n";
+        let jdbc = "package org.x.jdbc\n\nclass TransactionManager : JdbcTransactionManager {\n    override fun newTransaction(): Int = 1\n    override fun defaultIsolationLevel(): Int = 0\n\n    companion object {\n        fun managerFor(db: Int): JdbcTransactionManager = TransactionManager()\n    }\n}\n";
+        let r2dbc = "package org.x.r2dbc\n\nclass TransactionManager : R2dbcTransactionManager {\n    override fun newTransaction(): Int = 2\n    override fun defaultIsolationLevel(): Int = 0\n\n    companion object {\n        fun managerFor(db: Int): R2dbcTransactionManager = TransactionManager()\n    }\n}\n";
+        let test = "package org.x.tests\n\nimport org.x.jdbc.TransactionManager\n\nclass CustomTransactionManagerTest {\n    fun testRegistration() {\n        val registeredManager = TransactionManager.managerFor(1)\n        registeredManager.newTransaction()\n    }\n}\n";
+        let g = graph(&[
+            ("/p/core/TransactionManagerApi.kt", api),
+            ("/p/jdbc/JdbcTransactionManager.kt", jdbc_api),
+            ("/p/r2dbc/R2dbcTransactionManager.kt", r2dbc_api),
+            ("/p/jdbc/TransactionManager.kt", jdbc),
+            ("/p/r2dbc/TransactionManager.kt", r2dbc),
+            ("/p/tests/CustomTransactionManagerTest.kt", test),
+        ]);
+        let id = g
+            .id_of(
+                Path::new("/p/tests/CustomTransactionManagerTest.kt"),
+                "testRegistration",
+            )
+            .unwrap();
+        let reached: Vec<String> = g
+            .callees_of(id)
+            .iter()
+            .filter(|&&c| g.node(c).name == "newTransaction")
+            .map(|&c| g.node(c).file.display().to_string())
+            .collect();
+        assert!(
+            !reached.iter().any(|f| f.starts_with("/p/r2dbc/")),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            reached.iter().any(|f| f == "/p/jdbc/TransactionManager.kt"),
+            "{:?}",
+            edges(&g)
+        );
+    }
+
+    /// A function local to another's body is no bare call's from another
+    /// file: munit's `test("…") { … }` in a `FunSuite` reaches no other
+    /// suite's local `def test(fin: IO[Unit])`. An anonymous class's
+    /// method (`new LiftIO[IO] { def liftIO … }`) is no local one: a call
+    /// through its class reaches it.
+    #[test]
+    fn a_local_function_is_no_other_files_bare_calls() {
+        let other = "package cats.effect\n\nclass IOSuite extends BaseSuite {\n  real(\"finalizers\") {\n    def test(fin: IO[Unit]) = {\n      fin\n    }\n    test(IO.unit)\n  }\n\n  def instance: LiftIO[IO] = {\n    new LiftIO[IO] {\n      def liftIO[A](ioa: IO[A]): IO[A] = ioa\n    }\n  }\n}\n";
+        let fc = FileCalls::read(Path::new("/p/tests/IOSuite.scala"), other).unwrap();
+        assert_eq!(fc.context.locals, [5], "{:?}", fc.context.nested);
+        let kotlin = "class T {\n  fun run() {\n    fun helper() = 1\n    val tx = object : TransactionInterface {\n      override fun commit() {}\n    }\n  }\n}\n";
+        let fc = FileCalls::read(Path::new("/p/T.kt"), kotlin).unwrap();
+        assert_eq!(fc.context.locals, [3], "{:?}", fc.context.nested);
+    }
+
+    /// A Scala `val` of a library's type, applied (`queryById(id)` with
+    /// `val queryById = Compiled(…)`), gives a library's value: its
+    /// `update(…)` is Slick's, never the caller's own class's `update`.
+    #[test]
+    fn a_scala_vals_library_value_applied_is_the_librarys() {
+        let dao = "package com.example.user.slick\n\nclass SlickUserDAO(db: Database) extends UserDAO {\n  private val queryById = Compiled((id: Rep[String]) => Users.filter(_.id === id))\n\n  def update(user: User): Future[Int] = {\n    db.run(queryById(user.id).update(userToUsersRow(user)))\n  }\n\n  private def userToUsersRow(user: User): UsersRow = ???\n}\n";
+        let g = graph(&[("/p/slick/SlickUserDAO.scala", dao)]);
+        let e = edges(&g);
+        assert!(
+            !has(
+                &g,
+                "/p/slick/SlickUserDAO.scala:update",
+                "/p/slick/SlickUserDAO.scala:update"
+            ),
+            "{e:?}"
+        );
+        assert!(
+            has(
+                &g,
+                "/p/slick/SlickUserDAO.scala:update",
+                "/p/slick/SlickUserDAO.scala:userToUsersRow"
+            ),
+            "{e:?}"
+        );
     }
 
     /// A Ruby exception's name is of the class it is rescued as, or RSpec's

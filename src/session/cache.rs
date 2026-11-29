@@ -282,7 +282,11 @@ use crate::incremental::Version;
 ///     result of the type its call names.
 /// 97: a Ruby exception's name of its rescued class (`rescue X => e`,
 ///     RSpec's `raise_error(X) do |e|`).
-pub(crate) const CACHE_VERSION: u32 = 97;
+/// 98: functions local to another's body ([`CachedCalls::locals`]); a Scala
+///     body `val`'s type from what its value builds.
+/// 99: a Scala collection applied is no library's value; a C++ range-for's
+///     name's constness.
+pub(crate) const CACHE_VERSION: u32 = 99;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).
@@ -460,6 +464,10 @@ pub struct CachedCalls {
     /// (`clew_core::projectcalls::FileContext::nested`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nested: Vec<usize>,
+    /// Of those, the ones local to a function's body
+    /// (`clew_core::projectcalls::FileContext::locals`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locals: Vec<usize>,
     /// What each C++ class converts from
     /// (`clew_core::projectcalls::FileContext::converts`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -660,6 +668,7 @@ mod tests {
                 parameter_names: vec![(3, "name,count".into())],
                 fields: vec![("Context".into(), "Request".into(), "http.Request".into())],
                 nested: vec![9],
+                locals: vec![9],
                 converts: vec![("text_style".into(), "Temphasis".into())],
                 signatures: vec![(9, "Pandoc".into())],
                 instance_methods: vec![5],
