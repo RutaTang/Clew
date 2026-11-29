@@ -241,6 +241,10 @@ pub struct FileContext {
     /// { … } }`): what `os.walk.stream(p)` calls the `apply` of — no deeper
     /// one's (`read.lines.stream`'s, of `os.read.stream`).
     pub nested_objects: Vec<(String, String, usize, usize)>,
+    /// A C or C++ file's object-like macros that name another function
+    /// (`#define sdslen hi_sdslen` in hiredis's `sdscompat.h`): a call of
+    /// the name in a file that sees them is of the other.
+    pub macro_aliases: Vec<(String, String)>,
     /// The type aliases a file declares, each with the type it names
     /// ([`type_aliases`]): `memory_buffer` for `basic_memory_buffer` — one
     /// type, which a value of either passes for exactly.
@@ -2180,6 +2184,29 @@ fn type_aliases(src: &str, lang: Lang) -> Vec<(String, String)> {
     out
 }
 
+/// The standard libraries' roots a JVM path begins with: a type under one
+/// is never the project's.
+const JVM_LIBRARY_ROOTS: [&str; 5] = ["java.", "javax.", "jdk.", "kotlin.", "scala."];
+
+/// The path `base` is written by in a JVM type's header, where it is one
+/// under a standard library's root (`java.io.InputStream`).
+fn jvm_library_base(header: &str, base: &str) -> Option<String> {
+    header.match_indices(base).find_map(|(at, _)| {
+        let after = header[at + base.len()..].chars().next();
+        if after.is_some_and(|c| c == '_' || c.is_alphanumeric()) {
+            return None;
+        }
+        let start = header[..at]
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !(c == '_' || c == '.' || c.is_alphanumeric()))
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        let path = &header[start..at + base.len()];
+        (path.len() > base.len() && JVM_LIBRARY_ROOTS.iter().any(|root| path.starts_with(root)))
+            .then(|| path.to_string())
+    })
+}
+
 pub fn context_in(src: &str, lang: Lang, symbols: &[Located]) -> FileContext {
     let types = symbols
         .iter()
@@ -2219,6 +2246,16 @@ pub fn context_in(src: &str, lang: Lang, symbols: &[Located]) -> FileContext {
                         bases.extend(crate::heritage::inherited_names(header, Some(lang.key())));
                     }
                 }
+            }
+            // A JVM base written by a standard library's path (`extends
+            // java.io.InputStream`): by that path whole — the library's,
+            // never the project's type of its last name (os-lib's
+            // `SubProcess.InputStream`).
+            if matches!(lang, Lang::Java | Lang::Kotlin | Lang::Scala) {
+                bases = bases
+                    .into_iter()
+                    .map(|b| jvm_library_base(&text, &b).unwrap_or(b))
+                    .collect();
             }
             // C#'s `IRequest` and `IRequest<T>` are two types: a base
             // written with type arguments is named with their count
@@ -2527,6 +2564,10 @@ pub fn context_in(src: &str, lang: Lang, symbols: &[Located]) -> FileContext {
         Lang::Scala => scala_nested_objects(src, symbols),
         _ => Vec::new(),
     };
+    let macro_aliases = match lang {
+        Lang::C | Lang::Cpp => c_macro_aliases(src),
+        _ => Vec::new(),
+    };
     let const_methods = match lang {
         Lang::Cpp => symbols
             .iter()
@@ -2621,6 +2662,7 @@ pub fn context_in(src: &str, lang: Lang, symbols: &[Located]) -> FileContext {
         object_members,
         const_methods,
         nested_objects,
+        macro_aliases,
         generated: match lang {
             Lang::Ruby => ruby_generated(src, symbols),
             _ => Vec::new(),
@@ -3823,6 +3865,12 @@ impl ProjectCallGraph {
                     .map(|&(line, n)| ((f.file.as_path(), line), n))
             })
             .collect();
+        // Each C and C++ file's macros naming another function, by file.
+        let macro_aliases: HashMap<&Path, &[(String, String)]> = files
+            .iter()
+            .filter(|f| !f.context.macro_aliases.is_empty())
+            .map(|f| (f.file.as_path(), f.context.macro_aliases.as_slice()))
+            .collect();
         let const_methods: HashSet<(&Path, usize)> = files
             .iter()
             .flat_map(|f| {
@@ -4082,8 +4130,14 @@ impl ProjectCallGraph {
                     // class `Async`, as owners are named — but Go's, whose
                     // package says whose it is, `http.Handler`.)
                     let base = without_arity(base);
+                    // (Nor a JVM standard library's, by its path whole:
+                    // `java.io.InputStream` is no project `InputStream`.)
+                    let library = matches!(f.lang, Lang::Java | Lang::Kotlin | Lang::Scala)
+                        && JVM_LIBRARY_ROOTS.iter().any(|root| base.starts_with(root));
                     let base = match base.rsplit_once(['.', ':']) {
-                        Some((_, last)) if !last.is_empty() && f.lang != Lang::Go => last,
+                        Some((_, last)) if !last.is_empty() && f.lang != Lang::Go && !library => {
+                            last
+                        }
                         _ => base,
                     };
                     // (A base of the class's own name is another
@@ -5347,6 +5401,29 @@ impl ProjectCallGraph {
                         return false;
                     }
                 }
+                // A Scala call passing arguments is a `def` of a list that
+                // takes them before one of no list, whose result it would
+                // apply (`SecureRandom.javaSecuritySecureRandom[F](n)` is the
+                // `(n: Int)` overload's, never that of `[F[_]: Sync]: F[…]`).
+                if lang == Lang::Scala
+                    && let Some(n) = cs.arity
+                    && (1..ETA).contains(&n)
+                    && facts[callee].arity == Some((NO_LIST, NO_LIST))
+                    && let Some(own) = owner[callee]
+                {
+                    let last = own.rsplit('.').next().unwrap_or(own);
+                    let name = logical_name(&nodes[callee].name, Some(lang));
+                    let listed = by_owner.get(&(last, name)).into_iter().flatten().any(|&i| {
+                        i != callee
+                            && owner[i] == owner[callee]
+                            && facts[i].arity.is_some_and(|(fewest, most)| {
+                                fewest != NO_LIST && fewest <= n && n <= most
+                            })
+                    });
+                    if listed {
+                        return false;
+                    }
+                }
                 let Some(arguments) = cs.arguments.as_deref() else {
                     return true;
                 };
@@ -5898,7 +5975,46 @@ impl ProjectCallGraph {
             // known, the arguments it passes, and the scope it names.)
             type Shape<'k> = (&'k str, bool, bool, Option<u8>, Option<&'k str>);
             let mut resolved: HashMap<Shape, Vec<usize>> = HashMap::new();
-            for cs in &fc.calls {
+            // A C or C++ call of a name a macro it sees renames (`sdslen(s)`
+            // under hiredis's `#define sdslen hi_sdslen`): of the other.
+            let renamed: Vec<CallSite>;
+            let aliases: HashMap<&str, &str> = match fc.lang {
+                Lang::C | Lang::Cpp => std::iter::once(fc.file.as_path())
+                    .chain(imported.iter().map(PathBuf::as_path))
+                    .filter_map(|f| macro_aliases.get(f))
+                    .flat_map(|aliases| aliases.iter())
+                    .map(|(name, value)| (name.as_str(), value.as_str()))
+                    .collect(),
+                _ => HashMap::new(),
+            };
+            let calls: &[CallSite] = if fc
+                .calls
+                .iter()
+                .any(|cs| aliases.contains_key(cs.callee.as_str()))
+            {
+                let rename = |name: &str| -> String {
+                    let mut name = name;
+                    for _ in 0..4 {
+                        match aliases.get(name) {
+                            Some(value) => name = value,
+                            None => break,
+                        }
+                    }
+                    name.to_string()
+                };
+                renamed = fc
+                    .calls
+                    .iter()
+                    .map(|cs| CallSite {
+                        callee: rename(&cs.callee),
+                        ..cs.clone()
+                    })
+                    .collect();
+                &renamed
+            } else {
+                &fc.calls
+            };
+            for cs in calls {
                 // (Zig's call on a value of no type read, as written: no
                 // receiver said, nor a name qualifying it.)
                 let zig_on_value = fc.lang == Lang::Zig
@@ -10259,6 +10375,19 @@ fn walk(
             let qualifier = qualifier.or_else(|| {
                 (lang == Lang::Ruby && !method && ruby_in_block(node)).then(|| "block".to_string())
             });
+            // A Zig decl literal of a variable whose type is written (`var t:
+            // std.zig.Tokenizer = .init(r)`): that type's function. A call on
+            // a constant a path of types names (`Index.Slice.empty.dupe(a)`,
+            // `pub const empty: Slice = …`): its type's method.
+            let zig_typed = match (lang, &receiver, qualifier.as_deref()) {
+                (Lang::Zig, None, Some(".")) => zig_decl_literal_type(node, src),
+                (Lang::Zig, None, None) if method => zig_typed_constant(node, src),
+                _ => None,
+            };
+            let (receiver, qualifier) = match zig_typed {
+                Some(ty) => (Some(Receiver::Type(ty)), None),
+                None => (receiver, qualifier),
+            };
             let arity = call_arity(node, parent, src, lang);
             let arguments = matches!(
                 lang,
@@ -11729,6 +11858,35 @@ fn literal_kind(t: &str, lang: Lang) -> Option<&'static str> {
 /// ([`FileContext::parameters`]): one per parameter by [`type_kind`], `v`
 /// for a variadic one (and any after), comma-separated. `None` where its
 /// parameter list cannot be read, or it takes none.
+/// A C or C++ file's object-like macros whose whole value is another
+/// name (`#define sdslen hi_sdslen`; [`FileContext::macro_aliases`]).
+fn c_macro_aliases(src: &str) -> Vec<(String, String)> {
+    src.lines()
+        .filter_map(|line| {
+            let rest = line.trim_start().strip_prefix('#')?.trim_start();
+            let rest = rest.strip_prefix("define")?;
+            if !rest.starts_with([' ', '\t']) {
+                return None;
+            }
+            let rest = rest.trim_start();
+            let end = rest
+                .find(|c: char| !(c == '_' || c.is_ascii_alphanumeric()))
+                .unwrap_or(rest.len());
+            let (name, value) = rest.split_at(end);
+            // (Object-like: a `(` right after the name makes a function-like
+            // macro.)
+            if name.is_empty() || !value.starts_with([' ', '\t']) {
+                return None;
+            }
+            let value = value.split("/*").next()?.split("//").next()?.trim();
+            (is_plain_name(value)
+                && value != name
+                && value.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic()))
+            .then(|| (name.to_string(), value.to_string()))
+        })
+        .collect()
+}
+
 /// A Scala file's objects declared directly in another type
 /// ([`FileContext::nested_objects`]): the innermost other type whose span
 /// holds each.
@@ -17577,6 +17735,57 @@ fn leading_type(text: &str, lang: Lang) -> Option<String> {
         _ => path.split('.').next().unwrap_or(path),
     };
     type_like(ty, lang).then(|| ty.to_string())
+}
+
+/// The type written for the Zig variable a decl literal's call initializes
+/// (`var t: std.zig.Tokenizer = .init(r)`, `const w: Writer = try
+/// .init(a)`): whose function `.init` is.
+fn zig_decl_literal_type(call: Node, src: &str) -> Option<String> {
+    let mut at = call.parent()?;
+    for _ in 0..3 {
+        if at.kind() == "variable_declaration" {
+            let head = src.get(at.start_byte()..call.start_byte())?;
+            let head = head
+                .trim_end()
+                .strip_suffix("try")
+                .unwrap_or(head)
+                .trim_end();
+            let head = head.strip_suffix('=')?;
+            let (_, ty) = head.split_once(':')?;
+            return zig_type_name(ty.trim());
+        }
+        at = at.parent()?;
+    }
+    None
+}
+
+/// The type of the Zig constant a call is made on, named through a path of
+/// types (`Index.Slice.empty.dupe(a)`): as the file declares it, of one
+/// type (`pub const empty: Slice = .{ … }`).
+fn zig_typed_constant(call: Node, src: &str) -> Option<String> {
+    let function = call.child_by_field_name("function")?;
+    if function.kind() != "field_expression" {
+        return None;
+    }
+    let object = node_text(function.child_by_field_name("object")?, src).trim();
+    let (path, name) = object.rsplit_once('.')?;
+    if !is_plain_name(name)
+        || !name.starts_with(char::is_lowercase)
+        || !path
+            .split('.')
+            .all(|part| is_plain_name(part) && part.starts_with(char::is_uppercase))
+    {
+        return None;
+    }
+    let declared = format!("const {name}:");
+    let mut types = src.lines().filter_map(|line| {
+        let line = line.trim_start();
+        let line = line.strip_prefix("pub ").unwrap_or(line);
+        let ty = line.strip_prefix(declared.as_str())?.split('=').next()?;
+        zig_type_name(ty.trim())
+    });
+    let first = types.next()?;
+    types.all(|ty| ty == first).then_some(first)
 }
 
 /// The type a Zig annotation names: past pointers, optionals, slices and
@@ -27534,6 +27743,131 @@ function build() {
         // `const` value; a global is no member, its constness its own.)
         assert_eq!(lines("point"), [3], "{e:?}");
         assert_eq!(lines("global"), [3, 4], "{e:?}");
+    }
+
+    /// A Zig decl literal initializing a variable of a written type is that
+    /// type's function (`var t: std.zig.Tokenizer = .init(r)` the standard
+    /// library's, no project `init`); a call on a constant a path of types
+    /// names (`Index.Slice.empty.dupe(a)`) is its declared type's method.
+    #[test]
+    fn a_zig_decl_literal_and_typed_constant_are_of_their_types() {
+        let src = "const std = @import(\"std\");\n\npub const Index = enum(u32) {\n    none,\n\n    pub const Slice = struct {\n        start: u32,\n        len: u32,\n\n        pub const empty: Slice = .{ .start = 0, .len = 0 };\n\n        pub fn dupe(slice: Slice, gpa: std.mem.Allocator) ![]Index {\n            _ = slice;\n            _ = gpa;\n            return &.{};\n        }\n    };\n};\n\npub const StringSlice = struct {\n    pub fn dupe(slice: StringSlice, gpa: std.mem.Allocator) ![]u8 {\n        _ = slice;\n        _ = gpa;\n        return &.{};\n    }\n};\n\nconst Writer = struct {\n    pub fn init(x: []const u8) Writer {\n        _ = x;\n        return .{};\n    }\n};\n\ntest \"Index.Slice\" {\n    const gpa = std.testing.allocator;\n    const empty_indices = try Index.Slice.empty.dupe(gpa);\n    _ = empty_indices;\n}\n\nfn tokenize(range: []const u8) void {\n    var tokenizer: std.zig.Tokenizer = .init(range);\n    _ = &tokenizer;\n    var w: Writer = .init(range);\n    _ = &w;\n}\n";
+        let g = graph(&[("/p/src/InternPool.zig", src)]);
+        let lines = |caller: &str| -> Vec<usize> {
+            let id = (0..g.node_count())
+                .find(|&n| g.node(n).name == caller)
+                .unwrap();
+            g.callees_of(id).iter().map(|&c| g.node(c).line).collect()
+        };
+        assert_eq!(lines("Index.Slice"), [12], "{:?}", edges(&g));
+        assert_eq!(lines("tokenize"), [29], "{:?}", edges(&g));
+    }
+
+    /// A JVM base written by a standard library's path (`extends
+    /// java.io.InputStream`) is the library's type, never the project's of
+    /// its last name: os-lib's `SubProcess.OutputStream` is no subtype of
+    /// `SubProcess.InputStream`, whose `close` `stdin.close()` calls alone.
+    #[test]
+    fn a_jvm_library_base_is_no_project_type_of_its_name() {
+        let src = "package os\n\nclass SubProcess(val wrapped: java.lang.Process) {\n  val stdin: SubProcess.InputStream = new SubProcess.InputStream(wrapped.getOutputStream)\n\n  def destroy(): Unit = {\n    stdin.close()\n  }\n}\n\nobject SubProcess {\n  class InputStream(val wrapped: java.io.OutputStream)\n      extends java.io.OutputStream {\n    override def close() = wrapped.close()\n  }\n\n  class OutputStream(val wrapped: java.io.InputStream)\n      extends java.io.InputStream {\n    override def close() = wrapped.close()\n  }\n}\n";
+        let g = graph(&[("/p/os/src/SubProcess.scala", src)]);
+        let id = g
+            .id_of(Path::new("/p/os/src/SubProcess.scala"), "destroy")
+            .unwrap();
+        let lines: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+        assert_eq!(lines, [14], "{:?}", edges(&g));
+        assert_eq!(
+            jvm_library_base("class A extends java.io.InputStream {", "InputStream").as_deref(),
+            Some("java.io.InputStream")
+        );
+        assert_eq!(
+            jvm_library_base("class A extends io.InputStream {", "InputStream"),
+            None
+        );
+    }
+
+    /// A Scala call passing arguments is the overload whose list takes them,
+    /// never one of no list whose result it would apply:
+    /// `SecureRandom.javaSecuritySecureRandom[F](n)` is `(n: Int)`'s.
+    #[test]
+    fn a_scala_call_with_arguments_is_no_listless_overloads() {
+        let secure = "package cats.effect.std\n\nobject SecureRandom {\n  def javaSecuritySecureRandom[F[_]: Sync](n: Int): F[SecureRandom[F]] = ???\n\n  def javaSecuritySecureRandom[F[_]: Sync]: F[SecureRandom[F]] = ???\n}\n";
+        let random = "package cats.effect.std\n\nobject Random {\n  def pooled[F[_]: Sync](n: Int): F[Random[F]] =\n    SecureRandom.javaSecuritySecureRandom[F](n)\n}\n";
+        let g = graph(&[
+            ("/p/std/SecureRandom.scala", secure),
+            ("/p/std/Random.scala", random),
+        ]);
+        let lines = |caller: &str| -> Vec<usize> {
+            let id = g.id_of(Path::new("/p/std/Random.scala"), caller).unwrap();
+            g.callees_of(id).iter().map(|&c| g.node(c).line).collect()
+        };
+        assert_eq!(lines("pooled"), [4], "{:?}", edges(&g));
+    }
+
+    /// A C call of a name a macro the file sees renames is of the other
+    /// function: `sdsnewlen(…)` in `redis-cli.c`, which includes hiredis's
+    /// `sdscompat.h` (`#define sdsnewlen hi_sdsnewlen`), is hiredis's
+    /// `hi_sdsnewlen`, never the server's `sdsnewlen`; a file that sees no
+    /// such macro calls the server's.
+    #[test]
+    fn a_c_macro_naming_another_function_renames_its_calls() {
+        let files = [
+            (
+                "/p/src/sds.c",
+                "sds sdsnewlen(const void *init, size_t initlen) {\n    return 0;\n}\n",
+            ),
+            (
+                "/p/deps/hiredis/sds.c",
+                "hisds hi_sdsnewlen(const void *init, size_t initlen) {\n    return 0;\n}\n",
+            ),
+            (
+                "/p/deps/hiredis/sdscompat.h",
+                "#ifndef HIREDIS_SDS_COMPAT\n#define HIREDIS_SDS_COMPAT\n\n#define sds hisds\n#define sdsnewlen hi_sdsnewlen /* compat */\n#define SDS_MAX 1024\n\n#endif\n",
+            ),
+            (
+                "/p/src/redis-cli.c",
+                "#include <sdscompat.h>\n\nvoid prompt(void) {\n    sdsnewlen(\"a\", 1);\n}\n",
+            ),
+            (
+                "/p/src/server.c",
+                "#include \"sds.h\"\n\nvoid serve(void) {\n    sdsnewlen(\"a\", 1);\n}\n",
+            ),
+        ];
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        let scope = HashMap::from([(
+            PathBuf::from("/p/src/redis-cli.c"),
+            HashSet::from([PathBuf::from("/p/deps/hiredis/sdscompat.h")]),
+        )]);
+        let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
+        let e = edges(&g);
+        assert!(
+            has(
+                &g,
+                "/p/src/redis-cli.c:prompt",
+                "/p/deps/hiredis/sds.c:hi_sdsnewlen"
+            ),
+            "{e:?}"
+        );
+        assert!(
+            !has(&g, "/p/src/redis-cli.c:prompt", "/p/src/sds.c:sdsnewlen"),
+            "{e:?}"
+        );
+        assert!(
+            has(&g, "/p/src/server.c:serve", "/p/src/sds.c:sdsnewlen"),
+            "{e:?}"
+        );
+        assert_eq!(
+            c_macro_aliases(
+                "#define sds hisds\n#define f(x) g(x)\n#define N 10\n#  define  a  b // c\n"
+            ),
+            [
+                ("sds".to_string(), "hisds".to_string()),
+                ("a".to_string(), "b".to_string())
+            ]
+        );
     }
 
     /// A Kotlin object passed by name is of its own type: `withTables(Users)

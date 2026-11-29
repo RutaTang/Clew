@@ -266,7 +266,10 @@ use crate::incremental::Version;
 /// Scala object the file declares, passed by name, of its own type; C++
 /// `const` member functions and call objects' constness; Scala objects
 /// nested in another.
-pub(crate) const CACHE_VERSION: u32 = 88;
+/// 89: C and C++ macros naming another function; Zig decl literals of a
+/// written type and typed constants; JVM bases by a standard library's
+/// path.
+pub(crate) const CACHE_VERSION: u32 = 89;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).
@@ -473,6 +476,10 @@ pub struct CachedCalls {
     /// (`clew_core::projectcalls::FileContext::nested_objects`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nested_objects: Vec<(String, String, usize, usize)>,
+    /// A C or C++ file's macros naming another function
+    /// (`clew_core::projectcalls::FileContext::macro_aliases`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub macro_aliases: Vec<(String, String)>,
     /// A file's type aliases and the types they name
     /// (`clew_core::projectcalls::FileContext::aliases`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -647,6 +654,7 @@ mod tests {
                 object_members: vec![8],
                 const_methods: vec![12],
                 nested_objects: vec![("walk".into(), "stream".into(), 6, 8)],
+                macro_aliases: vec![("sdslen".into(), "hi_sdslen".into())],
                 aliases: vec![("memory_buffer".into(), "basic_memory_buffer".into())],
                 modules: vec!["Helpers".into()],
                 generated: vec![("Issue".into(), "repo".into(), true)],
