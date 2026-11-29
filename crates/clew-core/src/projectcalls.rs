@@ -5907,6 +5907,29 @@ impl ProjectCallGraph {
                         return false;
                     }
                 }
+                // A C++ class built from one value of its own class
+                // (`uint128(lhs)`, `const uint128& lhs`) is copied: by a
+                // constructor taking one, its implicit copy constructor
+                // where it declares none — no other constructor of it.
+                if lang == Lang::Cpp
+                    && let Some(own) = owner[callee]
+                    && let name = nodes[callee].name.as_str()
+                    && own
+                        .rsplit([':', '.'])
+                        .next()
+                        .and_then(|c| c.split('<').next())
+                        == Some(name)
+                    && let Some(arguments) = cs.arguments.as_deref()
+                    && arguments
+                        .strip_prefix("<>")
+                        .unwrap_or(arguments)
+                        .strip_prefix('T')
+                        == Some(name)
+                    && node_parameters[callee]
+                        .is_none_or(|params| params.split(',').next() != Some(&format!("T{name}")))
+                {
+                    return false;
+                }
                 // A C++ call through `.` or `->` runs no constructor (a
                 // member of its class's name): `float_result->value()` is no
                 // `value<Context>()`.
@@ -31780,6 +31803,35 @@ function build() {
                 "/p/src/request.zig:jsonObject",
                 "/p/src/request.zig:testParse"
             ],
+            "{:?}",
+            edges(&g)
+        );
+    }
+
+    /// A C++ class built from a value of its own class is copied: fmt's
+    /// `uint128(lhs)`, with `const uint128& lhs`, is the implicit copy
+    /// constructor — no `uint128(uint64_t value = 0)`, which the class's
+    /// `explicit` conversion keeps it from, nor another namespace's
+    /// `uint128`.
+    #[test]
+    fn a_cpp_class_built_from_its_own_value_is_copied() {
+        let src = "namespace fmt {\nnamespace detail {\nclass uint128 {\n private:\n  uint64_t lo_, hi_;\n\n public:\n  constexpr uint128(uint64_t hi, uint64_t lo) : lo_(lo), hi_(hi) {}\n  constexpr uint128(uint64_t value = 0) : lo_(value), hi_(0) {}\n\n  friend auto operator+(const uint128& lhs, const uint128& rhs) -> uint128 {\n    auto result = uint128(lhs);\n    return result;\n  }\n};\n\nauto widen(uint64_t v) -> uint128 { return uint128(v); }\n}\n}\n";
+        let g = graph(&[("/p/include/fmt/format.h", src)]);
+        assert!(
+            !has(
+                &g,
+                "/p/include/fmt/format.h:operator+",
+                "/p/include/fmt/format.h:uint128"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            has(
+                &g,
+                "/p/include/fmt/format.h:widen",
+                "/p/include/fmt/format.h:uint128"
+            ),
             "{:?}",
             edges(&g)
         );
