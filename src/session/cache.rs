@@ -269,7 +269,8 @@ use crate::incremental::Version;
 /// 89: C and C++ macros naming another function; Zig decl literals of a
 /// written type and typed constants; JVM bases by a standard library's
 /// path.
-pub(crate) const CACHE_VERSION: u32 = 89;
+/// 90: a header of such macros alone is kept.
+pub(crate) const CACHE_VERSION: u32 = 90;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).

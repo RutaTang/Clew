@@ -2437,11 +2437,36 @@ pub fn context_in(src: &str, lang: Lang, symbols: &[Located]) -> FileContext {
     };
     // (Not Dart's or Go's: they have no overloads. Zig's for its first one,
     // which says a method from a free function.)
+    // (A JVM or C# method's parameter of its class's type parameter is of
+    // any type: `set(value: Parent)` in `class Accessor<ID, Parent, REF>`.)
+    let class_generics = |l: &Located| -> Vec<String> {
+        if !matches!(lang, Lang::Java | Lang::Kotlin | Lang::Scala | Lang::CSharp) {
+            return Vec::new();
+        }
+        symbols
+            .iter()
+            .filter(|t| {
+                is_type_kind(&t.symbol.kind, lang)
+                    && t.declaration.0 <= l.declaration.0
+                    && l.declaration.1 <= t.declaration.1
+                    && t.declaration != l.declaration
+            })
+            .flat_map(|t| {
+                let end = t.signature_end.max(t.declaration.0);
+                src.get(t.declaration.0..end)
+                    .map(|header| class_type_parameters(header, &t.symbol.name, lang))
+                    .unwrap_or_default()
+            })
+            .collect()
+    };
     let parameters = match lang {
         Lang::Java | Lang::Kotlin | Lang::Scala | Lang::CSharp | Lang::Cpp | Lang::Zig => symbols
             .iter()
             .filter(|l| is_callable(&l.symbol.kind))
-            .filter_map(|l| Some((l.symbol.line, parameter_kinds(src, l, lang)?)))
+            .filter_map(|l| {
+                let outer = class_generics(l);
+                Some((l.symbol.line, parameter_kinds_in(src, l, lang, &outer)?))
+            })
             .collect(),
         _ => Vec::new(),
     };
@@ -3737,6 +3762,9 @@ impl FileCalls {
             && self.internal.is_empty()
             && self.cpp_only.is_empty()
             && self.context.types.iter().all(|(_, bases)| bases.is_empty())
+            // (A header of macros alone renames the calls of its includers:
+            // hiredis's `sdscompat.h`.)
+            && self.context.macro_aliases.is_empty()
     }
 
     /// Assemble from facts already read off the file's tree (see
@@ -5827,6 +5855,42 @@ impl ProjectCallGraph {
                                 && nodes[i].file == nodes[callee].file)
                     });
                 }
+                // (A method called on a value of no type known, in a JVM
+                // language or C#, with arguments all of kinds known that no
+                // overload of the class takes: another class's of the name —
+                // `random.nextBytes(128)` is no `JavaSecureRandom
+                // .nextBytes(bytes: Array[Byte])`, whose class is below a
+                // library's alone.)
+                // (Only where every parameter's kind is sure: a primitive's,
+                // a string's, a project class's or a library's collection —
+                // never one of a type the project does not declare, which
+                // may be its class's type parameter (`set(value: Parent)` of
+                // `Accessor<ID, Parent, REF>`); nor with a lambda passed,
+                // whose function type reads as its result's class.)
+                let sure = |p: &str| {
+                    let p = p.trim_end_matches('?');
+                    let p = p.strip_prefix("v:").unwrap_or(p);
+                    matches!(p, "s" | "i" | "f" | "b" | "c")
+                        || p.strip_prefix('T').is_some_and(|class| {
+                            let class = without_arity(class);
+                            declared_types.contains(class)
+                                || matches!(
+                                    class,
+                                    "Array" | "List" | "Seq" | "Vector" | "Map" | "Set" | "Option"
+                                )
+                        })
+                };
+                if cs.method
+                    && cs.receiver.is_none()
+                    && matches!(lang, Lang::Java | Lang::Kotlin | Lang::Scala | Lang::CSharp)
+                    && !family.iter().any(|&i| i != callee && fits(i))
+                    && !arguments
+                        .split(',')
+                        .any(|a| a.is_empty() || a.contains('?') || matches!(a, "L" | "^L"))
+                    && node_parameters[callee].is_some_and(|params| params.split(',').all(sure))
+                {
+                    return false;
+                }
                 !others().any(fits)
             };
         // A test class's methods (`StatusCodesTest.get`): the runner holds
@@ -5976,13 +6040,32 @@ impl ProjectCallGraph {
             type Shape<'k> = (&'k str, bool, bool, Option<u8>, Option<&'k str>);
             let mut resolved: HashMap<Shape, Vec<usize>> = HashMap::new();
             // A C or C++ call of a name a macro it sees renames (`sdslen(s)`
-            // under hiredis's `#define sdslen hi_sdslen`): of the other.
+            // under hiredis's `#define sdslen hi_sdslen`): of the other —
+            // where the project defines the other. (A definition the macro
+            // renames too is the other: flex's `#define yyalloc jq_yyalloc`
+            // over its own `yyalloc`, which a call of `yyalloc` still is; and
+            // one renamed to a library's under some `#if`, `#define
+            // XXH_swap64 __builtin_bswap64`, keeps the project's.)
             let renamed: Vec<CallSite>;
+            // (Nor where the file itself defines the name, body and all —
+            // Lua's `print.c`, `#define PrintFunction luaU_print` over its own
+            // `PrintFunction`: the definition is renamed with its calls.)
+            let defines_here = |name: &str| {
+                defs.named.get(name).is_some_and(|named| {
+                    named
+                        .all
+                        .iter()
+                        .any(|&i| nodes[i].file == fc.file && !facts[i].bodyless)
+                })
+            };
             let aliases: HashMap<&str, &str> = match fc.lang {
                 Lang::C | Lang::Cpp => std::iter::once(fc.file.as_path())
                     .chain(imported.iter().map(PathBuf::as_path))
                     .filter_map(|f| macro_aliases.get(f))
                     .flat_map(|aliases| aliases.iter())
+                    .filter(|(name, value)| {
+                        defs.named.contains_key(value.as_str()) && !defines_here(name)
+                    })
                     .map(|(name, value)| (name.as_str(), value.as_str()))
                     .collect(),
                 _ => HashMap::new(),
@@ -11937,6 +12020,12 @@ fn cpp_const_method(src: &str, l: &Located) -> bool {
 }
 
 fn parameter_kinds(src: &str, l: &Located, lang: Lang) -> Option<String> {
+    parameter_kinds_in(src, l, lang, &[])
+}
+
+/// [`parameter_kinds`] of a member of types whose type parameters are
+/// `outer`: a parameter of one is of any type, as its own are.
+fn parameter_kinds_in(src: &str, l: &Located, lang: Lang, outer: &[String]) -> Option<String> {
     let text = src.get(l.declaration.0..l.declaration.1)?;
     let Parameters::At(open, close) = parameter_list(text, &l.symbol.name, lang)? else {
         return None;
@@ -11945,7 +12034,8 @@ fn parameter_kinds(src: &str, l: &Located, lang: Lang) -> Option<String> {
     if inner.is_empty() || (lang == Lang::Cpp && inner == "void") {
         return None;
     }
-    let generic = type_parameters(&text[..open], lang);
+    let mut generic = type_parameters(&text[..open], lang);
+    generic.extend(outer.iter().cloned());
     let mut kinds: Vec<String> = Vec::new();
     for (i, part) in split_top_level(inner).enumerate() {
         let part = part.trim();
@@ -12361,6 +12451,44 @@ fn cpp_satisfies(arg: &str, rule: &str, declared: &dyn Fn(&str) -> bool) -> bool
 /// names: C++'s `template <typename Container, class It>`, Java's and
 /// Kotlin's `<T extends X>` / `fun <reified T>`, C#'s `Send<TRequest>`,
 /// Scala's `def f[F[_], A]`.
+/// The type parameters a JVM or C# type's header declares after its name
+/// (`class Accessor<ID : Any, Parent : Entity<ID>, REF>`, Scala's `class
+/// Box[+A]`): their names, past variance and bounds.
+fn class_type_parameters(header: &str, name: &str, lang: Lang) -> Vec<String> {
+    let (open, close) = match lang {
+        Lang::Scala => ('[', ']'),
+        _ => ('<', '>'),
+    };
+    let Some(at) = header.find(name) else {
+        return Vec::new();
+    };
+    let rest = header[at + name.len()..].trim_start();
+    let Some(rest) = rest.strip_prefix(open) else {
+        return Vec::new();
+    };
+    let mut depth = 1i32;
+    let Some(end) = rest.char_indices().find_map(|(i, c)| {
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        None
+    }) else {
+        return Vec::new();
+    };
+    split_top_level(&rest[..end])
+        .filter_map(|part| {
+            part.split(|c: char| !(c == '_' || c.is_alphanumeric()))
+                .find(|w| !w.is_empty() && !matches!(*w, "in" | "out" | "reified"))
+                .map(str::to_string)
+        })
+        .collect()
+}
+
 fn type_parameters(signature: &str, lang: Lang) -> Vec<String> {
     let (open, close) = match lang {
         Lang::Scala => ('[', ']'),
@@ -12905,6 +13033,17 @@ fn passes(
                             | "Any"
                     )
             }));
+    }
+    // (Nor does Scala convert a number, character or boolean to a
+    // collection: `nextBytes(128)` is no `nextBytes(bytes: Array[Byte])`.)
+    if lang == Lang::Scala
+        && matches!(a, "c" | "i" | "0" | "f" | "b")
+        && matches!(
+            p,
+            "TArray" | "TList" | "TSeq" | "TVector" | "TMap" | "TSet" | "TOption" | "TIndexedSeq"
+        )
+    {
+        return false;
     }
     // A string, number, character or boolean for a class: Java and Kotlin
     // convert none to one but those above them (`Number`, `Comparable`) —
@@ -27784,6 +27923,47 @@ function build() {
             jvm_library_base("class A extends io.InputStream {", "InputStream"),
             None
         );
+        // (Nor does a call on a value of no type known, with arguments none
+        // of the class's overloads takes, reach such a class's method:
+        // `random1.nextBytes(128)` is no `nextBytes(bytes: Array[Byte])`.)
+        let platform = "package cats.effect.std\n\nprivate[std] class JavaSecureRandom() extends java.util.Random(0L) {\n  override def nextBytes(bytes: Array[Byte]): Unit = ()\n}\n";
+        let random = "package cats.effect.std\n\ntrait Random[F[_]] {\n  def nextBytes(n: Int): F[Array[Byte]]\n}\n";
+        let suite = "package cats.effect.std\n\nclass RandomSuite {\n  def testRandom(gen: IO[Random[IO]]) =\n    for {\n      random1 <- gen\n      bytes <- random1.nextBytes(128)\n    } yield bytes\n}\n";
+        let g = graph(&[
+            ("/p/std/js/SecureRandomCompanionPlatform.scala", platform),
+            // (A twin of each platform's: neither takes the call.)
+            (
+                "/p/std/native/SecureRandomCompanionPlatform.scala",
+                platform,
+            ),
+            ("/p/std/shared/Random.scala", random),
+            ("/p/tests/RandomSuite.scala", suite),
+        ]);
+        let id = g
+            .id_of(Path::new("/p/tests/RandomSuite.scala"), "testRandom")
+            .unwrap();
+        assert!(
+            g.callees_of(id).iter().all(|&c| !g
+                .node(c)
+                .file
+                .ends_with("SecureRandomCompanionPlatform.scala")),
+            "{:?}",
+            edges(&g)
+        );
+        // (A parameter of a type the project does not declare may be its
+        // class's type parameter, any value's: Exposed's `this.y.set(y1)`
+        // is `Accessor<ID, Parent>.set(value: Parent)`.)
+        // (A project class of the type parameter's name changes nothing.)
+        let accessor = "package t\n\nclass Accessor<ID : Any, Parent : Any> {\n    fun set(value: Parent) {}\n}\n\nclass YEntity\n\nfun build(y1: YEntity) {\n    something.y.set(y1)\n}\n";
+        let g = graph(&[
+            ("/p/t/Accessor.kt", accessor),
+            ("/p/t/Parent.kt", "package t\n\nclass Parent\n"),
+        ]);
+        assert!(
+            has(&g, "/p/t/Accessor.kt:build", "/p/t/Accessor.kt:set"),
+            "{:?}",
+            edges(&g)
+        );
     }
 
     /// A Scala call passing arguments is the overload whose list takes them,
@@ -27832,15 +28012,34 @@ function build() {
                 "/p/src/server.c",
                 "#include \"sds.h\"\n\nvoid serve(void) {\n    sdsnewlen(\"a\", 1);\n}\n",
             ),
+            // (Lua's `print.c` renames its own `PrintFunction` to the
+            // `luaU_print` a header declares: its calls are its own.)
+            ("/p/deps/lua/lundump.h", "void luaU_print(int f);\n"),
+            (
+                "/p/deps/lua/print.c",
+                "#include \"lundump.h\"\n#define PrintFunction luaU_print\n\nvoid PrintFunction(int f) {\n    PrintFunction(f - 1);\n}\n",
+            ),
+            // (flex's prefix renames its own definition too: `yyalloc` is
+            // still the call's, as no `jq_yyalloc` is defined apart.)
+            (
+                "/p/src/lexer.c",
+                "#define yyalloc jq_yyalloc\n\nvoid *yyalloc(int n) {\n    return 0;\n}\n\nvoid scan(void) {\n    yyalloc(5);\n}\n",
+            ),
         ];
         let sources: Vec<(PathBuf, String)> = files
             .iter()
             .map(|(f, s)| (PathBuf::from(f), s.to_string()))
             .collect();
-        let scope = HashMap::from([(
-            PathBuf::from("/p/src/redis-cli.c"),
-            HashSet::from([PathBuf::from("/p/deps/hiredis/sdscompat.h")]),
-        )]);
+        let scope = HashMap::from([
+            (
+                PathBuf::from("/p/src/redis-cli.c"),
+                HashSet::from([PathBuf::from("/p/deps/hiredis/sdscompat.h")]),
+            ),
+            (
+                PathBuf::from("/p/deps/lua/print.c"),
+                HashSet::from([PathBuf::from("/p/deps/lua/lundump.h")]),
+            ),
+        ]);
         let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
         let e = edges(&g);
         assert!(
@@ -27859,6 +28058,22 @@ function build() {
             has(&g, "/p/src/server.c:serve", "/p/src/sds.c:sdsnewlen"),
             "{e:?}"
         );
+        assert!(
+            has(&g, "/p/src/lexer.c:scan", "/p/src/lexer.c:yyalloc"),
+            "{e:?}"
+        );
+        assert!(
+            has(
+                &g,
+                "/p/deps/lua/print.c:PrintFunction",
+                "/p/deps/lua/print.c:PrintFunction"
+            ),
+            "{e:?}"
+        );
+        // (A header of such macros alone is no empty file: its includers'
+        // calls are renamed by it.)
+        let compat = FileCalls::read(Path::new("/p/deps/hiredis/sdscompat.h"), files[2].1).unwrap();
+        assert!(!compat.is_empty());
         assert_eq!(
             c_macro_aliases(
                 "#define sds hisds\n#define f(x) g(x)\n#define N 10\n#  define  a  b // c\n"
