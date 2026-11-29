@@ -259,6 +259,12 @@ fn to_cached_calls(calls: &FileCalls) -> CachedCalls {
         .filter(|(_, site)| site.more_lists > 0)
         .map(|(at, site)| (at, site.more_lists))
         .collect();
+    let call_constants: Vec<(usize, bool)> = calls
+        .calls
+        .iter()
+        .enumerate()
+        .filter_map(|(at, site)| Some((at, site.constant?)))
+        .collect();
     let mut previous = 0i64;
     for site in &calls.calls {
         let caller = match site.caller.as_deref() {
@@ -329,6 +335,7 @@ fn to_cached_calls(calls: &FileCalls) -> CachedCalls {
         call_arities,
         call_arguments,
         call_lists,
+        call_constants,
         owners,
         accessed,
         internal,
@@ -359,6 +366,8 @@ fn to_cached_calls(calls: &FileCalls) -> CachedCalls {
         instance_methods: calls.context.instance_methods.clone(),
         singletons: calls.context.singletons.clone(),
         object_members: calls.context.object_members.clone(),
+        const_methods: calls.context.const_methods.clone(),
+        nested_objects: calls.context.nested_objects.clone(),
         aliases: calls.context.aliases.clone(),
         modules: calls.context.modules.clone(),
         generated: calls.context.generated.clone(),
@@ -399,6 +408,8 @@ fn from_cached_calls(abs: &Path, cached: &CachedCalls) -> Option<FileCalls> {
     let mut calls = Vec::with_capacity(cached.sites.len() / 3);
     let more_lists: std::collections::HashMap<usize, u8> =
         cached.call_lists.iter().copied().collect();
+    let constants: std::collections::HashMap<usize, bool> =
+        cached.call_constants.iter().copied().collect();
     for (at, (site, &receiver)) in cached
         .sites
         .chunks_exact(3)
@@ -439,6 +450,7 @@ fn from_cached_calls(abs: &Path, cached: &CachedCalls) -> Option<FileCalls> {
                 n => Some(name(n - 1)?),
             },
             more_lists: more_lists.get(&at).copied().unwrap_or(0),
+            constant: constants.get(&at).copied(),
             line: usize::try_from(line).ok()?,
         });
     }
@@ -501,6 +513,8 @@ fn from_cached_calls(abs: &Path, cached: &CachedCalls) -> Option<FileCalls> {
             instance_methods: cached.instance_methods.clone(),
             singletons: cached.singletons.clone(),
             object_members: cached.object_members.clone(),
+            const_methods: cached.const_methods.clone(),
+            nested_objects: cached.nested_objects.clone(),
             aliases: cached.aliases.clone(),
             modules: cached.modules.clone(),
             generated: cached.generated.clone(),

@@ -1046,6 +1046,7 @@ pub(crate) fn calls(
                         arity: None,
                         arguments: None,
                         more_lists: 0,
+                        constant: None,
                         line,
                     });
                 }

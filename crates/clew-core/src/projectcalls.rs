@@ -110,6 +110,13 @@ pub struct CallSite {
     /// in all is none it calls (`io.flatMap(f)` is no `flatMap(fa)(f)`).
     /// 0 elsewhere.
     pub more_lists: u8,
+    /// Whether a C++ call's object is `const` — a value declared so (`const
+    /// auto& b`, `const T* p` called through `->`) or the object of a
+    /// `const` member function calling its own: which of a `const` member
+    /// function and its non-`const` twin it calls (`data()`, `begin()`).
+    /// `None` where that is unknown (a call's result, `auto&`), and
+    /// elsewhere.
+    pub constant: Option<bool>,
     /// 1-based line of the call.
     pub line: usize,
 }
@@ -225,6 +232,15 @@ pub struct FileContext {
     /// type known, called only as a member of a type above it
     /// ([`object_methods`]).
     pub object_members: Vec<usize>,
+    /// A C++ file's member functions qualified `const` (`auto data() const
+    /// -> const T*`), by definition line: what a `const` object calls, of
+    /// a `const` and a non-`const` overload ([`CallSite::constant`]).
+    pub const_methods: Vec<usize>,
+    /// A Scala file's objects declared directly in another type, each with
+    /// that type's name and its own whole span (`object walk { object stream
+    /// { … } }`): what `os.walk.stream(p)` calls the `apply` of — no deeper
+    /// one's (`read.lines.stream`'s, of `os.read.stream`).
+    pub nested_objects: Vec<(String, String, usize, usize)>,
     /// The type aliases a file declares, each with the type it names
     /// ([`type_aliases`]): `memory_buffer` for `basic_memory_buffer` — one
     /// type, which a value of either passes for exactly.
@@ -2507,6 +2523,18 @@ pub fn context_in(src: &str, lang: Lang, symbols: &[Located]) -> FileContext {
             .collect(),
         _ => Vec::new(),
     };
+    let nested_objects = match lang {
+        Lang::Scala => scala_nested_objects(src, symbols),
+        _ => Vec::new(),
+    };
+    let const_methods = match lang {
+        Lang::Cpp => symbols
+            .iter()
+            .filter(|l| is_callable(&l.symbol.kind) && cpp_const_method(src, l))
+            .map(|l| l.symbol.line)
+            .collect(),
+        _ => Vec::new(),
+    };
     let (use_options, quoted_in) = match lang {
         Lang::Elixir => elixir_using_options(src),
         _ => Default::default(),
@@ -2591,6 +2619,8 @@ pub fn context_in(src: &str, lang: Lang, symbols: &[Located]) -> FileContext {
         },
         singletons,
         object_members,
+        const_methods,
+        nested_objects,
         generated: match lang {
             Lang::Ruby => ruby_generated(src, symbols),
             _ => Vec::new(),
@@ -3793,11 +3823,21 @@ impl ProjectCallGraph {
                     .map(|&(line, n)| ((f.file.as_path(), line), n))
             })
             .collect();
+        let const_methods: HashSet<(&Path, usize)> = files
+            .iter()
+            .flat_map(|f| {
+                f.context
+                    .const_methods
+                    .iter()
+                    .map(|&line| (f.file.as_path(), line))
+            })
+            .collect();
         let mut facts: Vec<NodeFacts> = nodes
             .iter()
             .map(|n| NodeFacts {
                 arity: arities.get(&(n.file.as_path(), n.line)).copied(),
                 lists: lists.get(&(n.file.as_path(), n.line)).copied(),
+                const_method: const_methods.contains(&(n.file.as_path(), n.line)),
                 bodyless: declarations
                     .get(n.file.as_path())
                     .is_some_and(|(d, _, _)| d.contains(&n.line)),
@@ -4632,6 +4672,35 @@ impl ProjectCallGraph {
                 scala_package_of.insert(f.file.as_path(), package);
             }
         }
+        // Each Scala object declared directly in another, by its file and
+        // both names: its spans ([`FileContext::nested_objects`]).
+        type Spans = Vec<(usize, usize)>;
+        let mut scala_nested: HashMap<(&Path, &str, &str), Spans> = HashMap::new();
+        for f in files.iter().copied() {
+            for (outer, inner, first, last) in &f.context.nested_objects {
+                scala_nested
+                    .entry((f.file.as_path(), outer.as_str(), inner.as_str()))
+                    .or_default()
+                    .push((*first, *last));
+            }
+        }
+        // Each Scala type by its package's last part and its name, with the
+        // files declaring it: a lower-case object named through its package
+        // (`os.walk`, whose `stream` is its nested object's `apply`).
+        let mut scala_types: HashMap<(&str, &str), HashSet<&Path>> = HashMap::new();
+        for f in files.iter().copied() {
+            if f.lang == Lang::Scala
+                && let Some(package) = f.context.package.as_deref()
+            {
+                let last = package.rsplit('.').next().unwrap_or(package);
+                for (name, _) in &f.context.types {
+                    scala_types
+                        .entry((last, name.as_str()))
+                        .or_default()
+                        .insert(f.file.as_path());
+                }
+            }
+        }
         // A Go package's files by its name (`package binding`).
         let mut go_packages: HashMap<&str, HashSet<&Path>> = HashMap::new();
         for f in files.iter().copied() {
@@ -5256,6 +5325,28 @@ impl ProjectCallGraph {
         };
         let fits_arguments =
             |callee: usize, cs: &CallSite, lang: Lang, sees: &dyn Fn(&Path) -> bool| -> bool {
+                // A C++ object's constness picks between a `const` member
+                // function and its non-`const` twin of the same parameters
+                // (`data()` and `data() const`): a `const` object calls the
+                // one, any other the other.
+                if lang == Lang::Cpp
+                    && let Some(constant) = cs.constant
+                    && facts[callee].const_method != constant
+                    && let Some(own) = owner[callee]
+                {
+                    let own = own.rsplit('.').next().unwrap_or(own);
+                    let name = logical_name(&nodes[callee].name, Some(lang));
+                    let twin = by_owner.get(&(own, name)).into_iter().flatten().any(|&i| {
+                        i != callee
+                            && owner[i] == owner[callee]
+                            && facts[i].const_method == constant
+                            && node_parameters[i] == node_parameters[callee]
+                            && facts[i].arity == facts[callee].arity
+                    });
+                    if twin {
+                        return false;
+                    }
+                }
                 let Some(arguments) = cs.arguments.as_deref() else {
                     return true;
                 };
@@ -6430,7 +6521,16 @@ impl ProjectCallGraph {
                     .flatten()
                     .filter(|path| !template_path(path) && !reverse_route(path))
                     .map(|path| match path.rsplit_once('.') {
-                        Some((package, object)) if object.starts_with(char::is_uppercase) => {
+                        // (Or a lower-case object of the package, no package
+                        // itself: `os.walk.stream(p)`.)
+                        Some((package, object))
+                            if object.starts_with(char::is_uppercase)
+                                || (!scala_packages.contains_key(object)
+                                    && scala_types.contains_key(&(
+                                        package.rsplit('.').next().unwrap_or(package),
+                                        object,
+                                    ))) =>
+                        {
                             (package, Some(object))
                         }
                         _ => (path, None),
@@ -6463,6 +6563,25 @@ impl ProjectCallGraph {
                         .collect();
                     if object.is_none() {
                         found.extend(applies_of(callee_name).into_iter().filter(in_package));
+                    }
+                    // An object's nested object, called (`os.walk.stream(p)`
+                    // with `object walk { object stream { def apply… } }`):
+                    // its `apply`, of the one declared directly in the object.
+                    if found.is_empty()
+                        && let Some(object) = object
+                        && let Some(declaring) = scala_types.get(&(package, object))
+                    {
+                        found.extend(applies_of(callee_name).into_iter().filter(|&i| {
+                            let file = nodes[i].file.as_path();
+                            declaring.contains(file)
+                                && scala_nested.get(&(file, object, callee_name)).is_some_and(
+                                    |spans| {
+                                        spans.iter().any(|&(first, last)| {
+                                            (first..=last).contains(&nodes[i].line)
+                                        })
+                                    },
+                                )
+                        }));
                     }
                     if found.len() <= MAX_CANDIDATES {
                         for callee in found {
@@ -8127,6 +8246,9 @@ struct NodeFacts {
     /// A Scala definition's parameter lists, of two or more
     /// ([`FileContext::lists`]).
     lists: Option<u8>,
+    /// A C++ member function qualified `const`
+    /// ([`FileContext::const_methods`]).
+    const_method: bool,
 }
 
 impl NodeFacts {
@@ -10158,6 +10280,10 @@ fn walk(
                     false => kinds,
                 }
             });
+            let constant = match (lang, current.as_ref()) {
+                (Lang::Cpp, Some((_, from))) => cpp_object_constant(node, method, src, *from),
+                _ => None,
+            };
             out.push(CallSite {
                 caller: current.as_ref().map(|(name, _)| name.to_string()),
                 callee,
@@ -10170,6 +10296,7 @@ fn walk(
                     Lang::Scala => scala_more_lists(node),
                     _ => 0,
                 },
+                constant,
                 line: node.start_position().row + 1,
             });
         }
@@ -10189,6 +10316,7 @@ fn walk(
                 arity: None,
                 arguments: None,
                 more_lists: 0,
+                constant: None,
                 line: node.start_position().row + 1,
             });
         }
@@ -10208,6 +10336,7 @@ fn walk(
                 arity: Some(arity),
                 arguments: None,
                 more_lists: 0,
+                constant: None,
                 line: node.start_position().row + 1,
             });
         }
@@ -10330,6 +10459,7 @@ fn macro_calls(tree: Node, src: &str, caller: Option<&str>, out: &mut Vec<CallSi
             arity: None,
             arguments: None,
             more_lists: 0,
+            constant: None,
             line: token.start_position().row + 1,
         });
     }
@@ -11340,14 +11470,37 @@ fn argument_kind(
     }
     if is_plain_name(t) {
         let (_, said) = said_around(t, call.start_byte(), scope, src, lang, bindings);
-        if let Said::Type(ty, _) = said
+        if let Said::Type(ty, _) = &said
             && !ty.starts_with(RETURNED)
             && !(lang == Lang::Cpp && ty.starts_with(THROUGH))
         {
-            return type_kind(&ty, lang);
+            return type_kind(ty, lang);
+        }
+        // A Kotlin or Scala object the file declares, named bare
+        // (`withTables(Users)` with `object Users : Table()`): of its own
+        // type — no overload's `Collection` first.
+        if said == Said::Nothing
+            && matches!(lang, Lang::Kotlin | Lang::Scala)
+            && declares_object(src, t)
+        {
+            return type_kind(t, lang);
         }
     }
     "?".to_string()
+}
+
+/// Whether `src` declares an object named `name` (`object Users : Table()`,
+/// `private data object Done`) — no companion, whose type is not the
+/// class's.
+fn declares_object(src: &str, name: &str) -> bool {
+    let ident = |c: char| c == '_' || c.is_alphanumeric();
+    src.match_indices("object ").any(|(at, _)| {
+        src[..at].chars().next_back().is_none_or(|c| !ident(c))
+            && !src[..at].trim_end().ends_with("companion")
+            && src[at + "object ".len()..]
+                .strip_prefix(name)
+                .is_some_and(|after| after.chars().next().is_none_or(|c| !ident(c)))
+    })
 }
 
 /// What the bindings before `at` say `name` is, read from the function (or
@@ -11576,6 +11729,55 @@ fn literal_kind(t: &str, lang: Lang) -> Option<&'static str> {
 /// ([`FileContext::parameters`]): one per parameter by [`type_kind`], `v`
 /// for a variadic one (and any after), comma-separated. `None` where its
 /// parameter list cannot be read, or it takes none.
+/// A Scala file's objects declared directly in another type
+/// ([`FileContext::nested_objects`]): the innermost other type whose span
+/// holds each.
+fn scala_nested_objects(src: &str, symbols: &[Located]) -> Vec<(String, String, usize, usize)> {
+    // (An object reads as a class: its declaration says which.)
+    let object = |l: &Located| {
+        src.get(l.declaration.0..l.declaration.1)
+            .and_then(|text| text.split_once(l.symbol.name.as_str()))
+            .is_some_and(|(before, _)| before.trim_end().ends_with("object"))
+    };
+    let types: Vec<(&str, bool, (usize, usize))> = symbols
+        .iter()
+        .filter(|l| is_type_kind(&l.symbol.kind, Lang::Scala))
+        .filter_map(|l| Some((l.symbol.name.as_str(), object(l), l.body?)))
+        .collect();
+    types
+        .iter()
+        .filter(|(_, object, _)| *object)
+        .filter_map(|&(name, _, (first, last))| {
+            let (outer, _, _) = types
+                .iter()
+                .filter(|(_, _, (a, b))| (*a, *b) != (first, last) && *a <= first && last <= *b)
+                .min_by_key(|(_, _, (a, b))| b - a)?;
+            Some((outer.to_string(), name.to_string(), first, last))
+        })
+        .collect()
+}
+
+/// Whether a C++ member function is qualified `const`: the word after its
+/// parameter list, before its body, its result's trailing `->` or a pure
+/// `= 0` (`size_t size() const noexcept`, `auto data() const -> const T*`).
+fn cpp_const_method(src: &str, l: &Located) -> bool {
+    let Some(text) = src.get(l.declaration.0..l.declaration.1) else {
+        return false;
+    };
+    let Some(Parameters::At(_, close)) = parameter_list(text, &l.symbol.name, Lang::Cpp) else {
+        return false;
+    };
+    let after = &text[close + 1..];
+    let end = ["{", ";", "=", "->", ":"]
+        .iter()
+        .filter_map(|stop| after.find(stop))
+        .min()
+        .unwrap_or(after.len());
+    after[..end]
+        .split(|c: char| !(c == '_' || c.is_alphanumeric()))
+        .any(|word| word == "const")
+}
+
 fn parameter_kinds(src: &str, l: &Located, lang: Lang) -> Option<String> {
     let text = src.get(l.declaration.0..l.declaration.1)?;
     let Parameters::At(open, close) = parameter_list(text, &l.symbol.name, lang)? else {
@@ -15811,6 +16013,11 @@ fn cpp_range_for_binding(head: &str, after: &str) -> Option<Binding> {
 /// `std::vector<sink_ptr>`), and whether it declares an array of it (`Rule
 /// rules[4];`).
 fn cpp_declared_text<'h>(head: &'h str, name: &str) -> Option<(&'h str, bool)> {
+    cpp_declaration_of(head, name).map(|(_, ty, array)| (ty, array))
+}
+
+/// [`cpp_declared_text`] with where in `head` the name is declared.
+fn cpp_declaration_of<'h>(head: &'h str, name: &str) -> Option<(usize, &'h str, bool)> {
     let word = |c: char| c == '_' || c.is_alphanumeric();
     let mut found = None;
     for (at, _) in head.match_indices(name) {
@@ -15846,9 +16053,219 @@ fn cpp_declared_text<'h>(head: &'h str, name: &str) -> Option<(&'h str, bool)> {
         ) {
             continue;
         }
-        found = Some((ty, after.starts_with('[')));
+        found = Some((at, ty, after.starts_with('[')));
     }
     found
+}
+
+/// Whether a C++ call's object is `const` ([`CallSite::constant`]), the
+/// call made in the function starting at `from`: a bare call's or
+/// `this->`'s, as the function is qualified; a name's, as its declaration
+/// in the function says (`const T&`, `const auto&`, `const T*` through
+/// `->`), or, a member of the class the function is defined in, as the
+/// function is qualified where it is `const` ([`cpp_member_declared`]).
+/// `None` for any other object (a call's result, an element, a member's
+/// member, a global), and for one whose constness its type does not say
+/// (`auto&`, a smart pointer).
+fn cpp_object_constant(call: Node, method: bool, src: &str, from: usize) -> Option<bool> {
+    let head = src.get(from..call.start_byte())?;
+    let function_const = || cpp_function_const(head);
+    if !method {
+        return Some(function_const());
+    }
+    let callee = call.child_by_field_name("function")?;
+    if callee.kind() != "field_expression" {
+        return None;
+    }
+    let object = callee.child_by_field_name("argument")?;
+    let arrow = callee
+        .child_by_field_name("operator")
+        .is_some_and(|o| node_text(o, src) == "->");
+    let text = node_text(object, src).trim();
+    if text == "this" {
+        return Some(function_const());
+    }
+    // (`this->buffer_.data()`: the member's.)
+    let (name, member) = match text.strip_prefix("this->") {
+        Some(name) => (name.trim(), true),
+        None => (text, false),
+    };
+    if !is_plain_name(name) {
+        return None;
+    }
+    if !member && let Some((at, _, _)) = cpp_declaration_of(head, name) {
+        return cpp_declared_const(&head[..at], arrow);
+    }
+    // A member of the class the function is defined in: `const` in a
+    // `const` member function, unless `mutable` — but what a pointer
+    // member points to only as its type says.
+    if let Some(before) = cpp_member_declared(call, name, src) {
+        let mutable = before
+            .split(|c: char| !(c == '_' || c.is_alphanumeric()))
+            .any(|word| word == "mutable");
+        if function_const() && !mutable && !arrow {
+            return Some(true);
+        }
+        return cpp_declared_const(before, arrow);
+    }
+    // (`this->`'s, declared where this cannot see: a member still.)
+    (member && !arrow && function_const()).then_some(true)
+}
+
+/// The declaration of `name` among the members of the C++ class whose body
+/// holds the function `call` is made in, up to the name: none for a
+/// function defined outside its class, or a name no member has (a global,
+/// whose constness is its own).
+fn cpp_member_declared<'s>(call: Node, name: &str, src: &'s str) -> Option<&'s str> {
+    let mut at = call;
+    let function = loop {
+        let parent = at.parent()?;
+        if parent.kind() == "function_definition" {
+            break parent;
+        }
+        at = parent;
+    };
+    // (Through a template's head and the preprocessor's conditionals:
+    // spdlog's `#ifdef __MINGW32__` variants of a member function.)
+    let around = |kind: &str| kind == "template_declaration" || kind.starts_with("preproc_");
+    let mut body = function.parent()?;
+    while around(body.kind()) {
+        body = body.parent()?;
+    }
+    if body.kind() != "field_declaration_list" {
+        return None;
+    }
+    let mut members = vec![body];
+    while let Some(node) = members.pop() {
+        let mut cursor = node.walk();
+        for member in node.named_children(&mut cursor) {
+            match member.kind() {
+                "field_declaration" => {
+                    let Some(text) = src.get(member.byte_range()) else {
+                        continue;
+                    };
+                    if let Some((at, _, _)) = cpp_declaration_of(text, name) {
+                        return Some(&text[..at]);
+                    }
+                }
+                kind if kind.starts_with("preproc_") => members.push(member),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// Whether the C++ declaration ending in `before` (the text up to its
+/// name) makes what it declares `const` — or, called through `->`, what it
+/// points to (`const T* p`, `T const* p`; `T* const p` is no `const` `T`'s).
+/// `None` where its type does not say (`auto&`, deduced; a smart pointer).
+fn cpp_declared_const(before: &str, arrow: bool) -> Option<bool> {
+    // The declaration's own text: back to where it starts, outside any
+    // template's arguments.
+    let mut depth = 0i32;
+    let start = before
+        .char_indices()
+        .rev()
+        .find_map(|(i, c)| {
+            match c {
+                '>' => depth += 1,
+                '<' => depth -= 1,
+                ';' | '{' | '}' | '(' | ')' | ',' if depth <= 0 => return Some(i + 1),
+                ':' if depth <= 0
+                    && !before[..i].ends_with(':')
+                    && !before[i + 1..].starts_with(':') =>
+                {
+                    return Some(i + 1);
+                }
+                _ => {}
+            }
+            None
+        })
+        .unwrap_or(0);
+    let declared = &before[start..];
+    // Its words outside template arguments, and its pointers among them.
+    let mut depth = 0i32;
+    let outer: String = declared
+        .chars()
+        .map(|c| match c {
+            '<' => {
+                depth += 1;
+                ' '
+            }
+            '>' => {
+                depth -= 1;
+                ' '
+            }
+            _ if depth > 0 => ' ',
+            _ => c,
+        })
+        .collect();
+    let is_const = |text: &str| {
+        text.split(|c: char| !(c == '_' || c.is_alphanumeric()))
+            .any(|word| word == "const")
+    };
+    if arrow {
+        let star = outer.rfind('*')?;
+        return Some(is_const(&outer[..star]));
+    }
+    if is_const(&outer) {
+        return Some(true);
+    }
+    let deduced = outer
+        .split(|c: char| !(c == '_' || c.is_alphanumeric()))
+        .any(|word| word == "auto");
+    if deduced && outer.contains(['&', '*']) {
+        return None;
+    }
+    Some(false)
+}
+
+/// Whether the C++ function whose text begins `head` is a `const` member
+/// function: the word after its parameter list, before its body.
+fn cpp_function_const(head: &str) -> bool {
+    let mut angle = 0i32;
+    let mut open = None;
+    for (i, c) in head.char_indices() {
+        match c {
+            '<' => angle += 1,
+            '>' if angle > 0 => angle -= 1,
+            '(' if angle == 0 && !head[..i].trim_end().ends_with("operator") => {
+                open = Some(i);
+                break;
+            }
+            '{' | ';' => return false,
+            _ => {}
+        }
+    }
+    let Some(open) = open else {
+        return false;
+    };
+    let mut depth = 0i32;
+    let Some(close) = head[open..].char_indices().find_map(|(i, c)| {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + i);
+                }
+            }
+            _ => {}
+        }
+        None
+    }) else {
+        return false;
+    };
+    let after = &head[close + 1..];
+    let end = ["{", ";", "->", ":", "="]
+        .iter()
+        .filter_map(|stop| after.find(stop))
+        .min()
+        .unwrap_or(after.len());
+    after[..end]
+        .split(|c: char| !(c == '_' || c.is_alphanumeric()))
+        .any(|word| word == "const")
 }
 
 /// What an occurrence of a name, with `head` before it in its function and
@@ -27083,6 +27500,121 @@ function build() {
             "{:?}",
             edges(&g)
         );
+    }
+
+    /// A C++ object's constness picks between a `const` member function and
+    /// its non-`const` twin: a value of no `const` calls `data()`, a `const&`
+    /// or a `const*` through `->` calls `data() const`, as does a member in a
+    /// `const` member function; an `auto&`, whose constness is deduced, may
+    /// call either.
+    #[test]
+    fn a_cpp_objects_constness_picks_its_const_twin() {
+        let src = "template <typename T> class buffer {\n public:\n  T* data() noexcept { return ptr_; }\n  const T* data() const noexcept { return ptr_; }\n private:\n  T* ptr_;\n};\n\nclass memory_buffer : public buffer<char> {};\n\nvoid send(int n) {\n  memory_buffer formatted;\n  formatted.data();\n}\n\nvoid peek(const memory_buffer& b) {\n  b.data();\n}\n\nvoid through(const memory_buffer* p) {\n  p->data();\n}\n\nclass sink {\n  memory_buffer buf_;\n public:\n  void flush() {\n    buf_.data();\n  }\n  void look() const {\n    buf_.data();\n  }\n#ifdef __MINGW32__\n  void drain() {\n    buf_.data();\n  }\n#endif\n};\n\nvoid either(memory_buffer& m) {\n  auto& ref = m;\n  ref.data();\n}\n\nmemory_buffer g_buf;\n\nclass holder {\n  memory_buffer* p_;\n public:\n  void point() const {\n    p_->data();\n  }\n  void global() const {\n    g_buf.data();\n  }\n};\n";
+        let g = graph(&[("/p/include/buf.h", src)]);
+        let lines = |caller: &str| -> Vec<usize> {
+            let id = g.id_of(Path::new("/p/include/buf.h"), caller).unwrap();
+            let mut lines: Vec<usize> = g
+                .callees_of(id)
+                .iter()
+                .filter(|&&c| g.node(c).name == "data")
+                .map(|&c| g.node(c).line)
+                .collect();
+            lines.sort();
+            lines
+        };
+        let e = edges(&g);
+        assert_eq!(lines("send"), [3], "{e:?}");
+        assert_eq!(lines("peek"), [4], "{e:?}");
+        assert_eq!(lines("through"), [4], "{e:?}");
+        assert_eq!(lines("flush"), [3], "{e:?}");
+        assert_eq!(lines("look"), [4], "{e:?}");
+        assert_eq!(lines("drain"), [3], "{e:?}");
+        assert_eq!(lines("either"), [3, 4], "{e:?}");
+        // (A pointer member in a `const` member function points to no
+        // `const` value; a global is no member, its constness its own.)
+        assert_eq!(lines("point"), [3], "{e:?}");
+        assert_eq!(lines("global"), [3, 4], "{e:?}");
+    }
+
+    /// A Kotlin object passed by name is of its own type: `withTables(Users)
+    /// {…}` with `object Users : Table()` takes no overload whose first
+    /// parameter is a `Collection`.
+    #[test]
+    fn a_kotlin_object_passed_by_name_is_of_its_own_type() {
+        let base = "package t\n\nopen class Table\n\nopen class DatabaseTestsBase {\n    fun withTables(\n        excludeSettings: Collection<String>,\n        vararg tables: Table,\n        statement: () -> Unit\n    ) {\n    }\n\n    fun withTables(vararg tables: Table, statement: () -> Unit) {\n    }\n}\n";
+        let test = "package t\n\nclass UsersTest : DatabaseTestsBase() {\n    object Users : Table() {\n    }\n\n    fun testUsers() {\n        withTables(Users) {\n        }\n    }\n\n    object t : Table() {\n    }\n\n    fun testLower() {\n        withTables(t) {\n        }\n    }\n}\n";
+        let g = graph(&[("/p/t/Base.kt", base), ("/p/t/UsersTest.kt", test)]);
+        let id = g
+            .id_of(Path::new("/p/t/UsersTest.kt"), "testUsers")
+            .unwrap();
+        let reached: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+        assert_eq!(reached, [13], "{:?}", edges(&g));
+        // (An object of a lower-case name too: Exposed's `object t : Table()`.)
+        let id = g
+            .id_of(Path::new("/p/t/UsersTest.kt"), "testLower")
+            .unwrap();
+        let reached: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+        assert_eq!(reached, [13], "{:?}", edges(&g));
+        // (A companion is no value of its class's type.)
+        assert!(!declares_object(
+            "class Users {\n    companion object Users\n}\n",
+            "Users"
+        ));
+        assert!(declares_object(
+            "private data object Users : Table()\n",
+            "Users"
+        ));
+        assert!(!declares_object("object UsersTable : Table()\n", "Users"));
+    }
+
+    /// A Scala package's lower-case object, named through the package
+    /// (`os.walk.stream(p)`), is called through its nested object's `apply`
+    /// — no other object's `stream`.
+    #[test]
+    fn a_scala_objects_nested_object_is_called_through_its_package() {
+        let list = "package os\n\nobject walk {\n  def apply(path: Path): IndexedSeq[Path] = ???\n\n  object stream {\n    def apply(path: Path): Generator[Path] = ???\n  }\n}\n";
+        let zip =
+            "package os\n\nobject zip {\n  def stream(source: Path): geny.Writable = ???\n}\n";
+        let test = "package test.os\n\nobject ZipOpTests {\n  def existing(source: os.Path) = {\n    val all = os.walk.stream(source)\n  }\n\n  def zipped(source: os.Path) = {\n    os.zip.stream(source)\n  }\n}\n";
+        let g = graph(&[
+            ("/p/os/src/ListOps.scala", list),
+            ("/p/os/src/ZipOps.scala", zip),
+            ("/p/os/test/ZipOpTests.scala", test),
+        ]);
+        let reached = |caller: &str| -> Vec<(String, usize)> {
+            let id = g
+                .id_of(Path::new("/p/os/test/ZipOpTests.scala"), caller)
+                .unwrap();
+            g.callees_of(id)
+                .iter()
+                .map(|&c| (g.node(c).file.display().to_string(), g.node(c).line))
+                .collect()
+        };
+        assert_eq!(
+            reached("existing"),
+            [("/p/os/src/ListOps.scala".to_string(), 7)],
+            "{:?}",
+            edges(&g)
+        );
+        assert_eq!(
+            reached("zipped"),
+            [("/p/os/src/ZipOps.scala".to_string(), 4)],
+            "{:?}",
+            edges(&g)
+        );
+        // (The object declared directly in it: `os.read.stream` is no
+        // `read.lines.stream`.)
+        let rw = "package os\n\nobject read extends Function1[ReadablePath, String] {\n  def apply(arg: ReadablePath): String = ???\n\n  object stream extends Function1[ReadablePath, geny.Readable] {\n    def apply(p: ReadablePath): geny.Readable = ???\n  }\n\n  object lines extends Function1[ReadablePath, IndexedSeq[String]] {\n    def apply(src: ReadablePath): IndexedSeq[String] = ???\n\n    object stream extends Function1[ReadablePath, geny.Generator[String]] {\n      def apply(arg: ReadablePath) = ???\n    }\n  }\n}\n";
+        let zip = "package os\n\nobject zip {\n  def list(source: Path): Int = {\n    os.read.stream(source)\n    0\n  }\n}\n";
+        let g = graph(&[
+            ("/p/os/src/ReadWriteOps.scala", rw),
+            ("/p/os/src/ZipOps.scala", zip),
+        ]);
+        let id = g
+            .id_of(Path::new("/p/os/src/ZipOps.scala"), "list")
+            .unwrap();
+        let lines: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+        assert_eq!(lines, [7], "{:?}", edges(&g));
     }
 
     /// A Dart top-level variable is of its value's type: `logs.add(msg)`

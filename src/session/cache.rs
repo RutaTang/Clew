@@ -262,7 +262,11 @@ use crate::incremental::Version;
 /// 86: a JVM or C# size or count passed as an argument is an integer.
 /// 87: Scala and Kotlin methods of objects that extend a type; Dart
 /// top-level values; C prototypes in headers to their includers alone.
-pub(crate) const CACHE_VERSION: u32 = 87;
+/// 88: a Zig function's result behind an error set's braces; a Kotlin or
+/// Scala object the file declares, passed by name, of its own type; C++
+/// `const` member functions and call objects' constness; Scala objects
+/// nested in another.
+pub(crate) const CACHE_VERSION: u32 = 88;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).
@@ -354,6 +358,11 @@ pub struct CachedCalls {
     /// (`clew_core::projectcalls::CallSite::more_lists`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub call_lists: Vec<(usize, u8)>,
+    /// Each C++ call whose object's constness is known, by its index among
+    /// the sites, and whether it is `const`
+    /// (`clew_core::projectcalls::CallSite::constant`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub call_constants: Vec<(usize, bool)>,
     /// Two numbers per method whose class is known
     /// (`clew_core::projectcalls::FileCalls::owners`): its definition line,
     /// then the class's index in `names`.
@@ -455,6 +464,15 @@ pub struct CachedCalls {
     /// (`clew_core::projectcalls::FileContext::object_members`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub object_members: Vec<usize>,
+    /// A C++ file's `const` member functions' lines
+    /// (`clew_core::projectcalls::FileContext::const_methods`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub const_methods: Vec<usize>,
+    /// A Scala file's objects declared directly in another type, with its
+    /// name and their spans
+    /// (`clew_core::projectcalls::FileContext::nested_objects`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested_objects: Vec<(String, String, usize, usize)>,
     /// A file's type aliases and the types they name
     /// (`clew_core::projectcalls::FileContext::aliases`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -601,6 +619,7 @@ mod tests {
                 call_arities: vec![3],
                 call_arguments: vec![1],
                 call_lists: vec![(0, 1)],
+                call_constants: vec![(0, true)],
                 owners: vec![3, 1],
                 accessed: vec![3],
                 internal: vec![9],
@@ -626,6 +645,8 @@ mod tests {
                 instance_methods: vec![5],
                 singletons: vec![7],
                 object_members: vec![8],
+                const_methods: vec![12],
+                nested_objects: vec![("walk".into(), "stream".into(), 6, 8)],
                 aliases: vec![("memory_buffer".into(), "basic_memory_buffer".into())],
                 modules: vec!["Helpers".into()],
                 generated: vec![("Issue".into(), "repo".into(), true)],
