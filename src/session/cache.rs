@@ -300,7 +300,10 @@ use crate::incremental::Version;
 ///     ([`CachedCalls::positional`]); a Scala object's method's result; an
 ///     arrow's `->` no bracket, and a default string's comma no split, in
 ///     a parameter list.
-pub(crate) const CACHE_VERSION: u32 = 109;
+/// 110: a Scala lambda's lone parameter called is no function; a Zig
+///     value unwrapped (`(try x.f()).?`) and a method's result on a value
+///     typed; a C++ standard string the library's.
+pub(crate) const CACHE_VERSION: u32 = 110;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).

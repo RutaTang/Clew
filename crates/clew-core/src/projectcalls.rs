@@ -4249,6 +4249,7 @@ impl ProjectCallGraph {
             .iter()
             .map(|n| NodeFacts {
                 positional: positional.get(&(n.file.as_path(), n.line)).copied(),
+                inherited: None,
                 namespace: namespaces
                     .get(&(n.file.as_path(), n.line))
                     .map(|ns| ns.to_string()),
@@ -4579,6 +4580,63 @@ impl ProjectCallGraph {
             .iter()
             .map(|n| parameter_names.get(&(n.file.as_path(), n.line)).copied())
             .collect();
+        // A Kotlin or Scala override takes the defaults of what it overrides,
+        // which it may not write again: Exposed's `Join`'s `override fun
+        // join(otherTable, joinType, onColumn, otherColumn, lateral,
+        // additionalConstraint)` is called as `join(qAlias, joinType, lateral
+        // = …, …)` by `ColumnSet`'s `join(…, onColumn = null, …)`. Its own
+        // fewest are the nearest base's method of the name, of as many
+        // parameters of the same kinds.
+        for i in 0..nodes.len() {
+            let (Some(own), Some((fewest, most))) = (owner[i], facts[i].arity) else {
+                continue;
+            };
+            // (Not of a Scala `def` of no list, nor one called with or
+            // without parentheses: no defaults those are.)
+            // (Not of a Scala `def` of no list, nor one called with or
+            // without parentheses: no defaults those are.)
+            if fewest != most
+                || most >= ETA
+                || !matches!(facts[i].lang, Some(Lang::Kotlin | Lang::Scala))
+            {
+                continue;
+            }
+            let name = logical_name(&nodes[i].name, facts[i].lang);
+            let last = own.rsplit('.').next().unwrap_or(own);
+            let mut level: Vec<&str> = bases_of.get(last).cloned().unwrap_or_default();
+            let mut seen: HashSet<&str> = HashSet::from([last]);
+            let mut inherited = None;
+            for _ in 0..12 {
+                inherited = level
+                    .iter()
+                    .flat_map(|t| by_owner.get(&(*t, name)))
+                    .flatten()
+                    .copied()
+                    .find(|&c| {
+                        facts[c].lang == facts[i].lang
+                            && node_parameters[c] == node_parameters[i]
+                            && facts[c]
+                                .arity
+                                .is_some_and(|(f, m)| m == most && f < fewest && f < ETA)
+                    });
+                if inherited.is_some() {
+                    break;
+                }
+                level = level
+                    .iter()
+                    .flat_map(|t| bases_of.get(t))
+                    .flatten()
+                    .copied()
+                    .filter(|b| seen.insert(b))
+                    .collect();
+                if level.is_empty() {
+                    break;
+                }
+            }
+            if let Some(c) = inherited {
+                facts[i].inherited = Some((c, facts[c].arity, facts[c].positional));
+            }
+        }
         let family = |ty: &str, callee: &str, overrides: bool| -> Vec<usize> {
             let last = ty.rsplit(['.', ':']).next().unwrap_or(ty);
             let mut out: Vec<usize> = Vec::new();
@@ -5892,7 +5950,14 @@ impl ProjectCallGraph {
                 if lang == Lang::Kotlin
                     && arguments.contains('=')
                     && let Some(names) = node_parameter_names[callee]
-                    && !kotlin_named_fit(arguments, names, &facts[callee])
+                    && !kotlin_named_fit(
+                        arguments,
+                        names,
+                        facts[callee]
+                            .for_call(cs)
+                            .as_ref()
+                            .unwrap_or(&facts[callee]),
+                    )
                 {
                     return false;
                 }
@@ -7265,6 +7330,35 @@ impl ProjectCallGraph {
                     }
                     found
                 });
+                // An override a bare Kotlin call in a function of no class
+                // takes by its inherited defaults alone ([`NodeFacts::
+                // inherited`]): its extension's receiver's, or its kin's —
+                // Exposed's `Join.joinQuery`'s `join(…)` is no `Alias.join`
+                // of its file.
+                let kin: Vec<usize>;
+                let callees: &[usize] = if fc.lang == Lang::Kotlin
+                    && !cs.method
+                    && cs.receiver.is_none()
+                    && owner[caller].is_none()
+                    && callees.iter().any(|&c| facts[c].inherited.is_some())
+                {
+                    let extends = extension_receiver[caller];
+                    kin = callees
+                        .iter()
+                        .copied()
+                        .filter(|&c| {
+                            facts[c].inherited.is_none()
+                                || facts[c].takes(cs.arity)
+                                || owner[c].zip(extends).is_some_and(|(o, t)| {
+                                    let o = o.rsplit(['.', ':']).next().unwrap_or(o);
+                                    o == t || descends(t, o) || descends(o, t)
+                                })
+                        })
+                        .collect();
+                    &kin
+                } else {
+                    callees
+                };
                 // A Ruby call of a method a class's macro makes: bare, in
                 // that class, it is that method (`attr_accessor :params`) —
                 // or a subclass's `def` of the name, which overrides it
@@ -7686,6 +7780,24 @@ impl ProjectCallGraph {
                         &cs.receiver,
                         Some(Receiver::Type(t) | Receiver::Declared(t)) if t.starts_with("std::")
                     )
+                {
+                    continue;
+                }
+                // So is a standard string's (`const std::string source_text_`,
+                // named `string` as the containers are), where no project
+                // type of the name is one the call sees: fmt's test-only
+                // `struct string : std::string {}` makes gmock's
+                // `source_text_.c_str()` no gtest `FilePath::c_str`. (fmt's
+                // own `string_view`, an alias of its `basic_string_view`,
+                // stays fmt's.)
+                if fc.lang == Lang::Cpp
+                    && let Some(Receiver::Type(t) | Receiver::Declared(t)) = &cs.receiver
+                    && CPP_STD_STRINGS.contains(&t.as_str())
+                    && ![t.as_str(), unaliased(&alias_of, t)].iter().any(|n| {
+                        type_files
+                            .get(n)
+                            .is_some_and(|files| files.iter().any(|f| sees(f)))
+                    })
                 {
                     continue;
                 }
@@ -9347,6 +9459,10 @@ impl SymNode {
     }
 }
 
+/// The base's method whose defaults an override takes, and the arity and
+/// positional fewest it takes by them ([`NodeFacts::inherited`]).
+type Inherited = (usize, Option<(u8, u8)>, Option<(u8, u8)>);
+
 /// Per-node facts the resolver needs beyond the node itself.
 struct NodeFacts {
     /// A declaration without a body (see [`FileCalls::declarations`]).
@@ -9371,6 +9487,11 @@ struct NodeFacts {
     /// A Kotlin function's fewest arguments by position alone, all and
     /// with a trailing lambda ([`FileContext::positional`]).
     positional: Option<(u8, u8)>,
+    /// The method of a base whose defaults a Kotlin or Scala override
+    /// takes, and the arity and positional fewest it takes by them: for a
+    /// call on a value of its class known ([`NodeFacts::for_call`]) — its
+    /// own list's for one of no type known.
+    inherited: Option<Inherited>,
 }
 
 impl NodeFacts {
@@ -9399,6 +9520,44 @@ impl NodeFacts {
         n >= ETA || (fewest..=most).contains(&n)
     }
 
+    /// [`Self::takes`] of the call `cs`'s arguments, as `cs` sees these
+    /// facts ([`Self::for_call`]).
+    fn takes_for(&self, cs: &CallSite) -> bool {
+        match self.for_call(cs) {
+            Some(view) => view.takes(cs.arity),
+            None => self.takes(cs.arity),
+        }
+    }
+
+    /// These facts as the call `cs` sees them, where they differ: an
+    /// override's defaults, inherited ([`NodeFacts::inherited`]), are for a
+    /// call on a value of its class known — bare in it, or on a value of a
+    /// type said — not one of no type known or a chain this does not read
+    /// (`tester.selectAll().withDistinct()` is no `Union.withDistinct
+    /// (value)`).
+    fn for_call(&self, cs: &CallSite) -> Option<NodeFacts> {
+        let (_, arity, positional) = self.inherited?;
+        let known = match &cs.receiver {
+            None => !cs.method,
+            Some(Receiver::Declared(t) | Receiver::Type(t)) => {
+                !t.starts_with(RETURNED) && !t.starts_with(THROUGH)
+            }
+            _ => true,
+        };
+        known.then_some(NodeFacts {
+            bodyless: self.bodyless,
+            internal: self.internal,
+            cpp_only: self.cpp_only,
+            lang: self.lang,
+            arity,
+            lists: self.lists,
+            const_method: self.const_method,
+            namespace: None,
+            positional,
+            inherited: None,
+        })
+    }
+
     /// [`Self::takes`] for the call `cs` in a file of `lang`, of this
     /// function of the class `owner`. A Scala `def` of no list called with
     /// parentheses is its value applied (Mill's `scalaVersion()`, `items(0)`)
@@ -9408,6 +9567,9 @@ impl NodeFacts {
     /// (`Async.asyncForWriterT(async, L0)`). From Java or Kotlin, it is the
     /// JVM method Scala compiles it to: its implicits its parameters.
     fn takes_call(&self, cs: &CallSite, lang: Lang, owner: Option<&str>) -> bool {
+        if let Some(view) = self.for_call(cs) {
+            return view.takes_call(cs, lang, owner);
+        }
         // A Scala call of fewer argument lists than the definition takes
         // (`io.flatMap(f)`, of a type class instance's `flatMap(fa)(f)`).
         if lang == Lang::Scala
@@ -14586,6 +14748,13 @@ fn parameter_names(node: Node, src: &str, lang: Lang) -> Vec<String> {
     {
         names.push(node_text(lone, src).to_string());
     }
+    // (Scala's too: `IO.uncancelable { poll => poll(fa) }`.)
+    if node.kind() == "lambda_expression"
+        && let Some(lone) = node.child_by_field_name("parameters")
+        && lone.kind() == "identifier"
+    {
+        names.push(node_text(lone, src).to_string());
+    }
     for list in lists {
         let text = node_text(list, src);
         let text = text
@@ -15637,6 +15806,8 @@ fn receiver_of(
         // on `tag_filter`.
         // (And a type's prefixes, of a type function called in a type:
         // `?[]const httpz.Middleware(H)`'s `httpz`.)
+        // (And what unwraps a value, of the value's type: `(try
+        // r.jsonObject()).?.get(…)`'s `r.jsonObject()`, `ptr.*`'s `ptr`.)
         Lang::Zig => {
             let mut r = receiver.trim_start_matches('!').trim_start();
             loop {
@@ -15644,6 +15815,14 @@ fn receiver_of(
                 for prefix in ["?", "*", "[]", "[*]", "const "] {
                     r = r.strip_prefix(prefix).unwrap_or(r).trim_start();
                 }
+                // (`x.?.get()` splits at its `?.`, leaving `x.`.)
+                for suffix in [".?", ".*", "."] {
+                    r = r.strip_suffix(suffix).unwrap_or(r).trim_end();
+                }
+                if r.starts_with('(') && balanced_call(r) {
+                    r = r[1..r.len() - 1].trim();
+                }
+                r = r.strip_prefix("try ").unwrap_or(r).trim_start();
                 if r == before {
                     break;
                 }
@@ -16245,6 +16424,7 @@ fn receiver_of(
                 | Lang::Dart
                 | Lang::Cpp
                 | Lang::Go
+                | Lang::Zig
         ) && let Some((base, method)) = chain_step(receiver, lang)
         {
             let base_type = constructed_type(base, lang).or_else(|| {
@@ -16261,9 +16441,10 @@ fn receiver_of(
             });
             if let Some(ty) = base_type {
                 let marker = format!("{RETURNED}{ty}#{method}");
-                // (Go has no subtypes: what a method returns is exact.)
+                // (Go and Zig have no subtypes: what a method returns is
+                // exact.)
                 return Some(match lang {
-                    Lang::Go => Receiver::Type(marker),
+                    Lang::Go | Lang::Zig => Receiver::Type(marker),
                     _ => Receiver::Declared(marker),
                 });
             }
@@ -16297,7 +16478,7 @@ fn receiver_of(
                 {
                     let chain = format!("{THROUGH}{RETURNED}{function}|{method}()");
                     return Some(match lang {
-                        Lang::Go => Receiver::Type(chain),
+                        Lang::Go | Lang::Zig => Receiver::Type(chain),
                         _ => Receiver::Declared(chain),
                     });
                 }
@@ -20686,20 +20867,20 @@ fn resolve_callees_by_scope(
         file: &'d Path,
         name: &'d str,
         with_body: bool,
-        arity: Option<u8>,
+        call: &'d CallSite,
     ) -> impl Iterator<Item = usize> + 'd {
         defs.in_file
             .get(&(file, name))
             .into_iter()
             .flatten()
             .copied()
-            .filter(move |&i| (!with_body || !facts[i].bodyless) && facts[i].takes(arity))
+            .filter(move |&i| (!with_body || !facts[i].bodyless) && facts[i].takes_for(call))
     }
     // A name defined more often than any real overload set is ambiguous: it
     // resolves to none of them. Linking every one made a file of N
     // same-named definitions calling each other N² edges — tens of GB from
     // one generated file within the index's size cap.
-    let local: Vec<usize> = in_file(defs, facts, site.file, name, with_body, call.arity)
+    let local: Vec<usize> = in_file(defs, facts, site.file, name, with_body, call)
         .take(MAX_CANDIDATES + 1)
         .collect();
     if local.len() > MAX_CANDIDATES {
@@ -20758,18 +20939,18 @@ fn resolve_callees_by_scope(
         true => cands
             .iter()
             .copied()
-            .filter(|&i| facts[i].takes(call.arity) && site.sees(&nodes[i].file))
+            .filter(|&i| facts[i].takes_for(call) && site.sees(&nodes[i].file))
             .take(MAX_CANDIDATES + 1)
             .collect(),
         false => {
             let mut seen: HashSet<usize> = HashSet::new();
             site.scope()
-                .flat_map(|file| in_file(defs, facts, file, name, with_body, call.arity))
+                .flat_map(|file| in_file(defs, facts, file, name, with_body, call))
                 // (And the abstract declarations kept above.)
                 .chain(cands.iter().copied().filter(|&i| {
                     with_body
                         && facts[i].bodyless
-                        && facts[i].takes(call.arity)
+                        && facts[i].takes_for(call)
                         && site.sees(&nodes[i].file)
                 }))
                 .filter(|&i| seen.insert(i))
@@ -20882,6 +21063,20 @@ fn resolve_callees_by_scope(
 /// The C++ standard library's types read by their names alone (their
 /// elements, what they point to, the views they are): every other
 /// `std::` type a declaration names keeps its path.
+/// The standard library's strings among [`CPP_STD_BY_NAME`]: a value of
+/// one is the library's, whose methods no project class's of the name has.
+const CPP_STD_STRINGS: &[&str] = &[
+    "string",
+    "wstring",
+    "u8string",
+    "u16string",
+    "u32string",
+    "string_view",
+    "wstring_view",
+    "basic_string",
+    "basic_string_view",
+];
+
 const CPP_STD_BY_NAME: &[&str] = &[
     "vector",
     "list",
@@ -31565,6 +31760,64 @@ function build() {
         assert_eq!(reached, ["PerformRequest"], "{:?}", edges(&g));
     }
 
+    /// A Zig value unwrapped (`(try r.jsonObject()).?`, `ptr.*`) is of the
+    /// value's type: http.zig's `(try r.jsonObject()).?.get("type")`, of a
+    /// `!?std.json.ObjectMap`, is the library's `get` — no `Cookie.get` of
+    /// the file.
+    #[test]
+    fn a_zig_unwrapped_value_is_of_the_values_type() {
+        let src = "const std = @import(\"std\");\n\npub const Request = struct {\n    pub fn jsonObject(self: *Request) !?std.json.ObjectMap {\n        _ = self;\n        return null;\n    }\n};\n\npub const Cookie = struct {\n    pub fn get(self: Cookie, name: []const u8) ?[]const u8 {\n        _ = self;\n        _ = name;\n        return null;\n    }\n};\n\nfn testParse(input: []const u8) !Request {\n    _ = input;\n    return Request{};\n}\n\ntest \"request: body: jsonObject\" {\n    var r = try testParse(\"x\");\n    _ = (try r.jsonObject()).?.get(\"type\");\n}\n";
+        let g = graph(&[("/p/src/request.zig", src)]);
+        let mut reached: Vec<String> = edges(&g)
+            .into_iter()
+            .filter(|(from, _)| from.ends_with("body: jsonObject"))
+            .map(|(_, to)| to)
+            .collect();
+        reached.sort();
+        assert_eq!(
+            reached,
+            [
+                "/p/src/request.zig:jsonObject",
+                "/p/src/request.zig:testParse"
+            ],
+            "{:?}",
+            edges(&g)
+        );
+    }
+
+    /// A C++ standard string is the library's though the project declares
+    /// a type of its name elsewhere: fmt's test-only `struct string :
+    /// std::string {}` makes neither gtest's `pathname_.c_str()` nor
+    /// gmock's `source_text_.c_str()` (`const std::string source_text_`) a
+    /// project `FilePath::c_str` — while fmt's own `string_view`, an alias
+    /// of its `basic_string_view`, is fmt's.
+    #[test]
+    fn a_cpp_standard_string_is_the_librarys() {
+        let gtest = "namespace testing {\nnamespace internal {\nclass FilePath {\n public:\n  const char* c_str() const { return pathname_.c_str(); }\n private:\n  std::string pathname_;\n};\n}\n}\n";
+        let gmock = "namespace testing {\nclass ExpectationBase {\n public:\n  const char* source_text() const { return source_text_.c_str(); }\n\n private:\n  const char* file_;\n  const std::string source_text_;\n};\n}\n";
+        let tests = "struct string : std::string {};\nvoid f() {}\n";
+        let g = graph(&[
+            ("/p/gtest/gtest.h", gtest),
+            ("/p/gmock/gmock.h", gmock),
+            ("/p/test/format-test.cc", tests),
+        ]);
+        assert_eq!(edges(&g), [], "{:?}", edges(&g));
+        let core = "namespace fmt {\ntemplate <typename Char> class basic_string_view {\n public:\n  const Char* data() const { return data_; }\n};\nusing string_view = basic_string_view<char>;\n\nvoid vprint(string_view fmt) {\n  auto p = fmt.data();\n}\n}\n";
+        let g = graph(&[
+            ("/p/include/fmt/core.h", core),
+            ("/p/test/format-test.cc", tests),
+        ]);
+        assert!(
+            has(
+                &g,
+                "/p/include/fmt/core.h:vprint",
+                "/p/include/fmt/core.h:data"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+    }
+
     /// A C++ `typedef` of a template with several arguments names it too:
     /// gmock's `expectations_.size()` on an `Expectation::Set`, `typedef
     /// ::std::set<Expectation, Less> Set;`, is the standard library's — no
@@ -31688,6 +31941,106 @@ function build() {
         ] {
             assert_eq!(split_top_level(text).count(), parts, "{text}");
         }
+    }
+
+    /// A Kotlin override takes the defaults of what it overrides: Exposed's
+    /// `Join.joinQuery`'s `join(q, joinType, lateral = lateral,
+    /// additionalConstraint = …)` is `Join`'s `override fun join(…)`,
+    /// whose `onColumn` and `otherColumn` default in `ColumnSet`'s.
+    #[test]
+    fn a_kotlin_override_takes_the_defaults_it_overrides() {
+        let src = "package org.x\n\nabstract class ColumnSet {\n    abstract fun join(\n        otherTable: ColumnSet,\n        joinType: JoinType,\n        onColumn: Expression? = null,\n        otherColumn: Expression? = null,\n        lateral: Boolean = false,\n        additionalConstraint: (() -> Op)? = null\n    ): Join\n}\n\nclass Join(val table: ColumnSet) : ColumnSet() {\n    override fun join(\n        otherTable: ColumnSet,\n        joinType: JoinType,\n        onColumn: Expression?,\n        otherColumn: Expression?,\n        lateral: Boolean,\n        additionalConstraint: (() -> Op)?\n    ): Join = this\n\n    fun join(otherTable: ColumnSet, joinType: JoinType, cond: List<Op>, lateral: Boolean): Join = this\n}\n\nfun Join.joinQuery(q: ColumnSet, joinType: JoinType, lateral: Boolean): Join {\n    return join(q, joinType, lateral = lateral, additionalConstraint = null)\n}\n";
+        let g = graph(&[("/p/Table.kt", src)]);
+        let id = g.id_of(Path::new("/p/Table.kt"), "joinQuery").unwrap();
+        let mut lines: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+        lines.sort_unstable();
+        assert!(lines.contains(&15), "{:?}", edges(&g));
+        assert!(!lines.contains(&24), "{:?}", edges(&g));
+        // (From an extension of no class, a bare call is its receiver's:
+        // `Alias.kt`'s `fun Join.joinQuery` calls no `Alias.join` of the
+        // file.)
+        let table = "package org.x\n\nabstract class ColumnSet {\n    abstract fun join(\n        otherTable: ColumnSet,\n        joinType: JoinType,\n        onColumn: Expression? = null,\n        lateral: Boolean = false\n    ): Join\n}\n\nclass Join(val table: ColumnSet) : ColumnSet() {\n    override fun join(otherTable: ColumnSet, joinType: JoinType, onColumn: Expression?, lateral: Boolean): Join = this\n}\n";
+        let alias = "package org.x\n\nclass Alias(val delegate: ColumnSet) : ColumnSet() {\n    override fun join(otherTable: ColumnSet, joinType: JoinType, onColumn: Expression?, lateral: Boolean): Join = Join(this)\n}\n\nfun Join.joinQuery(q: ColumnSet, joinType: JoinType): Join {\n    return join(q, joinType, lateral = true)\n}\n";
+        let g = graph(&[("/p/Table.kt", table), ("/p/Alias.kt", alias)]);
+        assert!(
+            !has(&g, "/p/Alias.kt:joinQuery", "/p/Alias.kt:join"),
+            "{:?}",
+            edges(&g)
+        );
+        // (A Scala `def` of no list takes no arity of a base's callable
+        // with or without parentheses: cats-effect's `IOLocal.get`, below
+        // an `override def get()`, is no `f.get()` on a Java reference.)
+        let platform = "package cats.effect\n\nprivate[effect] trait IOLocalPlatform[A] { self: IOLocal[A] =>\n\n  def unsafeThreadLocal(): ThreadLocal[A] = if (TrackFiberContext)\n    new ThreadLocal[A] {\n      override def get(): A = {\n        self.getOrDefault(state)\n      }\n    }\n  else ???\n}\n";
+        let local = "package cats.effect\n\nsealed trait IOLocal[A] extends IOLocalPlatform[A] { self =>\n\n  final def get: IO[A] =\n    IO.Local(state => (state, getOrDefault(state)))\n}\n";
+        let monitor = "package cats.effect\npackage unsafe\n\nprivate[effect] final class FiberMonitor {\n  def liveFiberSnapshot(): Unit = {\n    val (suspended, foreign) = allForeign.partition { case (f, _) => f.get() }\n  }\n}\n";
+        let g = graph(&[
+            (
+                "/p/core/jvm/src/main/scala/cats/effect/IOLocalPlatform.scala",
+                platform,
+            ),
+            (
+                "/p/core/shared/src/main/scala/cats/effect/IOLocal.scala",
+                local,
+            ),
+            (
+                "/p/core/js/src/main/scala/cats/effect/unsafe/FiberMonitor.scala",
+                monitor,
+            ),
+        ]);
+        assert!(
+            !has(
+                &g,
+                "/p/core/js/src/main/scala/cats/effect/unsafe/FiberMonitor.scala:liveFiberSnapshot",
+                "/p/core/shared/src/main/scala/cats/effect/IOLocal.scala:get"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        // (On a value of no type known, the method it overrides alone:
+        // `selectAll().withDistinct()` is `AbstractQuery`'s, no `Union`'s.)
+        let src = "package org.x\n\nabstract class AbstractQuery<T> {\n    open fun withDistinct(value: Boolean = true): T = this as T\n}\n\nopen class Query : AbstractQuery<Query>()\n\nclass Union : AbstractQuery<Union>() {\n    override fun withDistinct(value: Boolean): Union = this\n}\n\nfun count(t: Table) {\n    t.selectAll().withDistinct()\n}\n\nfun both(t: Table) {\n    t.selectAll().withDistinct(false)\n}\n\nfun chained(tester: IntIdTable) {\n    tester.selectAll().withDistinct()\n}\n";
+        let g = graph(&[("/p/Query.kt", src)]);
+        let id = g.id_of(Path::new("/p/Query.kt"), "count").unwrap();
+        let lines: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+        assert_eq!(lines, [4], "{:?}", edges(&g));
+        // (Its own list passed whole, the override still: `withDistinct(false)`.)
+        let id = g.id_of(Path::new("/p/Query.kt"), "both").unwrap();
+        let mut lines: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+        lines.sort_unstable();
+        assert_eq!(lines, [4, 10], "{:?}", edges(&g));
+        // (Nor on a chain's value this does not read.)
+        let id = g.id_of(Path::new("/p/Query.kt"), "chained").unwrap();
+        let lines: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+        assert!(!lines.contains(&10), "{:?}", edges(&g));
+    }
+
+    /// A Scala lambda's lone parameter, called (`IO.uncancelable { poll =>
+    /// poll(fa) }`), is the value's `apply` — no function of its name
+    /// (cats-effect's test-only `DummyPoller.poll`).
+    #[test]
+    fn a_scala_lambdas_lone_parameter_called_is_no_function() {
+        let poller = "package cats.effect\n\nclass IOConcurrencySuite extends BaseSuite {\n  trait DummyPoller {\n    def poll: IO[Unit]\n  }\n}\n";
+        let suite = "package cats.effect\n\nclass ResourceSuite extends BaseSuite {\n  ticked(\"makes acquires non interruptible\") { implicit ticker =>\n    val fa = IO.uncancelable { poll => poll(IO.sleep(5)).onCancel(x) }\n    fa\n  }\n}\n";
+        let g = graph(&[
+            (
+                "/p/tests/src/test/scala/cats/effect/IOConcurrencySuite.scala",
+                poller,
+            ),
+            (
+                "/p/tests/src/test/scala/cats/effect/ResourceSuite.scala",
+                suite,
+            ),
+        ]);
+        let caller = "/p/tests/src/test/scala/cats/effect/ResourceSuite.scala:makes acquires non interruptible";
+        assert!(
+            !has(
+                &g,
+                caller,
+                "/p/tests/src/test/scala/cats/effect/IOConcurrencySuite.scala:poll"
+            ),
+            "{:?}",
+            edges(&g)
+        );
     }
 
     /// A Scala library object's method's result is a library's value:
