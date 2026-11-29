@@ -294,7 +294,13 @@ use crate::incremental::Version;
 ///     block no other object's, a class's body in a block its class's; a
 ///     Ruby value of an ActiveRecord query; a Kotlin object expression's
 ///     value of one supertype; a method's result on a factory's value.
-pub(crate) const CACHE_VERSION: u32 = 105;
+/// 109: a Dart cascade's value; a C++ `typedef` of a template of several
+///     arguments; a Go method's result on a function's value; a string
+///     literal's string-method chain; Kotlin's fewest positional arguments
+///     ([`CachedCalls::positional`]); a Scala object's method's result; an
+///     arrow's `->` no bracket, and a default string's comma no split, in
+///     a parameter list.
+pub(crate) const CACHE_VERSION: u32 = 109;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).
@@ -476,6 +482,10 @@ pub struct CachedCalls {
     /// (`clew_core::projectcalls::FileContext::locals`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locals: Vec<usize>,
+    /// Each Kotlin function's fewest arguments by position alone
+    /// (`clew_core::projectcalls::FileContext::positional`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub positional: Vec<(usize, u8, u8)>,
     /// What each C++ class converts from
     /// (`clew_core::projectcalls::FileContext::converts`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -677,6 +687,7 @@ mod tests {
                 fields: vec![("Context".into(), "Request".into(), "http.Request".into())],
                 nested: vec![9],
                 locals: vec![9],
+                positional: vec![(4, 5, 2)],
                 converts: vec![("text_style".into(), "Temphasis".into())],
                 signatures: vec![(9, "Pandoc".into())],
                 instance_methods: vec![5],

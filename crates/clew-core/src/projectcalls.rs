@@ -182,6 +182,11 @@ pub struct FileContext {
     /// leave one out). A BEAM function is its name and its arity: `f/1` is
     /// no call of `f/2`.
     pub arities: Vec<(usize, u8, u8)>,
+    /// Each Kotlin function's fewest arguments passed by position alone,
+    /// by its definition line, where a defaulted parameter comes before a
+    /// required one: all of them, and with a trailing lambda for its last
+    /// ([`kotlin_positional`]).
+    pub positional: Vec<(usize, u8, u8)>,
     /// How many parameter lists each Scala definition of two or more
     /// takes, its implicit or `using` one aside, by its definition line
     /// (`flatMap[A, B](fa: IO[A])(f: A => IO[B])`, two): a call passing
@@ -1281,6 +1286,7 @@ fn declared_arity(src: &str, l: &Located, lang: Lang) -> Option<(u8, u8)> {
             part.char_indices().any(|(j, c)| {
                 match c {
                     '(' | '[' | '{' | '<' => depth += 1,
+                    '>' if part[..j].ends_with('-') => {}
                     ')' | ']' | '}' | '>' => depth -= 1,
                     '=' if depth <= 0 => {
                         let next = part[j + 1..].chars().next();
@@ -1325,6 +1331,119 @@ fn declared_arity(src: &str, l: &Located, lang: Lang) -> Option<(u8, u8)> {
     Some((
         u8::try_from(fewest).unwrap_or(ANY),
         u8::try_from(most).unwrap_or(ANY),
+    ))
+}
+
+/// Whether the Kotlin call passing `arguments` (some by name, `separator=s`)
+/// fits the function of the parameter names `names` and the facts `facts`:
+/// it names no parameter the function lacks, and passes every one of no
+/// default it knows of — by its place, its name, or a trailing lambda.
+/// `expr.appendTo(separator = " || ") { … }` is no `appendTo(builder:
+/// QueryBuilder, separator = ", ", …)`, though no other overload takes
+/// it either.
+fn kotlin_named_fit(arguments: &str, names: &str, facts: &NodeFacts) -> bool {
+    let names: Vec<&str> = names.split(',').collect();
+    let passed: Vec<&str> = arguments.split(',').collect();
+    fn named(a: &str) -> Option<&str> {
+        a.split_once('=').map(|(name, _)| name)
+    }
+    if passed
+        .iter()
+        .any(|a| named(a).is_some_and(|n| !names.contains(&n)))
+    {
+        return false;
+    }
+    let Some((fewest, most)) = facts.arity else {
+        return true;
+    };
+    // (A `vararg` takes what follows it by place.)
+    if most == u8::MAX {
+        return true;
+    }
+    let trailing = passed.last() == Some(&"^L");
+    // (One by its place after named ones is in its own place.)
+    let covered = |k: usize| {
+        passed
+            .get(k)
+            .is_some_and(|a| named(a).is_none() && *a != "^L")
+            || (trailing && k + 1 == names.len())
+            || names
+                .get(k)
+                .is_some_and(|name| passed.iter().any(|a| named(a) == Some(*name)))
+    };
+    let required: Vec<usize> = match facts.positional {
+        // Its last required parameter, and the last before a function-typed
+        // last one ([`kotlin_positional`]).
+        Some((all, but_last)) => [Some(all), (but_last != u8::MAX).then_some(but_last)]
+            .into_iter()
+            .flatten()
+            .filter_map(|n| usize::from(n).checked_sub(1))
+            .collect(),
+        // Its required parameters, which come first.
+        None => (0..usize::from(fewest)).collect(),
+    };
+    required.into_iter().all(covered)
+}
+
+/// A Kotlin function's fewest arguments passed by position alone
+/// ([`FileContext::positional`]), where a defaulted parameter comes before
+/// a required one (`add(name, filename: String? = null, …, writer: …)`):
+/// every one up to the last required, and those up to the last required
+/// before a function-typed last parameter a trailing lambda fills —
+/// `u8::MAX` where the last is no such one. `None` where its fewest is
+/// already that, it takes a `vararg`, or its list cannot be read.
+fn kotlin_positional(src: &str, l: &Located) -> Option<(u8, u8)> {
+    let text = src.get(l.declaration.0..l.declaration.1)?;
+    let Parameters::At(open, close) = parameter_list(text, &l.symbol.name, Lang::Kotlin)? else {
+        return None;
+    };
+    let parts: Vec<&str> = split_top_level(text[open + 1..close].trim())
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.iter().any(|p| p.starts_with("vararg ")) {
+        return None;
+    }
+    let defaulted = |part: &str| {
+        let mut depth = 0i32;
+        part.char_indices().any(|(j, c)| {
+            match c {
+                '(' | '[' | '{' | '<' => depth += 1,
+                '>' if part[..j].ends_with('-') => {}
+                ')' | ']' | '}' | '>' => depth -= 1,
+                '=' if depth <= 0 => {
+                    let next = part[j + 1..].chars().next();
+                    let prev = part[..j].chars().last();
+                    return !matches!(next, Some('=' | '>'))
+                        && !matches!(prev, Some('=' | '!' | '<' | '>' | '-'));
+                }
+                _ => {}
+            }
+            false
+        })
+    };
+    let required = parts.iter().filter(|p| !defaulted(p)).count();
+    let up_to = |parts: &[&str]| {
+        parts
+            .iter()
+            .rposition(|p| !defaulted(p))
+            .map_or(0, |at| at + 1)
+    };
+    let all = up_to(&parts);
+    if all <= required {
+        return None;
+    }
+    // (A function-typed last parameter of no default: a trailing lambda's.)
+    let last_is_function = parts.last().is_some_and(|p| {
+        !defaulted(p) && p.split_once(':').is_some_and(|(_, ty)| ty.contains("->"))
+    });
+    let but_last = match last_is_function {
+        true => up_to(&parts[..parts.len() - 1]),
+        false => usize::from(u8::MAX),
+    };
+    Some((
+        u8::try_from(all).unwrap_or(u8::MAX),
+        u8::try_from(but_last).unwrap_or(u8::MAX),
     ))
 }
 
@@ -2201,7 +2320,20 @@ fn type_aliases(src: &str, lang: Lang) -> Vec<(String, String)> {
                 if let Some(rest) = line.strip_prefix("using ") {
                     rest.split_once('=')
                 } else if let Some(rest) = line.strip_prefix("typedef ") {
-                    if rest.contains(['(', '{', ',']) {
+                    // (A function pointer's, a struct's, or several names at
+                    // once — no template's arguments: `typedef
+                    // ::std::set<Expectation, Less> Set;`.)
+                    let mut depth = 0i32;
+                    let several = rest.chars().any(|c| {
+                        match c {
+                            '<' => depth += 1,
+                            '>' => depth -= 1,
+                            ',' if depth == 0 => return true,
+                            _ => {}
+                        }
+                        false
+                    });
+                    if several || rest.contains(['(', '{']) {
                         continue;
                     }
                     rest.rsplit_once([' ', '*', '&'])
@@ -2681,6 +2813,17 @@ pub fn context_in(src: &str, lang: Lang, symbols: &[Located]) -> FileContext {
         },
         imports: modules_after("import "),
         arities,
+        positional: match lang {
+            Lang::Kotlin => symbols
+                .iter()
+                .filter(|l| is_callable(&l.symbol.kind))
+                .filter_map(|l| {
+                    let (all, but_last) = kotlin_positional(src, l)?;
+                    Some((l.symbol.line, all, but_last))
+                })
+                .collect(),
+            _ => Vec::new(),
+        },
         lists: match lang {
             Lang::Scala => symbols
                 .iter()
@@ -4093,9 +4236,19 @@ impl ProjectCallGraph {
                 })
             })
             .collect();
+        let positional: HashMap<(&Path, usize), (u8, u8)> = files
+            .iter()
+            .flat_map(|f| {
+                f.context
+                    .positional
+                    .iter()
+                    .map(move |&(line, all, but_last)| ((f.file.as_path(), line), (all, but_last)))
+            })
+            .collect();
         let mut facts: Vec<NodeFacts> = nodes
             .iter()
             .map(|n| NodeFacts {
+                positional: positional.get(&(n.file.as_path(), n.line)).copied(),
                 namespace: namespaces
                     .get(&(n.file.as_path(), n.line))
                     .map(|ns| ns.to_string()),
@@ -5734,6 +5887,15 @@ impl ProjectCallGraph {
                 let Some(arguments) = cs.arguments.as_deref() else {
                     return true;
                 };
+                // A Kotlin call naming its arguments still passes every
+                // parameter of no default, and names none it lacks.
+                if lang == Lang::Kotlin
+                    && arguments.contains('=')
+                    && let Some(names) = node_parameter_names[callee]
+                    && !kotlin_named_fit(arguments, names, &facts[callee])
+                {
+                    return false;
+                }
                 // (Of a C++ call naming its template's arguments, `<>`: its
                 // template's parameters are not all deduced.)
                 let (deduced, arguments) = match arguments.strip_prefix("<>") {
@@ -6820,8 +6982,15 @@ impl ProjectCallGraph {
                         if fc.lang == Lang::Scala
                             && returned.is_none()
                             && fallback.is_none()
-                            && let Some(ty) =
-                                applied.or_else(|| function.split_once('#').map(|(ty, _)| ty))
+                            // (Of the type the marker names, `→Kleisli#liftF`:
+                            // `function` is its method's name alone by now.)
+                            && let Some(ty) = applied.or_else(|| {
+                                t[RETURNED.len()..]
+                                    .split('|')
+                                    .next()
+                                    .and_then(|named| named.split_once('#'))
+                                    .map(|(ty, _)| ty)
+                            })
                             && !ty.starts_with('@')
                             && {
                                 let last = ty.rsplit(['.', ':']).next().unwrap_or(ty);
@@ -9199,6 +9368,9 @@ struct NodeFacts {
     /// A C++ function's innermost namespace, by its last name
     /// ([`FileContext::namespaces`]): `detail` for `fmt::detail`.
     namespace: Option<String>,
+    /// A Kotlin function's fewest arguments by position alone, all and
+    /// with a trailing lambda ([`FileContext::positional`]).
+    positional: Option<(u8, u8)>,
 }
 
 impl NodeFacts {
@@ -9255,6 +9427,24 @@ impl NodeFacts {
         }
         if !self.takes(cs.arity) {
             return false;
+        }
+        // A Kotlin call passing its arguments by position alone leaves out
+        // none before the last required parameter: `add("user", "myuser")`
+        // binds `"myuser"` to `filename: String? = null`, and so passes no
+        // `writer` — unless a trailing lambda does.
+        if lang == Lang::Kotlin
+            && let (Some((all, but_last)), Some(n), Some(arguments)) =
+                (self.positional, cs.arity, cs.arguments.as_deref())
+            && !arguments.split(',').any(|a| a.contains('='))
+        {
+            let trailing = arguments.rsplit(',').next() == Some("^L");
+            let needed = match trailing && but_last != u8::MAX {
+                true => but_last.saturating_add(1),
+                false => all,
+            };
+            if n < needed {
+                return false;
+            }
         }
         let (Some(n), Some((NO_LIST, most))) = (cs.arity, self.arity) else {
             return true;
@@ -10000,6 +10190,50 @@ fn zig_type_aliases(src: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The expression a Dart cascade is on, from `rhs` to its statement's end
+/// (`RestartableStreamBloc(c)` of `RestartableStreamBloc(c)\n  ..add(e);`):
+/// the value the whole cascade gives. `None` with no cascade at its top.
+fn dart_cascade_target(rhs: &str) -> Option<&str> {
+    let bytes = rhs.as_bytes();
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if let Some(q) = quote {
+            if c == b'\\' {
+                i += 1;
+            } else if c == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            b'"' | b'\'' => quote = Some(c),
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+            }
+            b';' if depth == 0 => return None,
+            // (`..` and `?..`, no spread's `...`.)
+            b'.' if depth == 0
+                && bytes.get(i + 1) == Some(&b'.')
+                && bytes.get(i + 2) != Some(&b'.') =>
+            {
+                let target = rhs[..i].trim_end().trim_end_matches('?').trim_end();
+                return (!target.trim().is_empty()).then_some(target);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 /// A Dart collection literal, whole, from `rhs` to its statement's end
 /// (`<int>[]`, `const [a, b]`, `{}`, `<String, int>{…}`): the library's
 /// `List`, `Map` or `Set` it makes — none where more is joined to it or
@@ -10075,6 +10309,127 @@ fn dart_collection_literal(rhs: &str) -> Option<&'static str> {
         _ => "Set",
     })
 }
+
+/// Whether `rhs` (to its statement's end) is a string literal, in
+/// parentheses or not, with only string methods called on it, each on its
+/// line or the next: `("""…""").trimMargin().replace("\n", "")`.
+fn string_chain(rhs: &str) -> bool {
+    let mut text = rhs.trim_start();
+    let mut opened = 0;
+    while let Some(rest) = text.strip_prefix('(') {
+        opened += 1;
+        text = rest.trim_start();
+    }
+    // The literal's end: a raw `"""…"""`, or a `"…"` with its escapes.
+    let end = if let Some(body) = text.strip_prefix("\"\"\"") {
+        match body.find("\"\"\"") {
+            Some(at) => 3 + at + 3,
+            None => return false,
+        }
+    } else if let Some(body) = text.strip_prefix('"') {
+        let mut escaped = false;
+        let mut close = None;
+        for (i, c) in body.char_indices() {
+            match c {
+                '\n' => return false,
+                '\\' if !escaped => escaped = true,
+                '"' if !escaped => {
+                    close = Some(1 + i + 1);
+                    break;
+                }
+                _ => escaped = false,
+            }
+        }
+        match close {
+            Some(end) => end,
+            None => return false,
+        }
+    } else {
+        return false;
+    };
+    let mut rest = &text[end..];
+    for _ in 0..opened {
+        match rest.trim_start().strip_prefix(')') {
+            Some(after) => rest = after,
+            None => return false,
+        }
+    }
+    let mut links = 0;
+    loop {
+        let here = rest.trim_start_matches([' ', '\t']);
+        let next = match here.strip_prefix('.') {
+            Some(next) => next,
+            None => match here
+                .strip_prefix("\r\n")
+                .or_else(|| here.strip_prefix('\n'))
+                .map(str::trim_start)
+                .and_then(|line| line.strip_prefix('.'))
+            {
+                Some(next) => next,
+                None => break,
+            },
+        };
+        let end = next
+            .find(|c: char| !(c == '_' || c.is_alphanumeric()))
+            .unwrap_or(next.len());
+        let method = &next[..end];
+        if !(STRING_RESULTS.contains(&method) || STRING_TO_STRING.contains(&method)) {
+            return false;
+        }
+        links += 1;
+        rest = &next[end..];
+        if rest.starts_with('(') {
+            let mut depth = 0usize;
+            let mut quote = false;
+            let mut close = None;
+            for (i, c) in rest.char_indices() {
+                match c {
+                    '"' => quote = !quote,
+                    _ if quote => {}
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = Some(i + 1);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            match close {
+                Some(close) => rest = &rest[close..],
+                None => return false,
+            }
+        }
+    }
+    let after = rest.trim_start_matches([' ', '\t']);
+    links > 0 && (after.is_empty() || after.starts_with(['\n', '\r', ';', ')', ',', '}']))
+}
+
+/// A string's methods that give a string, beside [`STRING_RESULTS`]: what
+/// [`string_chain`] reads through.
+const STRING_TO_STRING: &[&str] = &[
+    "replace",
+    "replaceFirst",
+    "replaceRange",
+    "removePrefix",
+    "removeSuffix",
+    "removeSurrounding",
+    "trimStart",
+    "trimEnd",
+    "padStart",
+    "padEnd",
+    "repeat",
+    "prependIndent",
+    "replaceIndent",
+    "stripLeading",
+    "stripTrailing",
+    "stripIndent",
+    "concat",
+    "format",
+    "formatted",
+];
 
 /// Whether `rhs` (to its statement's end) is a string literal and nothing
 /// more: `"{…}"`, Kotlin's and Scala's `"""…"""`, C#'s `@"…"` — no
@@ -13725,6 +14080,7 @@ fn split_top_level_at(text: &str, sep: char) -> &str {
     for (i, c) in text.char_indices() {
         match c {
             '(' | '[' | '{' | '<' => depth += 1,
+            '>' if text[..i].ends_with('-') => {}
             ')' | ']' | '}' | '>' => depth -= 1,
             c if c == sep && depth <= 0 => {
                 // `=>` (Scala's by-name, a lambda's type) is no default.
@@ -14246,9 +14602,31 @@ fn split_top_level(text: &str) -> impl Iterator<Item = &str> {
     let mut depth = 0i32;
     let mut start = 0;
     let mut parts = Vec::new();
+    // (Nor a string's or a character's comma: a default of `", "`, `','`.
+    // A `'` opens one only after a default's `=`, or around one character:
+    // Rust's `'a` is a lifetime, Haskell's `x'` a name.)
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
     for (i, c) in text.char_indices() {
+        if let Some(q) = quote {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                _ if c == q => quote = None,
+                _ => {}
+            }
+            continue;
+        }
         match c {
+            '"' => quote = Some(c),
+            '\'' if text[..i].trim_end().ends_with('=') || is_char_literal(&text[i..]) => {
+                quote = Some(c);
+            }
             '(' | '[' | '{' | '<' => depth += 1,
+            // (An arrow's `>` closes nothing: `(Database, TestDB) -> Unit`.
+            // Scala's `=>` is still read as one, as the graph's guesses at
+            // a value of no type known were weighed with it.)
+            '>' if text[..i].ends_with('-') => {}
             ')' | ']' | '}' | '>' => depth -= 1,
             ',' if depth <= 0 => {
                 parts.push(&text[start..i]);
@@ -14259,6 +14637,16 @@ fn split_top_level(text: &str) -> impl Iterator<Item = &str> {
     }
     parts.push(&text[start..]);
     parts.into_iter()
+}
+
+/// Whether `text` starts with a character literal: `','`, `'\\n'`.
+fn is_char_literal(text: &str) -> bool {
+    let mut chars = text.chars().skip(1);
+    match chars.next() {
+        Some('\\') => chars.nth(1) == Some('\''),
+        Some('\'') | None => false,
+        Some(_) => chars.next() == Some('\''),
+    }
 }
 
 /// The name one parameter declares: before its type in a language that
@@ -14273,6 +14661,7 @@ fn parameter_name(param: &str, lang: Lang) -> Option<String> {
     for (i, c) in param.char_indices() {
         match c {
             '(' | '[' | '{' | '<' => depth += 1,
+            '>' if param[..i].ends_with('-') => {}
             ')' | ']' | '}' | '>' => depth -= 1,
             '=' if depth <= 0 && !param[i + 1..].starts_with(['=', '>']) => {
                 end = i;
@@ -15878,10 +16267,25 @@ fn receiver_of(
                     _ => Receiver::Declared(marker),
                 });
             }
+            // A Scala object's method's result, on an object no value of the
+            // function's bears the name of (`Kleisli.liftF[…](…)`): what that
+            // method returns, once the files are read — a library's
+            // object's, a library's value.
+            if lang == Lang::Scala
+                && is_plain_name(base)
+                && base.starts_with(char::is_uppercase)
+                && said_around(base, call.start_byte(), scope, src, lang, bindings).1
+                    == Said::Nothing
+            {
+                return Some(Receiver::Declared(format!("{RETURNED}{base}#{method}")));
+            }
             // A value a function's call gives (`val moshi = Builder().add(f)
             // .build()`, then `moshi.adapter<T>()`): the method's result on
             // what that function returns, once the files are read.
-            if lang != Lang::Go && is_plain_name(base) {
+            // (Go's exactly: `w.Header().Get(…)` with `w :=
+            // PerformRequest(…)`, a `*httptest.ResponseRecorder`, is the
+            // library's.)
+            if is_plain_name(base) {
                 let places = scope.places;
                 if let Said::Type(ty, _) = bindings
                     .entry((scope.from, base.to_string()))
@@ -15891,9 +16295,11 @@ fn receiver_of(
                     && !function.starts_with('@')
                     && !function.contains('|')
                 {
-                    return Some(Receiver::Declared(format!(
-                        "{THROUGH}{RETURNED}{function}|{method}()"
-                    )));
+                    let chain = format!("{THROUGH}{RETURNED}{function}|{method}()");
+                    return Some(match lang {
+                        Lang::Go => Receiver::Type(chain),
+                        _ => Receiver::Declared(chain),
+                    });
                 }
             }
             // A chain of calls before this one (`os.proc(a).pipeTo(b)
@@ -17799,6 +18205,12 @@ fn binding_at(head: &str, after: &str, lang: Lang) -> Binding {
     } else {
         None
     };
+    // A Dart cascade's value (`final bloc = RestartableStreamBloc(c)
+    // ..add(e);`): what it cascades on.
+    let assigned = match assigned {
+        Some(rhs) if lang == Lang::Dart => Some(dart_cascade_target(rhs).unwrap_or(rhs)),
+        other => other,
+    };
     // A Scala for-comprehension's value (`val test = for { f <-
     // IO.pure(42).start … } yield …`): of the monad its first generator's
     // is, whose `flatMap` and `map` it is — `IO.pure(42).start`'s.
@@ -17813,12 +18225,14 @@ fn binding_at(head: &str, after: &str, lang: Lang) -> Binding {
         },
         other => other,
     };
-    // A string literal, whole (`val json = "{…}"`): a string.
+    // A string literal, whole (`val json = "{…}"`), or one only string
+    // methods are called on (`("""…""").trimMargin().replace("\n", "")`): a
+    // string.
     if matches!(
         lang,
         Lang::Java | Lang::Kotlin | Lang::Scala | Lang::CSharp | Lang::Dart
     ) && let Some(rhs) = assigned
-        && whole_string_literal(rhs)
+        && (whole_string_literal(rhs) || string_chain(rhs))
     {
         // (As declared: a project's extension of `String` is its method.)
         return Binding::Typed("String".to_string(), false);
@@ -19053,6 +19467,27 @@ fn chain_link(receiver: &str) -> Option<(&str, &str)> {
         None => return None,
     };
     let callee = callee.split('<').next().unwrap_or(callee).trim_end();
+    // (Past Scala's type arguments, `Kleisli.liftF[OptionT[IO, *], String,
+    // Unit](…)` — a type's name first, no index's; and not on a type
+    // class's instance by its one capital, `F.syncStep[SyncIO, A](…)`,
+    // whose result is no `F`.)
+    let callee = match callee.strip_suffix(']') {
+        Some(inner) => match matching_open(inner, '[', ']') {
+            Some(open)
+                if inner[open + 1..]
+                    .trim_start()
+                    .starts_with(char::is_uppercase)
+                    && inner[..open].rsplit_once('.').is_none_or(|(on, _)| {
+                        let on = on.trim();
+                        !(on.chars().count() == 1 && on.starts_with(char::is_uppercase))
+                    }) =>
+            {
+                inner[..open].trim_end()
+            }
+            _ => callee,
+        },
+        None => callee,
+    };
     let (base, method) = ["?.", "->", "."]
         .iter()
         .filter_map(|sep| callee.rfind(sep).map(|at| (at, sep.len())))
@@ -31063,6 +31498,257 @@ function build() {
             let lines: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
             assert_eq!(lines, [11], "{caller}: {:?}", edges(&g));
         }
+    }
+
+    /// A Dart cascade's value is what it cascades on: `bloc.close()` with
+    /// `final bloc = RestartableStreamBloc(c)..add(e);` is the `Bloc.close`
+    /// it inherits, no `StreamBloc.close` of another test's.
+    #[test]
+    fn a_dart_cascades_value_is_what_it_cascades_on() {
+        let bloc = "abstract class BlocBase<State> {\n  Future<void> close() async {}\n}\n\nabstract class Bloc<Event, State> extends BlocBase<State> {\n  void add(Event event) {}\n\n  @override\n  Future<void> close() async {}\n}\n";
+        let blocs = "class RestartableStreamBloc extends Bloc<int, int> {\n  RestartableStreamBloc(Stream<int> stream);\n}\n\nclass StreamBloc {\n  Future<void> close() async {}\n}\n";
+        let test = "void main() {\n  test('unawaited forEach throws AssertionError', () async {\n    final bloc = RestartableStreamBloc(controller.stream)\n      ..add(UnawaitedForEach());\n    await bloc.close();\n  });\n}\n";
+        let files = [
+            ("/p/lib/src/bloc.dart", bloc),
+            ("/p/test/blocs/blocs.dart", blocs),
+            ("/p/test/bloc_test.dart", test),
+        ];
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        let scope = HashMap::from([(
+            PathBuf::from(files[2].0),
+            HashSet::from([PathBuf::from(files[0].0), PathBuf::from(files[1].0)]),
+        )]);
+        let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
+        let caller = (0..g.node_count())
+            .find(|&n| g.node(n).name == "unawaited forEach throws AssertionError")
+            .unwrap();
+        let reached: Vec<(String, usize)> = g
+            .callees_of(caller)
+            .iter()
+            .filter(|&&c| g.node(c).name == "close")
+            .map(|&c| (g.node(c).file.display().to_string(), g.node(c).line))
+            .collect();
+        assert_eq!(
+            reached,
+            [("/p/lib/src/bloc.dart".to_string(), 9)],
+            "{:?}",
+            edges(&g)
+        );
+        assert_eq!(
+            dart_cascade_target(" Foo(a, '..')\n  ..add(1)\n  ..add(2);"),
+            Some(" Foo(a, '..')")
+        );
+        assert_eq!(dart_cascade_target(" [...a, ...b];"), None);
+        assert_eq!(dart_cascade_target(" a.b(c);"), None);
+    }
+
+    /// A Go method's result on a value of a function's result is of that
+    /// method on what the function returns: gin's `w.Header().Get(…)` with
+    /// `w := PerformRequest(…)`, a `*httptest.ResponseRecorder`, is the
+    /// library's — no `Context.Get` or `Params.Get`.
+    #[test]
+    fn a_go_method_result_on_a_functions_value_is_of_its_type() {
+        let context = "package gin\n\ntype Context struct{}\n\nfunc (c *Context) Get(key string) (any, bool) { return nil, false }\n\ntype Params []Param\n\nfunc (ps Params) Get(name string) (string, bool) { return \"\", false }\n";
+        let test = "package gin\n\nimport (\n\t\"net/http\"\n\t\"net/http/httptest\"\n\t\"testing\"\n)\n\nfunc PerformRequest(r http.Handler, method, path string) *httptest.ResponseRecorder {\n\treturn httptest.NewRecorder()\n}\n\nfunc TestStatic(t *testing.T) {\n\tw := PerformRequest(nil, http.MethodGet, \"/gin.go\")\n\t_ = w.Header().Get(\"Content-Type\")\n}\n";
+        let g = graph(&[("/p/context.go", context), ("/p/routes_test.go", test)]);
+        let id = g
+            .id_of(Path::new("/p/routes_test.go"), "TestStatic")
+            .unwrap();
+        let reached: Vec<String> = g
+            .callees_of(id)
+            .iter()
+            .map(|&c| g.node(c).name.clone())
+            .collect();
+        assert_eq!(reached, ["PerformRequest"], "{:?}", edges(&g));
+    }
+
+    /// A C++ `typedef` of a template with several arguments names it too:
+    /// gmock's `expectations_.size()` on an `Expectation::Set`, `typedef
+    /// ::std::set<Expectation, Less> Set;`, is the standard library's — no
+    /// project class's `size`, nor the function it is called in.
+    #[test]
+    fn a_cpp_typedef_of_a_template_names_its_type() {
+        let src = "namespace testing {\nclass Arguments {\n public:\n  int size() const { return 1; }\n};\nclass Expectation {\n public:\n  typedef ::std::set<Expectation, Less> Set;\n};\n\nclass ExpectationSet {\n public:\n  int size() const { return static_cast<int>(expectations_.size()); }\n\n private:\n  Expectation::Set expectations_;\n};\n}\n";
+        let g = graph(&[("/p/gmock.h", src)]);
+        assert_eq!(edges(&g), [], "{:?}", edges(&g));
+        assert_eq!(
+            type_aliases(
+                "typedef ::std::set<Expectation, Less> Set;\ntypedef int a, b;\n",
+                Lang::Cpp
+            ),
+            [("Set".to_string(), "set".to_string())]
+        );
+    }
+
+    /// A Kotlin value of a string literal with string methods called on it
+    /// is a string: moshi's `jsonAdapter.fromJson(json)` with `val json =
+    /// ("""…""").trimMargin().replace("\n", "")` is `fromJson(string:
+    /// String)`, no `fromJson(source: BufferedSource)` or `fromJson(reader)`.
+    #[test]
+    fn a_kotlin_string_literals_method_chain_is_a_string() {
+        let adapter = "package com.squareup.moshi\n\nabstract class JsonAdapter<T> {\n  abstract fun fromJson(reader: JsonReader): T?\n\n  fun fromJson(source: BufferedSource): T? = null\n\n  fun fromJson(string: String): T? = null\n}\n\nclass JsonReader\nclass BufferedSource\n";
+        let test = "package com.squareup.moshi\n\nclass GeneratedAdaptersTest {\n  fun manyProperties(jsonAdapter: JsonAdapter<Int>) {\n    val json =\n      (\"\"\"\n        |{\n        |\"v01\":101\n        |}\n        |\"\"\")\n        .trimMargin()\n        .replace(\"\\n\", \"\")\n\n    val decoded = jsonAdapter.fromJson(json)\n  }\n}\n";
+        let g = graph(&[
+            (
+                "/p/src/main/java/com/squareup/moshi/JsonAdapter.kt",
+                adapter,
+            ),
+            (
+                "/p/src/test/java/com/squareup/moshi/GeneratedAdaptersTest.kt",
+                test,
+            ),
+        ]);
+        let id = g
+            .id_of(
+                Path::new("/p/src/test/java/com/squareup/moshi/GeneratedAdaptersTest.kt"),
+                "manyProperties",
+            )
+            .unwrap();
+        let lines: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+        assert_eq!(lines, [8], "{:?}", edges(&g));
+        assert!(string_chain(" \"a\".trim()\n"));
+        assert!(!string_chain(" \"a\".length\n"));
+        assert!(!string_chain(" \"a\""));
+    }
+
+    /// A Kotlin call passing its arguments by position alone is no call of
+    /// an overload a required parameter of which comes after the ones it
+    /// fills: ktor's `add("user", "myuser")` is `add(name, text: String,
+    /// …)`, no `add(name, filename: String? = null, …, writer: …)`, whose
+    /// `writer` only a trailing lambda passes.
+    #[test]
+    fn a_kotlin_positional_call_fills_parameters_in_order() {
+        let src = "package samples\n\nclass ContentType\nclass Headers\n\nclass Builder {\n    fun add(\n        name: String,\n        filename: String? = null,\n        contentType: ContentType? = null,\n        headers: Headers = Headers(),\n        writer: suspend Builder.() -> Unit\n    ) {\n    }\n\n    fun add(name: String, text: String, contentType: ContentType? = null, filename: String? = null) {\n        add(name, filename, contentType) { println(text) }\n    }\n}\n\nfun texts(b: Builder) {\n    b.add(\"user\", \"myuser\")\n}\n\nfun written(b: Builder) {\n    b.add(\"file\", \"f.bin\") { println(1) }\n}\n";
+        let g = graph(&[("/p/samples/MultipartApp.kt", src)]);
+        let reached = |caller: &str| -> Vec<usize> {
+            let id = g
+                .id_of(Path::new("/p/samples/MultipartApp.kt"), caller)
+                .unwrap();
+            let mut lines: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+            lines.sort_unstable();
+            lines
+        };
+        assert_eq!(reached("texts"), [16], "{:?}", edges(&g));
+        assert_eq!(reached("written"), [7], "{:?}", edges(&g));
+        // (A function type's own commas and arrow split no parameter list:
+        // Exposed's `withConnection(dbSettings, configure) { … }` of
+        // `withConnection(dbSettings: TestDB = dialect, configure: (…)? =
+        // null, statement: (Database, TestDB) -> Unit)`.)
+        let base = "package org.x\n\nabstract class DatabaseTestsBase {\n    fun withConnection(\n        dbSettings: TestDB = dialect,\n        configure: (DatabaseConfig.Builder.() -> Unit)? = null,\n        statement: (Database, TestDB) -> Unit\n    ) {\n    }\n\n    fun withDb(dbSettings: TestDB, configure: (DatabaseConfig.Builder.() -> Unit)? = null) {\n        withConnection(dbSettings, configure) { database, _ ->\n            println(database)\n        }\n    }\n}\n";
+        let g = graph(&[("/p/DatabaseTestsBase.kt", base)]);
+        let id = g
+            .id_of(Path::new("/p/DatabaseTestsBase.kt"), "withDb")
+            .unwrap();
+        let lines: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+        assert_eq!(lines, [4], "{:?}", edges(&g));
+        let fc = FileCalls::read(Path::new("/p/DatabaseTestsBase.kt"), base).unwrap();
+        assert_eq!(fc.context.arities[0], (4, 1, 3), "{:?}", fc.context.arities);
+        // (Nor a default string's comma: Exposed's top-level
+        // `appendTo(builder, separator = ", ", …)` passing on to the member
+        // `appendTo(separator, prefix, postfix, transform)`.)
+        let qb = "package org.x\n\nclass QueryBuilder(val prepared: Boolean) {\n    fun <T> Iterable<T>.appendTo(\n        separator: CharSequence = \", \",\n        prefix: CharSequence = \"\",\n        postfix: CharSequence = \"\",\n        transform: QueryBuilder.(T) -> Unit\n    ) {\n    }\n}\n\nfun <T> Iterable<T>.appendTo(\n    builder: QueryBuilder,\n    separator: CharSequence = \", \",\n    prefix: CharSequence = \"\",\n    postfix: CharSequence = \"\",\n    transform: QueryBuilder.(T) -> Unit\n): QueryBuilder = builder.apply { this@appendTo.appendTo(separator, prefix, postfix, transform) }\n";
+        let fc = FileCalls::read(Path::new("/p/Expression.kt"), qb).unwrap();
+        assert_eq!(fc.context.arities[0], (4, 1, 4), "{:?}", fc.context.arities);
+        let g = graph(&[("/p/Expression.kt", qb)]);
+        let ids: Vec<usize> = (0..g.node_count())
+            .filter(|&n| g.node(n).name == "appendTo" && g.node(n).line == 13)
+            .collect();
+        assert_eq!(ids.len(), 1, "{:?}", edges(&g));
+        let lines: Vec<usize> = ids
+            .iter()
+            .flat_map(|&n| g.callees_of(n).iter().map(|&c| g.node(c).line))
+            .collect();
+        assert_eq!(lines, [4], "{:?}", edges(&g));
+        // (And a call naming its arguments passes every required one: the
+        // member's `appendTo(separator = " || ") { … }`, no top-level
+        // `appendTo(builder, …)`, which only `appendTo(this, ", ") { … }`
+        // or `appendTo(builder = this, …)` is.)
+        let calls = format!(
+            "{qb}\nfun QueryBuilder.joined(xs: List<String>) {{\n    xs.appendTo(separator = \" || \") {{ }}\n}}\n\nfun QueryBuilder.listed(xs: List<String>) {{\n    xs.appendTo(this, \", \") {{ }}\n}}\n\nfun QueryBuilder.named(xs: List<String>) {{\n    xs.appendTo(builder = this, prefix = \"(\") {{ }}\n}}\n"
+        );
+        let g = graph(&[("/p/Expression.kt", calls.as_str())]);
+        let reached = |caller: &str| -> Vec<usize> {
+            let id = g.id_of(Path::new("/p/Expression.kt"), caller).unwrap();
+            let mut lines: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+            lines.sort_unstable();
+            lines
+        };
+        assert_eq!(reached("joined"), [4], "{:?}", edges(&g));
+        assert!(reached("listed").contains(&13), "{:?}", edges(&g));
+        assert_eq!(reached("named"), [13], "{:?}", edges(&g));
+        for (text, parts) in [
+            ("a: String = \", \", b: Int", 2),
+            ("sep: Char = ',', b: Int", 2),
+            ("sep: Char = '\\'', b: Int", 2),
+            ("x: &'a str, y: &'a str", 2),
+            ("x', y'", 2),
+        ] {
+            assert_eq!(split_top_level(text).count(), parts, "{text}");
+        }
+    }
+
+    /// A Scala library object's method's result is a library's value:
+    /// cats-effect's `Kleisli.liftF[OptionT[IO, *], String, Unit](…)
+    /// .guarantee(…)` is no project `IO.guarantee` — while a project
+    /// object's method's result is of what it returns (`Resource
+    /// .eval[IO, Int](io).use(f)` is `Resource.use`).
+    #[test]
+    fn a_scala_library_objects_method_result_is_a_library_value() {
+        let io = "package cats.effect\n\nsealed abstract class IO[+A] {\n  def guarantee(finalizer: IO[Unit]): IO[A] = this\n}\n\nsealed abstract class Resource[F[_], A] {\n  def use[B](f: A => F[B]): F[B] = ???\n  def guarantee(finalizer: F[Unit]): Resource[F, A] = this\n}\n\nobject Resource {\n  def eval[F[_], A](fa: F[A]): Resource[F, A] = ???\n}\n";
+        let suite = "package cats.effect\n\nclass KleisliIOSuite {\n  def finalizers(gate2: IO[Unit]) = {\n    val test = for {\n      _ <- Kleisli\n        .liftF[OptionT[IO, *], String, Unit](OptionT.none[IO, Unit])\n        .guarantee(gate2)\n        .start\n    } yield ()\n  }\n\n  def resources(io: IO[Int]) = {\n    Resource.eval[IO, Int](io).use(i => IO.pure(i))\n  }\n}\n";
+        let g = graph(&[
+            ("/p/core/src/main/scala/cats/effect/IO.scala", io),
+            (
+                "/p/tests/src/test/scala/cats/effect/KleisliIOSuite.scala",
+                suite,
+            ),
+        ]);
+        let reached = |caller: &str| -> Vec<String> {
+            let id = g
+                .id_of(
+                    Path::new("/p/tests/src/test/scala/cats/effect/KleisliIOSuite.scala"),
+                    caller,
+                )
+                .unwrap();
+            let mut out: Vec<String> = g
+                .callees_of(id)
+                .iter()
+                .map(|&c| g.node(c).name.clone())
+                .collect();
+            out.sort();
+            out
+        };
+        assert_eq!(
+            reached("finalizers"),
+            Vec::<String>::new(),
+            "{:?}",
+            edges(&g)
+        );
+        assert_eq!(reached("resources"), ["eval", "use"], "{:?}", edges(&g)); // (A type class's instance, by its one capital, is no object:
+        // `F.syncStep[SyncIO, A](fa, 1).attempt.unsafeRunSync()` is still
+        // `SyncIO`'s.)
+        let sync = "package cats.effect\n\nsealed abstract class SyncIO[+A] {\n  def attempt: SyncIO[Either[Throwable, A]] = ???\n  def unsafeRunSync(): A = ???\n}\n\ntrait Async[F[_]] {\n  def syncStep[G[_], A](fa: F[A], limit: Int): G[Either[F[A], A]]\n}\n";
+        let ops = "package cats.effect.syntax\n\nimport cats.effect._\n\nfinal class DispatcherOps[F[_]](val wrapped: Dispatcher[F]) {\n  def unsafeRunSyncToFuture[A](fa: F[A], syncLimit: Int)(implicit F: Async[F]): Future[A] =\n    F.syncStep[SyncIO, A](fa, syncLimit).attempt.unsafeRunSync() match {\n      case Left(t) => Future.failed(t)\n    }\n}\n";
+        let _ = sync;
+        let fc = FileCalls::read(
+            Path::new("/p/core/src/main/scala/cats/effect/syntax/DispatcherSyntax.scala"),
+            ops,
+        )
+        .unwrap();
+        let run = fc
+            .calls
+            .iter()
+            .find(|c| c.callee == "unsafeRunSync")
+            .unwrap();
+        assert_ne!(
+            run.receiver,
+            Some(Receiver::Declared("F".into())),
+            "{:?}",
+            fc.calls
+        );
     }
 
     /// A Dart local of a collection literal is the library's collection:
