@@ -289,7 +289,12 @@ use crate::incremental::Version;
 /// 100: a Scala value built with type arguments (`new Q[Int](n)`); a Zig
 ///     value's written-out struct's field types; Java array class literals.
 /// 101: a C++ standard library type by its path (`std::ostream`).
-pub(crate) const CACHE_VERSION: u32 = 101;
+/// 105: a Dart local's collection literal; a Zig chain from a function's
+///     result; Scala imports ([`FileContext::imports`]); a Ruby test's
+///     block no other object's, a class's body in a block its class's; a
+///     Ruby value of an ActiveRecord query; a Kotlin object expression's
+///     value of one supertype; a method's result on a factory's value.
+pub(crate) const CACHE_VERSION: u32 = 105;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).

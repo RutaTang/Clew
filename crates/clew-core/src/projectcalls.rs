@@ -2443,6 +2443,9 @@ pub fn context_in(src: &str, lang: Lang, symbols: &[Located]) -> FileContext {
             // Kotlin's imports, by their paths (`kotlin.test.assertEquals`,
             // `org.x.*`): the names of other packages a bare call reaches.
             (Lang::Kotlin, "import ") => kotlin_imports(src),
+            // Scala's, each selector by its path (`os.*`, `a.b.C`): the
+            // objects whose members a bare call reaches.
+            (Lang::Scala, "import ") => scala_imports(src),
             _ => Vec::new(),
         }
     };
@@ -3324,18 +3327,49 @@ fn ruby_spec_dsl(node: Node, callee: &str, src: &str) -> bool {
 /// Whether the Ruby call `node` is inside a block (`do … end`, `{ … }`)
 /// — within its method, which `instance_eval` or `class_eval` may run on
 /// another object (Sinatra's `mock_app do get('/') { … } end`), or around
-/// the method itself (a `def` in `Module.new { … }`, of no class's).
-fn ruby_in_block(node: Node) -> bool {
+/// the method itself (a `def` in `Module.new { … }`, of no class's). A
+/// test's block, innermost (`it 'x' do get '/bar' end`, `setup do … end`),
+/// runs on the test itself: no other object's.
+fn ruby_in_block(node: Node, src: &str) -> bool {
     let mut at = node.parent();
+    let mut in_method = false;
     while let Some(n) = at {
         match n.kind() {
-            "do_block" | "block" => return true,
-            "class" | "module" => return false,
+            "do_block" | "block" => {
+                let test = n
+                    .parent()
+                    .filter(|call| call.kind() == "call")
+                    .filter(|call| call.child_by_field_name("receiver").is_none())
+                    .and_then(|call| call.child_by_field_name("method"))
+                    .is_some_and(|name| RUBY_TEST_BLOCKS.contains(&node_text(name, src)));
+                return !test;
+            }
+            "method" | "singleton_method" => {
+                in_method = true;
+                at = n.parent();
+            }
+            // (A class's body, of a class a block declares — `class App <
+            // Sinatra::Base; helpers H; end` in a test group — runs on that
+            // class, as a block run on another object does.)
+            "class" | "module" => {
+                return !in_method
+                    && std::iter::successors(n.parent(), |p| p.parent())
+                        .any(|p| matches!(p.kind(), "do_block" | "block"));
+            }
             _ => at = n.parent(),
         }
     }
     false
 }
+
+/// The calls whose block is a test's, run on the test (Minitest's and
+/// RSpec's): a bare call in one is the test's own. (Not a group's,
+/// `describe`, `context`: its block runs on its class, whose class methods
+/// — `contest.rb`'s `def self.test` — it calls bare.)
+const RUBY_TEST_BLOCKS: &[&str] = &[
+    "it", "specify", "example", "scenario", "its", "xit", "fit", "test", "setup", "teardown",
+    "before", "after", "around", "let", "let!", "subject",
+];
 
 /// The class a Ruby method's last statement builds, its result
 /// ([`FileContext::returns`]): `GithubFetcher::Issue` for `def fetcher …
@@ -4050,9 +4084,21 @@ impl ProjectCallGraph {
                     .map(|&line| (f.file.as_path(), line))
             })
             .collect();
+        let namespaces: HashMap<(&Path, usize), &str> = files
+            .iter()
+            .flat_map(|f| {
+                f.context.namespaces.iter().map(move |(line, path)| {
+                    let last = path.rsplit("::").next().unwrap_or(path);
+                    ((f.file.as_path(), *line), last)
+                })
+            })
+            .collect();
         let mut facts: Vec<NodeFacts> = nodes
             .iter()
             .map(|n| NodeFacts {
+                namespace: namespaces
+                    .get(&(n.file.as_path(), n.line))
+                    .map(|ns| ns.to_string()),
                 arity: arities.get(&(n.file.as_path(), n.line)).copied(),
                 lists: lists.get(&(n.file.as_path(), n.line)).copied(),
                 const_method: const_methods.contains(&(n.file.as_path(), n.line)),
@@ -4645,9 +4691,20 @@ impl ProjectCallGraph {
                         let last = path.rsplit("::").next().unwrap_or(path);
                         // (Bases are kept by their last name: `ActiveRecord::Base`
                         // is a `Base` the project declares none of.)
-                        let framework = last == "Base"
+                        let framework = (last == "Base"
                             && (!declared_types.contains(last)
-                                || (path.contains("::") && !declared_types.contains(first)));
+                                || (path.contains("::") && !declared_types.contains(first))))
+                            // (A Rails app's base the project leaves out,
+                            // `class Book < ApplicationRecord` alone: the
+                            // framework's below it.)
+                            || (!declared_types.contains(last)
+                                && matches!(
+                                    last,
+                                    "ApplicationRecord"
+                                        | "ApplicationController"
+                                        | "ApplicationJob"
+                                        | "ApplicationMailer"
+                                ));
                         // (A base of its own name, another namespace's —
                         // `class Response < Rack::Response`, its path dropped
                         // or not: no class is its own base — a library's.)
@@ -5405,11 +5462,21 @@ impl ProjectCallGraph {
                 // (A call named for a class builds one: Scala's `os.proc(…)`.)
                 None if root.starts_with(RETURNED) => {
                     let function = &root[RETURNED.len()..];
-                    returned_of(function, lang).or_else(|| {
-                        (matches!(lang, Lang::Scala | Lang::Kotlin | Lang::Dart)
-                            && declared_types.contains(function))
-                        .then(|| function.to_string())
-                    })?
+                    // (A factory's, `→ok^Response`: what it returns, else
+                    // the type it is called on.)
+                    let (function, called_on) = match function.split_once('^') {
+                        Some((function, ty)) => (function, Some(ty)),
+                        None => (function, None),
+                    };
+                    let called_on = called_on
+                        .filter(|ty| declared_types.contains(ty) || project_types.contains(ty));
+                    returned_of(function, lang)
+                        .or_else(|| called_on.map(str::to_string))
+                        .or_else(|| {
+                            (matches!(lang, Lang::Scala | Lang::Kotlin | Lang::Dart)
+                                && declared_types.contains(function))
+                            .then(|| function.to_string())
+                        })?
                 }
                 // What a Go package's function returns (`http.NewRequest()`):
                 // a library's value, of a package not the project's.
@@ -6433,6 +6500,27 @@ impl ProjectCallGraph {
                                 continue;
                             }
                         }
+                        // A Ruby model's ActiveRecord query (`→DocMethod#where`,
+                        // `DocMethod.where(…).first!`): of its records, where
+                        // the class is below the framework's and defines no
+                        // method of the name.
+                        // (Exactly the class's: a record of it.)
+                        let records: Option<String> = match &owned {
+                            None if fc.lang == Lang::Ruby
+                                && fallback.is_none()
+                                && let Some((ty, query)) = function.split_once('#')
+                                && RUBY_RECORD_QUERIES.contains(&query) =>
+                            {
+                                let path = ty.trim_start_matches("::");
+                                let last = path.rsplit("::").next().unwrap_or(path);
+                                (declared_types.contains(last)
+                                    && family(last, query, false).is_empty()
+                                    && ruby_library_above(last))
+                                .then(|| path.to_string())
+                            }
+                            _ => None,
+                        };
+                        let owned = owned.or_else(|| records.clone());
                         let function = function.split_once('#').map_or(function, |(_, m)| m);
                         // A Ruby method called bare (`fetcher.fetch_spec`)
                         // is self's: the calling file's own `def fetcher`,
@@ -6756,8 +6844,9 @@ impl ProjectCallGraph {
                         } else {
                             guessed = returned.is_none() && fallback.is_some();
                             let returned = returned.or_else(|| fallback.map(str::to_string));
-                            let exact =
-                                matches!(cs.receiver, Some(Receiver::Type(_))) || built.is_some();
+                            let exact = matches!(cs.receiver, Some(Receiver::Type(_)))
+                                || built.is_some()
+                                || records.is_some();
                             typed_call = CallSite {
                                 receiver: returned.map(|ty| match exact {
                                     true => Receiver::Type(ty),
@@ -7176,6 +7265,80 @@ impl ProjectCallGraph {
                     }
                     continue;
                 }
+                // A lower-case object of the calling file's package, named
+                // bare (`walk.stream(target, preOrder = false)` in `package
+                // os`): its nested object's `apply`, as `os.walk.stream(p)`
+                // is — where it has one.
+                if fc.lang == Lang::Scala
+                    && cs.receiver.is_none()
+                    && let Some(object) = cs.qualifier.as_deref()
+                    && is_plain_name(object)
+                    && object.starts_with(char::is_lowercase)
+                    && let Some(package) = fc.context.package.as_deref()
+                    && let package = package.rsplit('.').next().unwrap_or(package)
+                    && let Some(declaring) = scala_types.get(&(package, object))
+                {
+                    let callee_name = logical_name(&cs.callee, Some(fc.lang));
+                    let found: Vec<usize> = applies_of(callee_name)
+                        .into_iter()
+                        .filter(|&i| {
+                            let file = nodes[i].file.as_path();
+                            declaring.contains(file)
+                                && scala_nested.get(&(file, object, callee_name)).is_some_and(
+                                    |spans| {
+                                        spans.iter().any(|&(first, last)| {
+                                            (first..=last).contains(&nodes[i].line)
+                                        })
+                                    },
+                                )
+                        })
+                        .collect();
+                    if !found.is_empty() && found.len() <= MAX_CANDIDATES {
+                        for callee in found {
+                            if edges.len() < MAX_EDGES
+                                && (in_test || !test_node[callee])
+                                && facts[callee].takes_call(cs, fc.lang, owner[callee])
+                                && fits_arguments(callee, cs, fc.lang, &sees)
+                            {
+                                edges.insert((caller, callee));
+                            }
+                        }
+                        continue;
+                    }
+                }
+                // A Scala object's own nested object, called bare (`stream(src)`
+                // in `object list { def apply(…) = stream(src)…; object stream
+                // { def apply… } }`): that nested object's `apply`.
+                if fc.lang == Lang::Scala
+                    && !cs.method
+                    && cs.qualifier.is_none()
+                    && matches!(cs.receiver, None | Some(Receiver::Own))
+                    && let Some(object) =
+                        owner[caller].map(|o| o.rsplit(['.', ':']).next().unwrap_or(o))
+                    && let callee_name = logical_name(&cs.callee, Some(fc.lang))
+                    && let Some(spans) = scala_nested.get(&(fc.file.as_path(), object, callee_name))
+                {
+                    let found: Vec<usize> = applies_of(callee_name)
+                        .into_iter()
+                        .filter(|&i| {
+                            nodes[i].file == fc.file
+                                && spans
+                                    .iter()
+                                    .any(|&(first, last)| (first..=last).contains(&nodes[i].line))
+                        })
+                        .collect();
+                    if !found.is_empty() && found.len() <= MAX_CANDIDATES {
+                        for callee in found {
+                            if edges.len() < MAX_EDGES
+                                && facts[callee].takes_call(cs, fc.lang, owner[callee])
+                                && fits_arguments(callee, cs, fc.lang, &sees)
+                            {
+                                edges.insert((caller, callee));
+                            }
+                        }
+                        continue;
+                    }
+                }
                 // Go's `pkg.Func(…)`: an imported package's function — the
                 // project package's of that name, or else a library's, no
                 // project function at all.
@@ -7417,10 +7580,16 @@ impl ProjectCallGraph {
                     // extension of the name that does (the `infix fun <T>
                     // ExpressionWithColumnType<T>.eq(t: T)` a builder
                     // declares).
+                    // (Or none takes as many as it passes: `tester2.innerJoin(q,
+                    // { ref }, { … })` on a `LongIdTable` is `fun <C1 :
+                    // ColumnSet> C1.innerJoin(…)`, no `innerJoin(otherTable)`.)
                     if fc.lang == Lang::Kotlin
                         && let Some(arguments) = cs.arguments.as_deref()
                         && !found.is_empty()
-                        && found.iter().all(|&c| !fits_kinds(c, arguments, fc.lang))
+                        && found.iter().all(|&c| {
+                            !fits_kinds(c, arguments, fc.lang)
+                                || !facts[c].takes_call(cs, fc.lang, owner[c])
+                        })
                     {
                         let extended: Vec<usize> = defs
                             .named
@@ -7434,6 +7603,7 @@ impl ProjectCallGraph {
                                         || extension_fits(c, ty))
                                     && (nodes[c].file == fc.file || site.sees(&nodes[c].file))
                                     && fits_kinds(c, arguments, fc.lang)
+                                    && facts[c].takes_call(cs, fc.lang, owner[c])
                             })
                             .collect();
                         if !extended.is_empty() {
@@ -7851,6 +8021,35 @@ impl ProjectCallGraph {
                     }
                     _ => false,
                 };
+                // A call on a value of a type none of whose methods of the
+                // name takes it: an extension of the name that applies to the
+                // type, as Kotlin, Dart, C# and Scala call one — `tester2
+                // .innerJoin(q, { ref }, { … })` on a `LongIdTable` is `fun
+                // <C1 : ColumnSet> C1.innerJoin(…)`, no `innerJoin(otherTable)`.
+                let applicable: Vec<usize> = match &cs.receiver {
+                    Some(Receiver::Type(ty) | Receiver::Declared(ty))
+                        if matches!(
+                            fc.lang,
+                            Lang::Kotlin | Lang::Dart | Lang::CSharp | Lang::Scala
+                        ) && !narrowed.is_empty()
+                            && !narrowed.iter().any(|&c| {
+                                facts[c].takes_call(cs, fc.lang, owner[c])
+                                    && fits_arguments(c, cs, fc.lang, &sees)
+                            }) =>
+                    {
+                        callees
+                            .iter()
+                            .copied()
+                            .filter(|&c| {
+                                extension_nodes.contains(&c)
+                                    && extension_fits(c, ty)
+                                    && facts[c].takes_call(cs, fc.lang, owner[c])
+                                    && fits_arguments(c, cs, fc.lang, &sees)
+                            })
+                            .collect()
+                    }
+                    _ => Vec::new(),
+                };
                 let extensions_only: Vec<usize>;
                 let targets: &[usize] = if foreign {
                     extensions_only = callees
@@ -7861,6 +8060,8 @@ impl ProjectCallGraph {
                     &extensions_only
                 } else if narrowed.is_empty() {
                     callees
+                } else if !applicable.is_empty() {
+                    &applicable
                 } else {
                     &narrowed
                 };
@@ -8250,6 +8451,38 @@ impl ProjectCallGraph {
                 } else {
                     targets
                 };
+                // A Scala method of a plain `object` (`object TestUtil { def
+                // proc … }`), called bare: in the object's own file, or where
+                // the file imports its members (`import TestUtil._`, `import
+                // test.os.TestUtil.proc`) — elsewhere `proc(…)` is no
+                // `TestUtil.proc`, but what `import os._` brings.
+                let object_imported: Vec<usize>;
+                let targets: &[usize] = if fc.lang == Lang::Scala
+                    && !cs.method
+                    && cs.qualifier.is_none()
+                    && cs.receiver.is_none()
+                {
+                    let visible = |c: usize| {
+                        if nodes[c].file == fc.file
+                            || !object_methods.contains(&(nodes[c].file.as_path(), nodes[c].line))
+                        {
+                            return true;
+                        }
+                        let Some(object) = owner[c] else {
+                            return true;
+                        };
+                        let object = object.rsplit(['.', ':']).next().unwrap_or(object);
+                        fc.context.imports.iter().any(|i| {
+                            let (path, name) = i.rsplit_once('.').unwrap_or(("", i));
+                            let last = path.rsplit('.').next().unwrap_or(path);
+                            last == object && (name == "*" || name == callee_name)
+                        })
+                    };
+                    object_imported = targets.iter().copied().filter(|&c| visible(c)).collect();
+                    &object_imported
+                } else {
+                    targets
+                };
                 // A class imported by name (`import generator.components
                 // .BlocGenerator`) shadows its namesake in the file's own
                 // package (`generator.BlocGenerator`), Kotlin's and Java's
@@ -8344,11 +8577,36 @@ impl ProjectCallGraph {
                 } else if let Some(scope) = cpp_scoped {
                     let a_class = declared_types.contains(scope);
                     // (A namespace of the name, where a free one is in one —
-                    // `details::os::gmtime` is no `fmt::gmtime`.)
-                    let in_scope = |c: usize| {
+                    // `details::os::gmtime` is no `fmt::gmtime` — the nearest
+                    // the caller's sees, as C++ looks it up: `detail::
+                    // to_decimal(…)` in `zmij` is `zmij::detail`'s, no outer
+                    // `detail`'s.)
+                    let namespace_of = |c: usize| {
                         node_namespace
                             .get(&(nodes[c].file.as_path(), nodes[c].line))
-                            .is_some_and(|path| path.rsplit("::").next() == Some(scope))
+                            .copied()
+                    };
+                    let mut prefix = namespace_of(caller);
+                    let nearest = loop {
+                        let want = match prefix {
+                            Some(p) => format!("{p}::{scope}"),
+                            None => scope.to_string(),
+                        };
+                        if targets
+                            .iter()
+                            .any(|&c| owner[c].is_none() && namespace_of(c) == Some(want.as_str()))
+                        {
+                            break Some(want);
+                        }
+                        match prefix {
+                            Some(p) => prefix = p.rsplit_once("::").map(|(outer, _)| outer),
+                            None => break None,
+                        }
+                    };
+                    let in_scope = |c: usize| match &nearest {
+                        Some(nearest) => namespace_of(c) == Some(nearest.as_str()),
+                        None => namespace_of(c)
+                            .is_some_and(|path| path.rsplit("::").next() == Some(scope)),
                     };
                     let named = targets.iter().any(|&c| owner[c].is_none() && in_scope(c));
                     kept = targets
@@ -8427,6 +8685,18 @@ impl ProjectCallGraph {
                                             && !bases_of.values().any(|bases| bases.contains(&o)))
                                 })
                             });
+                        }
+                        // A bare call of no class's method (a test's block,
+                        // `it 'x' do get '/bar' end`): no class's or module's
+                        // singleton method (`class << self; def get`), which
+                        // only its name — or a block it runs, `mock_app do …
+                        // end` — reaches.
+                        if !cs.method
+                            && cs.receiver.is_none()
+                            && cs.qualifier.is_none()
+                            && owner[caller].is_none()
+                        {
+                            found.retain(|&c| owner[c].is_none() || !singleton_node[c]);
                         }
                         found
                     };
@@ -8926,6 +9196,9 @@ struct NodeFacts {
     /// A C++ member function qualified `const`
     /// ([`FileContext::const_methods`]).
     const_method: bool,
+    /// A C++ function's innermost namespace, by its last name
+    /// ([`FileContext::namespaces`]): `detail` for `fmt::detail`.
+    namespace: Option<String>,
 }
 
 impl NodeFacts {
@@ -9727,6 +10000,82 @@ fn zig_type_aliases(src: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// A Dart collection literal, whole, from `rhs` to its statement's end
+/// (`<int>[]`, `const [a, b]`, `{}`, `<String, int>{…}`): the library's
+/// `List`, `Map` or `Set` it makes — none where more is joined to it or
+/// called on it (`[a, b].map(…)`, `[]..add(a)`).
+fn dart_collection_literal(rhs: &str) -> Option<&'static str> {
+    let text = rhs.trim_start();
+    let text = text.strip_prefix("const ").unwrap_or(text).trim_start();
+    // (Past its type arguments, counted: `<K, V>{}` is a map, `<E>{}` a
+    // set.)
+    let (arguments, text) = match text.strip_prefix('<') {
+        Some(rest) => {
+            let mut depth = 1usize;
+            let mut commas = 0usize;
+            let end = rest.char_indices().find_map(|(i, c)| {
+                match c {
+                    '<' => depth += 1,
+                    '>' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(i + 1);
+                        }
+                    }
+                    ',' if depth == 1 => commas += 1,
+                    _ => {}
+                }
+                None
+            })?;
+            (Some(commas + 1), rest[end..].trim_start())
+        }
+        None => (None, text),
+    };
+    let open = text.chars().next().filter(|c| matches!(c, '[' | '{'))?;
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut entries = false;
+    let mut end = None;
+    for (i, c) in text.char_indices() {
+        if let Some(q) = quote {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                _ if c == q => quote = None,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '[' | '{' | '(' => depth += 1,
+            ']' | '}' | ')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    end = Some(i + 1);
+                    break;
+                }
+            }
+            ':' if depth == 1 => entries = true,
+            _ => {}
+        }
+    }
+    let end = end?;
+    let rest = text[end..].trim_start_matches([' ', '\t']);
+    if !(rest.is_empty() || rest.starts_with([';', '\n', '\r', ',', ')'])) {
+        return None;
+    }
+    Some(match (open, arguments) {
+        ('[', _) => "List",
+        (_, Some(2)) => "Map",
+        (_, Some(_)) => "Set",
+        // (`{}` is a map; `{a, b}` a set.)
+        _ if entries || text[1..end - 1].trim().is_empty() => "Map",
+        _ => "Set",
+    })
+}
+
 /// Whether `rhs` (to its statement's end) is a string literal and nothing
 /// more: `"{…}"`, Kotlin's and Scala's `"""…"""`, C#'s `@"…"` — no
 /// method on it (`"abc".length`), nor more joined to it.
@@ -9790,6 +10139,70 @@ fn kotlin_imports(src: &str) -> Vec<String> {
             .then(|| path.replace('`', ""))
         })
         .collect()
+}
+
+/// A Scala file's imports, anywhere in it, each selector by its path
+/// (`import os._` is `os.*`, `import a.b.{C, D}` `a.b.C` and `a.b.D`,
+/// Scala 3's `import a.b.*` `a.b.*`) — a renamed one's (`D => E`, `D as
+/// E`), a hidden one's (`D => _`) and a `given`'s none.
+fn scala_imports(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |prefix: &str, selector: &str| {
+        let selector = selector.trim().trim_matches('`');
+        let path = match selector {
+            "_" | "*" => format!("{prefix}.*"),
+            _ if selector.contains("=>") || selector.contains(" as ") => return,
+            "given" => return,
+            _ if is_plain_name(selector) => format!("{prefix}.{selector}"),
+            _ => return,
+        };
+        if !prefix.is_empty() && prefix.split('.').all(is_plain_name) {
+            out.push(path);
+        }
+    };
+    for line in src.lines() {
+        let Some(rest) = line.trim_start().strip_prefix("import ") else {
+            continue;
+        };
+        let rest = rest.split("//").next().unwrap_or(rest).trim();
+        let rest = rest.trim_end_matches(';').replace('`', "");
+        // (Several at once, `import a._, b.C`: by the commas outside
+        // braces.)
+        let mut depth = 0usize;
+        let mut clauses = Vec::new();
+        let mut start = 0;
+        for (i, c) in rest.char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    clauses.push(&rest[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        clauses.push(&rest[start..]);
+        for clause in clauses {
+            let clause = clause.trim();
+            match clause.split_once(".{") {
+                Some((prefix, selectors)) => {
+                    let Some(selectors) = selectors.strip_suffix('}') else {
+                        continue;
+                    };
+                    for selector in selectors.split(',') {
+                        push(prefix.trim(), selector);
+                    }
+                }
+                None => {
+                    if let Some((prefix, selector)) = clause.rsplit_once('.') {
+                        push(prefix.trim(), selector);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The name of the Scala class, trait or object around `node`.
@@ -10959,7 +11372,8 @@ fn walk(
             // A Ruby bare call in a block (`mock_app do set :views … end`):
             // `block`, as the block may run on another object entirely.
             let qualifier = qualifier.or_else(|| {
-                (lang == Lang::Ruby && !method && ruby_in_block(node)).then(|| "block".to_string())
+                (lang == Lang::Ruby && !method && ruby_in_block(node, src))
+                    .then(|| "block".to_string())
             });
             // A Zig decl literal of a variable whose type is written (`var t:
             // std.zig.Tokenizer = .init(r)`): that type's function. A call on
@@ -11027,7 +11441,7 @@ fn walk(
                 callee: node_text(node, src).to_string(),
                 method: false,
                 receiver: None,
-                qualifier: ruby_in_block(node).then(|| "block".to_string()),
+                qualifier: ruby_in_block(node, src).then(|| "block".to_string()),
                 arity: None,
                 arguments: None,
                 more_lists: 0,
@@ -15120,7 +15534,9 @@ fn receiver_of(
         }
         // (Of a method's result on another value, `const document_scope =
         // try handle.getDocumentScope();`: the chain from that value's type,
-        // `DocumentStore.Handle|getDocumentScope()|declarations`.)
+        // `DocumentStore.Handle|getDocumentScope()|declarations` — or from
+        // what a function returns, `var writer = stream.writer(…)` with
+        // `const stream = testStream(…);`, `→testStream|writer()|interface`.)
         if let Said::Type(ty, _) = &said
             && ty.starts_with(RETURNED)
             && ty[RETURNED.len()..].starts_with('@')
@@ -15133,7 +15549,10 @@ fn receiver_of(
                 bindings,
                 0,
             )
-            && !chain.starts_with(RETURNED)
+            && (!chain.starts_with(RETURNED)
+                || chain[RETURNED.len()..]
+                    .split_once('|')
+                    .is_some_and(|(function, _)| is_plain_name(function)))
         {
             return Some(Receiver::Type(format!(
                 "{THROUGH}{chain}|{}",
@@ -15705,6 +16124,22 @@ fn receiver_of(
                     if !owner.starts_with(RETURNED) && !owner.starts_with(THROUGH) =>
                 {
                     format!("{RETURNED}{owner}#{method}")
+                }
+                // (A value of a function's result, `var response =
+                // Response.ok(null)`: the method's result on what that
+                // turns out to be — `response.change()` a `Response`, no
+                // `change` of any class's.)
+                Said::Type(owner, _)
+                    if matches!(lang, Lang::Dart | Lang::Java | Lang::Kotlin | Lang::CSharp)
+                        && owner.starts_with(RETURNED)
+                        && !owner[RETURNED.len()..].starts_with('@')
+                        && owner.matches('|').count() <= 1
+                        && !owner.contains('^') =>
+                {
+                    return Some(Receiver::Declared(format!(
+                        "{THROUGH}{}|{method}()",
+                        owner.replacen('|', "^", 1)
+                    )));
                 }
                 // (A Zig value of a chain from one of a type said: the
                 // method's result on what that turns out to be.)
@@ -17388,6 +17823,49 @@ fn binding_at(head: &str, after: &str, lang: Lang) -> Binding {
         // (As declared: a project's extension of `String` is its method.)
         return Binding::Typed("String".to_string(), false);
     }
+    // A Ruby value of an ActiveRecord query (`doc = DocMethod.find(id)`): of
+    // the model's records, once the classes are read — whose methods it
+    // does not define are the library's, its columns' among them
+    // (`doc.path`).
+    if lang == Lang::Ruby
+        && let Some(rhs) = assigned
+        && let Some((class, query)) = ruby_record_chain(rhs)
+    {
+        return Binding::Typed(format!("{RETURNED}{class}#{query}"), false);
+    }
+    // A Kotlin object expression of one supertype (`val tester = object :
+    // Table("t") { … }`): of it, or one below it — of several (`object :
+    // Statement<Unit>(…), BlockingExecutable<…>`), of none of them alone.
+    if lang == Lang::Kotlin
+        && let Some(rest) = assigned.and_then(|rhs| rhs.trim_start().strip_prefix("object"))
+        && let Some(bases) = rest.trim_start().strip_prefix(':')
+    {
+        let head = &bases[..bases.find('{').unwrap_or(bases.len())];
+        let mut depth = 0i32;
+        let several = head.chars().any(|c| {
+            match c {
+                '<' | '(' => depth += 1,
+                '>' | ')' => depth -= 1,
+                ',' if depth == 0 => return true,
+                _ => {}
+            }
+            false
+        });
+        let first = head.split(['<', '(']).next().unwrap_or("").trim();
+        let last = first.rsplit('.').next().unwrap_or(first);
+        if !several && is_plain_name(last) && last.starts_with(char::is_uppercase) {
+            return Binding::Typed(last.to_string(), false);
+        }
+    }
+    // A Dart collection literal, whole (`final states = <int>[];`, `{}`):
+    // the library's list, map or set — whose methods are none of the
+    // project's but for its extensions.
+    if lang == Lang::Dart
+        && let Some(rhs) = assigned
+        && let Some(collection) = dart_collection_literal(rhs)
+    {
+        return Binding::Typed(collection.to_string(), false);
+    }
     // A Zig field of another of the function's values (`const w =
     // &writer.interface;`), or a method called through its fields (`var it
     // = unresolved.has_been_checked.iterator(…)`): the chain from it, read
@@ -18626,6 +19104,137 @@ fn go_package_call(ty: &str) -> Option<(&str, &str)> {
     (is_plain_name(package) && is_plain_name(function)).then_some((package, function))
 }
 
+/// A Ruby value of what may be an ActiveRecord query, whole to its
+/// statement's end (`DocMethod.where(id: id).select(:id, :path).first!`,
+/// `Repo.find(id)`, its links on lines of their own): the class the chain
+/// starts from and its first link — none where a link is no query
+/// (`Repo.where(…).pluck(:id)`, `.map`), or more follows (`Repo.find(id)
+/// &.owner`, `Registry.all - excluded`). Whether it is one — a model's,
+/// below the framework's class, that defines no method of the name — is
+/// the graph's to tell.
+fn ruby_record_chain(rhs: &str) -> Option<(&str, &str)> {
+    let rhs = rhs.trim_start_matches([' ', '\t']);
+    let path_len = rhs
+        .find(|c: char| !(c == '_' || c == ':' || c.is_alphanumeric()))
+        .unwrap_or(rhs.len());
+    let (path, mut rest) = rhs.split_at(path_len);
+    let path = path.trim_start_matches("::");
+    if path.is_empty()
+        || !path
+            .split("::")
+            .all(|p| p.starts_with(char::is_uppercase) && is_plain_name(p))
+    {
+        return None;
+    }
+    let mut first: Option<&str> = None;
+    loop {
+        let here = rest.trim_start_matches([' ', '\t']);
+        if here.starts_with("&.") {
+            return None;
+        }
+        let next = match here.strip_prefix('.') {
+            Some(next) => next,
+            // (Or on a line of its own, `\n  .first!`.)
+            None => match here
+                .strip_prefix("\r\n")
+                .or_else(|| here.strip_prefix('\n'))
+                .map(str::trim_start)
+                .and_then(|line| line.strip_prefix('.'))
+            {
+                Some(next) => next,
+                None => break,
+            },
+        };
+        let mut end = next
+            .find(|c: char| !(c == '_' || c.is_alphanumeric()))
+            .unwrap_or(next.len());
+        if next[end..].starts_with(['!', '?']) {
+            end += 1;
+        }
+        if !RUBY_RECORD_QUERIES.contains(&&next[..end]) {
+            return None;
+        }
+        first = first.or(Some(&next[..end]));
+        rest = &next[end..];
+        // (Past its arguments, in parentheses.)
+        if rest.starts_with('(') {
+            let mut depth = 0usize;
+            let mut quote: Option<char> = None;
+            let mut close = None;
+            for (i, c) in rest.char_indices() {
+                if let Some(q) = quote {
+                    if c == q {
+                        quote = None;
+                    }
+                    continue;
+                }
+                match c {
+                    '"' | '\'' => quote = Some(c),
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            close = Some(i + 1);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            rest = &rest[close?..];
+        }
+    }
+    // (Nothing more in the statement: its line ends, or a comment does.)
+    let after = rest.trim_start_matches([' ', '\t']);
+    let ends = after.is_empty() || after.starts_with(['\n', '\r', '#', ';']);
+    ends.then_some((path, first?))
+}
+
+/// ActiveRecord's query methods whose value is the class's records, or a
+/// relation of them: what [`ruby_record_chain`] reads through.
+const RUBY_RECORD_QUERIES: &[&str] = &[
+    "where",
+    "not",
+    "rewhere",
+    "find",
+    "find_by",
+    "find_by!",
+    "find_or_create_by",
+    "find_or_create_by!",
+    "find_or_initialize_by",
+    "create",
+    "create!",
+    "first",
+    "first!",
+    "last",
+    "last!",
+    "take",
+    "take!",
+    "second",
+    "third",
+    "all",
+    "none",
+    "unscoped",
+    "select",
+    "includes",
+    "joins",
+    "left_joins",
+    "left_outer_joins",
+    "preload",
+    "eager_load",
+    "references",
+    "order",
+    "reorder",
+    "limit",
+    "offset",
+    "distinct",
+    "readonly",
+    "lock",
+    "group",
+    "having",
+    "merge",
+];
+
 /// The class a Ruby instance variable (`@job`) holds, where every
 /// assignment of it in `src` is one class's `new` (`@job =
 /// SendDailyTriageEmailJob.new`, `@cart ||= Shop::Cart.new(items)`), and
@@ -18636,7 +19245,7 @@ fn ruby_ivar_class(src: &str, ivar: &str) -> Option<String> {
     if name.starts_with('@') || !is_plain_name(name) {
         return None;
     }
-    let mut class: Option<&str> = None;
+    let mut class: Option<String> = None;
     for (at, _) in src.match_indices(ivar) {
         // (Not `@@job`, `@jobs`, `x.@job`.)
         if src[..at].ends_with(|c: char| c == '@' || c == '.' || c == '_' || c.is_alphanumeric()) {
@@ -18669,12 +19278,19 @@ fn ruby_ivar_class(src: &str, ivar: &str) -> Option<String> {
             && !after[".new".len()..]
                 .strip_prefix('(')
                 .is_some_and(|args| args.trim_start().starts_with(char::is_uppercase));
-        if !built || class.is_some_and(|c| c != path) {
+        // (Or of what may be its records, `@doc = DocMethod.where(…)
+        // .first!`: the query's result.)
+        let held = match ruby_record_chain(rhs) {
+            Some((class, query)) if !built => format!("{RETURNED}{class}#{query}"),
+            _ if built => path.to_string(),
+            _ => return None,
+        };
+        if class.as_ref().is_some_and(|c| *c != held) {
             return None;
         }
-        class = Some(path);
+        class = Some(held);
     }
-    class.map(str::to_string)
+    class
 }
 
 /// Whether `name` is the self alias of a Scala class or trait around `call`
@@ -19681,8 +20297,16 @@ fn resolve_callees_by_scope(
         let cpp_scope = (site.lang == Lang::Cpp && !call.method)
             .then_some(call.qualifier.as_deref())
             .flatten();
+        // (A free one of another namespace than the one named, where a
+        // definition of the name is in that one: `detail::print(…)` in a
+        // file of `fmt::print`s is `fmt::detail::print`.)
+        let named_namespace = cpp_scope.is_some_and(|q| {
+            cands
+                .iter()
+                .any(|&j| owner[j].is_none() && facts[j].namespace.as_deref() == Some(q))
+        });
         match owner[i] {
-            None => !method,
+            None => !method && (!named_namespace || facts[i].namespace.as_deref() == cpp_scope),
             Some(o) => {
                 let last = o.rsplit(['.', ':']).next().unwrap_or(o);
                 let constructor = nodes[i].name == last;
@@ -28761,7 +29385,9 @@ function build() {
         let meta =
             "package q\n\nfun sequenceSql(): String = buildString {\n    append(\"SELECT\")\n}\n";
         let path = "package os\n\nobject Path {\n  private[os] def segmentsFromStringLiteralValidation(literal: String): Array[String] = {\n    Array(literal)\n  }\n}\nclass RelPath {\n  def startsWith(target: RelPath): Boolean = true\n}\n";
-        let macros = "package os\n\nobject Macros {\n  def impl(literal: String) = {\n    val stringSegments = segmentsFromStringLiteralValidation(literal)\n    if (stringSegments.startsWith(Seq(\"..\"))) 1 else 2\n  }\n}\n";
+        // (Imported, as os-lib's `Macros` imports it: a plain object's
+        // method is called bare only so.)
+        let macros = "package os\n\nimport os.Path.segmentsFromStringLiteralValidation\n\nobject Macros {\n  def impl(literal: String) = {\n    val stringSegments = segmentsFromStringLiteralValidation(literal)\n    if (stringSegments.startsWith(Seq(\"..\"))) 1 else 2\n  }\n}\n";
         let index = "package q\n\nclass Index\n\nfun indices(): List<Index> = emptyList()\n\nprivate fun List<Index>.filterMatches(i: Index): List<Index> = this\n\nclass Other {\n    fun filterMatches(i: Index): Int = 1\n}\n\nfun check(i: Index) {\n    val found = indices()\n    found.filterMatches(i)\n}\n";
         let g = graph(&[
             ("/p/q/QueryBuilder.kt", builder),
@@ -29972,10 +30598,56 @@ function build() {
     }
 
     /// A Scala package's lower-case object, named through the package
-    /// (`os.walk.stream(p)`), is called through its nested object's `apply`
-    /// — no other object's `stream`.
+    /// (`os.walk.stream(p)`) or bare in it (`walk.stream(target, preOrder =
+    /// false)` in `package os`), is called through its nested object's
+    /// `apply` — no other object's `stream`.
     #[test]
     fn a_scala_objects_nested_object_is_called_through_its_package() {
+        let walk = "package os\n\nobject walk {\n  def apply(path: Path): IndexedSeq[Path] = ???\n\n  object stream {\n    def apply(path: Path, preOrder: Boolean = true): Generator[Path] = ???\n  }\n}\n";
+        let unzip = "package os\n\nobject unzip {\n  def stream(source: geny.Readable, dest: os.Path, excludePatterns: Seq[Regex] = List()): Unit = ???\n}\n";
+        let remove = "package os\n\nobject remove {\n  def all(target: Path): Unit = {\n    for (p <- walk.stream(target, preOrder = false)) {\n      println(p)\n    }\n  }\n}\n";
+        let g = graph(&[
+            ("/p/os/src/ListOps.scala", walk),
+            ("/p/os/src-jvm/ZipOps.scala", unzip),
+            ("/p/os/src/FileOps.scala", remove),
+        ]);
+        let id = g
+            .id_of(Path::new("/p/os/src/FileOps.scala"), "all")
+            .unwrap();
+        let reached: Vec<(String, usize)> = g
+            .callees_of(id)
+            .iter()
+            .map(|&c| (g.node(c).file.display().to_string(), g.node(c).line))
+            .collect();
+        assert_eq!(
+            reached,
+            [("/p/os/src/ListOps.scala".to_string(), 7)],
+            "{:?}",
+            edges(&g)
+        );
+        // (And bare in the object around it: `object list`'s `stream(src)`
+        // is its own `list.stream`.)
+        let list = "package os\n\nobject list {\n  def apply(src: Path): IndexedSeq[Path] = {\n    stream(src).toArray[Path].toIndexedSeq\n  }\n\n  object stream {\n    def apply(arg: Path): Generator[Path] = ???\n  }\n}\n";
+        let zip =
+            "package os\n\nobject zip {\n  def stream(source: Path): geny.Writable = ???\n}\n";
+        let g = graph(&[
+            ("/p/os/src/ListOps.scala", list),
+            ("/p/os/src-jvm/ZipOps.scala", zip),
+        ]);
+        let id = (0..g.node_count())
+            .find(|&n| g.node(n).name == "apply" && g.node(n).line == 4)
+            .unwrap();
+        let reached: Vec<(String, usize)> = g
+            .callees_of(id)
+            .iter()
+            .map(|&c| (g.node(c).file.display().to_string(), g.node(c).line))
+            .collect();
+        assert_eq!(
+            reached,
+            [("/p/os/src/ListOps.scala".to_string(), 9)],
+            "{:?}",
+            edges(&g)
+        );
         let list = "package os\n\nobject walk {\n  def apply(path: Path): IndexedSeq[Path] = ???\n\n  object stream {\n    def apply(path: Path): Generator[Path] = ???\n  }\n}\n";
         let zip =
             "package os\n\nobject zip {\n  def stream(source: Path): geny.Writable = ???\n}\n";
@@ -30019,6 +30691,435 @@ function build() {
             .unwrap();
         let lines: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
         assert_eq!(lines, [7], "{:?}", edges(&g));
+    }
+
+    /// A Zig chain of fields from what a function returns is of its type:
+    /// `writer.interface.writeAll(…)` with `var writer = stream.writer(…);`
+    /// and `const stream = testStream(…);` — `fn testStream(…) Io.net.Stream`
+    /// with `const Io = std.Io;` — is the standard library's, no project
+    /// `HTTPConn.writeAll`.
+    #[test]
+    fn a_zig_chain_from_a_functions_result_is_of_its_type() {
+        let worker = "pub const HTTPConn = struct {\n    pub fn writeAll(self: *HTTPConn, data: []const u8) !void {\n        _ = self;\n        _ = data;\n    }\n};\n";
+        let httpz = "const std = @import(\"std\");\nconst Io = std.Io;\nconst t = @import(\"t.zig\");\nconst HTTPConn = @import(\"worker.zig\").HTTPConn;\n\nfn go(conn: *HTTPConn) !void {\n    try conn.writeAll(\"x\");\n}\n\ntest \"httpz: closed\" {\n    {\n        const stream = testStream(6995);\n        var writer = stream.writer(t.io, &.{});\n        try writer.interface.writeAll(\"GET / HTTP/1.1\\r\\n\\r\\n\");\n    }\n}\n\nfn testStream(port: u16) Io.net.Stream {\n    _ = port;\n    return undefined;\n}\n";
+        let files = [("/p/src/worker.zig", worker), ("/p/src/httpz.zig", httpz)];
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        let scope = HashMap::from([(
+            PathBuf::from(files[1].0),
+            HashSet::from([PathBuf::from(files[0].0)]),
+        )]);
+        let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
+        assert!(
+            has(&g, "/p/src/httpz.zig:go", "/p/src/worker.zig:writeAll"),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            !has(
+                &g,
+                "/p/src/httpz.zig:httpz: closed",
+                "/p/src/worker.zig:writeAll"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+    }
+
+    /// A Scala method of a plain `object` is called bare only in its own
+    /// file or where the file imports the object's members: os-lib's
+    /// `proc("bash", "-c", "pwd")` under `import os._` is no `TestUtil.proc`,
+    /// which `TestUtil.proc(…)` and `import TestUtil._` reach.
+    #[test]
+    fn a_scala_objects_method_is_called_bare_only_where_imported() {
+        let util = "package test.os\n\nobject TestUtil {\n  def proc(command: os.Shellable*) = os.proc(command)\n  def run(): Unit = proc(\"ls\")\n}\n";
+        let tests = "package test.os\n\nimport os._\nimport utest._\n\nobject SubprocessTests extends TestSuite {\n  def dynamicPwd(): Unit = {\n    val x = proc(\"bash\", \"-c\", \"pwd\")\n  }\n  def lines(): Unit = {\n    val res = TestUtil.proc(\"ls\")\n  }\n}\n";
+        let imported = "package test.os\n\nimport test.os.TestUtil._\n\nobject OtherTests {\n  def go(): Unit = {\n    proc(\"ls\")\n  }\n}\n";
+        let named = "package test.os\n\nimport TestUtil.{proc, run => started}\n\nobject NamedTests {\n  def go(): Unit = {\n    proc(\"ls\")\n  }\n}\n";
+        let g = graph(&[
+            ("/p/os/test/src/TestUtil.scala", util),
+            ("/p/os/test/src/SubProcessTests.scala", tests),
+            ("/p/os/test/src/OtherTests.scala", imported),
+            ("/p/os/test/src/NamedTests.scala", named),
+        ]);
+        let proc = "/p/os/test/src/TestUtil.scala:proc";
+        assert!(
+            !has(&g, "/p/os/test/src/SubProcessTests.scala:dynamicPwd", proc),
+            "{:?}",
+            edges(&g)
+        );
+        for caller in [
+            "/p/os/test/src/SubProcessTests.scala:lines",
+            "/p/os/test/src/OtherTests.scala:go",
+            "/p/os/test/src/NamedTests.scala:go",
+            "/p/os/test/src/TestUtil.scala:run",
+        ] {
+            assert!(has(&g, caller, proc), "{caller}: {:?}", edges(&g));
+        }
+        assert_eq!(
+            scala_imports(
+                "import os._\nimport a.b.{C, D => E, F => _}\n  import x.y.*, z.W // w\nimport p.q.given\n"
+            ),
+            ["os.*", "a.b.C", "x.y.*", "z.W"]
+        );
+    }
+
+    /// A C++ call naming a namespace (`detail::print(f, {…})`) is a
+    /// function of that namespace, where one of the name is in it — no
+    /// namesake of the calling file's (fmt's `compile.h` `fmt::print`s).
+    #[test]
+    fn a_cpp_namespaced_call_is_no_same_files_namesake() {
+        let compile = "#include \"format.h\"\nFMT_BEGIN_NAMESPACE\ntemplate <typename S, typename... T,\n          FMT_ENABLE_IF(is_compiled_string<S>::value)>\nvoid print(std::FILE* f, const S& fmt, T&&... args) {\n  auto buf = memory_buffer();\n  detail::print(f, {buf.data(), buf.size()});\n}\n\ntemplate <typename S, typename... T,\n          FMT_ENABLE_IF(is_compiled_string<S>::value)>\nvoid print(const S& fmt, T&&... args) {\n  print(stdout, fmt, std::forward<T>(args)...);\n}\nFMT_END_NAMESPACE\n";
+        let format = "FMT_BEGIN_NAMESPACE\nnamespace detail {\nFMT_API auto write_console(int fd, string_view text) -> bool;\nFMT_API void print(FILE*, string_view);\n}  // namespace detail\nFMT_END_NAMESPACE\n#ifdef FMT_HEADER_ONLY\n#  include \"format-inl.h\"\n#endif\n";
+        let inl = "#include \"format.h\"\nFMT_BEGIN_NAMESPACE\nnamespace detail {\nFMT_FUNC void print(std::FILE* f, string_view text) {\n  fwrite(text.data(), 1, text.size(), f);\n}\n}  // namespace detail\nFMT_END_NAMESPACE\n";
+        let files = [
+            ("/p/include/fmt/compile.h", compile),
+            ("/p/include/fmt/format.h", format),
+            ("/p/include/fmt/format-inl.h", inl),
+        ];
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        let scope = HashMap::from([(
+            PathBuf::from(files[0].0),
+            HashSet::from([PathBuf::from(files[1].0), PathBuf::from(files[2].0)]),
+        )]);
+        let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
+        let first = g.id_of(Path::new(files[0].0), "print").unwrap();
+        let reached: Vec<(String, usize)> = g
+            .callees_of(first)
+            .iter()
+            .map(|&c| (g.node(c).file.display().to_string(), g.node(c).line))
+            .collect();
+        assert_eq!(
+            reached,
+            [("/p/include/fmt/format-inl.h".to_string(), 4)],
+            "{:?}",
+            edges(&g)
+        );
+        // (The nearest namespace of the name: `detail::to_decimal(value)` in
+        // `zmij` is `zmij::detail`'s, `zmij::to_decimal(x)` in `detail`
+        // `zmij`'s.)
+        let format = "FMT_BEGIN_NAMESPACE\nnamespace zmij {\nnamespace detail {\ntemplate <typename Float> auto to_decimal(Float value) noexcept -> dec_fp<> {\n  return {};\n}\n}  // namespace detail\n\ninline auto to_decimal(float value) noexcept -> dec_fp<> {\n  return detail::to_decimal(value);\n}\n}  // namespace zmij\n\nnamespace detail {\ntemplate <typename T> auto to_decimal(T x) noexcept -> decimal_fp<T> {\n  auto dec = zmij::to_decimal(x);\n  return {};\n}\n}  // namespace detail\nFMT_END_NAMESPACE\n";
+        let g = graph(&[("/p/include/fmt/format.h", format)]);
+        let reached = |line: usize| -> Vec<usize> {
+            let id = (0..g.node_count())
+                .find(|&n| g.node(n).line == line)
+                .unwrap();
+            g.callees_of(id).iter().map(|&c| g.node(c).line).collect()
+        };
+        assert_eq!(reached(9), [4], "{:?}", edges(&g));
+        assert_eq!(reached(15), [9], "{:?}", edges(&g));
+    }
+
+    /// A Ruby bare call in a test's block runs on the test: Sinatra's `get
+    /// '/foo'` in `it 'x' do … end` is Rack::Test's, no `Sinatra::Base.get`
+    /// (`class << self`) — which the same call in `mock_app do … end`, a
+    /// block the app's class runs, is.
+    #[test]
+    fn a_ruby_tests_bare_call_is_no_classs_singleton_method() {
+        let base = "module Sinatra\n  class Base\n    class << self\n      def get(path, opts = {}, &block)\n        route('GET', path, opts, &block)\n      end\n    end\n  end\nend\n";
+        let test = "require File.expand_path('test_helper', __dir__)\n\nclass HelpersTest < Minitest::Test\n  describe 'cache_control' do\n    setup do\n      mock_app do\n        get('/foo') do\n          'Hello'\n        end\n      end\n    end\n\n    it 'sets the header' do\n      get '/foo'\n      assert_equal 1, 1\n    end\n  end\n\n  describe 'Adding new helpers' do\n    class OverridingApp < Sinatra::Base\n      helpers Object\n    end\n\n    context 'in a group' do\n      test 'runs' do\n        assert true\n      end\n    end\n  end\nend\n";
+        // (A group's block, or a class's body in one, runs on a class:
+        // `helpers H` there is `Base.helpers`, a group's `context` its
+        // class method.)
+        let base = base.replace(
+            "    class << self\n",
+            "    class << self\n      def helpers(*extensions, &block)\n        extensions\n      end\n\n",
+        );
+        let contest = "class Minitest::Test\n  def self.context(*name, &block)\n    Class.new(self, &block)\n  end\n\n  def self.test(name, &block)\n    define_method(name, &block)\n  end\nend\n";
+        let base = base.as_str();
+        let files = [
+            ("/p/lib/sinatra/base.rb", base),
+            ("/p/test/helpers_test.rb", test),
+            ("/p/test/contest.rb", contest),
+        ];
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        let scope = HashMap::from([(
+            PathBuf::from(files[1].0),
+            HashSet::from([PathBuf::from(files[0].0), PathBuf::from(files[2].0)]),
+        )]);
+        let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
+        let get = "/p/lib/sinatra/base.rb:get";
+        assert!(
+            has(&g, "/p/test/helpers_test.rb:cache_control", get),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            !has(&g, "/p/test/helpers_test.rb:sets the header", get),
+            "{:?}",
+            edges(&g)
+        );
+        let group = "/p/test/helpers_test.rb:Adding new helpers";
+        assert!(
+            has(&g, group, "/p/lib/sinatra/base.rb:helpers"),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            has(
+                &g,
+                "/p/test/helpers_test.rb:in a group",
+                "/p/test/contest.rb:context"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            has(
+                &g,
+                "/p/test/helpers_test.rb:runs",
+                "/p/test/contest.rb:test"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+    }
+
+    /// A Ruby value of an ActiveRecord query is of the model's records:
+    /// `@doc.path` on `@doc = DocMethod.where(…).select(…).first!` is its
+    /// column, the library's — no `DocsDoctor::Loader#path` — while
+    /// `@doc.missing_docs?` is the model's own.
+    #[test]
+    fn a_ruby_record_query_is_of_the_models_records() {
+        let model =
+            "class DocMethod < ActiveRecord::Base\n  def missing_docs?\n    true\n  end\nend\n";
+        let loader =
+            "module DocsDoctor\n  class Loader\n    def path\n      1\n    end\n  end\nend\n";
+        let ctrl = "class DocMethodsController < ApplicationController\n  def show\n    @doc = DocMethod.where(id: params[:id])\n      .select(:id, :path)\n      .includes(:repo)\n      .first!\n    set_title(@doc.path)\n    @doc.missing_docs?\n  end\n\n  def click\n    doc = DocMethod.find(params[:id])\n    doc.path\n    doc.missing_docs?\n  end\nend\n";
+        let files = [
+            ("/p/app/models/doc_method.rb", model),
+            ("/p/lib/docs_doctor/loader.rb", loader),
+            ("/p/app/controllers/doc_methods_controller.rb", ctrl),
+        ];
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        let scope = HashMap::from([(
+            PathBuf::from(files[2].0),
+            HashSet::from([PathBuf::from(files[0].0), PathBuf::from(files[1].0)]),
+        )]);
+        let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
+        for caller in ["show", "click"] {
+            let caller = format!("/p/app/controllers/doc_methods_controller.rb:{caller}");
+            assert!(
+                has(&g, &caller, "/p/app/models/doc_method.rb:missing_docs?"),
+                "{:?}",
+                edges(&g)
+            );
+            assert!(
+                !has(&g, &caller, "/p/lib/docs_doctor/loader.rb:path"),
+                "{:?}",
+                edges(&g)
+            );
+        }
+        // (Below a Rails app's base the project leaves out, `class Book <
+        // ApplicationRecord` alone: `@book.errors` and `@book.destroy` are
+        // the framework's — no `Runtime#errors`, nor the controller's own
+        // `destroy` action.)
+        let book = "class Book < ApplicationRecord\nend\n";
+        let runtime = "module RuboCop\n  module LSP\n    class Runtime\n      def errors\n        []\n      end\n    end\n  end\nend\n";
+        let books = "class BooksController < ApplicationController\n  before_action :set_book\n\n  def update\n    render json: @book.errors\n  end\n\n  def destroy\n    @book.destroy\n  end\n\n  private\n\n  def set_book\n    @book = Book.find(params[:id])\n  end\nend\n";
+        let files = [
+            ("/p/app/models/book.rb", book),
+            ("/p/lib/rubocop/lsp/runtime.rb", runtime),
+            ("/p/app/controllers/books_controller.rb", books),
+        ];
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        let scope = HashMap::from([(
+            PathBuf::from(files[2].0),
+            HashSet::from([PathBuf::from(files[0].0), PathBuf::from(files[1].0)]),
+        )]);
+        let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
+        assert_eq!(edges(&g), []);
+        assert_eq!(ruby_record_chain(" Repo.where(a: 1).pluck(:id)"), None);
+        assert_eq!(ruby_record_chain(" Repo.find(id)&.owner"), None);
+        assert_eq!(ruby_record_chain(" Registry.all - excluded\n"), None);
+        assert_eq!(
+            ruby_record_chain(" Shop::Repo.find_by!(name: \"a)\") # one\n"),
+            Some(("Shop::Repo", "find_by!"))
+        );
+        assert_eq!(ruby_record_chain(" Repo.new"), None);
+        assert_eq!(ruby_record_chain(" repo.find(1)"), None);
+    }
+
+    /// A Kotlin value of an object expression is of its first supertype:
+    /// Exposed's `withTables(tester) { … }` with `val tester = object :
+    /// Table("t") { … }` is the `vararg tables: Table` overload, no
+    /// `excludeSettings: Collection<TestDB>` one's.
+    #[test]
+    fn a_kotlin_object_expressions_value_is_of_its_supertype() {
+        let base = "package org.x.tests\n\nopen class Table(name: String = \"\")\nclass TestDB\n\nabstract class DatabaseTestsBase {\n    fun withTables(\n        excludeSettings: Collection<TestDB>,\n        vararg tables: Table,\n        statement: (TestDB) -> Unit\n    ) {\n    }\n\n    fun withTables(vararg tables: Table, statement: (TestDB) -> Unit) {\n        withTables(excludeSettings = emptyList(), tables = tables, statement = statement)\n    }\n}\n";
+        let test = "package org.x.tests.shared\n\nimport org.x.tests.DatabaseTestsBase\nimport org.x.tests.Table\n\nclass GroupByTests : DatabaseTestsBase() {\n    fun testGroupConcat() {\n        val tester = object : Table(\"tester\") {\n            val name = 1\n        }\n\n        withTables(tester) {\n            println(it)\n        }\n    }\n}\n";
+        let g = graph(&[
+            ("/p/src/main/kotlin/org/x/tests/DatabaseTestsBase.kt", base),
+            (
+                "/p/src/test/kotlin/org/x/tests/shared/GroupByTests.kt",
+                test,
+            ),
+        ]);
+        let id = g
+            .id_of(
+                Path::new("/p/src/test/kotlin/org/x/tests/shared/GroupByTests.kt"),
+                "testGroupConcat",
+            )
+            .unwrap();
+        let lines: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+        assert_eq!(lines, [14], "{:?}", edges(&g));
+        // (Of several supertypes, of none alone: `prepStatement.execute(…)`
+        // is `BlockingExecutable`'s, which `Statement` says nothing of.)
+        let statements = "package org.x.statements\n\nabstract class Statement<out T>(val type: Int)\n\ninterface BlockingExecutable<out T, S : Statement<T>> {\n    fun execute(transaction: Int): T? = null\n}\n\nclass Connection {\n    fun executeInBatch(type: Int) {\n        val prepStatement = object : Statement<Unit>(type), BlockingExecutable<Unit, Statement<Unit>> {\n            val x = 1\n        }\n        prepStatement.execute(1)\n    }\n}\n";
+        let g = graph(&[(
+            "/p/src/main/kotlin/org/x/statements/Statement.kt",
+            statements,
+        )]);
+        let id = g
+            .id_of(
+                Path::new("/p/src/main/kotlin/org/x/statements/Statement.kt"),
+                "executeInBatch",
+            )
+            .unwrap();
+        let lines: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+        assert_eq!(lines, [6], "{:?}", edges(&g));
+    }
+
+    /// A method's result on a value of a factory's result is of that
+    /// method's declared type on what the factory makes: shelf's
+    /// `changed.read()` with `var changed = response.change();` and `var
+    /// response = Response.ok(null);` is `Message.read`, a `Response`'s — no
+    /// `Body.read`, as a `change` of any class's would leave it open.
+    #[test]
+    fn a_method_result_on_a_factorys_value_is_of_its_type() {
+        let message = "abstract class Message {\n  Stream<List<int>> read() => _body.read();\n  Message change();\n}\n";
+        let body = "class Body {\n  Stream<List<int>> read() => _stream;\n}\n";
+        let response = "class Response extends Message {\n  Response.ok(Object? body) : super(body);\n\n  @override\n  Response change({Object? body}) {\n    return Response.ok(body);\n  }\n}\n";
+        let request = "class Request extends Message {\n  @override\n  Request change({Object? body}) {\n    return Request(body);\n  }\n}\n";
+        let test = "import 'package:shelf/shelf.dart';\n\nvoid main() {\n  test('allows the changed response to be read', () {\n    var response = Response.ok(null);\n    var changed = response.change();\n\n    expect(changed.read().toList(), completion(isEmpty));\n  });\n}\n";
+        let files = [
+            ("/p/lib/src/message.dart", message),
+            ("/p/lib/src/body.dart", body),
+            ("/p/lib/src/response.dart", response),
+            ("/p/lib/src/request.dart", request),
+            ("/p/test/response_test.dart", test),
+        ];
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        let scope = HashMap::from([(
+            PathBuf::from(files[4].0),
+            files[..4].iter().map(|(f, _)| PathBuf::from(f)).collect(),
+        )]);
+        let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
+        let caller = "/p/test/response_test.dart:allows the changed response to be read";
+        assert!(
+            has(&g, caller, "/p/lib/src/message.dart:read"),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            !has(&g, caller, "/p/lib/src/body.dart:read"),
+            "{:?}",
+            edges(&g)
+        );
+    }
+
+    /// A Kotlin call on a value of a type none of whose methods of the name
+    /// takes as many arguments as it passes is an extension of the name that
+    /// applies to the type: Exposed's `tester2.innerJoin(q, { ref }, { … })`
+    /// on a `LongIdTable` is `fun <C1 : ColumnSet, C2 : ColumnSet>
+    /// C1.innerJoin(…)`, no member `innerJoin(otherTable)` — on a value of an
+    /// object expression or of one built.
+    #[test]
+    fn a_kotlin_call_no_member_takes_is_an_applicable_extensions() {
+        let table = "package org.x.core\n\nabstract class ColumnSet {\n    abstract fun innerJoin(otherTable: ColumnSet): Join\n}\n\nclass Join(val table: ColumnSet) : ColumnSet() {\n    override infix fun innerJoin(otherTable: ColumnSet): Join = this\n}\n\nfun <C1 : ColumnSet, C2 : ColumnSet> C1.innerJoin(\n    otherTable: C2,\n    onColumn: C1.() -> Int,\n    otherColumn: C2.() -> Int,\n): Join = Join(this)\n\nopen class Table(name: String = \"\") : ColumnSet() {\n    override infix fun innerJoin(otherTable: ColumnSet): Join = Join(this)\n}\n\nabstract class IdTable<T : Any>(name: String = \"\") : Table(name)\n\nopen class LongIdTable(name: String = \"\") : IdTable<Long>(name)\n";
+        let test = "package org.x.tests\n\nimport org.x.core.*\n\nclass AliasesTests {\n    fun testJoin() {\n        val tester2 = object : LongIdTable(\"tester2\") {\n            val ref = 1\n        }\n        val q = tester2\n            .innerJoin(tester2, { ref }, { 2 })\n    }\n\n    fun testBuilt() {\n        val built = LongIdTable(\"built\")\n        built.innerJoin(built, { 1 }, { 2 })\n    }\n}\n";
+        let files = [
+            ("/p/core/Table.kt", table),
+            ("/p/tests/AliasesTests.kt", test),
+        ];
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        let scope = HashMap::from([(
+            PathBuf::from(files[1].0),
+            HashSet::from([PathBuf::from(files[0].0)]),
+        )]);
+        let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
+        for caller in ["testJoin", "testBuilt"] {
+            let id = g.id_of(Path::new(files[1].0), caller).unwrap();
+            let lines: Vec<usize> = g.callees_of(id).iter().map(|&c| g.node(c).line).collect();
+            assert_eq!(lines, [11], "{caller}: {:?}", edges(&g));
+        }
+    }
+
+    /// A Dart local of a collection literal is the library's collection:
+    /// `listenerStates.add(state)` in a test's closure, on `final
+    /// listenerStates = <int>[];`, is `List.add`, no `Bloc.add` — and a
+    /// literal a method is called on is no collection known.
+    #[test]
+    fn a_dart_local_collection_literal_is_the_librarys() {
+        let bloc = "abstract class BlocEventSink<Event extends Object?> {\n  void add(Event event);\n}\n\nabstract class Bloc<Event, State> implements BlocEventSink<Event> {\n  @override\n  void add(Event event) {}\n  void remove(Event event) {}\n}\n";
+        let test = "import 'package:bloc/bloc.dart';\nimport 'package:flutter_test/flutter_test.dart';\n\nvoid go(Bloc<int, int> b) {\n  b.add(1);\n}\n\nvoid main() {\n  group('BlocConsumer', () {\n    testWidgets('passes states', (tester) async {\n      final listenerStates = <int>[];\n      final seen = {};\n      await tester.pumpWidget(\n        BlocConsumer(\n          listener: (_, state) {\n            listenerStates.add(state);\n            seen.remove(state);\n          },\n        ),\n      );\n    });\n  });\n}\n";
+        let files = [
+            ("/p/lib/src/bloc.dart", bloc),
+            ("/p/test/bloc_consumer_test.dart", test),
+        ];
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        let scope = HashMap::from([(
+            PathBuf::from(files[1].0),
+            HashSet::from([PathBuf::from(files[0].0)]),
+        )]);
+        let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
+        assert!(
+            has(
+                &g,
+                "/p/test/bloc_consumer_test.dart:go",
+                "/p/lib/src/bloc.dart:add"
+            ),
+            "{:?}",
+            edges(&g)
+        );
+        let caller = "/p/test/bloc_consumer_test.dart:passes states";
+        assert!(
+            !has(&g, caller, "/p/lib/src/bloc.dart:add"),
+            "{:?}",
+            edges(&g)
+        );
+        assert!(
+            !has(&g, caller, "/p/lib/src/bloc.dart:remove"),
+            "{:?}",
+            edges(&g)
+        );
+        for (rhs, kind) in [
+            ("<int>[];", Some("List")),
+            ("const ['a', 'b'];\n", Some("List")),
+            ("{};", Some("Map")),
+            ("<String, int>{};", Some("Map")),
+            ("{'a': 1};", Some("Map")),
+            ("<String>{};", Some("Set")),
+            ("{a, b};", Some("Set")),
+            ("[a, b].map((x) => x);", None),
+            ("<int>[]..add(1);", None),
+            ("['a]', \"}\"];", Some("List")),
+        ] {
+            assert_eq!(dart_collection_literal(rhs), kind, "{rhs}");
+        }
     }
 
     /// A Dart top-level variable is of its value's type: `logs.add(msg)`
