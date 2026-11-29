@@ -2979,6 +2979,9 @@ mod tests {
     /// rebar3 by its module and function.
     #[test]
     fn each_test_runs_by_its_projects_runner() {
+        // (Gradle's init script is written to the data directory: one of the
+        // test's own, never the real one under HOME.)
+        let _data = crate::testutil::DataDir::new("langtests-commands-data");
         let tmp = crate::testutil::TempDir::new("langtests-commands");
         let root = tmp.path().to_path_buf();
         let write = |rel: &str, text: &str| {
