@@ -280,7 +280,9 @@ use crate::incremental::Version;
 /// 96: a C# or C++ parameter with a default of its declared type; a Scala
 ///     for-comprehension's value of its first generator's; a C++ template's
 ///     result of the type its call names.
-pub(crate) const CACHE_VERSION: u32 = 96;
+/// 97: a Ruby exception's name of its rescued class (`rescue X => e`,
+///     RSpec's `raise_error(X) do |e|`).
+pub(crate) const CACHE_VERSION: u32 = 97;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).

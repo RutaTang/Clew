@@ -16998,6 +16998,15 @@ fn binding_at(head: &str, after: &str, lang: Lang) -> Binding {
     {
         return Binding::Unknown;
     }
+    // A Ruby exception's name: of the class it is rescued as (`rescue
+    // ConfigNotFoundError => e`; `rescue => e` a `StandardError`), or RSpec's
+    // `raise_error(ConfigNotFoundError) do |e|` passes — that class, or one
+    // below it.
+    if lang == Lang::Ruby
+        && let Some(class) = ruby_exception_class(head, after)
+    {
+        return Binding::Typed(class, false);
+    }
     // A loop's, a closure's, a `with`'s or an `except`'s name, or one of
     // several unpacked: bound to what this cannot tell.
     if after.starts_with("=>")
@@ -17362,6 +17371,49 @@ fn plainly_assigned(head: &str, after: &str) -> bool {
         .unwrap_or(before)
         .trim_end();
     before.is_empty() || before.ends_with(['{', '}', ';', ')']) || before.ends_with("else")
+}
+
+/// The class a Ruby exception's name is of, where the occurrence between
+/// `head` and `after` is one: `e` of `rescue Config::NotFound => e` (of
+/// `rescue => e`, `StandardError`), or the first of RSpec's `raise_error(
+/// NotFound) do |e|` (or `{ |e|`). None for a rescue of several classes.
+fn ruby_exception_class(head: &str, after: &str) -> Option<String> {
+    let before = head.trim_end();
+    let after = after.trim_start_matches([' ', '\t']);
+    let constant = |text: &str| {
+        let path = text.trim().trim_start_matches("::");
+        (!path.is_empty()
+            && path
+                .split("::")
+                .all(|part| is_plain_name(part) && part.starts_with(char::is_uppercase)))
+        .then(|| path.to_string())
+    };
+    // `rescue Klass => e`.
+    if let Some(rest) = before.strip_suffix("=>") {
+        let line = &rest[rest.rfind('\n').map_or(0, |i| i + 1)..];
+        let classes = line.trim_start().strip_prefix("rescue")?;
+        if !(classes.is_empty() || classes.starts_with([' ', '\t'])) {
+            return None;
+        }
+        let classes = classes.trim();
+        return match classes.is_empty() {
+            true => Some("StandardError".to_string()),
+            false => constant(classes),
+        };
+    }
+    // `raise_error(Klass) do |e|`, the block's first name.
+    if !after.starts_with(['|', ',']) {
+        return None;
+    }
+    let opened = before.strip_suffix('|')?.trim_end();
+    let call = opened
+        .strip_suffix("do")
+        .or_else(|| opened.strip_suffix('{'))?
+        .trim_end()
+        .strip_suffix(')')?;
+    let at = call.rfind("raise_error(")?;
+    let argument = &call[at + "raise_error(".len()..];
+    constant(argument.split(',').next()?)
 }
 
 /// The first type a C++ call names for its template's parameters, where
@@ -19364,11 +19416,141 @@ fn resolve_callees_by_scope(
             && matches!(facts[*only].lang, Some(Lang::C | Lang::Cpp))
             && nodes[*only].file != site.file
             && !site.sees(&nodes[*only].file))
+        // Nor, for C, a C library function's name (`ferror`) defined in
+        // another source file that no file declares: C calls across files
+        // through a declaration, so the call's is the system header's —
+        // libc's `ferror`, not jq's `LD_PRELOAD` test shim `int ferror(FILE
+        // *f)` in `inject_errors.c`.
+        && !(site.lang == Lang::C
+            && C_LIBRARY_FUNCTIONS.contains(&nodes[*only].name.as_str())
+            && nodes[*only].file != site.file
+            && !site.sees(&nodes[*only].file)
+            && nodes[*only]
+                .file
+                .extension()
+                .is_some_and(|e| e == "c")
+            && !named.all.iter().any(|&i| facts[i].bodyless))
     {
         return vec![*only];
     }
     Vec::new()
 }
+
+/// The C standard library's and POSIX's common functions, by name: a
+/// project's definition of one in a source file no header declares is a
+/// shim another build links in (an `LD_PRELOAD` interposer), not what the
+/// project's own calls of the name run.
+const C_LIBRARY_FUNCTIONS: &[&str] = &[
+    "fopen",
+    "fclose",
+    "fread",
+    "fwrite",
+    "fflush",
+    "ferror",
+    "feof",
+    "clearerr",
+    "fgetc",
+    "fgets",
+    "fputc",
+    "fputs",
+    "getc",
+    "putc",
+    "getchar",
+    "putchar",
+    "puts",
+    "printf",
+    "fprintf",
+    "sprintf",
+    "snprintf",
+    "vprintf",
+    "vfprintf",
+    "vsnprintf",
+    "scanf",
+    "fscanf",
+    "sscanf",
+    "fseek",
+    "ftell",
+    "rewind",
+    "fileno",
+    "fdopen",
+    "freopen",
+    "setvbuf",
+    "tmpfile",
+    "remove",
+    "rename",
+    "perror",
+    "malloc",
+    "calloc",
+    "realloc",
+    "free",
+    "abort",
+    "exit",
+    "atexit",
+    "getenv",
+    "setenv",
+    "unsetenv",
+    "system",
+    "qsort",
+    "bsearch",
+    "strtol",
+    "strtoul",
+    "strtod",
+    "atoi",
+    "atol",
+    "atof",
+    "rand",
+    "srand",
+    "memcpy",
+    "memmove",
+    "memset",
+    "memcmp",
+    "memchr",
+    "strlen",
+    "strcpy",
+    "strncpy",
+    "strcat",
+    "strncat",
+    "strcmp",
+    "strncmp",
+    "strchr",
+    "strrchr",
+    "strstr",
+    "strdup",
+    "strndup",
+    "strerror",
+    "strtok",
+    "open",
+    "close",
+    "read",
+    "write",
+    "lseek",
+    "unlink",
+    "stat",
+    "fstat",
+    "lstat",
+    "access",
+    "dup",
+    "dup2",
+    "pipe",
+    "fork",
+    "execve",
+    "waitpid",
+    "getpid",
+    "isatty",
+    "mmap",
+    "munmap",
+    "time",
+    "clock",
+    "gettimeofday",
+    "localtime",
+    "gmtime",
+    "strftime",
+    "sleep",
+    "usleep",
+    "dlopen",
+    "dlsym",
+    "dlclose",
+];
 
 /// Whether a language's types have methods from others — a base class's,
 /// a trait's or interface's default, Go's embedded type's — so a call on a
@@ -26284,6 +26466,71 @@ def main():
         assert_eq!(csharp_constraint(" where T : new()\n{", "T"), None);
     }
 
+    /// A C call of a name only another source file defines, which no file
+    /// declares, is a system header's: jq's `ferror(file)` is libc's, not
+    /// the `LD_PRELOAD` test shim `int ferror(FILE *f)` in `inject_errors.c`.
+    /// One a header declares is the definition's.
+    #[test]
+    fn a_c_call_of_an_undeclared_other_files_function_is_the_librarys() {
+        let shim = "#include <stdio.h>\n#include <dlfcn.h>\n\nint ferror(FILE *f) {\n  return 0;\n}\n\nint helper_count(int n) {\n  return n;\n}\n";
+        let header = "int helper_count(int n);\n";
+        let file = "#include <stdio.h>\n#include \"util.h\"\n\nint load(FILE *f) {\n  if (ferror(f))\n    return 1;\n  return helper_count(2);\n}\n";
+        let g = graph(&[
+            ("/p/src/inject_errors.c", shim),
+            ("/p/src/util.h", header),
+            ("/p/src/jv_file.c", file),
+        ]);
+        let id = g.id_of(Path::new("/p/src/jv_file.c"), "load").unwrap();
+        let reached: Vec<String> = g
+            .callees_of(id)
+            .iter()
+            .map(|&c| g.node(c).name.clone())
+            .collect();
+        assert_eq!(reached, ["helper_count"], "{:?}", edges(&g));
+    }
+
+    /// A Ruby exception's name is of the class it is rescued as, or RSpec's
+    /// `raise_error(Klass) do |e|` names: `e.message` of a project error
+    /// that defines none is `Exception#message`, no other class's
+    /// `message`; a method its class does define is that one.
+    #[test]
+    fn a_ruby_exceptions_name_is_of_its_rescued_class() {
+        let errors = "module RuboCop\n  class Error < StandardError; end\n\n  class ConfigNotFoundError < Error\n    def path\n      @path\n    end\n  end\nend\n";
+        let other =
+            "module RuboCop\n  class Diagnostic\n    def message\n      'x'\n    end\n  end\nend\n";
+        let lib = "module RuboCop\n  class ConfigLoader\n    def load\n      read\n    rescue ConfigNotFoundError => e\n      e.message\n      e.path\n    rescue => e\n      e.message\n    end\n  end\nend\n";
+        let spec = "RSpec.describe RuboCop::ConfigLoader do\n  it 'prints a friendly message' do\n    expect { load_file }.to(\n      raise_error(RuboCop::ConfigNotFoundError) do |e|\n        expect(e.message).to(match(/not found/))\n      end\n    )\n  end\nend\n";
+        let g = graph(&[
+            ("/p/lib/rubocop/error.rb", errors),
+            ("/p/lib/rubocop/diagnostic.rb", other),
+            ("/p/lib/rubocop/config_loader.rb", lib),
+            ("/p/spec/rubocop/config_loader_spec.rb", spec),
+        ]);
+        let e = edges(&g);
+        assert!(
+            !e.iter()
+                .any(|(_, to)| to == "/p/lib/rubocop/diagnostic.rb:message"),
+            "{e:?}"
+        );
+        assert!(
+            has(
+                &g,
+                "/p/lib/rubocop/config_loader.rb:load",
+                "/p/lib/rubocop/error.rb:path"
+            ),
+            "{e:?}"
+        );
+        assert_eq!(
+            ruby_exception_class("    rescue Config::NotFound => ", "\n"),
+            Some("Config::NotFound".to_string())
+        );
+        assert_eq!(
+            ruby_exception_class("    rescue IOError, SystemCallError => ", "\n"),
+            None
+        );
+        assert_eq!(ruby_exception_class("x.each do |", "| y }"), None);
+    }
+
     /// A C++ call on a value through `.` or `->` is a member's, never a free
     /// function's: `it->expectation_base().get()`, its value of no type
     /// read, is no `template <typename T> void get()` of a namespace.
@@ -27038,12 +27285,7 @@ public class Config
             reached.sort();
             reached
         };
-        assert_eq!(
-            reached("use"),
-            [("info".to_string(), 6)],
-            "{:?}",
-            edges(&g)
-        );
+        assert_eq!(reached("use"), [("info".to_string(), 6)], "{:?}", edges(&g));
         assert_eq!(
             reached("plain"),
             [("info".to_string(), 2)],
