@@ -36,8 +36,8 @@ const SHELF_GAP: f32 = 16.0;
 const CAPTION_H: f32 = 20.0;
 /// Between rows, a hairline across the middle.
 const TIER_GAP: f32 = 22.0;
-/// The least a row is tall: its name and what it is.
-const TIER_LABEL_H: f32 = 52.0;
+/// The least a row is tall: its name.
+const TIER_LABEL_H: f32 = 26.0;
 /// Over the rows: the legend.
 const LEGEND_H: f32 = 26.0;
 const PAD: f32 = 12.0;
@@ -218,12 +218,8 @@ pub(crate) struct Card {
 /// What the diagram says besides its cards.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Mark {
-    /// A row's name and what it is, at the left.
-    Tier {
-        y: f32,
-        name: String,
-        note: Vec<String>,
-    },
+    /// A row's name, at the left.
+    Tier { y: f32, name: String },
     /// A group's name, over its cards.
     Caption { at: Point, text: String },
     /// The line between two rows.
@@ -822,11 +818,6 @@ pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed 
         }
         *y += shelf_h;
     };
-    let tier_label = |name: String, note: String| -> Vec<String> {
-        let (lines, _) = wrap(&note, SMALL, crate::fonts::UI, LABEL_W, 3);
-        let _ = name;
-        lines
-    };
     let mut drawn_any = false;
     let gap_before = |y: &mut f32, marks: &mut Vec<Mark>, drawn_any: bool| {
         if drawn_any {
@@ -838,24 +829,17 @@ pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed 
     if !top.is_empty() {
         let all_apps = top.iter().all(|&i| roles[i] == Role::App);
         let all_facades = top.iter().all(|&i| roles[i] == Role::Facade);
-        let (name, note) = if all_facades {
-            (
-                tr!("Facade").to_string(),
-                tr!("what apps depend on").to_string(),
-            )
+        let name = if all_facades {
+            tr!("Facade")
         } else if all_apps {
-            (tr!("Apps").to_string(), tr!("what runs").to_string())
+            tr!("Apps")
         } else {
-            (
-                tr!("Entry").to_string(),
-                tr!("what runs, and what apps depend on").to_string(),
-            )
+            tr!("Entry points")
         };
         let start = y;
         marks.push(Mark::Tier {
             y: start,
-            note: tier_label(name.clone(), note),
-            name,
+            name: name.to_string(),
         });
         lay(
             vec![Block {
@@ -873,18 +857,9 @@ pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed 
         gap_before(&mut y, &mut marks, drawn_any);
         let start = y;
         let blocks = feature_blocks();
-        let named = blocks.iter().any(|b| b.caption.is_some());
-        let count = middle.len();
-        let note = if named {
-            trn!("1 part, by purpose", "{n} parts, by purpose", count).to_string()
-        } else {
-            trn!("1 part", "{n} parts", count).to_string()
-        };
-        let name = tr!("Features").to_string();
         marks.push(Mark::Tier {
             y: start,
-            note: tier_label(name.clone(), note),
-            name,
+            name: tr!("Features").to_string(),
         });
         lay(blocks, &mut y, &mut cards, &mut marks);
         y = y.max(start + TIER_LABEL_H);
@@ -893,11 +868,9 @@ pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed 
     if !bottom.is_empty() {
         gap_before(&mut y, &mut marks, drawn_any);
         let start = y;
-        let name = tr!("Foundation").to_string();
         marks.push(Mark::Tier {
             y: start,
-            note: tier_label(name.clone(), tr!("what the rest is built on").to_string()),
-            name,
+            name: tr!("Foundation").to_string(),
         });
         lay(bottom_blocks(), &mut y, &mut cards, &mut marks);
         y = y.max(start + TIER_LABEL_H);
@@ -908,8 +881,7 @@ pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed 
         let start = y;
         marks.push(Mark::Tier {
             y: start,
-            name: tr!("Around the code").to_string(),
-            note: Vec::new(),
+            name: tr!("Also in the repo").to_string(),
         });
         lay(
             vec![Block {
@@ -920,7 +892,7 @@ pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed 
             &mut cards,
             &mut marks,
         );
-        y = y.max(start + TIER_LABEL_H / 2.0);
+        y = y.max(start + TIER_LABEL_H);
     }
     Placed {
         cards,
@@ -1328,7 +1300,7 @@ fn draw_marks(frame: &mut Frame, placed: &Placed) {
     };
     for mark in &placed.marks {
         match mark {
-            Mark::Tier { y, name, note } => {
+            Mark::Tier { y, name } => {
                 text(
                     frame,
                     fit(name, LINE + 0.5, crate::fonts::UI_SEMIBOLD, LABEL_W),
@@ -1337,16 +1309,6 @@ fn draw_marks(frame: &mut Frame, placed: &Placed) {
                     crate::fonts::UI_SEMIBOLD,
                     theme::fg(),
                 );
-                for (k, line) in note.iter().enumerate() {
-                    text(
-                        frame,
-                        line.clone(),
-                        Point::new(0.0, y + 26.0 + k as f32 * 15.0),
-                        SMALL,
-                        crate::fonts::UI,
-                        theme::dim(),
-                    );
-                }
             }
             Mark::Caption { at, text: words } => {
                 text(
@@ -1824,7 +1786,7 @@ pub(crate) fn architecture_section(
         ),
         icon(
             Glyph::Recenter,
-            tr!("Fit the diagram"),
+            tr!("Fit to view"),
             (!near(zoom, fit)).then(|| to(fit)),
             None,
         ),

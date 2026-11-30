@@ -645,7 +645,10 @@ impl App {
                 self.proj.overview.prompt_hash = Some(prompt_hash);
                 self.status = match saved {
                     Ok(()) => tr!("Overview ready").into(),
-                    Err(e) => tr!("Overview ready, but not cached: {error}", error = e),
+                    Err(e) => tr!(
+                        "Overview ready, but it couldn't be saved: {error}",
+                        error = e
+                    ),
                 };
                 Task::batch([shown, shelved])
             }
@@ -764,7 +767,10 @@ impl App {
         // rather than claim the report was kept.
         self.status = match saved {
             Ok(()) => tr!("Code statistics ready").into(),
-            Err(e) => tr!("Code statistics ready, but not cached: {error}", error = e),
+            Err(e) => tr!(
+                "Code statistics ready, but they couldn't be saved: {error}",
+                error = e
+            ),
         };
         Task::none()
     }

@@ -730,7 +730,7 @@ fn overview_written(app: &App, generated: bool, width: f32) -> Vec<Element<'_, M
 
 /// Where the why was read: its documents, each opening where it is.
 fn sources_line(paths: &[String]) -> Element<'_, Message> {
-    let mut line = row![text(tr!("From")).size(ts::SMALL).color(theme::dim())]
+    let mut line = row![text(tr!("Based on")).size(ts::SMALL).color(theme::dim())]
         .spacing(4)
         .align_y(iced::Center);
     for (k, path) in paths.iter().enumerate() {
@@ -814,7 +814,7 @@ fn walkthroughs(
     items.push(
         container(
             text(tr!(
-                "A solid line: the stop calls the next. A dotted line: read on. Click a stop to open its code; Walk through steps through it in the Walkthroughs tab."
+                "Solid lines are calls. Dotted lines lead to the next stop to read. Click a stop to open its code."
             ))
             .size(ts::SMALL)
             .color(theme::dim())
@@ -905,10 +905,7 @@ fn overview_to_write(app: &App) -> Element<'_, Message> {
         (tr!("Generating overview…").to_string(), None)
     } else if !app.llm_available {
         (
-            tr!(
-                "What this project does, why it exists and how it works, with walkthroughs of its code, written by an AI model. It needs an API key."
-            )
-            .to_string(),
+            tr!("An AI model writes them. Add an API key to start.").to_string(),
             Some(step(
                 tr!("Add an API Key…"),
                 Message::Settings(SettingsMsg::OpenAt(crate::SettingsPage::LanguageModel)),
@@ -917,10 +914,8 @@ fn overview_to_write(app: &App) -> Element<'_, Message> {
         )
     } else if app.proj.explain.cache.is_empty() {
         (
-            tr!(
-                "What this project does, why it exists and how it works, with walkthroughs of its code, written by an AI model from the project's explanations. Run Explain All first to write them."
-            )
-            .to_string(),
+            tr!("An AI model writes them from the project's explanations. Run Explain All first.")
+                .to_string(),
             Some(step(
                 tr!("Explain All…"),
                 super::toolbar::explain_all_message(app),
@@ -935,17 +930,14 @@ fn overview_to_write(app: &App) -> Element<'_, Message> {
     } else if overview.outdated {
         (
             tr!(
-                "The overview has a new layout, with walkthroughs of the code. Generate it again to see it."
+                "These were made by an older version of Clew. Generate them again for the new layout."
             )
             .to_string(),
             Some(step(tr!("Generate overview"), generate(), true)),
         )
     } else {
         (
-            tr!(
-                "What this project does, why it exists and how it works, with walkthroughs of its code, written by an AI model from the project's explanations."
-            )
-            .to_string(),
+            tr!("An AI model writes them from the project's explanations.").to_string(),
             Some(step(tr!("Generate overview"), generate(), true)),
         )
     };
@@ -955,7 +947,7 @@ fn overview_to_write(app: &App) -> Element<'_, Message> {
         glyph::icon(Glyph::Sparkle, theme::accent(), 16.0)
     };
     let words = column![
-        text(tr!("Written overview"))
+        text(tr!("Summary and walkthroughs"))
             .size(ts::BODY)
             .font(crate::fonts::UI_MEDIUM)
             .color(theme::fg()),

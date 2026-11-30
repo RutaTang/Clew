@@ -17666,7 +17666,7 @@ fn the_overview_offers_its_next_step() {
     );
     // Ready: written from the card, where it will be.
     let mut sim = sim_elem(super::overview_home(&app));
-    assert!(shows(&mut sim, "Written overview"));
+    assert!(shows(&mut sim, "Summary and walkthroughs"));
     drop(sim);
     let sent = click(sim_elem(super::overview_home(&app)), "Generate overview");
     assert!(
@@ -17708,7 +17708,7 @@ fn the_overview_offers_its_next_step() {
         ..Default::default()
     }));
     let mut sim = sim_elem(super::overview_home(&app));
-    assert!(!shows(&mut sim, "Written overview"));
+    assert!(!shows(&mut sim, "Summary and walkthroughs"));
     drop(sim);
     let sent = click_right_of(
         || sim_elem(super::overview_home(&app)),

@@ -22595,7 +22595,7 @@ fn a_failed_stats_or_overview_cache_write_is_reported() {
     );
     assert!(
         app.status
-            .starts_with("Code statistics ready, but not cached"),
+            .starts_with("Code statistics ready, but they couldn't be saved"),
         "{}",
         app.status
     );
@@ -22617,7 +22617,8 @@ fn a_failed_stats_or_overview_cache_write_is_reported() {
         "the overview itself was lost"
     );
     assert!(
-        app.status.starts_with("Overview ready, but not cached"),
+        app.status
+            .starts_with("Overview ready, but it couldn't be saved"),
         "{}",
         app.status
     );

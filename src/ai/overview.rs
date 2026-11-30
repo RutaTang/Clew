@@ -276,8 +276,11 @@ short sentence on what happens there; narration, 2 or 3 sentences of \
 Markdown on what this code does and how it hands on to the next stop; next, \
 the ways on, each {\"to\": the next stop's id, \"calls\": true only when this \
 stop's code calls that stop's, \"when\": the condition or null}.\n\
-Use only files and symbols that appear in what you are given. Be concrete \
-and specific to THIS codebase — no generic filler.",
+Write plainly, as a colleague explaining the code would: short, natural \
+sentences; no marketing words (\"powerful\", \"seamless\", \"robust\"); \
+no middle dots or dashes used as separators; titles in sentence case with no \
+full stop. Use only files and symbols that appear in what you are given. Be \
+concrete and specific to THIS codebase, with no generic filler.",
     clew_core::untrusted_text_rule!()
 );
 

@@ -1123,14 +1123,14 @@ fn ways<'a>(
     let out: Vec<&crate::walkthrough::Link> = all.iter().filter(|l| l.from == cur).collect();
     if out.len() > 1 {
         let mut choices: Vec<Element<'a, Message>> = vec![
-            text(tr!("Ways on:"))
+            text(tr!("Next:"))
                 .size(ts::SMALL)
                 .color(theme::dim())
                 .into(),
         ];
         for way in out {
             let words = match &way.when {
-                Some(when) => format!("{when} → {}", name(way.to)),
+                Some(when) => format!("{} ({when})", name(way.to)),
                 None => name(way.to),
             };
             choices.push(go(way.to, words));
