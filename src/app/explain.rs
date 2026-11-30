@@ -639,7 +639,14 @@ impl App {
         {
             tasks.push(Task::done(Message::Semantic(SemanticMsg::BuildIndex)));
         }
-        if downstream && self.proj.overview.content.is_some() && self.overview_inputs_changed() {
+        let overview_due = if self.proj.overview.content.is_some() {
+            self.overview_inputs_changed()
+        } else {
+            // Asked for before there was anything to write it from, and
+            // the pass asked for to get there.
+            self.proj.overview.after_explain && !automatic && !self.proj.explain.cache.is_empty()
+        };
+        if downstream && overview_due {
             tasks.push(Task::done(Message::Overview(OverviewMsg::Generate)));
         }
         // A refresh waiting is not run over a failure either: what it would

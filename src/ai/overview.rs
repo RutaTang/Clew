@@ -8,7 +8,7 @@
 //! folders' and files' summaries, the entry points and key types of the
 //! symbol index, the README and design documents, the architecture's
 //! components and the call graph's paths from the entry points — as one
-//! JSON object ([`parse`]), then checked against the project ([`settle`]):
+//! JSON object ([`parse_parts`]), then checked against the project ([`settle`]):
 //! a stop names a file the project has and a symbol found there, a way
 //! said to be a call is one the call graph has, a group names the
 //! architecture's own components. The architecture diagram above it is
@@ -69,6 +69,95 @@ pub struct Overview {
     /// features'.
     #[serde(default)]
     pub walkthroughs: Vec<Walkthrough>,
+    /// The language it was last written in, by its English name, where the
+    /// reader chose one ([`LANGUAGES`]): written again in it unasked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+}
+
+/// Which of the overview's written parts a request writes: its summary
+/// (what it does, why it exists, how it works, its flow and the
+/// architecture's groups), its walkthroughs, or both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Parts {
+    pub summary: bool,
+    pub walkthroughs: bool,
+}
+
+impl Parts {
+    pub const ALL: Parts = Parts {
+        summary: true,
+        walkthroughs: true,
+    };
+
+    /// Whether it writes anything.
+    pub fn any(self) -> bool {
+        self.summary || self.walkthroughs
+    }
+}
+
+/// The languages an overview can be written in, whatever the interface
+/// speaks: each by its own name, as a picker shows it, and by its English
+/// one, as a model is told it.
+pub const LANGUAGES: &[(&str, &str)] = &[
+    ("English", "English"),
+    ("简体中文", "Simplified Chinese"),
+    ("繁體中文", "Traditional Chinese"),
+    ("日本語", "Japanese"),
+    ("한국어", "Korean"),
+    ("Français", "French"),
+    ("Deutsch", "German"),
+    ("Español", "Spanish"),
+    ("Português", "Portuguese"),
+    ("Italiano", "Italian"),
+    ("Русский", "Russian"),
+];
+
+/// The system prompt for an overview written in `language` (its English
+/// name), or in the interface's with `None`.
+pub fn system(language: Option<&str>) -> String {
+    match language {
+        Some(language) => format!(
+            "{SYSTEM}\n\n{}",
+            clew_core::llm::reply_language_rule(language)
+        ),
+        None => SYSTEM.to_string(),
+    }
+}
+
+/// What the prompt adds when a request writes some of the overview's
+/// parts only: the keys it leaves out. Nothing when it writes them all.
+pub fn only(parts: Parts) -> Option<&'static str> {
+    match (parts.summary, parts.walkthroughs) {
+        (true, false) => Some(
+            "\nThis time write only what, why, why_from, how, flow and groups; \
+leave walkthroughs out.\n",
+        ),
+        (false, true) => Some(
+            "\nThis time write only walkthroughs; leave out what, why, why_from, how, \
+flow and groups.\n",
+        ),
+        _ => None,
+    }
+}
+
+/// `written`'s `parts` over the overview there was (`old`): what was not
+/// written again kept as it was.
+pub fn merge(old: Option<&Overview>, written: Overview, parts: Parts) -> Overview {
+    let mut merged = old.cloned().unwrap_or_default();
+    if parts.summary {
+        merged.what = written.what;
+        merged.why = written.why;
+        merged.why_from = written.why_from;
+        merged.how = written.how;
+        merged.flow = written.flow;
+        merged.groups = written.groups;
+    }
+    if parts.walkthroughs {
+        merged.walkthroughs = written.walkthroughs;
+    }
+    merged.language = written.language.or(merged.language);
+    merged
 }
 
 /// Components that are for one thing ("Middleware"), by their names.
@@ -123,7 +212,7 @@ pub struct Cached {
 /// What the store holds of the overview.
 #[derive(Debug, Clone)]
 pub enum Loaded {
-    Current(Cached),
+    Current(Box<Cached>),
     /// One written in an older shape (prose under headings of its own):
     /// not shown, and said to be written again.
     Outdated,
@@ -139,7 +228,9 @@ pub fn load(store: &Path) -> Option<Loaded> {
     let text = clew_core::statefile::read(&cache_path(store))?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
     if value.get("format").and_then(|f| f.as_u64()) == Some(u64::from(FORMAT)) {
-        return serde_json::from_value(value).ok().map(Loaded::Current);
+        return serde_json::from_value(value)
+            .ok()
+            .map(|cached| Loaded::Current(Box::new(cached)));
     }
     // The first overviews were their prose alone.
     (value.get("markdown").is_some() || value.get("format").is_some()).then_some(Loaded::Outdated)
@@ -398,10 +489,17 @@ pub struct Checks<'a> {
     pub components: &'a [String],
 }
 
+/// [`parse_parts`] of an answer that wrote all of it.
+#[cfg(test)]
+pub fn parse(response: &str, checks: &Checks<'_>) -> Result<Overview, String> {
+    parse_parts(response, checks, Parts::ALL)
+}
+
 /// The model's answer as the overview, checked against the project
 /// ([`Checks`]): the answer's JSON object, a code fence or stray prose
-/// around it tolerated.
-pub fn parse(response: &str, checks: &Checks<'_>) -> Result<Overview, String> {
+/// around it tolerated. Asked for `parts` of it only: a failure where it
+/// wrote none of them.
+pub fn parse_parts(response: &str, checks: &Checks<'_>, parts: Parts) -> Result<Overview, String> {
     let start = response
         .find('{')
         .ok_or_else(|| tr!("no JSON object in the response").to_string())?;
@@ -414,7 +512,10 @@ pub fn parse(response: &str, checks: &Checks<'_>) -> Result<Overview, String> {
     let raw: Raw = serde_json::from_str(&response[start..=end])
         .map_err(|e| tr!("could not parse the response: {error}", error = e))?;
     let overview = settle(raw, checks);
-    if overview.what.trim().is_empty() && overview.how.trim().is_empty() {
+    let summary = !(overview.what.trim().is_empty() && overview.how.trim().is_empty());
+    if (parts.summary && !summary)
+        || (!parts.summary && parts.walkthroughs && overview.walkthroughs.is_empty())
+    {
         return Err(tr!("the overview was empty").into());
     }
     Ok(overview)
@@ -502,6 +603,7 @@ fn settle(raw: Raw, checks: &Checks<'_>) -> Overview {
         flow,
         groups,
         walkthroughs,
+        language: None,
     }
 }
 
@@ -854,6 +956,71 @@ mod tests {
         assert!(parse("Sorry, I cannot.", &checks).is_err());
         assert!(parse("{\"what\": ", &checks).is_err());
         assert!(parse("{\"walkthroughs\": []}", &checks).is_err());
+        // Walkthroughs alone, asked for alone, are an answer.
+        let walks = Parts {
+            summary: false,
+            walkthroughs: true,
+        };
+        assert!(parse_parts("{\"walkthroughs\": []}", &checks, walks).is_err());
+        let one = r#"{"walkthroughs": [{"kind": "main", "title": "A request", "stops": [
+            {"id": "a", "symbol": "serve", "file": "src/a.rs", "title": "Serves.", "next": [{"to": "b"}]},
+            {"id": "b", "symbol": "route", "file": "src/b.rs", "title": "Routes."}]}]}"#;
+        let written = parse_parts(one, &checks, walks).unwrap();
+        assert_eq!(written.walkthroughs.len(), 1);
+        assert!(
+            parse(one, &checks).is_err(),
+            "a whole overview needs its summary"
+        );
+    }
+
+    /// A part written again replaces that part alone; the rest stays as it
+    /// was, and the language it was written in is kept for the next time.
+    #[test]
+    fn a_part_written_again_keeps_the_rest() {
+        let walk = |title: &str| Walkthrough {
+            title: title.into(),
+            scope: MAIN_SCOPE.into(),
+            steps: Vec::new(),
+            made: None,
+            about: None,
+            links: Vec::new(),
+        };
+        let old = Overview {
+            what: "Old what.".into(),
+            how: "Old how.".into(),
+            walkthroughs: vec![walk("Old walk")],
+            ..Overview::default()
+        };
+        let written = Overview {
+            what: "New what.".into(),
+            walkthroughs: vec![walk("New walk")],
+            language: Some("French".into()),
+            ..Overview::default()
+        };
+        let walks = Parts {
+            summary: false,
+            walkthroughs: true,
+        };
+        let merged = merge(Some(&old), written.clone(), walks);
+        assert_eq!(merged.what, "Old what.");
+        assert_eq!(merged.walkthroughs[0].title, "New walk");
+        assert_eq!(merged.language.as_deref(), Some("French"));
+        let summary = Parts {
+            summary: true,
+            walkthroughs: false,
+        };
+        let merged = merge(Some(&old), written.clone(), summary);
+        assert_eq!(merged.what, "New what.");
+        assert_eq!(merged.how, "", "the summary is written whole");
+        assert_eq!(merged.walkthroughs[0].title, "Old walk");
+        assert_eq!(merge(None, written.clone(), Parts::ALL), written);
+        // Asked for one part, the prompt says so; for both, nothing more.
+        assert!(only(walks).is_some_and(|l| l.contains("only walkthroughs")));
+        assert!(only(summary).is_some_and(|l| l.contains("leave walkthroughs out")));
+        assert_eq!(only(Parts::ALL), None);
+        // A language chosen is asked for in the system prompt.
+        assert_eq!(system(None), SYSTEM);
+        assert!(system(Some("German")).ends_with(&clew_core::llm::reply_language_rule("German")));
     }
 
     /// An overview saved in the first shape — its prose alone — is known

@@ -1567,7 +1567,6 @@
  "Refreshing…": "새로 고치는 중…",
  "Regenerate": "다시 생성",
  "Regenerate overview": "개요 다시 생성",
- "Regenerate overview with AI (one AI call)": "AI로 개요를 다시 생성합니다(AI 호출 1회)",
  "Regenerate with AI (one AI call)": "AI로 다시 생성 (AI 호출 1회)",
  "Registers": "레지스터",
  "Regular expression": "정규식",
@@ -4148,11 +4147,6 @@
  "{packages}, {files}": "{packages}, {files}",
  "{files}, uses": "{files}, 사용",
  "uses": "사용",
- "Summary and walkthroughs": "요약과 코드 투어",
- "An AI model writes them. Add an API key to start.": "AI 모델이 작성합니다. 시작하려면 API 키를 추가하세요.",
- "An AI model writes them from the project's explanations. Run Explain All first.": "AI 모델이 프로젝트 설명을 바탕으로 작성합니다. 먼저 ‘모두 설명’을 실행하세요.",
- "These were made by an older version of Clew. Generate them again for the new layout.": "이전 버전의 Clew로 만든 내용입니다. 새 레이아웃으로 보려면 다시 생성하세요.",
- "An AI model writes them from the project's explanations.": "AI 모델이 프로젝트 설명을 바탕으로 작성합니다.",
  "Based on": "출처:",
  "Next:": "다음:",
  "Overview ready, but it couldn't be saved: {error}": "개요가 준비되었지만 저장하지 못했습니다: {error}",
@@ -4172,5 +4166,6 @@
  "Imports it in {n} places": "{n}곳에서 가져옴",
  "Only its tests and examples use it": "테스트와 예제에서만 사용",
  "Listed as a dependency": "의존성으로 등록됨",
- "Re-exports it": "다시 내보냄"
+ "Re-exports it": "다시 내보냄",
+ "Architecture regenerated": "아키텍처를 다시 생성했습니다"
 }

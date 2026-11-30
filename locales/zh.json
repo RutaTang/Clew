@@ -1567,7 +1567,6 @@
  "Refreshing…": "正在刷新…",
  "Regenerate": "重新生成",
  "Regenerate overview": "重新生成概览",
- "Regenerate overview with AI (one AI call)": "用 AI 重新生成概览（一次 AI 调用）",
  "Regenerate with AI (one AI call)": "用 AI 重新生成（一次 AI 调用）",
  "Registers": "寄存器",
  "Regular expression": "正则表达式",
@@ -4148,11 +4147,6 @@
  "{packages}, {files}": "{packages}，{files}",
  "{files}, uses": "{files}，使用",
  "uses": "使用",
- "Summary and walkthroughs": "概述与导览",
- "An AI model writes them. Add an API key to start.": "由 AI 模型撰写。添加 API 密钥即可开始。",
- "An AI model writes them from the project's explanations. Run Explain All first.": "由 AI 模型根据项目的解释撰写。请先运行“全部解释”。",
- "These were made by an older version of Clew. Generate them again for the new layout.": "这些内容由旧版 Clew 生成。重新生成即可使用新布局。",
- "An AI model writes them from the project's explanations.": "由 AI 模型根据项目的解释撰写。",
  "Based on": "依据",
  "Next:": "下一站：",
  "Overview ready, but it couldn't be saved: {error}": "概览已生成，但无法保存：{error}",
@@ -4172,5 +4166,6 @@
  "Imports it in {n} places": "在 {n} 处导入它",
  "Only its tests and examples use it": "只有它的测试和示例使用它",
  "Listed as a dependency": "列为依赖",
- "Re-exports it": "重新导出它"
+ "Re-exports it": "重新导出它",
+ "Architecture regenerated": "架构已重新生成"
 }

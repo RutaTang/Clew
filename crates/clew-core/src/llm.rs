@@ -1324,16 +1324,31 @@ fn in_reply_language(system: &str) -> std::borrow::Cow<'_, str> {
     with_reply_language(system, reply_language().as_deref())
 }
 
-/// [`in_reply_language`] for a given language.
+/// How the line that sets the reader's language begins: a system prompt
+/// that has one already chose its language itself.
+const REPLY_LANGUAGE_HEAD: &str = "Write all prose meant for the reader in ";
+
+/// The line that has a model write to the reader in `language` (its
+/// English name), everything the program reads back left as it is. A
+/// system prompt that ends with it is written in that language whatever
+/// the interface speaks: the reader chose it for this text.
+pub fn reply_language_rule(language: &str) -> String {
+    format!(
+        "{REPLY_LANGUAGE_HEAD}{language}, \
+         naturally, as a fluent native writer would. Keep code, identifiers, \
+         file paths, commands and anything quoted from the code exactly as \
+         they are, and keep any JSON keys and required formats unchanged."
+    )
+}
+
+/// [`in_reply_language`] for a given language: none added to a system
+/// prompt that sets its own ([`reply_language_rule`]).
 fn with_reply_language<'a>(system: &'a str, language: Option<&str>) -> std::borrow::Cow<'a, str> {
     match language {
-        None => std::borrow::Cow::Borrowed(system),
-        Some(language) => std::borrow::Cow::Owned(format!(
-            "{system}\n\nWrite all prose meant for the reader in {language}, \
-             naturally, as a fluent native writer would. Keep code, identifiers, \
-             file paths, commands and anything quoted from the code exactly as \
-             they are, and keep any JSON keys and required formats unchanged."
-        )),
+        Some(language) if !system.contains(REPLY_LANGUAGE_HEAD) => {
+            std::borrow::Cow::Owned(format!("{system}\n\n{}", reply_language_rule(language)))
+        }
+        _ => std::borrow::Cow::Borrowed(system),
     }
 }
 
@@ -2752,6 +2767,10 @@ mod tests {
         assert!(asked.starts_with("Explain.\n\n"), "{asked}");
         assert!(asked.contains("in Japanese"), "{asked}");
         assert!(asked.contains("JSON keys"), "{asked}");
+        // A text the reader asked for in another language keeps it.
+        let chosen = format!("Explain.\n\n{}", reply_language_rule("English"));
+        assert_eq!(with_reply_language(&chosen, Some("Japanese")), chosen);
+        assert!(!with_reply_language(&chosen, Some("Japanese")).contains("Japanese"));
     }
     // Read the WHOLE request before answering (see there for why).
     use crate::testutil::read_http_request as read_request;

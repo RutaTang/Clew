@@ -1228,8 +1228,17 @@ pub enum ContentMsg {
 pub enum OverviewMsg {
     /// Show the architecture overview "home" in the main area.
     Show,
-    /// Generate (or regenerate) the architecture overview.
+    /// Generate (or regenerate) the architecture overview: all of it, in
+    /// the language it was last written in.
     Generate,
+    /// Open or close the menu of what to regenerate.
+    RegenMenu(bool),
+    /// Tick or untick one of the parts the menu regenerates.
+    RegenPart(crate::app::state::RegenPart, bool),
+    /// Choose the language the menu writes in, by its English name.
+    RegenLanguage(String),
+    /// Regenerate what the menu has ticked, in the language it has chosen.
+    Regenerate,
     /// Show the code-statistics "home" in the main area (computes if stale).
     ShowStats,
     /// Recompute the code statistics regardless of freshness (the Refresh button).
@@ -3015,6 +3024,10 @@ impl OverviewMsg {
             }
             OverviewMsg::Show
             | OverviewMsg::Generate
+            | OverviewMsg::RegenMenu(_)
+            | OverviewMsg::RegenPart(..)
+            | OverviewMsg::RegenLanguage(_)
+            | OverviewMsg::Regenerate
             | OverviewMsg::ShowStats
             | OverviewMsg::RefreshStats
             | OverviewMsg::Close

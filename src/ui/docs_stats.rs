@@ -611,10 +611,12 @@ pub(crate) fn docs_page<'a>(page: &'a crate::DocPage) -> Element<'a, Message> {
 
 /// The Overview "home": the architecture diagram and, under it, the written
 /// overview — what the project does, why it exists, how it works, and
-/// walkthroughs of its code — or, in a card where it will be, what it is
-/// and the one step that gets there ([`overview_to_write`]). Writing it
-/// again is one icon beside the close button, as the chrome's actions are,
-/// turning while it writes: the page was replaced by a line of words.
+/// walkthroughs of its code. Regenerating it is one icon beside the close
+/// button, as the chrome's actions are, there whether or not it has been
+/// written and turning while it writes: it opens the menu of what to
+/// regenerate and the language to write in ([`regen_menu`]). No card where
+/// the words will be: a boxed note with a sparkle under the diagram read
+/// as an ad.
 pub(crate) fn overview_home(app: &App) -> Element<'_, Message> {
     let close = || Message::Overview(OverviewMsg::Close);
     let generated = app.proj.overview.content.is_some();
@@ -622,15 +624,7 @@ pub(crate) fn overview_home(app: &App) -> Element<'_, Message> {
 
     // Named by its tooltip; the height of the header's title line, so the
     // page below sits where it did.
-    let write = generated.then(|| {
-        super::toolbar::busy_action_tip(
-            Glyph::Refresh,
-            tr!("Regenerate overview"),
-            tr!("Regenerate overview with AI (one AI call)"),
-            Some(Message::Overview(OverviewMsg::Generate)),
-            generating,
-        )
-    });
+    let write = (!app.no_code()).then(|| regen_control(app, generated, generating));
     let header = row![
         text(tr!("Overview")).size(ts::HEADING).color(theme::fg()),
         space().width(Fill),
@@ -650,7 +644,7 @@ pub(crate) fn overview_home(app: &App) -> Element<'_, Message> {
             width,
             size.height,
         ));
-        items.extend(overview_written(app, generated, width));
+        items.extend(overview_written(app, generated));
         // The scrollbar's room kept at the right, as `width` keeps it: the
         // prose ran to the edge, under the bar.
         scrollable(
@@ -675,10 +669,138 @@ pub(crate) fn overview_home(app: &App) -> Element<'_, Message> {
         .into()
 }
 
+/// How wide the regenerate menu is.
+const REGEN_MENU_W: f32 = 248.0;
+
+/// The overview's regenerate icon, beside the close button, and the menu
+/// it opens: what to regenerate, and the language the words are written
+/// in. Turning, and closed, while it writes.
+fn regen_control(app: &App, generated: bool, generating: bool) -> Element<'_, Message> {
+    let open = app.proj.overview.regen.open && !generating;
+    let name = if generated {
+        tr!("Regenerate overview")
+    } else {
+        tr!("Generate overview")
+    };
+    let icon = super::toolbar::busy_action_tip(
+        Glyph::Refresh,
+        name,
+        name,
+        Some(Message::Overview(OverviewMsg::RegenMenu(!open))),
+        generating,
+    );
+    // Its right edge under the icon's: the page's edge is a step away.
+    super::dropdown::dropdown(
+        icon,
+        open.then(|| regen_menu(app)),
+        iced::Vector::new(24.0 - REGEN_MENU_W, 6.0),
+    )
+    .dismiss(Message::Overview(OverviewMsg::RegenMenu(false)))
+    .into()
+}
+
+/// The regenerate menu: the parts, each ticked or not, the language the
+/// written ones are in, and the button that does it — marked as spending
+/// an AI call where it does.
+fn regen_menu(app: &App) -> Element<'_, Message> {
+    use crate::app::state::RegenPart;
+    let regen = &app.proj.overview.regen;
+    let tick = |part: RegenPart, label: &'static str| -> Element<'_, Message> {
+        let on = regen.has(part);
+        let toggle = move |on: bool| Message::Overview(OverviewMsg::RegenPart(part, on));
+        super::heard::switch(label, on, toggle);
+        container(super::jump::mark(
+            iced::widget::checkbox(on)
+                .style(theme::check)
+                .label(label)
+                .on_toggle(toggle)
+                .text_size(ts::BASE)
+                .size(15)
+                .spacing(9)
+                .width(Fill),
+            toggle(!on),
+        ))
+        .padding([6, 10])
+        .width(Fill)
+        .into()
+    };
+    let chosen = app.regen_language();
+    let languages: Vec<WriteLanguage> = crate::overview::LANGUAGES
+        .iter()
+        .map(|&(own, english)| WriteLanguage { own, english })
+        .collect();
+    let selected = languages.iter().find(|l| l.english == chosen).copied();
+    let words = regen.summary || regen.walkthroughs;
+    let language = row![
+        text(tr!("Language"))
+            .size(ts::BASE)
+            .color(if words { theme::fg() } else { theme::dim() })
+            .width(Fill),
+        super::picker::picker(languages, selected, |l: WriteLanguage| {
+            Message::Overview(OverviewMsg::RegenLanguage(l.english.to_string()))
+        })
+        .label(tr!("Language"))
+        .text_size(ts::BASE)
+        .padding([4, 8]),
+    ]
+    .spacing(10)
+    .align_y(iced::Center);
+    let label = tr!("Regenerate");
+    let face: Element<'_, Message> = if words {
+        super::toolbar::ai_words_one_line(label, ts::BASE, theme::on_accent())
+    } else {
+        text(label)
+            .size(ts::BASE)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .into()
+    };
+    let go = button(face)
+        .style(theme::primary_button)
+        .padding([6, 14])
+        .on_press_maybe(
+            (words || regen.architecture)
+                .then(|| super::heard::said(label, Message::Overview(OverviewMsg::Regenerate))),
+        );
+    let menu = column![
+        tick(RegenPart::Architecture, tr!("Architecture")),
+        tick(RegenPart::Summary, tr!("Summary")),
+        tick(RegenPart::Walkthroughs, tr!("Walkthroughs")),
+        container(super::panes::hairline()).padding([4, 4]),
+        container(language).padding([4, 10]),
+        container(row![space().width(Fill), go]).padding(Padding {
+            top: 8.0,
+            right: 6.0,
+            bottom: 4.0,
+            left: 6.0,
+        }),
+    ]
+    .spacing(0)
+    .width(Fill);
+    container(iced::widget::opaque(menu))
+        .width(REGEN_MENU_W)
+        .padding(5)
+        .style(theme::modal_panel_rounded(11.0))
+        .into()
+}
+
+/// A language the overview can be written in, as its picker lists it: by
+/// its own name.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WriteLanguage {
+    own: &'static str,
+    english: &'static str,
+}
+
+impl std::fmt::Display for WriteLanguage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.own)
+    }
+}
+
 /// The overview's sections under its diagram, each under its heading as
-/// the diagram is: as written, or what it is and the one step that gets
-/// there.
-fn overview_written(app: &App, generated: bool, width: f32) -> Vec<Element<'_, Message>> {
+/// the diagram is: as written, or, while it is not, a plain line of where
+/// its writing is (being written, or why it could not be).
+fn overview_written(app: &App, generated: bool) -> Vec<Element<'_, Message>> {
     let mut items: Vec<Element<'_, Message>> = Vec::new();
     let heading = |words: &'static str| -> Element<'_, Message> {
         container(super::archview::section_heading(words))
@@ -691,22 +813,30 @@ fn overview_written(app: &App, generated: bool, width: f32) -> Vec<Element<'_, M
             .into()
     };
     if let (true, Some(overview)) = (generated, app.proj.overview.content.as_deref()) {
+        // A part never written (its walkthroughs alone were asked for) is
+        // not a heading over nothing.
         let prose = &app.proj.overview.prose;
-        items.push(heading(tr!("What it does")));
-        items.extend(render_prepared(app, &prose.what));
-        items.push(heading(tr!("Why it exists")));
-        items.extend(render_prepared(app, &prose.why));
-        if !overview.why_from.is_empty() {
-            items.push(sources_line(&overview.why_from));
+        if !overview.what.trim().is_empty() {
+            items.push(heading(tr!("What it does")));
+            items.extend(render_prepared(app, &prose.what));
         }
-        items.push(heading(tr!("How it works")));
-        items.extend(render_prepared(app, &prose.how));
-        if !overview.flow.is_empty() {
-            items.push(flow_line(&overview.flow));
+        if !overview.why.trim().is_empty() {
+            items.push(heading(tr!("Why it exists")));
+            items.extend(render_prepared(app, &prose.why));
+            if !overview.why_from.is_empty() {
+                items.push(sources_line(&overview.why_from));
+            }
+        }
+        if !overview.how.trim().is_empty() {
+            items.push(heading(tr!("How it works")));
+            items.extend(render_prepared(app, &prose.how));
+            if !overview.flow.is_empty() {
+                items.push(flow_line(&overview.flow));
+            }
         }
         if !overview.walkthroughs.is_empty() {
             items.push(heading(tr!("Walkthroughs")));
-            items.extend(walkthroughs(&overview.walkthroughs, width));
+            items.extend(walkthroughs(&overview.walkthroughs));
         }
     } else if app.no_code() {
         // No code: nothing to explain — Explain All here said there was
@@ -722,10 +852,40 @@ fn overview_written(app: &App, generated: bool, width: f32) -> Vec<Element<'_, M
                 Message::Project(ProjectMsg::OpenFolderPressed),
             )),
         ));
-    } else {
-        items.push(overview_to_write(app));
+    } else if let Some(line) = overview_status(app) {
+        items.push(line);
     }
     items
+}
+
+/// Where the written overview is while it is not on the page: being
+/// written, or why it could not be, in one plain line where it will be.
+/// Nothing while it was never asked for: the header's icon writes it.
+fn overview_status(app: &App) -> Option<Element<'_, Message>> {
+    let overview = &app.proj.overview;
+    let (says, color) = if overview.generating {
+        (tr!("Generating overview…").to_string(), theme::dim())
+    } else if let Some(reason) = &overview.failed {
+        (
+            tr!("Could not generate the overview: {error}", error = reason),
+            theme::danger(),
+        )
+    } else {
+        return None;
+    };
+    Some(
+        container(
+            text(says)
+                .size(ts::BODY)
+                .color(color)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        )
+        .padding(Padding {
+            top: 18.0,
+            ..Padding::ZERO
+        })
+        .into(),
+    )
 }
 
 /// Where the why was read: its documents, each opening where it is.
@@ -777,36 +937,17 @@ fn flow_line(flow: &[String]) -> Element<'_, Message> {
     .into()
 }
 
-/// The walkthroughs: the main one across the page, then the features' —
-/// side by side where the page is wide — each a graph of its stops, and
-/// how the lines read under them.
-fn walkthroughs(
-    walks: &[crate::walkthrough::Walkthrough],
-    width: f32,
-) -> Vec<Element<'_, Message>> {
+/// The walkthroughs, one to a row across the page, each a graph of its
+/// stops: two side by side squeezed their stops' words and set the eye
+/// zigzagging between them.
+fn walkthroughs(walks: &[crate::walkthrough::Walkthrough]) -> Vec<Element<'_, Message>> {
     let mut items: Vec<Element<'_, Message>> = Vec::new();
-    let mut rest = walks.iter();
-    if let Some(main) = rest.next() {
-        items.push(walkthrough_block(main));
-    }
-    let features: Vec<&crate::walkthrough::Walkthrough> = rest.collect();
-    // Side by side where two have room for their words.
-    let across = if width >= 980.0 { 2 } else { 1 };
-    for pair in features.chunks(across) {
-        let mut line = row![].spacing(40);
-        for wt in pair {
-            line = line.push(container(walkthrough_block(wt)).width(Fill));
-        }
-        if pair.len() < across {
-            line = line.push(space().width(Fill));
-        }
+    for (k, wt) in walks.iter().enumerate() {
         items.push(
-            container(line)
+            container(walkthrough_block(wt))
                 .padding(Padding {
-                    top: 14.0,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: 0.0,
+                    top: if k == 0 { 0.0 } else { 14.0 },
+                    ..Padding::ZERO
                 })
                 .into(),
         );
@@ -858,99 +999,6 @@ fn walkthrough_block(wt: &crate::walkthrough::Walkthrough) -> Element<'_, Messag
                 ..Padding::ZERO
             }),
         )
-        .into()
-}
-
-/// Where the written overview will be, while it is not: what it is, and
-/// the one step that gets there — a key, Explain All, writing it, or
-/// writing it again after a failure — in a card under the map, as the
-/// map's own place is. A sentence and a filled button floated alone under
-/// the map read as stray, the button the loudest thing on the page; and
-/// writing it was an icon in the header the reader had to find.
-fn overview_to_write(app: &App) -> Element<'_, Message> {
-    let overview = &app.proj.overview;
-    let step = |label: &'static str, msg: Message, ai: bool| -> Element<'_, Message> {
-        // What spends AI calls is marked so, as everywhere.
-        let face: Element<'_, Message> = if ai {
-            super::toolbar::ai_words_one_line(label, ts::BODY, theme::fg())
-        } else {
-            text(label)
-                .size(ts::BODY)
-                .wrapping(iced::widget::text::Wrapping::None)
-                .into()
-        };
-        button(face)
-            .style(theme::secondary_button)
-            .padding([6, 14])
-            .on_press(super::heard::said(label, msg))
-            .into()
-    };
-    let generate = || Message::Overview(OverviewMsg::Generate);
-    let (says, action): (String, Option<Element<'_, Message>>) = if overview.generating {
-        (tr!("Generating overview…").to_string(), None)
-    } else if !app.llm_available {
-        (
-            tr!("An AI model writes them. Add an API key to start.").to_string(),
-            Some(step(
-                tr!("Add an API Key…"),
-                Message::Settings(SettingsMsg::OpenAt(crate::SettingsPage::LanguageModel)),
-                false,
-            )),
-        )
-    } else if app.proj.explain.cache.is_empty() {
-        (
-            tr!("An AI model writes them from the project's explanations. Run Explain All first.")
-                .to_string(),
-            Some(step(
-                tr!("Explain All…"),
-                super::toolbar::explain_all_message(app),
-                true,
-            )),
-        )
-    } else if let Some(reason) = &overview.failed {
-        (
-            tr!("Could not generate the overview: {error}", error = reason),
-            Some(step(tr!("Try again"), generate(), true)),
-        )
-    } else if overview.outdated {
-        (
-            tr!(
-                "These were made by an older version of Clew. Generate them again for the new layout."
-            )
-            .to_string(),
-            Some(step(tr!("Generate overview"), generate(), true)),
-        )
-    } else {
-        (
-            tr!("An AI model writes them from the project's explanations.").to_string(),
-            Some(step(tr!("Generate overview"), generate(), true)),
-        )
-    };
-    let icon = if overview.generating {
-        super::meter::spinning(Glyph::Sparkle, theme::accent(), 16.0)
-    } else {
-        glyph::icon(Glyph::Sparkle, theme::accent(), 16.0)
-    };
-    let words = column![
-        text(tr!("Summary and walkthroughs"))
-            .size(ts::BODY)
-            .font(crate::fonts::UI_MEDIUM)
-            .color(theme::fg()),
-        text(says)
-            .size(ts::BODY)
-            .color(theme::dim())
-            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-    ]
-    .spacing(3)
-    .width(Fill);
-    let mut line = row![icon, words].spacing(12).align_y(iced::Center);
-    if let Some(action) = action {
-        line = line.push(action);
-    }
-    container(line)
-        .padding([14, 16])
-        .width(Fill)
-        .style(theme::form_card)
         .into()
 }
 
