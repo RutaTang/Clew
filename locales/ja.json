@@ -4141,5 +4141,8 @@
  "implements": "実装",
  "each type and an arrow to each type class it has an instance of, from given and implicit definitions and derives clauses": "各型と、それがインスタンスを持つ各型クラスへの矢印（given と implicit の定義、derives 節から）",
  "Behaviours": "ビヘイビア",
- "each behaviour (a module of callbacks, or one a -behaviour names) and an arrow to each module that adopts it": "各ビヘイビア（コールバックを持つモジュール、または -behaviour が指定するもの）と、それを採用する各モジュールへの矢印"
+ "each behaviour (a module of callbacks, or one a -behaviour names) and an arrow to each module that adopts it": "各ビヘイビア（コールバックを持つモジュール、または -behaviour が指定するもの）と、それを採用する各モジュールへの矢印",
+ "Fit the diagram": "図を画面に合わせる",
+ "Drag the diagram to move it; scroll with ⌘ held to zoom.": "図をドラッグすると移動し、⌘ を押しながらスクロールすると拡大・縮小します。",
+ "Drag the diagram to move it; scroll with Ctrl held to zoom.": "図をドラッグすると移動し、Ctrl を押しながらスクロールすると拡大・縮小します。"
 }

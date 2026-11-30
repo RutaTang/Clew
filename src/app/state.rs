@@ -608,6 +608,8 @@ pub struct OverviewState {
     /// The revision of `architecture` (`ui::next_layout_rev`), bumped where
     /// it is read: what tells the diagram's layout and hover it is stale.
     pub arch_rev: u64,
+    /// How far the architecture diagram is zoomed.
+    pub arch_zoom: ArchZoom,
     /// The overview prepared for display (markdown + math/mermaid SVG segments).
     pub prepared: Vec<PreparedSeg>,
     /// True while the overview is being generated.
@@ -626,6 +628,26 @@ pub struct OverviewState {
     /// Mints generation requests; `OverviewMsg::Done` carries the value its request
     /// was minted with and only the newest may land or clear `generating`.
     pub seq: u64,
+}
+
+/// How far the overview's architecture diagram is zoomed: 1 is the size it
+/// is laid out to the page at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArchZoom {
+    pub zoom: f32,
+    /// The point on the diagram's frame the last zoom was about, kept where
+    /// it was: the pointer's, for the wheel; `None`, the frame's middle,
+    /// for the buttons and the keys.
+    pub about: Option<iced::Point>,
+}
+
+impl Default for ArchZoom {
+    fn default() -> Self {
+        ArchZoom {
+            zoom: 1.0,
+            about: None,
+        }
+    }
 }
 
 /// The Stats "home": the per-language code statistics and its freshness.

@@ -4141,5 +4141,8 @@
  "implements": "implémente",
  "each type and an arrow to each type class it has an instance of, from given and implicit definitions and derives clauses": "chaque type et une flèche vers chaque classe de types dont il a une instance, d'après les définitions given et implicit et les clauses derives",
  "Behaviours": "Behaviours",
- "each behaviour (a module of callbacks, or one a -behaviour names) and an arrow to each module that adopts it": "chaque behaviour (un module de callbacks, ou celui que nomme un -behaviour) et une flèche vers chaque module qui l'adopte"
+ "each behaviour (a module of callbacks, or one a -behaviour names) and an arrow to each module that adopts it": "chaque behaviour (un module de callbacks, ou celui que nomme un -behaviour) et une flèche vers chaque module qui l'adopte",
+ "Fit the diagram": "Recadrer le schéma",
+ "Drag the diagram to move it; scroll with ⌘ held to zoom.": "Faites glisser le schéma pour le déplacer ; faites défiler en maintenant ⌘ pour zoomer.",
+ "Drag the diagram to move it; scroll with Ctrl held to zoom.": "Faites glisser le schéma pour le déplacer ; faites défiler en maintenant Ctrl pour zoomer."
 }

@@ -113,6 +113,30 @@ impl App {
         }
     }
 
+    /// Zoom the architecture diagram to `zoom`, within its bounds, about the
+    /// point `about` on its frame (`None`: its middle).
+    pub(crate) fn zoom_architecture(&mut self, zoom: f32, about: Option<iced::Point>) {
+        if !zoom.is_finite() {
+            return;
+        }
+        self.proj.overview.arch_zoom = crate::app::state::ArchZoom {
+            zoom: zoom.clamp(ui::ARCH_MIN_ZOOM, ui::ARCH_MAX_ZOOM),
+            about,
+        };
+    }
+
+    /// Whether the zoom keys zoom the architecture diagram: the overview is
+    /// shown, with a diagram on it.
+    pub(crate) fn zooms_architecture(&self) -> bool {
+        self.proj.overview.showing
+            && self
+                .proj
+                .overview
+                .architecture
+                .as_ref()
+                .is_some_and(|a| !a.components.is_empty())
+    }
+
     /// Read the overview's architecture.
     pub(crate) fn set_architecture(&mut self) {
         self.proj.overview.architecture = self.compute_architecture().map(Arc::new);
@@ -475,6 +499,15 @@ impl App {
                 self.proj.overview.showing = false;
                 self.proj.stats.showing = false;
                 self.proj.weak.showing = false;
+                Task::none()
+            }
+            OverviewMsg::ArchZoom { zoom, about } => {
+                self.zoom_architecture(zoom, about);
+                Task::none()
+            }
+            OverviewMsg::ArchZoomBy { factor, about } => {
+                let zoom = self.proj.overview.arch_zoom.zoom * factor;
+                self.zoom_architecture(zoom, about);
                 Task::none()
             }
             OverviewMsg::StatsDone { rev, report, .. } => self.on_stats_done(rev, report),

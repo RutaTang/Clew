@@ -3,15 +3,18 @@
 //! built on — in rows from what runs at the top to what everything rests
 //! on at the bottom, arrows from each to what it uses, and what is around
 //! the code (tests, examples, docs) in a row at the foot. A card or a part
-//! of one opens where it starts. Laid out to the page's width, as tall as
-//! it needs: the page scrolls, the diagram does not.
+//! of one opens where it starts. Laid out to the page's width, in a frame
+//! as tall as the diagram, up to the page's height: dragged, it moves; the
+//! wheel moves it while there is more of it that way, then the page; with
+//! Ctrl (⌘) held, the wheel zooms it about the pointer, as the buttons over
+//! it and the zoom keys do about its middle.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use iced::widget::canvas::{self, Frame, LineCap, LineDash, Path as Shape, Stroke, Text};
-use iced::{Color, Point, Rectangle, Size};
+use iced::{Color, Point, Rectangle, Size, Vector};
 
 use super::*;
 use crate::architecture::{self, Architecture, Kind, Tier};
@@ -39,6 +42,44 @@ const ABOUT_LINES: usize = 3;
 const CHIP_ROWS: usize = 2;
 /// Above the row of what is around the code: its label.
 const FOOT_LABEL_H: f32 = 26.0;
+/// The room between the diagram and its frame.
+const INSET: f32 = 14.0;
+/// The frame's line.
+const BORDER: f32 = 1.0;
+/// The least a frame is tall, a diagram that small aside: one zoomed far
+/// out is not a sliver.
+const MIN_FRAME_H: f32 = 220.0;
+/// Over the frame: the section's title and the zoom's buttons, and the
+/// room under them.
+const HEAD_ROOM: f32 = 44.0;
+/// How far a press may move and still be a click.
+const CLICK_SLOP: f32 = 4.0;
+/// The least and the most the diagram is zoomed to.
+pub(crate) const MIN_ZOOM: f32 = 0.1;
+pub(crate) const MAX_ZOOM: f32 = 3.0;
+/// The zooms the buttons and the keys step through.
+const ZOOM_STEPS: [f32; 15] = [
+    0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
+];
+
+/// The next of [`ZOOM_STEPS`] past `zoom`, in (`up`) or out — one between
+/// two steps goes to the nearer of them that way.
+pub(crate) fn zoom_step(zoom: f32, up: bool) -> f32 {
+    if up {
+        ZOOM_STEPS
+            .iter()
+            .copied()
+            .find(|&z| z > zoom * 1.001)
+            .unwrap_or(MAX_ZOOM)
+    } else {
+        ZOOM_STEPS
+            .iter()
+            .rev()
+            .copied()
+            .find(|&z| z < zoom * 0.999)
+            .unwrap_or(MIN_ZOOM)
+    }
+}
 
 /// The colour of a kind of part: one of the theme's own — its accent, or
 /// one of the colours its code is written in, tuned to sit together on its
@@ -520,15 +561,42 @@ impl Hit {
 #[derive(Debug, Default)]
 pub(crate) struct ArchState {
     hover: Option<Hit>,
+    /// Where the pointer is on the frame, for the tip.
     pointer: Option<Point>,
     rev: u64,
+    /// Whether `zoom`, `pan` and `size` are the diagram's as last drawn:
+    /// at first it shows its top, centred across.
+    ready: bool,
+    /// The zoom the diagram was last drawn at.
+    zoom: f32,
+    /// Where the diagram's corner is on the frame.
+    pan: Vector,
+    /// The frame's size, as last drawn.
+    size: Size,
+    press: Option<Press>,
+    /// The diagram is being dragged: the press moved past a click.
+    dragging: bool,
+    modifiers: iced::keyboard::Modifiers,
 }
 
-/// The canvas: the architecture, as [`place`] lays it out.
+/// A press on the diagram: where, on what, and how far it has moved since.
+#[derive(Debug, Clone, Copy)]
+struct Press {
+    at: Point,
+    hit: Option<Hit>,
+    last: Point,
+    travel: f32,
+}
+
+/// The canvas: the architecture, as [`place`] lays it out, at `zoom`.
 pub(crate) struct ArchCanvas<'a> {
     pub arch: &'a Architecture,
     pub placed: Rc<Placed>,
     pub rev: u64,
+    pub zoom: f32,
+    /// The point on the frame the last zoom was about, kept where it was:
+    /// the pointer's; `None`, the frame's middle (the buttons, the keys).
+    pub about: Option<Point>,
 }
 
 /// A chip's place on the canvas.
@@ -548,7 +616,70 @@ fn chips_top(card: &Card) -> f32 {
     y + 10.0
 }
 
+/// The diagram's size at zoom 1: as laid out, and the room round it.
+fn content_size(placed: &Placed) -> Size {
+    Size::new(placed.width + 2.0 * INSET, placed.height + 2.0 * INSET)
+}
+
+/// `pan` kept to where the diagram is seen in a frame of `size`: one
+/// smaller than the frame across (or down) is centred in it; one larger
+/// cannot be moved past its edges, to show nothing.
+fn kept(pan: Vector, content: Size, zoom: f32, size: Size) -> Vector {
+    let axis = |at: f32, content: f32, room: f32| {
+        if content <= room {
+            (room - content) / 2.0
+        } else {
+            at.clamp(room - content, 0.0)
+        }
+    };
+    Vector::new(
+        axis(pan.x, content.width * zoom, size.width),
+        axis(pan.y, content.height * zoom, size.height),
+    )
+}
+
 impl ArchCanvas<'_> {
+    fn content(&self) -> Size {
+        content_size(&self.placed)
+    }
+
+    /// Whether there is more of the diagram than its frame shows.
+    fn movable(&self, size: Size) -> bool {
+        let c = self.content();
+        c.width * self.zoom > size.width + 0.5 || c.height * self.zoom > size.height + 0.5
+    }
+
+    /// Where the diagram's corner is drawn in a frame of `size`: where the
+    /// state has it — zoomed since, about the point asked, else the
+    /// frame's middle — kept to where the diagram is seen.
+    fn pan(&self, state: &ArchState, size: Size) -> Vector {
+        let zoom = self.zoom;
+        let content = self.content();
+        let pan = if !state.ready {
+            Vector::new((size.width - content.width * zoom) / 2.0, 0.0)
+        } else if state.zoom != zoom && state.zoom > 0.0 {
+            let middle = |s: Size| Point::new(s.width / 2.0, s.height / 2.0);
+            let (from, to) = match self.about {
+                Some(at) => (at, at),
+                None => (middle(state.size), middle(size)),
+            };
+            let x = (from.x - state.pan.x) / state.zoom;
+            let y = (from.y - state.pan.y) / state.zoom;
+            Vector::new(to.x - x * zoom, to.y - y * zoom)
+        } else {
+            state.pan
+        };
+        kept(pan, content, zoom, size)
+    }
+
+    /// What is under `at` on the frame, the diagram's corner at `pan`.
+    fn hit_at(&self, pan: Vector, at: Point) -> Option<Hit> {
+        self.hit(Point::new(
+            (at.x - pan.x) / self.zoom - INSET,
+            (at.y - pan.y) / self.zoom - INSET,
+        ))
+    }
+
     fn hit(&self, at: Point) -> Option<Hit> {
         for (i, card) in self.placed.cards.iter().enumerate() {
             if !card.rect.contains(at) {
@@ -594,16 +725,106 @@ impl canvas::Program<Message> for ArchCanvas<'_> {
         use iced::mouse;
         use iced::widget::canvas::Action;
         if state.rev != self.rev {
-            *state = ArchState {
-                rev: self.rev,
-                ..ArchState::default()
-            };
+            // The architecture read anew: what was under the pointer may
+            // be another card; where the diagram was moved to is kept.
+            state.rev = self.rev;
+            state.hover = None;
+            state.press = None;
+            state.dragging = false;
         }
-        match event {
+        // The zoom asked for, and the frame's size, taken up.
+        let size = bounds.size();
+        let pan = self.pan(state, size);
+        let zoomed = state.ready && state.zoom != self.zoom;
+        let moved = !state.ready || zoomed || pan != state.pan || state.size != size;
+        state.pan = pan;
+        state.zoom = self.zoom;
+        state.size = size;
+        state.ready = true;
+        if zoomed && !state.dragging {
+            state.hover = state.pointer.and_then(|at| self.hit_at(pan, at));
+        }
+        let action = match event {
+            iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m)) => {
+                state.modifiers = *m;
+                None
+            }
+            iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                let at = cursor.position_in(bounds)?;
+                if state.modifiers.command() || state.modifiers.control() {
+                    // Zoomed about the pointer, as a map is.
+                    let steps = match delta {
+                        mouse::ScrollDelta::Lines { y, .. } => *y,
+                        mouse::ScrollDelta::Pixels { y, .. } => *y / 50.0,
+                    };
+                    let factor = 1.1f32.powf(steps.clamp(-3.0, 3.0));
+                    return Some(
+                        Action::publish(Message::Overview(OverviewMsg::ArchZoomBy {
+                            factor,
+                            about: Some(at),
+                        }))
+                        .and_capture(),
+                    );
+                }
+                // The wheel moves the diagram while there is more of it
+                // that way, then the page, as a scrolled box in a page does.
+                let shift = state.modifiers.shift();
+                let step = match *delta {
+                    mouse::ScrollDelta::Lines { x, y } => {
+                        // macOS turns a wheel held with Shift itself.
+                        let (x, y) = if cfg!(target_os = "macos") && shift {
+                            (y, x)
+                        } else {
+                            (x, y)
+                        };
+                        let (x, y) = if shift { (y, x) } else { (x, y) };
+                        Vector::new(x * 60.0, y * 60.0)
+                    }
+                    mouse::ScrollDelta::Pixels { x, y } => Vector::new(x, y),
+                };
+                let next = kept(state.pan + step, self.content(), self.zoom, size);
+                let by = next - state.pan;
+                if by.x.abs() < 0.01 && by.y.abs() < 0.01 {
+                    return None;
+                }
+                state.pan = next;
+                state.hover = self.hit_at(next, at);
+                Some(Action::request_redraw().and_capture())
+            }
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let at = cursor.position_in(bounds)?;
+                state.press = Some(Press {
+                    at,
+                    hit: self.hit_at(state.pan, at),
+                    last: at,
+                    travel: 0.0,
+                });
+                state.dragging = false;
+                Some(Action::capture())
+            }
             iced::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let at = cursor.position_in(bounds);
                 state.pointer = at;
-                let hover = at.and_then(|at| self.hit(at));
+                if let Some(press) = state.press.as_mut() {
+                    let now = cursor
+                        .position()
+                        .map(|p| Point::new(p.x - bounds.x, p.y - bounds.y))
+                        .unwrap_or(press.last);
+                    let step = now - press.last;
+                    press.travel += step.x.hypot(step.y);
+                    press.last = now;
+                    if press.travel < CLICK_SLOP || !self.movable(size) {
+                        return None;
+                    }
+                    // Past a click: the diagram follows the pointer, from
+                    // where it was pressed.
+                    let by = if state.dragging { step } else { now - press.at };
+                    state.dragging = true;
+                    state.hover = None;
+                    state.pan = kept(state.pan + by, self.content(), self.zoom, size);
+                    return Some(Action::request_redraw().and_capture());
+                }
+                let hover = at.and_then(|at| self.hit_at(state.pan, at));
                 let changed = hover != state.hover;
                 state.hover = hover;
                 (changed || hover.is_some()).then(Action::request_redraw)
@@ -612,15 +833,35 @@ impl canvas::Program<Message> for ArchCanvas<'_> {
                 state.pointer = None;
                 state.hover.take().is_some().then(Action::request_redraw)
             }
-            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let at = cursor.position_in(bounds)?;
-                let rel = self.hit(at).and_then(|hit| self.target(hit))?;
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                let press = state.press.take()?;
+                if state.dragging {
+                    state.dragging = false;
+                    state.hover = state.pointer.and_then(|at| self.hit_at(state.pan, at));
+                    return Some(Action::request_redraw().and_capture());
+                }
+                if press.travel >= CLICK_SLOP {
+                    return None;
+                }
+                // A click opens what it was pressed and let go on.
+                let hit = press.hit?;
+                let over = cursor
+                    .position_in(bounds)
+                    .and_then(|at| self.hit_at(state.pan, at));
+                if over != Some(hit) {
+                    return None;
+                }
+                let rel = self.target(hit)?;
                 Some(
                     Action::publish(Message::Editor(EditorMsg::OpenRel { rel, line: None }))
                         .and_capture(),
                 )
             }
             _ => None,
+        };
+        match action {
+            Some(a) => Some(a),
+            None => moved.then(Action::request_redraw),
         }
     }
 
@@ -632,86 +873,69 @@ impl canvas::Program<Message> for ArchCanvas<'_> {
         bounds: Rectangle,
         _cursor: iced::advanced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
+        let size = bounds.size();
+        let pan = self.pan(state, size);
         let placed = &self.placed;
         let lit = state.hover.map(Hit::card);
-        // The tip, placed first: the cards' words under it are left out — a
-        // canvas draws all its words over all its shapes, and they showed
-        // through.
-        let tip = match (state.hover, state.pointer) {
-            (Some(hit), Some(at)) => tip(self.arch, placed, hit, at, bounds.size()),
-            _ => None,
-        };
-        COVERED.with(|c| *c.borrow_mut() = tip.as_ref().map(|(r, _)| *r));
-        if let Some(y) = placed.foot {
-            draw_foot(&mut frame, y, placed.width);
+        let mut frame = Frame::new(renderer, size);
+        frame.with_save(|frame| {
+            frame.translate(pan);
+            frame.scale(self.zoom);
+            frame.translate(Vector::new(INSET, INSET));
+            if let Some(y) = placed.foot {
+                draw_foot(frame, y, placed.width);
+            }
+            draw_links(frame, self.arch, placed, lit);
+            for (i, card) in placed.cards.iter().enumerate() {
+                let c = &self.arch.components[i];
+                let near = lit.is_some_and(|l| {
+                    l == i
+                        || self
+                            .arch
+                            .links
+                            .iter()
+                            .any(|k| (k.from == l && k.to == i) || (k.to == l && k.from == i))
+                });
+                let dim = lit.is_some() && !near;
+                let chip_hover = match state.hover {
+                    Some(Hit::Chip(h, k)) if h == i => Some(k),
+                    _ => None,
+                };
+                draw_card(frame, c, card, lit == Some(i), dim, chip_hover);
+            }
+        });
+        // The tip by the pointer, at its own size whatever the zoom, in a
+        // layer over the diagram's (`Layered`): it covers the words under
+        // it, and leaves those beside it be.
+        let mut over = Frame::new(renderer, size);
+        if !state.dragging
+            && let (Some(hit), Some(at)) = (state.hover, state.pointer)
+            && let Some((at, lines)) = tip(self.arch, placed, hit, at, size)
+        {
+            draw_tip(&mut over, at, &lines);
         }
-        draw_links(&mut frame, self.arch, placed, lit);
-        for (i, card) in placed.cards.iter().enumerate() {
-            let c = &self.arch.components[i];
-            let near = lit.is_some_and(|l| {
-                l == i
-                    || self
-                        .arch
-                        .links
-                        .iter()
-                        .any(|k| (k.from == l && k.to == i) || (k.to == l && k.from == i))
-            });
-            let dim = lit.is_some() && !near;
-            let chip_hover = match state.hover {
-                Some(Hit::Chip(h, k)) if h == i => Some(k),
-                _ => None,
-            };
-            draw_card(&mut frame, c, card, lit == Some(i), dim, chip_hover);
-        }
-        if let Some((at, lines)) = &tip {
-            draw_tip(&mut frame, *at, lines);
-        }
-        COVERED.with(|c| *c.borrow_mut() = None);
-        vec![frame.into_geometry()]
+        vec![frame.into_geometry(), over.into_geometry()]
     }
 
     fn mouse_interaction(
         &self,
         state: &ArchState,
-        _bounds: Rectangle,
-        _cursor: iced::advanced::mouse::Cursor,
+        bounds: Rectangle,
+        cursor: iced::advanced::mouse::Cursor,
     ) -> iced::advanced::mouse::Interaction {
+        use iced::advanced::mouse::Interaction;
+        if state.dragging {
+            return Interaction::Grabbing;
+        }
         match state.hover {
-            Some(hit) if self.target(hit).is_some() => iced::advanced::mouse::Interaction::Pointer,
-            _ => iced::advanced::mouse::Interaction::default(),
+            Some(hit) if self.target(hit).is_some() => Interaction::Pointer,
+            _ if cursor.is_over(bounds) && self.movable(bounds.size()) => Interaction::Grab,
+            _ => Interaction::default(),
         }
     }
-}
-
-thread_local! {
-    /// Where the tip is, while a frame is drawn: no card's words there.
-    static COVERED: RefCell<Option<Rectangle>> = const { RefCell::new(None) };
 }
 
 fn text(frame: &mut Frame, content: String, at: Point, size: f32, font: iced::Font, color: Color) {
-    if let Some(tip) = COVERED.with(|c| *c.borrow()) {
-        let w = super::steady::width_of(&content, size, font);
-        let area = Rectangle::new(
-            Point::new(at.x, at.y - size * 0.7),
-            Size::new(w, size * 1.4),
-        );
-        if tip.intersects(&area) {
-            return;
-        }
-    }
-    text_on_top(frame, content, at, size, font, color);
-}
-
-/// Words drawn whatever is under them: the tip's own.
-fn text_on_top(
-    frame: &mut Frame,
-    content: String,
-    at: Point,
-    size: f32,
-    font: iced::Font,
-    color: Color,
-) {
     frame.fill_text(Text {
         content,
         position: at,
@@ -1367,7 +1591,7 @@ fn draw_tip(frame: &mut Frame, at: Rectangle, shown: &[(String, bool)]) {
         } else {
             (crate::fonts::UI, theme::fg_muted())
         };
-        text_on_top(
+        text(
             frame,
             line.clone(),
             Point::new(x + 10.0, y + 6.0 + 17.0 * (k as f32 + 0.5)),
@@ -1382,25 +1606,154 @@ fn base_name(rel: &str) -> &str {
     rel.rsplit_once('/').map_or(rel, |(_, name)| name)
 }
 
+/// The zoom that shows all of a diagram of `content` size in a frame at
+/// most `room` big — at most its own size: it was laid out to be read at it.
+fn fit_zoom(content: Size, room: Size) -> f32 {
+    (room.width / content.width.max(1.0))
+        .min(room.height / content.height.max(1.0))
+        .clamp(MIN_ZOOM, 1.0)
+}
+
+/// The frame's height, inside its line, for a diagram of `content` size at
+/// `zoom`: as tall as the diagram, at most `most`, and not much less than
+/// it is at its own size.
+fn frame_height(content: Size, zoom: f32, most: f32) -> f32 {
+    let floor = content.height.min(MIN_FRAME_H);
+    (content.height * zoom).max(floor).min(most.max(floor))
+}
+
 /// The overview's architecture: its title, with how to read it behind an ⓘ
-/// beside it, and the diagram, `width` wide — or nothing, with no source to
-/// draw.
-pub(crate) fn architecture_section(app: &App, width: f32) -> Option<Element<'_, Message>> {
+/// beside it and the zoom's buttons at its end, and the diagram in a frame
+/// `width` wide, at most as tall as a page `height` tall shows — or
+/// nothing, with no source to draw.
+pub(crate) fn architecture_section(
+    app: &App,
+    width: f32,
+    height: f32,
+) -> Option<Element<'_, Message>> {
     let arch = app.proj.overview.architecture.as_ref()?;
     if arch.components.is_empty() {
         return None;
     }
     let rev = app.proj.overview.arch_rev;
-    let placed = placed(arch, rev, width);
-    let how = match arch.basis {
+    let inner = (width - 2.0 * BORDER).max(0.0);
+    let placed = placed(arch, rev, (inner - 2.0 * INSET).max(0.0));
+    let content = content_size(&placed);
+    let zoom = app.proj.overview.arch_zoom.zoom;
+    let most = (height - HEAD_ROOM - 2.0 * BORDER).max(MIN_FRAME_H);
+    let frame_h = frame_height(content, zoom, most);
+    let fit = fit_zoom(content, Size::new(inner, most));
+    let mut how = match arch.basis {
         architecture::Basis::Packages => {
             tr!("Each box is one of the project's packages; an arrow points to what it uses.")
         }
         architecture::Basis::Folders => {
             tr!("Each box is a part of the project's source; an arrow points to what it uses.")
         }
+    }
+    .to_string();
+    how.push(' ');
+    how.push_str(if cfg!(target_os = "macos") {
+        tr!("Drag the diagram to move it; scroll with ⌘ held to zoom.")
+    } else {
+        tr!("Drag the diagram to move it; scroll with Ctrl held to zoom.")
+    });
+    let to = |z: f32| {
+        Message::Overview(OverviewMsg::ArchZoom {
+            zoom: z,
+            about: None,
+        })
     };
-    let height = placed.height;
+    let keys = |action| Some(app.keymap.chord(action).caps());
+    // Each a quiet icon named by its tip, as the map's controls are; one
+    // that would do nothing is drawn faint, and does nothing.
+    let icon = |g: Glyph, tip: &'static str, msg: Option<Message>, chord: Option<String>| {
+        let ink = if msg.is_some() {
+            theme::fg_muted()
+        } else {
+            theme::dim()
+        };
+        super::chrome_tip(
+            button(container(glyph::icon(g, ink, 15.0)).center(Fill))
+                .style(theme::icon_button(false))
+                .padding(0)
+                .width(24)
+                .height(24)
+                .on_press_maybe(msg.map(|m| super::heard::said(tip, m))),
+            tip,
+            chord,
+        )
+    };
+    let near = |a: f32, b: f32| (a - b).abs() < 0.005;
+    let percent = tr!("{percent}%", percent = (zoom * 100.0).round() as u32);
+    // As wide at every zoom: the buttons beside it stay where they are.
+    let actual = super::chrome_tip(
+        button(
+            iced::widget::text(percent)
+                .size(ts::SMALL)
+                .color(theme::fg_muted())
+                .width(Fill)
+                .height(Fill)
+                .align_x(iced::Center)
+                .align_y(iced::Center),
+        )
+        .style(theme::icon_button(false))
+        .padding([0, 2])
+        .width(48)
+        .height(24)
+        .on_press_maybe(
+            (!near(zoom, 1.0)).then(|| super::heard::said(tr!("Actual size"), to(1.0))),
+        ),
+        tr!("Actual size"),
+        keys(crate::keymap::Action::ZoomReset),
+    );
+    let controls = iced::widget::row![
+        icon(
+            Glyph::Minus,
+            tr!("Zoom out"),
+            (zoom > MIN_ZOOM * 1.001).then(|| to(zoom_step(zoom, false))),
+            keys(crate::keymap::Action::ZoomOut),
+        ),
+        actual,
+        icon(
+            Glyph::Plus,
+            tr!("Zoom in"),
+            (zoom < MAX_ZOOM * 0.999).then(|| to(zoom_step(zoom, true))),
+            keys(crate::keymap::Action::ZoomIn),
+        ),
+        icon(
+            Glyph::Recenter,
+            tr!("Fit the diagram"),
+            (!near(zoom, fit)).then(|| to(fit)),
+            None,
+        ),
+    ]
+    .spacing(2)
+    .align_y(iced::Center);
+    let about = app.proj.overview.arch_zoom.about;
+    let diagram = super::layered::Layered::new(ArchCanvas {
+        arch,
+        placed,
+        rev,
+        zoom,
+        about,
+    })
+    .width(Fill)
+    .height(iced::Length::Fixed(frame_h));
+    // The diagram's frame: where it is cut, when there is more of it than
+    // the page shows, reads as a window onto it.
+    let framed =
+        container(diagram)
+            .padding(BORDER)
+            .width(Fill)
+            .style(|_| iced::widget::container::Style {
+                border: iced::Border {
+                    color: theme::with_alpha(theme::border(), 0.8),
+                    width: BORDER,
+                    radius: RADIUS.into(),
+                },
+                ..Default::default()
+            });
     Some(
         iced::widget::column![
             iced::widget::row![
@@ -1408,15 +1761,14 @@ pub(crate) fn architecture_section(app: &App, width: f32) -> Option<Element<'_, 
                     .size(ts::SUBTITLE)
                     .color(theme::fg_muted()),
                 super::toolbar::info_tip(how),
+                iced::widget::Space::new().width(Fill),
+                controls,
             ]
             .spacing(6)
             .align_y(iced::Center),
-            iced::widget::Space::new().height(6),
-            iced::widget::canvas::Canvas::new(ArchCanvas { arch, placed, rev })
-                .width(Fill)
-                .height(iced::Length::Fixed(height)),
+            framed,
         ]
-        .spacing(4)
+        .spacing(8)
         .into(),
     )
 }
@@ -1424,6 +1776,315 @@ pub(crate) fn architecture_section(app: &App, width: f32) -> Option<Element<'_, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced::advanced::mouse::Cursor;
+    use iced::mouse::{Button, Event as Mouse, ScrollDelta};
+    use iced::widget::canvas::Program;
+
+    /// `app` over `core` — and, `tall`, eight more under them — each
+    /// opening its own main file; laid out 800 wide.
+    fn fixture(tall: bool) -> (Architecture, Rc<Placed>) {
+        crate::fonts::load();
+        let component = |name: &str| architecture::Component {
+            name: name.into(),
+            rel: name.into(),
+            kind: None,
+            language: Some("rust"),
+            files: 3,
+            about: None,
+            parts: Vec::new(),
+            more_parts: 0,
+            entry: Some(format!("{name}/main.rs")),
+            built_on: Vec::new(),
+            members: 1,
+        };
+        let mut components = vec![component("app"), component("core")];
+        let mut links = vec![architecture::Link {
+            from: 0,
+            to: 1,
+            imports: 2,
+        }];
+        if tall {
+            for k in 0..8 {
+                components.push(component(&format!("lib{k}")));
+                links.push(architecture::Link {
+                    from: components.len() - 2,
+                    to: components.len() - 1,
+                    imports: 1,
+                });
+            }
+        }
+        let arch = Architecture {
+            components,
+            links,
+            basis: architecture::Basis::Packages,
+        };
+        let placed = Rc::new(place(&arch, 800.0 - 2.0 * INSET));
+        (arch, placed)
+    }
+
+    fn canvas(
+        arch: &Architecture,
+        placed: &Rc<Placed>,
+        zoom: f32,
+        about: Option<Point>,
+    ) -> ArchCanvas<'static> {
+        // A test's diagram lives as long as the test: leaked, it is `'static`.
+        let arch: &'static Architecture = Box::leak(Box::new(arch.clone()));
+        ArchCanvas {
+            arch,
+            placed: placed.clone(),
+            rev: 1,
+            zoom,
+            about,
+        }
+    }
+
+    /// The frame: 800 by `h`, somewhere on the page.
+    fn frame(h: f32) -> Rectangle {
+        Rectangle::new(Point::new(40.0, 120.0), Size::new(800.0, h))
+    }
+
+    /// `event` given to `c` with the pointer at `at` on the frame: what it
+    /// sent, and whether it kept the event from the page.
+    fn send(
+        c: &ArchCanvas<'_>,
+        state: &mut ArchState,
+        bounds: Rectangle,
+        event: iced::Event,
+        at: Point,
+    ) -> (Option<Message>, bool) {
+        let cursor = Cursor::Available(Point::new(bounds.x + at.x, bounds.y + at.y));
+        match c.update(state, &event, bounds, cursor) {
+            Some(action) => {
+                let (message, _, status) = action.into_inner();
+                (message, status == iced::event::Status::Captured)
+            }
+            None => (None, false),
+        }
+    }
+
+    fn moved(at: Point) -> iced::Event {
+        iced::Event::Mouse(Mouse::CursorMoved { position: at })
+    }
+
+    fn wheel(x: f32, y: f32) -> iced::Event {
+        iced::Event::Mouse(Mouse::WheelScrolled {
+            delta: ScrollDelta::Pixels { x, y },
+        })
+    }
+
+    /// The point of the diagram (at zoom 1, inside its room) under `at`.
+    fn under(state: &ArchState, at: Point) -> Point {
+        Point::new(
+            (at.x - state.pan.x) / state.zoom,
+            (at.y - state.pan.y) / state.zoom,
+        )
+    }
+
+    /// The zoom's steps: in and out to the next, from between two to the
+    /// nearer that way, and no further than its bounds.
+    #[test]
+    fn the_zoom_steps_in_and_out_within_its_bounds() {
+        assert_eq!(zoom_step(1.0, true), 1.1);
+        assert_eq!(zoom_step(1.0, false), 0.9);
+        assert_eq!(zoom_step(1.3, true), 1.5);
+        assert_eq!(zoom_step(1.3, false), 1.25);
+        assert_eq!(zoom_step(MAX_ZOOM, true), MAX_ZOOM);
+        assert_eq!(zoom_step(MIN_ZOOM, false), MIN_ZOOM);
+    }
+
+    /// The frame is as tall as the diagram, up to the page's height, and
+    /// zoomed far out is not a sliver; the fit shows all of it, never
+    /// larger than its own size.
+    #[test]
+    fn the_frame_hugs_the_diagram_up_to_the_page() {
+        let content = Size::new(800.0, 600.0);
+        assert_eq!(frame_height(content, 1.0, 1000.0), 600.0);
+        assert_eq!(frame_height(content, 2.0, 1000.0), 1000.0);
+        assert_eq!(frame_height(content, 0.1, 1000.0), MIN_FRAME_H);
+        let small = Size::new(800.0, 150.0);
+        assert_eq!(
+            frame_height(small, 0.5, 1000.0),
+            150.0,
+            "no taller than it is"
+        );
+        assert_eq!(fit_zoom(content, Size::new(800.0, 300.0)), 0.5);
+        assert_eq!(fit_zoom(content, Size::new(1600.0, 1200.0)), 1.0);
+    }
+
+    /// Smaller than its frame, the diagram is in its middle; larger, it
+    /// moves no further than its edges.
+    #[test]
+    fn the_diagram_is_kept_in_its_frame() {
+        let content = Size::new(400.0, 300.0);
+        let room = Size::new(800.0, 300.0);
+        assert_eq!(
+            kept(Vector::new(-500.0, 90.0), content, 1.0, room),
+            Vector::new(200.0, 0.0)
+        );
+        assert_eq!(
+            kept(Vector::new(-900.0, 90.0), content, 3.0, room),
+            Vector::new(-400.0, 0.0)
+        );
+        assert_eq!(
+            kept(Vector::new(-100.0, -200.0), content, 3.0, room),
+            Vector::new(-100.0, -200.0)
+        );
+    }
+
+    /// Zoomed about the pointer, the point of the diagram under it stays
+    /// under it; zoomed from the buttons, the one in the frame's middle
+    /// stays there.
+    #[test]
+    fn a_zoom_keeps_the_point_it_is_about_in_place() {
+        let (arch, placed) = fixture(false);
+        let content = content_size(&placed);
+        let bounds = frame(content.height);
+        let mut state = ArchState::default();
+        let at = Point::new(300.0, 60.0);
+        send(
+            &canvas(&arch, &placed, 1.0, None),
+            &mut state,
+            bounds,
+            moved(at),
+            at,
+        );
+        let before = under(&state, at);
+        // At 2, a page no taller: more of the diagram than the frame
+        // shows, down as across.
+        let c = canvas(&arch, &placed, 2.0, Some(at));
+        send(&c, &mut state, bounds, moved(at), at);
+        let after = under(&state, at);
+        assert!(
+            (before.x - after.x).abs() < 0.01 && (before.y - after.y).abs() < 0.01,
+            "{before:?} moved to {after:?}"
+        );
+        // From the buttons: the middle stays the middle.
+        let middle = Point::new(bounds.width / 2.0, bounds.height / 2.0);
+        let before = under(&state, middle);
+        let c = canvas(&arch, &placed, 2.5, None);
+        send(&c, &mut state, bounds, moved(at), at);
+        let after = under(&state, middle);
+        assert!(
+            (before.x - after.x).abs() < 0.01 && (before.y - after.y).abs() < 0.01,
+            "{before:?} moved to {after:?}"
+        );
+    }
+
+    /// The wheel moves a diagram larger than its frame — and is kept from
+    /// the page while it does — until its edge, where the page has it; one
+    /// the frame shows whole leaves the wheel to the page. With Ctrl held
+    /// the wheel zooms, about the pointer.
+    #[test]
+    fn the_wheel_moves_the_diagram_then_the_page_and_zooms_with_ctrl() {
+        let (arch, placed) = fixture(true);
+        let content = content_size(&placed);
+        let bounds = frame(400.0);
+        let at = Point::new(300.0, 200.0);
+        let c = canvas(&arch, &placed, 1.0, None);
+        let mut state = ArchState::default();
+        send(&c, &mut state, bounds, moved(at), at);
+        assert_eq!(state.pan.y, 0.0, "it opens on its top");
+        // Up, at its top: the page's.
+        assert!(matches!(
+            send(&c, &mut state, bounds, wheel(0.0, 30.0), at),
+            (None, false)
+        ));
+        // Down: the diagram's, step by step, until its bottom.
+        assert!(matches!(
+            send(&c, &mut state, bounds, wheel(0.0, -30.0), at),
+            (None, true)
+        ));
+        assert_eq!(state.pan.y, -30.0);
+        let (_, kept) = send(&c, &mut state, bounds, wheel(0.0, -100_000.0), at);
+        assert!(kept);
+        assert_eq!(state.pan.y, bounds.height - content.height);
+        assert!(matches!(
+            send(&c, &mut state, bounds, wheel(0.0, -30.0), at),
+            (None, false)
+        ));
+        // A diagram its frame shows whole: the page's.
+        let (arch, placed) = fixture(false);
+        let c = canvas(&arch, &placed, 1.0, None);
+        let bounds = frame(content_size(&placed).height);
+        let mut state = ArchState::default();
+        assert!(matches!(
+            send(&c, &mut state, bounds, wheel(0.0, -30.0), at),
+            (None, false)
+        ));
+        // Ctrl held: a zoom about the pointer, kept from the page.
+        let ctrl = iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
+            iced::keyboard::Modifiers::CTRL,
+        ));
+        send(&c, &mut state, bounds, ctrl, at);
+        match send(&c, &mut state, bounds, wheel(0.0, 50.0), at) {
+            (Some(Message::Overview(OverviewMsg::ArchZoomBy { factor, about })), true) => {
+                assert!((factor - 1.1).abs() < 1e-4, "{factor}");
+                assert_eq!(about, Some(at));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Dragged, a diagram larger than its frame follows the pointer, and
+    /// what it was let go on is not opened; a click opens it.
+    #[test]
+    fn a_drag_moves_the_diagram_and_a_click_opens_a_card() {
+        let (arch, placed) = fixture(false);
+        let content = content_size(&placed);
+        let bounds = frame(content.height * 2.0);
+        let c = canvas(&arch, &placed, 2.0, None);
+        let mut state = ArchState::default();
+        let press = iced::Event::Mouse(Mouse::ButtonPressed(Button::Left));
+        let release = iced::Event::Mouse(Mouse::ButtonReleased(Button::Left));
+        // The top card's middle, on the frame.
+        let card = placed.cards[0].rect;
+        let start = Point::new(0.0, 0.0);
+        send(&c, &mut state, bounds, moved(start), start);
+        let on_card = |state: &ArchState| {
+            Point::new(
+                state.pan.x + (INSET + card.center_x()) * state.zoom,
+                state.pan.y + (INSET + card.center_y()) * state.zoom,
+            )
+        };
+        let at = on_card(&state);
+        let pan = state.pan;
+        send(&c, &mut state, bounds, moved(at), at);
+        send(&c, &mut state, bounds, press.clone(), at);
+        let to = Point::new(at.x - 120.0, at.y);
+        let (_, kept) = send(&c, &mut state, bounds, moved(to), to);
+        assert!(kept && state.dragging);
+        assert_eq!(state.pan, Vector::new(pan.x - 120.0, pan.y));
+        assert!(
+            send(&c, &mut state, bounds, release.clone(), to)
+                .0
+                .is_none()
+        );
+        assert!(!state.dragging);
+        // A click, where the card is now.
+        let at = on_card(&state);
+        send(&c, &mut state, bounds, moved(at), at);
+        send(&c, &mut state, bounds, press.clone(), at);
+        match send(&c, &mut state, bounds, release.clone(), at) {
+            (Some(Message::Editor(EditorMsg::OpenRel { rel, .. })), true) => {
+                assert_eq!(rel, "app/main.rs");
+            }
+            other => panic!("{other:?}"),
+        }
+        // A diagram its frame shows whole does not move; nor does a press
+        // moved past a click open what it is let go on.
+        let c = canvas(&arch, &placed, 1.0, None);
+        let bounds = frame(content.height);
+        let mut state = ArchState::default();
+        send(&c, &mut state, bounds, moved(start), start);
+        let at = on_card(&state);
+        let pan = state.pan;
+        send(&c, &mut state, bounds, press, at);
+        let to = Point::new(at.x + 10.0, at.y);
+        send(&c, &mut state, bounds, moved(to), to);
+        assert_eq!(state.pan, pan);
+        assert!(send(&c, &mut state, bounds, release, to).0.is_none());
+    }
 
     /// In every theme, the kinds a project is made of are told apart by
     /// colour — each its own, from the theme's palette: an app, its pages,

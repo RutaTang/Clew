@@ -646,7 +646,11 @@ pub(crate) fn overview_home(app: &App) -> Element<'_, Message> {
         // The architecture, drawn from the project, before any prose about it.
         let width = (size.width - super::chrome::SCROLLBAR_W - 4.0).max(0.0);
         let mut items: Vec<Element<'_, Message>> = Vec::new();
-        items.extend(super::archview::architecture_section(app, width));
+        items.extend(super::archview::architecture_section(
+            app,
+            width,
+            size.height,
+        ));
         items.extend(overview_written(app, generated));
         scrollable(Column::with_children(items).spacing(10).width(Fill))
             .direction(thin_scroll())

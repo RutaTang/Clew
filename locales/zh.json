@@ -4141,5 +4141,8 @@
  "implements": "实现",
  "each type and an arrow to each type class it has an instance of, from given and implicit definitions and derives clauses": "每个类型，以及指向它拥有其实例的每个类型类的箭头，读自 given 和 implicit 定义以及 derives 子句",
  "Behaviours": "Behaviour",
- "each behaviour (a module of callbacks, or one a -behaviour names) and an arrow to each module that adopts it": "每个 behaviour（含回调的模块，或 -behaviour 所指定的模块），以及指向采用它的每个模块的箭头"
+ "each behaviour (a module of callbacks, or one a -behaviour names) and an arrow to each module that adopts it": "每个 behaviour（含回调的模块，或 -behaviour 所指定的模块），以及指向采用它的每个模块的箭头",
+ "Fit the diagram": "让图适应窗口",
+ "Drag the diagram to move it; scroll with ⌘ held to zoom.": "拖动示意图可移动它；按住 ⌘ 滚动可缩放。",
+ "Drag the diagram to move it; scroll with Ctrl held to zoom.": "拖动示意图可移动它；按住 Ctrl 滚动可缩放。"
 }

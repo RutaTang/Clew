@@ -246,7 +246,9 @@ pub(crate) fn schema_view<'a>(
     let mut schemas = map.nodes.iter().map(|n| split_label(&n.label).0);
     let first = schemas.next().flatten();
     let common_schema = first.is_some() && schemas.all(|s| s == first);
-    let canvas = canvas::Canvas::new(SchemaCanvas {
+    // The legend and the tip in a layer over the cards' (`Layered`): they
+    // cover the words under them, and leave those beside them be.
+    super::layered::Layered::new(SchemaCanvas {
         map,
         placed,
         common_schema,
@@ -259,8 +261,8 @@ pub(crate) fn schema_view<'a>(
         pick,
     })
     .width(Fill)
-    .height(Fill);
-    super::clipped::Clipped::new(canvas).into()
+    .height(Fill)
+    .into()
 }
 
 pub(crate) struct SchemaCanvas<'a> {
@@ -703,8 +705,6 @@ impl canvas::Program<Message> for SchemaCanvas<'_> {
         let size = bounds.size();
         let (zoom, pan) = self.view(state, size);
         let mut frame = Frame::new(renderer, size);
-        // The legend and the tip are placed first: the cards' words under
-        // them are left out.
         let tip_lines = match (state.hover, state.pointer, state.drag) {
             (Some(hover), Some(at), Drag::None) => Some((tip(self.map, hover, &self.words), at)),
             _ => None,
@@ -713,7 +713,6 @@ impl canvas::Program<Message> for SchemaCanvas<'_> {
         let tip_at = tip_lines
             .as_ref()
             .and_then(|(lines, at)| tip_rect(size, *at, lines));
-        COVERED.with(|c| *c.borrow_mut() = legend_at.into_iter().chain(tip_at).collect());
         let to_screen = |p: Point| Point::new(p.x * zoom + pan.x, p.y * zoom + pan.y);
         let screen_box = |r: Rectangle| {
             Rectangle::new(
@@ -804,14 +803,15 @@ impl canvas::Program<Message> for SchemaCanvas<'_> {
                 self.common_schema,
             );
         }
+        // Over the cards, in a layer of their own (`Layered`).
+        let mut over = Frame::new(renderer, size);
         if let Some(at) = legend_at {
-            draw_legend(&mut frame, at, &self.words);
+            draw_legend(&mut over, at, &self.words);
         }
         if let (Some((lines, _)), Some(at)) = (tip_lines, tip_at) {
-            draw_tip(&mut frame, at, &lines);
+            draw_tip(&mut over, at, &lines);
         }
-        COVERED.with(|c| c.borrow_mut().clear());
-        vec![frame.into_geometry()]
+        vec![frame.into_geometry(), over.into_geometry()]
     }
 
     fn mouse_interaction(
@@ -888,35 +888,7 @@ fn fit_text(text: &str, size: f32, font: iced::Font, max: f32) -> String {
     chars[..lo].iter().collect::<String>() + "…"
 }
 
-thread_local! {
-    /// Where the legend and the tip are, while a frame is drawn: a canvas
-    /// draws all its words over all its shapes, so the cards' words under
-    /// them are left out — they showed through.
-    static COVERED: RefCell<Vec<Rectangle>> = const { RefCell::new(Vec::new()) };
-}
-
 fn text_at(
-    frame: &mut Frame,
-    content: String,
-    at: Point,
-    size: f32,
-    font: iced::Font,
-    color: Color,
-    right: bool,
-) {
-    let w = super::steady::width_of(&content, size, font);
-    let area = Rectangle::new(
-        Point::new(if right { at.x - w } else { at.x }, at.y - size * 0.7),
-        Size::new(w, size * 1.4),
-    );
-    if COVERED.with(|c| c.borrow().iter().any(|r| r.intersects(&area))) {
-        return;
-    }
-    text_on_top(frame, content, at, size, font, color, right);
-}
-
-/// Words drawn whatever is under them: the legend's and the tip's own.
-fn text_on_top(
     frame: &mut Frame,
     content: String,
     at: Point,
@@ -1514,7 +1486,9 @@ fn draw_legend(frame: &mut Frame, at_box: Rectangle, words: &Words) {
     let (at, h) = (at_box.position(), at_box.height);
     let w = at_box.width;
     let panel = Shape::rounded_rectangle(at, Size::new(w, h), 6.0.into());
-    frame.fill(&panel, theme::with_alpha(theme::bg_panel(), 0.94));
+    // Opaque: in a layer over the cards, a card's words under a panel
+    // nearly opaque showed through it, faint.
+    frame.fill(&panel, theme::bg_panel());
     frame.stroke(
         &panel,
         Stroke::default()
@@ -1533,7 +1507,7 @@ fn draw_legend(frame: &mut Frame, at_box: Rectangle, words: &Words) {
             3 => draw_diamond(frame, c, 1.0, color, false),
             _ => draw_diamond(frame, c, 1.0, color, true),
         }
-        text_on_top(
+        text_at(
             frame,
             word.to_string(),
             Point::new(x + 16.0, y),
@@ -1716,7 +1690,7 @@ fn draw_tip(frame: &mut Frame, at: Rectangle, lines: &[String]) {
         } else {
             theme::fg_muted()
         };
-        text_on_top(
+        text_at(
             frame,
             line,
             Point::new(x + 10.0, y + 6.0 + TIP_LINE_H * (k as f32 + 0.5)),

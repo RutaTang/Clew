@@ -27,9 +27,11 @@ mod anchored;
 // A line of text on the design's baseline wherever it lands (`ts::set_in`).
 mod baseline;
 mod clipped;
+// A canvas drawn as layers: a tip over a diagram covers its words.
 mod corner_safe;
 mod dropdown;
 mod escape_clears;
+mod layered;
 pub(crate) mod picker;
 mod right_press;
 pub(crate) use right_press::{MenuBackdrop, RightPress};
@@ -87,6 +89,9 @@ pub(crate) use connect::*;
 mod graph;
 pub(crate) use graph::*;
 mod archview;
+pub(crate) use archview::{
+    MAX_ZOOM as ARCH_MAX_ZOOM, MIN_ZOOM as ARCH_MIN_ZOOM, zoom_step as arch_zoom_step,
+};
 mod graph_labels;
 mod history;
 mod memo;

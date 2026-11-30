@@ -1237,6 +1237,18 @@ pub enum OverviewMsg {
     /// Put the overview or the statistics away: the code they covered is
     /// shown again.
     Close,
+    /// Zoom the architecture diagram to `zoom`, keeping the point `about`
+    /// on its frame where it is (`None`: its middle).
+    ArchZoom {
+        zoom: f32,
+        about: Option<iced::Point>,
+    },
+    /// Zoom the architecture diagram by `factor` (the wheel, with Ctrl or
+    /// ⌘ held), about the point `about` on its frame.
+    ArchZoomBy {
+        factor: f32,
+        about: Option<iced::Point>,
+    },
     /// A stats computation finished for the project its stamp names — or
     /// failed, which is not an empty report (see `on_stats_done`).
     StatsDone {
@@ -2999,7 +3011,9 @@ impl OverviewMsg {
             | OverviewMsg::Generate
             | OverviewMsg::ShowStats
             | OverviewMsg::RefreshStats
-            | OverviewMsg::Close => None,
+            | OverviewMsg::Close
+            | OverviewMsg::ArchZoom { .. }
+            | OverviewMsg::ArchZoomBy { .. } => None,
         }
     }
 }

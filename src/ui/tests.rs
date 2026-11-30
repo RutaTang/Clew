@@ -3961,6 +3961,147 @@ fn the_overview_opens_on_the_architecture() {
     assert!(!shows(&mut sim_of(&app), "Each box is"));
 }
 
+/// The overview of a small project: `app` over `core`, each opening its
+/// main file.
+fn overview_app() -> App {
+    use crate::architecture::{Architecture, Basis, Component, Link};
+    let mut app = reader_app();
+    app.proj.overview.showing = true;
+    app.proj.overview.markdown = Some("## What it does\nA thing.".into());
+    let component = |name: &str| Component {
+        name: name.into(),
+        rel: name.into(),
+        kind: None,
+        language: Some("rust"),
+        files: 3,
+        about: None,
+        parts: Vec::new(),
+        more_parts: 0,
+        entry: Some(format!("{name}/main.rs")),
+        built_on: Vec::new(),
+        members: 1,
+    };
+    app.proj.overview.architecture = Some(std::sync::Arc::new(Architecture {
+        components: vec![component("app"), component("core")],
+        links: vec![Link {
+            from: 0,
+            to: 1,
+            imports: 2,
+        }],
+        basis: Basis::Packages,
+    }));
+    app.proj.overview.arch_rev += 1;
+    app
+}
+
+/// The architecture says how far it is zoomed, over its end; beside it,
+/// out and in step through the zooms, the zoom itself goes back to the
+/// diagram's own size and the last fits all of it in — each faint and
+/// doing nothing where it would change nothing. Over the overview, the
+/// zoom keys zoom the diagram, not the code's letters.
+#[test]
+fn the_architecture_zooms_from_its_buttons_and_the_zoom_keys() {
+    let mut app = overview_app();
+    // What a click `dx` from the zoom's middle asks the diagram's zoom to be.
+    let zoomed_to = |app: &App, dx: f32| -> Option<f32> {
+        let mut sim = sim_of(app);
+        let percent = text_at(
+            &mut sim,
+            |t| t.ends_with('%') && t.starts_with(|c: char| c.is_ascii_digit()),
+            0,
+        )
+        .expect("the zoom over the diagram");
+        sim.point_at(Point::new(percent.center_x() + dx, percent.center_y()));
+        let _ = sim.simulate(iced_test::simulator::click());
+        sent_by(sim).into_iter().find_map(|m| match m {
+            Message::Overview(crate::OverviewMsg::ArchZoom { zoom, about: None }) => Some(zoom),
+            _ => None,
+        })
+    };
+    // The buttons: out, the zoom, in, fit — 24 wide, 2 apart, the zoom 48.
+    let (out, in_, fit) = (-38.0, 38.0, 64.0);
+    assert!(shows(&mut sim_of(&app), "100%"));
+    assert_eq!(zoomed_to(&app, in_), Some(1.1));
+    assert_eq!(zoomed_to(&app, out), Some(0.9));
+    assert_eq!(zoomed_to(&app, 0.0), None, "at its own size already");
+    assert_eq!(zoomed_to(&app, fit), None, "shown whole already");
+    app.proj.overview.arch_zoom.zoom = 2.0;
+    assert!(shows(&mut sim_of(&app), "200%"));
+    assert_eq!(zoomed_to(&app, 0.0), Some(1.0));
+    assert_eq!(
+        zoomed_to(&app, fit),
+        Some(1.0),
+        "no larger than its own size"
+    );
+    app.proj.overview.arch_zoom.zoom = crate::ui::ARCH_MAX_ZOOM;
+    assert_eq!(zoomed_to(&app, in_), None, "zoomed in all the way");
+    // The keys, over the overview: the diagram's zoom.
+    let font = app.font_size;
+    app.proj.overview.arch_zoom.zoom = 1.0;
+    let _ = app.run_command_action(crate::keymap::Action::ZoomIn);
+    assert_eq!(app.proj.overview.arch_zoom.zoom, 1.1);
+    let _ = app.run_command_action(crate::keymap::Action::ZoomOut);
+    let _ = app.run_command_action(crate::keymap::Action::ZoomOut);
+    assert_eq!(app.proj.overview.arch_zoom.zoom, 0.9);
+    let _ = app.run_command_action(crate::keymap::Action::ZoomReset);
+    assert_eq!(app.proj.overview.arch_zoom.zoom, 1.0);
+    assert_eq!(app.font_size, font, "the code's letters are as they were");
+    // The overview put away: the code's letters again.
+    app.proj.overview.showing = false;
+    let _ = app.run_command_action(crate::keymap::Action::ZoomIn);
+    assert_eq!(app.proj.overview.arch_zoom.zoom, 1.0);
+    assert!(app.font_size > font);
+}
+
+/// A click on a card of the architecture opens where it starts — on its
+/// release, so a press that becomes a drag opens nothing.
+#[test]
+fn a_click_on_an_architecture_card_opens_it() {
+    let app = overview_app();
+    let mut sim = sim_of(&app);
+    let title = text_at(&mut sim, |t| t == "Architecture", 0).expect("the title");
+    let card = text_at(&mut sim, |t| t == "app", 0);
+    assert!(
+        card.is_none(),
+        "the diagram's words are drawn, not laid out"
+    );
+    // The top card: in the middle across, under the title and the room
+    // round the diagram.
+    let percent = text_at(&mut sim, |t| t == "100%", 0).expect("the zoom");
+    let right = percent.center_x() + 64.0 + 12.0;
+    let at = Point::new(
+        (title.x + right) / 2.0,
+        percent.y + percent.height + 8.0 + 15.0 + 30.0,
+    );
+    let mut sim = sim_of(&app);
+    sim.point_at(at);
+    let _ = sim.simulate([
+        Event::Mouse(iced::mouse::Event::CursorMoved { position: at }),
+        Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+    ]);
+    let pressed: Vec<Message> = sent_by(sim);
+    assert!(
+        !pressed
+            .iter()
+            .any(|m| matches!(m, Message::Editor(EditorMsg::OpenRel { .. }))),
+        "not on the press"
+    );
+    let mut sim = sim_of(&app);
+    sim.point_at(at);
+    let _ = sim.simulate([
+        Event::Mouse(iced::mouse::Event::CursorMoved { position: at }),
+        Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+        Event::Mouse(iced::mouse::Event::ButtonReleased(
+            iced::mouse::Button::Left,
+        )),
+    ]);
+    let opened = sent_by(sim).into_iter().find_map(|m| match m {
+        Message::Editor(EditorMsg::OpenRel { rel, .. }) => Some(rel),
+        _ => None,
+    });
+    assert_eq!(opened.as_deref(), Some("app/main.rs"));
+}
+
 /// E2-12: the chrome geometry the tutorial's spotlight places its holes with
 /// is checked against the DRAWN chrome — a click at each computed strip
 /// tool's centre reaches that tool's own action, one at the chat field's
