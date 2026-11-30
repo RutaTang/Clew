@@ -1187,10 +1187,10 @@ pub(crate) fn stats_home(app: &App) -> Element<'_, Message> {
                 )
                 .wrapping(Wrapping::None),
                 cell(fmt_thousands(l.files), COUNT_W, theme::fg_muted()),
-                cell(fmt_thousands(l.code), COUNT_W, theme::fg()),
+                cell(fmt_thousands(l.code), COUNT_W, theme::fg_muted()),
                 cell(fmt_thousands(l.comments), COUNT_W, theme::fg_muted()),
                 cell(fmt_thousands(l.blanks), COUNT_W, theme::fg_muted()),
-                cell(share_label(share), COUNT_W, theme::dim()),
+                cell(share_label(share), COUNT_W, theme::fg_muted()),
             ]
             .spacing(8)
             .align_y(iced::Center),
