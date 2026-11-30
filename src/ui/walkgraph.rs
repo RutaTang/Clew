@@ -332,7 +332,7 @@ impl canvas::Program<Message> for WalkGraph<'_> {
                     // nothing (the stop before it lists the ways on).
                     let words = match when {
                         Some(when) => {
-                            let both = format!("{} · {when}", step.title);
+                            let both = format!("{} ({when})", step.title);
                             if super::steady::width_of(&both, 12.5, ui) <= room {
                                 both
                             } else {

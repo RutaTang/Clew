@@ -831,25 +831,11 @@ fn walkthroughs(
     items
 }
 
-/// One walkthrough: what it is and how many stops, its title and what it
-/// is for, the button that walks it, and the graph of its stops.
+/// One walkthrough: its title with the button that walks it, what it is
+/// for under them, and the graph of its stops. Plain, as a document's
+/// headings are: no line of what kind it is or how many stops (the main one
+/// is first, the graph shows its stops), no badge.
 fn walkthrough_block(wt: &crate::walkthrough::Walkthrough) -> Element<'_, Message> {
-    // What it is and how many stops, said whole: a debug run's "stops"
-    // are where it paused.
-    let n = wt.steps.len();
-    let what = if crate::overview::Overview::is_main(wt) {
-        trn!(
-            "Main walkthrough · 1 stop",
-            "Main walkthrough · {n} stops",
-            n
-        )
-    } else {
-        trn!(
-            "Core feature walkthrough · 1 stop",
-            "Core feature walkthrough · {n} stops",
-            n
-        )
-    };
     let label = tr!("Walk through");
     let walk = button(text(label).size(ts::SMALL))
         .style(theme::secondary_button)
@@ -858,32 +844,36 @@ fn walkthrough_block(wt: &crate::walkthrough::Walkthrough) -> Element<'_, Messag
             label,
             Message::Overview(OverviewMsg::StartWalk(wt.scope.clone())),
         ));
-    let mut head = column![
-        text(what).size(ts::SMALL).color(theme::dim()),
-        text(wt.title.as_str())
-            .size(theme::PROSE_SIZE * theme::PROSE_HEADING_SCALE[2])
-            .font(crate::fonts::UI_SEMIBOLD)
-            .color(theme::fg()),
-    ]
-    .spacing(3)
-    .width(Fill);
+    let title = text(wt.title.as_str())
+        .size(theme::PROSE_SIZE * theme::PROSE_HEADING_SCALE[2])
+        .font(crate::fonts::UI_SEMIBOLD)
+        .color(theme::fg())
+        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+        .width(Fill);
+    let mut block = column![row![title, walk].spacing(16).align_y(iced::Center),]
+        .spacing(4)
+        .width(Fill);
     if let Some(about) = &wt.about {
-        head = head.push(
+        block = block.push(
             text(about.as_str())
                 .size(ts::BODY)
                 .color(theme::fg_muted())
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
         );
     }
-    column![
-        row![head, walk]
-            .spacing(16)
-            .align_y(iced::alignment::Vertical::Top),
-        super::walkgraph::walk_graph(wt, super::walkgraph::Rows::Full, None),
-    ]
-    .spacing(12)
-    .width(Fill)
-    .into()
+    block
+        .push(
+            container(super::walkgraph::walk_graph(
+                wt,
+                super::walkgraph::Rows::Full,
+                None,
+            ))
+            .padding(Padding {
+                top: 10.0,
+                ..Padding::ZERO
+            }),
+        )
+        .into()
 }
 
 /// Where the written overview will be, while it is not: what it is, and

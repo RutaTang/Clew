@@ -3543,7 +3543,6 @@
  "unusable proxy setting {arg1}: {why}": "사용할 수 없는 프록시 설정 {arg1}: {why}",
  "update check failed: {e}": "업데이트를 확인하지 못함: {e}",
  "use a tool": "도구 사용",
- "uses": "사용",
  "uv installed the script's packages, but its environment wasn't found afterwards": "uv가 스크립트의 패키지를 설치했지만 이후 그 환경을 찾을 수 없습니다",
  "version {arg1} is not a plain version. It can use only ASCII letters, digits and . - _ +, must start with a letter or digit, and can be at most {arg2} characters long": "올바른 버전 형식이 아님: {arg1}. ASCII 문자, 숫자, . - _ +만 사용 가능하며 문자나 숫자로 시작해야 함 (최대 {arg2}자)",
  "view": "뷰",
@@ -4147,10 +4146,6 @@
  "From": "출처:",
  "Generating overview…": "개요를 생성하는 중…",
  "How it works": "어떻게 동작하나",
- "Main walkthrough · 1 stop": "주요 투어 · 지점 1개",
- "Main walkthrough · {n} stops": "주요 투어 · 지점 {n}개",
- "Core feature walkthrough · 1 stop": "핵심 기능 투어 · 지점 1개",
- "Core feature walkthrough · {n} stops": "핵심 기능 투어 · 지점 {n}개",
  "Overview": "개요",
  "Overview ready": "개요가 준비되었습니다",
  "Overview ready, but not cached: {error}": "개요가 준비되었지만 캐시하지 못했습니다: {error}",
@@ -4172,5 +4167,10 @@
  "what the rest is built on": "나머지의 기반",
  "{count} of the {all} features use {name}": "기능 {all}개 중 {count}개가 {name}을(를) 사용합니다",
  "{name} uses every feature": "{name}은(는) 모든 기능을 사용합니다",
- "{name} uses {count} of the {all} features": "{name}은(는) 기능 {all}개 중 {count}개를 사용합니다"
+ "{name} uses {count} of the {all} features": "{name}은(는) 기능 {all}개 중 {count}개를 사용합니다",
+ "1 {language} file": "{language} 파일 1개",
+ "{n} {language} files": "{language} 파일 {n}개",
+ "{packages}, {files}": "{packages}, {files}",
+ "{files}, uses": "{files}, 사용",
+ "uses": "사용"
 }

@@ -3976,7 +3976,9 @@ fn the_overview_opens_on_the_architecture() {
     assert!(order.windows(2).all(|w| w[0] < w[1]), "in order: {order:?}");
     assert!(shows(&mut sim, "README.md"), "where the why was read");
     assert!(shows(&mut sim, "serve  →  route"), "the main flow");
-    assert!(shows(&mut sim, "Main walkthrough · 3 stops"));
+    // Its title plain: no line of its kind or count, no badge.
+    assert!(shows(&mut sim, "A request"));
+    assert!(!shows(&mut sim, "Main walkthrough · 3 stops"));
     assert!(shows(
         &mut sim,
         "One request, both ways it can be answered."

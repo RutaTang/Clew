@@ -3543,7 +3543,6 @@
  "unusable proxy setting {arg1}: {why}": "代理设置 {arg1} 无法使用：{why}",
  "update check failed: {e}": "检查更新失败：{e}",
  "use a tool": "使用工具",
- "uses": "使用",
  "uv installed the script's packages, but its environment wasn't found afterwards": "uv 已安装脚本的包，但之后找不到它的环境",
  "version {arg1} is not a plain version. It can use only ASCII letters, digits and . - _ +, must start with a letter or digit, and can be at most {arg2} characters long": "版本号 {arg1} 不是合法的简单版本号。只能包含 ASCII 字母、数字和 . - _ +，须以字母或数字开头，最多 {arg2} 个字符",
  "view": "视图",
@@ -4147,10 +4146,6 @@
  "From": "来自",
  "Generating overview…": "正在生成概览…",
  "How it works": "它如何工作",
- "Main walkthrough · 1 stop": "主线导览 · 1 站",
- "Main walkthrough · {n} stops": "主线导览 · {n} 站",
- "Core feature walkthrough · 1 stop": "核心功能导览 · 1 站",
- "Core feature walkthrough · {n} stops": "核心功能导览 · {n} 站",
  "Overview": "概览",
  "Overview ready": "概览已生成",
  "Overview ready, but not cached: {error}": "概览已生成，但未能缓存：{error}",
@@ -4172,5 +4167,10 @@
  "what the rest is built on": "其余部分建立在它之上",
  "{count} of the {all} features use {name}": "{all} 个功能中有 {count} 个使用 {name}",
  "{name} uses every feature": "{name} 使用了每个功能",
- "{name} uses {count} of the {all} features": "{name} 使用了 {all} 个功能中的 {count} 个"
+ "{name} uses {count} of the {all} features": "{name} 使用了 {all} 个功能中的 {count} 个",
+ "1 {language} file": "1 个 {language} 文件",
+ "{n} {language} files": "{n} 个 {language} 文件",
+ "{packages}, {files}": "{packages}，{files}",
+ "{files}, uses": "{files}，使用",
+ "uses": "使用"
 }

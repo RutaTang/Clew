@@ -179,7 +179,7 @@ fn role_color_in(role: Role, t: &theme::TokenColors, p: &theme::Palette) -> Colo
 /// `n` files, as the interface says it.
 pub(crate) fn files_said(n: usize) -> String {
     if n == 1 {
-        tr!("1 file").to_string()
+        tr!("1 file", n = 1).to_string()
     } else {
         tr!("{n} files", n = crate::i18n::number(n as u64)).to_string()
     }
@@ -361,17 +361,27 @@ fn fit(text: &str, size: f32, font: iced::Font, max: f32) -> String {
     chars[..lo].iter().collect::<String>() + "…"
 }
 
-/// A component's line under its name: its language and size.
+/// A component's line beside its name, as it is said: "139 Rust files",
+/// "4 packages, 23 files".
 fn subtitle(c: &architecture::Component) -> String {
-    let mut bits: Vec<String> = Vec::new();
-    if let Some(lang) = c.language.and_then(clew_core::highlight::lang_name) {
-        bits.push(lang.to_string());
-    }
+    let files = match c.language.and_then(clew_core::highlight::lang_name) {
+        Some(language) if c.files == 1 => tr!("1 {language} file", language = language),
+        Some(language) => tr!(
+            "{n} {language} files",
+            n = crate::i18n::number(c.files as u64),
+            language = language
+        ),
+        None => files_said(c.files),
+    };
     if c.members > 1 {
-        bits.push(tr!("{n} packages", n = c.members).to_string());
+        tr!(
+            "{packages}, {files}",
+            packages = tr!("{n} packages", n = c.members),
+            files = files
+        )
+    } else {
+        files
     }
-    bits.push(files_said(c.files));
-    bits.join(" · ")
 }
 
 /// A whole card's parts as chips, in rows within `inner` wide, at most
@@ -665,10 +675,8 @@ pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed 
                         wrap(&about_text, LINE, crate::fonts::UI, inner, 1)
                     };
                     if !used.is_empty() {
-                        size = names_line(&format!("{size} ·"), &used, SMALL, inner);
-                        // "12 files · uses a" reads better with its verb.
-                        size = size.replacen(" · ", &format!(" · {} ", tr!("uses")), 1);
-                        size = fit(&size, SMALL, crate::fonts::UI, inner);
+                        // "12 files, uses a, b".
+                        size = names_line(&tr!("{files}, uses", files = size), &used, SMALL, inner);
                     }
                     let title_w = inner - if look == Look::Folder { 0.0 } else { DOT_ROOM };
                     Card {
@@ -897,7 +905,7 @@ pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed 
         drawn_any = true;
     }
     if !middle.is_empty() {
-        let rule = (!over_features.is_empty()).then(|| over_features.join(" · "));
+        let rule = (!over_features.is_empty()).then(|| over_features.join("; "));
         gap_before(rule, &mut y, &mut marks, drawn_any);
         let start = y;
         let blocks = feature_blocks();
@@ -919,7 +927,7 @@ pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed 
         drawn_any = true;
     }
     if !bottom.is_empty() {
-        let rule = (!under_features.is_empty()).then(|| under_features.join(" · "));
+        let rule = (!under_features.is_empty()).then(|| under_features.join("; "));
         gap_before(rule, &mut y, &mut marks, drawn_any);
         let start = y;
         let name = tr!("Foundation").to_string();

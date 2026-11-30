@@ -3543,7 +3543,6 @@
  "unusable proxy setting {arg1}: {why}": "réglage de proxy {arg1} inutilisable : {why}",
  "update check failed: {e}": "la recherche de mises à jour a échoué : {e}",
  "use a tool": "utiliser un outil",
- "uses": "utilise",
  "uv installed the script's packages, but its environment wasn't found afterwards": "uv a installé les paquets du script, mais son environnement est introuvable ensuite",
  "version {arg1} is not a plain version. It can use only ASCII letters, digits and . - _ +, must start with a letter or digit, and can be at most {arg2} characters long": "la version {arg1} n’est pas une version simple. Elle ne peut contenir que des lettres ASCII, des chiffres et . - _ +, doit commencer par une lettre ou un chiffre et compter au plus {arg2} caractères",
  "view": "vue",
@@ -4147,10 +4146,6 @@
  "From": "D’après",
  "Generating overview…": "Génération de la vue d’ensemble…",
  "How it works": "Comment il fonctionne",
- "Main walkthrough · 1 stop": "Visite principale · 1 arrêt",
- "Main walkthrough · {n} stops": "Visite principale · {n} arrêts",
- "Core feature walkthrough · 1 stop": "Visite d’une fonctionnalité clé · 1 arrêt",
- "Core feature walkthrough · {n} stops": "Visite d’une fonctionnalité clé · {n} arrêts",
  "Overview": "Vue d’ensemble",
  "Overview ready": "Vue d’ensemble prête",
  "Overview ready, but not cached: {error}": "Vue d’ensemble prête, mais non mise en cache : {error}",
@@ -4172,5 +4167,10 @@
  "what the rest is built on": "ce sur quoi repose le reste",
  "{count} of the {all} features use {name}": "{count} des {all} fonctionnalités utilisent {name}",
  "{name} uses every feature": "{name} utilise chaque fonctionnalité",
- "{name} uses {count} of the {all} features": "{name} utilise {count} des {all} fonctionnalités"
+ "{name} uses {count} of the {all} features": "{name} utilise {count} des {all} fonctionnalités",
+ "1 {language} file": "1 fichier {language}",
+ "{n} {language} files": "{n} fichiers {language}",
+ "{packages}, {files}": "{packages}, {files}",
+ "{files}, uses": "{files}, utilise",
+ "uses": "utilise"
 }

@@ -3543,7 +3543,6 @@
  "unusable proxy setting {arg1}: {why}": "プロキシ設定 {arg1} は使用できません: {why}",
  "update check failed: {e}": "アップデートの確認に失敗しました: {e}",
  "use a tool": "ツールの使用",
- "uses": "使用",
  "uv installed the script's packages, but its environment wasn't found afterwards": "uv はスクリプトのパッケージをインストールしましたが、その後その環境が見つかりませんでした",
  "version {arg1} is not a plain version. It can use only ASCII letters, digits and . - _ +, must start with a letter or digit, and can be at most {arg2} characters long": "バージョン {arg1} は単純なバージョン表記ではありません。使えるのは ASCII の英数字と . - _ + のみで、先頭は英数字、長さは {arg2} 文字以内です",
  "view": "ビュー",
@@ -4147,10 +4146,6 @@
  "From": "出典:",
  "Generating overview…": "概要を生成中…",
  "How it works": "どう動くか",
- "Main walkthrough · 1 stop": "メインのウォークスルー · 1 地点",
- "Main walkthrough · {n} stops": "メインのウォークスルー · {n} 地点",
- "Core feature walkthrough · 1 stop": "主要機能のウォークスルー · 1 地点",
- "Core feature walkthrough · {n} stops": "主要機能のウォークスルー · {n} 地点",
  "Overview": "概要",
  "Overview ready": "概要ができました",
  "Overview ready, but not cached: {error}": "概要ができました（キャッシュへの保存に失敗: {error}）",
@@ -4172,5 +4167,10 @@
  "what the rest is built on": "ほかの部分の土台",
  "{count} of the {all} features use {name}": "{all} 個の機能のうち {count} 個が {name} を使います",
  "{name} uses every feature": "{name} はすべての機能を使います",
- "{name} uses {count} of the {all} features": "{name} は {all} 個の機能のうち {count} 個を使います"
+ "{name} uses {count} of the {all} features": "{name} は {all} 個の機能のうち {count} 個を使います",
+ "1 {language} file": "{language} ファイル 1 個",
+ "{n} {language} files": "{language} ファイル {n} 個",
+ "{packages}, {files}": "{packages}、{files}",
+ "{files}, uses": "{files}、使用",
+ "uses": "使用"
 }
