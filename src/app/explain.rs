@@ -639,7 +639,7 @@ impl App {
         {
             tasks.push(Task::done(Message::Semantic(SemanticMsg::BuildIndex)));
         }
-        if downstream && self.proj.overview.markdown.is_some() && self.overview_inputs_changed() {
+        if downstream && self.proj.overview.content.is_some() && self.overview_inputs_changed() {
             tasks.push(Task::done(Message::Overview(OverviewMsg::Generate)));
         }
         // A refresh waiting is not run over a failure either: what it would

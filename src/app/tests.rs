@@ -16,6 +16,7 @@ mod graph_search;
 mod insight;
 mod integrations;
 mod navigation_debug;
+mod overview_walks;
 mod palette;
 mod proof;
 mod remote_state_refresh;
@@ -1060,6 +1061,8 @@ fn a_waiting_line_said_before_a_language_switch_is_still_known() {
     assert_eq!(app.status, "", "{french}: still up as the wait ended");
 
     let tour = walkthrough::Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: "tour".into(),
         scope: "how it starts".into(),
@@ -9884,6 +9887,8 @@ fn a_generated_walkthrough_keeps_the_other_windows_tour() {
     // The other window generates and persists a tour.
     std::fs::create_dir_all(root.join(".clew").join("cache")).unwrap();
     let theirs = walkthrough::Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: "Theirs".into(),
         scope: "theirs".into(),
@@ -9901,6 +9906,8 @@ fn a_generated_walkthrough_keeps_the_other_windows_tour() {
 
     // This window's generation lands, from its stale (empty) library.
     let mine = walkthrough::Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: "Mine".into(),
         scope: String::new(),
@@ -9991,6 +9998,8 @@ fn an_answer_shown_clears_the_line_that_said_it_was_coming() {
     app.proj.walk.seq += 1;
     app.proj.walk.pending = Some(app.proj.walk.seq);
     let tour = walkthrough::Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: "Tour".into(),
         scope: String::new(),
@@ -10880,6 +10889,8 @@ fn an_adopted_remote_walkthrough_library_keeps_the_open_tour_by_scope() {
 
     // It regenerates that tour, which travels as an upsert by scope.
     let mine = walkthrough::Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: "Mine".into(),
         scope: "mine".into(),
@@ -12204,6 +12215,8 @@ fn an_edit_held_back_for_its_turn_is_said_to_wait_for_it() {
     let (mut app, _, mut rx) = remote_app("remote-state-said-to-wait-tours");
     let tour = |scope: &str| {
         walkthrough::merge_upsert(&walkthrough::Walkthrough {
+            about: None,
+            links: Vec::new(),
             made: None,
             title: scope.into(),
             scope: scope.into(),
@@ -12317,6 +12330,8 @@ fn an_edit_held_back_for_its_turn_is_said_to_wait_for_it() {
 fn a_close_waits_for_an_agreed_edit_a_later_one_must_land_after() {
     let tour = |scope: &str| {
         walkthrough::merge_upsert(&walkthrough::Walkthrough {
+            about: None,
+            links: Vec::new(),
             made: None,
             title: scope.into(),
             scope: scope.into(),
@@ -12842,6 +12857,8 @@ fn edits_a_host_fails_while_a_close_waits_end_as_they_were_made() {
 fn the_walkthrough_library_keeps_the_order_its_edits_were_made_in() {
     let tour = |scope: &str| {
         walkthrough::merge_upsert(&walkthrough::Walkthrough {
+            about: None,
+            links: Vec::new(),
             made: None,
             title: scope.into(),
             scope: scope.into(),
@@ -13063,6 +13080,8 @@ fn the_edits_given_up_while_a_window_closes_are_kept_within_a_bound() {
 #[test]
 fn a_retry_said_of_one_edit_is_not_taken_back_for_another_named_alike() {
     let tour = |scope: &str| walkthrough::Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: "tour".into(),
         scope: scope.into(),
@@ -22591,15 +22610,14 @@ fn a_failed_stats_or_overview_cache_write_is_reported() {
         },
         seq: app.proj.overview.seq,
         prompt_hash: 7,
-        result: Ok("The architecture.".into()),
+        result: Ok(r#"{"what": "The architecture.", "why": "", "how": "It runs."}"#.into()),
     }));
     assert!(
-        app.proj.overview.markdown.is_some(),
+        app.proj.overview.content.is_some(),
         "the overview itself was lost"
     );
     assert!(
-        app.status
-            .starts_with("Architecture overview ready, but not cached"),
+        app.status.starts_with("Overview ready, but not cached"),
         "{}",
         app.status
     );
@@ -22630,7 +22648,7 @@ fn a_superseded_overview_or_search_leaves_the_newer_requests_spinner_alone() {
         "an older overview cleared the newer one's spinner"
     );
     assert!(
-        app.proj.overview.markdown.is_none(),
+        app.proj.overview.content.is_none(),
         "an older overview was installed"
     );
     let _ = app.update(Message::Overview(OverviewMsg::Done {
@@ -22715,6 +22733,8 @@ fn a_superseded_walkthrough_is_kept_but_not_opened_and_leaves_the_busy_row() {
     let mut app = scanned_app("walk-superseded");
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let tour = |title: &str| walkthrough::Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: title.into(),
         scope: String::new(),
@@ -25374,7 +25394,10 @@ fn fill_project_session(app: &mut App) {
     p.explain.running = true;
     p.explain.failed = 2;
     p.explain.svg_failed.insert(1, "bad".into());
-    p.overview.markdown = Some("# overview".into());
+    p.overview.content = Some(std::sync::Arc::new(crate::overview::Overview {
+        what: "overview".into(),
+        ..Default::default()
+    }));
     p.overview.generating = true;
     p.stats.building = true;
     p.walk.generating = Some("scope".into());
@@ -26763,7 +26786,10 @@ fn a_refresh_that_paid_for_nothing_leaves_the_index_and_overview_alone() {
         },
     );
     app.embed_available = true;
-    app.proj.overview.markdown = Some("# Overview".into());
+    app.proj.overview.content = Some(std::sync::Arc::new(crate::overview::Overview {
+        what: "Overview".into(),
+        ..Default::default()
+    }));
     app.proj.overview.prompt_hash = None;
     let refreshed = |app: &mut App, regenerated: usize| {
         app.proj.explain.running = true;
@@ -30999,6 +31025,8 @@ fn a_walkthrough_step_the_reader_left_never_moves_the_cursor_later() {
     let mut app = scanned_app("walk-anchor-stale");
     app.proj.symbol_index_by_file.clear(); // the index has not reached it
     app.proj.walk.library = vec![walkthrough::Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: "Tour".into(),
         scope: "tour".into(),
@@ -31035,6 +31063,8 @@ fn a_jump_within_the_steps_file_supersedes_the_step() {
     let mut app = scanned_app("walk-anchor-same-file");
     app.proj.symbol_index_by_file.clear(); // the index has not reached it
     app.proj.walk.library = vec![walkthrough::Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: "Tour".into(),
         scope: "tour".into(),
@@ -31082,6 +31112,8 @@ fn a_jump_within_the_steps_file_supersedes_the_step() {
 /// at `line`.
 fn walk_tour(symbol: &str, line: Option<usize>) -> Vec<walkthrough::Walkthrough> {
     vec![walkthrough::Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: "Tour".into(),
         scope: "tour".into(),
@@ -31467,6 +31499,8 @@ fn markdown_step_landed(tag: &str) -> (App, Task<Message>) {
     scan_synchronously(&mut app, root);
     app.proj.symbol_index_by_file.clear(); // the index has not reached it
     app.proj.walk.library = vec![walkthrough::Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: "Tour".into(),
         scope: "tour".into(),
@@ -34016,6 +34050,8 @@ fn walkthrough_rows_act_on_the_tour_they_show() {
     let mut app = scanned_app("walk-by-scope");
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let tour = |scope: &str| walkthrough::Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: scope.into(),
         scope: scope.into(),
@@ -34101,6 +34137,8 @@ fn a_walkthrough_step_whose_symbol_is_missing_says_so_once_its_file_lands() {
         stop: None,
     };
     app.proj.walk.library = vec![walkthrough::Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: "Tour".into(),
         scope: "tour".into(),
@@ -36540,6 +36578,8 @@ fn an_export_names_a_runs_tour_in_the_language_spoken() {
         .walk
         .library
         .push(crate::ai::walkthrough::Walkthrough {
+            about: None,
+            links: Vec::new(),
             made: None,
             title: crate::ai::walkthrough::plain_run_title("main.py"),
             scope: "@trace main.py".into(),
@@ -36591,6 +36631,8 @@ fn export_notes_writes_the_markdown_where_picked() {
         .walk
         .library
         .push(crate::ai::walkthrough::Walkthrough {
+            about: None,
+            links: Vec::new(),
             made: None,
             title: "A tour".into(),
             scope: String::new(),
@@ -39104,6 +39146,8 @@ fn the_reading_guide_is_written_kept_and_regenerated_as_a_guide() {
         stop: None,
     };
     let guide = walkthrough::Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: "Where to start".into(),
         scope: String::new(),

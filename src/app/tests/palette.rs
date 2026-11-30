@@ -59,7 +59,7 @@ fn the_palette_opens_ranks_runs_and_remembers() {
     for expected in [
         "Call Graph",
         "Go to File…",
-        "Architecture Overview",
+        "Overview",
         "Settings",
         "Sidebar: Files",
         "View: Show Minimap",
@@ -240,12 +240,7 @@ fn without_a_project_only_what_needs_none_is_listed() {
     ] {
         assert!(all.iter().any(|t| t == expected), "{expected} in {all:?}");
     }
-    for absent in [
-        "Call Graph",
-        "Go to File…",
-        "Sidebar: Files",
-        "Architecture Overview",
-    ] {
+    for absent in ["Call Graph", "Go to File…", "Sidebar: Files", "Overview"] {
         assert!(!all.iter().any(|t| t == absent), "{absent} in {all:?}");
     }
     // The window's own preference: the palette in effect is the process's,

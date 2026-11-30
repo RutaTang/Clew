@@ -1249,6 +1249,12 @@ pub enum OverviewMsg {
         factor: f32,
         about: Option<iced::Point>,
     },
+    /// Walk one of the overview's walkthroughs, by its scope: opened at its
+    /// first stop in the Walkthroughs tab.
+    StartWalk(String),
+    /// Open a stop of one of the overview's walkthroughs where it is, by
+    /// the walkthrough's scope and the stop's index.
+    OpenStop { scope: String, stop: usize },
     /// A stats computation finished for the project its stamp names — or
     /// failed, which is not an empty report (see `on_stats_done`).
     StatsDone {
@@ -3013,7 +3019,9 @@ impl OverviewMsg {
             | OverviewMsg::RefreshStats
             | OverviewMsg::Close
             | OverviewMsg::ArchZoom { .. }
-            | OverviewMsg::ArchZoomBy { .. } => None,
+            | OverviewMsg::ArchZoomBy { .. }
+            | OverviewMsg::StartWalk(_)
+            | OverviewMsg::OpenStop { .. } => None,
         }
     }
 }

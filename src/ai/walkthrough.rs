@@ -26,7 +26,7 @@ use crate::tr;
 
 /// A generated tour: a title, its scope (empty = whole codebase, else the user's
 /// prompt), and the ordered steps.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Walkthrough {
     pub title: String,
     #[serde(default)]
@@ -37,10 +37,154 @@ pub struct Walkthrough {
     /// be told. `None` for every other tour, and one made before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made: Option<i64>,
+    /// What it is for, in a sentence: said under its title where it is
+    /// offered (the overview's walkthroughs). `None` for a tour made
+    /// without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    /// The ways between its stops, where it forks and joins: each from a
+    /// stop to a later one. Empty for a tour, which is a path (each stop
+    /// leads to the next), and a reading guide, a tree by its steps'
+    /// depths — [`edges`] gives every walkthrough's ways alike.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Link>,
+}
+
+/// A way from one stop of a walkthrough to a later one ([`Walkthrough::links`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    /// The stop it leaves, and the one it leads to: indices into the
+    /// steps, `from < to`.
+    pub from: usize,
+    pub to: usize,
+    /// Whether the first stop's code calls the next's (checked against the
+    /// call graph where there is one); else the next is read on to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub calls: bool,
+    /// When this way is taken, in words ("if no route matched"); none
+    /// where it always is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+}
+
+/// The ways between `wt`'s stops, each from an earlier stop to a later
+/// one, in the order they leave: its own links where it has them; a
+/// reading guide's tree, each step under the nearest shallower one before
+/// it; else a path through its stops in order.
+pub fn edges(wt: &Walkthrough) -> Vec<Link> {
+    let n = wt.steps.len();
+    let way = |from, to| Link {
+        from,
+        to,
+        calls: false,
+        when: None,
+    };
+    if !wt.links.is_empty() {
+        let mut links: Vec<Link> = wt
+            .links
+            .iter()
+            .filter(|l| l.from < l.to && l.to < n)
+            .cloned()
+            .collect();
+        // In the order they leave, each stop's ways as it gave them.
+        links.sort_by_key(|l| l.from);
+        return links;
+    }
+    if is_guide(wt) {
+        let mut out = Vec::new();
+        for i in 1..n {
+            let depth = wt.steps[i].depth;
+            if let Some(parent) = (0..i).rev().find(|&j| wt.steps[j].depth < depth) {
+                out.push(way(parent, i));
+            }
+        }
+        out.sort_by_key(|l| l.from);
+        return out;
+    }
+    (1..n).map(|i| way(i - 1, i)).collect()
+}
+
+/// Whether `wt` is drawn and walked as a graph: it says its own ways
+/// (the overview's walkthroughs), and some stop leads two ways or is
+/// reached two ways.
+pub fn is_graph(wt: &Walkthrough) -> bool {
+    !wt.links.is_empty() && forks(wt)
+}
+
+/// Whether `wt` forks or joins anywhere: some stop leads two ways, or is
+/// reached two ways.
+pub fn forks(wt: &Walkthrough) -> bool {
+    let edges = edges(wt);
+    let n = wt.steps.len();
+    let mut outs = vec![0usize; n];
+    let mut ins = vec![0usize; n];
+    for l in &edges {
+        outs[l.from] += 1;
+        ins[l.to] += 1;
+    }
+    outs.iter().any(|&o| o > 1) || ins.iter().any(|&i| i > 1)
+}
+
+/// The ways a walkthrough's stops are drawn in, one row each in reading
+/// order: each stop's lane, each way's lane (the one it runs down between
+/// its two stops, in the order [`edges`] gives them), and how many lanes
+/// there are — as a history's branches are drawn beside one another. A
+/// way runs in a lane of its own from where it leaves to where it arrives,
+/// so no other stop is ever drawn on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lanes {
+    pub stop: Vec<usize>,
+    pub way: Vec<usize>,
+    pub count: usize,
+}
+
+/// [`Lanes`] for `n` stops joined by `edges` (from [`edges`]).
+pub fn lanes(n: usize, edges: &[Link]) -> Lanes {
+    // Each lane, the stop it runs on to while a way is in it.
+    let mut active: Vec<Option<usize>> = Vec::new();
+    let mut stop = vec![0usize; n];
+    let mut way = vec![0usize; edges.len()];
+    let free = |active: &mut Vec<Option<usize>>| -> usize {
+        match active.iter().position(Option::is_none) {
+            Some(l) => l,
+            None => {
+                active.push(None);
+                active.len() - 1
+            }
+        }
+    };
+    for (i, at) in stop.iter_mut().enumerate() {
+        let arriving: Vec<usize> = (0..active.len())
+            .filter(|&l| active[l] == Some(i))
+            .collect();
+        let lane = match arriving.first() {
+            Some(&l) => l,
+            None => free(&mut active),
+        };
+        for l in arriving {
+            active[l] = None;
+        }
+        *at = lane;
+        // Its first way goes on in its own lane; each other, in a free one.
+        let mut first = true;
+        for (k, e) in edges.iter().enumerate().filter(|(_, e)| e.from == i) {
+            let l = if first { lane } else { free(&mut active) };
+            first = false;
+            active[l] = Some(e.to);
+            way[k] = l;
+        }
+    }
+    let count = stop
+        .iter()
+        .chain(way.iter())
+        .copied()
+        .max()
+        .map_or(1, |m| m + 1);
+    Lanes { stop, way, count }
 }
 
 /// One stop on the tour, anchored to a symbol (preferred) or a line.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     pub title: String,
     /// Project-relative path of the file this step is about.
@@ -526,6 +670,8 @@ pub fn from_trace(root: &Path, program: &str, stops: &[crate::TraceStop]) -> Opt
         return None;
     }
     Some(Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: plain_run_title(program),
         scope: String::new(),
@@ -941,6 +1087,8 @@ mod tests {
     fn saving_a_tour_settles_a_pending_remote_edit_first() {
         let root = clew_core::testutil::TempDir::new("walk-settle");
         let tour = |scope: &str| Walkthrough {
+            about: None,
+            links: Vec::new(),
             made: None,
             title: scope.to_uppercase(),
             scope: scope.into(),
@@ -1049,6 +1197,8 @@ mod tests {
     #[test]
     fn roundtrips_through_json() {
         let wt = Walkthrough {
+            about: None,
+            links: Vec::new(),
             made: None,
             title: "T".into(),
             scope: "lsp".into(),
@@ -1070,6 +1220,8 @@ mod tests {
 
     fn tour(scope: &str) -> Walkthrough {
         Walkthrough {
+            about: None,
+            links: Vec::new(),
             made: None,
             title: format!("Tour of {scope}"),
             scope: scope.into(),
@@ -1503,6 +1655,8 @@ mod trace_tests {
     #[test]
     fn a_reading_guide_is_shaped_into_a_tree() {
         let mut wt = Walkthrough {
+            about: None,
+            links: Vec::new(),
             made: None,
             title: "Guide".into(),
             scope: GUIDE_SCOPE.into(),
@@ -1552,5 +1706,134 @@ mod trace_tests {
         assert!(p.contains("An online tea shop."), "{p}");
         assert!(p.contains("src/main.rs: main"), "{p}");
         assert!(GUIDE_SYSTEM.contains("depth"));
+    }
+
+    fn stops(n: usize) -> Vec<Step> {
+        (0..n)
+            .map(|i| Step {
+                title: format!("stop {i}"),
+                file: "src/a.rs".into(),
+                symbol: None,
+                line: None,
+                narration: String::new(),
+                depth: 0,
+                stop: None,
+            })
+            .collect()
+    }
+
+    fn graph(n: usize, ways: &[(usize, usize)]) -> Walkthrough {
+        Walkthrough {
+            about: None,
+            links: ways
+                .iter()
+                .map(|&(from, to)| Link {
+                    from,
+                    to,
+                    calls: false,
+                    when: None,
+                })
+                .collect(),
+            title: "t".into(),
+            scope: "@overview/main".into(),
+            steps: stops(n),
+            made: None,
+        }
+    }
+
+    /// A tour is a path, a guide a tree by its depths, and a walkthrough
+    /// that forks and joins says its own ways — a way back, or to no stop,
+    /// left out.
+    #[test]
+    fn each_walkthrough_says_its_ways() {
+        let mut tour = graph(3, &[]);
+        tour.scope = "lsp".into();
+        let ways: Vec<(usize, usize)> = edges(&tour).iter().map(|l| (l.from, l.to)).collect();
+        assert_eq!(ways, vec![(0, 1), (1, 2)]);
+        assert!(!forks(&tour));
+        let mut guide = graph(4, &[]);
+        guide.scope = GUIDE_SCOPE.into();
+        for (step, depth) in guide.steps.iter_mut().zip([0, 1, 2, 1]) {
+            step.depth = depth;
+        }
+        let ways: Vec<(usize, usize)> = edges(&guide).iter().map(|l| (l.from, l.to)).collect();
+        assert_eq!(ways, vec![(0, 1), (0, 3), (1, 2)]);
+        assert!(forks(&guide));
+        let bad = graph(3, &[(0, 1), (2, 1), (1, 7), (1, 2)]);
+        let ways: Vec<(usize, usize)> = edges(&bad).iter().map(|l| (l.from, l.to)).collect();
+        assert_eq!(ways, vec![(0, 1), (1, 2)]);
+    }
+
+    /// A request's way through a server, forking where a route is found or
+    /// not and joining where the answer is written: the main way in one
+    /// lane, the other way in a second beside it, from the fork to the join.
+    #[test]
+    fn a_fork_runs_beside_the_main_way_until_they_join() {
+        let wt = graph(
+            9,
+            &[
+                (0, 1),
+                (1, 2),
+                (2, 3),
+                (3, 4),
+                (4, 5),
+                (5, 6),
+                (4, 7),
+                (6, 8),
+                (7, 8),
+            ],
+        );
+        assert!(forks(&wt));
+        let ways = edges(&wt);
+        let lanes = lanes(wt.steps.len(), &ways);
+        assert_eq!(lanes.stop, vec![0, 0, 0, 0, 0, 0, 0, 1, 0]);
+        assert_eq!(lanes.count, 2);
+        let lane_of = |from: usize, to: usize| {
+            lanes.way[ways
+                .iter()
+                .position(|l| l.from == from && l.to == to)
+                .unwrap()]
+        };
+        assert_eq!(lane_of(4, 5), 0);
+        assert_eq!(lane_of(4, 7), 1);
+        assert_eq!(lane_of(7, 8), 1);
+        assert_eq!(lane_of(6, 8), 0);
+        // A path is one lane.
+        let path = graph(3, &[(0, 1), (1, 2)]);
+        let one = super::lanes(3, &edges(&path));
+        assert_eq!((one.stop, one.count), (vec![0, 0, 0], 1));
+    }
+
+    /// No stop is drawn on a lane a way is running down: a stop reached
+    /// from nowhere, while a way passes, takes a lane of its own.
+    #[test]
+    fn no_stop_sits_on_a_passing_way() {
+        let wt = graph(4, &[(0, 3), (0, 1), (2, 3)]);
+        let ways = edges(&wt);
+        let lanes = lanes(4, &ways);
+        for (k, way) in ways.iter().enumerate() {
+            for between in way.from + 1..way.to {
+                assert_ne!(
+                    lanes.stop[between], lanes.way[k],
+                    "stop {between} on the way {}→{}",
+                    way.from, way.to
+                );
+            }
+        }
+    }
+
+    /// A tour saved before walkthroughs could fork reads as it was, and one
+    /// saved now says nothing it does not have.
+    #[test]
+    fn a_saved_tour_reads_with_or_without_ways() {
+        let old = r#"{"title":"T","scope":"lsp","steps":[{"title":"a","file":"src/a.rs","narration":"n"}]}"#;
+        let wt: Walkthrough = serde_json::from_str(old).unwrap();
+        assert!(wt.links.is_empty() && wt.about.is_none());
+        let json = serde_json::to_string(&wt).unwrap();
+        assert!(!json.contains("links") && !json.contains("about"), "{json}");
+        let forked = graph(3, &[(0, 1), (0, 2)]);
+        let back: Walkthrough =
+            serde_json::from_str(&serde_json::to_string(&forked).unwrap()).unwrap();
+        assert_eq!(back.links, forked.links);
     }
 }

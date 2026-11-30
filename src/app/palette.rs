@@ -410,7 +410,7 @@ fn also_called(title: &str) -> &'static str {
         "Project Graphs" => "map maps schema routes",
         "Type Graph" => "type map",
         "Code Statistics" => "stats",
-        "Architecture Overview" => "overview",
+        "Overview" => "architecture tour walkthroughs",
         "Talk" => "voice microphone listen",
         "Diff with Last Commit" => "head diff vs head",
         _ => "",
@@ -425,7 +425,7 @@ fn formerly(title: &str) -> Option<&'static str> {
         "Project Graphs" => Some("Project Maps"),
         "Type Graph" => Some("Type Map"),
         "Code Statistics" => Some("Stats"),
-        "Architecture Overview" => Some("Overview"),
+        "Overview" => Some("Architecture Overview"),
         "Diff with Last Commit" => Some("Diff vs HEAD"),
         _ => None,
     }

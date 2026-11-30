@@ -89,6 +89,8 @@ pub(crate) use connect::*;
 mod graph;
 pub(crate) use graph::*;
 mod archview;
+// A walkthrough drawn as the graph it is.
+mod walkgraph;
 pub(crate) use archview::{
     MAX_ZOOM as ARCH_MAX_ZOOM, MIN_ZOOM as ARCH_MIN_ZOOM, zoom_step as arch_zoom_step,
 };

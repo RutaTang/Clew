@@ -91,7 +91,7 @@ pub(crate) fn purpose_label(key: &str) -> &'static str {
     match key {
         ASK => tr!("Ask"),
         EXPLAIN => tr!("Explanations"),
-        OVERVIEW => tr!("Architecture overview"),
+        OVERVIEW => tr!("Overview"),
         WALKTHROUGH => tr!("Walkthroughs"),
         TIME_TRAVEL => tr!("Time Travel"),
         WHY_LINE => tr!("Why this line"),

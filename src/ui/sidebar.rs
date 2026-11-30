@@ -890,6 +890,24 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
                     }),
                 );
             }
+            // A walkthrough that forks and joins: drawn as the graph it
+            // is, each way in its lane, the stop being walked lit.
+            if crate::walkthrough::is_graph(wt) {
+                list = list.push(
+                    container(super::walkgraph::walk_graph(
+                        wt,
+                        super::walkgraph::Rows::Compact,
+                        cur,
+                    ))
+                    .padding(Padding {
+                        top: 0.0,
+                        right: 8.0,
+                        bottom: 4.0,
+                        left: 0.0,
+                    }),
+                );
+                continue;
+            }
             // A reading guide is a tree: each step under the one it is read
             // from, by its depth, with a branch mark where a tour numbers it.
             let tree = crate::walkthrough::is_guide(wt);
@@ -1064,8 +1082,98 @@ pub(crate) fn walk_narration<'a>(
         .height(Fill),
     );
 
-    container(column![nav, note, narration])
+    container(column![nav, note, ways(app, wt, cur), narration])
         .height(Length::Fixed(height))
+        .into()
+}
+
+/// Where a walkthrough that forks goes on from the stop being walked: each
+/// way, in words and to the stop it leads to — and, where ways join, the
+/// stops it is also reached from that the reader has not walked. Nothing
+/// for a tour that is a path.
+fn ways<'a>(
+    app: &'a App,
+    wt: &'a crate::walkthrough::Walkthrough,
+    cur: usize,
+) -> Element<'a, Message> {
+    if !crate::walkthrough::is_graph(wt) {
+        return slot();
+    }
+    let all = crate::walkthrough::edges(wt);
+    let name = |i: usize| -> String {
+        let step = &wt.steps[i];
+        step.symbol.clone().unwrap_or_else(|| step.title.clone())
+    };
+    let go = |i: usize, words: String| -> Element<'a, Message> {
+        button(
+            text(words)
+                .size(ts::SMALL)
+                .color(theme::fg())
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        )
+        .style(theme::secondary_button)
+        .padding([4, 10])
+        .on_press(Message::Walk(WalkMsg::Goto {
+            scope: wt.scope.clone(),
+            step: i,
+        }))
+        .into()
+    };
+    let mut lines = column![].spacing(6);
+    let out: Vec<&crate::walkthrough::Link> = all.iter().filter(|l| l.from == cur).collect();
+    if out.len() > 1 {
+        let mut choices: Vec<Element<'a, Message>> = vec![
+            text(tr!("Ways on:"))
+                .size(ts::SMALL)
+                .color(theme::dim())
+                .into(),
+        ];
+        for way in out {
+            let words = match &way.when {
+                Some(when) => format!("{when} → {}", name(way.to)),
+                None => name(way.to),
+            };
+            choices.push(go(way.to, words));
+        }
+        lines = lines.push(
+            iced::widget::Row::with_children(choices)
+                .spacing(6)
+                .align_y(iced::Center)
+                .wrap(),
+        );
+    }
+    let walked = &app.proj.walk.trail;
+    let missed: Vec<usize> = all
+        .iter()
+        .filter(|l| l.to == cur && !walked.contains(&l.from))
+        .map(|l| l.from)
+        .collect();
+    let into = all.iter().filter(|l| l.to == cur).count();
+    if into > 1 && !missed.is_empty() {
+        let mut also: Vec<Element<'a, Message>> = vec![
+            text(tr!("Also reached from:"))
+                .size(ts::SMALL)
+                .color(theme::dim())
+                .into(),
+        ];
+        for from in missed {
+            also.push(go(from, name(from)));
+        }
+        lines = lines.push(
+            iced::widget::Row::with_children(also)
+                .spacing(6)
+                .align_y(iced::Center)
+                .wrap(),
+        );
+    }
+    container(lines)
+        .padding(Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 8.0,
+            left: 8.0,
+        })
+        .width(Fill)
         .into()
 }
 

@@ -183,7 +183,7 @@ fn the_agent_lists_and_runs_the_windows_commands() {
         keys("⇧⌘E")
     )));
     assert!(
-        listed.contains(&format!("- Architecture Overview ({})\n", keys("⇧⌘O"))),
+        listed.contains(&format!("- Overview ({})\n", keys("⇧⌘O"))),
         "{listed}"
     );
     // One with no key: its title alone.
@@ -210,14 +210,14 @@ fn the_agent_lists_and_runs_the_windows_commands() {
     );
     assert!(app.proj.stats.showing);
     assert!(!results(&mut rx)[0].2);
-    // And the name a command had before it was renamed: Overview is now
-    // Architecture Overview.
+    // And the name a command had before it was renamed: Architecture
+    // Overview is now Overview.
     let _ = call(
         &mut app,
         stream,
         5,
         RUN_COMMAND,
-        json!({"title": "show the overview"}),
+        json!({"title": "show the architecture overview"}),
     );
     assert!(app.proj.overview.showing);
     assert!(!results(&mut rx)[0].2);

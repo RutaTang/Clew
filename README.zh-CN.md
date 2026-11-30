@@ -29,7 +29,7 @@ Clew 是一个 **IUE**，即*集成理解环境*（Integrated Understanding Envi
 
 - **全面理解代码**
 
-  Clew 提供*架构概览、代码库统计、调用图、类型图、项目图、术语表*等功能，帮助你*全面理解任何代码库*。
+  Clew 提供*带导览的项目概览、代码库统计、调用图、类型图、项目图、术语表*等功能，帮助你*全面理解任何代码库*。
 
   ![全面理解代码](assets/readme/comprehensive.gif)
 

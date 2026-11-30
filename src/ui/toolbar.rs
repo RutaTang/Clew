@@ -1057,7 +1057,7 @@ pub(crate) fn strip_tool(
     match tool {
         StripTool::Overview => (
             Glyph::Layout,
-            tr!("Architecture Overview"),
+            tr!("Overview"),
             caps(Action::Overview),
             Message::Overview(OverviewMsg::Show),
         ),

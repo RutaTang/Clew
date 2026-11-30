@@ -29,7 +29,7 @@ Clew is an **IUE**, an *Integrated Understanding Environment*, where you underst
 
 - **Understand Code Comprehensively**
 
-  Clew provides features, such as *architecture overview, codebase statistics,* *call graph, type graph, project graph, glossary, and more, to help you* *comprehensively understand any codebase.*
+  Clew provides features, such as *a project overview with guided walkthroughs, codebase statistics,* *call graph, type graph, project graph, glossary, and more, to help you* *comprehensively understand any codebase.*
 
   ![Understand Code Comprehensively](assets/readme/comprehensive.gif)
 

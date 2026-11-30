@@ -10,38 +10,48 @@
 //! it and the zoom keys do about its middle.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
-use iced::widget::canvas::{self, Frame, LineCap, LineDash, Path as Shape, Stroke, Text};
+use iced::widget::canvas::{self, Frame, LineDash, Path as Shape, Stroke, Text};
 use iced::{Color, Point, Rectangle, Size, Vector};
 
 use super::*;
-use crate::architecture::{self, Architecture, Kind, Tier};
+use crate::architecture::{self, Architecture, Kind, Role, Tier};
+use std::collections::{BTreeMap, HashSet};
 
-const CARD_MIN_W: f32 = 236.0;
-const CARD_MAX_W: f32 = 330.0;
-const GAP_X: f32 = 22.0;
-/// Between rows of the layers: room for the arrows.
-const LAYER_GAP: f32 = 52.0;
-/// Between the rows one layer wraps into.
-const WRAP_GAP: f32 = 18.0;
-const PAD: f32 = 14.0;
-const RADIUS: f32 = 8.0;
-/// Room the card's words keep from its left edge beyond [`PAD`] (none: its
-/// family's colour is its head's, not a strip's).
-const STRIP_W: f32 = 0.0;
-/// How far down a card its head — name, what it is, its size — reaches.
-const HEAD_H: f32 = PAD + 18.0 + 2.0 + 15.0 + 7.0;
+/// The column of the rows' names, and the room after it.
+const LABEL_W: f32 = 112.0;
+const LABEL_GAP: f32 = 18.0;
+/// The least a compact card is wide: the columns the room is cut into.
+const COMPACT_MIN_W: f32 = 172.0;
+/// A compact card's height: its name, a line of what it is, its foot —
+/// or, saying nothing of what it is, its name and foot.
+const COMPACT_H: f32 = 74.0;
+const COMPACT_SHORT_H: f32 = 56.0;
+/// Between cards; between groups side by side; between shelves of groups.
+const GAP: f32 = 10.0;
+const GROUP_GAP: f32 = 24.0;
+const SHELF_GAP: f32 = 16.0;
+/// A group's name over its cards.
+const CAPTION_H: f32 = 20.0;
+/// Between rows: with a rule said between them, and without.
+const RULE_H: f32 = 34.0;
+const TIER_GAP: f32 = 22.0;
+/// The least a row is tall: its name and what it is.
+const TIER_LABEL_H: f32 = 52.0;
+/// Over the rows: the legend.
+const LEGEND_H: f32 = 26.0;
+const PAD: f32 = 12.0;
+const RADIUS: f32 = 7.0;
+/// Before a card's name: its role's dot.
+const DOT_ROOM: f32 = 15.0;
 const TITLE: f32 = 14.0;
 const LINE: f32 = 12.0;
 const SMALL: f32 = 11.0;
 const CHIP_H: f32 = 20.0;
 const CHIP_GAP: f32 = 6.0;
-const ABOUT_LINES: usize = 3;
+const ABOUT_LINES: usize = 2;
 const CHIP_ROWS: usize = 2;
-/// Above the row of what is around the code: its label.
-const FOOT_LABEL_H: f32 = 26.0;
 /// The room between the diagram and its frame.
 const INSET: f32 = 14.0;
 /// The frame's line.
@@ -81,69 +91,43 @@ pub(crate) fn zoom_step(zoom: f32, up: bool) -> f32 {
     }
 }
 
-/// The colour of a kind of part: one of the theme's own — its accent, or
-/// one of the colours its code is written in, tuned to sit together on its
-/// background — so each kind reads apart from the others in any theme, a
-/// light one too, and a project's UI, pages, styles and hooks are not one
-/// blue. What helps (utilities, config) is neutral; what is around the
-/// code, dim.
-pub(crate) fn kind_color(kind: Option<Kind>) -> Color {
-    kind_color_in(kind, theme::tokens(), theme::active())
+/// The colour of a role: one of the theme's own — its accent for what
+/// runs, else one of the colours its code is written in, tuned to sit
+/// together on its background — so each role reads apart from the others
+/// in any theme, a light one too. What helps is neutral; what is around
+/// the code, dim.
+pub(crate) fn role_color(role: Role) -> Color {
+    role_color_in(role, theme::tokens(), theme::active())
 }
 
-/// The kinds coloured apart, in the order they choose — the commonest
-/// first: each its own colour of the theme's, first the one it is usually
-/// drawn in (the apps the accent, libraries an escape's, the UI a
-/// function's...), else the next of the theme's colours no kind before it
-/// took — a theme that writes two kinds of code alike gave two kinds one
-/// colour.
-const COLOURED: [&[Kind]; 8] = [
-    &[
-        Kind::App,
-        Kind::WebApp,
-        Kind::MobileApp,
-        Kind::DesktopApp,
-        Kind::Cli,
-        Kind::Server,
-    ],
-    &[Kind::Core, Kind::Library, Kind::Macros],
-    &[Kind::Ui],
-    &[Kind::Pages],
-    &[Kind::Api, Kind::Services],
-    &[Kind::Data, Kind::Models, Kind::Types],
-    &[Kind::Styles, Kind::Assets],
-    &[Kind::Hooks, Kind::State],
-];
-
-/// [`kind_color`] in the theme of syntax colours `t` and palette `p`.
-fn kind_color_in(kind: Option<Kind>, t: &theme::TokenColors, p: &theme::Palette) -> Color {
-    let Some(kind) = kind else {
-        return p.fg_muted;
-    };
-    if kind.is_around() {
-        return p.dim;
-    }
-    let Some(slot) = COLOURED.iter().position(|kinds| kinds.contains(&kind)) else {
-        // What helps (utilities, config): neutral.
-        return p.fg_muted;
+/// [`role_color`] in the theme of syntax colours `t` and palette `p`.
+fn role_color_in(role: Role, t: &theme::TokenColors, p: &theme::Palette) -> Color {
+    let slot = match role {
+        Role::Around => return p.dim,
+        Role::Support | Role::Other => return p.fg_muted,
+        Role::App => 0,
+        Role::Facade => 1,
+        Role::Feature => 2,
+        Role::Core => 3,
+        Role::Macros => 4,
+        Role::Data => 5,
     };
     let ink = |c: u32| Color::from_rgb8((c >> 16) as u8, (c >> 8) as u8, c as u8);
-    // In the order of [`COLOURED`]: the commonest kinds choose first.
+    // In this order the roles choose: each its usual colour, else the
+    // next of the theme's no role before it took.
     let usual = [
         p.accent,
-        ink(t.escape),
+        ink(t.string),
         ink(t.function),
+        ink(t.number),
         ink(t.keyword),
         ink(t.type_),
-        ink(t.number),
-        ink(t.string),
-        ink(t.property),
     ];
-    // The theme's other colours, then those the later kinds usually take:
-    // a kind that lends one is not left to want it.
     let mut spare: Vec<Color> = [
+        Some(t.escape),
+        Some(t.string),
+        Some(t.property),
         Some(t.parameter),
-        Some(t.operator),
         t.definition,
         t.module,
         t.attribute,
@@ -154,13 +138,18 @@ fn kind_color_in(kind: Option<Kind>, t: &theme::TokenColors, p: &theme::Palette)
     .map(ink)
     .collect();
     spare.extend([p.info, p.success, p.warning, p.danger]);
-    // A grey (a theme's parameters, its plain text) is no kind's colour:
-    // it is what the helpers are drawn in.
+    // A grey (a theme's parameters, its plain text) is no role's colour:
+    // it is what the helpers are drawn in. Nor is one a hue near a colour
+    // a role has: two roles told apart by their dots alone.
     let grey = |c: &Color| c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b) < 0.12;
+    let apart = |a: &Color, b: &Color| {
+        let d = (hue_of(*a) - hue_of(*b)).abs();
+        d.min(360.0 - d) >= 36.0
+    };
     let mut taken: Vec<Color> = Vec::new();
     let mut mine = p.fg_muted;
     for (k, own) in usual.iter().enumerate().take(slot + 1) {
-        let free = |c: &Color| !taken.contains(c) && !grey(c);
+        let free = |c: &Color| !grey(c) && taken.iter().all(|t| apart(t, c));
         let colour = if free(own) {
             *own
         } else if let Some(c) = spare
@@ -171,11 +160,11 @@ fn kind_color_in(kind: Option<Kind>, t: &theme::TokenColors, p: &theme::Palette)
         {
             c
         } else {
-            // A palette of fewer colours than kinds: the accent turned
+            // A palette of fewer colours than roles: the accent turned
             // round the colour wheel — as bright, as strong — to a hue no
-            // kind has.
-            (1..12)
-                .map(|step| hue_turned(p.accent, step as f32 * 30.0))
+            // role has.
+            (1..24)
+                .map(|step| hue_turned(p.accent, step as f32 * 15.0))
                 .find(|c| free(c))
                 .unwrap_or(p.accent)
         };
@@ -196,53 +185,100 @@ pub(crate) fn files_said(n: usize) -> String {
     }
 }
 
+/// How a card is drawn: whole — what runs, what apps use, what the rest is
+/// built on: what it is for, its parts, what it uses and is built on — or
+/// compact, a line of what it is and its size; a folder around the code,
+/// dashed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Look {
+    Whole,
+    Compact,
+    Folder,
+}
+
 /// One card, placed.
 #[derive(Debug, Clone)]
 pub(crate) struct Card {
     pub rect: Rectangle,
+    pub look: Look,
+    pub role: Role,
     pub title: String,
-    pub badge: Option<String>,
+    /// Its language and size, beside its name (a whole card's).
     pub subtitle: String,
     pub about: Vec<String>,
     /// Whether `about` was cut: the tip says it whole.
     pub about_cut: bool,
-    /// Each part's chip and its words: the part's index, or `None` for the
-    /// chip that says how many more.
+    /// Each part's chip, where it is on the diagram, and its words: the
+    /// part's index, or `None` for the chip that says how many more.
     pub chips: Vec<(Rectangle, String, Option<usize>)>,
-    pub built_on: Option<String>,
-    pub row: usize,
+    /// Its foot: its size, what it uses that the rows' rules do not say,
+    /// what it is built on.
+    pub foot: Vec<String>,
+}
+
+/// What the diagram says besides its cards.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Mark {
+    /// A row's name and what it is, at the left.
+    Tier {
+        y: f32,
+        name: String,
+        note: Vec<String>,
+    },
+    /// A group's name, over its cards.
+    Caption { at: Point, text: String },
+    /// What the cards of a row all have to do with the next — said once in
+    /// place of an arrow from each.
+    Rule { y: f32, text: String },
+    /// The line over what is around the code.
+    Divider { y: f32 },
 }
 
 /// The diagram laid out to a width.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Placed {
+    /// A card for each component, in the architecture's order.
     pub cards: Vec<Card>,
+    pub marks: Vec<Mark>,
+    /// The roles drawn, in the legend's order.
+    pub legend: Vec<Role>,
     pub height: f32,
-    /// Where the foot row's label is, when there is one.
-    pub foot: Option<f32>,
     pub width: f32,
 }
 
+/// A layout, by what it was laid out for: the architecture's revision, the
+/// width, and the groups' hash.
+type PlacedFor = (u64, u32, u64, Rc<Placed>);
+
+/// Groups of components by purpose, as the overview names them: a name and
+/// its members' names.
+pub(crate) type Groups = [(String, Vec<String>)];
+
 thread_local! {
-    /// The last layout, by the architecture's revision and the width: a
-    /// layout measures every word it wraps, and the view is built at every
-    /// frame.
-    static PLACED: RefCell<Option<(u64, u32, Rc<Placed>)>> = const { RefCell::new(None) };
+    /// The last layout, by the architecture's revision, the width and the
+    /// groups: a layout measures every word it wraps, and the view is built
+    /// at every frame.
+    static PLACED: RefCell<Option<PlacedFor>> = const { RefCell::new(None) };
 }
 
-/// `arch` laid out `width` wide (cached by `rev`).
-pub(crate) fn placed(arch: &Architecture, rev: u64, width: f32) -> Rc<Placed> {
+/// `arch` laid out `width` wide, its features in `groups` (cached by
+/// `rev`).
+pub(crate) fn placed(arch: &Architecture, groups: &Groups, rev: u64, width: f32) -> Rc<Placed> {
+    use std::hash::{Hash, Hasher};
     let key = width.round() as u32;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    groups.hash(&mut h);
+    let said = h.finish();
     if let Some(hit) = PLACED.with(|p| {
         p.borrow()
             .as_ref()
-            .filter(|(r, w, _)| *r == rev && *w == key)
-            .map(|(_, _, placed)| placed.clone())
+            .filter(|(r, w, g, _)| *r == rev && *w == key && *g == said)
+            .map(|(_, _, _, placed)| placed.clone())
     }) {
         return hit;
     }
-    let placed = Rc::new(place(arch, width));
-    PLACED.with(|p| *p.borrow_mut() = Some((rev, key, placed.clone())));
+    let placed = Rc::new(place(arch, groups, width));
+    PLACED.with(|p| *p.borrow_mut() = Some((rev, key, said, placed.clone())));
     placed
 }
 
@@ -338,206 +374,592 @@ fn subtitle(c: &architecture::Component) -> String {
     bits.join(" · ")
 }
 
-/// Lay `arch` out `width` wide.
-pub(crate) fn place(arch: &Architecture, width: f32) -> Placed {
-    let rows = architecture::layers(arch);
-    let width = width.max(CARD_MIN_W + 2.0);
-    let cols = (((width + GAP_X) / (CARD_MIN_W + GAP_X)).floor() as usize).max(1);
-    let widest_row = rows
-        .iter()
-        .map(Vec::len)
-        .max()
-        .unwrap_or(1)
-        .min(cols)
-        .max(1);
-    // As wide as the room shares among the widest row, within bounds:
-    // a row of two is not two cards a page wide each.
-    let card_w = ((width - GAP_X * (widest_row as f32 - 1.0)) / widest_row as f32)
-        .clamp(CARD_MIN_W.min(width), CARD_MAX_W);
-    let inner = card_w - 2.0 * PAD - STRIP_W;
-    let ui = crate::fonts::UI;
-    let semibold = crate::fonts::UI_SEMIBOLD;
+/// A whole card's parts as chips, in rows within `inner` wide, at most
+/// [`CHIP_ROWS`] of them, the rest counted on the last: each chip's place
+/// from the chips' top left, its words, and its part.
+fn chips_of(c: &architecture::Component, inner: f32) -> Vec<(Rectangle, String, Option<usize>)> {
     let code = crate::fonts::CODE;
-    // Each card's contents, measured.
-    let mut cards: Vec<Card> = arch
-        .components
+    let mut chips: Vec<(Rectangle, String, Option<usize>)> = Vec::new();
+    let (mut x, mut row) = (0.0f32, 0usize);
+    let total_more = c.more_parts;
+    for (k, part) in c.parts.iter().enumerate() {
+        let folder = part.dir && part.name == part.rel.rsplit('/').next().unwrap_or(&part.rel);
+        let label = if folder {
+            format!("{}/", part.name)
+        } else {
+            part.name.clone()
+        };
+        let label = fit(&label, SMALL, code, inner - 16.0);
+        let w = super::steady::width_of(&label, SMALL, code) + 14.0;
+        if x > 0.0 && x + w > inner {
+            row += 1;
+            x = 0.0;
+        }
+        if row >= CHIP_ROWS {
+            // No room: the rest, counted, on the last row.
+            let more_left = c.parts.len() - k + total_more;
+            let mw = super::steady::width_of(&format!("+{more_left}"), SMALL, code) + 14.0;
+            while let Some(last) = chips.last() {
+                if last.0.x + last.0.width + CHIP_GAP + mw <= inner {
+                    break;
+                }
+                chips.pop();
+            }
+            let shown: usize = chips.iter().filter(|c| c.2.is_some()).count();
+            let more = format!("+{}", c.parts.len() - shown + total_more);
+            let at = chips.last().map_or(0.0, |l| l.0.x + l.0.width + CHIP_GAP);
+            chips.push((
+                Rectangle::new(
+                    Point::new(at, (CHIP_ROWS - 1) as f32 * (CHIP_H + CHIP_GAP)),
+                    Size::new(mw, CHIP_H),
+                ),
+                more,
+                None,
+            ));
+            return chips;
+        }
+        chips.push((
+            Rectangle::new(
+                Point::new(x, row as f32 * (CHIP_H + CHIP_GAP)),
+                Size::new(w, CHIP_H),
+            ),
+            label,
+            Some(k),
+        ));
+        x += w + CHIP_GAP;
+    }
+    if total_more > 0 {
+        let more = format!("+{total_more}");
+        let mw = super::steady::width_of(&more, SMALL, code) + 14.0;
+        let (at, y) = match chips.last() {
+            Some(l) if l.0.x + l.0.width + CHIP_GAP + mw <= inner => {
+                (l.0.x + l.0.width + CHIP_GAP, l.0.y)
+            }
+            Some(l) if l.0.y < (CHIP_ROWS - 1) as f32 * (CHIP_H + CHIP_GAP) => {
+                (0.0, l.0.y + CHIP_H + CHIP_GAP)
+            }
+            Some(l) => {
+                let y = l.0.y;
+                chips.pop();
+                let at = chips
+                    .last()
+                    .filter(|p| p.0.y == y)
+                    .map_or(0.0, |p| p.0.x + p.0.width + CHIP_GAP);
+                (at, y)
+            }
+            None => (0.0, 0.0),
+        };
+        chips.push((
+            Rectangle::new(Point::new(at, y), Size::new(mw, CHIP_H)),
+            more,
+            None,
+        ));
+    }
+    chips
+}
+
+/// Names said in a line at most `max` wide: as many as fit, then how many
+/// more.
+fn names_line(lead: &str, names: &[String], size: f32, max: f32) -> String {
+    let ui = crate::fonts::UI;
+    let mut shown: Vec<&str> = Vec::new();
+    for (k, name) in names.iter().enumerate() {
+        let rest = names.len() - k - 1;
+        let mut trial: Vec<&str> = shown.clone();
+        trial.push(name);
+        let line = if rest > 0 {
+            format!("{lead} {}, +{rest}", trial.join(", "))
+        } else {
+            format!("{lead} {}", trial.join(", "))
+        };
+        if super::steady::width_of(&line, size, ui) > max && !shown.is_empty() {
+            break;
+        }
+        shown.push(name);
+    }
+    let rest = names.len() - shown.len();
+    let line = if rest > 0 {
+        format!("{lead} {}, +{rest}", shown.join(", "))
+    } else {
+        format!("{lead} {}", shown.join(", "))
+    };
+    fit(&line, size, ui, max)
+}
+
+/// A card's height, from what it says.
+fn card_height(card: &Card) -> f32 {
+    match card.look {
+        Look::Whole => {
+            let mut h = PAD + 18.0;
+            if !card.about.is_empty() {
+                h += 4.0 + card.about.len() as f32 * 16.0;
+            }
+            if let Some(last) = card
+                .chips
+                .iter()
+                .map(|c| c.0.y + c.0.height)
+                .reduce(f32::max)
+            {
+                h += 10.0 + last;
+            }
+            if !card.foot.is_empty() {
+                h += 8.0 + card.foot.len() as f32 * 15.0;
+            }
+            h + PAD
+        }
+        Look::Compact | Look::Folder if card.about.is_empty() => COMPACT_SHORT_H,
+        Look::Compact | Look::Folder => COMPACT_H,
+    }
+}
+
+/// Lay `arch` out `width` wide: its rows — what runs or what apps use, the
+/// features (in `groups`, by purpose), the foundation, what is around the
+/// code — each named at the left, the features and the foundation in
+/// groups, and what a whole row has to do with the next said once between
+/// them, in place of an arrow from each card.
+pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed {
+    let roles = architecture::roles(arch);
+    let comps = &arch.components;
+    let n = comps.len();
+    let width = width.max(LABEL_W + LABEL_GAP + COMPACT_MIN_W + 2.0);
+    let x0 = LABEL_W + LABEL_GAP;
+    let room = width - x0;
+    let cols = (((room + GAP) / (COMPACT_MIN_W + GAP)).floor() as usize).max(1);
+    let cw = (room - GAP * (cols as f32 - 1.0)) / cols as f32;
+    let whole_span = cols.clamp(1, 2);
+    let ww = cw * whole_span as f32 + GAP * (whole_span as f32 - 1.0);
+    let in_tier = |t: Tier| -> Vec<usize> { (0..n).filter(|&i| roles[i].tier() == t).collect() };
+    let (top, middle, bottom, foot) = (
+        in_tier(Tier::Top),
+        in_tier(Tier::Middle),
+        in_tier(Tier::Bottom),
+        in_tier(Tier::Foot),
+    );
+    let uses = |a: usize, b: usize| arch.links.iter().any(|l| l.from == a && l.to == b);
+    // What a row's cards have to do with the next, said once: the facade
+    // uses every feature; every feature uses the core.
+    let features: Vec<usize> = middle
         .iter()
-        .map(|c| {
+        .copied()
+        .filter(|&i| roles[i] == Role::Feature)
+        .collect();
+    let mut said: HashSet<(usize, usize)> = HashSet::new();
+    let most = |of: usize| of >= 3;
+    let enough = |k: usize, of: usize| k * 5 >= of * 4;
+    let mut over_features: Vec<String> = Vec::new();
+    for &t in &top {
+        let used: Vec<usize> = features.iter().copied().filter(|&f| uses(t, f)).collect();
+        if most(features.len()) && enough(used.len(), features.len()) {
+            over_features.push(if used.len() == features.len() {
+                tr!("{name} uses every feature", name = comps[t].name)
+            } else {
+                tr!(
+                    "{name} uses {count} of the {all} features",
+                    name = comps[t].name,
+                    count = used.len(),
+                    all = features.len()
+                )
+            });
+            said.extend(used.into_iter().map(|f| (t, f)));
+        }
+    }
+    let mut under_features: Vec<String> = Vec::new();
+    for &c in bottom.iter().filter(|&&c| roles[c] == Role::Core) {
+        let using: Vec<usize> = features.iter().copied().filter(|&f| uses(f, c)).collect();
+        if most(features.len()) && enough(using.len(), features.len()) {
+            under_features.push(if using.len() == features.len() {
+                tr!("every feature uses {name}", name = comps[c].name)
+            } else {
+                tr!(
+                    "{count} of the {all} features use {name}",
+                    count = using.len(),
+                    all = features.len(),
+                    name = comps[c].name
+                )
+            });
+            said.extend(using.into_iter().map(|f| (f, c)));
+        }
+    }
+    // Each card, at the width of its look.
+    let mut cards: Vec<Card> = (0..n)
+        .map(|i| {
+            let c = &comps[i];
+            let role = roles[i];
+            let look = match role {
+                Role::App | Role::Facade | Role::Core => Look::Whole,
+                Role::Around => Look::Folder,
+                _ => Look::Compact,
+            };
+            let w = if look == Look::Whole { ww } else { cw };
+            let inner = w - 2.0 * PAD;
             let name = if architecture::is_other(c) {
                 crate::i18n::lookup(architecture::OTHER).to_string()
             } else {
                 c.name.clone()
             };
-            let badge = c.kind.map(|k| crate::i18n::lookup(k.label()).to_string());
-            let badge_w = badge
-                .as_ref()
-                .map_or(0.0, |b| super::steady::width_of(b, SMALL, ui) + 14.0);
-            let title = fit(&name, TITLE, semibold, inner - badge_w - 6.0);
-            let (about, about_cut) = match &c.about {
-                Some(a) => wrap(a, LINE, ui, inner, ABOUT_LINES),
-                None => (Vec::new(), false),
+            let used: Vec<String> = arch
+                .links
+                .iter()
+                .filter(|l| l.from == i && l.to != i && !said.contains(&(i, l.to)))
+                .filter(|l| !matches!(roles[l.to], Role::Around | Role::Other))
+                .map(|l| comps[l.to].name.clone())
+                .collect();
+            let mut size = if c.members > 1 {
+                tr!("{n} packages", n = c.members).to_string()
+            } else {
+                files_said(c.files)
             };
-            // The parts as chips, in rows; past the rows, how many more.
-            let mut chips: Vec<(Rectangle, String, Option<usize>)> = Vec::new();
-            let (mut x, mut row) = (0.0f32, 0usize);
-            let total_more = c.more_parts;
-            for (k, part) in c.parts.iter().enumerate() {
-                let folder =
-                    part.dir && part.name == part.rel.rsplit('/').next().unwrap_or(&part.rel);
-                let label = if folder {
-                    format!("{}/", part.name)
-                } else {
-                    part.name.clone()
-                };
-                let label = fit(&label, SMALL, code, inner - 16.0);
-                let w = super::steady::width_of(&label, SMALL, code) + 14.0;
-                if x > 0.0 && x + w > inner {
-                    row += 1;
-                    x = 0.0;
+            match look {
+                Look::Whole => {
+                    let title_w = inner - DOT_ROOM;
+                    let subtitle = fit(&subtitle(c), SMALL, crate::fonts::UI, title_w * 0.5);
+                    let sub_w = super::steady::width_of(&subtitle, SMALL, crate::fonts::UI);
+                    let title = fit(
+                        &name,
+                        TITLE,
+                        crate::fonts::UI_SEMIBOLD,
+                        title_w - sub_w - 12.0,
+                    );
+                    let (about, about_cut) = match &c.about {
+                        Some(a) => wrap(a, LINE, crate::fonts::UI, inner, ABOUT_LINES),
+                        None => (Vec::new(), false),
+                    };
+                    let mut foot = Vec::new();
+                    if !used.is_empty() {
+                        foot.push(names_line(tr!("Uses"), &used, SMALL, inner));
+                    }
+                    if !c.built_on.is_empty() {
+                        foot.push(fit(
+                            &tr!("Built on {libraries}", libraries = c.built_on.join(", ")),
+                            SMALL,
+                            crate::fonts::UI,
+                            inner,
+                        ));
+                    }
+                    Card {
+                        rect: Rectangle::new(Point::ORIGIN, Size::new(w, 0.0)),
+                        look,
+                        role,
+                        title,
+                        subtitle,
+                        about,
+                        about_cut,
+                        chips: chips_of(c, inner),
+                        foot,
+                    }
                 }
-                let more_left = c.parts.len() - k + total_more;
-                if row >= CHIP_ROWS {
-                    // No room: the rest, counted, on the last row.
-                    let more = format!("+{more_left}");
-                    let mw = super::steady::width_of(&more, SMALL, code) + 14.0;
-                    while let Some(last) = chips.last() {
-                        if last.0.x + last.0.width + CHIP_GAP + mw <= inner {
-                            break;
+                Look::Compact | Look::Folder => {
+                    // What it is, else nothing: its size is said below.
+                    let about_text = match (&c.about, architecture::is_other(c)) {
+                        (_, true) => {
+                            let names: Vec<String> =
+                                c.parts.iter().map(|p| p.name.clone()).collect();
+                            names_line("", &names, LINE, inner).trim().to_string()
                         }
-                        chips.pop();
+                        (Some(a), _) => a.clone(),
+                        (None, _) => String::new(),
+                    };
+                    let (about, about_cut) = if about_text.is_empty() {
+                        (Vec::new(), false)
+                    } else {
+                        wrap(&about_text, LINE, crate::fonts::UI, inner, 1)
+                    };
+                    if !used.is_empty() {
+                        size = names_line(&format!("{size} ·"), &used, SMALL, inner);
+                        // "12 files · uses a" reads better with its verb.
+                        size = size.replacen(" · ", &format!(" · {} ", tr!("uses")), 1);
+                        size = fit(&size, SMALL, crate::fonts::UI, inner);
                     }
-                    let shown: usize = chips.iter().filter(|c| c.2.is_some()).count();
-                    let more = format!("+{}", c.parts.len() - shown + total_more);
-                    let at = chips.last().map_or(0.0, |l| l.0.x + l.0.width + CHIP_GAP);
-                    chips.push((
-                        Rectangle::new(
-                            Point::new(at, (CHIP_ROWS - 1) as f32 * (CHIP_H + CHIP_GAP)),
-                            Size::new(mw, CHIP_H),
-                        ),
-                        more,
-                        None,
-                    ));
-                    break;
+                    let title_w = inner - if look == Look::Folder { 0.0 } else { DOT_ROOM };
+                    Card {
+                        rect: Rectangle::new(Point::ORIGIN, Size::new(w, COMPACT_H)),
+                        look,
+                        role,
+                        title: fit(&name, TITLE - 1.0, crate::fonts::UI_SEMIBOLD, title_w),
+                        subtitle: String::new(),
+                        about,
+                        about_cut,
+                        chips: Vec::new(),
+                        foot: vec![size],
+                    }
                 }
-                chips.push((
-                    Rectangle::new(
-                        Point::new(x, row as f32 * (CHIP_H + CHIP_GAP)),
-                        Size::new(w, CHIP_H),
-                    ),
-                    label,
-                    Some(k),
-                ));
-                x += w + CHIP_GAP;
-            }
-            if total_more > 0 && chips.iter().all(|c| c.2.is_some()) {
-                let more = format!("+{total_more}");
-                let mw = super::steady::width_of(&more, SMALL, code) + 14.0;
-                let (at, r) = match chips.last() {
-                    Some(l) if l.0.x + l.0.width + CHIP_GAP + mw <= inner => {
-                        (l.0.x + l.0.width + CHIP_GAP, l.0.y)
-                    }
-                    Some(l) if l.0.y < (CHIP_ROWS - 1) as f32 * (CHIP_H + CHIP_GAP) => {
-                        (0.0, l.0.y + CHIP_H + CHIP_GAP)
-                    }
-                    Some(l) => {
-                        let y = l.0.y;
-                        chips.pop();
-                        let at = chips
-                            .last()
-                            .filter(|p| p.0.y == y)
-                            .map_or(0.0, |p| p.0.x + p.0.width + CHIP_GAP);
-                        (at, y)
-                    }
-                    None => (0.0, 0.0),
-                };
-                chips.push((
-                    Rectangle::new(Point::new(at, r), Size::new(mw, CHIP_H)),
-                    more,
-                    None,
-                ));
-            }
-            let built_on = (!c.built_on.is_empty()).then(|| {
-                fit(
-                    &tr!("Built on {libraries}", libraries = c.built_on.join(", ")),
-                    SMALL,
-                    ui,
-                    inner,
-                )
-            });
-            Card {
-                rect: Rectangle::new(Point::ORIGIN, Size::new(card_w, 0.0)),
-                title,
-                badge,
-                subtitle: fit(&subtitle(c), SMALL, ui, inner),
-                about,
-                about_cut,
-                chips,
-                built_on,
-                row: 0,
             }
         })
         .collect();
-    let height_of = |card: &Card| -> f32 {
-        let mut h = HEAD_H;
-        if !card.about.is_empty() {
-            h += 8.0 + card.about.len() as f32 * 16.0;
-        }
-        if let Some(last) = card
-            .chips
-            .iter()
-            .map(|c| c.0.y + c.0.height)
-            .reduce(f32::max)
-        {
-            h += 10.0 + last;
-        }
-        if card.built_on.is_some() {
-            // Room for its hairline, and the line under it.
-            h += 14.0 + 14.0;
-        }
-        h + PAD
-    };
-    // The rows: each layer, wrapped to the width, centred.
-    let foot_layer = rows.last().filter(|row| {
-        row.iter()
-            .all(|&i| arch.components[i].kind.is_some_and(Kind::is_around))
-    });
-    let foot_index = foot_layer.map(|_| rows.len() - 1);
-    let mut y = 0.0f32;
-    let mut foot = None;
-    let mut visual_row = 0usize;
-    for (layer_index, layer) in rows.iter().enumerate() {
-        if Some(layer_index) == foot_index {
-            if layer_index > 0 {
-                y += LAYER_GAP - WRAP_GAP;
-            }
-            foot = Some(y);
-            y += FOOT_LABEL_H;
-        } else if layer_index > 0 {
-            y += LAYER_GAP;
-        }
-        for (k, chunk) in layer.chunks(cols).enumerate() {
-            if k > 0 {
-                y += WRAP_GAP;
-            }
-            let row_h = chunk
+    for card in &mut cards {
+        card.rect.height = card_height(card);
+    }
+
+    // The blocks of a row: a group's cards under its name.
+    struct Block {
+        caption: Option<String>,
+        items: Vec<usize>,
+    }
+    let feature_blocks = || -> Vec<Block> {
+        let mut blocks: Vec<Block> = Vec::new();
+        let mut placed: HashSet<usize> = HashSet::new();
+        let by_name = |name: &str| {
+            let key = name.trim().to_lowercase().replace('_', "-");
+            middle
                 .iter()
-                .map(|&i| height_of(&cards[i]))
-                .fold(0.0, f32::max);
-            let row_w = chunk.len() as f32 * card_w + (chunk.len() as f32 - 1.0) * GAP_X;
-            let mut x = ((width - row_w) / 2.0).max(0.0);
-            for &i in chunk {
-                cards[i].rect = Rectangle::new(Point::new(x, y), Size::new(card_w, row_h));
-                cards[i].row = visual_row;
-                x += card_w + GAP_X;
+                .copied()
+                .find(|&i| comps[i].name.to_lowercase().replace('_', "-") == key)
+        };
+        for (name, members) in groups {
+            let items: Vec<usize> = members
+                .iter()
+                .filter_map(|m| by_name(m))
+                .filter(|&i| placed.insert(i))
+                .collect();
+            if !items.is_empty() {
+                blocks.push(Block {
+                    caption: Some(name.clone()),
+                    items,
+                });
             }
-            y += row_h;
-            visual_row += 1;
         }
+        // The rest by what they are, where their kind says (UI, API…).
+        let mut by_kind: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut rest: Vec<usize> = Vec::new();
+        for &i in middle.iter().filter(|i| !placed.contains(i)) {
+            match comps[i].kind {
+                Some(k)
+                    if roles[i] == Role::Feature && !matches!(k, Kind::Library | Kind::Core) =>
+                {
+                    by_kind
+                        .entry(crate::i18n::lookup(k.label()).to_string())
+                        .or_default()
+                        .push(i)
+                }
+                _ => rest.push(i),
+            }
+        }
+        // "Other" last.
+        rest.sort_by_key(|&i| roles[i] == Role::Other);
+        let named = !blocks.is_empty() || !by_kind.is_empty();
+        blocks.extend(by_kind.into_iter().map(|(name, items)| Block {
+            caption: Some(name),
+            items,
+        }));
+        if !rest.is_empty() {
+            blocks.push(Block {
+                caption: named.then(|| tr!("More").to_string()),
+                items: rest,
+            });
+        }
+        blocks
+    };
+    let bottom_blocks = || -> Vec<Block> {
+        let mut blocks: Vec<Block> = Vec::new();
+        for role in [Role::Core, Role::Data, Role::Macros, Role::Support] {
+            let items: Vec<usize> = bottom
+                .iter()
+                .copied()
+                .filter(|&i| roles[i] == role)
+                .collect();
+            if !items.is_empty() {
+                blocks.push(Block {
+                    caption: Some(crate::i18n::lookup(role.label()).to_string()),
+                    items,
+                });
+            }
+        }
+        blocks
+    };
+
+    let mut marks: Vec<Mark> = Vec::new();
+    let legend: Vec<Role> = [
+        Role::App,
+        Role::Facade,
+        Role::Feature,
+        Role::Core,
+        Role::Data,
+        Role::Macros,
+        Role::Support,
+    ]
+    .into_iter()
+    .filter(|r| roles.contains(r))
+    .collect();
+    let mut y = if legend.is_empty() { 0.0 } else { LEGEND_H };
+    // A row's blocks, in shelves across the room: a block that does not
+    // fit beside the last goes under it.
+    let lay = |blocks: Vec<Block>, y: &mut f32, cards: &mut Vec<Card>, marks: &mut Vec<Mark>| {
+        let mut x = x0;
+        let mut shelf_h = 0.0f32;
+        for block in blocks {
+            let whole = block.items.iter().all(|&i| cards[i].look == Look::Whole);
+            let (item_w, per_row) = if whole {
+                (ww, (((room + GAP) / (ww + GAP)).floor() as usize).max(1))
+            } else {
+                (cw, cols)
+            };
+            let across = block.items.len().min(per_row).max(1);
+            let bw = across as f32 * item_w + (across as f32 - 1.0) * GAP;
+            if x > x0 && x + bw > width + 0.5 {
+                *y += shelf_h + SHELF_GAP;
+                x = x0;
+                shelf_h = 0.0;
+            }
+            let mut top = *y;
+            if let Some(caption) = block.caption {
+                marks.push(Mark::Caption {
+                    at: Point::new(x, top + CAPTION_H / 2.0 - 2.0),
+                    text: fit(&caption, SMALL, crate::fonts::UI_SEMIBOLD, bw),
+                });
+                top += CAPTION_H;
+            }
+            let mut row_y = top;
+            for row in block.items.chunks(across) {
+                let row_h = row
+                    .iter()
+                    .map(|&i| cards[i].rect.height)
+                    .fold(0.0, f32::max);
+                for (k, &i) in row.iter().enumerate() {
+                    let at = Point::new(x + k as f32 * (item_w + GAP), row_y);
+                    let card = &mut cards[i];
+                    // Its chips, from the card's own place.
+                    let chips_top = at.y
+                        + PAD
+                        + 18.0
+                        + if card.about.is_empty() {
+                            0.0
+                        } else {
+                            4.0 + card.about.len() as f32 * 16.0
+                        }
+                        + 10.0;
+                    for chip in &mut card.chips {
+                        chip.0.x += at.x + PAD;
+                        chip.0.y += chips_top;
+                    }
+                    card.rect = Rectangle::new(at, Size::new(item_w, row_h));
+                }
+                row_y += row_h + GAP;
+            }
+            let bh = row_y - GAP - *y;
+            shelf_h = shelf_h.max(bh);
+            x += bw + GROUP_GAP;
+        }
+        *y += shelf_h;
+    };
+    let tier_label = |name: String, note: String| -> Vec<String> {
+        let (lines, _) = wrap(&note, SMALL, crate::fonts::UI, LABEL_W, 3);
+        let _ = name;
+        lines
+    };
+    let mut drawn_any = false;
+    let gap_before = |rule: Option<String>, y: &mut f32, marks: &mut Vec<Mark>, drawn_any: bool| {
+        if !drawn_any {
+            return;
+        }
+        match rule {
+            Some(text) => {
+                marks.push(Mark::Rule {
+                    y: *y + RULE_H / 2.0,
+                    text,
+                });
+                *y += RULE_H;
+            }
+            None => *y += TIER_GAP,
+        }
+    };
+    if !top.is_empty() {
+        let all_apps = top.iter().all(|&i| roles[i] == Role::App);
+        let all_facades = top.iter().all(|&i| roles[i] == Role::Facade);
+        let (name, note) = if all_facades {
+            (
+                tr!("Facade").to_string(),
+                tr!("what apps depend on").to_string(),
+            )
+        } else if all_apps {
+            (tr!("Apps").to_string(), tr!("what runs").to_string())
+        } else {
+            (
+                tr!("Entry").to_string(),
+                tr!("what runs, and what apps depend on").to_string(),
+            )
+        };
+        let start = y;
+        marks.push(Mark::Tier {
+            y: start,
+            note: tier_label(name.clone(), note),
+            name,
+        });
+        lay(
+            vec![Block {
+                caption: None,
+                items: top.clone(),
+            }],
+            &mut y,
+            &mut cards,
+            &mut marks,
+        );
+        y = y.max(start + TIER_LABEL_H);
+        drawn_any = true;
+    }
+    if !middle.is_empty() {
+        let rule = (!over_features.is_empty()).then(|| over_features.join(" · "));
+        gap_before(rule, &mut y, &mut marks, drawn_any);
+        let start = y;
+        let blocks = feature_blocks();
+        let named = blocks.iter().any(|b| b.caption.is_some());
+        let count = middle.len();
+        let note = if named {
+            trn!("1 part, by purpose", "{n} parts, by purpose", count).to_string()
+        } else {
+            trn!("1 part", "{n} parts", count).to_string()
+        };
+        let name = tr!("Features").to_string();
+        marks.push(Mark::Tier {
+            y: start,
+            note: tier_label(name.clone(), note),
+            name,
+        });
+        lay(blocks, &mut y, &mut cards, &mut marks);
+        y = y.max(start + TIER_LABEL_H);
+        drawn_any = true;
+    }
+    if !bottom.is_empty() {
+        let rule = (!under_features.is_empty()).then(|| under_features.join(" · "));
+        gap_before(rule, &mut y, &mut marks, drawn_any);
+        let start = y;
+        let name = tr!("Foundation").to_string();
+        marks.push(Mark::Tier {
+            y: start,
+            note: tier_label(name.clone(), tr!("what the rest is built on").to_string()),
+            name,
+        });
+        lay(bottom_blocks(), &mut y, &mut cards, &mut marks);
+        y = y.max(start + TIER_LABEL_H);
+        drawn_any = true;
+    }
+    if !foot.is_empty() {
+        if drawn_any {
+            y += TIER_GAP / 2.0;
+            marks.push(Mark::Divider { y });
+            y += TIER_GAP / 2.0;
+        }
+        let start = y;
+        marks.push(Mark::Tier {
+            y: start,
+            name: tr!("Around the code").to_string(),
+            note: Vec::new(),
+        });
+        lay(
+            vec![Block {
+                caption: None,
+                items: foot.clone(),
+            }],
+            &mut y,
+            &mut cards,
+            &mut marks,
+        );
+        y = y.max(start + TIER_LABEL_H / 2.0);
     }
     Placed {
         cards,
+        marks,
+        legend,
         height: y + 4.0,
-        foot,
         width,
     }
 }
@@ -597,23 +1019,6 @@ pub(crate) struct ArchCanvas<'a> {
     /// The point on the frame the last zoom was about, kept where it was:
     /// the pointer's; `None`, the frame's middle (the buttons, the keys).
     pub about: Option<Point>,
-}
-
-/// A chip's place on the canvas.
-fn chip_rect(card: &Card, chip: Rectangle) -> Rectangle {
-    let top = chips_top(card);
-    Rectangle::new(
-        Point::new(card.rect.x + PAD + STRIP_W + chip.x, top + chip.y),
-        chip.size(),
-    )
-}
-
-fn chips_top(card: &Card) -> f32 {
-    let mut y = card.rect.y + HEAD_H;
-    if !card.about.is_empty() {
-        y += 8.0 + card.about.len() as f32 * 16.0;
-    }
-    y + 10.0
 }
 
 /// The diagram's size at zoom 1: as laid out, and the room round it.
@@ -686,7 +1091,7 @@ impl ArchCanvas<'_> {
                 continue;
             }
             for (k, (chip, _, part)) in card.chips.iter().enumerate() {
-                if part.is_some() && chip_rect(card, *chip).contains(at) {
+                if part.is_some() && chip.contains(at) {
                     return Some(Hit::Chip(i, k));
                 }
             }
@@ -882,12 +1287,8 @@ impl canvas::Program<Message> for ArchCanvas<'_> {
             frame.translate(pan);
             frame.scale(self.zoom);
             frame.translate(Vector::new(INSET, INSET));
-            if let Some(y) = placed.foot {
-                draw_foot(frame, y, placed.width);
-            }
-            draw_links(frame, self.arch, placed, lit);
+            draw_marks(frame, placed);
             for (i, card) in placed.cards.iter().enumerate() {
-                let c = &self.arch.components[i];
                 let near = lit.is_some_and(|l| {
                     l == i
                         || self
@@ -901,7 +1302,7 @@ impl canvas::Program<Message> for ArchCanvas<'_> {
                     Some(Hit::Chip(h, k)) if h == i => Some(k),
                     _ => None,
                 };
-                draw_card(frame, c, card, lit == Some(i), dim, chip_hover);
+                draw_card(frame, card, lit == Some(i), dim, chip_hover);
             }
         });
         // The tip by the pointer, at its own size whatever the zoom, in a
@@ -947,470 +1348,191 @@ fn text(frame: &mut Frame, content: String, at: Point, size: f32, font: iced::Fo
     });
 }
 
-/// The label over the row of what is around the code, and a rule.
-fn draw_foot(frame: &mut Frame, y: f32, width: f32) {
-    let label = tr!("Around the code").to_string();
-    let w = super::steady::width_of(&label, SMALL, crate::fonts::UI);
-    let mid = y + FOOT_LABEL_H / 2.0 - 4.0;
-    text(
-        frame,
-        label,
-        Point::new(0.0, mid),
-        SMALL,
-        crate::fonts::UI,
-        theme::dim(),
-    );
-    let rule = Shape::line(Point::new(w + 10.0, mid), Point::new(width, mid));
-    let mut pen = Stroke::default()
-        .with_width(1.0)
-        .with_color(theme::with_alpha(theme::border(), 0.7));
-    pen.line_dash = LineDash {
-        segments: &[3.0, 4.0],
-        offset: 0,
-    };
-    frame.stroke(&rule, pen);
-}
-
-/// A row's top, its bottom, and where its cards are across it.
-type RowSpan = (f32, f32, Vec<(f32, f32)>);
-
-/// `a` mixed toward `b` by `t`, opaque: lines that run together over one
-/// another stay one line, not a darker one.
-fn mix(a: Color, b: Color, t: f32) -> Color {
-    Color {
-        r: a.r + (b.r - a.r) * t,
-        g: a.g + (b.g - a.g) * t,
-        b: a.b + (b.b - a.b) * t,
-        a: 1.0,
-    }
-}
-
-/// `c` turned `degrees` round the colour wheel, as light and as strong.
-fn hue_turned(c: Color, degrees: f32) -> Color {
-    let (max, min) = (c.r.max(c.g).max(c.b), c.r.min(c.g).min(c.b));
-    let l = (max + min) / 2.0;
-    let d = max - min;
-    if d < 1e-4 {
-        return c;
-    }
-    let sat = if l > 0.5 {
-        d / (2.0 - max - min)
-    } else {
-        d / (max + min)
-    };
-    let hue = if max == c.r {
-        ((c.g - c.b) / d).rem_euclid(6.0)
-    } else if max == c.g {
-        (c.b - c.r) / d + 2.0
-    } else {
-        (c.r - c.g) / d + 4.0
-    } * 60.0;
-    let h = (hue + degrees).rem_euclid(360.0) / 60.0;
-    let chroma = (1.0 - (2.0 * l - 1.0).abs()) * sat;
-    let x = chroma * (1.0 - (h.rem_euclid(2.0) - 1.0).abs());
-    let (r, g, b) = match h as u32 {
-        0 => (chroma, x, 0.0),
-        1 => (x, chroma, 0.0),
-        2 => (0.0, chroma, x),
-        3 => (0.0, x, chroma),
-        4 => (x, 0.0, chroma),
-        _ => (chroma, 0.0, x),
-    };
-    let m = l - chroma / 2.0;
-    Color::from_rgb(r + m, g + m, b + m)
-}
-
-/// `points`, a path of straight runs across and down, its corners rounded.
-fn rounded(points: &[Point], radius: f32) -> Shape {
-    Shape::new(|p| {
-        let Some(first) = points.first() else {
-            return;
-        };
-        p.move_to(*first);
-        for w in points.windows(3) {
-            let (a, c, b) = (w[0], w[1], w[2]);
-            let (d1, d2) = (c.distance(a), c.distance(b));
-            if d1 < 0.5 || d2 < 0.5 {
-                p.line_to(c);
-                continue;
-            }
-            let r = radius.min(d1 / 2.0).min(d2 / 2.0);
-            let before = Point::new(c.x + (a.x - c.x) / d1 * r, c.y + (a.y - c.y) / d1 * r);
-            let after = Point::new(c.x + (b.x - c.x) / d2 * r, c.y + (b.y - c.y) / d2 * r);
-            p.line_to(before);
-            p.quadratic_curve_to(c, after);
-        }
-        if let Some(last) = points.last() {
-            p.line_to(*last);
-        }
-    })
-}
-
-/// Each link, from its user to what it uses, as an architecture diagram
-/// draws it: down out of the user's foot — one trunk for all it uses —
-/// along a lane of its own in the gap under its row, and down into the
-/// head of what it uses, each user at a place of its own along that head.
-/// A link past a row goes down between that row's cards, not behind them;
-/// one from the foot row goes up the same way; one within a row, through
-/// the gap under it. Lines are opaque, so those that share a trunk stay
-/// one line.
-fn draw_links(frame: &mut Frame, arch: &Architecture, placed: &Placed, lit: Option<usize>) {
-    let cards = &placed.cards;
-    // Each row's top and bottom and where its cards are.
-    let mut rows: std::collections::BTreeMap<usize, RowSpan> = std::collections::BTreeMap::new();
-    for card in cards {
-        let r = card.rect;
-        let row = rows
-            .entry(card.row)
-            .or_insert((r.y, r.y + r.height, Vec::new()));
-        row.0 = row.0.min(r.y);
-        row.1 = row.1.max(r.y + r.height);
-        row.2.push((r.x, r.x + r.width));
-    }
-    for row in rows.values_mut() {
-        row.2.sort_by(|a, b| a.0.total_cmp(&b.0));
-    }
-    let last_row = rows.keys().copied().max().unwrap_or(0);
-    // The gap under row `g`: from its bottom to the next row's top (less
-    // the foot's label, over the foot row).
-    let gap = |g: usize| -> (f32, f32) {
-        let top = rows.get(&g).map_or(0.0, |r| r.1);
-        let mut bottom = rows.get(&(g + 1)).map_or(top + LAYER_GAP, |r| r.0);
-        if g + 1 == last_row
-            && let Some(foot) = placed.foot
-        {
-            bottom = bottom.min(foot + 2.0);
-        }
-        (top, bottom)
-    };
-    // How each link runs: down (or up), and through which gaps.
-    struct Route {
-        down: bool,
-        gaps: Vec<usize>,
-        between: Vec<usize>,
-    }
-    let route = |from: usize, to: usize| -> Route {
-        let (ra, rb) = (cards[from].row, cards[to].row);
-        if ra < rb {
-            Route {
-                down: true,
-                gaps: (ra..rb).collect(),
-                between: (ra + 1..rb).collect(),
-            }
-        } else if ra > rb {
-            Route {
-                down: false,
-                gaps: (rb..ra).rev().collect(),
-                between: (rb + 1..ra).rev().collect(),
-            }
-        } else {
-            // Within a row: out of the foot, along the gap under it, and
-            // up into the other's foot.
-            Route {
-                down: true,
-                gaps: vec![ra],
-                between: Vec::new(),
-            }
-        }
-    };
-    // A lane for each user in each gap it runs along, in the order of the
-    // users across the page: none runs along another's.
-    let mut lane_users: HashMap<usize, Vec<(f32, usize)>> = HashMap::new();
-    for l in &arch.links {
-        for g in route(l.from, l.to).gaps {
-            let users = lane_users.entry(g).or_default();
-            if !users.iter().any(|(_, u)| *u == l.from) {
-                users.push((cards[l.from].rect.center_x(), l.from));
-            }
-        }
-    }
-    for users in lane_users.values_mut() {
-        users.sort_by(|a, b| a.0.total_cmp(&b.0));
-    }
-    let lane = |g: usize, user: usize| -> f32 {
-        let (top, bottom) = gap(g);
-        let users = &lane_users[&g];
-        let k = users.iter().position(|(_, u)| *u == user).unwrap_or(0);
-        let (top, bottom) = (top + 10.0, bottom - 14.0);
-        if bottom <= top {
-            return (top + bottom) / 2.0;
-        }
-        top + (bottom - top) * (k as f32 + 0.5) / users.len() as f32
-    };
-    // Where each link comes into what it uses: its users along its head
-    // (or foot), in their order across the page.
-    let mut ends: HashMap<(usize, bool), Vec<(f32, usize)>> = HashMap::new();
-    for (n, l) in arch.links.iter().enumerate() {
-        let into_top = cards[l.from].row < cards[l.to].row;
-        ends.entry((l.to, into_top))
-            .or_default()
-            .push((cards[l.from].rect.center_x(), n));
-    }
-    for list in ends.values_mut() {
-        list.sort_by(|x, y| x.0.total_cmp(&y.0));
-    }
-    let end_at = |n: usize| -> Point {
-        let l = &arch.links[n];
-        let into_top = cards[l.from].row < cards[l.to].row;
-        let r = cards[l.to].rect;
-        let list = &ends[&(l.to, into_top)];
-        let k = list.iter().position(|(_, m)| *m == n).unwrap_or(0);
-        let span = (r.width * 0.5).min(36.0 * list.len() as f32);
-        let x = r.center_x() - span / 2.0 + span * (k as f32 + 0.5) / list.len() as f32;
-        Point::new(x, if into_top { r.y } else { r.y + r.height })
-    };
-    // Where a link goes down a row it passes: the gap between its cards
-    // nearest where it is headed, clear of them — each user down a gap at
-    // a place of its own, beside the others.
-    let mut down_gap: HashMap<(usize, i32), Vec<usize>> = HashMap::new();
-    let mut corridor = |row: usize, ideal: f32, user: usize| -> f32 {
-        let Some((_, _, spans)) = rows.get(&row) else {
-            return ideal;
-        };
-        let mut gaps: Vec<(f32, f32)> = Vec::new();
-        let mut at = 2.0f32;
-        for &(lo, hi) in spans {
-            if lo - at >= 8.0 {
-                gaps.push((at, lo));
-            }
-            at = hi;
-        }
-        if placed.width - 2.0 - at >= 8.0 {
-            gaps.push((at, placed.width - 2.0));
-        }
-        let Some(&(lo, hi)) = gaps.iter().min_by(|a, b| {
-            let off = |g: &(f32, f32)| (g.0 - ideal).max(ideal - g.1).max(0.0);
-            off(a).total_cmp(&off(b))
-        }) else {
-            return ideal;
-        };
-        let users = down_gap.entry((row, lo as i32)).or_default();
-        if !users.contains(&user) {
-            users.push(user);
-        }
-        let k = users.iter().position(|u| *u == user).unwrap_or(0);
-        let spread = match k {
-            0 => 0.0,
-            k if k % 2 == 1 => 8.0 * k.div_ceil(2) as f32,
-            k => -8.0 * (k / 2) as f32,
-        };
-        let (lo, hi) = (lo + 14.0, hi - 14.0);
-        if lo >= hi {
-            return (lo + hi) / 2.0;
-        }
-        (ideal.clamp(lo, hi) + spread).clamp(lo, hi)
-    };
-    let background = theme::bg();
-    // The faint first, the lit over them.
-    let mut order: Vec<usize> = (0..arch.links.len()).collect();
-    order.sort_by_key(|&n| {
-        let l = &arch.links[n];
-        lit.is_some_and(|c| l.from == c || l.to == c)
-    });
-    for n in order {
-        let l = &arch.links[n];
-        let r = route(l.from, l.to);
-        let source = cards[l.from].rect;
-        let start = Point::new(
-            source.center_x(),
-            if r.down {
-                source.y + source.height
-            } else {
-                source.y
-            },
+/// What the diagram says besides its cards: each row's name and what it
+/// is, each group's name, the rules between rows, the line over what is
+/// around the code.
+fn draw_marks(frame: &mut Frame, placed: &Placed) {
+    let x0 = LABEL_W + LABEL_GAP;
+    let hairline = |frame: &mut Frame, from: Point, to: Point| {
+        frame.stroke(
+            &Shape::line(from, to),
+            Stroke::default()
+                .with_width(1.0)
+                .with_color(theme::with_alpha(theme::border(), 0.7)),
         );
-        let end = end_at(n);
-        let is_lit = lit.is_some_and(|c| l.from == c || l.to == c);
-        let around = arch.components[l.from].kind.is_some_and(Kind::is_around);
-        let width = (1.2 + ((l.imports as f32) + 1.0).log2() * 0.16).min(2.2)
-            + if is_lit { 0.5 } else { 0.0 };
-        let color = if is_lit {
-            theme::accent()
-        } else if lit.is_some() {
-            mix(background, theme::fg_muted(), 0.12)
-        } else if around {
-            mix(background, theme::fg_muted(), 0.22)
-        } else {
-            mix(background, theme::fg_muted(), 0.36)
-        };
-        // The runs: out of the user, along its lane, down each row it
-        // passes in its corridor, along the last lane, into what it uses.
-        let head = 6.0 + width;
-        let dir = if r.down { 1.0 } else { -1.0 };
-        let tip = end;
-        let base = Point::new(end.x, end.y - dir * head);
-        let same_row = cards[l.from].row == cards[l.to].row;
-        let mut points = vec![start];
-        let mut x = start.x;
-        let mut gaps = r.gaps.iter().copied();
-        let first = gaps.next().unwrap_or(cards[l.from].row);
-        let mut y = lane(first, l.from);
-        points.push(Point::new(x, y));
-        for (k, &row) in r.between.iter().enumerate() {
-            // Toward where it is headed, by how far down it has come.
-            let t = (k as f32 + 1.0) / (r.between.len() as f32 + 1.0);
-            let ideal = start.x + (end.x - start.x) * t;
-            x = corridor(row, ideal, l.from);
-            points.push(Point::new(x, y));
-            let next = gaps.next().unwrap_or(first);
-            y = lane(next, l.from);
-            points.push(Point::new(x, y));
+    };
+    for mark in &placed.marks {
+        match mark {
+            Mark::Tier { y, name, note } => {
+                text(
+                    frame,
+                    fit(name, LINE + 0.5, crate::fonts::UI_SEMIBOLD, LABEL_W),
+                    Point::new(0.0, y + 8.0),
+                    LINE + 0.5,
+                    crate::fonts::UI_SEMIBOLD,
+                    theme::fg(),
+                );
+                for (k, line) in note.iter().enumerate() {
+                    text(
+                        frame,
+                        line.clone(),
+                        Point::new(0.0, y + 26.0 + k as f32 * 15.0),
+                        SMALL,
+                        crate::fonts::UI,
+                        theme::dim(),
+                    );
+                }
+            }
+            Mark::Caption { at, text: words } => {
+                text(
+                    frame,
+                    words.clone(),
+                    *at,
+                    SMALL,
+                    crate::fonts::UI_SEMIBOLD,
+                    theme::fg_muted(),
+                );
+            }
+            Mark::Rule { y, text: words } => {
+                let arrow = "↓";
+                text(
+                    frame,
+                    arrow.to_string(),
+                    Point::new(x0, *y),
+                    SMALL,
+                    crate::fonts::UI,
+                    theme::dim(),
+                );
+                let at = x0 + 16.0;
+                let shown = fit(words, SMALL, crate::fonts::UI, placed.width - at - 40.0);
+                let w = super::steady::width_of(&shown, SMALL, crate::fonts::UI);
+                text(
+                    frame,
+                    shown,
+                    Point::new(at, *y),
+                    SMALL,
+                    crate::fonts::UI,
+                    theme::fg_muted(),
+                );
+                if at + w + 12.0 < placed.width {
+                    hairline(
+                        frame,
+                        Point::new(at + w + 12.0, *y),
+                        Point::new(placed.width, *y),
+                    );
+                }
+            }
+            Mark::Divider { y } => {
+                hairline(frame, Point::new(0.0, *y), Point::new(placed.width, *y));
+            }
         }
-        points.push(Point::new(end.x, y));
-        // Within a row, it comes up into the other's foot.
-        let (tip, base) = if same_row {
-            let up = Point::new(end.x, cards[l.to].rect.y + cards[l.to].rect.height);
-            (up, Point::new(up.x, up.y + head))
-        } else {
-            (tip, base)
-        };
-        points.push(base);
-        points.dedup_by(|a, b| a.distance(*b) < 0.5);
-        let mut pen = Stroke::default()
-            .with_width(width)
-            .with_color(color)
-            .with_line_cap(LineCap::Round);
-        if l.imports == 0 || around {
-            pen.line_dash = LineDash {
-                segments: &[4.0, 4.0],
-                offset: 0,
-            };
-        }
-        frame.stroke(&rounded(&points, 9.0), pen);
-        // The head: a filled triangle into what is used.
-        let (dx, dy) = (tip.x - base.x, tip.y - base.y);
-        let len = (dx * dx + dy * dy).sqrt().max(0.001);
-        let (ux, uy) = (dx / len, dy / len);
-        let half = 3.2 + width * 0.5;
-        let arrow = Shape::new(|p| {
-            p.move_to(tip);
-            p.line_to(Point::new(base.x - uy * half, base.y + ux * half));
-            p.line_to(Point::new(base.x + uy * half, base.y - ux * half));
-            p.close();
-        });
-        frame.fill(&arrow, color);
+    }
+    draw_legend(frame, placed);
+}
+
+/// The roles drawn, each its dot and its name, at the top right.
+fn draw_legend(frame: &mut Frame, placed: &Placed) {
+    if placed.legend.is_empty() {
+        return;
+    }
+    let ui = crate::fonts::UI;
+    let words: Vec<String> = placed
+        .legend
+        .iter()
+        .map(|r| crate::i18n::lookup(r.label()).to_string())
+        .collect();
+    let widths: Vec<f32> = words
+        .iter()
+        .map(|w| super::steady::width_of(w, SMALL, ui))
+        .collect();
+    let total: f32 = widths.iter().map(|w| w + 14.0).sum::<f32>()
+        + 14.0 * (widths.len().saturating_sub(1)) as f32;
+    let mut x = (placed.width - total).max(0.0);
+    let y = 8.0;
+    for ((role, word), w) in placed.legend.iter().zip(words).zip(widths) {
+        frame.fill(
+            &Shape::circle(Point::new(x + 4.0, y), 4.0),
+            role_color(*role),
+        );
+        text(
+            frame,
+            word,
+            Point::new(x + 14.0, y),
+            SMALL,
+            ui,
+            theme::dim(),
+        );
+        x += w + 14.0 + 14.0;
     }
 }
 
-fn draw_card(
-    frame: &mut Frame,
-    c: &architecture::Component,
-    card: &Card,
-    lit: bool,
-    dim: bool,
-    chip_hover: Option<usize>,
-) {
-    let fade = if dim { 0.45 } else { 1.0 };
+/// A card: its role's dot and its name, what it is for, its parts (a whole
+/// card's), and its foot — dimmed while another is pointed at and it is
+/// not that one's neighbour; ringed while it is pointed at.
+fn draw_card(frame: &mut Frame, card: &Card, lit: bool, dim: bool, chip_hover: Option<usize>) {
+    let fade = if dim { 0.4 } else { 1.0 };
     let a = |col: Color| theme::with_alpha(col, col.a * fade);
     let r = card.rect;
-    let tier = c.kind.map(Kind::tier);
-    let tint = kind_color(c.kind);
-    let around = tier == Some(Tier::Around);
     let body = Shape::rounded_rectangle(r.position(), r.size(), RADIUS.into());
-    frame.fill(&body, a(theme::bg_panel()));
-    // Its head in its family's colour: what kind of part it is, at a
-    // glance, across the diagram.
-    let head_h = HEAD_H.min(r.height);
-    let head = Shape::new(|p| {
-        let (x, y, w, h, rr) = (r.x, r.y, r.width, head_h, RADIUS);
-        p.move_to(Point::new(x, y + h));
-        p.line_to(Point::new(x, y + rr));
-        p.arc_to(Point::new(x, y), Point::new(x + rr, y), rr);
-        p.line_to(Point::new(x + w - rr, y));
-        p.arc_to(Point::new(x + w, y), Point::new(x + w, y + rr), rr);
-        p.line_to(Point::new(x + w, y + h));
-        p.close();
-    });
-    frame.fill(
-        &head,
-        a(theme::with_alpha(tint, if around { 0.06 } else { 0.13 })),
-    );
-    let under_head = Shape::line(
-        Point::new(r.x + 1.0, r.y + head_h),
-        Point::new(r.x + r.width - 1.0, r.y + head_h),
-    );
-    frame.stroke(
-        &under_head,
-        Stroke::default()
-            .with_width(1.0)
-            .with_color(a(theme::with_alpha(tint, if around { 0.12 } else { 0.22 }))),
-    );
+    let folder = card.look == Look::Folder;
+    if !folder {
+        frame.fill(&body, a(theme::bg_panel()));
+    }
+    let tint = role_color(card.role);
     let (border, width) = if lit {
         (theme::accent(), 1.6)
-    } else if around {
-        (theme::border(), 1.0)
     } else {
-        (mix(theme::border(), tint, 0.38), 1.0)
+        (theme::border(), 1.0)
     };
     let mut pen = Stroke::default().with_width(width).with_color(a(border));
-    if around && !lit {
+    if folder && !lit {
         pen.line_dash = LineDash {
             segments: &[4.0, 3.0],
             offset: 0,
         };
     }
     frame.stroke(&body, pen);
-    let x = r.x + PAD + STRIP_W;
-    let right = r.x + r.width - PAD;
-    let mut y = r.y + PAD + 9.0;
+    let x = r.x + PAD;
+    let title_y = r.y + PAD + 8.0;
+    let name_x = if folder {
+        x
+    } else {
+        frame.fill(&Shape::circle(Point::new(x + 4.0, title_y), 4.0), a(tint));
+        x + DOT_ROOM
+    };
+    let whole = card.look == Look::Whole;
     text(
         frame,
         card.title.clone(),
-        Point::new(x, y),
-        TITLE,
+        Point::new(name_x, title_y),
+        if whole { TITLE } else { TITLE - 1.0 },
         crate::fonts::UI_SEMIBOLD,
         a(theme::fg()),
     );
-    if let Some(badge) = &card.badge {
-        let w = super::steady::width_of(badge, SMALL, crate::fonts::UI) + 14.0;
-        let pill = Shape::rounded_rectangle(
-            Point::new(right - w, y - 9.0),
-            Size::new(w, 18.0),
-            9.0.into(),
-        );
-        frame.fill(&pill, a(theme::with_alpha(tint, 0.16)));
-        let neutral = matches!(c.kind, None | Some(Kind::Utilities | Kind::Config));
-        let ink = if neutral || around {
-            theme::fg_muted()
-        } else {
-            tint
-        };
+    if whole && !card.subtitle.is_empty() {
+        let w = super::steady::width_of(&card.subtitle, SMALL, crate::fonts::UI);
         text(
             frame,
-            badge.clone(),
-            Point::new(right - w + 7.0, y),
+            card.subtitle.clone(),
+            Point::new(r.x + r.width - PAD - w, title_y),
             SMALL,
             crate::fonts::UI,
-            a(ink),
+            a(theme::dim()),
         );
     }
-    y += 9.0 + 2.0 + 7.5;
-    text(
-        frame,
-        card.subtitle.clone(),
-        Point::new(x, y),
-        SMALL,
-        crate::fonts::UI,
-        a(theme::dim()),
-    );
-    // Under the head, what it is for.
-    y = r.y + HEAD_H;
-    if !card.about.is_empty() {
-        y += 8.0;
-        for line in &card.about {
-            text(
-                frame,
-                line.clone(),
-                Point::new(x, y + 8.0),
-                LINE,
-                crate::fonts::UI,
-                a(theme::fg_muted()),
-            );
-            y += 16.0;
-        }
+    let mut y = title_y + if whole { 22.0 } else { 19.0 };
+    for line in &card.about {
+        text(
+            frame,
+            line.clone(),
+            Point::new(x, y),
+            LINE,
+            crate::fonts::UI,
+            a(theme::fg_muted()),
+        );
+        y += 16.0;
     }
-    for (k, (chip, label, part)) in card.chips.iter().enumerate() {
-        let at = chip_rect(card, *chip);
+    for (k, (at, label, part)) in card.chips.iter().enumerate() {
         let hover = chip_hover == Some(k);
         let shape = Shape::rounded_rectangle(at.position(), at.size(), 5.0.into());
         let fill = if hover {
@@ -1433,27 +1555,62 @@ fn draw_card(
             a(ink),
         );
     }
-    if let Some(built_on) = &card.built_on {
-        // Its footer, set off by a hairline: what it is built on.
-        let rule_y = r.y + r.height - PAD - 14.0 - 7.0;
-        frame.stroke(
-            &Shape::line(
-                Point::new(r.x + PAD, rule_y),
-                Point::new(r.x + r.width - PAD, rule_y),
-            ),
-            Stroke::default()
-                .with_width(1.0)
-                .with_color(a(theme::hairline())),
-        );
+    let lines = card.foot.len();
+    for (k, line) in card.foot.iter().enumerate() {
+        let from_bottom = (lines - 1 - k) as f32 * 15.0;
         text(
             frame,
-            built_on.clone(),
-            Point::new(x, r.y + r.height - PAD - 7.0),
+            line.clone(),
+            Point::new(x, r.y + r.height - PAD - 6.0 - from_bottom),
             SMALL,
             crate::fonts::UI,
             a(theme::dim()),
         );
     }
+}
+
+/// Where `c` is round the colour wheel, in degrees.
+fn hue_of(c: Color) -> f32 {
+    let (max, min) = (c.r.max(c.g).max(c.b), c.r.min(c.g).min(c.b));
+    let d = max - min;
+    if d < 1e-4 {
+        return 0.0;
+    }
+    if max == c.r {
+        ((c.g - c.b) / d).rem_euclid(6.0) * 60.0
+    } else if max == c.g {
+        ((c.b - c.r) / d + 2.0) * 60.0
+    } else {
+        ((c.r - c.g) / d + 4.0) * 60.0
+    }
+}
+
+/// `c` turned `degrees` round the colour wheel, as light and as strong.
+fn hue_turned(c: Color, degrees: f32) -> Color {
+    let (max, min) = (c.r.max(c.g).max(c.b), c.r.min(c.g).min(c.b));
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    if d < 1e-4 {
+        return c;
+    }
+    let sat = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let h = (hue_of(c) + degrees).rem_euclid(360.0) / 60.0;
+    let chroma = (1.0 - (2.0 * l - 1.0).abs()) * sat;
+    let x = chroma * (1.0 - (h.rem_euclid(2.0) - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (chroma, x, 0.0),
+        1 => (x, chroma, 0.0),
+        2 => (0.0, chroma, x),
+        3 => (0.0, x, chroma),
+        4 => (x, 0.0, chroma),
+        _ => (chroma, 0.0, x),
+    };
+    let m = l - chroma / 2.0;
+    Color::from_rgb(r + m, g + m, b + m)
 }
 
 /// The tip by the pointer: a card's whole description, what it uses and
@@ -1622,6 +1779,16 @@ fn frame_height(content: Size, zoom: f32, most: f32) -> f32 {
     (content.height * zoom).max(floor).min(most.max(floor))
 }
 
+/// A section's heading on the overview, as its written sections' are
+/// (`## What it does`): the prose's own face at a heading's size.
+pub(crate) fn section_heading<'a>(words: &'a str) -> Element<'a, Message> {
+    iced::widget::text(words)
+        .size(theme::PROSE_SIZE * theme::PROSE_HEADING_SCALE[1])
+        .font(crate::fonts::UI)
+        .color(theme::fg())
+        .into()
+}
+
 /// The overview's architecture: its title, with how to read it behind an ⓘ
 /// beside it and the zoom's buttons at its end, and the diagram in a frame
 /// `width` wide, at most as tall as a page `height` tall shows — or
@@ -1637,27 +1804,25 @@ pub(crate) fn architecture_section(
     }
     let rev = app.proj.overview.arch_rev;
     let inner = (width - 2.0 * BORDER).max(0.0);
-    let placed = placed(arch, rev, (inner - 2.0 * INSET).max(0.0));
+    // The features by purpose, as the overview names them.
+    let groups: Vec<(String, Vec<String>)> = app
+        .proj
+        .overview
+        .content
+        .as_ref()
+        .map(|o| {
+            o.groups
+                .iter()
+                .map(|g| (g.name.clone(), g.members.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let placed = placed(arch, &groups, rev, (inner - 2.0 * INSET).max(0.0));
     let content = content_size(&placed);
     let zoom = app.proj.overview.arch_zoom.zoom;
     let most = (height - HEAD_ROOM - 2.0 * BORDER).max(MIN_FRAME_H);
     let frame_h = frame_height(content, zoom, most);
     let fit = fit_zoom(content, Size::new(inner, most));
-    let mut how = match arch.basis {
-        architecture::Basis::Packages => {
-            tr!("Each box is one of the project's packages; an arrow points to what it uses.")
-        }
-        architecture::Basis::Folders => {
-            tr!("Each box is a part of the project's source; an arrow points to what it uses.")
-        }
-    }
-    .to_string();
-    how.push(' ');
-    how.push_str(if cfg!(target_os = "macos") {
-        tr!("Drag the diagram to move it; scroll with ⌘ held to zoom.")
-    } else {
-        tr!("Drag the diagram to move it; scroll with Ctrl held to zoom.")
-    });
     let to = |z: f32| {
         Message::Overview(OverviewMsg::ArchZoom {
             zoom: z,
@@ -1757,10 +1922,7 @@ pub(crate) fn architecture_section(
     Some(
         iced::widget::column![
             iced::widget::row![
-                iced::widget::text(tr!("Architecture"))
-                    .size(ts::SUBTITLE)
-                    .color(theme::fg_muted()),
-                super::toolbar::info_tip(how),
+                section_heading(tr!("Architecture")),
                 iced::widget::Space::new().width(Fill),
                 controls,
             ]
@@ -1818,7 +1980,7 @@ mod tests {
             links,
             basis: architecture::Basis::Packages,
         };
-        let placed = Rc::new(place(&arch, 800.0 - 2.0 * INSET));
+        let placed = Rc::new(place(&arch, &[], 800.0 - 2.0 * INSET));
         (arch, placed)
     }
 
@@ -1979,8 +2141,9 @@ mod tests {
     fn the_wheel_moves_the_diagram_then_the_page_and_zooms_with_ctrl() {
         let (arch, placed) = fixture(true);
         let content = content_size(&placed);
-        let bounds = frame(400.0);
-        let at = Point::new(300.0, 200.0);
+        // A frame half as tall as the diagram.
+        let bounds = frame((content.height / 2.0).round());
+        let at = Point::new(300.0, bounds.height / 2.0);
         let c = canvas(&arch, &placed, 1.0, None);
         let mut state = ArchState::default();
         send(&c, &mut state, bounds, moved(at), at);
@@ -2051,10 +2214,10 @@ mod tests {
         let pan = state.pan;
         send(&c, &mut state, bounds, moved(at), at);
         send(&c, &mut state, bounds, press.clone(), at);
-        let to = Point::new(at.x - 120.0, at.y);
+        let to = Point::new(at.x + 120.0, at.y);
         let (_, kept) = send(&c, &mut state, bounds, moved(to), to);
         assert!(kept && state.dragging);
-        assert_eq!(state.pan, Vector::new(pan.x - 120.0, pan.y));
+        assert_eq!(state.pan, Vector::new(pan.x + 120.0, pan.y));
         assert!(
             send(&c, &mut state, bounds, release.clone(), to)
                 .0
@@ -2086,10 +2249,6 @@ mod tests {
         assert!(send(&c, &mut state, bounds, release, to).0.is_none());
     }
 
-    /// In every theme, the kinds a project is made of are told apart by
-    /// colour — each its own, from the theme's palette: an app, its pages,
-    /// its UI, its styles, its hooks, its API, its core and its data — a
-    /// theme that writes two kinds of code alike too.
     /// Turned round the wheel, a colour keeps its lightness and strength.
     #[test]
     fn a_hue_turns_and_keeps_its_strength() {
@@ -2105,23 +2264,25 @@ mod tests {
         );
     }
 
+    /// In every theme, the roles are told apart by colour — what runs,
+    /// what apps use, the features, the core, the macros and the data each
+    /// its own hue, from the theme's palette — none of them the grey the
+    /// helpers are drawn in.
     #[test]
-    fn each_kind_has_a_colour_of_its_own_in_every_theme() {
-        let kinds = [
-            Kind::WebApp,
-            Kind::Pages,
-            Kind::Ui,
-            Kind::Styles,
-            Kind::Hooks,
-            Kind::Api,
-            Kind::Core,
-            Kind::Data,
+    fn each_role_has_a_colour_of_its_own_in_every_theme() {
+        let roles = [
+            Role::App,
+            Role::Facade,
+            Role::Feature,
+            Role::Core,
+            Role::Macros,
+            Role::Data,
         ];
         for def in theme::THEMES {
             let p = &def.palette;
-            let colors: Vec<Color> = kinds
+            let colors: Vec<Color> = roles
                 .iter()
-                .map(|k| kind_color_in(Some(*k), &def.tokens, p))
+                .map(|r| role_color_in(*r, &def.tokens, p))
                 .collect();
             let mut unique: Vec<Color> = Vec::new();
             for c in &colors {
@@ -2129,11 +2290,22 @@ mod tests {
                     unique.push(*c);
                 }
             }
-            assert_eq!(unique.len(), kinds.len(), "{}: {colors:?}", def.id);
-            // None of them a grey, the colour helpers are drawn in.
+            assert_eq!(unique.len(), roles.len(), "{}: {colors:?}", def.id);
             for c in &colors {
                 let chroma = c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
                 assert!(chroma >= 0.12 || *c == p.accent, "{}: {c:?}", def.id);
+            }
+            for (i, a) in colors.iter().enumerate() {
+                for (j, b) in colors.iter().enumerate().skip(i + 1) {
+                    let d = (hue_of(*a) - hue_of(*b)).abs();
+                    assert!(
+                        d.min(360.0 - d) >= 36.0,
+                        "{}: {:?} and {:?} are near in hue",
+                        def.id,
+                        roles[i],
+                        roles[j]
+                    );
+                }
             }
         }
     }

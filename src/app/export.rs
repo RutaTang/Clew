@@ -410,6 +410,8 @@ mod export_tests {
         );
         let trail = history.flatten();
         let tours = vec![Walkthrough {
+            about: None,
+            links: Vec::new(),
             made: None,
             title: "Startup".into(),
             scope: "boot".into(),
@@ -534,6 +536,8 @@ _Scope: boot_
         history.push(at("c.rs"), Some("__init__".into()));
         let trail = history.flatten();
         let tours = vec![Walkthrough {
+            about: None,
+            links: Vec::new(),
             made: None,
             title: "__init__ and *ptr".into(),
             scope: String::new(),
