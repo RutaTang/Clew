@@ -1169,7 +1169,7 @@ pub(crate) fn stats_home(app: &App) -> Element<'_, Message> {
         head_num(tr!("Code"), 90.0),
         head_num(tr!("Comments"), 90.0),
         head_num(tr!("Blanks"), 80.0),
-        head_num(tr!("Share"), 70.0),
+        head_num(tr!("Percentage"), 90.0),
     ]
     .spacing(8)
     .align_y(iced::Center);
@@ -1191,7 +1191,7 @@ pub(crate) fn stats_home(app: &App) -> Element<'_, Message> {
                 num(fmt_thousands(l.code), 90.0, theme::fg()),
                 num(fmt_thousands(l.comments), 90.0, theme::fg_muted()),
                 num(fmt_thousands(l.blanks), 80.0, theme::fg_muted()),
-                num(share_label(share), 70.0, theme::dim()),
+                num(share_label(share), 90.0, theme::dim()),
             ]
             .spacing(8)
             .align_y(iced::Center),
