@@ -5000,7 +5000,7 @@ fn the_weak_spots_page_lists_each_spot_with_why() {
         "load",
         "src/load.rs:4",
         "87 lines",
-        "nested 5 deep",
+        "5 levels of nesting",
         "3 unwraps",
         "changed in 24 commits",
         "notes in the file",
