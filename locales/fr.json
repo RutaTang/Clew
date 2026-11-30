@@ -4157,7 +4157,7 @@
  "Overview ready, but it couldn't be saved: {error}": "Vue d’ensemble prête, mais impossible de l’enregistrer : {error}",
  "Code statistics ready, but they couldn't be saved: {error}": "Statistiques du code prêtes, mais impossible de les enregistrer : {error}",
  "Entry points": "Points d’entrée",
- "Also in the repo": "Aussi dans le dépôt",
+ "Miscellaneous": "Divers",
  "Fit to view": "Ajuster à la vue",
  "calls {name}, …": "appelle {name}, …",
  "calls {name}": "appelle {name}",

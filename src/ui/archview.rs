@@ -881,7 +881,7 @@ pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed 
         let start = y;
         marks.push(Mark::Tier {
             y: start,
-            name: tr!("Also in the repo").to_string(),
+            name: tr!("Miscellaneous").to_string(),
         });
         lay(
             vec![Block {
@@ -1212,9 +1212,13 @@ impl canvas::Program<Message> for ArchCanvas<'_> {
                     return Some(Action::request_redraw().and_capture());
                 }
                 let hover = at.and_then(|at| self.hit_at(state.pan, at, focus));
-                let changed =
+                let mut changed =
                     hover != state.hover || hover.is_some_and(|h| Some(h.card()) != state.focus);
                 point_at(state, hover);
+                // Off the diagram (onto the page round it): its links go.
+                if at.is_none() && state.focus.take().is_some() {
+                    changed = true;
+                }
                 (changed || hover.is_some()).then(Action::request_redraw)
             }
             iced::Event::Mouse(mouse::Event::CursorLeft) => {
@@ -2773,6 +2777,13 @@ mod tests {
             aside,
         );
         assert_eq!(state.focus, None);
+        // Off the frame, onto the page round it: they go too.
+        let at = on_frame(&state, app.center());
+        send(&c, &mut state, bounds, moved(at), at);
+        assert_eq!(state.focus, Some(0));
+        let off = Point::new(-30.0, -30.0);
+        send(&c, &mut state, bounds, moved(off), off);
+        assert_eq!((state.hover, state.focus), (None, None));
     }
 
     /// A link only tests use is drawn dashed, and says so in a word.

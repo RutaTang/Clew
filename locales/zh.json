@@ -4157,7 +4157,7 @@
  "Overview ready, but it couldn't be saved: {error}": "概览已生成，但无法保存：{error}",
  "Code statistics ready, but they couldn't be saved: {error}": "代码统计已完成，但无法保存：{error}",
  "Entry points": "入口",
- "Also in the repo": "仓库中的其他内容",
+ "Miscellaneous": "其他",
  "Fit to view": "适合视图",
  "calls {name}, …": "调用 {name} 等",
  "calls {name}": "调用 {name}",

@@ -4157,7 +4157,7 @@
  "Overview ready, but it couldn't be saved: {error}": "개요가 준비되었지만 저장하지 못했습니다: {error}",
  "Code statistics ready, but they couldn't be saved: {error}": "코드 통계가 준비되었지만 저장하지 못했습니다: {error}",
  "Entry points": "진입점",
- "Also in the repo": "저장소의 기타 항목",
+ "Miscellaneous": "기타",
  "Fit to view": "화면에 맞추기",
  "calls {name}, …": "{name} 등 호출",
  "calls {name}": "{name} 호출",

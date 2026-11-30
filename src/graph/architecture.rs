@@ -2176,7 +2176,7 @@ impl Role {
             Role::Data => tr_noop!("Data"),
             Role::Macros => tr_noop!("Macros"),
             Role::Support => tr_noop!("Support"),
-            Role::Around => tr_noop!("Also in the repo"),
+            Role::Around => tr_noop!("Miscellaneous"),
             Role::Other => OTHER,
         }
     }
