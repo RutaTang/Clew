@@ -2887,8 +2887,9 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
         .into()
     };
     let get = || Message::Proof(crate::ProofMsg::GetMathlibCache);
-    // Mathlib's build cache saves hours: a card of its own, above the
-    // goals, said as what it is, with its way on and a way to put it by.
+    // Mathlib's build cache saves hours: said above the goals, as what it
+    // is, with its way on and a way to put it by — on the pane's own
+    // ground, a hairline under it, not in a box of its own.
     let card = |title: String, body: String, actions: Vec<Element<'static, Message>>| {
         let mut col = column![
             text(title)
@@ -2905,13 +2906,7 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
         if !actions.is_empty() {
             col = col.push(iced::widget::Row::with_children(actions).spacing(6).wrap());
         }
-        container(
-            container(col)
-                .padding([10, 12])
-                .width(Fill)
-                .style(theme::form_card),
-        )
-        .padding([4, 8])
+        column![container(col).padding([10, 12]).width(Fill), hairline()]
     };
     let action = |label: &'static str, msg: Message, primary: bool| -> Element<'static, Message> {
         button(text(label).size(ts::SMALL).wrapping(Wrapping::None))
