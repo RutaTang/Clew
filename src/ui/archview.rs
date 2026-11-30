@@ -34,8 +34,7 @@ const GROUP_GAP: f32 = 24.0;
 const SHELF_GAP: f32 = 16.0;
 /// A group's name over its cards.
 const CAPTION_H: f32 = 20.0;
-/// Between rows: with a rule said between them, and without.
-const RULE_H: f32 = 34.0;
+/// Between rows, a hairline across the middle.
 const TIER_GAP: f32 = 22.0;
 /// The least a row is tall: its name and what it is.
 const TIER_LABEL_H: f32 = 52.0;
@@ -227,10 +226,7 @@ pub(crate) enum Mark {
     },
     /// A group's name, over its cards.
     Caption { at: Point, text: String },
-    /// What the cards of a row all have to do with the next — said once in
-    /// place of an arrow from each.
-    Rule { y: f32, text: String },
-    /// The line over what is around the code.
+    /// The line between two rows.
     Divider { y: f32 },
 }
 
@@ -524,9 +520,9 @@ fn card_height(card: &Card) -> f32 {
 
 /// Lay `arch` out `width` wide: its rows — what runs or what apps use, the
 /// features (in `groups`, by purpose), the foundation, what is around the
-/// code — each named at the left, the features and the foundation in
-/// groups, and what a whole row has to do with the next said once between
-/// them, in place of an arrow from each card.
+/// code — each named at the left, a hairline between them, the features
+/// and the foundation in groups. No arrows: the rows' order and names say
+/// who uses whom, and a card's own links are under its pointer.
 pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed {
     let roles = architecture::roles(arch);
     let comps = &arch.components;
@@ -546,47 +542,24 @@ pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed 
         in_tier(Tier::Foot),
     );
     let uses = |a: usize, b: usize| arch.links.iter().any(|l| l.from == a && l.to == b);
-    // What a row's cards have to do with the next, said once: the facade
-    // uses every feature; every feature uses the core.
+    // What the rows' order says — the facade uses the features, the
+    // features use the core — not said again on each card.
     let features: Vec<usize> = middle
         .iter()
         .copied()
         .filter(|&i| roles[i] == Role::Feature)
         .collect();
     let mut said: HashSet<(usize, usize)> = HashSet::new();
-    let most = |of: usize| of >= 3;
-    let enough = |k: usize, of: usize| k * 5 >= of * 4;
-    let mut over_features: Vec<String> = Vec::new();
+    let most = |k: usize| features.len() >= 3 && k * 5 >= features.len() * 4;
     for &t in &top {
         let used: Vec<usize> = features.iter().copied().filter(|&f| uses(t, f)).collect();
-        if most(features.len()) && enough(used.len(), features.len()) {
-            over_features.push(if used.len() == features.len() {
-                tr!("{name} uses every feature", name = comps[t].name)
-            } else {
-                tr!(
-                    "{name} uses {count} of the {all} features",
-                    name = comps[t].name,
-                    count = used.len(),
-                    all = features.len()
-                )
-            });
+        if most(used.len()) {
             said.extend(used.into_iter().map(|f| (t, f)));
         }
     }
-    let mut under_features: Vec<String> = Vec::new();
     for &c in bottom.iter().filter(|&&c| roles[c] == Role::Core) {
         let using: Vec<usize> = features.iter().copied().filter(|&f| uses(f, c)).collect();
-        if most(features.len()) && enough(using.len(), features.len()) {
-            under_features.push(if using.len() == features.len() {
-                tr!("every feature uses {name}", name = comps[c].name)
-            } else {
-                tr!(
-                    "{count} of the {all} features use {name}",
-                    count = using.len(),
-                    all = features.len(),
-                    name = comps[c].name
-                )
-            });
+        if most(using.len()) {
             said.extend(using.into_iter().map(|f| (f, c)));
         }
     }
@@ -855,19 +828,11 @@ pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed 
         lines
     };
     let mut drawn_any = false;
-    let gap_before = |rule: Option<String>, y: &mut f32, marks: &mut Vec<Mark>, drawn_any: bool| {
-        if !drawn_any {
-            return;
-        }
-        match rule {
-            Some(text) => {
-                marks.push(Mark::Rule {
-                    y: *y + RULE_H / 2.0,
-                    text,
-                });
-                *y += RULE_H;
-            }
-            None => *y += TIER_GAP,
+    let gap_before = |y: &mut f32, marks: &mut Vec<Mark>, drawn_any: bool| {
+        if drawn_any {
+            *y += TIER_GAP / 2.0;
+            marks.push(Mark::Divider { y: *y });
+            *y += TIER_GAP / 2.0;
         }
     };
     if !top.is_empty() {
@@ -905,8 +870,7 @@ pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed 
         drawn_any = true;
     }
     if !middle.is_empty() {
-        let rule = (!over_features.is_empty()).then(|| over_features.join("; "));
-        gap_before(rule, &mut y, &mut marks, drawn_any);
+        gap_before(&mut y, &mut marks, drawn_any);
         let start = y;
         let blocks = feature_blocks();
         let named = blocks.iter().any(|b| b.caption.is_some());
@@ -927,8 +891,7 @@ pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed 
         drawn_any = true;
     }
     if !bottom.is_empty() {
-        let rule = (!under_features.is_empty()).then(|| under_features.join("; "));
-        gap_before(rule, &mut y, &mut marks, drawn_any);
+        gap_before(&mut y, &mut marks, drawn_any);
         let start = y;
         let name = tr!("Foundation").to_string();
         marks.push(Mark::Tier {
@@ -941,11 +904,7 @@ pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed 
         drawn_any = true;
     }
     if !foot.is_empty() {
-        if drawn_any {
-            y += TIER_GAP / 2.0;
-            marks.push(Mark::Divider { y });
-            y += TIER_GAP / 2.0;
-        }
+        gap_before(&mut y, &mut marks, drawn_any);
         let start = y;
         marks.push(Mark::Tier {
             y: start,
@@ -1357,10 +1316,8 @@ fn text(frame: &mut Frame, content: String, at: Point, size: f32, font: iced::Fo
 }
 
 /// What the diagram says besides its cards: each row's name and what it
-/// is, each group's name, the rules between rows, the line over what is
-/// around the code.
+/// is, each group's name, the hairline between rows.
 fn draw_marks(frame: &mut Frame, placed: &Placed) {
-    let x0 = LABEL_W + LABEL_GAP;
     let hairline = |frame: &mut Frame, from: Point, to: Point| {
         frame.stroke(
             &Shape::line(from, to),
@@ -1400,35 +1357,6 @@ fn draw_marks(frame: &mut Frame, placed: &Placed) {
                     crate::fonts::UI_SEMIBOLD,
                     theme::fg_muted(),
                 );
-            }
-            Mark::Rule { y, text: words } => {
-                let arrow = "↓";
-                text(
-                    frame,
-                    arrow.to_string(),
-                    Point::new(x0, *y),
-                    SMALL,
-                    crate::fonts::UI,
-                    theme::dim(),
-                );
-                let at = x0 + 16.0;
-                let shown = fit(words, SMALL, crate::fonts::UI, placed.width - at - 40.0);
-                let w = super::steady::width_of(&shown, SMALL, crate::fonts::UI);
-                text(
-                    frame,
-                    shown,
-                    Point::new(at, *y),
-                    SMALL,
-                    crate::fonts::UI,
-                    theme::fg_muted(),
-                );
-                if at + w + 12.0 < placed.width {
-                    hairline(
-                        frame,
-                        Point::new(at + w + 12.0, *y),
-                        Point::new(placed.width, *y),
-                    );
-                }
             }
             Mark::Divider { y } => {
                 hairline(frame, Point::new(0.0, *y), Point::new(placed.width, *y));
