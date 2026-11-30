@@ -4158,5 +4158,18 @@
  "Code statistics ready, but they couldn't be saved: {error}": "コード統計はできましたが、保存できませんでした: {error}",
  "Entry points": "エントリーポイント",
  "Also in the repo": "リポジトリのその他",
- "Fit to view": "全体を表示"
+ "Fit to view": "全体を表示",
+ "calls {name}, …": "{name} などを呼び出す",
+ "calls {name}": "{name} を呼び出す",
+ "uses in tests": "テストで使用",
+ "re-exports": "再エクスポート",
+ "imports": "インポート",
+ "Calls {names}": "{names} を呼び出します",
+ "Calls {names} and 1 more": "{names} ほか 1 個を呼び出します",
+ "Calls {names} and {n} more": "{names} ほか {n} 個を呼び出します",
+ "Imports it in 1 place": "1 か所でインポート",
+ "Imports it in {n} places": "{n} か所でインポート",
+ "Only its tests and examples use it": "テストと例でのみ使用",
+ "Listed as a dependency": "依存関係として記載",
+ "Re-exports it": "再エクスポートします"
 }

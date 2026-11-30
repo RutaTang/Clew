@@ -103,14 +103,62 @@ impl App {
                 })
                 .flatten()
         };
-        Some(crate::architecture::read(&crate::architecture::Inputs {
-            files: project.files.iter().map(|f| f.rel.as_str()).collect(),
+        let files: Vec<&str> = project.files.iter().map(|f| f.rel.as_str()).collect();
+        let mut arch = crate::architecture::read(&crate::architecture::Inputs {
+            files: files.clone(),
             imports,
             externals,
             read: &read,
             summaries,
             mains,
-        }))
+        });
+        crate::architecture::name_calls(&mut arch, &files, &self.architecture_calls(&root));
+        Some(arch)
+    }
+
+    /// The project's calls as the architecture names its links by: (the
+    /// caller's file, the callee's, the callee as Go to Symbol names it —
+    /// `Router::push`), each call once; none until the call graph is built.
+    fn architecture_calls(&self, root: &Path) -> Vec<(String, String, String)> {
+        let calls = &self.proj.project_calls;
+        if !calls.built || calls.graph.is_empty() {
+            return Vec::new();
+        }
+        let graph = &calls.graph;
+        let shown: HashMap<(&Path, usize), String> = self
+            .proj
+            .symbol_index_by_file
+            .values()
+            .flat_map(|syms| syms.iter())
+            .map(|s| ((s.abs.as_path(), s.line), s.shown_name()))
+            .collect();
+        let rel = |p: &Path| {
+            p.strip_prefix(root)
+                .ok()
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+        };
+        let mut out = Vec::new();
+        for caller in 0..graph.node_count() {
+            let from = graph.node(caller);
+            let Some(from_rel) = rel(&from.file) else {
+                continue;
+            };
+            for &callee in graph.callees_of(caller) {
+                let to = graph.node(callee);
+                if to.file == from.file {
+                    continue;
+                }
+                let Some(to_rel) = rel(&to.file) else {
+                    continue;
+                };
+                let name = shown
+                    .get(&(to.file.as_path(), to.line))
+                    .cloned()
+                    .unwrap_or_else(|| to.name.clone());
+                out.push((from_rel.clone(), to_rel, name));
+            }
+        }
+        out
     }
 
     /// Read the architecture anew — the import graph resolved, the overview

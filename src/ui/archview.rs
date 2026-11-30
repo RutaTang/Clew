@@ -909,12 +909,16 @@ pub(crate) enum Hit {
     Card(usize),
     /// A card's part: its chip's index on the card.
     Chip(usize, usize),
+    /// A link of the card pointed at, its arrow or its label: the card, and
+    /// the link's index among the architecture's. The card stays the one
+    /// pointed at, its other arrows drawn.
+    Link(usize, usize),
 }
 
 impl Hit {
     fn card(self) -> usize {
         match self {
-            Hit::Card(i) | Hit::Chip(i, _) => i,
+            Hit::Card(i) | Hit::Chip(i, _) | Hit::Link(i, _) => i,
         }
     }
 }
@@ -922,6 +926,11 @@ impl Hit {
 #[derive(Debug, Default)]
 pub(crate) struct ArchState {
     hover: Option<Hit>,
+    /// The card whose links are drawn: the last pointed at, kept while the
+    /// pointer crosses the room between cards to one of its links; another
+    /// card pointed at takes its place, and it goes when the pointer leaves
+    /// the diagram or a click lands on nothing.
+    focus: Option<usize>,
     /// Where the pointer is on the frame, for the tip.
     pointer: Option<Point>,
     rev: u64,
@@ -1016,12 +1025,29 @@ impl ArchCanvas<'_> {
         kept(pan, content, zoom, size)
     }
 
-    /// What is under `at` on the frame, the diagram's corner at `pan`.
-    fn hit_at(&self, pan: Vector, at: Point) -> Option<Hit> {
-        self.hit(Point::new(
+    /// What is under `at` on the frame, the diagram's corner at `pan`, the
+    /// card `focus` pointed at till now: its own arrows before the cards
+    /// they cross, so the pointer can follow one away from the card.
+    fn hit_at(&self, pan: Vector, at: Point, focus: Option<usize>) -> Option<Hit> {
+        let at = Point::new(
             (at.x - pan.x) / self.zoom - INSET,
             (at.y - pan.y) / self.zoom - INSET,
-        ))
+        );
+        let ways = focus.map(|h| (h, ways_of(self.arch, &self.placed, h)));
+        // A label first: it is drawn over the cards.
+        if let Some((h, ways)) = &ways
+            && let Some(w) = ways
+                .iter()
+                .find(|w| w.label.as_ref().is_some_and(|(r, _)| r.contains(at)))
+        {
+            return Some(Hit::Link(*h, w.link));
+        }
+        if let Some(hit) = self.hit(at) {
+            return Some(hit);
+        }
+        // A line where it is seen: between the cards.
+        let (h, ways) = ways?;
+        way_at(&ways, at).map(|k| Hit::Link(h, k))
     }
 
     fn hit(&self, at: Point) -> Option<Hit> {
@@ -1048,12 +1074,22 @@ impl ArchCanvas<'_> {
                 let part = self.placed.cards[i].chips.get(k)?.2?;
                 c.parts.get(part).map(|p| p.open.clone())
             }
+            Hit::Link(..) => None,
             Hit::Card(_) => c
                 .entry
                 .clone()
                 .or_else(|| c.parts.first().map(|p| p.open.clone())),
         }
     }
+}
+
+/// `hit` is what the pointer is on: a card's own hit takes the links drawn
+/// to it; nothing leaves them as they were.
+fn point_at(state: &mut ArchState, hit: Option<Hit>) {
+    if let Some(hit) = hit {
+        state.focus = Some(hit.card());
+    }
+    state.hover = hit;
 }
 
 impl canvas::Program<Message> for ArchCanvas<'_> {
@@ -1073,9 +1109,12 @@ impl canvas::Program<Message> for ArchCanvas<'_> {
             // be another card; where the diagram was moved to is kept.
             state.rev = self.rev;
             state.hover = None;
+            state.focus = None;
             state.press = None;
             state.dragging = false;
         }
+        // The card whose links are drawn, which the pointer may be on.
+        let focus = state.focus;
         // The zoom asked for, and the frame's size, taken up.
         let size = bounds.size();
         let pan = self.pan(state, size);
@@ -1086,7 +1125,10 @@ impl canvas::Program<Message> for ArchCanvas<'_> {
         state.size = size;
         state.ready = true;
         if zoomed && !state.dragging {
-            state.hover = state.pointer.and_then(|at| self.hit_at(pan, at));
+            point_at(
+                state,
+                state.pointer.and_then(|at| self.hit_at(pan, at, focus)),
+            );
         }
         let action = match event {
             iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m)) => {
@@ -1132,14 +1174,14 @@ impl canvas::Program<Message> for ArchCanvas<'_> {
                     return None;
                 }
                 state.pan = next;
-                state.hover = self.hit_at(next, at);
+                point_at(state, self.hit_at(next, at, focus));
                 Some(Action::request_redraw().and_capture())
             }
             iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let at = cursor.position_in(bounds)?;
                 state.press = Some(Press {
                     at,
-                    hit: self.hit_at(state.pan, at),
+                    hit: self.hit_at(state.pan, at, focus),
                     last: at,
                     travel: 0.0,
                 });
@@ -1165,33 +1207,44 @@ impl canvas::Program<Message> for ArchCanvas<'_> {
                     let by = if state.dragging { step } else { now - press.at };
                     state.dragging = true;
                     state.hover = None;
+                    state.focus = None;
                     state.pan = kept(state.pan + by, self.content(), self.zoom, size);
                     return Some(Action::request_redraw().and_capture());
                 }
-                let hover = at.and_then(|at| self.hit_at(state.pan, at));
-                let changed = hover != state.hover;
-                state.hover = hover;
+                let hover = at.and_then(|at| self.hit_at(state.pan, at, focus));
+                let changed =
+                    hover != state.hover || hover.is_some_and(|h| Some(h.card()) != state.focus);
+                point_at(state, hover);
                 (changed || hover.is_some()).then(Action::request_redraw)
             }
             iced::Event::Mouse(mouse::Event::CursorLeft) => {
                 state.pointer = None;
-                state.hover.take().is_some().then(Action::request_redraw)
+                let was = state.hover.take().is_some() | state.focus.take().is_some();
+                was.then(Action::request_redraw)
             }
             iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 let press = state.press.take()?;
                 if state.dragging {
                     state.dragging = false;
-                    state.hover = state.pointer.and_then(|at| self.hit_at(state.pan, at));
+                    point_at(
+                        state,
+                        state
+                            .pointer
+                            .and_then(|at| self.hit_at(state.pan, at, focus)),
+                    );
                     return Some(Action::request_redraw().and_capture());
                 }
                 if press.travel >= CLICK_SLOP {
                     return None;
                 }
+                // A click on nothing lets the links drawn go.
+                let Some(hit) = press.hit else {
+                    return state.focus.take().map(|_| Action::request_redraw());
+                };
                 // A click opens what it was pressed and let go on.
-                let hit = press.hit?;
                 let over = cursor
                     .position_in(bounds)
-                    .and_then(|at| self.hit_at(state.pan, at));
+                    .and_then(|at| self.hit_at(state.pan, at, focus));
                 if over != Some(hit) {
                     return None;
                 }
@@ -1220,7 +1273,28 @@ impl canvas::Program<Message> for ArchCanvas<'_> {
         let size = bounds.size();
         let pan = self.pan(state, size);
         let placed = &self.placed;
-        let lit = state.hover.map(Hit::card);
+        let lit = state.focus;
+        // The card's links, while it is pointed at and the diagram is not
+        // being dragged: their lines under the cards — through a faded card
+        // faintly, behind a lit one — their heads and words over them.
+        let ways = match (lit, state.dragging) {
+            (Some(h), false) => ways_of(self.arch, placed, h),
+            _ => Vec::new(),
+        };
+        let on = match state.hover {
+            Some(Hit::Link(_, k)) => Some(k),
+            _ => None,
+        };
+        let placing = |frame: &mut Frame| {
+            frame.translate(pan);
+            frame.scale(self.zoom);
+            frame.translate(Vector::new(INSET, INSET));
+        };
+        let mut under = Frame::new(renderer, size);
+        under.with_save(|frame| {
+            placing(frame);
+            draw_way_lines(frame, &ways, on);
+        });
         let mut frame = Frame::new(renderer, size);
         frame.with_save(|frame| {
             frame.translate(pan);
@@ -1244,6 +1318,11 @@ impl canvas::Program<Message> for ArchCanvas<'_> {
                 draw_card(frame, card, lit == Some(i), dim, chip_hover);
             }
         });
+        let mut links = Frame::new(renderer, size);
+        links.with_save(|frame| {
+            placing(frame);
+            draw_way_marks(frame, &ways, on);
+        });
         // The tip by the pointer, at its own size whatever the zoom, in a
         // layer over the diagram's (`Layered`): it covers the words under
         // it, and leaves those beside it be.
@@ -1254,7 +1333,12 @@ impl canvas::Program<Message> for ArchCanvas<'_> {
         {
             draw_tip(&mut over, at, &lines);
         }
-        vec![frame.into_geometry(), over.into_geometry()]
+        vec![
+            under.into_geometry(),
+            frame.into_geometry(),
+            links.into_geometry(),
+            over.into_geometry(),
+        ]
     }
 
     fn mouse_interaction(
@@ -1367,14 +1451,456 @@ fn draw_legend(frame: &mut Frame, placed: &Placed) {
 /// A card: its role's dot and its name, what it is for, its parts (a whole
 /// card's), and its foot — dimmed while another is pointed at and it is
 /// not that one's neighbour; ringed while it is pointed at.
+/// A side of a card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl Side {
+    /// The way out of the card through it.
+    fn out(self) -> Vector {
+        match self {
+            Side::Top => Vector::new(0.0, -1.0),
+            Side::Bottom => Vector::new(0.0, 1.0),
+            Side::Left => Vector::new(-1.0, 0.0),
+            Side::Right => Vector::new(1.0, 0.0),
+        }
+    }
+
+    fn opposite(self) -> Side {
+        match self {
+            Side::Top => Side::Bottom,
+            Side::Bottom => Side::Top,
+            Side::Left => Side::Right,
+            Side::Right => Side::Left,
+        }
+    }
+
+    /// It runs across, a top or a bottom.
+    fn across(self) -> bool {
+        matches!(self, Side::Top | Side::Bottom)
+    }
+}
+
+/// The side of `a` that faces `b`: below it, above it, else beside it.
+fn facing(a: Rectangle, b: Rectangle) -> Side {
+    if b.y >= a.y + a.height - 1.0 {
+        Side::Bottom
+    } else if b.y + b.height <= a.y + 1.0 {
+        Side::Top
+    } else if b.center_x() >= a.center_x() {
+        Side::Right
+    } else {
+        Side::Left
+    }
+}
+
+/// Where along `side` of `r` arrows meet it: short of its corners.
+fn span(r: Rectangle, side: Side) -> (f32, f32) {
+    if side.across() {
+        (r.x + 14.0, r.x + r.width - 14.0)
+    } else {
+        (r.y + 10.0, r.y + r.height - 10.0)
+    }
+}
+
+/// `r`'s middle along `side`.
+fn middle_along(r: Rectangle, side: Side) -> f32 {
+    if side.across() {
+        r.center_x()
+    } else {
+        r.center_y()
+    }
+}
+
+/// The point on `side` of `r` at `along`.
+fn on_side(r: Rectangle, side: Side, along: f32) -> Point {
+    match side {
+        Side::Top => Point::new(along, r.y),
+        Side::Bottom => Point::new(along, r.y + r.height),
+        Side::Left => Point::new(r.x, along),
+        Side::Right => Point::new(r.x + r.width, along),
+    }
+}
+
+/// The point at `t` along the curve `c`.
+fn bezier(c: &[Point; 4], t: f32) -> Point {
+    let u = 1.0 - t;
+    let (a, b, d, e) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+    Point::new(
+        a * c[0].x + b * c[1].x + d * c[2].x + e * c[3].x,
+        a * c[0].y + b * c[1].y + d * c[2].y + e * c[3].y,
+    )
+}
+
+/// How far `at` is from the curve `c`.
+fn off_curve(c: &[Point; 4], at: Point) -> f32 {
+    const STEPS: usize = 28;
+    let mut best = f32::MAX;
+    let mut last = c[0];
+    for k in 1..=STEPS {
+        let next = bezier(c, k as f32 / STEPS as f32);
+        let (dx, dy) = (next.x - last.x, next.y - last.y);
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 0.0 {
+            (((at.x - last.x) * dx + (at.y - last.y) * dy) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let near = Point::new(last.x + t * dx, last.y + t * dy);
+        best = best.min((at.x - near.x).hypot(at.y - near.y));
+        last = next;
+    }
+    best
+}
+
+/// `r` grown by `by` all round.
+fn grown(r: Rectangle, by: f32) -> Rectangle {
+    Rectangle::new(
+        Point::new(r.x - by, r.y - by),
+        Size::new(r.width + 2.0 * by, r.height + 2.0 * by),
+    )
+}
+
+/// The words on a link's arrow: what the part that uses does with the
+/// other, in a word or a name.
+fn way_words(l: &architecture::Link, from: Role) -> String {
+    match l.calls.first() {
+        Some(name) if l.called > 1 => tr!("calls {name}, …", name = name),
+        Some(name) => tr!("calls {name}", name = name),
+        None if l.dev_only => tr!("uses in tests").to_string(),
+        None if from == Role::Facade && l.imports > 0 => tr!("re-exports").to_string(),
+        None if l.imports > 0 => tr!("imports").to_string(),
+        None => tr!("depends on").to_string(),
+    }
+}
+
+/// The size of the words on an arrow.
+const WAY_SIZE: f32 = 10.5;
+/// How far from a card's edge its arrows begin and end.
+const WAY_GAP: f32 = 2.0;
+/// More links than this on a card, and only those that name what they
+/// call carry words.
+const BUSY: usize = 6;
+
+/// A link of the card pointed at, as drawn.
+#[derive(Debug, Clone)]
+struct Way {
+    /// The link's index among the architecture's.
+    link: usize,
+    /// It leaves the card pointed at: the card uses the other.
+    out: bool,
+    /// Only tests and examples use the other: drawn dashed.
+    tests: bool,
+    /// The arrow, from the part that uses to the part used.
+    curve: [Point; 4],
+    /// Its words and where they sit on it, where they have room.
+    label: Option<(Rectangle, String)>,
+}
+
+/// The links of card `h`: an arrow to each part it uses and from each that
+/// uses it, out of the side of the card that faces the other, those through
+/// one side spread along it in the order of where they go; each with its
+/// words in the room between the cards, the nearest the card pointed at
+/// they fit clear of every card and of each other.
+fn ways_of(arch: &Architecture, placed: &Placed, h: usize) -> Vec<Way> {
+    let cards = &placed.cards;
+    let Some(home) = cards.get(h).map(|c| c.rect) else {
+        return Vec::new();
+    };
+    struct End {
+        link: usize,
+        other: usize,
+        out: bool,
+        /// The side of the card pointed at it leaves by, and of the other.
+        side: Side,
+        there: Side,
+    }
+    let ends: Vec<End> = arch
+        .links
+        .iter()
+        .enumerate()
+        .filter_map(|(k, l)| {
+            let (other, out) = match (l.from == h, l.to == h) {
+                (true, false) => (l.to, true),
+                (false, true) => (l.from, false),
+                _ => return None,
+            };
+            let o = cards.get(other)?;
+            let side = facing(home, o.rect);
+            // Side by side, too near for a line between: an arc over both.
+            let near = match side {
+                Side::Right => o.rect.x - (home.x + home.width) < 40.0,
+                Side::Left => home.x - (o.rect.x + o.rect.width) < 40.0,
+                _ => false,
+            };
+            let (side, there) = if near {
+                (Side::Top, Side::Top)
+            } else {
+                (side, side.opposite())
+            };
+            Some(End {
+                link: k,
+                other,
+                out,
+                side,
+                there,
+            })
+        })
+        .collect();
+    let mut along = vec![0.0f32; ends.len()];
+    for side in [Side::Top, Side::Bottom, Side::Left, Side::Right] {
+        let mut on: Vec<usize> = (0..ends.len()).filter(|&e| ends[e].side == side).collect();
+        on.sort_by(|&a, &b| {
+            let at = |e: usize| middle_along(cards[ends[e].other].rect, side);
+            at(a).total_cmp(&at(b)).then(ends[b].out.cmp(&ends[a].out))
+        });
+        let (lo, hi) = span(home, side);
+        let n = on.len();
+        for (k, &e) in on.iter().enumerate() {
+            along[e] = if n == 1 {
+                middle_along(cards[ends[e].other].rect, side).clamp(lo, hi)
+            } else {
+                lo + (hi - lo) * (k as f32 + 0.5) / n as f32
+            };
+        }
+    }
+    // What the diagram says besides its cards — a group's name, a row's —
+    // which no label covers.
+    let words_on: Vec<Rectangle> = placed
+        .marks
+        .iter()
+        .filter_map(|m| match m {
+            Mark::Caption { at, text } => Some(Rectangle::new(
+                Point::new(at.x - 2.0, at.y - 8.0),
+                Size::new(
+                    super::steady::width_of(text, SMALL, crate::fonts::UI_SEMIBOLD) + 8.0,
+                    16.0,
+                ),
+            )),
+            Mark::Tier { y, name } => Some(Rectangle::new(
+                Point::new(0.0, *y),
+                Size::new(
+                    super::steady::width_of(name, LINE + 0.5, crate::fonts::UI_SEMIBOLD),
+                    18.0,
+                ),
+            )),
+            Mark::Divider { .. } => None,
+        })
+        .collect();
+    let mut labels: Vec<Rectangle> = Vec::new();
+    let mut ways = Vec::with_capacity(ends.len());
+    for (e, end) in ends.iter().enumerate() {
+        let o = cards[end.other].rect;
+        let side = end.there;
+        let (lo, hi) = span(o, side);
+        // Straight across where the two face each other; else into the
+        // other's middle — two links between the same two side by side.
+        let there = if end.side != end.there && (lo..=hi).contains(&along[e]) {
+            along[e]
+        } else {
+            let both = ends.iter().filter(|x| x.other == end.other).count() > 1;
+            middle_along(o, side)
+                + if both && end.out {
+                    -8.0
+                } else if both {
+                    8.0
+                } else {
+                    0.0
+                }
+        };
+        let here = on_side(home, end.side, along[e]) + end.side.out() * WAY_GAP;
+        let there = on_side(o, side, there) + side.out() * WAY_GAP;
+        let (a, na, b, nb) = if end.out {
+            (here, end.side.out(), there, side.out())
+        } else {
+            (there, side.out(), here, end.side.out())
+        };
+        let bend = if end.side == end.there {
+            // An arc over two neighbours: low, under the row above.
+            24.0
+        } else {
+            ((b.x - a.x).hypot(b.y - a.y) * 0.45).clamp(16.0, 120.0)
+        };
+        let curve = [a, a + na * bend, b + nb * bend, b];
+        let l = &arch.links[end.link];
+        let from = cards.get(l.from).map_or(Role::Other, |c| c.role);
+        let words = fit(&way_words(l, from), WAY_SIZE, crate::fonts::UI, 200.0);
+        // Among many links, words only where they name what is called: a
+        // "depends on" on each of a dozen arrows says nothing the arrows
+        // do not.
+        let worded = !l.calls.is_empty() || ends.len() <= BUSY;
+        let size = Size::new(
+            super::steady::width_of(&words, WAY_SIZE, crate::fonts::UI) + 14.0,
+            17.0,
+        );
+        // In the room between the cards, the nearest the card pointed at
+        // there is: the pointer reaches it from the card over no other.
+        let mut label = None;
+        'placing: for step in (1..24).filter(|_| worded) {
+            let near = step as f32 / 24.0;
+            let t = if end.out { near } else { 1.0 - near };
+            let at = bezier(&curve, t);
+            // On the line, else just beside it — right, then left.
+            for left in [at.x - size.width / 2.0, at.x + 5.0, at.x - 5.0 - size.width] {
+                let r = Rectangle::new(Point::new(left, at.y - size.height / 2.0), size);
+                let room = grown(r, 2.0);
+                let clear = |q: &Rectangle| room.intersection(q).is_none();
+                if r.x >= 0.0
+                    && r.x + r.width <= placed.width
+                    && cards.iter().all(|c| clear(&c.rect))
+                    && words_on.iter().all(clear)
+                    && labels.iter().all(clear)
+                {
+                    labels.push(r);
+                    label = Some((r, words));
+                    break 'placing;
+                }
+            }
+        }
+        ways.push(Way {
+            link: end.link,
+            out: end.out,
+            tests: l.dev_only && l.calls.is_empty(),
+            curve,
+            label,
+        });
+    }
+    ways
+}
+
+/// The link under `at`: its label, else the arrow nearest, if near.
+fn way_at(ways: &[Way], at: Point) -> Option<usize> {
+    if let Some(w) = ways
+        .iter()
+        .find(|w| w.label.as_ref().is_some_and(|(r, _)| r.contains(at)))
+    {
+        return Some(w.link);
+    }
+    ways.iter()
+        .map(|w| (off_curve(&w.curve, at), w.link))
+        .filter(|(d, _)| *d <= 5.0)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, k)| k)
+}
+
+/// The colour of a way: the accent where the card pointed at uses the
+/// other, quieter where the other uses it; faded beside the one pointed
+/// at (`on`).
+fn way_colour(w: &Way, on: Option<usize>) -> Color {
+    let ink = if w.out {
+        theme::accent()
+    } else {
+        theme::fg_muted()
+    };
+    theme::with_alpha(
+        ink,
+        if on.is_some_and(|k| k != w.link) {
+            0.5
+        } else {
+            1.0
+        },
+    )
+}
+
+/// The lines of the card's links, under the cards: each on a halo of the
+/// page's colour, clear where two cross; the one pointed at stronger, the
+/// rest still there.
+fn draw_way_lines(frame: &mut Frame, ways: &[Way], on: Option<usize>) {
+    use iced::widget::canvas::LineCap;
+    let line = |c: &[Point; 4]| {
+        Shape::new(|p| {
+            p.move_to(c[0]);
+            p.bezier_curve_to(c[1], c[2], c[3]);
+        })
+    };
+    for w in ways {
+        frame.stroke(
+            &line(&w.curve),
+            Stroke::default()
+                .with_width(5.0)
+                .with_line_cap(LineCap::Round)
+                .with_color(theme::with_alpha(theme::bg(), 0.7)),
+        );
+    }
+    for w in ways {
+        let hot = on == Some(w.link);
+        let colour = way_colour(w, on);
+        let mut pen = Stroke::default()
+            .with_width(if hot { 2.2 } else { 1.4 })
+            .with_line_cap(LineCap::Round)
+            .with_color(colour);
+        if w.tests {
+            pen.line_dash = LineDash {
+                segments: &[4.0, 4.0],
+                offset: 0,
+            };
+        }
+        frame.stroke(&line(&w.curve), pen);
+        frame.fill(&Shape::circle(w.curve[0], 2.2), colour);
+    }
+}
+
+/// The heads and words of the card's links, over the cards: each head along
+/// the way its line comes in; each label on its line, the one pointed at
+/// in the text's own colour.
+fn draw_way_marks(frame: &mut Frame, ways: &[Way], on: Option<usize>) {
+    for w in ways {
+        let hot = on == Some(w.link);
+        let colour = way_colour(w, on);
+        let (tip, from) = (w.curve[3], w.curve[2]);
+        let (dx, dy) = (tip.x - from.x, tip.y - from.y);
+        let len = dx.hypot(dy).max(1e-3);
+        let (ux, uy) = (dx / len, dy / len);
+        let long = if hot { 8.5 } else { 7.0 };
+        let base = Point::new(tip.x - ux * long, tip.y - uy * long);
+        let half = long * 0.5;
+        let head = Shape::new(|p| {
+            p.move_to(tip);
+            p.line_to(Point::new(base.x - uy * half, base.y + ux * half));
+            p.line_to(Point::new(base.x + uy * half, base.y - ux * half));
+            p.close();
+        });
+        frame.fill(&head, colour);
+    }
+    for w in ways {
+        let Some((r, words)) = &w.label else {
+            continue;
+        };
+        let hot = on == Some(w.link);
+        let colour = way_colour(w, None);
+        let body = Shape::rounded_rectangle(r.position(), r.size(), (r.height / 2.0).into());
+        frame.fill(&body, theme::bg_panel());
+        frame.stroke(
+            &body,
+            Stroke::default()
+                .with_width(1.0)
+                .with_color(theme::with_alpha(colour, if hot { 0.9 } else { 0.35 })),
+        );
+        text(
+            frame,
+            words.clone(),
+            Point::new(r.x + 7.0, r.center_y()),
+            WAY_SIZE,
+            crate::fonts::UI,
+            if hot { theme::fg() } else { colour },
+        );
+    }
+}
+
 fn draw_card(frame: &mut Frame, card: &Card, lit: bool, dim: bool, chip_hover: Option<usize>) {
     let fade = if dim { 0.4 } else { 1.0 };
     let a = |col: Color| theme::with_alpha(col, col.a * fade);
     let r = card.rect;
     let body = Shape::rounded_rectangle(r.position(), r.size(), RADIUS.into());
     let folder = card.look == Look::Folder;
+    // Its ground whole even when faded: a link's line passes behind it.
     if !folder {
-        frame.fill(&body, a(theme::bg_panel()));
+        frame.fill(&body, theme::bg_panel());
     }
     let tint = role_color(card.role);
     let (border, width) = if lit {
@@ -1541,6 +2067,50 @@ fn tip(
             lines.push((part.rel.clone(), true));
             if part.dir {
                 lines.push((files_said(part.files), false));
+            }
+        }
+        Hit::Link(_, k) => {
+            let l = arch.links.get(k)?;
+            let name = |i: usize| arch.components.get(i).map_or("", |c| c.name.as_str());
+            lines.push((format!("{} → {}", name(l.from), name(l.to)), true));
+            if !l.calls.is_empty() {
+                let names = l.calls.join(", ");
+                let more = l.called.saturating_sub(l.calls.len());
+                let said = if more > 0 {
+                    trn!(
+                        "Calls {names} and 1 more",
+                        "Calls {names} and {n} more",
+                        more,
+                        names = names
+                    )
+                } else {
+                    tr!("Calls {names}", names = names)
+                };
+                let (wrapped, _) = wrap(&said, LINE, crate::fonts::UI, 380.0, 6);
+                lines.extend(wrapped.into_iter().map(|l| (l, false)));
+            }
+            if l.imports > 0 {
+                lines.push((
+                    trn!(
+                        "Imports it in 1 place",
+                        "Imports it in {n} places",
+                        l.imports
+                    )
+                    .to_string(),
+                    false,
+                ));
+            }
+            if l.dev_only {
+                lines.push((tr!("Only its tests and examples use it").to_string(), false));
+            } else if l.calls.is_empty() && l.imports == 0 {
+                lines.push((tr!("Listed as a dependency").to_string(), false));
+            } else if l.calls.is_empty()
+                && placed
+                    .cards
+                    .get(l.from)
+                    .is_some_and(|c| c.role == Role::Facade)
+            {
+                lines.push((tr!("Re-exports it").to_string(), false));
             }
         }
         Hit::Card(_) => {
@@ -1844,6 +2414,9 @@ mod tests {
             from: 0,
             to: 1,
             imports: 2,
+            calls: vec!["Router::new".into(), "Depot::get".into()],
+            called: 5,
+            ..Default::default()
         }];
         if tall {
             for k in 0..8 {
@@ -1852,6 +2425,7 @@ mod tests {
                     from: components.len() - 2,
                     to: components.len() - 1,
                     imports: 1,
+                    ..Default::default()
                 });
             }
         }
@@ -2127,6 +2701,95 @@ mod tests {
         send(&c, &mut state, bounds, moved(to), to);
         assert_eq!(state.pan, pan);
         assert!(send(&c, &mut state, bounds, release, to).0.is_none());
+    }
+
+    /// A card pointed at draws its links: an arrow to what it uses, out of
+    /// the side facing it, with what it calls on it; pointing at the words
+    /// keeps the card's links drawn and tells the whole link; the room
+    /// between the cards keeps them; leaving the diagram lets them go.
+    #[test]
+    fn a_cards_links_are_arrows_that_say_what_they_call() {
+        let (arch, placed) = fixture(false);
+        let content = content_size(&placed);
+        let bounds = frame(content.height);
+        let c = canvas(&arch, &placed, 1.0, None);
+        let mut state = ArchState::default();
+        let ways = ways_of(&arch, &placed, 0);
+        assert_eq!(ways.len(), 1);
+        let way = &ways[0];
+        assert!(way.out && !way.tests);
+        // Side by side, too near for a line between: an arc over both,
+        // from app's top to core's.
+        let (app, core) = (placed.cards[0].rect, placed.cards[1].rect);
+        let [a, a1, b1, b] = way.curve;
+        assert!(
+            (app.x..app.x + app.width).contains(&a.x)
+                && (core.x..core.x + core.width).contains(&b.x)
+                && a.y < app.y
+                && b.y < core.y
+                && a1.y < a.y
+                && b1.y < b.y,
+            "{:?}",
+            way.curve
+        );
+        let (label, words) = way.label.clone().expect("words on the arrow");
+        assert_eq!(words, "calls Router::new, …");
+        for card in &placed.cards {
+            assert!(label.intersection(&card.rect).is_none(), "clear of cards");
+        }
+        let on_frame = |state: &ArchState, p: Point| {
+            Point::new(
+                state.pan.x + (INSET + p.x) * state.zoom,
+                state.pan.y + (INSET + p.y) * state.zoom,
+            )
+        };
+        let start = Point::new(0.0, 0.0);
+        send(&c, &mut state, bounds, moved(start), start);
+        let at = on_frame(&state, app.center());
+        send(&c, &mut state, bounds, moved(at), at);
+        assert_eq!((state.hover, state.focus), (Some(Hit::Card(0)), Some(0)));
+        // On its words: the link, the card's still.
+        let at = on_frame(&state, label.center());
+        send(&c, &mut state, bounds, moved(at), at);
+        assert_eq!((state.hover, state.focus), (Some(Hit::Link(0, 0)), Some(0)));
+        let (_, lines) = tip(&arch, &placed, Hit::Link(0, 0), at, bounds.size()).unwrap();
+        let said: Vec<&str> = lines.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(said[0], "app → core");
+        assert!(
+            said.contains(&"Calls Router::new, Depot::get and 3 more"),
+            "{said:?}"
+        );
+        assert!(said.contains(&"Imports it in 2 places"), "{said:?}");
+        // The room beside the cards: nothing under the pointer, the links
+        // still drawn.
+        let aside = on_frame(&state, Point::new(4.0, core.y + core.height / 2.0));
+        send(&c, &mut state, bounds, moved(aside), aside);
+        assert_eq!((state.hover, state.focus), (None, Some(0)));
+        send(
+            &c,
+            &mut state,
+            bounds,
+            iced::Event::Mouse(Mouse::CursorLeft),
+            aside,
+        );
+        assert_eq!(state.focus, None);
+    }
+
+    /// A link only tests use is drawn dashed, and says so in a word.
+    #[test]
+    fn a_link_only_tests_use_is_dashed() {
+        let (mut arch, _) = fixture(false);
+        arch.links[0].calls.clear();
+        arch.links[0].called = 0;
+        arch.links[0].dev_only = true;
+        let placed = Rc::new(place(&arch, &[], 800.0 - 2.0 * INSET));
+        let ways = ways_of(&arch, &placed, 1);
+        assert_eq!(ways.len(), 1);
+        assert!(!ways[0].out && ways[0].tests, "core is used, in tests");
+        assert_eq!(
+            ways[0].label.as_ref().map(|(_, w)| w.as_str()),
+            Some("uses in tests")
+        );
     }
 
     /// Turned round the wheel, a colour keeps its lightness and strength.

@@ -4158,5 +4158,18 @@
  "Code statistics ready, but they couldn't be saved: {error}": "Statistiques du code prêtes, mais impossible de les enregistrer : {error}",
  "Entry points": "Points d’entrée",
  "Also in the repo": "Aussi dans le dépôt",
- "Fit to view": "Ajuster à la vue"
+ "Fit to view": "Ajuster à la vue",
+ "calls {name}, …": "appelle {name}, …",
+ "calls {name}": "appelle {name}",
+ "uses in tests": "utilisé dans les tests",
+ "re-exports": "réexporte",
+ "imports": "importe",
+ "Calls {names}": "Appelle {names}",
+ "Calls {names} and 1 more": "Appelle {names} et 1 autre",
+ "Calls {names} and {n} more": "Appelle {names} et {n} autres",
+ "Imports it in 1 place": "L’importe à 1 endroit",
+ "Imports it in {n} places": "L’importe à {n} endroits",
+ "Only its tests and examples use it": "Seuls ses tests et exemples l’utilisent",
+ "Listed as a dependency": "Déclaré comme dépendance",
+ "Re-exports it": "Le réexporte"
 }

@@ -4023,6 +4023,7 @@ fn overview_app() -> App {
             from: 0,
             to: 1,
             imports: 2,
+            ..Default::default()
         }],
         basis: Basis::Packages,
     }));

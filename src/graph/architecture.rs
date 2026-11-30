@@ -172,13 +172,22 @@ pub struct Component {
 }
 
 /// `from` uses `to`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Link {
     pub from: usize,
     pub to: usize,
     /// How many of `from`'s imports are of `to`'s files (0: its manifest
     /// says it depends on it, and no import was resolved to it).
     pub imports: usize,
+    /// Its manifest names `to` only among the dependencies of its tests
+    /// and examples.
+    pub dev_only: bool,
+    /// What of `to` `from`'s code calls, the most called first, at most
+    /// [`LINK_CALLS`] ([`name_calls`]): empty until the project's calls are
+    /// known.
+    pub calls: Vec<String>,
+    /// How many of `to`'s functions `from`'s code calls, all told.
+    pub called: usize,
 }
 
 /// How the components were found.
@@ -1911,33 +1920,87 @@ pub fn is_other(c: &Component) -> bool {
 /// What the component of the rest is called (translated where drawn).
 pub const OTHER: &str = tr_noop!("Other");
 
-/// The links between the components: each import of one's file by
-/// another's, counted; and, between packages, each dependency a manifest
-/// names on another of the project's packages, though no import of it
-/// was resolved. And what each is built on.
-fn link(inputs: &Inputs<'_>, arch: &mut Architecture, packages: &BTreeMap<String, Manifest>) {
+/// What each component holds of the files, where it holds less than all
+/// under its folder: a component of a folder's own files (the root's,
+/// `src/`'s, beside its areas) holds just those, not the areas under it.
+fn root_files(arch: &Architecture, files: &[&str]) -> Vec<Option<HashSet<String>>> {
     let comps = &arch.components;
-    // A component of a folder's own files (the root's, `src/`'s, beside
-    // its areas) holds just those, not the areas under it.
-    let root_files_of: Vec<Option<HashSet<String>>> = comps
+    comps
         .iter()
         .map(|c| {
             let areas_under = comps
                 .iter()
                 .any(|o| o.rel != c.rel && within(&o.rel, &c.rel));
             (arch.basis == Basis::Folders && areas_under).then(|| {
-                inputs
-                    .files
+                files
                     .iter()
                     .filter(|f| parent(f) == c.rel)
                     .map(|f| f.to_string())
                     .collect()
             })
         })
-        .collect();
+        .collect()
+}
+
+/// Each link's calls, from the project's: `calls` are (caller's file,
+/// callee's file, callee as named), each call once; a link's are what of
+/// the part it uses its code calls, the most called first, at most
+/// [`LINK_CALLS`] of them.
+pub fn name_calls(arch: &mut Architecture, files: &[&str], calls: &[(String, String, String)]) {
+    let root_files_of = root_files(arch, files);
+    let mut holder_of: HashMap<&str, Option<usize>> = HashMap::new();
+    let mut counts: HashMap<(usize, usize), HashMap<&str, usize>> = HashMap::new();
+    let linked: HashSet<(usize, usize)> = arch.links.iter().map(|l| (l.from, l.to)).collect();
+    for (caller, callee, name) in calls {
+        let a = *holder_of
+            .entry(caller.as_str())
+            .or_insert_with(|| holder(&arch.components, caller, &root_files_of));
+        let b = *holder_of
+            .entry(callee.as_str())
+            .or_insert_with(|| holder(&arch.components, callee, &root_files_of));
+        if let (Some(a), Some(b)) = (a, b)
+            && a != b
+            && linked.contains(&(a, b))
+        {
+            *counts
+                .entry((a, b))
+                .or_default()
+                .entry(name.as_str())
+                .or_default() += 1;
+        }
+    }
+    for link in &mut arch.links {
+        let Some(names) = counts.get(&(link.from, link.to)) else {
+            link.calls.clear();
+            link.called = 0;
+            continue;
+        };
+        link.called = names.len();
+        let mut names: Vec<(&str, usize)> = names.iter().map(|(n, c)| (*n, *c)).collect();
+        names.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        link.calls = names
+            .into_iter()
+            .take(LINK_CALLS)
+            .map(|(n, _)| n.to_string())
+            .collect();
+    }
+}
+
+/// The most of a link's calls it keeps.
+pub const LINK_CALLS: usize = 8;
+
+/// The links between the components: each import of one's file by
+/// another's, counted; and, between packages, each dependency a manifest
+/// names on another of the project's packages, though no import of it
+/// was resolved. And what each is built on.
+fn link(inputs: &Inputs<'_>, arch: &mut Architecture, packages: &BTreeMap<String, Manifest>) {
+    let comps = &arch.components;
+    let root_files_of = root_files(arch, &inputs.files);
     let mut holder_of: HashMap<&str, Option<usize>> = HashMap::new();
     let held = |rel: &'_ str| -> Option<usize> { holder(comps, rel, &root_files_of) };
     let mut counts: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    // Named by a manifest only among its tests' dependencies.
+    let mut dev_only: HashSet<(usize, usize)> = HashSet::new();
     // What a tool's configuration imports (`eslint.config.ts` its shared
     // rules) is the tool's, not the part's: no link.
     for (from, to) in inputs
@@ -1966,18 +2029,33 @@ fn link(inputs: &Inputs<'_>, arch: &mut Architecture, packages: &BTreeMap<String
             let Some(manifest) = packages.get(&c.rel) else {
                 continue;
             };
-            for dep in manifest.deps.iter().chain(&manifest.dev_deps) {
+            for (dep, dev) in manifest
+                .deps
+                .iter()
+                .map(|d| (d, false))
+                .chain(manifest.dev_deps.iter().map(|d| (d, true)))
+            {
                 if let Some(&j) = by_name.get(dep)
                     && j != i
                 {
                     counts.entry((i, j)).or_default();
+                    if dev && !manifest.deps.contains(dep) {
+                        dev_only.insert((i, j));
+                    }
                 }
             }
         }
     }
     arch.links = counts
         .into_iter()
-        .map(|((from, to), imports)| Link { from, to, imports })
+        .map(|((from, to), imports)| Link {
+            from,
+            to,
+            imports,
+            dev_only: dev_only.contains(&(from, to)),
+            calls: Vec::new(),
+            called: 0,
+        })
         .collect();
 
     // What each is built on: the libraries its files import most — those
@@ -2502,6 +2580,55 @@ mod tests {
         assert_eq!(Role::Facade.tier(), Tier::Top);
         assert_eq!(Role::Feature.tier(), Tier::Middle);
         assert_eq!(Role::Support.tier(), Tier::Bottom);
+    }
+
+    /// A link names what of the other its code calls, the most called
+    /// first; one a manifest names only for its tests says so.
+    #[test]
+    fn a_link_says_what_it_calls_and_whether_only_tests_use_it() {
+        let files = [
+            ("Cargo.toml".to_string(), "[workspace]\nmembers = [\"crates/*\"]\n".to_string()),
+            (
+                "crates/app/Cargo.toml".into(),
+                "[package]\nname = \"app\"\n[dependencies]\nlib = { path = \"../lib\" }\n[dev-dependencies]\nkit = { path = \"../kit\" }\n".into(),
+            ),
+            ("crates/app/src/main.rs".into(), "fn main() {}".into()),
+            ("crates/lib/Cargo.toml".into(), "[package]\nname = \"lib\"\n".into()),
+            ("crates/lib/src/lib.rs".into(), "".into()),
+            ("crates/kit/Cargo.toml".into(), "[package]\nname = \"kit\"\n".into()),
+            ("crates/kit/src/lib.rs".into(), "".into()),
+        ];
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let mut a = arch(&files, &[], &[]);
+        let rels: Vec<&str> = files.iter().map(|(rel, _)| *rel).collect();
+        let call = |name: &str| {
+            (
+                "crates/app/src/main.rs".to_string(),
+                "crates/lib/src/lib.rs".to_string(),
+                name.to_string(),
+            )
+        };
+        name_calls(
+            &mut a,
+            &rels,
+            &[call("Lib::open"), call("Lib::read"), call("Lib::read")],
+        );
+        let link = |from: &str, to: &str| {
+            let (f, t) = (named(&a, from).0, named(&a, to).0);
+            a.links
+                .iter()
+                .find(|l| l.from == f && l.to == t)
+                .cloned()
+                .unwrap()
+        };
+        let lib = link("app", "lib");
+        assert_eq!(lib.calls, vec!["Lib::read", "Lib::open"]);
+        assert_eq!((lib.called, lib.dev_only), (2, false));
+        let kit = link("app", "kit");
+        assert!(kit.dev_only && kit.calls.is_empty());
     }
 
     #[test]

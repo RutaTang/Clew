@@ -4158,5 +4158,18 @@
  "Code statistics ready, but they couldn't be saved: {error}": "코드 통계가 준비되었지만 저장하지 못했습니다: {error}",
  "Entry points": "진입점",
  "Also in the repo": "저장소의 기타 항목",
- "Fit to view": "화면에 맞추기"
+ "Fit to view": "화면에 맞추기",
+ "calls {name}, …": "{name} 등 호출",
+ "calls {name}": "{name} 호출",
+ "uses in tests": "테스트에서 사용",
+ "re-exports": "다시 내보냄",
+ "imports": "가져옴",
+ "Calls {names}": "{names} 호출",
+ "Calls {names} and 1 more": "{names} 외 1개 호출",
+ "Calls {names} and {n} more": "{names} 외 {n}개 호출",
+ "Imports it in 1 place": "1곳에서 가져옴",
+ "Imports it in {n} places": "{n}곳에서 가져옴",
+ "Only its tests and examples use it": "테스트와 예제에서만 사용",
+ "Listed as a dependency": "의존성으로 등록됨",
+ "Re-exports it": "다시 내보냄"
 }

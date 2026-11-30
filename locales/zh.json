@@ -4158,5 +4158,18 @@
  "Code statistics ready, but they couldn't be saved: {error}": "代码统计已完成，但无法保存：{error}",
  "Entry points": "入口",
  "Also in the repo": "仓库中的其他内容",
- "Fit to view": "适合视图"
+ "Fit to view": "适合视图",
+ "calls {name}, …": "调用 {name} 等",
+ "calls {name}": "调用 {name}",
+ "uses in tests": "在测试中使用",
+ "re-exports": "重新导出",
+ "imports": "导入",
+ "Calls {names}": "调用 {names}",
+ "Calls {names} and 1 more": "调用 {names}，另有 1 个",
+ "Calls {names} and {n} more": "调用 {names}，另有 {n} 个",
+ "Imports it in 1 place": "在 1 处导入它",
+ "Imports it in {n} places": "在 {n} 处导入它",
+ "Only its tests and examples use it": "只有它的测试和示例使用它",
+ "Listed as a dependency": "列为依赖",
+ "Re-exports it": "重新导出它"
 }

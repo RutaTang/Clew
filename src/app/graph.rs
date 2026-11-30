@@ -2807,6 +2807,8 @@ impl App {
             }
             GraphMsg::ProjectCallsBuilt { graph, .. } => {
                 let landed = self.on_project_calls_built(graph);
+                // The architecture's links say what they call, now known.
+                self.refresh_architecture();
                 // An overview waiting for the graph is written now.
                 Task::batch([landed, self.overview_after_calls()])
             }
