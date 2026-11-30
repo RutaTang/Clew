@@ -811,23 +811,8 @@ fn walkthroughs(
                 .into(),
         );
     }
-    items.push(
-        container(
-            text(tr!(
-                "Solid lines are calls. Dotted lines lead to the next stop to read. Click a stop to open its code."
-            ))
-            .size(ts::SMALL)
-            .color(theme::dim())
-            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-        )
-        .padding(Padding {
-            top: 10.0,
-            right: 0.0,
-            bottom: 24.0,
-            left: 0.0,
-        })
-        .into(),
-    );
+    // Room under the last graph, the page's end.
+    items.push(space().height(24).into());
     items
 }
 

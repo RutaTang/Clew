@@ -1511,9 +1511,9 @@ fn hue_turned(c: Color, degrees: f32) -> Color {
     Color::from_rgb(r + m, g + m, b + m)
 }
 
-/// The tip by the pointer: a card's whole description, what it uses and
-/// what uses it, and where a click goes; a part's path and size — where it
-/// goes, and its lines.
+/// The tip by the pointer: a card's place, its whole description, what it
+/// uses and what uses it; a part's path and size. No words on how to use
+/// the diagram: a pointer over a card shows that it opens.
 fn tip(
     arch: &Architecture,
     placed: &Placed,
@@ -1542,10 +1542,6 @@ fn tip(
             if part.dir {
                 lines.push((files_said(part.files), false));
             }
-            lines.push((
-                tr!("Click to open {file}", file = base_name(&part.open)).to_string(),
-                false,
-            ));
         }
         Hit::Card(_) => {
             lines.push((
@@ -1580,16 +1576,6 @@ fn tip(
             if !used_by.is_empty() {
                 lines.push((
                     tr!("Used by {names}", names = names(used_by)).to_string(),
-                    false,
-                ));
-            }
-            if let Some(entry) = c
-                .entry
-                .as_ref()
-                .or_else(|| c.parts.first().map(|p| &p.open))
-            {
-                lines.push((
-                    tr!("Click to open {file}", file = base_name(entry)).to_string(),
                     false,
                 ));
             }
@@ -1655,10 +1641,6 @@ fn draw_tip(frame: &mut Frame, at: Rectangle, shown: &[(String, bool)]) {
             color,
         );
     }
-}
-
-fn base_name(rel: &str) -> &str {
-    rel.rsplit_once('/').map_or(rel, |(_, name)| name)
 }
 
 /// The zoom that shows all of a diagram of `content` size in a frame at
