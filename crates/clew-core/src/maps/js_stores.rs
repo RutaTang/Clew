@@ -1175,7 +1175,7 @@ pub(super) fn map(corpus: &Corpus) -> Option<ProjectMap> {
         map.place(at, &s.rel, s.line);
         let mut head = s.kind.to_string();
         if let Some(id) = s.id.as_deref().filter(|id| *id != s.name) {
-            head.push_str(&format!(" · {id}"));
+            head.push_str(&format!(" ({id})"));
         }
         map.add_detail(at, &head);
         for (what, names) in [
@@ -1286,11 +1286,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             detail(&map, "useCartStore"),
-            "Pinia store · cart\nstate: items, coupon\ngetters: total\nactions: add, clear"
+            "Pinia store (cart)\nstate: items, coupon\ngetters: total\nactions: add, clear"
         );
         assert_eq!(
             detail(&map, "useUserStore"),
-            "Pinia store · user\nstate: name\ngetters: loggedIn\nactions: logout"
+            "Pinia store (user)\nstate: name\ngetters: loggedIn\nactions: logout"
         );
         assert_eq!(
             detail(&map, "cart"),
@@ -1367,7 +1367,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             detail(&map, "cartSlice"),
-            "Redux slice · cart\nstate: lines, open\nactions: addLine, toggle"
+            "Redux slice (cart)\nstate: lines, open\nactions: addLine, toggle"
         );
         assert_eq!(
             detail(&map, "useBearStore"),

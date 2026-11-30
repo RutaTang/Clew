@@ -812,7 +812,7 @@ pub(super) fn labels(found: &[(&str, &str)]) -> Vec<String> {
                 [first, second] => format!("{first}/{second}"),
                 [first, .., last] => format!("{first}/…/{last}"),
             };
-            out[i] = format!("{} · {place}", found[i].0);
+            out[i] = format!("{} ({place})", found[i].0);
         }
     }
     out
@@ -1456,9 +1456,9 @@ mod tests {
         .unwrap();
         let got = edges(&tree);
         for want in [
-            e("Page · posts", "Card · web", "title"),
-            e("Page · users", "Card · web", "wide"),
-            e("Home", "Card · admin", ""),
+            e("Page (posts)", "Card (web)", "title"),
+            e("Page (users)", "Card (web)", "wide"),
+            e("Home", "Card (admin)", ""),
             e("Layout", "Button", "variant"),
             e("Layout", "Icon", ""),
         ] {
@@ -1571,13 +1571,13 @@ mod tests {
         .unwrap();
         let got = edges(&tree);
         for want in [
-            e("Page", "Counter · src", "start, value, change"),
+            e("Page", "Counter (src)", "start, value, change"),
             // Quoted and braced values whole, not their words.
-            e("Index · site", "Hero", "title, tagline, count"),
-            e("Index · site", "Counter · site", ""),
+            e("Index (site)", "Hero", "title, tagline, count"),
+            e("Index (site)", "Counter (site)", ""),
             e("Header", "Search", ""),
-            e("Index · nuxt", "Button", "size"),
-            e("Index · nuxt", "TheFooter", ""),
+            e("Index (nuxt)", "Button", "size"),
+            e("Index (nuxt)", "TheFooter", ""),
         ] {
             assert!(got.contains(&want), "{want:?} in {got:?}");
         }

@@ -731,7 +731,7 @@ fn several_databases_have_a_schema_each() {
         ],
         "the one with the most tables first"
     );
-    assert_eq!(maps[0].title, "Database schema · migrations/tenant");
+    assert_eq!(maps[0].title, "Database schema (migrations/tenant)");
     assert!(maps[1].nodes.iter().all(|n| n.label == "tenants"));
 }
 
@@ -799,7 +799,7 @@ fn live_a_projects_sql_reads_whole() {
                 );
             }
             for line in n.detail.lines() {
-                println!("    · {line}");
+                println!("    - {line}");
             }
         }
         for j in joins(m) {
@@ -989,11 +989,11 @@ fn django_models_are_a_database_beside_the_projects_sql() {
             .unwrap_or_else(|| panic!("{t}"))
     };
     assert_eq!(
-        joins(titled("Database schema · shop/models.py")),
+        joins(titled("Database schema (shop/models.py)")),
         ["Line.order_id → Order.id"]
     );
     assert_eq!(
-        joins(titled("Database schema · search/sql")),
+        joins(titled("Database schema (search/sql)")),
         ["hits.word → terms.word"]
     );
 }

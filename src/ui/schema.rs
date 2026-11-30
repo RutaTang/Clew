@@ -1555,7 +1555,7 @@ fn tip(map: &ProjectMap, hit: Hit, words: &Words) -> Vec<String> {
             if field.indexed {
                 marks.push(words.indexed.clone());
             }
-            out.push(marks.join(" · "));
+            out.push(as_list(&marks));
             if !field.default.is_empty() {
                 out.push(match field.generated {
                     true => {
@@ -1702,6 +1702,23 @@ fn draw_tip(frame: &mut Frame, at: Rectangle, lines: &[String]) {
     }
 }
 
+/// Words said as a list in a sentence: "Primary key, non-nullable" — the
+/// first as it is, each after it in lower case where the language has case.
+fn as_list(words: &[String]) -> String {
+    words
+        .iter()
+        .enumerate()
+        .map(|(k, w)| {
+            let mut chars = w.chars();
+            match (k, chars.next()) {
+                (0, _) | (_, None) => w.clone(),
+                (_, Some(first)) => first.to_lowercase().chain(chars).collect(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1814,7 +1831,7 @@ mod tests {
         let words = Words::now();
         let tip = tip(&map, Hit::Field(1, 1), &words);
         assert_eq!(tip[0], "bucket_id text");
-        assert_eq!(tip[1], "Nullable · Indexed");
+        assert_eq!(tip[1], "Nullable, indexed");
         assert!(
             tip.contains(&"References storage.buckets.id".to_string()),
             "{tip:?}"
@@ -1826,7 +1843,7 @@ mod tests {
             referenced.contains(&"Referenced by storage.objects.bucket_id".to_string()),
             "{referenced:?}"
         );
-        assert_eq!(referenced[1], "Primary key · Non-nullable");
+        assert_eq!(referenced[1], "Primary key, non-nullable");
         let id = super::tip(&map, Hit::Field(1, 0), &words);
         assert!(
             id.contains(&"Default gen_random_uuid()".to_string()),
@@ -1945,8 +1962,8 @@ mod tests {
     #[test]
     fn a_databases_title_keeps_its_folder() {
         assert_eq!(
-            super::super::graph::map_title("Database schema · migrations/tenant"),
-            "Database schema · migrations/tenant"
+            super::super::graph::map_title("Database schema (migrations/tenant)"),
+            "Database schema (migrations/tenant)"
         );
         assert_eq!(super::super::graph::map_title("Routes"), "Routes");
         assert_eq!(split_label("storage.objects"), (Some("storage"), "objects"));

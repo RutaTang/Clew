@@ -396,9 +396,9 @@ impl MapBuilder {
         }
     }
 
-    /// The map named for whose it is: `Database schema · db/tenant`.
+    /// The map named for whose it is: `Database schema (db/tenant)`.
     pub fn title_for(&mut self, whose: &str) {
-        self.map.title = format!("{} · {whose}", self.map.title);
+        self.map.title = format!("{} ({whose})", self.map.title);
     }
 
     /// The node `at`'s fields, replaced.
@@ -628,7 +628,7 @@ mod tests {
             for n in m.nodes.iter().take(80) {
                 println!("  [{}] {} ({}:{})", n.kind, n.label, n.file, n.line);
                 for line in n.detail.lines().take(4) {
-                    println!("      · {line}");
+                    println!("      - {line}");
                 }
             }
             for e in m.edges.iter().take(120) {
