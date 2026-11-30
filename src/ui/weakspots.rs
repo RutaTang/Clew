@@ -10,12 +10,12 @@ use clew_core::weakspots::{Reason, Risk};
 
 use crate::WeakMsg;
 
-/// A reason, in the reader's words: `212 lines`, `nested 5 deep`,
+/// A reason, in the reader's words: `212 lines`, `5 levels of nesting`,
 /// `3 unwraps`, `changed in 24 commits`.
 pub(crate) fn reason_words(reason: &Reason) -> String {
     match *reason {
         Reason::Long(n) => trn!("1 line", "{n} lines", n),
-        Reason::Deep(n) => tr!("nested {n} deep", n = n),
+        Reason::Deep(n) => trn!("1 level of nesting", "{n} levels of nesting", n),
         Reason::Branchy(n) => trn!("1 branch", "{n} branches", n),
         Reason::Risky(risk, n) => match risk {
             Risk::Unwrap => trn!("1 unwrap", "{n} unwraps", n),

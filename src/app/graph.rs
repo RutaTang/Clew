@@ -2805,7 +2805,13 @@ impl App {
                 self.stop_plugin_map_builds(None);
                 self.open_file(abs, Some(line), true)
             }
-            GraphMsg::ProjectCallsBuilt { graph, .. } => self.on_project_calls_built(graph),
+            GraphMsg::ProjectCallsBuilt { graph, .. } => {
+                let landed = self.on_project_calls_built(graph);
+                // The architecture's links say what they call, now known.
+                self.refresh_architecture();
+                // An overview waiting for the graph is written now.
+                Task::batch([landed, self.overview_after_calls()])
+            }
             GraphMsg::MapsBuilt { rev, maps, .. } => self.on_maps_built(rev, maps),
             GraphMsg::SelectMap(id) => {
                 // A node picked on another graph is not on this one: its

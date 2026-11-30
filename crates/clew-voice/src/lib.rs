@@ -22,6 +22,8 @@ pub mod playback;
 pub mod say;
 pub mod speaker;
 pub mod speech;
+#[cfg(all(test, unix))]
+mod testexec;
 pub mod turn;
 pub mod wake;
 #[cfg(test)]

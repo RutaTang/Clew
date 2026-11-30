@@ -30,7 +30,7 @@ impl App {
             .unwrap_or("project")
             .to_string();
         let context = self.gather_walkthrough_context();
-        let overview = self.proj.overview.markdown.clone();
+        let overview = self.proj.overview.content.as_ref().map(|o| o.as_text());
         let scope = scope.trim().to_string();
         // The reading guide: a tree of where to start, what to read next and
         // where reading ends, asked for as its own kind of answer.
@@ -683,8 +683,127 @@ impl App {
         if n == 0 {
             return Task::none();
         }
+        if delta < 0 {
+            return self.walk_back();
+        }
         let i = (self.proj.walk.step as i32 + delta).clamp(0, n as i32 - 1) as usize;
+        self.walk_to(i)
+    }
+
+    /// Go on to stop `i` of the open tour, and remember it walked.
+    pub(crate) fn walk_to(&mut self, i: usize) -> Task<Message> {
+        let walk = &mut self.proj.walk;
+        if walk.trail.last() != Some(&walk.step) {
+            walk.trail.push(walk.step);
+        }
+        if walk.trail.last() != Some(&i) {
+            walk.trail.push(i);
+        }
         self.walkthrough_goto(i)
+    }
+
+    /// Back along the way walked: to the stop walked before this one —
+    /// after a fork it is not the one before in the list — else the one
+    /// before in the list.
+    pub(crate) fn walk_back(&mut self) -> Task<Message> {
+        let walk = &mut self.proj.walk;
+        let here = walk.step;
+        while walk.trail.last() == Some(&here) {
+            walk.trail.pop();
+        }
+        let to = match walk.trail.last() {
+            Some(&before) => before,
+            None => here.saturating_sub(1),
+        };
+        if to == here {
+            return Task::none();
+        }
+        self.walkthrough_goto(to)
+    }
+
+    /// Keep the overview's walkthroughs in the walkthroughs' library, in
+    /// place of the last overview's: the main one and the features', each
+    /// opened and walked there like any tour.
+    pub(crate) fn shelve_overview_walkthroughs(
+        &mut self,
+        walks: &[walkthrough::Walkthrough],
+    ) -> Task<Message> {
+        let keep: Vec<walkthrough::Walkthrough> = walks.to_vec();
+        let gone: Vec<String> = self
+            .proj
+            .walk
+            .library
+            .iter()
+            .map(|w| w.scope.clone())
+            .filter(|s| {
+                crate::overview::is_overview_scope(s) && !keep.iter().any(|k| &k.scope == s)
+            })
+            .collect();
+        let swap = |lib: &mut Vec<walkthrough::Walkthrough>| {
+            lib.retain(|w| !crate::overview::is_overview_scope(&w.scope));
+            lib.extend(keep.iter().cloned());
+        };
+        if self.local_project_state()
+            && let Some(root) = self.proj.project.as_ref().map(|p| p.root.clone())
+        {
+            swap(&mut self.proj.walk.library);
+            let (merged, saved) = walkthrough::edit_library(&root, &self.proj.walk.library, swap);
+            self.proj.walk.library = merged;
+            self.touch_project_state(walkthrough::LIBRARY_REL);
+            if let Err(e) = saved {
+                self.status = tr!(
+                    "The walkthrough is shown but could not be saved: {error}",
+                    error = e
+                );
+            }
+        } else if self.proj.project.is_some() {
+            let mut taken = true;
+            for scope in &gone {
+                taken &= self.save_walkthrough_scope(scope, None);
+            }
+            for tour in &keep {
+                taken &= self.save_walkthrough_scope(&tour.scope, Some(tour));
+            }
+            if taken {
+                swap(&mut self.proj.walk.library);
+            }
+        }
+        self.proj.walk.forget_vanished_tour();
+        Task::none()
+    }
+
+    /// Start one of the overview's walkthroughs: kept in the library if it
+    /// was not (a library emptied since), opened at its first stop in the
+    /// Walkthroughs tab.
+    pub(crate) fn start_overview_walkthrough(&mut self, scope: &str) -> Task<Message> {
+        let Some(tour) = self
+            .proj
+            .overview
+            .content
+            .as_ref()
+            .and_then(|o| o.walkthroughs.iter().find(|w| w.scope == scope))
+            .cloned()
+        else {
+            return Task::none();
+        };
+        let shelve = match self.proj.walk.library.iter().find(|w| w.scope == scope) {
+            Some(kept) if kept.steps.len() == tour.steps.len() && kept.links == tour.links => {
+                Task::none()
+            }
+            _ => {
+                let all = self
+                    .proj
+                    .overview
+                    .content
+                    .as_ref()
+                    .map(|o| o.walkthroughs.clone())
+                    .unwrap_or_default();
+                self.shelve_overview_walkthroughs(&all)
+            }
+        };
+        let tab = self.on_sidebar_tab_picked(SidebarTab::Walk);
+        let open = self.update(Message::Walk(WalkMsg::Open(scope.to_string())));
+        Task::batch([shelve, tab, open])
     }
 
     /// What the status line said while a walkthrough was being made, gone
@@ -1034,6 +1153,7 @@ impl App {
                 self.leave_tour_failure(&scope);
                 self.proj.walk.open = Some(scope);
                 self.proj.walk.step = 0;
+                self.proj.walk.trail = vec![0];
                 self.walkthrough_goto(0)
             }
             WalkMsg::Back => {
@@ -1054,7 +1174,7 @@ impl App {
                 if self.proj.walk.open.as_deref() != Some(scope.as_str()) {
                     return Task::none();
                 }
-                self.walkthrough_goto(step)
+                self.walk_to(step)
             }
             WalkMsg::Step(delta) => self.on_walkthrough_step(delta),
             WalkMsg::InputChanged(s) => {

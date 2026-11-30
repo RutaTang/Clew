@@ -942,20 +942,21 @@ impl App {
                 }
             }
         }
-        if let Some(cached) = state.overview
-            && self.proj.overview.markdown.is_none()
-            && !self.proj.overview.generating
-        {
-            self.proj.overview.prompt_hash = Some(cached.prompt_hash);
-            let display = self.overview_display(&cached.markdown);
-            self.proj.overview.markdown = Some(cached.markdown);
-            // The architecture is read from the import graph too; if imports
-            // aren't resolved yet, it fills in when they are
-            // (`refresh_architecture`).
-            let (prepared, task) = self.prepare_segments(&display);
-            self.proj.overview.prepared = prepared;
-            self.refresh_architecture();
-            tasks.push(task);
+        match state.overview {
+            Some(overview::Loaded::Current(cached))
+                if self.proj.overview.content.is_none() && !self.proj.overview.generating =>
+            {
+                self.proj.overview.prompt_hash = Some(cached.prompt_hash);
+                // The architecture is read from the import graph too; if
+                // imports aren't resolved yet, it fills in when they are
+                // (`refresh_architecture`).
+                tasks.push(self.install_overview(cached.overview));
+                self.refresh_architecture();
+            }
+            Some(overview::Loaded::Outdated) if self.proj.overview.content.is_none() => {
+                self.proj.overview.outdated = true;
+            }
+            _ => {}
         }
         if let Some(report) = state.stats
             && self.proj.stats.report.is_none()

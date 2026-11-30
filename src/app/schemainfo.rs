@@ -397,7 +397,7 @@ impl App {
         match hit.field.and_then(|f| n.fields.get(f)) {
             Some(f) => {
                 let mut out = vec![format!("**{}.{}** `{}`", n.label, f.name, f.ty)];
-                out.push(marks(f).join(" · "));
+                out.push(marks(f).join(", "));
                 if !f.default.is_empty() {
                     out.push(match f.generated {
                         true => tr!(
@@ -426,11 +426,7 @@ impl App {
             }
             None => {
                 let kind = crate::i18n::lookup(&n.kind).to_string();
-                let mut out = vec![format!(
-                    "**{}** · {kind} · {}",
-                    n.label,
-                    place(&n.file, n.line)
-                )];
+                let mut out = vec![format!("**{}** ({kind})", n.label), place(&n.file, n.line)];
                 if !n.fields.is_empty() {
                     // Aligned in columns, a long name or type widening its
                     // own row alone: the peek is only so wide.
@@ -462,7 +458,7 @@ impl App {
                                 marks(f).into_iter().filter(|m| *m != nullable).collect();
                             if !m.is_empty() && n.kind != "enum" {
                                 row.push_str("  ");
-                                row.push_str(&m.join(" · "));
+                                row.push_str(&m.join(", "));
                             }
                             for (target, column) in references(map, hit.node, k) {
                                 row.push_str(&format!("  → {target}.{column}"));

@@ -3781,6 +3781,8 @@ fn a_new_walkthrough_being_made_has_a_stop() {
         app.proj.walk.library = library
             .map(|scope: &str| {
                 vec![crate::walkthrough::Walkthrough {
+                    about: None,
+                    links: Vec::new(),
                     made: None,
                     title: "Review".into(),
                     scope: scope.into(),
@@ -3894,16 +3896,114 @@ fn finder_rows_stay_aligned_with_their_results() {
     );
 }
 
-/// The overview opens on the project's architecture: its title, and how to
-/// read it — of packages or of the source's parts, as it was read — behind
-/// an ⓘ beside it, not in a grey line under it; a click on the ⓘ shows it,
-/// and keeps it up as the pointer goes.
+/// The overview opens on the project's architecture, under a heading as
+/// its written sections' are — no ⓘ beside it — and, once written, its
+/// sections in order: what it does, why it exists (and where that was
+/// read), how it works (and its main flow), and its walkthroughs, each
+/// with the button that walks it.
 #[test]
 fn the_overview_opens_on_the_architecture() {
+    let mut app = overview_app();
+    app.proj.overview.content = None;
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "Architecture"));
+    assert!(
+        !shows(&mut sim, "Each box is"),
+        "no explanation behind an ⓘ"
+    );
+    assert!(!shows(&mut sim, "What it does"), "nothing written yet");
+    drop(sim);
+    let step = |symbol: &str, file: &str| crate::walkthrough::Step {
+        title: format!("{symbol} runs."),
+        file: file.into(),
+        symbol: Some(symbol.into()),
+        line: Some(1),
+        narration: String::new(),
+        depth: 0,
+        stop: None,
+    };
+    let main = crate::walkthrough::Walkthrough {
+        title: "A request".into(),
+        scope: crate::overview::MAIN_SCOPE.into(),
+        steps: vec![
+            step("serve", "app/main.rs"),
+            step("route", "core/lib.rs"),
+            step("fail", "core/lib.rs"),
+        ],
+        made: None,
+        about: Some("One request, both ways it can be answered.".into()),
+        links: vec![
+            crate::walkthrough::Link {
+                from: 0,
+                to: 1,
+                calls: true,
+                when: None,
+            },
+            crate::walkthrough::Link {
+                from: 0,
+                to: 2,
+                calls: false,
+                when: Some("if no route".into()),
+            },
+        ],
+    };
+    app.proj.overview.content = Some(std::sync::Arc::new(crate::overview::Overview {
+        what: "A thing.".into(),
+        why: "To be simple.".into(),
+        why_from: vec!["README.md".into()],
+        how: "It routes.".into(),
+        flow: vec!["serve".into(), "route".into()],
+        walkthroughs: vec![main],
+        ..Default::default()
+    }));
+    let mut sim = sim_of(&app);
+    let mut y_of = |words: &str| {
+        let w = words.to_string();
+        text_at(&mut sim, move |t| t == w, 0)
+            .unwrap_or_else(|| panic!("{words:?} is not on screen"))
+            .y
+    };
+    let order: Vec<f32> = [
+        "Architecture",
+        "What it does",
+        "Why it exists",
+        "How it works",
+        "Walkthroughs",
+    ]
+    .iter()
+    .map(|h| y_of(h))
+    .collect();
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "in order: {order:?}");
+    assert!(shows(&mut sim, "README.md"), "where the why was read");
+    assert!(shows(&mut sim, "serve  →  route"), "the main flow");
+    // Its title plain: no line of its kind or count, no badge.
+    assert!(shows(&mut sim, "A request"));
+    assert!(!shows(&mut sim, "Main walkthrough · 3 stops"));
+    assert!(shows(
+        &mut sim,
+        "One request, both ways it can be answered."
+    ));
+    drop(sim);
+    let sent = click(sim_of(&app), "Walk through");
+    assert!(
+        sent.iter().any(|m| matches!(
+            m,
+            Message::Overview(crate::OverviewMsg::StartWalk(scope)) if scope == crate::overview::MAIN_SCOPE
+        )),
+        "{sent:?}"
+    );
+}
+
+/// The overview of a small project: `app` over `core`, each opening its
+/// main file.
+fn overview_app() -> App {
     use crate::architecture::{Architecture, Basis, Component, Link};
     let mut app = reader_app();
     app.proj.overview.showing = true;
-    app.proj.overview.markdown = Some("## What it does\nA thing.".into());
+    app.proj.overview.content = Some(std::sync::Arc::new(crate::overview::Overview {
+        what: "A thing.".into(),
+        ..Default::default()
+    }));
     let component = |name: &str| Component {
         name: name.into(),
         rel: name.into(),
@@ -3913,52 +4013,129 @@ fn the_overview_opens_on_the_architecture() {
         about: None,
         parts: Vec::new(),
         more_parts: 0,
-        entry: None,
+        entry: Some(format!("{name}/main.rs")),
         built_on: Vec::new(),
         members: 1,
     };
-    for (basis, how) in [
-        (Basis::Packages, "Each box is one of the project's packages"),
-        (Basis::Folders, "Each box is a part of the project's source"),
-    ] {
-        app.proj.overview.architecture = Some(std::sync::Arc::new(Architecture {
-            components: vec![component("app"), component("core")],
-            links: vec![Link {
-                from: 0,
-                to: 1,
-                imports: 2,
-            }],
-            basis,
-        }));
-        app.proj.overview.arch_rev += 1;
-        let mut sim = sim_of(&app);
-        assert!(shows(&mut sim, "Architecture"));
-        assert!(!shows(&mut sim, how), "{basis:?}: said only when asked");
-        assert!(!shows(&mut sim, "Module graph"));
-        // The ⓘ just after the title: clicked, its words; the pointer
-        // gone, still there.
-        let title = text_at(&mut sim, |t| t == "Architecture", 0).expect("the title");
-        let info = Point::new(title.x + title.width + 6.0 + 8.0, title.center_y());
-        let mut sim = sim_of(&app);
-        sim.point_at(info);
-        let _ = sim.simulate([
-            Event::Mouse(iced::mouse::Event::CursorMoved { position: info }),
-            Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
-            Event::Mouse(iced::mouse::Event::ButtonReleased(
-                iced::mouse::Button::Left,
-            )),
-        ]);
-        assert!(shows(&mut sim, how), "{basis:?}: clicked");
-        let away = Point::new(title.x, title.y + 200.0);
-        sim.point_at(away);
-        let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
-            position: away,
-        })]);
-        assert!(shows(&mut sim, how), "{basis:?}: kept up");
-    }
-    // Nothing read: no section.
-    app.proj.overview.architecture = None;
-    assert!(!shows(&mut sim_of(&app), "Each box is"));
+    app.proj.overview.architecture = Some(std::sync::Arc::new(Architecture {
+        components: vec![component("app"), component("core")],
+        links: vec![Link {
+            from: 0,
+            to: 1,
+            imports: 2,
+            ..Default::default()
+        }],
+        basis: Basis::Packages,
+    }));
+    app.proj.overview.arch_rev += 1;
+    app
+}
+
+/// The architecture says how far it is zoomed, over its end; beside it,
+/// out and in step through the zooms, the zoom itself goes back to the
+/// diagram's own size and the last fits all of it in — each faint and
+/// doing nothing where it would change nothing. Over the overview, the
+/// zoom keys zoom the diagram, not the code's letters.
+#[test]
+fn the_architecture_zooms_from_its_buttons_and_the_zoom_keys() {
+    let mut app = overview_app();
+    // What a click `dx` from the zoom's middle asks the diagram's zoom to be.
+    let zoomed_to = |app: &App, dx: f32| -> Option<f32> {
+        let mut sim = sim_of(app);
+        let percent = text_at(
+            &mut sim,
+            |t| t.ends_with('%') && t.starts_with(|c: char| c.is_ascii_digit()),
+            0,
+        )
+        .expect("the zoom over the diagram");
+        sim.point_at(Point::new(percent.center_x() + dx, percent.center_y()));
+        let _ = sim.simulate(iced_test::simulator::click());
+        sent_by(sim).into_iter().find_map(|m| match m {
+            Message::Overview(crate::OverviewMsg::ArchZoom { zoom, about: None }) => Some(zoom),
+            _ => None,
+        })
+    };
+    // The buttons: out, the zoom, in, fit — 24 wide, 2 apart, the zoom 48.
+    let (out, in_, fit) = (-38.0, 38.0, 64.0);
+    assert!(shows(&mut sim_of(&app), "100%"));
+    assert_eq!(zoomed_to(&app, in_), Some(1.1));
+    assert_eq!(zoomed_to(&app, out), Some(0.9));
+    assert_eq!(zoomed_to(&app, 0.0), None, "at its own size already");
+    assert_eq!(zoomed_to(&app, fit), None, "shown whole already");
+    app.proj.overview.arch_zoom.zoom = 2.0;
+    assert!(shows(&mut sim_of(&app), "200%"));
+    assert_eq!(zoomed_to(&app, 0.0), Some(1.0));
+    assert_eq!(
+        zoomed_to(&app, fit),
+        Some(1.0),
+        "no larger than its own size"
+    );
+    app.proj.overview.arch_zoom.zoom = crate::ui::ARCH_MAX_ZOOM;
+    assert_eq!(zoomed_to(&app, in_), None, "zoomed in all the way");
+    // The keys, over the overview: the diagram's zoom.
+    let font = app.font_size;
+    app.proj.overview.arch_zoom.zoom = 1.0;
+    let _ = app.run_command_action(crate::keymap::Action::ZoomIn);
+    assert_eq!(app.proj.overview.arch_zoom.zoom, 1.1);
+    let _ = app.run_command_action(crate::keymap::Action::ZoomOut);
+    let _ = app.run_command_action(crate::keymap::Action::ZoomOut);
+    assert_eq!(app.proj.overview.arch_zoom.zoom, 0.9);
+    let _ = app.run_command_action(crate::keymap::Action::ZoomReset);
+    assert_eq!(app.proj.overview.arch_zoom.zoom, 1.0);
+    assert_eq!(app.font_size, font, "the code's letters are as they were");
+    // The overview put away: the code's letters again.
+    app.proj.overview.showing = false;
+    let _ = app.run_command_action(crate::keymap::Action::ZoomIn);
+    assert_eq!(app.proj.overview.arch_zoom.zoom, 1.0);
+    assert!(app.font_size > font);
+}
+
+/// A click on a card of the architecture opens where it starts — on its
+/// release, so a press that becomes a drag opens nothing.
+#[test]
+fn a_click_on_an_architecture_card_opens_it() {
+    let app = overview_app();
+    let mut sim = sim_of(&app);
+    let title = text_at(&mut sim, |t| t == "Architecture", 0).expect("the title");
+    let card = text_at(&mut sim, |t| t == "app", 0);
+    assert!(
+        card.is_none(),
+        "the diagram's words are drawn, not laid out"
+    );
+    // The first card: past the rows' names, under the legend, in the
+    // diagram's room inside its frame.
+    let percent = text_at(&mut sim, |t| t == "100%", 0).expect("the zoom");
+    let at = Point::new(
+        title.x + 1.0 + 14.0 + 130.0 + 40.0,
+        percent.y + percent.height + 8.0 + 1.0 + 14.0 + 26.0 + 30.0,
+    );
+    let mut sim = sim_of(&app);
+    sim.point_at(at);
+    let _ = sim.simulate([
+        Event::Mouse(iced::mouse::Event::CursorMoved { position: at }),
+        Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+    ]);
+    let pressed: Vec<Message> = sent_by(sim);
+    assert!(
+        !pressed
+            .iter()
+            .any(|m| matches!(m, Message::Editor(EditorMsg::OpenRel { .. }))),
+        "not on the press"
+    );
+    let mut sim = sim_of(&app);
+    sim.point_at(at);
+    let _ = sim.simulate([
+        Event::Mouse(iced::mouse::Event::CursorMoved { position: at }),
+        Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+        Event::Mouse(iced::mouse::Event::ButtonReleased(
+            iced::mouse::Button::Left,
+        )),
+    ]);
+    let opened = sent_by(sim).into_iter().find_map(|m| match m {
+        Message::Editor(EditorMsg::OpenRel { rel, .. }) => Some(rel),
+        _ => None,
+    });
+    assert_eq!(opened.as_deref(), Some("app/main.rs"));
 }
 
 /// E2-12: the chrome geometry the tutorial's spotlight places its holes with
@@ -4823,7 +5000,7 @@ fn the_weak_spots_page_lists_each_spot_with_why() {
         "load",
         "src/load.rs:4",
         "87 lines",
-        "nested 5 deep",
+        "5 levels of nesting",
         "3 unwraps",
         "changed in 24 commits",
         "notes in the file",
@@ -5438,6 +5615,8 @@ fn the_walkthrough_player_stops_at_its_ends_and_closes() {
         stop: None,
     };
     let tour = |n: usize| crate::walkthrough::Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: "tour".into(),
         scope: "t".into(),
@@ -6068,6 +6247,8 @@ fn reading_panels_are_drawn_fresh_for_what_they_show() {
         stop: None,
     };
     let tour = crate::walkthrough::Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: "tour".into(),
         scope: String::new(),
@@ -11936,6 +12117,8 @@ fn walkthroughs_are_named_as_their_actions_in_the_language_spoken_now() {
         "Review changes (vs main)"
     );
     let run = Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: crate::walkthrough::plain_run_title("main.py"),
         scope: "@trace main.py".into(),
@@ -11955,6 +12138,8 @@ fn walkthroughs_are_named_as_their_actions_in_the_language_spoken_now() {
     });
     // A title the model wrote is its own.
     let narrated = Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: "Checkout totals the cart".into(),
         ..run
@@ -12024,6 +12209,8 @@ fn a_run_tour_says_why_it_has_fewer_steps_than_stops() {
         }),
     };
     let mut run = Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: crate::walkthrough::plain_run_title("main.py"),
         scope: "@trace main.py".into(),
@@ -12080,6 +12267,8 @@ fn a_short_windows_tour_keeps_room_for_its_steps() {
         }),
     };
     let run = Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: crate::walkthrough::plain_run_title("main.py"),
         scope: "@trace main.py".into(),
@@ -12163,6 +12352,8 @@ fn a_tours_row_is_heard_by_the_title_it_shows() {
     app.sidebar = crate::SidebarTab::Walk;
     app.show_left_sidebar = true;
     app.proj.walk.library.push(Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: crate::walkthrough::plain_run_title("main.py"),
         scope: "@trace main.py".into(),
@@ -12655,6 +12846,8 @@ fn rows_send_the_identity_of_what_they_show() {
 
 fn tour(scope: &str) -> crate::walkthrough::Walkthrough {
     crate::walkthrough::Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: format!("Tour of {scope}"),
         scope: scope.into(),
@@ -17474,7 +17667,7 @@ fn the_overview_offers_its_next_step() {
     );
     // Ready: written from the card, where it will be.
     let mut sim = sim_elem(super::overview_home(&app));
-    assert!(shows(&mut sim, "Written overview"));
+    assert!(shows(&mut sim, "Summary and walkthroughs"));
     drop(sim);
     let sent = click(sim_elem(super::overview_home(&app)), "Generate overview");
     assert!(
@@ -17487,8 +17680,8 @@ fn the_overview_offers_its_next_step() {
     // Writing it keeps the page: the page was swapped for a line of words.
     app.proj.overview.generating = true;
     let mut sim = sim_elem(super::overview_home(&app));
-    assert!(shows(&mut sim, "Architecture Overview"));
-    assert!(shows(&mut sim, "Generating architecture overview…"));
+    assert!(shows(&mut sim, "Overview"));
+    assert!(shows(&mut sim, "Generating overview…"));
     assert!(!shows(&mut sim, "Generate overview"), "not offered twice");
     drop(sim);
     // Failed: said where it will be, with Try again.
@@ -17511,13 +17704,16 @@ fn the_overview_offers_its_next_step() {
     // Written: the card gives way to it, and writing it again is the icon
     // beside the close button.
     app.proj.overview.failed = None;
-    app.proj.overview.markdown = Some("The shop sells tea.".into());
+    app.proj.overview.content = Some(std::sync::Arc::new(crate::overview::Overview {
+        what: "The shop sells tea.".into(),
+        ..Default::default()
+    }));
     let mut sim = sim_elem(super::overview_home(&app));
-    assert!(!shows(&mut sim, "Written overview"));
+    assert!(!shows(&mut sim, "Summary and walkthroughs"));
     drop(sim);
     let sent = click_right_of(
         || sim_elem(super::overview_home(&app)),
-        "Architecture Overview",
+        "Overview",
         |m| matches!(m, Message::Overview(crate::OverviewMsg::Generate)),
     );
     assert!(
@@ -18033,10 +18229,13 @@ fn every_page_over_the_code_has_its_close() {
     assert!(sent.iter().any(closes_overview), "{sent:?}");
     app.proj.overview.generating = false;
     // Written: on its title's line.
-    app.proj.overview.markdown = Some("The parts.".into());
+    app.proj.overview.content = Some(std::sync::Arc::new(crate::overview::Overview {
+        what: "The parts.".into(),
+        ..Default::default()
+    }));
     let sent = click_right_of(
         || sim_elem(super::overview_home(&app)),
-        "Architecture Overview",
+        "Overview",
         closes_overview,
     );
     assert!(sent.iter().any(closes_overview), "{sent:?}");
@@ -20104,6 +20303,8 @@ fn the_reading_guide_is_a_tree_in_the_walkthroughs_view() {
         stop: None,
     };
     app.proj.walk.library = vec![Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         title: "Where to start".into(),
         scope: GUIDE_SCOPE.into(),
@@ -23416,6 +23617,8 @@ fn an_open_runs_step_is_said_again_in_the_language_chosen() {
     )
     .expect("a tour");
     app.proj.walk.library = vec![crate::walkthrough::Walkthrough {
+        about: None,
+        links: Vec::new(),
         made: None,
         scope: "@trace main.py".into(),
         ..tour

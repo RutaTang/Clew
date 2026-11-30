@@ -595,10 +595,16 @@ pub struct RefineWait {
 /// map, and the generation/freshness bookkeeping.
 #[derive(Default, Debug)]
 pub struct OverviewState {
-    /// The generated architecture overview — RAW LLM markdown, no module map.
-    /// The module diagram is injected fresh at prepare time from the current
-    /// import graph (never baked into the cache), so it can't go stale.
-    pub markdown: Option<String>,
+    /// The overview as written and checked (`overview::parse`): what the
+    /// project does, why it exists, how it works, and its walkthroughs.
+    pub content: Option<Arc<crate::overview::Overview>>,
+    /// An overview written in an older shape is in the store: not shown,
+    /// and said to be written again.
+    pub outdated: bool,
+    /// Generate was asked for while the call graph was being read: it
+    /// starts when the graph lands, its paths from the entry points in the
+    /// prompt (`on_project_calls_built`).
+    pub awaiting_calls: bool,
     /// The project's architecture, drawn on the overview above its prose
     /// (`architecture::read`): its packages or its source's parts, what each
     /// is and uses — read from the files, the import graph, the manifests
@@ -608,8 +614,11 @@ pub struct OverviewState {
     /// The revision of `architecture` (`ui::next_layout_rev`), bumped where
     /// it is read: what tells the diagram's layout and hover it is stale.
     pub arch_rev: u64,
-    /// The overview prepared for display (markdown + math/mermaid SVG segments).
-    pub prepared: Vec<PreparedSeg>,
+    /// How far the architecture diagram is zoomed.
+    pub arch_zoom: ArchZoom,
+    /// The overview's prose prepared for display (markdown + math/mermaid
+    /// SVG segments): what it does, why it exists, how it works.
+    pub prose: OverviewProse,
     /// True while the overview is being generated.
     pub generating: bool,
     /// Why the last generation failed, in words for the reader
@@ -626,6 +635,34 @@ pub struct OverviewState {
     /// Mints generation requests; `OverviewMsg::Done` carries the value its request
     /// was minted with and only the newest may land or clear `generating`.
     pub seq: u64,
+}
+
+/// The overview's prose, each part prepared for display under its heading.
+#[derive(Default, Debug)]
+pub struct OverviewProse {
+    pub what: Vec<PreparedSeg>,
+    pub why: Vec<PreparedSeg>,
+    pub how: Vec<PreparedSeg>,
+}
+
+/// How far the overview's architecture diagram is zoomed: 1 is the size it
+/// is laid out to the page at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArchZoom {
+    pub zoom: f32,
+    /// The point on the diagram's frame the last zoom was about, kept where
+    /// it was: the pointer's, for the wheel; `None`, the frame's middle,
+    /// for the buttons and the keys.
+    pub about: Option<iced::Point>,
+}
+
+impl Default for ArchZoom {
+    fn default() -> Self {
+        ArchZoom {
+            zoom: 1.0,
+            about: None,
+        }
+    }
 }
 
 /// The Stats "home": the per-language code statistics and its freshness.
@@ -668,6 +705,10 @@ pub struct WalkState {
     /// old order silently switched the reader into somebody else's tour.
     pub open: Option<String>,
     pub step: usize,
+    /// The stops of the open tour the reader has walked, in the order they
+    /// were walked: Back goes along them, not to the stop before in the
+    /// list — after a fork, the stop before is on the other way.
+    pub trail: Vec<usize>,
     /// Where the open step actually landed, when that is not where it meant to
     /// (its symbol is missing: shown at its own line, or at the top of the
     /// file). Kept WITH the step and shown under it in the WALK panel: the

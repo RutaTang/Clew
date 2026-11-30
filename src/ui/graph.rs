@@ -3353,8 +3353,7 @@ pub(crate) fn map_text(english: &str) -> String {
     if let Some(props) = english.strip_prefix("props: ") {
         return tr!("props: {props}", props = props).to_string();
     }
-    // A store's parts (`clew_core::maps`' state map), and its kind with its
-    // own id: `Pinia store · cart`.
+    // A store's parts (`clew_core::maps`' state map).
     if let Some(names) = english.strip_prefix("state: ") {
         return tr!("state: {names}", names = names).to_string();
     }
@@ -3363,12 +3362,6 @@ pub(crate) fn map_text(english: &str) -> String {
     }
     if let Some(names) = english.strip_prefix("actions: ") {
         return tr!("actions: {names}", names = names).to_string();
-    }
-    if let Some((kind, id)) = english.split_once(" · ") {
-        let said = crate::i18n::lookup(kind);
-        if said != kind {
-            return format!("{said} · {id}");
-        }
     }
     if let Some(sources) = english.strip_prefix("reads ") {
         return tr!("reads {sources}", sources = sources).to_string();
@@ -3458,7 +3451,16 @@ pub(crate) fn map_text(english: &str) -> String {
     if let Some(tables) = english.strip_prefix("made from ") {
         return tr!("made from {tables}", tables = tables).to_string();
     }
-    // A column's line: `id serial · primary key → users`.
+    // A store's kind with its own id: `Pinia store (cart)` (`Pinia store ·
+    // cart` from an older server). Last: a line in parentheses said above
+    // has words of its own.
+    if let Some((kind, id)) = kind_and_id(english) {
+        let said = crate::i18n::lookup(kind);
+        if said != kind {
+            return format!("{said} ({id})");
+        }
+    }
+    // A column's line: `id serial (primary key) → users`.
     match english.split_once(" (primary key)") {
         Some((column, rest)) => format!("{column} ({}){rest}", tr!("primary key")),
         None => english.to_string(),
@@ -3590,13 +3592,25 @@ impl std::fmt::Display for MapChoice {
     }
 }
 
-/// A map's title in the reader's language: `Database schema · db/tenant`,
+/// A map's title in the reader's language: `Database schema (db/tenant)`,
 /// one of several databases', has its folder kept as written.
 pub(crate) fn map_title(title: &str) -> String {
-    match title.split_once(" · ") {
-        Some((what, whose)) => format!("{} · {whose}", crate::i18n::lookup(what)),
+    let whole = crate::i18n::lookup(title);
+    if whole != title {
+        return whole.to_string();
+    }
+    match kind_and_id(title) {
+        Some((what, whose)) => format!("{} ({whose})", crate::i18n::lookup(what)),
         None => crate::i18n::lookup(title).to_string(),
     }
+}
+
+/// `what (whose)` taken apart — and `what · whose`, as an older server
+/// wrote it.
+fn kind_and_id(said: &str) -> Option<(&str, &str)> {
+    said.strip_suffix(')')
+        .and_then(|s| s.rsplit_once(" ("))
+        .or_else(|| said.split_once(" · "))
 }
 
 /// The picker of the project's maps, while there is more than one.
@@ -3644,9 +3658,8 @@ fn field_line(f: &clew_protocol::MapField) -> String {
     if !f.nullable && !f.ty.is_empty() {
         marks.push(tr!("not null"));
     }
-    for mark in marks {
-        line.push_str(" · ");
-        line.push_str(mark);
+    if !marks.is_empty() {
+        line.push_str(&format!(" ({})", marks.join(", ")));
     }
     if !f.default.is_empty() {
         line.push_str(" = ");

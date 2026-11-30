@@ -16,6 +16,9 @@ pub(crate) const STATS_REV_STALE: u64 = u64::MAX;
 /// routes, commands and handlers); the rest are counted, not listed.
 pub(crate) const ENTRY_POINTS_SHOWN: usize = 48;
 
+/// A document the overview reads: its path and its opening.
+type Document = (String, String);
+
 impl App {
     /// Whether the overview's inputs changed since it was generated, so a chained
     /// refresh regenerates it only when the result would actually differ (an
@@ -26,10 +29,19 @@ impl App {
         self.proj.overview.prompt_hash != Some(hash)
     }
 
-    /// The overview prose for display: strip any legacy mermaid "Module map"
-    /// section a cached overview may still carry (the map is drawn natively now).
-    pub(crate) fn overview_display(&self, raw: &str) -> String {
-        overview::strip_module_map(raw)
+    /// Show `overview`: its prose prepared under its headings, its
+    /// walkthroughs where the walkthroughs' library has them.
+    pub(crate) fn install_overview(
+        &mut self,
+        overview: crate::overview::Overview,
+    ) -> Task<Message> {
+        let (what, a) = self.prepare_segments(&overview.what);
+        let (why, b) = self.prepare_segments(&overview.why);
+        let (how, c) = self.prepare_segments(&overview.how);
+        self.proj.overview.prose = crate::app::state::OverviewProse { what, why, how };
+        self.proj.overview.content = Some(Arc::new(overview));
+        self.proj.overview.outdated = false;
+        Task::batch([a, b, c])
     }
 
     /// The project's architecture, read from its files, its import graph,
@@ -91,14 +103,62 @@ impl App {
                 })
                 .flatten()
         };
-        Some(crate::architecture::read(&crate::architecture::Inputs {
-            files: project.files.iter().map(|f| f.rel.as_str()).collect(),
+        let files: Vec<&str> = project.files.iter().map(|f| f.rel.as_str()).collect();
+        let mut arch = crate::architecture::read(&crate::architecture::Inputs {
+            files: files.clone(),
             imports,
             externals,
             read: &read,
             summaries,
             mains,
-        }))
+        });
+        crate::architecture::name_calls(&mut arch, &files, &self.architecture_calls(&root));
+        Some(arch)
+    }
+
+    /// The project's calls as the architecture names its links by: (the
+    /// caller's file, the callee's, the callee as Go to Symbol names it —
+    /// `Router::push`), each call once; none until the call graph is built.
+    fn architecture_calls(&self, root: &Path) -> Vec<(String, String, String)> {
+        let calls = &self.proj.project_calls;
+        if !calls.built || calls.graph.is_empty() {
+            return Vec::new();
+        }
+        let graph = &calls.graph;
+        let shown: HashMap<(&Path, usize), String> = self
+            .proj
+            .symbol_index_by_file
+            .values()
+            .flat_map(|syms| syms.iter())
+            .map(|s| ((s.abs.as_path(), s.line), s.shown_name()))
+            .collect();
+        let rel = |p: &Path| {
+            p.strip_prefix(root)
+                .ok()
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+        };
+        let mut out = Vec::new();
+        for caller in 0..graph.node_count() {
+            let from = graph.node(caller);
+            let Some(from_rel) = rel(&from.file) else {
+                continue;
+            };
+            for &callee in graph.callees_of(caller) {
+                let to = graph.node(callee);
+                if to.file == from.file {
+                    continue;
+                }
+                let Some(to_rel) = rel(&to.file) else {
+                    continue;
+                };
+                let name = shown
+                    .get(&(to.file.as_path(), to.line))
+                    .cloned()
+                    .unwrap_or_else(|| to.name.clone());
+                out.push((from_rel.clone(), to_rel, name));
+            }
+        }
+        out
     }
 
     /// Read the architecture anew — the import graph resolved, the overview
@@ -111,6 +171,30 @@ impl App {
         } else if self.proj.overview.architecture.take().is_some() {
             self.proj.overview.arch_rev = ui::next_layout_rev();
         }
+    }
+
+    /// Zoom the architecture diagram to `zoom`, within its bounds, about the
+    /// point `about` on its frame (`None`: its middle).
+    pub(crate) fn zoom_architecture(&mut self, zoom: f32, about: Option<iced::Point>) {
+        if !zoom.is_finite() {
+            return;
+        }
+        self.proj.overview.arch_zoom = crate::app::state::ArchZoom {
+            zoom: zoom.clamp(ui::ARCH_MIN_ZOOM, ui::ARCH_MAX_ZOOM),
+            about,
+        };
+    }
+
+    /// Whether the zoom keys zoom the architecture diagram: the overview is
+    /// shown, with a diagram on it.
+    pub(crate) fn zooms_architecture(&self) -> bool {
+        self.proj.overview.showing
+            && self
+                .proj
+                .overview
+                .architecture
+                .as_ref()
+                .is_some_and(|a| !a.components.is_empty())
     }
 
     /// Read the overview's architecture.
@@ -207,12 +291,267 @@ impl App {
             .map(|s| format!("`{}` ({})", s.name, s.rel))
             .collect();
 
+        let (readme, design_docs) = self.overview_documents();
         overview::Inputs {
             project_name,
             structure,
             entry_points,
             key_types,
+            readme,
+            design_docs,
+            components: self.overview_components(),
+            call_paths: self.overview_call_paths(),
         }
+    }
+
+    /// The README's opening, and any design documents', for the overview's
+    /// why: what the authors say of it in their own words (a local
+    /// project's: a remote one's files are not here to read).
+    fn overview_documents(&self) -> (Option<Document>, Vec<Document>) {
+        const README_CHARS: usize = 4000;
+        const DOC_CHARS: usize = 2500;
+        let Some(project) = self.proj.project.as_ref() else {
+            return (None, Vec::new());
+        };
+        if self.connection.is_remote() {
+            return (None, Vec::new());
+        }
+        let root = &project.root;
+        let read = |rel: &str, chars: usize| -> Option<String> {
+            clew_core::fs_scan::read_confined_capped(root, &root.join(rel), 256 * 1024)
+                .map(|t| t.chars().take(chars).collect::<String>())
+                .filter(|t| !t.trim().is_empty())
+        };
+        let readme = [
+            "README.md",
+            "README",
+            "readme.md",
+            "README.rst",
+            "README.txt",
+        ]
+        .iter()
+        .find(|name| project.files.iter().any(|f| f.rel == **name))
+        .and_then(|name| read(name, README_CHARS).map(|t| (name.to_string(), t)));
+        let design = |rel: &str| {
+            let lower = rel.to_lowercase();
+            let name = lower.rsplit('/').next().unwrap_or(&lower);
+            let depth = rel.matches('/').count();
+            (name.ends_with(".md") || name.ends_with(".rst"))
+                && depth <= 1
+                && (name.starts_with("architecture")
+                    || name.starts_with("design")
+                    || name == "overview.md"
+                    || name == "internals.md")
+        };
+        let mut docs: Vec<&str> = project
+            .files
+            .iter()
+            .map(|f| f.rel.as_str())
+            .filter(|rel| design(rel))
+            .collect();
+        docs.sort_by_key(|rel| (rel.matches('/').count(), rel.to_string()));
+        let design_docs = docs
+            .into_iter()
+            .take(2)
+            .filter_map(|rel| read(rel, DOC_CHARS).map(|t| (rel.to_string(), t)))
+            .collect();
+        (readme, design_docs)
+    }
+
+    /// The architecture's components, a line each, for the overview to
+    /// group by purpose by their exact names.
+    fn overview_components(&self) -> Vec<String> {
+        let Some(arch) = self.proj.overview.architecture.as_ref() else {
+            return Vec::new();
+        };
+        let roles = crate::architecture::roles(arch);
+        arch.components
+            .iter()
+            .zip(roles)
+            .filter(|(c, role)| {
+                !crate::architecture::is_other(c) && *role != crate::architecture::Role::Around
+            })
+            .map(|(c, role)| {
+                let about = c.about.as_deref().unwrap_or("");
+                format!("{} ({}) — {}", c.name, role.word(), about)
+                    .trim_end_matches(" — ")
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// Paths through the call graph from the project's entry points, and
+    /// its most called functions: the code's main lines, for the main
+    /// walkthrough to follow. Empty until the call graph is read.
+    fn overview_call_paths(&self) -> Vec<String> {
+        const PATHS: usize = 8;
+        const DEPTH: usize = 6;
+        const BRANCH: usize = 3;
+        let calls = &self.proj.project_calls;
+        let Some(root) = self.proj.project.as_ref().map(|p| p.root.clone()) else {
+            return Vec::new();
+        };
+        if !calls.built || calls.graph.is_empty() {
+            return Vec::new();
+        }
+        let graph = &calls.graph;
+        let rel = |p: &Path| {
+            p.strip_prefix(&root)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default()
+        };
+        let around = |rel: &str| {
+            rel.split('/').any(|seg| {
+                matches!(
+                    seg,
+                    "examples" | "example" | "tests" | "test" | "benches" | "benchmarks" | "fuzz"
+                )
+            })
+        };
+        // The entry points: the project's own mains first, then its
+        // examples' (the smallest first: the plainest use of it).
+        let mut mains: Vec<(bool, usize, usize)> = self
+            .proj
+            .symbol_index_by_file
+            .values()
+            .flat_map(|syms| syms.iter())
+            .filter(|s| s.entry == Some(index::EntryKind::Main))
+            .filter_map(|s| {
+                graph
+                    .id_of(&s.abs, &s.name)
+                    .map(|id| (around(&s.rel), graph.callees_of(id).len(), id))
+            })
+            .collect();
+        mains.sort_by_key(|&(around, callees, id)| (around, std::cmp::Reverse(callees), id));
+        let said = |id: usize| {
+            let n = graph.node(id);
+            format!("{} ({})", n.name, rel(&n.file))
+        };
+        let mut out: Vec<String> = Vec::new();
+        for &(_, _, start) in mains.iter().take(3) {
+            // Depth first, the callees that call most first, a path a line.
+            let mut stack: Vec<Vec<usize>> = vec![vec![start]];
+            while let Some(path) = stack.pop() {
+                if out.len() >= PATHS {
+                    break;
+                }
+                let last = *path.last().unwrap_or(&start);
+                let mut next: Vec<usize> = graph
+                    .callees_of(last)
+                    .iter()
+                    .copied()
+                    .filter(|c| !path.contains(c) && !around(&rel(&graph.node(*c).file)))
+                    .collect();
+                next.sort_by_key(|&c| (std::cmp::Reverse(graph.callees_of(c).len()), c));
+                next.truncate(BRANCH);
+                if next.is_empty() || path.len() >= DEPTH {
+                    if path.len() > 1 {
+                        out.push(
+                            path.iter()
+                                .map(|&i| said(i))
+                                .collect::<Vec<_>>()
+                                .join(" → "),
+                        );
+                    }
+                    continue;
+                }
+                for c in next.into_iter().rev() {
+                    let mut longer = path.clone();
+                    longer.push(c);
+                    stack.push(longer);
+                }
+            }
+        }
+        for id in graph.most_called(10) {
+            let n = graph.node(id);
+            if around(&rel(&n.file)) {
+                continue;
+            }
+            out.push(format!(
+                "called from {} places: {}",
+                graph.callers_of(id).len(),
+                said(id)
+            ));
+        }
+        out
+    }
+
+    /// Where `symbol` is defined, by the symbol index: in `file` when it
+    /// is there, else the one file that defines it; its file and line.
+    /// `Type::method`, `Type.method` and `#[attr]` are read for their last
+    /// name and its owner.
+    pub(crate) fn locate_symbol(&self, file: &str, symbol: &str) -> Option<(String, usize)> {
+        let bare = symbol
+            .trim()
+            .trim_start_matches("#[")
+            .trim_end_matches(']')
+            .trim_end_matches("()");
+        let mut parts: Vec<&str> = bare.split([':', '.']).filter(|p| !p.is_empty()).collect();
+        let name = parts.pop()?.trim();
+        let owner = parts.pop().map(str::trim);
+        let fits = |s: &SymbolEntry| {
+            s.name == name
+                && match owner {
+                    Some(o) => s.owner.as_deref() == Some(o) || s.owner.is_none(),
+                    None => true,
+                }
+        };
+        let all = || {
+            self.proj
+                .symbol_index_by_file
+                .values()
+                .flat_map(|syms| syms.iter())
+        };
+        if !file.is_empty()
+            && let Some(s) = all().filter(|s| s.rel == file).find(|s| fits(s))
+        {
+            return Some((s.rel.clone(), s.line));
+        }
+        // Elsewhere: only where one place defines it; its owner's, where two do.
+        let found: Vec<&SymbolEntry> = all().filter(|s| fits(s) && !s.is_test).collect();
+        let owned: Vec<&&SymbolEntry> = found
+            .iter()
+            .filter(|s| owner.is_some() && s.owner.as_deref() == owner)
+            .collect();
+        match (found.as_slice(), owned.as_slice()) {
+            ([one], _) => Some((one.rel.clone(), one.line)),
+            (_, [one]) => Some((one.rel.clone(), one.line)),
+            _ => None,
+        }
+    }
+
+    /// Whether `a`'s code calls `b`'s, by the call graph: `None` where it
+    /// cannot say — not read yet, or `a` no function it has.
+    pub(crate) fn symbol_calls(&self, a: (&str, &str), b: (&str, &str)) -> Option<bool> {
+        let calls = &self.proj.project_calls;
+        let root = self.proj.project.as_ref()?.root.clone();
+        if !calls.built {
+            return None;
+        }
+        let last = |s: &str| {
+            s.trim()
+                .trim_start_matches("#[")
+                .trim_end_matches(']')
+                .rsplit([':', '.'])
+                .next()
+                .unwrap_or("")
+                .to_string()
+        };
+        let (fa, na) = (root.join(a.0), last(a.1));
+        let (fb, nb) = (root.join(b.0), last(b.1));
+        let graph = &calls.graph;
+        let ids: Vec<usize> = (0..32u32)
+            .map_while(|ord| graph.id_of_key(&fa, &na, ord))
+            .collect();
+        if ids.is_empty() {
+            return None;
+        }
+        Some(ids.iter().any(|&id| {
+            graph.callees_of(id).iter().any(|&c| {
+                let n = graph.node(c);
+                n.name == nb && n.file == fb
+            })
+        }))
     }
 
     pub(crate) fn on_generate_overview(&mut self) -> Task<Message> {
@@ -227,6 +566,42 @@ impl App {
         if self.proj.project.is_none() {
             return Task::none();
         }
+        // The main walkthrough follows the call graph's paths from the
+        // entry points: read it first, and write once it is in.
+        let read = self.ensure_call_graph();
+        if self.proj.project_calls.building {
+            self.proj.overview.awaiting_calls = true;
+            self.proj.overview.generating = true;
+            self.proj.overview.failed = None;
+            self.status = tr!("Generating overview…").into();
+            return read;
+        }
+        Task::batch([read, self.write_overview(cfg)])
+    }
+
+    /// The call graph landed: an overview asked for while it was read is
+    /// written now — with its paths, or, where it could not be read,
+    /// without them.
+    pub(crate) fn overview_after_calls(&mut self) -> Task<Message> {
+        if !self.proj.overview.awaiting_calls {
+            return Task::none();
+        }
+        self.proj.overview.awaiting_calls = false;
+        match self.require_llm() {
+            Ok(cfg) => self.write_overview(cfg),
+            Err(_) => {
+                self.proj.overview.generating = false;
+                Task::none()
+            }
+        }
+    }
+
+    /// Ask the model for the overview.
+    fn write_overview(&mut self, cfg: llm::Config) -> Task<Message> {
+        // The architecture names the components the overview groups.
+        if self.proj.overview.architecture.is_none() {
+            self.set_architecture();
+        }
         let inputs = self.gather_overview_inputs();
         let prompt = overview::prompt(&inputs);
         let prompt_hash = incremental::content_hash(prompt.as_bytes());
@@ -238,19 +613,17 @@ impl App {
         // Don't force the overview into view: a chained/background
         // regeneration must not interrupt someone reading code. The
         // manual entry points are already on the overview page.
-        self.status = tr!("Generating architecture overview…").into();
+        self.status = tr!("Generating overview…").into();
         let ai = self.ai_client();
         let stamp = self.stamp();
         Task::perform(
-            // Raw LLM prose only; the module map is folded in fresh at
-            // prepare time so it always reflects the live imports.
             async move {
                 ai.complete(
                     cfg,
                     crate::app::usage::OVERVIEW,
                     overview::SYSTEM,
                     prompt,
-                    2048,
+                    6144,
                 )
                 .await
             },
@@ -272,34 +645,60 @@ impl App {
         result: Result<String, String>,
     ) -> Task<Message> {
         self.proj.overview.generating = false;
-        match result {
-            Ok(markdown) => {
-                // Persist the raw prose; the architecture is drawn live beside
-                // it, never cached with it.
+        let parsed = result.and_then(|answer| {
+            let files: HashSet<&str> = self
+                .proj
+                .project
+                .as_ref()
+                .map(|p| p.files.iter().map(|f| f.rel.as_str()).collect())
+                .unwrap_or_default();
+            let components: Vec<String> = self
+                .proj
+                .overview
+                .architecture
+                .as_ref()
+                .map(|a| a.components.iter().map(|c| c.name.clone()).collect())
+                .unwrap_or_default();
+            let has_file = |f: &str| files.contains(f);
+            let locate = |file: &str, sym: &str| self.locate_symbol(file, sym);
+            let calls = |a: (&str, &str), b: (&str, &str)| self.symbol_calls(a, b);
+            overview::parse(
+                &answer,
+                &overview::Checks {
+                    has_file: &has_file,
+                    locate: &locate,
+                    calls: &calls,
+                    components: &components,
+                },
+            )
+        });
+        match parsed {
+            Ok(written) => {
+                // Persist what was written; the architecture is drawn live
+                // beside it, never cached with it.
                 let saved = match &self.proj.derived_dir {
                     Some(store) => overview::save(
                         store,
                         &overview::Cached {
-                            markdown: markdown.clone(),
+                            format: overview::FORMAT,
+                            overview: written.clone(),
                             prompt_hash,
                         },
                     ),
                     None => Ok(()),
                 };
-                let display = self.overview_display(&markdown);
-                let (prepared, task) = self.prepare_segments(&display);
-                self.proj.overview.prepared = prepared;
-                self.proj.overview.markdown = Some(markdown);
+                let shelved = self.shelve_overview_walkthroughs(&written.walkthroughs);
+                let shown = self.install_overview(written);
                 self.refresh_architecture();
                 self.proj.overview.prompt_hash = Some(prompt_hash);
                 self.status = match saved {
-                    Ok(()) => tr!("Architecture overview ready").into(),
+                    Ok(()) => tr!("Overview ready").into(),
                     Err(e) => tr!(
-                        "Architecture overview ready, but not cached: {error}",
+                        "Overview ready, but it couldn't be saved: {error}",
                         error = e
                     ),
                 };
-                task
+                Task::batch([shown, shelved])
             }
             Err(e) => {
                 self.status = tr!("Could not generate the overview: {error}", error = e);
@@ -416,7 +815,10 @@ impl App {
         // rather than claim the report was kept.
         self.status = match saved {
             Ok(()) => tr!("Code statistics ready").into(),
-            Err(e) => tr!("Code statistics ready, but not cached: {error}", error = e),
+            Err(e) => tr!(
+                "Code statistics ready, but they couldn't be saved: {error}",
+                error = e
+            ),
         };
         Task::none()
     }
@@ -476,6 +878,33 @@ impl App {
                 self.proj.stats.showing = false;
                 self.proj.weak.showing = false;
                 Task::none()
+            }
+            OverviewMsg::ArchZoom { zoom, about } => {
+                self.zoom_architecture(zoom, about);
+                Task::none()
+            }
+            OverviewMsg::ArchZoomBy { factor, about } => {
+                let zoom = self.proj.overview.arch_zoom.zoom * factor;
+                self.zoom_architecture(zoom, about);
+                Task::none()
+            }
+            OverviewMsg::StartWalk(scope) => self.start_overview_walkthrough(&scope),
+            OverviewMsg::OpenStop { scope, stop } => {
+                let Some(step) = self
+                    .proj
+                    .overview
+                    .content
+                    .as_ref()
+                    .and_then(|o| o.walkthroughs.iter().find(|w| w.scope == scope))
+                    .and_then(|w| w.steps.get(stop))
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                self.update(Message::Editor(EditorMsg::OpenRel {
+                    rel: step.file,
+                    line: step.line,
+                }))
             }
             OverviewMsg::StatsDone { rev, report, .. } => self.on_stats_done(rev, report),
             OverviewMsg::Generate => self.on_generate_overview(),

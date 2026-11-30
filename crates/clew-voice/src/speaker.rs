@@ -463,14 +463,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_streaming_voice_gives_its_parts_as_they_come() {
-        use std::os::unix::fs::PermissionsExt;
         let model = &crate::speech::VOICE_MODELS[0];
         let dir = model_dir("stream", model);
         let _writing = writing_programs();
         let program = dir.join("clew-speak");
         // Two parts of one sample each (0.5, then -0.5), then the end; then
         // a part that is not base64.
-        std::fs::write(
+        crate::testexec::write_stand_in(
             &program,
             "#!/bin/sh\n\
              echo '{\"ready\":{\"rate\":24000,\"voices\":8}}'\n\
@@ -485,9 +484,7 @@ mod tests {
                  echo '{\"audio\":{\"id\":2,\"pcm\":\"%%\",\"more\":true}}'\n\
                fi\n\
              done\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let speakers = Speakers::new(program);
         let mut parts = Vec::new();
         speakers
@@ -509,15 +506,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_warmed_voice_says_the_first_sentence_without_loading_again() {
-        use std::os::unix::fs::PermissionsExt;
         let model = &crate::speech::VOICE_MODELS[0];
         let dir = model_dir("warm", model);
         let _writing = writing_programs();
         let program = dir.join("clew-speak");
         // Each start is counted in a file beside it.
-        std::fs::write(
+        crate::testexec::write_stand_in(
             &program,
-            format!(
+            &format!(
                 "#!/bin/sh
                  echo started >> '{}'
                  echo '{{\"ready\":{{\"rate\":24000,\"voices\":8}}}}'
@@ -527,9 +523,7 @@ mod tests {
 ",
                 dir.join("starts").display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let speakers = Speakers::new(program);
         speakers.warm(model, &dir).unwrap();
         assert!(speakers.loaded(), "loaded before anything is said");
@@ -553,7 +547,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_sentence_stopped_part_way_is_given_up_and_the_voice_told() {
-        use std::os::unix::fs::PermissionsExt;
         let model = &crate::speech::VOICE_MODELS[0];
         let dir = model_dir("cancel", model);
         let _writing = writing_programs();
@@ -561,9 +554,9 @@ mod tests {
         let heard = dir.join("heard");
         // Each request written down; the first sentence's three parts, the
         // second's one.
-        std::fs::write(
+        crate::testexec::write_stand_in(
             &program,
-            format!(
+            &format!(
                 "#!/bin/sh\n\
                  echo '{{\"ready\":{{\"rate\":24000,\"voices\":8}}}}'\n\
                  while read -r line; do\n\
@@ -575,9 +568,7 @@ mod tests {
                  done\n",
                 heard.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let speakers = Speakers::new(program);
         let mut parts = 0;
         speakers

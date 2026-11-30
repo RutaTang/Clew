@@ -358,7 +358,7 @@ fn section_frame(section: MenuSection) -> (Vec<Entry>, Vec<Entry>) {
         MenuSection::Tools => (
             Vec::new(),
             vec![
-                command(tr_noop!("Architecture Overview"), OVERVIEW),
+                command(tr_noop!("Overview"), OVERVIEW),
                 command(tr_noop!("Code Statistics"), STATS),
             ],
         ),

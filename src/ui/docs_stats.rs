@@ -609,14 +609,15 @@ pub(crate) fn docs_page<'a>(page: &'a crate::DocPage) -> Element<'a, Message> {
         .into()
 }
 
-/// The architecture-overview "home": the architecture diagram and, under
-/// it, the written overview — or, in a card where it will be, what it is and the
-/// one step that gets there ([`overview_to_write`]). Writing it again is
-/// one icon beside the close button, as the chrome's actions are, turning
-/// while it writes: the page was replaced by a line of words.
+/// The Overview "home": the architecture diagram and, under it, the written
+/// overview — what the project does, why it exists, how it works, and
+/// walkthroughs of its code — or, in a card where it will be, what it is
+/// and the one step that gets there ([`overview_to_write`]). Writing it
+/// again is one icon beside the close button, as the chrome's actions are,
+/// turning while it writes: the page was replaced by a line of words.
 pub(crate) fn overview_home(app: &App) -> Element<'_, Message> {
     let close = || Message::Overview(OverviewMsg::Close);
-    let generated = app.proj.overview.markdown.is_some();
+    let generated = app.proj.overview.content.is_some();
     let generating = app.proj.overview.generating;
 
     // Named by its tooltip; the height of the header's title line, so the
@@ -631,9 +632,7 @@ pub(crate) fn overview_home(app: &App) -> Element<'_, Message> {
         )
     });
     let header = row![
-        text(tr!("Architecture Overview"))
-            .size(ts::HEADING)
-            .color(theme::fg()),
+        text(tr!("Overview")).size(ts::HEADING).color(theme::fg()),
         space().width(Fill),
     ]
     .push(write)
@@ -646,13 +645,27 @@ pub(crate) fn overview_home(app: &App) -> Element<'_, Message> {
         // The architecture, drawn from the project, before any prose about it.
         let width = (size.width - super::chrome::SCROLLBAR_W - 4.0).max(0.0);
         let mut items: Vec<Element<'_, Message>> = Vec::new();
-        items.extend(super::archview::architecture_section(app, width));
-        items.extend(overview_written(app, generated));
-        scrollable(Column::with_children(items).spacing(10).width(Fill))
-            .direction(thin_scroll())
-            .style(theme::overlay_scrollbar)
-            .height(Fill)
-            .into()
+        items.extend(super::archview::architecture_section(
+            app,
+            width,
+            size.height,
+        ));
+        items.extend(overview_written(app, generated, width));
+        // The scrollbar's room kept at the right, as `width` keeps it: the
+        // prose ran to the edge, under the bar.
+        scrollable(
+            Column::with_children(items)
+                .spacing(10)
+                .width(Fill)
+                .padding(Padding {
+                    right: super::chrome::SCROLLBAR_W + 4.0,
+                    ..Padding::ZERO
+                }),
+        )
+        .direction(thin_scroll())
+        .style(theme::overlay_scrollbar)
+        .height(Fill)
+        .into()
     });
 
     container(column![header, body].spacing(14))
@@ -662,12 +675,39 @@ pub(crate) fn overview_home(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-/// The overview's prose under its diagram: as written, or what it is and
-/// the one step that gets there.
-fn overview_written(app: &App, generated: bool) -> Vec<Element<'_, Message>> {
+/// The overview's sections under its diagram, each under its heading as
+/// the diagram is: as written, or what it is and the one step that gets
+/// there.
+fn overview_written(app: &App, generated: bool, width: f32) -> Vec<Element<'_, Message>> {
     let mut items: Vec<Element<'_, Message>> = Vec::new();
-    if generated {
-        items.extend(render_prepared(app, &app.proj.overview.prepared));
+    let heading = |words: &'static str| -> Element<'_, Message> {
+        container(super::archview::section_heading(words))
+            .padding(Padding {
+                top: 18.0,
+                right: 0.0,
+                bottom: 2.0,
+                left: 0.0,
+            })
+            .into()
+    };
+    if let (true, Some(overview)) = (generated, app.proj.overview.content.as_deref()) {
+        let prose = &app.proj.overview.prose;
+        items.push(heading(tr!("What it does")));
+        items.extend(render_prepared(app, &prose.what));
+        items.push(heading(tr!("Why it exists")));
+        items.extend(render_prepared(app, &prose.why));
+        if !overview.why_from.is_empty() {
+            items.push(sources_line(&overview.why_from));
+        }
+        items.push(heading(tr!("How it works")));
+        items.extend(render_prepared(app, &prose.how));
+        if !overview.flow.is_empty() {
+            items.push(flow_line(&overview.flow));
+        }
+        if !overview.walkthroughs.is_empty() {
+            items.push(heading(tr!("Walkthroughs")));
+            items.extend(walkthroughs(&overview.walkthroughs, width));
+        }
     } else if app.no_code() {
         // No code: nothing to explain — Explain All here said there was
         // nothing for it to do — and a page as every empty one is, with the
@@ -686,6 +726,139 @@ fn overview_written(app: &App, generated: bool) -> Vec<Element<'_, Message>> {
         items.push(overview_to_write(app));
     }
     items
+}
+
+/// Where the why was read: its documents, each opening where it is.
+fn sources_line(paths: &[String]) -> Element<'_, Message> {
+    let mut line = row![text(tr!("Based on")).size(ts::SMALL).color(theme::dim())]
+        .spacing(4)
+        .align_y(iced::Center);
+    for (k, path) in paths.iter().enumerate() {
+        if k > 0 {
+            line = line.push(text(",").size(ts::SMALL).color(theme::dim()));
+        }
+        line = line.push(
+            button(text(path.as_str()).size(ts::SMALL).color(theme::accent()))
+                // A link: its words, no button's well.
+                .style(|_, _| iced::widget::button::Style::default())
+                .padding(0)
+                .on_press(super::heard::said(
+                    path,
+                    Message::Editor(EditorMsg::OpenRel {
+                        rel: path.clone(),
+                        line: None,
+                    }),
+                )),
+        );
+    }
+    line.into()
+}
+
+/// The main flow, the names it passes through in order, on one quiet
+/// line of code.
+fn flow_line(flow: &[String]) -> Element<'_, Message> {
+    container(
+        text(flow.join("  →  "))
+            .size(ts::SMALL)
+            .font(crate::fonts::CODE)
+            .color(theme::fg_muted())
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+    )
+    .padding([8, 12])
+    .width(Fill)
+    .style(|_| iced::widget::container::Style {
+        background: Some(theme::with_alpha(theme::fg(), 0.04).into()),
+        border: iced::Border {
+            radius: 6.0.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+/// The walkthroughs: the main one across the page, then the features' —
+/// side by side where the page is wide — each a graph of its stops, and
+/// how the lines read under them.
+fn walkthroughs(
+    walks: &[crate::walkthrough::Walkthrough],
+    width: f32,
+) -> Vec<Element<'_, Message>> {
+    let mut items: Vec<Element<'_, Message>> = Vec::new();
+    let mut rest = walks.iter();
+    if let Some(main) = rest.next() {
+        items.push(walkthrough_block(main));
+    }
+    let features: Vec<&crate::walkthrough::Walkthrough> = rest.collect();
+    // Side by side where two have room for their words.
+    let across = if width >= 980.0 { 2 } else { 1 };
+    for pair in features.chunks(across) {
+        let mut line = row![].spacing(40);
+        for wt in pair {
+            line = line.push(container(walkthrough_block(wt)).width(Fill));
+        }
+        if pair.len() < across {
+            line = line.push(space().width(Fill));
+        }
+        items.push(
+            container(line)
+                .padding(Padding {
+                    top: 14.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .into(),
+        );
+    }
+    // Room under the last graph, the page's end.
+    items.push(space().height(24).into());
+    items
+}
+
+/// One walkthrough: its title with the button that walks it, what it is
+/// for under them, and the graph of its stops. Plain, as a document's
+/// headings are: no line of what kind it is or how many stops (the main one
+/// is first, the graph shows its stops), no badge.
+fn walkthrough_block(wt: &crate::walkthrough::Walkthrough) -> Element<'_, Message> {
+    let label = tr!("Walk through");
+    let walk = button(text(label).size(ts::SMALL))
+        .style(theme::secondary_button)
+        .padding([5, 12])
+        .on_press(super::heard::said(
+            label,
+            Message::Overview(OverviewMsg::StartWalk(wt.scope.clone())),
+        ));
+    let title = text(wt.title.as_str())
+        .size(theme::PROSE_SIZE * theme::PROSE_HEADING_SCALE[2])
+        .font(crate::fonts::UI_SEMIBOLD)
+        .color(theme::fg())
+        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+        .width(Fill);
+    let mut block = column![row![title, walk].spacing(16).align_y(iced::Center),]
+        .spacing(4)
+        .width(Fill);
+    if let Some(about) = &wt.about {
+        block = block.push(
+            text(about.as_str())
+                .size(ts::BODY)
+                .color(theme::fg_muted())
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        );
+    }
+    block
+        .push(
+            container(super::walkgraph::walk_graph(
+                wt,
+                super::walkgraph::Rows::Full,
+                None,
+            ))
+            .padding(Padding {
+                top: 10.0,
+                ..Padding::ZERO
+            }),
+        )
+        .into()
 }
 
 /// Where the written overview will be, while it is not: what it is, and
@@ -714,13 +887,10 @@ fn overview_to_write(app: &App) -> Element<'_, Message> {
     };
     let generate = || Message::Overview(OverviewMsg::Generate);
     let (says, action): (String, Option<Element<'_, Message>>) = if overview.generating {
-        (tr!("Generating architecture overview…").to_string(), None)
+        (tr!("Generating overview…").to_string(), None)
     } else if !app.llm_available {
         (
-            tr!(
-                "A short tour of this project's main parts and how they fit together, written by an AI model. It needs an API key."
-            )
-            .to_string(),
+            tr!("An AI model writes them. Add an API key to start.").to_string(),
             Some(step(
                 tr!("Add an API Key…"),
                 Message::Settings(SettingsMsg::OpenAt(crate::SettingsPage::LanguageModel)),
@@ -729,10 +899,8 @@ fn overview_to_write(app: &App) -> Element<'_, Message> {
         )
     } else if app.proj.explain.cache.is_empty() {
         (
-            tr!(
-                "A short tour of this project's main parts and how they fit together, written by an AI model from the project's explanations. Run Explain All first to write them."
-            )
-            .to_string(),
+            tr!("An AI model writes them from the project's explanations. Run Explain All first.")
+                .to_string(),
             Some(step(
                 tr!("Explain All…"),
                 super::toolbar::explain_all_message(app),
@@ -744,12 +912,17 @@ fn overview_to_write(app: &App) -> Element<'_, Message> {
             tr!("Could not generate the overview: {error}", error = reason),
             Some(step(tr!("Try again"), generate(), true)),
         )
-    } else {
+    } else if overview.outdated {
         (
             tr!(
-                "A short tour of this project's main parts and how they fit together, written by an AI model from the project's explanations."
+                "These were made by an older version of Clew. Generate them again for the new layout."
             )
             .to_string(),
+            Some(step(tr!("Generate overview"), generate(), true)),
+        )
+    } else {
+        (
+            tr!("An AI model writes them from the project's explanations.").to_string(),
             Some(step(tr!("Generate overview"), generate(), true)),
         )
     };
@@ -759,7 +932,7 @@ fn overview_to_write(app: &App) -> Element<'_, Message> {
         glyph::icon(Glyph::Sparkle, theme::accent(), 16.0)
     };
     let words = column![
-        text(tr!("Written overview"))
+        text(tr!("Summary and walkthroughs"))
             .size(ts::BODY)
             .font(crate::fonts::UI_MEDIUM)
             .color(theme::fg()),
@@ -983,20 +1156,19 @@ pub(crate) fn stats_home(app: &App) -> Element<'_, Message> {
             .color(theme::fg_muted())
             .width(Length::Fixed(w))
     };
-    // Counts set right, as a table's numbers are: their digits in
-    // columns, the larger read as larger at a glance.
-    let right = iced::alignment::Horizontal::Right;
-    let num = |s: String, w: f32, color: iced::Color| cell(s, w, color).align_x(right);
-    let head_num = |s: &'static str, w: f32| head(s, w).align_x(right);
+    // Every column set left, its name over its cells, the counts as the
+    // names are: one edge down the table for each; and each count's column
+    // as wide as the next, evenly apart.
+    const COUNT_W: f32 = 96.0;
     let table_header = row![
         // Match the color swatch's width so headers line up with the cells below.
         space().width(10),
         head(tr!("programming language\u{4}Language"), LANG_COL_W),
-        head_num(tr!("Files"), 70.0),
-        head_num(tr!("Code"), 90.0),
-        head_num(tr!("Comments"), 90.0),
-        head_num(tr!("Blanks"), 80.0),
-        head_num(tr!("Share"), 70.0),
+        head(tr!("Files"), COUNT_W),
+        head(tr!("Code"), COUNT_W),
+        head(tr!("Comments"), COUNT_W),
+        head(tr!("Blanks"), COUNT_W),
+        head(tr!("Percentage"), COUNT_W),
     ]
     .spacing(8)
     .align_y(iced::Center);
@@ -1014,11 +1186,11 @@ pub(crate) fn stats_home(app: &App) -> Element<'_, Message> {
                     theme::fg(),
                 )
                 .wrapping(Wrapping::None),
-                num(fmt_thousands(l.files), 70.0, theme::fg_muted()),
-                num(fmt_thousands(l.code), 90.0, theme::fg()),
-                num(fmt_thousands(l.comments), 90.0, theme::fg_muted()),
-                num(fmt_thousands(l.blanks), 80.0, theme::fg_muted()),
-                num(share_label(share), 70.0, theme::dim()),
+                cell(fmt_thousands(l.files), COUNT_W, theme::fg_muted()),
+                cell(fmt_thousands(l.code), COUNT_W, theme::fg_muted()),
+                cell(fmt_thousands(l.comments), COUNT_W, theme::fg_muted()),
+                cell(fmt_thousands(l.blanks), COUNT_W, theme::fg_muted()),
+                cell(share_label(share), COUNT_W, theme::fg_muted()),
             ]
             .spacing(8)
             .align_y(iced::Center),
@@ -1032,7 +1204,7 @@ pub(crate) fn stats_home(app: &App) -> Element<'_, Message> {
     // cells inside their padding.
     let files_header = row![
         space().width(Fill),
-        head_num(tr!("Lines"), 80.0),
+        head(tr!("Lines"), 80.0),
         // Apart from the count beside it, as the table's columns are.
         space().width(8),
         head(tr!("programming language\u{4}Language"), 90.0),
@@ -1058,8 +1230,7 @@ pub(crate) fn stats_home(app: &App) -> Element<'_, Message> {
             text(fmt_thousands(f.lines))
                 .size(ts::BODY)
                 .color(theme::fg_muted())
-                .width(Length::Fixed(80.0))
-                .align_x(right),
+                .width(Length::Fixed(80.0)),
             space().width(8),
             text(f.lang.clone())
                 .size(ts::SMALL)

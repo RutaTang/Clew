@@ -881,6 +881,20 @@ impl App {
             ToggleBookmark => self.update(Message::Reading(ReadingMsg::BookmarkToggled)),
             GotoLine => self.update(Message::Nav(NavMsg::GotoLineRequested)),
             ToggleSplit => self.update(Message::Editor(EditorMsg::ToggleSplit)),
+            // Over the overview, the keys zoom its diagram: the code whose
+            // letters they size is not what is shown.
+            ZoomIn | ZoomOut | ZoomReset if self.zooms_architecture() => {
+                let zoom = self.proj.overview.arch_zoom.zoom;
+                let zoom = match action {
+                    ZoomIn => ui::arch_zoom_step(zoom, true),
+                    ZoomOut => ui::arch_zoom_step(zoom, false),
+                    _ => 1.0,
+                };
+                self.update(Message::Overview(OverviewMsg::ArchZoom {
+                    zoom,
+                    about: None,
+                }))
+            }
             ZoomIn => self.update(Message::Editor(EditorMsg::FontSizeDelta(1.0))),
             ZoomOut => self.update(Message::Editor(EditorMsg::FontSizeDelta(-1.0))),
             ZoomReset => self.update(Message::Editor(EditorMsg::FontSizeReset)),

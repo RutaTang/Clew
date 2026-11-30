@@ -81,7 +81,7 @@ pub struct LoadedProjectState {
     /// other stores' problems. The file is left as it is: every later save
     /// refuses to write over it (`explain::edit`).
     pub explain_problem: Option<String>,
-    pub overview: Option<overview::Cached>,
+    pub overview: Option<overview::Loaded>,
     pub stats: Option<stats::StatsReport>,
     pub embed: embed::Index,
     /// Why a stored semantic index that EXISTS was not used (not a plain

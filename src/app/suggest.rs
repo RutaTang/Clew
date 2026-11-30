@@ -219,8 +219,8 @@ impl App {
                 out.push_str(&format!("Its note: {n}\n"));
             }
         }
-        if let Some(overview) = self.proj.overview.markdown.as_ref() {
-            let short: String = overview.chars().take(NOTE_CHARS).collect();
+        if let Some(overview) = self.proj.overview.content.as_ref() {
+            let short: String = overview.as_text().chars().take(NOTE_CHARS).collect();
             out.push_str(&format!("\nThe project's overview begins:\n{short}\n"));
         }
         out

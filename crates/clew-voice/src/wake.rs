@@ -745,10 +745,9 @@ mod tests {
     /// one, after what came before it.
     #[cfg(unix)]
     fn stand_in(tag: &str) -> (Scratch, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir(tag);
         let program = dir.join("clew-speak");
-        std::fs::write(
+        crate::testexec::write_stand_in(
             &program,
             "#!/bin/sh\n\
              echo '{\"ready\":{\"keywords\":1}}'\n\
@@ -758,9 +757,7 @@ mod tests {
                  *reset*) echo '{\"reset\":{}}' ;;\n\
                esac\n\
              done\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         (dir, program)
     }
 
@@ -842,12 +839,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_spotter_that_ended_says_so() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir("stand-in-ended");
         let program = dir.join("clew-speak");
         let ready = "echo '{\"ready\":{\"keywords\":1}}'\n";
-        std::fs::write(&program, format!("#!/bin/sh\n{ready}")).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testexec::write_stand_in(&program, &format!("#!/bin/sh\n{ready}"));
         let spotters = Spotters::new(program.clone());
         spotters.warm(&dir).unwrap();
         until_ended(&spotters);
@@ -859,7 +854,7 @@ mod tests {
         assert_eq!(spotters.hear(&dir, &[0.0; 160]), Ok(None), "let go of");
         // The phrase, then its end.
         let heard = "echo '{\"heard\":{\"keyword\":\"hey_clew\"}}'\n";
-        std::fs::write(&program, format!("#!/bin/sh\n{ready}{heard}")).unwrap();
+        crate::testexec::write_stand_in(&program, &format!("#!/bin/sh\n{ready}{heard}"));
         spotters.warm(&dir).unwrap();
         until_ended(&spotters);
         assert_eq!(spotters.hear(&dir, &[0.0; 160]), Ok(Some(true)));
@@ -873,15 +868,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stuck_spotter_is_never_waited_on() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir("stand-in-stuck");
         let program = dir.join("clew-speak");
-        std::fs::write(
+        crate::testexec::write_stand_in(
             &program,
             "#!/bin/sh\necho '{\"ready\":{\"keywords\":1}}'\nsleep 30\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let spotters = Spotters::new(program);
         spotters.warm(&dir).unwrap();
         let started = std::time::Instant::now();

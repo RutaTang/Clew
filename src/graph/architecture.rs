@@ -56,7 +56,7 @@ pub enum Kind {
 /// The families the kinds are coloured by: what runs, what is seen, what
 /// does the work, what holds the data, what helps, and what is around it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tier {
+pub enum KindTier {
     Entry,
     Interface,
     Logic,
@@ -100,31 +100,33 @@ impl Kind {
         }
     }
 
-    pub fn tier(self) -> Tier {
+    pub fn tier(self) -> KindTier {
         match self {
             Kind::App
             | Kind::WebApp
             | Kind::MobileApp
             | Kind::DesktopApp
             | Kind::Server
-            | Kind::Cli => Tier::Entry,
-            Kind::Ui | Kind::Pages | Kind::Styles | Kind::Hooks => Tier::Interface,
-            Kind::Library | Kind::Api | Kind::State | Kind::Services | Kind::Core => Tier::Logic,
-            Kind::Data | Kind::Models | Kind::Types => Tier::Data,
-            Kind::Macros | Kind::Utilities | Kind::Config | Kind::Assets => Tier::Support,
+            | Kind::Cli => KindTier::Entry,
+            Kind::Ui | Kind::Pages | Kind::Styles | Kind::Hooks => KindTier::Interface,
+            Kind::Library | Kind::Api | Kind::State | Kind::Services | Kind::Core => {
+                KindTier::Logic
+            }
+            Kind::Data | Kind::Models | Kind::Types => KindTier::Data,
+            Kind::Macros | Kind::Utilities | Kind::Config | Kind::Assets => KindTier::Support,
             Kind::Tests
             | Kind::Examples
             | Kind::Benchmarks
             | Kind::Docs
             | Kind::Tooling
-            | Kind::Vendored => Tier::Around,
+            | Kind::Vendored => KindTier::Around,
         }
     }
 
     /// Whether it is around the project rather than part of what it does:
     /// drawn apart, below the rest.
     pub fn is_around(self) -> bool {
-        self.tier() == Tier::Around
+        self.tier() == KindTier::Around
     }
 }
 
@@ -170,13 +172,22 @@ pub struct Component {
 }
 
 /// `from` uses `to`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Link {
     pub from: usize,
     pub to: usize,
     /// How many of `from`'s imports are of `to`'s files (0: its manifest
     /// says it depends on it, and no import was resolved to it).
     pub imports: usize,
+    /// Its manifest names `to` only among the dependencies of its tests
+    /// and examples.
+    pub dev_only: bool,
+    /// What of `to` `from`'s code calls, the most called first, at most
+    /// [`LINK_CALLS`] ([`name_calls`]): empty until the project's calls are
+    /// known.
+    pub calls: Vec<String>,
+    /// How many of `to`'s functions `from`'s code calls, all told.
+    pub called: usize,
 }
 
 /// How the components were found.
@@ -251,7 +262,7 @@ const PLUMBING: &[&str] = &[
 ];
 
 /// The most components drawn: past it, the smallest are drawn as one.
-pub const MAX_COMPONENTS: usize = 14;
+pub const MAX_COMPONENTS: usize = 32;
 /// The most parts a component lists.
 pub const MAX_PARTS: usize = 6;
 /// The most manifests read: a monorepo of a thousand packages is drawn by
@@ -464,7 +475,8 @@ fn readme_about(text: &str) -> Option<String> {
 /// The value of `key = "…"` in a TOML table's lines (the first).
 fn toml_string(text: &str, table: &str, key: &str) -> Option<String> {
     let mut in_table = table.is_empty();
-    for line in text.lines() {
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
         let t = line.trim();
         if t.starts_with('[') {
             in_table = t.trim_start_matches('[').trim_end_matches(']').trim() == table;
@@ -480,6 +492,26 @@ fn toml_string(text: &str, table: &str, key: &str) -> Option<String> {
             continue;
         }
         let v = v.trim();
+        // A string over lines (`"""` or `'''`), its line breaks as spaces
+        // and a basic one's `\` at a line's end joining it to the next.
+        for fence in ["\"\"\"", "'''"] {
+            let Some(rest) = v.strip_prefix(fence) else {
+                continue;
+            };
+            let mut said = String::new();
+            let mut part = rest;
+            loop {
+                if let Some((before, _)) = part.split_once(fence) {
+                    said.push_str(before);
+                    break;
+                }
+                said.push_str(part.trim_end_matches('\\'));
+                said.push(' ');
+                part = lines.next()?.trim();
+            }
+            let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+            return (!said.is_empty()).then_some(said);
+        }
         let quote = v.chars().next().filter(|c| *c == '"' || *c == '\'')?;
         return v[1..].split(quote).next().map(str::to_string);
     }
@@ -1393,7 +1425,7 @@ fn by_packages(
                 .unwrap_or_default();
             folder_kind(&last, None)
                 .or_else(|| folder_kind(base(dir), None))
-                .filter(|k| !k.is_around() && k.tier() != Tier::Entry)
+                .filter(|k| !k.is_around() && k.tier() != KindTier::Entry)
         };
         let kind = around.or(match manifest.kind {
             Some(Kind::Library) | None => named().or(manifest.kind),
@@ -1499,6 +1531,7 @@ fn by_packages(
         .map(|(_, c)| c)
         .chain(extra)
         .collect();
+    drop_shared_abouts(&mut components);
     cap(&mut components);
     Architecture {
         components,
@@ -1528,6 +1561,22 @@ fn first_around_dir(rel: &str) -> String {
     parent(rel).to_string()
 }
 
+/// No description that several parts share: one copied into each part's
+/// README (the project's own blurb) says nothing of any of them.
+fn drop_shared_abouts(components: &mut [Component]) {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for c in components.iter() {
+        if let Some(a) = &c.about {
+            *seen.entry(a.clone()).or_default() += 1;
+        }
+    }
+    for c in components.iter_mut() {
+        if c.about.as_ref().is_some_and(|a| seen[a] > 1) {
+            c.about = None;
+        }
+    }
+}
+
 /// At most [`MAX_COMPONENTS`]: the smallest of the project's own parts
 /// past it drawn as one, "Other".
 fn cap(components: &mut Vec<Component>) {
@@ -1535,10 +1584,11 @@ fn cap(components: &mut Vec<Component>) {
         return;
     }
     let mut order: Vec<usize> = (0..components.len()).collect();
-    // Around-the-project parts go first, then the smallest.
+    // The smallest of the project's own parts go first; what is around
+    // the code keeps its row at the foot.
     order.sort_by_key(|&i| {
         let c = &components[i];
-        (!c.kind.is_some_and(|k| k.is_around()), c.files)
+        (c.kind.is_some_and(|k| k.is_around()), c.files)
     });
     let spill = components.len() - (MAX_COMPONENTS - 1);
     let gone: HashSet<usize> = order.into_iter().take(spill).collect();
@@ -1661,7 +1711,7 @@ fn by_folders(
         let kind = if program {
             manifest
                 .and_then(|m| m.kind)
-                .filter(|k| k.tier() == Tier::Entry)
+                .filter(|k| k.tier() == KindTier::Entry)
                 .or(Some(Kind::App))
         } else if configs * 2 >= root_files.len() {
             Some(Kind::Config)
@@ -1725,6 +1775,7 @@ fn by_folders(
             });
         }
     }
+    drop_shared_abouts(&mut components);
     cap(&mut components);
     Architecture {
         components,
@@ -1869,33 +1920,87 @@ pub fn is_other(c: &Component) -> bool {
 /// What the component of the rest is called (translated where drawn).
 pub const OTHER: &str = tr_noop!("Other");
 
-/// The links between the components: each import of one's file by
-/// another's, counted; and, between packages, each dependency a manifest
-/// names on another of the project's packages, though no import of it
-/// was resolved. And what each is built on.
-fn link(inputs: &Inputs<'_>, arch: &mut Architecture, packages: &BTreeMap<String, Manifest>) {
+/// What each component holds of the files, where it holds less than all
+/// under its folder: a component of a folder's own files (the root's,
+/// `src/`'s, beside its areas) holds just those, not the areas under it.
+fn root_files(arch: &Architecture, files: &[&str]) -> Vec<Option<HashSet<String>>> {
     let comps = &arch.components;
-    // A component of a folder's own files (the root's, `src/`'s, beside
-    // its areas) holds just those, not the areas under it.
-    let root_files_of: Vec<Option<HashSet<String>>> = comps
+    comps
         .iter()
         .map(|c| {
             let areas_under = comps
                 .iter()
                 .any(|o| o.rel != c.rel && within(&o.rel, &c.rel));
             (arch.basis == Basis::Folders && areas_under).then(|| {
-                inputs
-                    .files
+                files
                     .iter()
                     .filter(|f| parent(f) == c.rel)
                     .map(|f| f.to_string())
                     .collect()
             })
         })
-        .collect();
+        .collect()
+}
+
+/// Each link's calls, from the project's: `calls` are (caller's file,
+/// callee's file, callee as named), each call once; a link's are what of
+/// the part it uses its code calls, the most called first, at most
+/// [`LINK_CALLS`] of them.
+pub fn name_calls(arch: &mut Architecture, files: &[&str], calls: &[(String, String, String)]) {
+    let root_files_of = root_files(arch, files);
+    let mut holder_of: HashMap<&str, Option<usize>> = HashMap::new();
+    let mut counts: HashMap<(usize, usize), HashMap<&str, usize>> = HashMap::new();
+    let linked: HashSet<(usize, usize)> = arch.links.iter().map(|l| (l.from, l.to)).collect();
+    for (caller, callee, name) in calls {
+        let a = *holder_of
+            .entry(caller.as_str())
+            .or_insert_with(|| holder(&arch.components, caller, &root_files_of));
+        let b = *holder_of
+            .entry(callee.as_str())
+            .or_insert_with(|| holder(&arch.components, callee, &root_files_of));
+        if let (Some(a), Some(b)) = (a, b)
+            && a != b
+            && linked.contains(&(a, b))
+        {
+            *counts
+                .entry((a, b))
+                .or_default()
+                .entry(name.as_str())
+                .or_default() += 1;
+        }
+    }
+    for link in &mut arch.links {
+        let Some(names) = counts.get(&(link.from, link.to)) else {
+            link.calls.clear();
+            link.called = 0;
+            continue;
+        };
+        link.called = names.len();
+        let mut names: Vec<(&str, usize)> = names.iter().map(|(n, c)| (*n, *c)).collect();
+        names.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        link.calls = names
+            .into_iter()
+            .take(LINK_CALLS)
+            .map(|(n, _)| n.to_string())
+            .collect();
+    }
+}
+
+/// The most of a link's calls it keeps.
+pub const LINK_CALLS: usize = 8;
+
+/// The links between the components: each import of one's file by
+/// another's, counted; and, between packages, each dependency a manifest
+/// names on another of the project's packages, though no import of it
+/// was resolved. And what each is built on.
+fn link(inputs: &Inputs<'_>, arch: &mut Architecture, packages: &BTreeMap<String, Manifest>) {
+    let comps = &arch.components;
+    let root_files_of = root_files(arch, &inputs.files);
     let mut holder_of: HashMap<&str, Option<usize>> = HashMap::new();
     let held = |rel: &'_ str| -> Option<usize> { holder(comps, rel, &root_files_of) };
     let mut counts: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    // Named by a manifest only among its tests' dependencies.
+    let mut dev_only: HashSet<(usize, usize)> = HashSet::new();
     // What a tool's configuration imports (`eslint.config.ts` its shared
     // rules) is the tool's, not the part's: no link.
     for (from, to) in inputs
@@ -1924,18 +2029,33 @@ fn link(inputs: &Inputs<'_>, arch: &mut Architecture, packages: &BTreeMap<String
             let Some(manifest) = packages.get(&c.rel) else {
                 continue;
             };
-            for dep in manifest.deps.iter().chain(&manifest.dev_deps) {
+            for (dep, dev) in manifest
+                .deps
+                .iter()
+                .map(|d| (d, false))
+                .chain(manifest.dev_deps.iter().map(|d| (d, true)))
+            {
                 if let Some(&j) = by_name.get(dep)
                     && j != i
                 {
                     counts.entry((i, j)).or_default();
+                    if dev && !manifest.deps.contains(dep) {
+                        dev_only.insert((i, j));
+                    }
                 }
             }
         }
     }
     arch.links = counts
         .into_iter()
-        .map(|((from, to), imports)| Link { from, to, imports })
+        .map(|((from, to), imports)| Link {
+            from,
+            to,
+            imports,
+            dev_only: dev_only.contains(&(from, to)),
+            calls: Vec::new(),
+            called: 0,
+        })
         .collect();
 
     // What each is built on: the libraries its files import most — those
@@ -2008,174 +2128,153 @@ fn link(inputs: &Inputs<'_>, arch: &mut Architecture, packages: &BTreeMap<String
     }
 }
 
-/// The rows the diagram is drawn in, top to bottom: each component in the
-/// row below every one that uses it — what runs at the top, what
-/// everything rests on at the bottom — components that use one another
-/// in a circle side by side; and what is around the project (its tests,
-/// examples, docs) in a row of its own at the foot.
-pub fn layers(arch: &Architecture) -> Vec<Vec<usize>> {
-    let n = arch.components.len();
-    let around: Vec<bool> = arch
-        .components
-        .iter()
-        .map(|c| c.kind.is_some_and(Kind::is_around))
-        .collect();
-    // The links that place them: a circle of imports broken where it is
-    // weakest — the import made least — until none is left but between
-    // parts that import one another as much; those share a row.
-    let mut kept: Vec<&Link> = arch
-        .links
-        .iter()
-        .filter(|l| !around[l.from] && !around[l.to] && l.from != l.to)
-        .collect();
-    loop {
-        let mut uses: Vec<Vec<usize>> = vec![Vec::new(); n];
-        for l in &kept {
-            uses[l.from].push(l.to);
-        }
-        let mut comp_of = vec![0; n];
-        for (k, members) in sccs(&uses).iter().enumerate() {
-            for &m in members {
-                comp_of[m] = k;
-            }
-        }
-        let inside = |l: &Link| comp_of[l.from] == comp_of[l.to];
-        let circling: Vec<usize> = kept
-            .iter()
-            .filter(|l| inside(l))
-            .map(|l| l.imports)
-            .collect();
-        let (Some(&weakest), Some(&strongest)) = (circling.iter().min(), circling.iter().max())
-        else {
-            break;
-        };
-        if weakest == strongest {
-            break;
-        }
-        kept.retain(|l| !(inside(l) && l.imports == weakest));
-    }
-    let mut uses: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for l in &kept {
-        uses[l.from].push(l.to);
-    }
-    // Strongly connected components (Tarjan), so a cycle is one node.
-    let scc = sccs(&uses);
-    let mut comp_of = vec![0; n];
-    for (k, members) in scc.iter().enumerate() {
-        for &m in members {
-            comp_of[m] = k;
-        }
-    }
-    // Depth: the longest chain of users above each.
-    let k = scc.len();
-    let mut cuses: Vec<HashSet<usize>> = vec![HashSet::new(); k];
-    for (a, targets) in uses.iter().enumerate() {
-        for &b in targets {
-            if comp_of[a] != comp_of[b] {
-                cuses[comp_of[a]].insert(comp_of[b]);
-            }
-        }
-    }
-    let mut depth = vec![0usize; k];
-    // Tarjan returns components in reverse topological order (a component
-    // after those it uses), so users come last: walk it backwards.
-    for c in (0..k).rev() {
-        for &d in &cuses[c] {
-            depth[d] = depth[d].max(depth[c] + 1);
-        }
-    }
-    // One that uses none and none uses rests on nothing: at the bottom,
-    // with the foundations, not over the apps at the top.
-    let linked: Vec<bool> = (0..n)
-        .map(|i| kept.iter().any(|l| l.from == i || l.to == i))
-        .collect();
-    let deepest = (0..n)
-        .filter(|&i| !around[i] && linked[i])
-        .map(|i| depth[comp_of[i]])
-        .max()
-        .unwrap_or(0);
-    let mut rows: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    let mut foot: Vec<usize> = Vec::new();
-    for i in 0..n {
-        if around[i] {
-            foot.push(i);
-        } else if !linked[i] {
-            rows.entry(deepest).or_default().push(i);
-        } else {
-            rows.entry(depth[comp_of[i]]).or_default().push(i);
-        }
-    }
-    let mut rows: Vec<Vec<usize>> = rows.into_values().collect();
-    for row in &mut rows {
-        // The largest first, so a row reads from its main part.
-        row.sort_by(|&a, &b| {
-            let (ca, cb) = (&arch.components[a], &arch.components[b]);
-            cb.files.cmp(&ca.files).then(ca.name.cmp(&cb.name))
-        });
-    }
-    if !foot.is_empty() {
-        foot.sort_by(|&a, &b| arch.components[b].files.cmp(&arch.components[a].files));
-        rows.push(foot);
-    }
-    rows
+/// What a component is to the rest of the project, as the diagram draws
+/// it: what runs or what apps use (an app, a facade), what the project
+/// does (its features), what everything rests on (its core, data, macros
+/// and helpers), and what is around the code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Role {
+    /// A program: what runs.
+    App,
+    /// The package apps depend on, which brings the rest in: `salvo`,
+    /// using every feature crate of its workspace.
+    Facade,
+    /// What the project does: most of its parts.
+    Feature,
+    /// What most of the rest is built on.
+    Core,
+    /// Its data: models, types, schemas.
+    Data,
+    /// Code that writes code.
+    Macros,
+    /// Helpers the foundation uses: utilities, config, shared bits.
+    Support,
+    /// Tests, examples, benchmarks, docs, tooling.
+    Around,
+    /// The rest, past what one diagram shows.
+    Other,
 }
 
-/// Tarjan's strongly connected components of the graph `edges`: each a
-/// list of nodes, in reverse topological order.
-fn sccs(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
-    struct State<'a> {
-        edges: &'a [Vec<usize>],
-        index: Vec<Option<usize>>,
-        low: Vec<usize>,
-        on: Vec<bool>,
-        stack: Vec<usize>,
-        next: usize,
-        out: Vec<Vec<usize>>,
+/// The rows of the diagram, top to bottom: what runs, what it does, what
+/// that rests on, and what is around the code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Tier {
+    Top,
+    Middle,
+    Bottom,
+    Foot,
+}
+
+impl Role {
+    /// Its name, in English (translated where it is drawn).
+    pub fn label(self) -> &'static str {
+        match self {
+            Role::App => tr_noop!("App"),
+            Role::Facade => tr_noop!("Facade"),
+            Role::Feature => tr_noop!("Feature"),
+            Role::Core => tr_noop!("Core"),
+            Role::Data => tr_noop!("Data"),
+            Role::Macros => tr_noop!("Macros"),
+            Role::Support => tr_noop!("Support"),
+            Role::Around => tr_noop!("Miscellaneous"),
+            Role::Other => OTHER,
+        }
     }
-    fn visit(s: &mut State<'_>, v: usize) {
-        s.index[v] = Some(s.next);
-        s.low[v] = s.next;
-        s.next += 1;
-        s.stack.push(v);
-        s.on[v] = true;
-        for &w in &s.edges[v] {
-            match s.index[w] {
-                None => {
-                    visit(s, w);
-                    s.low[v] = s.low[v].min(s.low[w]);
-                }
-                Some(iw) if s.on[w] => s.low[v] = s.low[v].min(iw),
-                _ => {}
+
+    /// Its name as a model reads it in a prompt.
+    pub fn word(self) -> &'static str {
+        match self {
+            Role::App => "app",
+            Role::Facade => "facade: what apps depend on",
+            Role::Feature => "feature",
+            Role::Core => "core: what the rest is built on",
+            Role::Data => "data",
+            Role::Macros => "macros",
+            Role::Support => "support",
+            Role::Around => "around the code",
+            Role::Other => "other",
+        }
+    }
+
+    /// The row it is drawn in.
+    pub fn tier(self) -> Tier {
+        match self {
+            Role::App | Role::Facade => Tier::Top,
+            Role::Feature | Role::Other => Tier::Middle,
+            Role::Core | Role::Data | Role::Macros | Role::Support => Tier::Bottom,
+            Role::Around => Tier::Foot,
+        }
+    }
+}
+
+/// Each component's [`Role`], from what it is and how the others use it:
+/// one most of the rest use is the core; a library no other uses that uses
+/// most of the rest is the facade apps depend on; one only the core and
+/// the macros use, using none, supports them.
+pub fn roles(arch: &Architecture) -> Vec<Role> {
+    let comps = &arch.components;
+    let n = comps.len();
+    let mut role: Vec<Role> = comps
+        .iter()
+        .map(|c| {
+            if is_other(c) {
+                return Role::Other;
             }
-        }
-        if Some(s.low[v]) == s.index[v] {
-            let mut comp = Vec::new();
-            while let Some(w) = s.stack.pop() {
-                s.on[w] = false;
-                comp.push(w);
-                if w == v {
-                    break;
-                }
+            match c.kind {
+                Some(k) if k.is_around() => Role::Around,
+                Some(Kind::Macros) => Role::Macros,
+                Some(Kind::Core) => Role::Core,
+                Some(k) if k.tier() == KindTier::Entry => Role::App,
+                Some(k) if k.tier() == KindTier::Data => Role::Data,
+                Some(k) if k.tier() == KindTier::Support => Role::Support,
+                _ => Role::Feature,
             }
-            s.out.push(comp);
+        })
+        .collect();
+    let code = |i: usize, role: &[Role]| !matches!(role[i], Role::Around | Role::Other);
+    // Who uses whom, among the project's own code.
+    let mut users: Vec<HashSet<usize>> = vec![HashSet::new(); n];
+    let mut uses: Vec<HashSet<usize>> = vec![HashSet::new(); n];
+    for l in &arch.links {
+        if l.from != l.to && l.from < n && l.to < n && code(l.from, &role) && code(l.to, &role) {
+            users[l.to].insert(l.from);
+            uses[l.from].insert(l.to);
         }
     }
-    let n = edges.len();
-    let mut s = State {
-        edges,
-        index: vec![None; n],
-        low: vec![0; n],
-        on: vec![false; n],
-        stack: Vec::new(),
-        next: 0,
-        out: Vec::new(),
-    };
-    for v in 0..n {
-        if s.index[v].is_none() {
-            visit(&mut s, v);
+    // The parts a core or a facade is weighed against: the code, its
+    // macros aside.
+    let peers = (0..n)
+        .filter(|&i| code(i, &role) && role[i] != Role::Macros)
+        .count();
+    let most = (peers.saturating_sub(1)).div_ceil(2).max(2);
+    for i in 0..n {
+        if role[i] == Role::Feature && peers >= 3 && users[i].len() >= most {
+            role[i] = Role::Core;
         }
     }
-    s.out
+    // A facade is what apps use: the parts it gathers may use it back (in
+    // their tests and examples), and so may macros (in theirs).
+    for i in 0..n {
+        let others = users[i]
+            .iter()
+            .filter(|&&u| !uses[i].contains(&u) && !matches!(role[u], Role::App | Role::Macros))
+            .count();
+        if role[i] == Role::Feature && peers >= 4 && others <= 1 && uses[i].len() >= most.max(3) {
+            role[i] = Role::Facade;
+        }
+    }
+    for i in 0..n {
+        if role[i] == Role::Feature
+            && uses[i].iter().all(|&u| role[u] == Role::Macros)
+            && !users[i].is_empty()
+            && users[i]
+                .iter()
+                .all(|&u| matches!(role[u], Role::Core | Role::Macros))
+        {
+            role[i] = Role::Support;
+        }
+    }
+    role
 }
 
 #[cfg(test)]
@@ -2322,17 +2421,15 @@ mod tests {
             (Some(Kind::Examples), 3, 3)
         );
         assert_eq!(linked(&a, "examples", "acme-core"), Some(1));
-        // The app above its library, the library above the protocol, the
-        // examples at the foot.
-        let rows = layers(&a);
-        let row_of = |name: &str| {
-            rows.iter()
-                .position(|r| r.contains(&named(&a, name).0))
-                .unwrap()
-        };
-        assert!(row_of("acme") < row_of("acme-core"));
-        assert!(row_of("acme-core") < row_of("acme-proto"));
-        assert_eq!(row_of("examples"), rows.len() - 1);
+        // The app runs; its core is what it is built on; the protocol,
+        // which only the core uses, supports it; the examples are around
+        // the code.
+        let roles = roles(&a);
+        let role_of = |name: &str| roles[named(&a, name).0];
+        assert_eq!(role_of("acme"), Role::App);
+        assert_eq!(role_of("acme-core"), Role::Core);
+        assert_eq!(role_of("acme-proto"), Role::Support);
+        assert_eq!(role_of("examples"), Role::Around);
     }
 
     /// A project of one package: its source's folders, under `src/`, each
@@ -2394,16 +2491,12 @@ mod tests {
         assert_eq!(linked(&a, "pages", "components"), Some(1));
         assert_eq!(linked(&a, "hooks", "api"), Some(1));
         assert_eq!(linked(&a, "tests", "hooks"), Some(1));
-        let rows = layers(&a);
-        let row_of = |name: &str| {
-            rows.iter()
-                .position(|r| r.contains(&named(&a, name).0))
-                .unwrap()
-        };
-        assert!(row_of("src") < row_of("pages"));
-        assert!(row_of("pages") < row_of("hooks"));
-        assert!(row_of("hooks") < row_of("api"));
-        assert_eq!(row_of("tests"), rows.len() - 1);
+        let roles = roles(&a);
+        let role_of = |name: &str| roles[named(&a, name).0];
+        for feature in ["components", "pages", "hooks", "api"] {
+            assert_eq!(role_of(feature), Role::Feature, "{feature}");
+        }
+        assert_eq!(role_of("tests"), Role::Around);
     }
 
     /// Down through a Java project's folders to where its source divides.
@@ -2423,48 +2516,119 @@ mod tests {
         assert_eq!(named(&a, "data").1.kind, Some(Kind::Data));
     }
 
-    /// Components that use one another in a circle share a row.
+    /// A workspace of a framework: the crate apps depend on, using every
+    /// feature crate; the features, each using the core; the core; its
+    /// macros; and a helper only the macros use.
     #[test]
-    fn a_cycle_shares_a_row() {
-        let files = [("src/a/x.py", ""), ("src/b/y.py", ""), ("src/c/z.py", "")];
-        let a = arch(
-            &files,
-            &[
-                ("src/a/x.py", "src/b/y.py"),
-                ("src/b/y.py", "src/a/x.py"),
-                ("src/b/y.py", "src/c/z.py"),
-            ],
-            &[],
-        );
-        let rows = layers(&a);
-        assert_eq!(rows.len(), 2, "{rows:?}");
-        assert_eq!(rows[0].len(), 2);
+    fn a_framework_is_its_facade_features_and_foundation() {
+        let mut files = vec![
+            ("Cargo.toml".to_string(), "[workspace]\nmembers = [\"crates/*\"]\n".to_string()),
+            (
+                "crates/web/Cargo.toml".into(),
+                "[package]\nname = \"web\"\n[dependencies]\nweb-core = { path = \"../core\" }\nweb-cors = { path = \"../cors\" }\nweb-csrf = { path = \"../csrf\" }\nweb-cache = { path = \"../cache\" }\nweb-proxy = { path = \"../proxy\" }\n".into(),
+            ),
+            ("crates/web/src/lib.rs".into(), "pub use web_core::*;".into()),
+            (
+                "crates/core/Cargo.toml".into(),
+                "[package]\nname = \"web-core\"\n[dependencies]\nweb-macros = { path = \"../macros\" }\n".into(),
+            ),
+            ("crates/core/src/lib.rs".into(), "".into()),
+            (
+                "crates/macros/Cargo.toml".into(),
+                "[package]\nname = \"web-macros\"\n[lib]\nproc-macro = true\n[dependencies]\nweb-util = { path = \"../util\" }\n".into(),
+            ),
+            ("crates/macros/src/lib.rs".into(), "".into()),
+            ("crates/util/Cargo.toml".into(), "[package]\nname = \"web-util\"\n".into()),
+            ("crates/util/src/lib.rs".into(), "".into()),
+        ];
+        for f in ["cors", "csrf", "cache", "proxy"] {
+            // Two test themselves through the facade; each says what it
+            // is over lines, and has the project's blurb for a README.
+            let back = if f == "cors" || f == "csrf" {
+                "[dev-dependencies]\nweb = { path = \"../web\" }\n"
+            } else {
+                ""
+            };
+            files.push((
+                format!("crates/{f}/Cargo.toml"),
+                format!("[package]\nname = \"web-{f}\"\ndescription = \"\"\"\n{f} for the web,\\\n  served.\n\"\"\"\n[dependencies]\nweb-core = {{ path = \"../core\" }}\n{back}"),
+            ));
+            files.push((format!("crates/{f}/src/lib.rs"), String::new()));
+            files.push((
+                format!("crates/{f}/README.md"),
+                "# Web\n\nWeb is a framework for the web.\n".into(),
+            ));
+        }
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let a = arch(&files, &[], &[]);
+        let roles = roles(&a);
+        let role_of = |name: &str| roles[named(&a, name).0];
+        assert_eq!(role_of("web"), Role::Facade);
+        assert_eq!(role_of("web-core"), Role::Core);
+        assert_eq!(role_of("web-macros"), Role::Macros);
+        assert_eq!(role_of("web-util"), Role::Support);
+        for f in ["web-cors", "web-csrf", "web-cache", "web-proxy"] {
+            assert_eq!(role_of(f), Role::Feature, "{f}");
+        }
+        let cors = &a.components[named(&a, "web-cors").0];
+        assert_eq!(cors.about.as_deref(), Some("cors for the web, served."));
+        let cache = &a.components[named(&a, "web-cache").0];
+        assert_eq!(cache.about.as_deref(), Some("cache for the web, served."));
+        assert_eq!(Role::Facade.tier(), Tier::Top);
+        assert_eq!(Role::Feature.tier(), Tier::Middle);
+        assert_eq!(Role::Support.tier(), Tier::Bottom);
     }
 
-    /// A circle of imports is broken where it is weakest: the part that
-    /// imports the other most sits above it.
+    /// A link names what of the other its code calls, the most called
+    /// first; one a manifest names only for its tests says so.
     #[test]
-    fn a_circle_is_broken_where_it_is_weakest() {
-        let files = [("src/a/x.py", ""), ("src/b/y.py", ""), ("src/c/z.py", "")];
-        let a = arch(
-            &files,
-            &[
-                ("src/a/x.py", "src/b/y.py"),
-                ("src/a/x.py", "src/b/y.py"),
-                ("src/b/y.py", "src/a/x.py"),
-                ("src/b/y.py", "src/c/z.py"),
-            ],
-            &[],
+    fn a_link_says_what_it_calls_and_whether_only_tests_use_it() {
+        let files = [
+            ("Cargo.toml".to_string(), "[workspace]\nmembers = [\"crates/*\"]\n".to_string()),
+            (
+                "crates/app/Cargo.toml".into(),
+                "[package]\nname = \"app\"\n[dependencies]\nlib = { path = \"../lib\" }\n[dev-dependencies]\nkit = { path = \"../kit\" }\n".into(),
+            ),
+            ("crates/app/src/main.rs".into(), "fn main() {}".into()),
+            ("crates/lib/Cargo.toml".into(), "[package]\nname = \"lib\"\n".into()),
+            ("crates/lib/src/lib.rs".into(), "".into()),
+            ("crates/kit/Cargo.toml".into(), "[package]\nname = \"kit\"\n".into()),
+            ("crates/kit/src/lib.rs".into(), "".into()),
+        ];
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let mut a = arch(&files, &[], &[]);
+        let rels: Vec<&str> = files.iter().map(|(rel, _)| *rel).collect();
+        let call = |name: &str| {
+            (
+                "crates/app/src/main.rs".to_string(),
+                "crates/lib/src/lib.rs".to_string(),
+                name.to_string(),
+            )
+        };
+        name_calls(
+            &mut a,
+            &rels,
+            &[call("Lib::open"), call("Lib::read"), call("Lib::read")],
         );
-        let rows = layers(&a);
-        let row_of = |name: &str| {
-            rows.iter()
-                .position(|r| r.contains(&named(&a, name).0))
+        let link = |from: &str, to: &str| {
+            let (f, t) = (named(&a, from).0, named(&a, to).0);
+            a.links
+                .iter()
+                .find(|l| l.from == f && l.to == t)
+                .cloned()
                 .unwrap()
         };
-        assert!(row_of("a") < row_of("b"), "{rows:?}");
-        assert!(row_of("b") < row_of("c"), "{rows:?}");
-        assert!(linked(&a, "b", "a").is_some(), "drawn all the same");
+        let lib = link("app", "lib");
+        assert_eq!(lib.calls, vec!["Lib::read", "Lib::open"]);
+        assert_eq!((lib.called, lib.dev_only), (2, false));
+        let kit = link("app", "kit");
+        assert!(kit.dev_only && kit.calls.is_empty());
     }
 
     #[test]

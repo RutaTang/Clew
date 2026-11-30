@@ -153,7 +153,7 @@ fn the_overview_shows_its_architecture_before_any_prose() {
         indexed: index::build_indexed(&root, files),
     }));
     settle_imports(&mut app, indexed);
-    assert!(app.proj.overview.markdown.is_none(), "no prose written");
+    assert!(app.proj.overview.content.is_none(), "no prose written");
     assert!(app.proj.overview.showing, "the page a project opens on");
     let arch = app
         .proj
@@ -231,5 +231,5 @@ fn probe_a_projects_architecture() {
             arch.components[l.from].name, arch.components[l.to].name, l.imports
         );
     }
-    eprintln!("rows: {:?}", crate::architecture::layers(&arch));
+    eprintln!("roles: {:?}", crate::architecture::roles(&arch));
 }
