@@ -1156,20 +1156,19 @@ pub(crate) fn stats_home(app: &App) -> Element<'_, Message> {
             .color(theme::fg_muted())
             .width(Length::Fixed(w))
     };
-    // Counts set right, as a table's numbers are: their digits in
-    // columns, the larger read as larger at a glance.
-    let right = iced::alignment::Horizontal::Right;
-    let num = |s: String, w: f32, color: iced::Color| cell(s, w, color).align_x(right);
-    let head_num = |s: &'static str, w: f32| head(s, w).align_x(right);
+    // Every column set left, its name over its cells, the counts as the
+    // names are: one edge down the table for each; and each count's column
+    // as wide as the next, evenly apart.
+    const COUNT_W: f32 = 96.0;
     let table_header = row![
         // Match the color swatch's width so headers line up with the cells below.
         space().width(10),
         head(tr!("programming language\u{4}Language"), LANG_COL_W),
-        head_num(tr!("Files"), 70.0),
-        head_num(tr!("Code"), 90.0),
-        head_num(tr!("Comments"), 90.0),
-        head_num(tr!("Blanks"), 80.0),
-        head_num(tr!("Percentage"), 90.0),
+        head(tr!("Files"), COUNT_W),
+        head(tr!("Code"), COUNT_W),
+        head(tr!("Comments"), COUNT_W),
+        head(tr!("Blanks"), COUNT_W),
+        head(tr!("Percentage"), COUNT_W),
     ]
     .spacing(8)
     .align_y(iced::Center);
@@ -1187,11 +1186,11 @@ pub(crate) fn stats_home(app: &App) -> Element<'_, Message> {
                     theme::fg(),
                 )
                 .wrapping(Wrapping::None),
-                num(fmt_thousands(l.files), 70.0, theme::fg_muted()),
-                num(fmt_thousands(l.code), 90.0, theme::fg()),
-                num(fmt_thousands(l.comments), 90.0, theme::fg_muted()),
-                num(fmt_thousands(l.blanks), 80.0, theme::fg_muted()),
-                num(share_label(share), 90.0, theme::dim()),
+                cell(fmt_thousands(l.files), COUNT_W, theme::fg_muted()),
+                cell(fmt_thousands(l.code), COUNT_W, theme::fg()),
+                cell(fmt_thousands(l.comments), COUNT_W, theme::fg_muted()),
+                cell(fmt_thousands(l.blanks), COUNT_W, theme::fg_muted()),
+                cell(share_label(share), COUNT_W, theme::dim()),
             ]
             .spacing(8)
             .align_y(iced::Center),
@@ -1205,7 +1204,7 @@ pub(crate) fn stats_home(app: &App) -> Element<'_, Message> {
     // cells inside their padding.
     let files_header = row![
         space().width(Fill),
-        head_num(tr!("Lines"), 80.0),
+        head(tr!("Lines"), 80.0),
         // Apart from the count beside it, as the table's columns are.
         space().width(8),
         head(tr!("programming language\u{4}Language"), 90.0),
@@ -1231,8 +1230,7 @@ pub(crate) fn stats_home(app: &App) -> Element<'_, Message> {
             text(fmt_thousands(f.lines))
                 .size(ts::BODY)
                 .color(theme::fg_muted())
-                .width(Length::Fixed(80.0))
-                .align_x(right),
+                .width(Length::Fixed(80.0)),
             space().width(8),
             text(f.lang.clone())
                 .size(ts::SMALL)
