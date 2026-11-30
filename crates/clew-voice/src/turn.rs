@@ -472,12 +472,10 @@ mod tests {
     /// folder of its own, and where a model would be.
     #[cfg(unix)]
     fn stand_in(tag: &str, script: &str) -> (Scratch, PathBuf, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("clew-turn-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let program = dir.join("clew-speak");
-        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testexec::write_stand_in(&program, &format!("#!/bin/sh\n{script}\n"));
         let model = dir.join("model.onnx");
         (Scratch(dir), program, model)
     }
