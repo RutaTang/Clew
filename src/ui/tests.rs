@@ -5626,7 +5626,7 @@ fn the_walkthrough_player_stops_at_its_ends_and_closes() {
     let sent = |app: &App, n: usize, label: &str| {
         let tour = tour(n);
         click(
-            sim_elem(super::sidebar::walk_narration(app, &tour, 240.0)),
+            sim_elem(super::sidebar::walk_narration(app, &tour, 320.0, 240.0)),
             label,
         )
     };
@@ -5640,7 +5640,7 @@ fn the_walkthrough_player_stops_at_its_ends_and_closes() {
     assert!(!sent(&app, 2, "›").iter().any(|m| stepped(m, 1)));
     let tour = tour(1);
     let closed = click_right_of(
-        || sim_elem(super::sidebar::walk_narration(&app, &tour, 240.0)),
+        || sim_elem(super::sidebar::walk_narration(&app, &tour, 320.0, 240.0)),
         "›",
         |m| matches!(m, Message::Walk(WalkMsg::Back)),
     );
@@ -6257,7 +6257,7 @@ fn reading_panels_are_drawn_fresh_for_what_they_show() {
     };
     let at = |app: &mut App, n| {
         app.proj.walk.step = n;
-        keys_in(&super::sidebar::walk_narration(app, &tour, 240.0))
+        keys_in(&super::sidebar::walk_narration(app, &tour, 320.0, 240.0))
     };
     let first = at(&mut app, 0);
     assert_ne!(first, at(&mut app, 1));
