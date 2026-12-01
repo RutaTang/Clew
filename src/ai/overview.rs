@@ -340,10 +340,14 @@ types. Answer with ONE JSON object and nothing else, of this shape:\n\
 \"when\": null}]}]}]}\n\
 - what: 2 to 4 sentences of Markdown: what the project is and what it has. \
 Link a file as [name](relative/path) with the exact path given.\n\
-- why: 2 to 4 sentences: why it exists — the problem it solves and the idea \
-behind it — as its README and design documents say it. Never invent an intent \
-they do not state; where they say nothing, say plainly what the code makes \
-easy. why_from: the paths of the documents it came from (empty if none).\n\
+- why: 2 or 3 sentences on its purpose: why it was built, who it is for and \
+what it lets them do, the problem it solves for them. Say the purpose itself, \
+not what a document says (never \"The README presents…\" or \"It states…\"). \
+No features, protocols, options or API details here: those belong in what and \
+how. Take the purpose from its README and design documents where they give \
+one; where they give none, say plainly what it is for from what it is, \
+without claiming its authors said so. why_from: the paths of the documents \
+it came from (empty if none).\n\
 - how: one short paragraph on how it works when it runs (for a library, how \
 it is used), then 2 to 4 Markdown bullets, each a key idea: a type or \
 function in `code` and what it is.\n\
