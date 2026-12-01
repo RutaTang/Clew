@@ -4011,6 +4011,7 @@ fn overview_app() -> App {
         language: Some("rust"),
         files: 3,
         about: None,
+        detail: None,
         parts: Vec::new(),
         more_parts: 0,
         entry: Some(format!("{name}/main.rs")),

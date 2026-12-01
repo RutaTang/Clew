@@ -159,6 +159,9 @@ pub struct Component {
     /// What it is for, in a sentence: its manifest's description, its
     /// README's, its module doc's, or the AI's summary of its folder.
     pub about: Option<String>,
+    /// All of what `about` was cut from, where it was cut: what a card's
+    /// tip says.
+    pub detail: Option<String>,
     /// Its largest parts, in order, and how many more there are.
     pub parts: Vec<Part>,
     pub more_parts: usize,
@@ -321,6 +324,28 @@ fn within(rel: &str, dir: &str) -> bool {
         || (rel.starts_with(dir) && rel.as_bytes().get(dir.len()) == Some(&b'/'))
 }
 
+/// `text` as one plain line, its runs of white space one space: `None`
+/// where it says nothing.
+fn whole(text: &str) -> Option<String> {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!text.is_empty()).then_some(text)
+}
+
+/// Each part's description as its card says it, a sentence
+/// ([`first_sentence`]), and all of it kept for its tip where that cut it.
+fn settle_abouts(components: &mut [Component]) {
+    for c in components.iter_mut() {
+        let Some(all) = c.about.take() else {
+            continue;
+        };
+        c.about = first_sentence(&all, ABOUT_MAX);
+        c.detail = (c.about.as_deref() != Some(all.as_str())).then_some(all);
+    }
+}
+
+/// The most a part's description says on its card, in characters.
+const ABOUT_MAX: usize = 160;
+
 /// The first sentence of `text`, plain, as one line of at most `max`
 /// characters (cut at a word, with an ellipsis) — the next with it when it
 /// is too short to say much ("Your IDE is where you write code.").
@@ -469,7 +494,7 @@ fn readme_about(text: &str) -> Option<String> {
             _ => {}
         }
     }
-    first_sentence(&words, 160)
+    whole(&words)
 }
 
 /// The value of `key = "…"` in a TOML table's lines (the first).
@@ -1261,7 +1286,7 @@ fn folder_about(
     sources: &[(&str, &'static str)],
 ) -> Option<String> {
     if let Some(summary) = inputs.summaries.get(dir) {
-        return first_sentence(summary, 160);
+        return whole(summary);
     }
     let join = |name: &str| {
         if dir.is_empty() {
@@ -1378,7 +1403,7 @@ fn module_doc(rel: &str, text: &str) -> Option<String> {
         .replace(['`', '#'], "")
         .replace("[", "")
         .replace("]", "");
-    first_sentence(&text, 160)
+    whole(&text)
 }
 
 /// The architecture of a project of several packages: each a component.
@@ -1446,7 +1471,7 @@ fn by_packages(
             about: manifest
                 .about
                 .as_deref()
-                .and_then(|a| first_sentence(a, 160))
+                .and_then(whole)
                 .or_else(|| folder_about(inputs, dir, &own))
                 // A crate's doc is in `src/lib.rs`.
                 .or_else(|| {
@@ -1454,6 +1479,7 @@ fn by_packages(
                         .then(|| folder_about(inputs, &source, &own))
                         .flatten()
                 }),
+            detail: None,
             parts,
             more_parts,
             entry: entry_of(&source, &own, &inputs.mains)
@@ -1516,6 +1542,7 @@ fn by_packages(
             language,
             files,
             about: None,
+            detail: None,
             parts,
             more_parts,
             entry: None,
@@ -1531,6 +1558,7 @@ fn by_packages(
         .map(|(_, c)| c)
         .chain(extra)
         .collect();
+    settle_abouts(&mut components);
     drop_shared_abouts(&mut components);
     cap(&mut components);
     Architecture {
@@ -1573,6 +1601,7 @@ fn drop_shared_abouts(components: &mut [Component]) {
     for c in components.iter_mut() {
         if c.about.as_ref().is_some_and(|a| seen[a] > 1) {
             c.about = None;
+            c.detail = None;
         }
     }
 }
@@ -1623,6 +1652,7 @@ fn cap(components: &mut Vec<Component>) {
         language: None,
         files,
         about: None,
+        detail: None,
         parts,
         more_parts,
         entry: None,
@@ -1671,6 +1701,7 @@ fn by_folders(
             language: lang,
             files: files.len(),
             about: folder_about(inputs, &area.rel, &files),
+            detail: None,
             parts,
             more_parts,
             // A Rust module's own file is beside its folder (`app.rs`).
@@ -1728,7 +1759,7 @@ fn by_folders(
                 files: root_files.len(),
                 about: manifest
                     .and_then(|m| m.about.as_deref())
-                    .and_then(|a| first_sentence(a, 160))
+                    .and_then(whole)
                     .or_else(|| {
                         if root.is_empty() {
                             (inputs.read)("README.md").and_then(|t| readme_about(&t))
@@ -1740,6 +1771,7 @@ fn by_folders(
                             })
                         }
                     }),
+                detail: None,
                 parts,
                 more_parts,
                 entry,
@@ -1767,6 +1799,7 @@ fn by_folders(
                 language: lang,
                 files: files.len(),
                 about: folder_about(inputs, &sib.rel, &files),
+                detail: None,
                 parts,
                 more_parts,
                 entry: entry_of(&sib.rel, &files, &inputs.mains),
@@ -1775,6 +1808,7 @@ fn by_folders(
             });
         }
     }
+    settle_abouts(&mut components);
     drop_shared_abouts(&mut components);
     cap(&mut components);
     Architecture {
@@ -2497,6 +2531,43 @@ mod tests {
             assert_eq!(role_of(feature), Role::Feature, "{feature}");
         }
         assert_eq!(role_of("tests"), Role::Around);
+    }
+
+    /// A part's description is a sentence on its card, and all of it is
+    /// kept for its tip; one that is a sentence keeps nothing more.
+    #[test]
+    fn a_description_cut_to_a_sentence_keeps_the_whole_for_its_tip() {
+        let files = [
+            ("Cargo.toml", "[workspace]\nmembers = [\"core\", \"cli\"]\n"),
+            (
+                "core/Cargo.toml",
+                "[package]\nname = \"core\"\ndescription = \"The parsing and analysis engine \
+                 behind every tool here.   It reads source files, builds their syntax trees \
+                 and answers questions about them.\"\n",
+            ),
+            ("core/src/lib.rs", ""),
+            (
+                "cli/Cargo.toml",
+                "[package]\nname = \"cli\"\ndescription = \"The command line.\"\n",
+            ),
+            ("cli/src/main.rs", "fn main() {}"),
+        ];
+        let a = arch(&files, &[], &[]);
+        let core = named(&a, "core").1;
+        assert_eq!(
+            core.about.as_deref(),
+            Some("The parsing and analysis engine behind every tool here.")
+        );
+        assert_eq!(
+            core.detail.as_deref(),
+            Some(
+                "The parsing and analysis engine behind every tool here. It reads source \
+                 files, builds their syntax trees and answers questions about them."
+            )
+        );
+        let cli = named(&a, "cli").1;
+        assert_eq!(cli.about.as_deref(), Some("The command line."));
+        assert_eq!(cli.detail, None, "nothing more to say");
     }
 
     /// Down through a Java project's folders to where its source divides.

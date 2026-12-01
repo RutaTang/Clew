@@ -2147,7 +2147,7 @@ fn tip(
                 } else {
                     tr!("Calls {names}", names = names)
                 };
-                let (wrapped, _) = wrap(&said, LINE, crate::fonts::UI, 380.0, 6);
+                let (wrapped, _) = wrap(&said, LINE, crate::fonts::UI, TIP_W, TIP_LINES);
                 lines.extend(wrapped.into_iter().map(|l| (l, false)));
             }
             if l.imports > 0 {
@@ -2183,10 +2183,13 @@ fn tip(
                 },
                 true,
             ));
-            if card.about_cut
-                && let Some(about) = &c.about
+            // All of what the card says in part: its description whole,
+            // every part it uses and is used by, what it is built on —
+            // the tip said again what the card cut, cut again.
+            if let Some(about) = c.detail.as_ref().or(c.about.as_ref())
+                && (card.about_cut || c.detail.is_some())
             {
-                let (wrapped, _) = wrap(about, LINE, crate::fonts::UI, 380.0, 6);
+                let (wrapped, _) = wrap(about, LINE, crate::fonts::UI, TIP_W, TIP_LINES);
                 lines.extend(wrapped.into_iter().map(|l| (l, false)));
             }
             let uses: Vec<usize> = arch
@@ -2201,14 +2204,18 @@ fn tip(
                 .filter(|l| l.to == i)
                 .map(|l| l.from)
                 .collect();
+            let mut said = |words: String| {
+                let (wrapped, _) = wrap(&words, LINE, crate::fonts::UI, TIP_W, TIP_LINES);
+                lines.extend(wrapped.into_iter().map(|l| (l, false)));
+            };
             if !uses.is_empty() {
-                lines.push((tr!("Uses {names}", names = names(uses)).to_string(), false));
+                said(tr!("Uses {names}", names = names(uses)).to_string());
             }
             if !used_by.is_empty() {
-                lines.push((
-                    tr!("Used by {names}", names = names(used_by)).to_string(),
-                    false,
-                ));
+                said(tr!("Used by {names}", names = names(used_by)).to_string());
+            }
+            if !c.built_on.is_empty() {
+                said(tr!("Built on {libraries}", libraries = c.built_on.join(", ")).to_string());
             }
         }
     }
@@ -2220,7 +2227,7 @@ fn tip(
             } else {
                 crate::fonts::UI
             };
-            (fit(&l, LINE, font, 400.0), head)
+            (fit(&l, LINE, font, TIP_W + 20.0), head)
         })
         .collect();
     let w = shown
@@ -2246,6 +2253,10 @@ fn tip(
     }
     Some((Rectangle::new(Point::new(x, y), Size::new(w, h)), shown))
 }
+
+/// How wide a tip's lines run, and the most lines one of its texts takes.
+const TIP_W: f32 = 420.0;
+const TIP_LINES: usize = 24;
 
 fn draw_tip(frame: &mut Frame, at: Rectangle, shown: &[(String, bool)]) {
     let (x, y) = (at.x, at.y);
@@ -2464,6 +2475,7 @@ mod tests {
             language: Some("rust"),
             files: 3,
             about: None,
+            detail: None,
             parts: Vec::new(),
             more_parts: 0,
             entry: Some(format!("{name}/main.rs")),
