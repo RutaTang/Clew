@@ -22625,6 +22625,122 @@ fn a_failed_stats_or_overview_cache_write_is_reported() {
     let _ = std::fs::remove_file(&blocker);
 }
 
+/// The regenerate menu: the architecture alone is read again with no model
+/// call; a part ticked alone is written alone and replaces that part, the
+/// rest kept, in the language the menu chose — which the next regeneration
+/// keeps unasked.
+#[test]
+fn the_regenerate_menu_rewrites_what_it_ticks_in_its_language() {
+    let mut app = scanned_app("regen-menu");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    app.proj.derived_dir = None;
+    app.proj.overview.showing = true;
+    app.proj.overview.content = Some(std::sync::Arc::new(crate::overview::Overview {
+        what: "Old what.".into(),
+        how: "Old how.".into(),
+        ..Default::default()
+    }));
+    // The architecture alone: read again, no model asked, the menu shut.
+    app.proj.overview.architecture = None;
+    app.proj.overview.regen.open = true;
+    app.proj.overview.regen.summary = false;
+    app.proj.overview.regen.walkthroughs = false;
+    let _ = app.update(Message::Overview(OverviewMsg::Regenerate));
+    assert!(!app.proj.overview.regen.open);
+    assert!(app.proj.overview.architecture.is_some(), "read again");
+    assert!(!app.proj.overview.generating, "no model asked");
+    assert_eq!(app.status, "Architecture regenerated");
+    // The walkthroughs alone, in French.
+    app.llm_available = true;
+    app.llm_config_cache = Some(Some(unreachable_llm()));
+    app.proj.explain.cache.insert(
+        explain::Node::File(root.join("src/lib.rs")),
+        explain::Cached {
+            summary: "Points.".into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    app.proj.overview.regen.walkthroughs = true;
+    let _ = app.update(Message::Overview(OverviewMsg::RegenLanguage(
+        "French".into(),
+    )));
+    assert_eq!(app.regen_language(), "French");
+    let _ = app.update(Message::Overview(OverviewMsg::Regenerate));
+    assert!(app.proj.overview.generating);
+    assert_eq!(
+        app.proj.overview.asked.parts,
+        crate::overview::Parts {
+            summary: false,
+            walkthroughs: true,
+        }
+    );
+    assert_eq!(app.proj.overview.asked.language.as_deref(), Some("French"));
+    app.proj.overview.awaiting_calls = false;
+    let _ = app.update(Message::Overview(OverviewMsg::Done {
+        stamp: app.stamp(),
+        seq: app.proj.overview.seq,
+        prompt_hash: 7,
+        result: Ok(r#"{"walkthroughs": [{"kind": "main", "title": "Un point", "stops": [
+            {"id": "a", "symbol": "origin", "file": "src/lib.rs", "title": "Il commence.", "next": [{"to": "b"}]},
+            {"id": "b", "symbol": "Point", "file": "src/lib.rs", "title": "Le point."}]}]}"#
+            .into()),
+    }));
+    let written = app.proj.overview.content.clone().expect("still written");
+    assert_eq!(written.what, "Old what.", "the summary kept");
+    assert_eq!(written.how, "Old how.");
+    assert_eq!(written.walkthroughs.len(), 1);
+    assert_eq!(written.walkthroughs[0].title, "Un point");
+    assert_eq!(written.language.as_deref(), Some("French"));
+    // Written again unasked — after an Explain All — all of it, in French.
+    let _ = app.update(Message::Overview(OverviewMsg::Generate));
+    assert_eq!(app.proj.overview.asked.parts, crate::overview::Parts::ALL);
+    assert_eq!(app.proj.overview.asked.language.as_deref(), Some("French"));
+}
+
+/// Generate asked for before the project was explained opens Explain All's
+/// sheet, and the overview is written as asked once that pass is done.
+#[test]
+fn an_overview_asked_for_before_explaining_waits_for_explain_all() {
+    let mut app = scanned_app("regen-after-explain");
+    app.llm_available = true;
+    app.llm_config_cache = Some(Some(unreachable_llm()));
+    assert!(app.proj.explain.cache.is_empty());
+    app.proj.overview.regen.summary = false;
+    let task = app.update(Message::Overview(OverviewMsg::Regenerate));
+    assert!(app.proj.overview.after_explain);
+    assert!(!app.proj.overview.generating);
+    assert_eq!(app.status, "Run Explain All first");
+    let sent = run_task(task);
+    assert!(
+        sent.iter()
+            .any(|m| matches!(m, Message::Project(ProjectMsg::SetupShow(_)))),
+        "{sent:?}"
+    );
+    // Asked for again by the pass's end: what the menu asked for, not all.
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    app.proj.explain.cache.insert(
+        explain::Node::File(root.join("src/lib.rs")),
+        explain::Cached {
+            summary: "Points.".into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    let _ = app.update(Message::Overview(OverviewMsg::Generate));
+    assert!(!app.proj.overview.after_explain);
+    assert!(app.proj.overview.generating);
+    assert_eq!(
+        app.proj.overview.asked.parts,
+        crate::overview::Parts {
+            summary: false,
+            walkthroughs: true,
+        }
+    );
+}
+
 /// D1-9: supersession is decided before any busy flag is touched. An older
 /// overview or semantic search landing after a newer one started must neither
 /// install its result nor clear the spinner the newer request owns.

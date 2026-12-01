@@ -1375,8 +1375,32 @@ fn text(frame: &mut Frame, content: String, at: Point, size: f32, font: iced::Fo
     });
 }
 
+/// Where a mark's words are: a group's name, a row's — none for the
+/// hairline between rows.
+fn words_of(mark: &Mark) -> Option<Rectangle> {
+    match mark {
+        Mark::Caption { at, text } => Some(Rectangle::new(
+            Point::new(at.x - 3.0, at.y - 8.0),
+            Size::new(
+                super::steady::width_of(text, SMALL, crate::fonts::UI_SEMIBOLD) + 9.0,
+                16.0,
+            ),
+        )),
+        Mark::Tier { y, name } => Some(Rectangle::new(
+            Point::new(-3.0, *y),
+            Size::new(
+                super::steady::width_of(name, LINE + 0.5, crate::fonts::UI_SEMIBOLD) + 6.0,
+                18.0,
+            ),
+        )),
+        Mark::Divider { .. } => None,
+    }
+}
+
 /// What the diagram says besides its cards: each row's name and what it
-/// is, each group's name, the hairline between rows.
+/// is, each group's name, the hairline between rows. Each name on the
+/// page's own ground, over the links' lines under it: a line ran through
+/// "State" as through no words at all.
 fn draw_marks(frame: &mut Frame, placed: &Placed) {
     let hairline = |frame: &mut Frame, from: Point, to: Point| {
         frame.stroke(
@@ -1387,6 +1411,12 @@ fn draw_marks(frame: &mut Frame, placed: &Placed) {
         );
     };
     for mark in &placed.marks {
+        if let Some(r) = words_of(mark) {
+            frame.fill(
+                &Shape::rounded_rectangle(r.position(), r.size(), 4.0.into()),
+                theme::bg(),
+            );
+        }
         match mark {
             Mark::Tier { y, name } => {
                 text(
@@ -1541,6 +1571,24 @@ fn bezier(c: &[Point; 4], t: f32) -> Point {
     )
 }
 
+/// The point on the curve `c` about `back` from its end, along it: where an
+/// arrow's head, `back` long, sits on its line.
+fn head_base(c: &[Point; 4], back: f32) -> Point {
+    const STEPS: usize = 64;
+    let tip = c[3];
+    let mut gone = 0.0;
+    let mut last = tip;
+    for k in 1..=STEPS {
+        let at = bezier(c, 1.0 - k as f32 / STEPS as f32);
+        gone += (at.x - last.x).hypot(at.y - last.y);
+        if gone >= back {
+            return at;
+        }
+        last = at;
+    }
+    c[0]
+}
+
 /// How far `at` is from the curve `c`.
 fn off_curve(c: &[Point; 4], at: Point) -> f32 {
     const STEPS: usize = 28;
@@ -1675,29 +1723,9 @@ fn ways_of(arch: &Architecture, placed: &Placed, h: usize) -> Vec<Way> {
     }
     // What the diagram says besides its cards — a group's name, a row's —
     // which no label covers.
-    let words_on: Vec<Rectangle> = placed
-        .marks
-        .iter()
-        .filter_map(|m| match m {
-            Mark::Caption { at, text } => Some(Rectangle::new(
-                Point::new(at.x - 2.0, at.y - 8.0),
-                Size::new(
-                    super::steady::width_of(text, SMALL, crate::fonts::UI_SEMIBOLD) + 8.0,
-                    16.0,
-                ),
-            )),
-            Mark::Tier { y, name } => Some(Rectangle::new(
-                Point::new(0.0, *y),
-                Size::new(
-                    super::steady::width_of(name, LINE + 0.5, crate::fonts::UI_SEMIBOLD),
-                    18.0,
-                ),
-            )),
-            Mark::Divider { .. } => None,
-        })
-        .collect();
+    let words_on: Vec<Rectangle> = placed.marks.iter().filter_map(words_of).collect();
     let mut labels: Vec<Rectangle> = Vec::new();
-    let mut ways = Vec::with_capacity(ends.len());
+    let mut ways: Vec<Way> = Vec::with_capacity(ends.len());
     for (e, end) in ends.iter().enumerate() {
         let o = cards[end.other].rect;
         let side = end.there;
@@ -1725,12 +1753,41 @@ fn ways_of(arch: &Architecture, placed: &Placed, h: usize) -> Vec<Way> {
             (there, side.out(), here, end.side.out())
         };
         let bend = if end.side == end.there {
-            // An arc over two neighbours: low, under the row above.
-            24.0
+            // An arc over two neighbours: low, under the row above, and
+            // high enough that it comes down into the card it points at
+            // rather than along its edge.
+            ((b.x - a.x).abs() * 0.2).clamp(24.0, 34.0)
         } else {
-            ((b.x - a.x).hypot(b.y - a.y) * 0.45).clamp(16.0, 120.0)
+            // Half the way across, along the way the two face each other:
+            // an S that never runs past either end. Half the whole length
+            // took a link between two rows 40 px apart and 400 across 120
+            // down past the one it left, and back up over the other.
+            let across = if na.x == 0.0 {
+                (b.y - a.y).abs()
+            } else {
+                (b.x - a.x).abs()
+            };
+            (across * 0.5).clamp(12.0, 120.0)
         };
         let curve = [a, a + na * bend, b + nb * bend, b];
+        let l = &arch.links[end.link];
+        ways.push(Way {
+            link: end.link,
+            out: end.out,
+            tests: l.dev_only && l.calls.is_empty(),
+            curve,
+            label: None,
+        });
+    }
+    // The heads, which no label covers: one over the end of its line hid
+    // which way the line came in.
+    let heads: Vec<Rectangle> = ways
+        .iter()
+        .map(|w| grown(Rectangle::new(w.curve[3], Size::ZERO), 11.0))
+        .collect();
+    // Each way was made from its end, in order.
+    for (way, end) in ways.iter_mut().zip(&ends) {
+        let curve = way.curve;
         let l = &arch.links[end.link];
         let from = cards.get(l.from).map_or(Role::Other, |c| c.role);
         let words = fit(&way_words(l, from), WAY_SIZE, crate::fonts::UI, 200.0);
@@ -1758,6 +1815,7 @@ fn ways_of(arch: &Architecture, placed: &Placed, h: usize) -> Vec<Way> {
                     && r.x + r.width <= placed.width
                     && cards.iter().all(|c| clear(&c.rect))
                     && words_on.iter().all(clear)
+                    && heads.iter().all(clear)
                     && labels.iter().all(clear)
                 {
                     labels.push(r);
@@ -1766,13 +1824,7 @@ fn ways_of(arch: &Architecture, placed: &Placed, h: usize) -> Vec<Way> {
                 }
             }
         }
-        ways.push(Way {
-            link: end.link,
-            out: end.out,
-            tests: l.dev_only && l.calls.is_empty(),
-            curve,
-            label,
-        });
+        way.label = label;
     }
     ways
 }
@@ -1856,11 +1908,16 @@ fn draw_way_marks(frame: &mut Frame, ways: &[Way], on: Option<usize>) {
     for w in ways {
         let hot = on == Some(w.link);
         let colour = way_colour(w, on);
-        let (tip, from) = (w.curve[3], w.curve[2]);
+        let long = if hot { 8.5 } else { 7.0 };
+        // Along the line as it is seen coming in — the last of it the head
+        // covers — not along its very end: a curve that turns down in its
+        // last few pixels had a head pointing down at the end of a line
+        // coming in from the side.
+        let tip = w.curve[3];
+        let from = head_base(&w.curve, long * 1.4);
         let (dx, dy) = (tip.x - from.x, tip.y - from.y);
         let len = dx.hypot(dy).max(1e-3);
         let (ux, uy) = (dx / len, dy / len);
-        let long = if hot { 8.5 } else { 7.0 };
         let base = Point::new(tip.x - ux * long, tip.y - uy * long);
         let half = long * 0.5;
         let head = Shape::new(|p| {
@@ -2090,7 +2147,7 @@ fn tip(
                 } else {
                     tr!("Calls {names}", names = names)
                 };
-                let (wrapped, _) = wrap(&said, LINE, crate::fonts::UI, 380.0, 6);
+                let (wrapped, _) = wrap(&said, LINE, crate::fonts::UI, TIP_W, TIP_LINES);
                 lines.extend(wrapped.into_iter().map(|l| (l, false)));
             }
             if l.imports > 0 {
@@ -2126,10 +2183,13 @@ fn tip(
                 },
                 true,
             ));
-            if card.about_cut
-                && let Some(about) = &c.about
+            // All of what the card says in part: its description whole,
+            // every part it uses and is used by, what it is built on —
+            // the tip said again what the card cut, cut again.
+            if let Some(about) = c.detail.as_ref().or(c.about.as_ref())
+                && (card.about_cut || c.detail.is_some())
             {
-                let (wrapped, _) = wrap(about, LINE, crate::fonts::UI, 380.0, 6);
+                let (wrapped, _) = wrap(about, LINE, crate::fonts::UI, TIP_W, TIP_LINES);
                 lines.extend(wrapped.into_iter().map(|l| (l, false)));
             }
             let uses: Vec<usize> = arch
@@ -2144,14 +2204,18 @@ fn tip(
                 .filter(|l| l.to == i)
                 .map(|l| l.from)
                 .collect();
+            let mut said = |words: String| {
+                let (wrapped, _) = wrap(&words, LINE, crate::fonts::UI, TIP_W, TIP_LINES);
+                lines.extend(wrapped.into_iter().map(|l| (l, false)));
+            };
             if !uses.is_empty() {
-                lines.push((tr!("Uses {names}", names = names(uses)).to_string(), false));
+                said(tr!("Uses {names}", names = names(uses)).to_string());
             }
             if !used_by.is_empty() {
-                lines.push((
-                    tr!("Used by {names}", names = names(used_by)).to_string(),
-                    false,
-                ));
+                said(tr!("Used by {names}", names = names(used_by)).to_string());
+            }
+            if !c.built_on.is_empty() {
+                said(tr!("Built on {libraries}", libraries = c.built_on.join(", ")).to_string());
             }
         }
     }
@@ -2163,7 +2227,7 @@ fn tip(
             } else {
                 crate::fonts::UI
             };
-            (fit(&l, LINE, font, 400.0), head)
+            (fit(&l, LINE, font, TIP_W + 20.0), head)
         })
         .collect();
     let w = shown
@@ -2189,6 +2253,10 @@ fn tip(
     }
     Some((Rectangle::new(Point::new(x, y), Size::new(w, h)), shown))
 }
+
+/// How wide a tip's lines run, and the most lines one of its texts takes.
+const TIP_W: f32 = 420.0;
+const TIP_LINES: usize = 24;
 
 fn draw_tip(frame: &mut Frame, at: Rectangle, shown: &[(String, bool)]) {
     let (x, y) = (at.x, at.y);
@@ -2407,6 +2475,7 @@ mod tests {
             language: Some("rust"),
             files: 3,
             about: None,
+            detail: None,
             parts: Vec::new(),
             more_parts: 0,
             entry: Some(format!("{name}/main.rs")),

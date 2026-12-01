@@ -605,6 +605,15 @@ pub struct OverviewState {
     /// starts when the graph lands, its paths from the entry points in the
     /// prompt (`on_project_calls_built`).
     pub awaiting_calls: bool,
+    /// Generate was asked for before the project was explained: the
+    /// overview is written once an Explain All pass completes, as asked.
+    pub after_explain: bool,
+    /// The menu of what to regenerate: whether it is open, what it has
+    /// ticked and the language it writes in.
+    pub regen: RegenChoice,
+    /// What the generation asked for last writes, and in what language:
+    /// what its answer is read for and merged by.
+    pub asked: Asked,
     /// The project's architecture, drawn on the overview above its prose
     /// (`architecture::read`): its packages or its source's parts, what each
     /// is and uses — read from the files, the import graph, the manifests
@@ -622,10 +631,9 @@ pub struct OverviewState {
     /// True while the overview is being generated.
     pub generating: bool,
     /// Why the last generation failed, in words for the reader
-    /// (`tasks::ai_reason`): said where the overview will be, with Try
-    /// again, until one is asked for again. It went to the status line
-    /// alone, and the page offered the same step as if nothing had
-    /// happened.
+    /// (`tasks::ai_reason`): said where the overview will be until one is
+    /// asked for again. It went to the status line alone, and the page
+    /// read as if nothing had happened.
     pub failed: Option<String>,
     /// True when the main area shows the overview "home" (vs. code / empty).
     pub showing: bool,
@@ -635,6 +643,82 @@ pub struct OverviewState {
     /// Mints generation requests; `OverviewMsg::Done` carries the value its request
     /// was minted with and only the newest may land or clear `generating`.
     pub seq: u64,
+}
+
+/// One of the parts of the overview the regenerate menu lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegenPart {
+    /// The diagram, read again from the project: no model call.
+    Architecture,
+    /// What it does, why it exists, how it works.
+    Summary,
+    Walkthroughs,
+}
+
+/// The regenerate menu: open or not, what it has ticked, and the language
+/// it writes in (`None`: the overview's own, else the interface's).
+#[derive(Debug, Clone)]
+pub struct RegenChoice {
+    pub open: bool,
+    pub architecture: bool,
+    pub summary: bool,
+    pub walkthroughs: bool,
+    pub language: Option<String>,
+}
+
+impl Default for RegenChoice {
+    fn default() -> Self {
+        RegenChoice {
+            open: false,
+            architecture: true,
+            summary: true,
+            walkthroughs: true,
+            language: None,
+        }
+    }
+}
+
+impl RegenChoice {
+    pub fn has(&self, part: RegenPart) -> bool {
+        match part {
+            RegenPart::Architecture => self.architecture,
+            RegenPart::Summary => self.summary,
+            RegenPart::Walkthroughs => self.walkthroughs,
+        }
+    }
+
+    pub fn set(&mut self, part: RegenPart, on: bool) {
+        match part {
+            RegenPart::Architecture => self.architecture = on,
+            RegenPart::Summary => self.summary = on,
+            RegenPart::Walkthroughs => self.walkthroughs = on,
+        }
+    }
+
+    /// The written parts it has ticked.
+    pub fn parts(&self) -> crate::overview::Parts {
+        crate::overview::Parts {
+            summary: self.summary,
+            walkthroughs: self.walkthroughs,
+        }
+    }
+}
+
+/// What a generation writes and in what language (`None`: the
+/// interface's).
+#[derive(Debug, Clone)]
+pub struct Asked {
+    pub parts: crate::overview::Parts,
+    pub language: Option<String>,
+}
+
+impl Default for Asked {
+    fn default() -> Self {
+        Asked {
+            parts: crate::overview::Parts::ALL,
+            language: None,
+        }
+    }
 }
 
 /// The overview's prose, each part prepared for display under its heading.

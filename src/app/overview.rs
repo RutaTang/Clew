@@ -554,18 +554,84 @@ impl App {
         }))
     }
 
+    /// Generate the overview: all of it, in the language it was last written
+    /// in — or, asked for before the project was explained, what was asked
+    /// for then.
     pub(crate) fn on_generate_overview(&mut self) -> Task<Message> {
+        let asked = if self.proj.overview.after_explain {
+            self.proj.overview.asked.clone()
+        } else {
+            // The architecture with it, read from the project as it is now.
+            self.refresh_architecture();
+            crate::app::state::Asked {
+                parts: overview::Parts::ALL,
+                language: self
+                    .proj
+                    .overview
+                    .content
+                    .as_ref()
+                    .and_then(|o| o.language.clone()),
+            }
+        };
+        self.generate_overview(asked)
+    }
+
+    /// The language the regenerate menu writes in, by its English name: the
+    /// one it chose, else the overview's own, else the interface's.
+    pub(crate) fn regen_language(&self) -> String {
+        let overview = &self.proj.overview;
+        overview
+            .regen
+            .language
+            .clone()
+            .or_else(|| overview.content.as_ref().and_then(|o| o.language.clone()))
+            .unwrap_or_else(|| crate::i18n::current().english_name().to_string())
+    }
+
+    /// Regenerate what the menu has ticked: the architecture read again from
+    /// the project, and the parts written by the model in the language it
+    /// chose.
+    pub(crate) fn on_regenerate(&mut self) -> Task<Message> {
+        self.proj.overview.regen.open = false;
+        if self.proj.project.is_none() {
+            return Task::none();
+        }
+        let choice = self.proj.overview.regen.clone();
+        if choice.architecture {
+            self.set_architecture();
+        }
+        let parts = choice.parts();
+        if !parts.any() {
+            if choice.architecture {
+                self.status = tr!("Architecture regenerated").into();
+            }
+            return Task::none();
+        }
+        let language = Some(self.regen_language());
+        self.generate_overview(crate::app::state::Asked { parts, language })
+    }
+
+    /// Write `asked` of the overview: a key or the project's explanations
+    /// asked for first where there are none.
+    fn generate_overview(&mut self, asked: crate::app::state::Asked) -> Task<Message> {
+        if self.proj.project.is_none() {
+            return Task::none();
+        }
         let cfg = match self.require_llm() {
             Ok(cfg) => cfg,
             Err(ask_for_key) => return ask_for_key,
         };
+        self.proj.overview.asked = asked;
         if self.proj.explain.cache.is_empty() {
+            // Written from the explanations: their pass first, with what it
+            // will cost, and the overview once it is done.
+            self.proj.overview.after_explain = true;
             self.status = tr!("Run Explain All first").into();
-            return Task::none();
+            return Task::done(Message::Project(ProjectMsg::SetupShow(
+                crate::app::setup::SetupMode::Explain,
+            )));
         }
-        if self.proj.project.is_none() {
-            return Task::none();
-        }
+        self.proj.overview.after_explain = false;
         // The main walkthrough follows the call graph's paths from the
         // entry points: read it first, and write once it is in.
         let read = self.ensure_call_graph();
@@ -603,8 +669,15 @@ impl App {
             self.set_architecture();
         }
         let inputs = self.gather_overview_inputs();
-        let prompt = overview::prompt(&inputs);
+        let mut prompt = overview::prompt(&inputs);
+        // Hashed whole, as the overview's inputs: a part written alone is
+        // of the same inputs.
         let prompt_hash = incremental::content_hash(prompt.as_bytes());
+        let asked = self.proj.overview.asked.clone();
+        if let Some(only) = overview::only(asked.parts) {
+            prompt.push_str(only);
+        }
+        let system = overview::system(asked.language.as_deref());
         self.proj.overview.generating = true;
         self.proj.overview.failed = None;
         // This request supersedes any still in flight (see `OverviewMsg::Done`).
@@ -618,14 +691,8 @@ impl App {
         let stamp = self.stamp();
         Task::perform(
             async move {
-                ai.complete(
-                    cfg,
-                    crate::app::usage::OVERVIEW,
-                    overview::SYSTEM,
-                    prompt,
-                    6144,
-                )
-                .await
+                ai.complete(cfg, crate::app::usage::OVERVIEW, &system, prompt, 6144)
+                    .await
             },
             move |result| {
                 Message::Overview(OverviewMsg::Done {
@@ -662,7 +729,7 @@ impl App {
             let has_file = |f: &str| files.contains(f);
             let locate = |file: &str, sym: &str| self.locate_symbol(file, sym);
             let calls = |a: (&str, &str), b: (&str, &str)| self.symbol_calls(a, b);
-            overview::parse(
+            overview::parse_parts(
                 &answer,
                 &overview::Checks {
                     has_file: &has_file,
@@ -670,10 +737,16 @@ impl App {
                     calls: &calls,
                     components: &components,
                 },
+                self.proj.overview.asked.parts,
             )
         });
         match parsed {
-            Ok(written) => {
+            Ok(mut written) => {
+                // What was not written again kept as it was.
+                let asked = self.proj.overview.asked.clone();
+                written.language = asked.language;
+                let written =
+                    overview::merge(self.proj.overview.content.as_deref(), written, asked.parts);
                 // Persist what was written; the architecture is drawn live
                 // beside it, never cached with it.
                 let saved = match &self.proj.derived_dir {
@@ -874,6 +947,7 @@ impl App {
             }
             OverviewMsg::RefreshStats => self.start_stats(true),
             OverviewMsg::Close => {
+                self.proj.overview.regen.open = false;
                 self.proj.overview.showing = false;
                 self.proj.stats.showing = false;
                 self.proj.weak.showing = false;
@@ -908,6 +982,19 @@ impl App {
             }
             OverviewMsg::StatsDone { rev, report, .. } => self.on_stats_done(rev, report),
             OverviewMsg::Generate => self.on_generate_overview(),
+            OverviewMsg::RegenMenu(open) => {
+                self.proj.overview.regen.open = open;
+                Task::none()
+            }
+            OverviewMsg::RegenPart(part, on) => {
+                self.proj.overview.regen.set(part, on);
+                Task::none()
+            }
+            OverviewMsg::RegenLanguage(language) => {
+                self.proj.overview.regen.language = Some(language);
+                Task::none()
+            }
+            OverviewMsg::Regenerate => self.on_regenerate(),
             OverviewMsg::Done {
                 seq,
                 prompt_hash,

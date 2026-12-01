@@ -328,7 +328,7 @@ pub(crate) fn walk_tab(app: &App) -> Element<'_, Message> {
     // narration's buttons are said as clicked.
     if super::heard::gathering() {
         drop(walk_library(app));
-        drop(walk_narration(app, wt, NARRATION_TALL));
+        drop(walk_narration(app, wt, app.sidebar_width, NARRATION_TALL));
     }
     let lower = iced::widget::responsive(move |room| {
         column![
@@ -336,7 +336,7 @@ pub(crate) fn walk_tab(app: &App) -> Element<'_, Message> {
             crate::resize::Divider::horizontal(move |v| {
                 Message::Walk(WalkMsg::ResizeNarration(v - frame))
             }),
-            walk_narration(app, wt, narration_room(set, room.height)),
+            walk_narration(app, wt, room.width, narration_room(set, room.height)),
         ]
         .height(Fill)
         .into()
@@ -963,11 +963,17 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-/// The bottom pane for the open tour: a compact nav row (file + step counter +
-/// prev/next) over the current step's rendered narration.
+/// The room the walk's nav row keeps besides its file and its count: its
+/// padding, the ‹, › and × buttons and the gaps between the five.
+const NAV_FIXED_W: f32 = 16.0 + 24.0 + 24.0 + 22.0 + 5.0 * 6.0 + 6.0;
+
+/// The bottom pane for the open tour, `width` wide: a compact nav row
+/// (file + step counter + prev/next) over the current step's rendered
+/// narration.
 pub(crate) fn walk_narration<'a>(
     app: &'a App,
     wt: &'a crate::walkthrough::Walkthrough,
+    width: f32,
     height: f32,
 ) -> Element<'a, Message> {
     let n = wt.steps.len();
@@ -976,11 +982,22 @@ pub(crate) fn walk_narration<'a>(
         return space().into();
     };
 
+    // The file cut from its start to the room the buttons leave it, its
+    // name kept: whole, a long path pushed the next step's › out of the
+    // pane.
+    let count_w = super::steady::width_of(&format!("{n}/{n}"), ts::SMALL, crate::fonts::UI);
+    let room = width - NAV_FIXED_W - count_w;
     let nav = row![
-        text(step.file.clone())
-            .size(ts::CAPTION)
-            .color(theme::accent()),
-        space().width(Fill),
+        text(super::steady::elide_start(
+            &step.file,
+            ts::CAPTION,
+            crate::fonts::UI,
+            room.max(0.0),
+        ))
+        .size(ts::CAPTION)
+        .color(theme::accent())
+        .wrapping(iced::widget::text::Wrapping::None)
+        .width(Fill),
         // Named where the pointer rests, and nothing to press at either
         // end: at "1/1" both stayed lit, and did nothing.
         super::toolbar::tip_at(

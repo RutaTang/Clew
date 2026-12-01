@@ -4011,6 +4011,7 @@ fn overview_app() -> App {
         language: Some("rust"),
         files: 3,
         about: None,
+        detail: None,
         parts: Vec::new(),
         more_parts: 0,
         entry: Some(format!("{name}/main.rs")),
@@ -5625,7 +5626,7 @@ fn the_walkthrough_player_stops_at_its_ends_and_closes() {
     let sent = |app: &App, n: usize, label: &str| {
         let tour = tour(n);
         click(
-            sim_elem(super::sidebar::walk_narration(app, &tour, 240.0)),
+            sim_elem(super::sidebar::walk_narration(app, &tour, 320.0, 240.0)),
             label,
         )
     };
@@ -5639,7 +5640,7 @@ fn the_walkthrough_player_stops_at_its_ends_and_closes() {
     assert!(!sent(&app, 2, "›").iter().any(|m| stepped(m, 1)));
     let tour = tour(1);
     let closed = click_right_of(
-        || sim_elem(super::sidebar::walk_narration(&app, &tour, 240.0)),
+        || sim_elem(super::sidebar::walk_narration(&app, &tour, 320.0, 240.0)),
         "›",
         |m| matches!(m, Message::Walk(WalkMsg::Back)),
     );
@@ -6256,7 +6257,7 @@ fn reading_panels_are_drawn_fresh_for_what_they_show() {
     };
     let at = |app: &mut App, n| {
         app.proj.walk.step = n;
-        keys_in(&super::sidebar::walk_narration(app, &tour, 240.0))
+        keys_in(&super::sidebar::walk_narration(app, &tour, 320.0, 240.0))
     };
     let first = at(&mut app, 0);
     assert_ne!(first, at(&mut app, 1));
@@ -17628,64 +17629,86 @@ fn an_unexplained_note_offers_explain_all() {
     );
 }
 
-/// The Overview not generated yet says, in a card where it will be, what
-/// it is and offers the one step that gets there: it said "Run Explain All
-/// first." in words alone, and the page was a dead end; then a sentence
-/// and a filled button floated alone under the map.
+/// The Overview is written, and its architecture read again, from one icon
+/// beside its close button, which opens a menu of what to regenerate and the
+/// language to write it in. No card where its words will be: a boxed note
+/// with a sparkle under the diagram read as an ad.
 #[test]
-fn the_overview_offers_its_next_step() {
+fn the_overview_regenerates_from_its_menu() {
+    use crate::app::state::RegenPart;
     let mut app = reader_app();
     app.llm_available = false;
-    let sent = click(sim_elem(super::overview_home(&app)), "Add an API Key…");
+    // Nothing written: no card under the diagram; the icon opens the menu.
+    let mut sim = sim_elem(super::overview_home(&app));
+    assert!(!shows(&mut sim, "Summary and walkthroughs"));
+    assert!(!shows(&mut sim, "Generating overview"));
+    drop(sim);
+    let sent = click_right_of(
+        || sim_elem(super::overview_home(&app)),
+        "Overview",
+        |m| matches!(m, Message::Overview(crate::OverviewMsg::RegenMenu(true))),
+    );
+    assert!(
+        sent.iter()
+            .any(|m| matches!(m, Message::Overview(crate::OverviewMsg::RegenMenu(true)))),
+        "{sent:?}"
+    );
+    // Open: each part, ticked; the language; the button.
+    app.proj.overview.regen.open = true;
+    let mut sim = sim_elem(super::overview_home(&app));
+    for part in [
+        "Architecture",
+        "Summary",
+        "Walkthroughs",
+        "Language",
+        "English",
+        "Regenerate",
+    ] {
+        assert!(shows(&mut sim, part), "{part} is not in the menu");
+    }
+    drop(sim);
+    let sent = click(sim_elem(super::overview_home(&app)), "Summary");
     assert!(
         matches!(
             sent.as_slice(),
-            [Message::Settings(crate::SettingsMsg::OpenAt(
-                crate::SettingsPage::LanguageModel
+            [Message::Overview(crate::OverviewMsg::RegenPart(
+                RegenPart::Summary,
+                false
             ))]
         ),
         "{sent:?}"
     );
-    app.llm_available = true;
-    let sent = click(sim_elem(super::overview_home(&app)), "Explain All…");
+    let sent = click(sim_elem(super::overview_home(&app)), "Regenerate");
     assert!(
         matches!(
             sent.as_slice(),
-            [Message::Project(crate::ProjectMsg::SetupShow(_))]
+            [Message::Overview(crate::OverviewMsg::Regenerate)]
         ),
         "{sent:?}"
     );
-    let node = crate::explain::Node::File(app.active_viewer().unwrap().abs.clone());
-    app.proj.explain.cache.insert(
-        node,
-        crate::explain::Cached {
-            summary: "A note.".into(),
-            prompt_hash: 1,
-            detail: None,
-            basis: None,
-        },
-    );
-    // Ready: written from the card, where it will be.
-    let mut sim = sim_elem(super::overview_home(&app));
-    assert!(shows(&mut sim, "Summary and walkthroughs"));
-    drop(sim);
-    let sent = click(sim_elem(super::overview_home(&app)), "Generate overview");
-    assert!(
-        matches!(
-            sent.as_slice(),
-            [Message::Overview(crate::OverviewMsg::Generate)]
-        ),
-        "{sent:?}"
-    );
-    // Writing it keeps the page: the page was swapped for a line of words.
+    // Nothing ticked, nothing to do.
+    for part in [
+        RegenPart::Architecture,
+        RegenPart::Summary,
+        RegenPart::Walkthroughs,
+    ] {
+        app.proj.overview.regen.set(part, false);
+    }
+    let sent = click(sim_elem(super::overview_home(&app)), "Regenerate");
+    assert!(sent.is_empty(), "{sent:?}");
+    // Writing it: a plain line where it will be, the menu shut.
     app.proj.overview.generating = true;
     let mut sim = sim_elem(super::overview_home(&app));
     assert!(shows(&mut sim, "Overview"));
     assert!(shows(&mut sim, "Generating overview…"));
-    assert!(!shows(&mut sim, "Generate overview"), "not offered twice");
+    assert!(
+        !shows(&mut sim, "Walkthroughs"),
+        "the menu is shut while it writes"
+    );
     drop(sim);
-    // Failed: said where it will be, with Try again.
+    // Failed: why, in a plain line.
     app.proj.overview.generating = false;
+    app.proj.overview.regen.open = false;
     app.proj.overview.failed = Some("the model is overloaded".into());
     let mut sim = sim_elem(super::overview_home(&app));
     assert!(shows(
@@ -17693,34 +17716,24 @@ fn the_overview_offers_its_next_step() {
         "Could not generate the overview: the model is overloaded"
     ));
     drop(sim);
-    let sent = click(sim_elem(super::overview_home(&app)), "Try again");
-    assert!(
-        matches!(
-            sent.as_slice(),
-            [Message::Overview(crate::OverviewMsg::Generate)]
-        ),
-        "{sent:?}"
-    );
-    // Written: the card gives way to it, and writing it again is the icon
-    // beside the close button.
+    // Written: its parts under their headings — none over a part never
+    // written — and nothing said about writing it.
     app.proj.overview.failed = None;
     app.proj.overview.content = Some(std::sync::Arc::new(crate::overview::Overview {
         what: "The shop sells tea.".into(),
         ..Default::default()
     }));
     let mut sim = sim_elem(super::overview_home(&app));
-    assert!(!shows(&mut sim, "Summary and walkthroughs"));
+    assert!(shows(&mut sim, "What it does"));
+    assert!(!shows(&mut sim, "Why it exists"));
+    assert!(!shows(&mut sim, "Generating overview"));
     drop(sim);
     let sent = click_right_of(
         || sim_elem(super::overview_home(&app)),
         "Overview",
-        |m| matches!(m, Message::Overview(crate::OverviewMsg::Generate)),
+        |m| matches!(m, Message::Overview(crate::OverviewMsg::RegenMenu(true))),
     );
-    assert!(
-        sent.iter()
-            .any(|m| matches!(m, Message::Overview(crate::OverviewMsg::Generate))),
-        "{sent:?}"
-    );
+    assert!(!sent.is_empty(), "the icon is there once it is written too");
 }
 
 /// An empty type map says why: an API index never built — and, without

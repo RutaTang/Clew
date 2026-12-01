@@ -315,22 +315,19 @@ pub(crate) fn setup_sheet<'a>(
         SetupMode::Explain => {
             body = body.push(match estimate {
                 // What it will likely take, as three figures of one weight:
-                // the calls, their tokens, their money.
+                // the calls, their tokens, their money — side by side on the
+                // sheet, not each in a box.
                 Some((n, e)) => {
                     let tile = |value: String, label: String| -> Element<'a, Message> {
-                        container(
-                            column![
-                                text(value)
-                                    .size(ts::TITLE)
-                                    .font(crate::fonts::UI_MEDIUM)
-                                    .color(theme::fg()),
-                                text(label).size(ts::SMALL).color(theme::dim()),
-                            ]
-                            .spacing(2),
-                        )
-                        .padding([10, 12])
+                        column![
+                            text(value)
+                                .size(ts::TITLE)
+                                .font(crate::fonts::UI_MEDIUM)
+                                .color(theme::fg()),
+                            text(label).size(ts::SMALL).color(theme::dim()),
+                        ]
+                        .spacing(2)
                         .width(Fill)
-                        .style(theme::form_card)
                         .into()
                     };
                     let cost = e.cost.map_or_else(|| "—".to_string(), crate::app::usage::money);
