@@ -12,7 +12,10 @@
 //! a stop names a file the project has and a symbol found there, a way
 //! said to be a call is one the call graph has, a group names the
 //! architecture's own components. The architecture diagram above it is
-//! read from the project ([`crate::architecture::read`]), not written.
+//! read from the project ([`crate::architecture::read`]), not written: the
+//! overview names its groups, and says in a line what each part is for in
+//! the overview's language, which the project's own words (a manifest's
+//! description, a folder summary written earlier) may not be in.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -65,6 +68,10 @@ pub struct Overview {
     /// The architecture's components grouped by what they are for.
     #[serde(default)]
     pub groups: Vec<Group>,
+    /// What each of the architecture's components is for, a line in the
+    /// overview's language: what its card says over the project's words.
+    #[serde(default)]
+    pub abouts: Vec<About>,
     /// The walkthroughs: the main one first ([`MAIN_SCOPE`]), then the core
     /// features'.
     #[serde(default)]
@@ -76,8 +83,8 @@ pub struct Overview {
 }
 
 /// Which of the overview's written parts a request writes: its summary
-/// (what it does, why it exists, how it works, its flow and the
-/// architecture's groups), its walkthroughs, or both.
+/// (what it does, why it exists, how it works, its flow, the architecture's
+/// groups and what each part is for), its walkthroughs, or both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Parts {
     pub summary: bool,
@@ -130,12 +137,12 @@ pub fn system(language: Option<&str>) -> String {
 pub fn only(parts: Parts) -> Option<&'static str> {
     match (parts.summary, parts.walkthroughs) {
         (true, false) => Some(
-            "\nThis time write only what, why, why_from, how, flow and groups; \
+            "\nThis time write only what, why, why_from, how, flow, groups and abouts; \
 leave walkthroughs out.\n",
         ),
         (false, true) => Some(
             "\nThis time write only walkthroughs; leave out what, why, why_from, how, \
-flow and groups.\n",
+flow, groups and abouts.\n",
         ),
         _ => None,
     }
@@ -152,6 +159,7 @@ pub fn merge(old: Option<&Overview>, written: Overview, parts: Parts) -> Overvie
         merged.how = written.how;
         merged.flow = written.flow;
         merged.groups = written.groups;
+        merged.abouts = written.abouts;
     }
     if parts.walkthroughs {
         merged.walkthroughs = written.walkthroughs;
@@ -165,6 +173,15 @@ pub fn merge(old: Option<&Overview>, written: Overview, parts: Parts) -> Overvie
 pub struct Group {
     pub name: String,
     pub members: Vec<String>,
+}
+
+/// What one component is for, by its name: a line.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct About {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub about: String,
 }
 
 impl Overview {
@@ -334,6 +351,7 @@ its components, its entry points, paths through its call graph and its key \
 types. Answer with ONE JSON object and nothing else, of this shape:\n\
 {\"what\": \"…\", \"why\": \"…\", \"why_from\": [\"README.md\"], \"how\": \"…\", \
 \"flow\": [\"…\"], \"groups\": [{\"name\": \"…\", \"members\": [\"…\"]}], \
+\"abouts\": [{\"name\": \"…\", \"about\": \"…\"}], \
 \"walkthroughs\": [{\"kind\": \"main\", \"title\": \"…\", \"goal\": \"…\", \
 \"stops\": [{\"id\": \"a\", \"symbol\": \"…\", \"file\": \"…\", \"line\": 1, \
 \"title\": \"…\", \"narration\": \"…\", \"next\": [{\"to\": \"b\", \"calls\": true, \
@@ -355,6 +373,11 @@ function in `code` and what it is.\n\
 - groups: the components (their exact names, from the list given) grouped by \
 what they are for, 2 to 6 groups named in one or two words (\"Middleware\", \
 \"Storage\"); leave out a component whose purpose is unclear.\n\
+- abouts: every component in the list given, by its exact name, with one \
+short sentence (at most about 20 words) on what it is for, in the same \
+language as the rest of your answer. Take it from the component's line and \
+the structure, rewritten in that language where they are in another; leave \
+out a component you can say nothing true about.\n\
 - walkthroughs: first ONE main walkthrough (kind \"main\") that follows the \
 project's main line from where execution or use begins — prefer the call \
 paths given — then 1 to 3 core feature walkthroughs (kind \"feature\"), each \
@@ -394,6 +417,8 @@ struct Raw {
     flow: Vec<String>,
     #[serde(default)]
     groups: Vec<Group>,
+    #[serde(default)]
+    abouts: Vec<About>,
     #[serde(default)]
     walkthroughs: Vec<RawWalk>,
 }
@@ -532,8 +557,9 @@ fn same_name(name: &str) -> String {
 
 /// The answer made the overview: every file a stop names is one the
 /// project has, every symbol where the index has it, every call one the
-/// call graph has (where it can say), every group of the architecture's
-/// own components — and every walkthrough a graph whose ways lead on.
+/// call graph has (where it can say), every group and every line on what a
+/// part is for of the architecture's own components — and every
+/// walkthrough a graph whose ways lead on.
 fn settle(raw: Raw, checks: &Checks<'_>) -> Overview {
     let clean = |s: &str| s.trim().to_string();
     let why_from: Vec<String> = raw
@@ -572,6 +598,17 @@ fn settle(raw: Raw, checks: &Checks<'_>) -> Overview {
             groups.push(Group { name, members });
         }
     }
+    // Abouts: of the architecture's components only, one each, a line.
+    let mut said: HashSet<String> = HashSet::new();
+    let abouts: Vec<About> = raw
+        .abouts
+        .iter()
+        .filter_map(|a| {
+            let name = (*known.get(&same_name(&a.name))?).clone();
+            let about = a.about.split_whitespace().collect::<Vec<_>>().join(" ");
+            (!about.is_empty() && said.insert(name.clone())).then_some(About { name, about })
+        })
+        .collect();
     // Walkthroughs: the main one first, then the features'.
     let mut walks: Vec<(bool, Walkthrough)> = raw
         .walkthroughs
@@ -606,6 +643,7 @@ fn settle(raw: Raw, checks: &Checks<'_>) -> Overview {
         how: clean(&raw.how),
         flow,
         groups,
+        abouts,
         walkthroughs,
         language: None,
     }
@@ -840,6 +878,8 @@ mod tests {
 {"what": "A web framework.", "why": "To be simple.", "why_from": ["README.md", "../etc/passwd", "MISSING.md"],
  "how": "A server routes requests.\n- `Router`: the tree.", "flow": ["Server::serve", "Router::detect", ""],
  "groups": [{"name": "Middleware", "members": ["salvo_cors", "nope"]}, {"name": "Again", "members": ["salvo-cors"]}],
+ "abouts": [{"name": "salvo_cors", "about": "  Lets other\n origins   call the server. "}, {"name": "nope", "about": "Not a component."},
+            {"name": "salvo-cors", "about": "Said twice."}, {"name": "salvo_core", "about": "  "}],
  "walkthroughs": [
   {"kind": "feature", "title": "Routing", "goal": "How a path finds its handler.",
    "stops": [{"id": "r", "symbol": "Router::detect", "file": "src/router.rs", "title": "Matches.", "next": [{"to": "p"}]},
@@ -898,6 +938,16 @@ mod tests {
             vec![Group {
                 name: "Middleware".into(),
                 members: vec!["salvo-cors".into()]
+            }]
+        );
+        // A line on each of the architecture's components, by its own
+        // name, once, on one line; none on one that is not there, and none
+        // that says nothing.
+        assert_eq!(
+            ov.abouts,
+            vec![About {
+                name: "salvo-cors".into(),
+                about: "Lets other origins call the server.".into()
             }]
         );
         assert_eq!(ov.walkthroughs.len(), 2);
@@ -989,14 +1039,20 @@ mod tests {
             about: None,
             links: Vec::new(),
         };
+        let about = |line: &str| About {
+            name: "core".into(),
+            about: line.into(),
+        };
         let old = Overview {
             what: "Old what.".into(),
             how: "Old how.".into(),
+            abouts: vec![about("The old line.")],
             walkthroughs: vec![walk("Old walk")],
             ..Overview::default()
         };
         let written = Overview {
             what: "New what.".into(),
+            abouts: vec![about("La nouvelle ligne.")],
             walkthroughs: vec![walk("New walk")],
             language: Some("French".into()),
             ..Overview::default()
@@ -1007,6 +1063,10 @@ mod tests {
         };
         let merged = merge(Some(&old), written.clone(), walks);
         assert_eq!(merged.what, "Old what.");
+        assert_eq!(
+            merged.abouts, old.abouts,
+            "the cards' lines are the summary's"
+        );
         assert_eq!(merged.walkthroughs[0].title, "New walk");
         assert_eq!(merged.language.as_deref(), Some("French"));
         let summary = Parts {
@@ -1016,11 +1076,14 @@ mod tests {
         let merged = merge(Some(&old), written.clone(), summary);
         assert_eq!(merged.what, "New what.");
         assert_eq!(merged.how, "", "the summary is written whole");
+        assert_eq!(merged.abouts, written.abouts);
         assert_eq!(merged.walkthroughs[0].title, "Old walk");
         assert_eq!(merge(None, written.clone(), Parts::ALL), written);
         // Asked for one part, the prompt says so; for both, nothing more.
         assert!(only(walks).is_some_and(|l| l.contains("only walkthroughs")));
+        assert!(only(walks).is_some_and(|l| l.contains("abouts")));
         assert!(only(summary).is_some_and(|l| l.contains("leave walkthroughs out")));
+        assert!(only(summary).is_some_and(|l| l.contains("abouts")));
         assert_eq!(only(Parts::ALL), None);
         // A language chosen is asked for in the system prompt.
         assert_eq!(system(None), SYSTEM);

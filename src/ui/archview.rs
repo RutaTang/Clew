@@ -17,7 +17,7 @@ use iced::{Color, Point, Rectangle, Size, Vector};
 
 use super::*;
 use crate::architecture::{self, Architecture, Kind, Role, Tier};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The column of the rows' names, and the room after it.
 const LABEL_W: f32 = 112.0;
@@ -205,8 +205,9 @@ pub(crate) struct Card {
     /// Its language and size, beside its name (a whole card's).
     pub subtitle: String,
     pub about: Vec<String>,
-    /// Whether `about` was cut: the tip says it whole.
-    pub about_cut: bool,
+    /// What the tip says of what it is: all of it, where the card cut
+    /// `about` or the project said more than its sentence; else nothing.
+    pub about_whole: Option<String>,
     /// Each part's chip, where it is on the diagram, and its words: the
     /// part's index, or `None` for the chip that says how many more.
     pub chips: Vec<(Rectangle, String, Option<usize>)>,
@@ -239,27 +240,40 @@ pub(crate) struct Placed {
 }
 
 /// A layout, by what it was laid out for: the architecture's revision, the
-/// width, and the groups' hash.
+/// width, and the hash of what the overview wrote of it.
 type PlacedFor = (u64, u32, u64, Rc<Placed>);
 
 /// Groups of components by purpose, as the overview names them: a name and
 /// its members' names.
 pub(crate) type Groups = [(String, Vec<String>)];
 
+/// What components are for, as the overview says it in its language: a
+/// component's name and its line. A card says it over the project's own
+/// words, which may be in another.
+pub(crate) type Abouts = [(String, String)];
+
 thread_local! {
-    /// The last layout, by the architecture's revision, the width and the
-    /// groups: a layout measures every word it wraps, and the view is built
-    /// at every frame.
+    /// The last layout, by the architecture's revision, the width and what
+    /// the overview wrote of it: a layout measures every word it wraps, and
+    /// the view is built at every frame.
     static PLACED: RefCell<Option<PlacedFor>> = const { RefCell::new(None) };
 }
 
-/// `arch` laid out `width` wide, its features in `groups` (cached by
+/// `arch` laid out `width` wide, its features in `groups`, each card
+/// saying what it is for as `abouts` does where it has a line (cached by
 /// `rev`).
-pub(crate) fn placed(arch: &Architecture, groups: &Groups, rev: u64, width: f32) -> Rc<Placed> {
+pub(crate) fn placed(
+    arch: &Architecture,
+    groups: &Groups,
+    abouts: &Abouts,
+    rev: u64,
+    width: f32,
+) -> Rc<Placed> {
     use std::hash::{Hash, Hasher};
     let key = width.round() as u32;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     groups.hash(&mut h);
+    abouts.hash(&mut h);
     let said = h.finish();
     if let Some(hit) = PLACED.with(|p| {
         p.borrow()
@@ -269,7 +283,7 @@ pub(crate) fn placed(arch: &Architecture, groups: &Groups, rev: u64, width: f32)
     }) {
         return hit;
     }
-    let placed = Rc::new(place(arch, groups, width));
+    let placed = Rc::new(place(arch, groups, abouts, width));
     PLACED.with(|p| *p.borrow_mut() = Some((rev, key, said, placed.clone())));
     placed
 }
@@ -518,11 +532,19 @@ fn card_height(card: &Card) -> f32 {
 /// features (in `groups`, by purpose), the foundation, what is around the
 /// code — each named at the left, a hairline between them, the features
 /// and the foundation in groups. No arrows: the rows' order and names say
-/// who uses whom, and a card's own links are under its pointer.
-pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed {
+/// who uses whom, and a card's own links are under its pointer. A card
+/// says what it is for in the overview's words (`abouts`) where they have
+/// a line on it, else in the project's.
+pub(crate) fn place(arch: &Architecture, groups: &Groups, abouts: &Abouts, width: f32) -> Placed {
     let roles = architecture::roles(arch);
     let comps = &arch.components;
     let n = comps.len();
+    // A name as the overview's are matched: its case and `-`/`_` aside.
+    let key = |name: &str| name.trim().to_lowercase().replace('_', "-");
+    let written: HashMap<String, &str> = abouts
+        .iter()
+        .map(|(name, about)| (key(name), about.as_str()))
+        .collect();
     let width = width.max(LABEL_W + LABEL_GAP + COMPACT_MIN_W + 2.0);
     let x0 = LABEL_W + LABEL_GAP;
     let room = width - x0;
@@ -588,6 +610,22 @@ pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed 
             } else {
                 files_said(c.files)
             };
+            // What it is for: the overview's line, in the language the
+            // reader chose, else the project's own sentence. The tip says
+            // all of the line the card cut; of the project's words, all it
+            // said where its sentence was cut from more.
+            let line: Option<&str> = (!architecture::is_other(c))
+                .then(|| written.get(&key(&c.name)).copied())
+                .flatten();
+            let about_said = line.or(c.about.as_deref());
+            let whole = |cut: bool| match line {
+                Some(l) => cut.then(|| l.to_string()),
+                None => c
+                    .detail
+                    .clone()
+                    .or_else(|| c.about.clone())
+                    .filter(|_| cut || c.detail.is_some()),
+            };
             match look {
                 Look::Whole => {
                     let title_w = inner - DOT_ROOM;
@@ -599,7 +637,7 @@ pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed 
                         crate::fonts::UI_SEMIBOLD,
                         title_w - sub_w - 12.0,
                     );
-                    let (about, about_cut) = match &c.about {
+                    let (about, about_cut) = match about_said {
                         Some(a) => wrap(a, LINE, crate::fonts::UI, inner, ABOUT_LINES),
                         None => (Vec::new(), false),
                     };
@@ -622,20 +660,20 @@ pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed 
                         title,
                         subtitle,
                         about,
-                        about_cut,
+                        about_whole: whole(about_cut),
                         chips: chips_of(c, inner),
                         foot,
                     }
                 }
                 Look::Compact | Look::Folder => {
                     // What it is, else nothing: its size is said below.
-                    let about_text = match (&c.about, architecture::is_other(c)) {
+                    let about_text = match (about_said, architecture::is_other(c)) {
                         (_, true) => {
                             let names: Vec<String> =
                                 c.parts.iter().map(|p| p.name.clone()).collect();
                             names_line("", &names, LINE, inner).trim().to_string()
                         }
-                        (Some(a), _) => a.clone(),
+                        (Some(a), _) => a.to_string(),
                         (None, _) => String::new(),
                     };
                     let (about, about_cut) = if about_text.is_empty() {
@@ -655,7 +693,7 @@ pub(crate) fn place(arch: &Architecture, groups: &Groups, width: f32) -> Placed 
                         title: fit(&name, TITLE - 1.0, crate::fonts::UI_SEMIBOLD, title_w),
                         subtitle: String::new(),
                         about,
-                        about_cut,
+                        about_whole: whole(about_cut),
                         chips: Vec::new(),
                         foot: vec![size],
                     }
@@ -2186,9 +2224,7 @@ fn tip(
             // All of what the card says in part: its description whole,
             // every part it uses and is used by, what it is built on —
             // the tip said again what the card cut, cut again.
-            if let Some(about) = c.detail.as_ref().or(c.about.as_ref())
-                && (card.about_cut || c.detail.is_some())
-            {
+            if let Some(about) = &card.about_whole {
                 let (wrapped, _) = wrap(about, LINE, crate::fonts::UI, TIP_W, TIP_LINES);
                 lines.extend(wrapped.into_iter().map(|l| (l, false)));
             }
@@ -2339,7 +2375,20 @@ pub(crate) fn architecture_section(
                 .collect()
         })
         .unwrap_or_default();
-    let placed = placed(arch, &groups, rev, (inner - 2.0 * INSET).max(0.0));
+    // What each is for, as the overview says it in its language.
+    let abouts: Vec<(String, String)> = app
+        .proj
+        .overview
+        .content
+        .as_ref()
+        .map(|o| {
+            o.abouts
+                .iter()
+                .map(|a| (a.name.clone(), a.about.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let placed = placed(arch, &groups, &abouts, rev, (inner - 2.0 * INSET).max(0.0));
     let content = content_size(&placed);
     let zoom = app.proj.overview.arch_zoom.zoom;
     let most = (height - HEAD_ROOM - 2.0 * BORDER).max(MIN_FRAME_H);
@@ -2507,7 +2556,7 @@ mod tests {
             links,
             basis: architecture::Basis::Packages,
         };
-        let placed = Rc::new(place(&arch, &[], 800.0 - 2.0 * INSET));
+        let placed = Rc::new(place(&arch, &[], &[], 800.0 - 2.0 * INSET));
         (arch, placed)
     }
 
@@ -2862,13 +2911,76 @@ mod tests {
         arch.links[0].calls.clear();
         arch.links[0].called = 0;
         arch.links[0].dev_only = true;
-        let placed = Rc::new(place(&arch, &[], 800.0 - 2.0 * INSET));
+        let placed = Rc::new(place(&arch, &[], &[], 800.0 - 2.0 * INSET));
         let ways = ways_of(&arch, &placed, 1);
         assert_eq!(ways.len(), 1);
         assert!(!ways[0].out && ways[0].tests, "core is used, in tests");
         assert_eq!(
             ways[0].label.as_ref().map(|(_, w)| w.as_str()),
             Some("uses in tests")
+        );
+    }
+
+    /// A card says what it is for in the overview's words, in the language
+    /// the reader chose, over the project's own (a manifest's English, a
+    /// summary written in another): on the card, and in its tip, which says
+    /// all of the line where the card cut it and nothing of the project's.
+    /// Without the overview's words, the project's are said as before.
+    #[test]
+    fn a_card_says_the_overviews_line_over_the_projects_words() {
+        let (mut arch, _) = fixture(false);
+        for c in &mut arch.components {
+            c.about = Some("The project's own sentence.".into());
+            c.detail = Some("The project's own sentence. And all it said after.".into());
+        }
+        let long = "核心层".repeat(40);
+        // Matched by name as the overview's groups are: case aside.
+        let abouts = [
+            ("APP".to_string(), "整个应用的入口。".to_string()),
+            ("core".to_string(), long.clone()),
+        ];
+        let placed = place(&arch, &[], &abouts, 800.0 - 2.0 * INSET);
+        let (app, core) = (&placed.cards[0], &placed.cards[1]);
+        assert_eq!(app.about, vec!["整个应用的入口。".to_string()]);
+        assert_eq!(app.about_whole, None, "said whole on the card");
+        assert!(
+            core.about.last().is_some_and(|l| l.ends_with('…')),
+            "{:?}",
+            core.about
+        );
+        assert!(core.about[0].starts_with("核心层"), "{:?}", core.about);
+        assert_eq!(core.about_whole.as_deref(), Some(long.as_str()));
+        let room = Size::new(800.0, 600.0);
+        let said = |placed: &Placed, i: usize| -> Vec<String> {
+            let (_, lines) =
+                tip(&arch, placed, Hit::Card(i), Point::new(10.0, 10.0), room).unwrap();
+            lines.into_iter().map(|(l, _)| l).collect()
+        };
+        let lines = said(&placed, 1);
+        assert!(lines[1].starts_with("核心层"), "{lines:?}");
+        assert!(
+            !lines.iter().any(|l| l.contains("own sentence")),
+            "{lines:?}"
+        );
+        assert!(
+            !said(&placed, 0).iter().any(|l| l.contains("own sentence")),
+            "nothing of the project's beside the line"
+        );
+        // No line from the overview: the project's sentence, all it said
+        // in the tip.
+        let placed = place(&arch, &[], &[], 800.0 - 2.0 * INSET);
+        assert_eq!(
+            placed.cards[1].about,
+            vec!["The project's own sentence.".to_string()]
+        );
+        assert_eq!(
+            placed.cards[1].about_whole.as_deref(),
+            Some("The project's own sentence. And all it said after.")
+        );
+        let lines = said(&placed, 1);
+        assert!(
+            lines[1].starts_with("The project's own sentence."),
+            "{lines:?}"
         );
     }
 

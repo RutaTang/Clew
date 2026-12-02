@@ -691,7 +691,9 @@ impl App {
         let stamp = self.stamp();
         Task::perform(
             async move {
-                ai.complete(cfg, crate::app::usage::OVERVIEW, &system, prompt, 6144)
+                // Room for a line on every component besides the prose and
+                // the walkthroughs: an answer cut short is no JSON at all.
+                ai.complete(cfg, crate::app::usage::OVERVIEW, &system, prompt, 8192)
                     .await
             },
             move |result| {
