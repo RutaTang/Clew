@@ -31,7 +31,7 @@ fn repo_dir(tag: &str) -> TempRepo {
 /// from the developer's global and system config: a `commit.gpgsign`, a hook
 /// directory or a template there must not decide what these tests see.
 fn plain_git() -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(crate::testutil::tool("git"));
     cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1");
     cmd
@@ -1807,7 +1807,7 @@ fn patch_headers_decode_to_exactly_one_path_or_none() {
 #[cfg(unix)]
 fn the_runner_kills_a_child_at_its_deadline_or_its_cap() {
     let started = Instant::now();
-    let mut slow = Command::new("sh");
+    let mut slow = Command::new(crate::testutil::tool("sh"));
     slow.args(["-c", "sleep 30"]).stdin(Stdio::null());
     let r = execute(slow, Duration::from_millis(300), Cap::Fail(1024));
     assert!(matches!(r, Err(GitError::TimedOut { .. })), "{r:?}");
@@ -1816,7 +1816,7 @@ fn the_runner_kills_a_child_at_its_deadline_or_its_cap() {
         "the deadline held"
     );
 
-    let mut flood = Command::new("sh");
+    let mut flood = Command::new(crate::testutil::tool("sh"));
     flood.args(["-c", "yes clew"]).stdin(Stdio::null());
     let r = execute(flood, Duration::from_secs(20), Cap::Fail(4096));
     assert!(
@@ -1824,7 +1824,7 @@ fn the_runner_kills_a_child_at_its_deadline_or_its_cap() {
         "{r:?}"
     );
 
-    let mut flood = Command::new("sh");
+    let mut flood = Command::new(crate::testutil::tool("sh"));
     flood.args(["-c", "yes clew"]).stdin(Stdio::null());
     let r = execute(flood, Duration::from_secs(20), Cap::Truncate(4096))
         .unwrap()
@@ -1833,7 +1833,7 @@ fn the_runner_kills_a_child_at_its_deadline_or_its_cap() {
     assert!(r.truncated);
     assert_eq!(r.bytes.len(), 4096);
 
-    let mut fine = Command::new("sh");
+    let mut fine = Command::new(crate::testutil::tool("sh"));
     fine.args(["-c", "printf ok"]).stdin(Stdio::null());
     let r = execute(fine, Duration::from_secs(20), Cap::Fail(4096))
         .unwrap()
@@ -1852,7 +1852,7 @@ fn the_runner_kills_a_child_at_its_deadline_or_its_cap() {
 fn a_timeout_kills_everything_the_child_started() {
     let dir = TempDir::new("git-process-group");
     let pidfile = dir.join("pid");
-    let mut cmd = Command::new("sh");
+    let mut cmd = Command::new(crate::testutil::tool("sh"));
     cmd.args([
         "-c",
         &format!("sleep 60 & echo $! > '{}'; wait", pidfile.display()),
@@ -1889,7 +1889,7 @@ fn a_kill_while_the_child_forks_stops_everything_it_started() {
         // number of them, whatever becomes of the kill), and after the first
         // few overflows the cap in the background: the forking goes on while
         // the kill comes.
-        let mut cmd = Command::new("sh");
+        let mut cmd = Command::new(crate::testutil::tool("sh"));
         cmd.args([
             "-c",
             &format!(
@@ -1944,7 +1944,7 @@ fn a_child_reaped_elsewhere_is_not_signalled() {
     use std::io::Read;
     use std::os::unix::process::CommandExt;
     // The leader starts a helper in its group, says its pid, and exits.
-    let mut child = Command::new("sh")
+    let mut child = Command::new(crate::testutil::tool("sh"))
         .args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"])
         .process_group(0)
         .stdin(Stdio::null())
@@ -1996,7 +1996,7 @@ fn a_child_reaped_elsewhere_is_not_signalled() {
 #[test]
 #[cfg(unix)]
 fn a_failure_keeps_what_git_said() {
-    let mut cmd = Command::new("sh");
+    let mut cmd = Command::new(crate::testutil::tool("sh"));
     cmd.args([
         "-c",
         "echo 'warning: noise' >&2; echo 'fatal: the real reason' >&2; exit 3",
@@ -2019,7 +2019,7 @@ fn a_failure_keeps_what_git_said() {
         "git failed: warning: noise; fatal: the real reason"
     );
 
-    let mut cmd = Command::new("sh");
+    let mut cmd = Command::new(crate::testutil::tool("sh"));
     cmd.args([
         "-c",
         "yes noise | head -c 1000000 >&2; echo 'fatal: last words' >&2; exit 1",
@@ -2032,7 +2032,7 @@ fn a_failure_keeps_what_git_said() {
     assert!(err.to_string().ends_with("fatal: last words"), "{err}");
 
     // Exit codes that ARE the answer.
-    let mut yes = Command::new("sh");
+    let mut yes = Command::new(crate::testutil::tool("sh"));
     yes.args(["-c", "exit 0"]).stdin(Stdio::null());
     assert_eq!(
         execute(yes, Duration::from_secs(20), Cap::Fail(64))
@@ -2040,7 +2040,7 @@ fn a_failure_keeps_what_git_said() {
             .answer(),
         Ok(true)
     );
-    let mut no = Command::new("sh");
+    let mut no = Command::new(crate::testutil::tool("sh"));
     no.args(["-c", "exit 1"]).stdin(Stdio::null());
     assert_eq!(
         execute(no, Duration::from_secs(20), Cap::Fail(64))
@@ -2048,7 +2048,7 @@ fn a_failure_keeps_what_git_said() {
             .answer(),
         Ok(false)
     );
-    let mut broken = Command::new("sh");
+    let mut broken = Command::new(crate::testutil::tool("sh"));
     broken
         .args(["-c", "echo 'fatal: bad' >&2; exit 128"])
         .stdin(Stdio::null());

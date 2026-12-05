@@ -484,58 +484,60 @@ pub(crate) fn walk_header(app: &App) -> Element<'_, Message> {
     let is_search = app.walk_ui.mode == crate::WalkMode::Search && !empty;
     // Two segments, the mode in use raised; only the other is pressable (it
     // flips mode). On a line of its own — beside the field it left the field
-    // too narrow to say what it is for — and across it, in halves, as tall
-    // as a field: two small chips at its start sat cramped against its edge
-    // with the line's room empty beside them.
-    let seg = |label: &str, active: bool| {
-        button(
-            container(text(label.to_string()).size(ts::BODY))
-                .width(Fill)
-                .align_x(iced::Center),
-        )
-        .style(theme::segment(active))
-        .padding([5, 0])
-        .width(Fill)
-        .on_press_maybe(
-            // With no tour, Search has nothing to search: not offered.
-            (!(active || (empty && label == tr!("Search"))))
-                .then(|| super::heard::said(label, Message::Walk(WalkMsg::ToggleMode))),
-        )
+    // too narrow to say what it is for — and across it, in halves: two
+    // small chips at its start sat cramped against its edge with the line's
+    // room empty beside them. Drawn as every switch of the sidebar is
+    // (`form::segmented_across`): built by hand, it stood taller than
+    // they do, its words a size larger.
+    let flip = |label: &str| {
+        // With no tour, Search has nothing to search: pressed, it does
+        // nothing (the header shows New until the first tour lands).
+        if empty && label == tr!("Search") {
+            Message::Noop
+        } else {
+            Message::Walk(WalkMsg::ToggleMode)
+        }
     };
-    let toggle =
-        container(row![seg(tr!("Search"), is_search), seg(tr!("New"), !is_search)].spacing(2))
-            .padding(2)
-            .width(Fill)
-            .style(theme::trough);
+    let toggle = super::form::segmented_across([
+        (tr!("Search").to_string(), is_search, flip(tr!("Search"))),
+        (tr!("New").to_string(), !is_search, flip(tr!("New"))),
+    ]);
 
+    // Short enough to be read whole beside Generate: "A feature (optional)"
+    // was cut at "(optiona". Generate's tip says an empty field tours the
+    // whole codebase.
     let placeholder = if is_search {
-        tr!("Search walkthroughs…")
+        tr!("Search walkthroughs")
     } else {
-        tr!("A feature (optional)")
+        tr!("A feature")
     };
     let mut input = text_input(placeholder, &app.walk_ui.input)
-        .style(theme::input)
-        .on_input(|v| Message::Walk(WalkMsg::InputChanged(v)))
-        .size(ts::BODY)
-        .padding(6);
+        .on_input(|v| Message::Walk(WalkMsg::InputChanged(v)));
     if !is_search {
         // Enter submits the same way the Generate button does ("" = whole codebase).
         input = input.on_submit(Message::Walk(WalkMsg::Generate(app.walk_ui.input.clone())));
     }
-    let mut field = row![super::jump::field_named(input, placeholder)]
+    let mut field = row![side_field(input, &app.walk_ui.input, placeholder)]
         .spacing(6)
         .align_y(iced::Center);
     if !is_search {
         // It writes with the model: marked so, and said so where the
-        // pointer rests — Enter in the field does the same.
+        // pointer rests — Enter in the field does the same. As tall as the
+        // field it stands beside, its words centred on the field's: it
+        // stood 6 shorter, its top and foot off the field's.
         field = field.push(super::toolbar::tip_at(
-            button(super::toolbar::ai_words(
-                tr!("Generate"),
-                ts::SMALL,
-                theme::fg(),
-            ))
+            button(
+                container(super::toolbar::ai_words(
+                    tr!("Generate"),
+                    ts::BODY,
+                    theme::fg(),
+                ))
+                .height(Fill)
+                .align_y(iced::Center),
+            )
             .style(theme::secondary_button)
-            .padding([5, 10])
+            .height(Length::Fixed(FILTER_H))
+            .padding([0, 10])
             .on_press(super::heard::said(
                 tr!("Generate"),
                 Message::Walk(WalkMsg::Generate(app.walk_ui.input.clone())),
@@ -605,10 +607,10 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
     });
 
     if app.proj.walk.library.is_empty() && pending_new.is_none() && failed_new.is_none() {
-        return empty_state(Glyph::Compass, tr!("No walkthroughs yet"), "", None);
+        return empty_state(Glyph::Compass, tr!("No Walkthroughs Yet"), "", None);
     }
     if visible.is_empty() && pending_new.is_none() && failed_new.is_none() {
-        return empty_state(Glyph::Search, tr!("No matches"), "", None);
+        return empty_state(Glyph::Search, tr!("No Matches"), "", None);
     }
 
     // The current step of the open tour (for highlighting the expanded steps).
@@ -618,31 +620,29 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
         .open_tour()
         .map(|w| app.proj.walk.step.min(w.steps.len().saturating_sub(1)));
 
-    let mut list = Column::new().spacing(2).padding(8);
+    // In from the view's edges as its fields and the other views' rows are.
+    let mut list = Column::new().spacing(2).padding(Padding {
+        top: 8.0,
+        right: SIDE_PAD,
+        bottom: 8.0,
+        left: SIDE_PAD,
+    });
 
     // A new tour being generated shows a pending row until it lands in the library.
     // Stoppable as a regenerated row is: a first tour, a change review and a
     // first narration are made here, and had no control at all.
     if let Some(scope) = pending_new {
         let label = scope_label(scope);
-        let stop = super::toolbar::tip_at(
-            button(glyph::icon(Glyph::Close, theme::fg_muted(), 12.0))
-                .style(theme::toolbar_button)
-                .padding([7, 9])
-                .on_press(super::heard::said_to(
-                    tr!("Stop"),
-                    &label,
-                    Message::Walk(WalkMsg::Cancel),
-                )),
+        // Said "Stop: …" by what it stops, as each row's are.
+        let stop = super::chrome::remove_button(
             tr!("Stop generating it"),
-            None,
-            tooltip::Position::Bottom,
+            super::heard::said_to(tr!("Stop"), &label, Message::Walk(WalkMsg::Cancel)),
         );
         list = list.push(
             container(
                 row![
                     column![
-                        text(label).size(ts::BASE).color(theme::fg()),
+                        text(label).size(ts::BODY).color(theme::fg()),
                         text(tr!("Generating…"))
                             .size(ts::CAPTION)
                             .color(theme::accent()),
@@ -655,9 +655,10 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
                 .align_y(iced::Center),
             )
             .width(Fill)
+            // Its × where the tours' own are.
             .padding(Padding {
                 top: 6.0,
-                right: 0.0,
+                right: WALK_CONTROLS_PAD,
                 bottom: 6.0,
                 left: 8.0,
             }),
@@ -666,37 +667,34 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
 
     if let Some((scope, why)) = failed_new {
         let label = scope_label(scope);
-        let retry = button(
-            text(tr!("Try again"))
-                .size(ts::SMALL)
-                .color(theme::accent()),
-        )
-        .style(theme::toolbar_button)
-        .padding([4, 8])
-        .on_press(super::heard::said_to(
+        // The ways on from it as the status line's failure offers its own.
+        let retry = super::statusbar::failure_link(
             tr!("Try again"),
-            &label,
-            Message::Walk(WalkMsg::again(scope)),
-        ));
-        let forget = button(glyph::icon(Glyph::Close, theme::fg_muted(), 12.0))
-            .style(theme::toolbar_button)
-            .padding([7, 9])
-            .on_press(super::heard::said_to(
+            super::heard::said_to(
+                tr!("Try again"),
+                &label,
+                Message::Walk(WalkMsg::again(scope)),
+            ),
+        );
+        let forget = super::chrome::remove_button(
+            tr!("Dismiss"),
+            super::heard::said_to(
                 tr!("Dismiss"),
                 &label,
                 Message::Walk(WalkMsg::ForgetFailure),
-            ));
+            ),
+        );
         // Where it points at a setting (the base URL, the key), the way
         // there: beside Try again and as it is, not plain words on a line
         // of their own.
         let settings = crate::app::tasks::setting_to_fix(why).map(|field| {
-            button(text(tr!("Settings")).size(ts::SMALL).color(theme::accent()))
-                .style(theme::toolbar_button)
-                .padding([4, 8])
-                .on_press(super::heard::said(
+            super::statusbar::failure_link(
+                tr!("Settings"),
+                super::heard::said(
                     tr!("Settings"),
                     Message::Settings(crate::SettingsMsg::Fix(field)),
-                ))
+                ),
+            )
         });
         // Its title across the row, with only its × beside it; why it
         // failed under that, and the ways forward under that, as Time
@@ -707,11 +705,11 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
         let body = column![
             row![
                 text(label)
-                    .size(ts::BASE)
+                    .size(ts::BODY)
                     .color(theme::fg())
                     .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
                     .width(Fill),
-                super::toolbar::tip_at(forget, tr!("Dismiss"), None, tooltip::Position::Bottom),
+                forget,
             ]
             .spacing(2)
             .align_y(iced::Center),
@@ -725,12 +723,17 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
             .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
             .width(Fill),
             row![retry]
-                .extend(settings.map(Element::from))
+                .extend(settings)
                 .spacing(2)
                 .align_y(iced::Center),
         ]
         .spacing(2);
-        list = list.push(container(body).width(Fill).padding([6, 8]));
+        list = list.push(container(body).width(Fill).padding(Padding {
+            top: 6.0,
+            right: WALK_CONTROLS_PAD,
+            bottom: 6.0,
+            left: 8.0,
+        }));
     }
 
     for (_, wt) in visible {
@@ -760,7 +763,7 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
         // text never runs under the controls.
         let title = button(
             column![
-                text(walk_title(wt)).size(ts::BASE).color(if is_open {
+                text(walk_title(wt)).size(ts::BODY).color(if is_open {
                     theme::fg_bright()
                 } else {
                     theme::fg()
@@ -773,7 +776,11 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
         .width(Fill)
         .padding(Padding {
             top: 6.0,
-            right: if busy { 36.0 } else { 62.0 },
+            right: if busy {
+                WALK_CONTROLS_PAD + REMOVE_SIDE + 8.0
+            } else {
+                WALK_CONTROLS_PAD + 2.0 * REMOVE_SIDE + 2.0 + 8.0
+            },
             bottom: 6.0,
             left: 8.0,
         })
@@ -786,68 +793,53 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
             },
         ));
         // Each control says what it does where the pointer rests: ↻ (paid)
-        // and × (gone for good) looked alike, and said nothing.
-        let tip = |control: Element<'static, Message>, words: &'static str| {
-            super::toolbar::tip_at(control, words, None, tooltip::Position::Bottom)
-        };
+        // and × (gone for good) looked alike, and said nothing. Each is
+        // said by the tour it is done to ("Delete: …"), as well as by its
+        // tip.
         let controls: Element<'_, Message> = if busy {
             // Stoppable while it is made: the row had no control at all.
-            tip(
-                button(glyph::icon(Glyph::Close, theme::fg_muted(), 12.0))
-                    .style(theme::toolbar_button)
-                    .padding([7, 9])
-                    .on_press(super::heard::said_to_with(
-                        tr!("Stop"),
-                        || walk_title(wt),
-                        Message::Walk(WalkMsg::Cancel),
-                    ))
-                    .into(),
+            super::chrome::remove_button(
                 tr!("Stop generating it"),
+                super::heard::said_to_with(
+                    tr!("Stop"),
+                    || walk_title(wt),
+                    Message::Walk(WalkMsg::Cancel),
+                ),
             )
         } else {
             // A debug run's tour is made again only from the run it records.
             let again = app.can_regenerate(&wt.scope);
-            let regenerate = button(glyph::icon(
+            let regenerate = super::chrome::row_action(
                 Glyph::Refresh,
-                if again { theme::accent() } else { theme::dim() },
-                13.0,
-            ))
-            .style(theme::toolbar_button)
-            .padding([6, 9])
-            .on_press_maybe(again.then(|| {
-                super::heard::said_to_with(
-                    tr!("Regenerate"),
-                    || walk_title(wt),
-                    Message::Walk(WalkMsg::Regenerate(wt.scope.clone())),
-                )
-            }));
+                if !again {
+                    tr!(
+                        "This walkthrough records a debug run. Debug the program again to record a new one"
+                    )
+                } else if wt.scope.starts_with("@trace ") {
+                    // It takes the last run of the program, which may
+                    // not be the one this tour records: said, as it
+                    // replaces this one.
+                    tr!("Replace with the last run, narrated with AI (one AI call)")
+                } else {
+                    tr!("Regenerate with AI (one AI call)")
+                },
+                again.then(|| {
+                    super::heard::said_to_with(
+                        tr!("Regenerate"),
+                        || walk_title(wt),
+                        Message::Walk(WalkMsg::Regenerate(wt.scope.clone())),
+                    )
+                }),
+            );
             row![
-                tip(
-                    regenerate.into(),
-                    if !again {
-                        tr!(
-                            "This walkthrough records a debug run. Debug the program again to record a new one"
-                        )
-                    } else if wt.scope.starts_with("@trace ") {
-                        // It takes the last run of the program, which may
-                        // not be the one this tour records: said, as it
-                        // replaces this one.
-                        tr!("Replace with the last run, narrated with AI (one AI call)")
-                    } else {
-                        tr!("Regenerate with AI (one AI call)")
-                    },
-                ),
-                tip(
-                    button(glyph::icon(Glyph::Close, theme::fg_muted(), 12.0))
-                        .style(theme::toolbar_button)
-                        .padding([7, 9])
-                        .on_press(super::heard::said_to_with(
-                            tr!("Delete"),
-                            || walk_title(wt),
-                            Message::Walk(WalkMsg::Delete(wt.scope.clone())),
-                        ))
-                        .into(),
+                regenerate,
+                super::chrome::remove_button(
                     tr!("Delete this walkthrough"),
+                    super::heard::said_to_with(
+                        tr!("Delete"),
+                        || walk_title(wt),
+                        Message::Walk(WalkMsg::Delete(wt.scope.clone())),
+                    ),
                 ),
             ]
             .spacing(2)
@@ -861,7 +853,7 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
                 .align_y(iced::Center)
                 .padding(Padding {
                     top: 0.0,
-                    right: 6.0,
+                    right: WALK_CONTROLS_PAD,
                     bottom: 0.0,
                     left: 0.0,
                 });
@@ -893,19 +885,14 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
             // A walkthrough that forks and joins: drawn as the graph it
             // is, each way in its lane, the stop being walked lit.
             if crate::walkthrough::is_graph(wt) {
-                list = list.push(
-                    container(super::walkgraph::walk_graph(
-                        wt,
-                        super::walkgraph::Rows::Compact,
-                        cur,
-                    ))
-                    .padding(Padding {
+                list = list.push(container(super::walkgraph::walk_graph(wt, cur)).padding(
+                    Padding {
                         top: 0.0,
                         right: 8.0,
                         bottom: 4.0,
                         left: 0.0,
-                    }),
-                );
+                    },
+                ));
                 continue;
             }
             // A reading guide is a tree: each step under the one it is read
@@ -963,9 +950,12 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
         .into()
 }
 
+/// How far a walkthrough row's controls stand in from its right edge.
+const WALK_CONTROLS_PAD: f32 = 6.0;
+
 /// The room the walk's nav row keeps besides its file and its count: its
 /// padding, the ‹, › and × buttons and the gaps between the five.
-const NAV_FIXED_W: f32 = 16.0 + 24.0 + 24.0 + 22.0 + 5.0 * 6.0 + 6.0;
+const NAV_FIXED_W: f32 = 16.0 + 3.0 * super::chrome::REMOVE_SIDE + 5.0 * 6.0 + 6.0;
 
 /// The bottom pane for the open tour, `width` wide: a compact nav row
 /// (file + step counter + prev/next) over the current step's rendered
@@ -999,17 +989,13 @@ pub(crate) fn walk_narration<'a>(
         .wrapping(iced::widget::text::Wrapping::None)
         .width(Fill),
         // Named where the pointer rests, and nothing to press at either
-        // end: at "1/1" both stayed lit, and did nothing.
-        super::toolbar::tip_at(
-            button(text("‹").size(ts::EMPHASIS))
-                .style(theme::toolbar_button)
-                .padding([1, 8])
-                .on_press_maybe((cur > 0).then(|| {
-                    super::heard::said(tr!("Previous step"), Message::Walk(WalkMsg::Step(-1)))
-                })),
+        // end: at "1/1" both stayed lit, and did nothing. Drawn as the
+        // chevrons they are, in the square of a row's other icons: typed
+        // as "‹" and "›" they stood a size over the words beside them.
+        super::chrome::row_action(
+            Glyph::ChevronLeft,
             tr!("Previous step"),
-            None,
-            iced::widget::tooltip::Position::Top,
+            (cur > 0).then_some(Message::Walk(WalkMsg::Step(-1))),
         ),
         // As wide as it reads at the last step: the ‹ before it moved as
         // the count gained a digit, under the pointer stepping through.
@@ -1022,35 +1008,14 @@ pub(crate) fn walk_narration<'a>(
                 ts::SMALL,
             )
         },
-        super::toolbar::tip_at(
-            button(text("›").size(ts::EMPHASIS))
-                .style(theme::toolbar_button)
-                .padding([1, 8])
-                .on_press_maybe((cur + 1 < n).then(|| {
-                    super::heard::said(tr!("Next step"), Message::Walk(WalkMsg::Step(1)))
-                })),
+        super::chrome::row_action(
+            Glyph::ChevronRight,
             tr!("Next step"),
-            None,
-            iced::widget::tooltip::Position::Top,
+            (cur + 1 < n).then_some(Message::Walk(WalkMsg::Step(1))),
         ),
         // The tour put away, back to the list of them: only a second
         // click on its row in the list did that.
-        super::toolbar::tip_at(
-            button(crate::glyph::icon(
-                crate::glyph::Glyph::Close,
-                theme::fg_muted(),
-                10.0
-            ))
-            .style(theme::toolbar_button)
-            .padding([4, 6])
-            .on_press(super::heard::said(
-                tr!("Close"),
-                Message::Walk(WalkMsg::Back)
-            )),
-            tr!("Close"),
-            None,
-            iced::widget::tooltip::Position::Top,
-        ),
+        super::chrome::remove_button(tr!("Close"), Message::Walk(WalkMsg::Back)),
     ]
     .spacing(6)
     .align_y(iced::Center)
@@ -1072,10 +1037,12 @@ pub(crate) fn walk_narration<'a>(
         None => slot(),
     };
 
+    // Before it is laid out (`prepared`), its words as they are, in the
+    // size and lines they come in (`render_prepared`'s), fainter.
     let body: Element<'_, Message> = if app.proj.walk.prepared.is_empty() {
         text(step.said().into_owned())
-            .size(ts::BODY)
-            .color(theme::fg())
+            .size(theme::PROSE_SIZE)
+            .color(theme::dim())
             .width(Fill)
             .into()
     } else {
@@ -1216,17 +1183,12 @@ pub(crate) fn files_tab(app: &App) -> Element<'_, Message> {
                 None,
             )
         } else if app.connection.is_remote() {
-            empty_state(
-                Glyph::Remote,
-                tr!("No folder open"),
-                tr!("Browse the host to open a folder."),
-                None,
-            )
+            empty_state(Glyph::Remote, tr!("No Folder Open"), "", None)
         } else {
             // The welcome page beside it offers the folder to open: "Open a
             // folder to start reading" under this said it again, and the
             // status bar a third time.
-            empty_state(Glyph::Folder, tr!("No folder open"), "", None)
+            empty_state(Glyph::Folder, tr!("No Folder Open"), "", None)
         };
     };
 
@@ -1235,7 +1197,7 @@ pub(crate) fn files_tab(app: &App) -> Element<'_, Message> {
     // In a line: the pane beside it says why, with the way to another
     // folder — the same words in both was noise.
     if project.tree.dirs.is_empty() && project.tree.files.is_empty() {
-        return compact_empty_state(Glyph::Folder, tr!("Nothing here to read"));
+        return compact_empty_state(Glyph::Folder, tr!("Nothing Here To Read"));
     }
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
     let filter = app.file_filter.trim();
@@ -1247,7 +1209,7 @@ pub(crate) fn files_tab(app: &App) -> Element<'_, Message> {
     } else {
         filtered_file_rows(&mut rows, project, filter, app, cursor);
         if rows.is_empty() {
-            return empty_state(Glyph::Filter, tr!("No matching files"), "", None);
+            return empty_state(Glyph::Filter, tr!("No Matching Files"), "", None);
         }
     }
     let tree = scrollable(
@@ -1313,27 +1275,34 @@ pub(crate) fn file_change_mark<'a>(app: &App, rel: &str) -> Element<'a, Message>
     }
 }
 
-/// A folder holding a change: a dot, as editors mark one. `node` is the
-/// folder as the tree lays it out.
-fn dir_change_mark<'a>(app: &App, rel: &str, node: &DirNode) -> Element<'a, Message> {
+/// How many changed files the folder `rel` holds, of those its tree shows:
+/// a `__pycache__/*.pyc`, which the tree hides, or a file deleted, would
+/// have marked a folder that led nowhere when opened. `node` is the folder
+/// as the tree lays it out.
+pub(crate) fn changed_inside(app: &App, rel: &str, node: &DirNode) -> usize {
     let inside = format!("{rel}/");
-    // Only what the tree shows inside: a dot for `__pycache__/*.pyc`, which
-    // the tree hides, or for a file deleted, led nowhere when the folder was
-    // opened.
-    let changed = app
-        .proj
+    app.proj
         .git_status
         .keys()
         .filter_map(|changed| changed.strip_prefix(&inside))
         .filter(|under| tree_holds(node, under))
-        .count();
+        .count()
+}
+
+/// A folder holding a change: a dot, as editors mark one. `node` is the
+/// folder as the tree lays it out.
+fn dir_change_mark<'a>(app: &App, rel: &str, node: &DirNode) -> Element<'a, Message> {
+    let changed = changed_inside(app, rel, node);
     if changed == 0 {
         return space().width(0).into();
     }
+    // A drawn dot, as the trail's and the status bar's are: a "●" set in
+    // text sat on the line's baseline, off its middle. Centred in the room
+    // the glyph took, for the pointer to find.
     super::toolbar::tip_at(
-        text("●")
-            .size(ts::CAPTION)
-            .color(theme::with_alpha(theme::warning(), 0.8)),
+        container(trail_dot(theme::with_alpha(theme::warning(), 0.8)))
+            .center_x(Length::Fixed(8.0))
+            .center_y(Length::Fixed(14.0)),
         trn!("1 changed file inside", "{n} changed files inside", changed),
         None,
         iced::widget::tooltip::Position::Right,
@@ -1562,8 +1531,12 @@ fn quiet_icon(glyph: Glyph, color: iced::Color) -> Element<'static, Message> {
 /// Height of a row of the file tree, and the gap between rows.
 pub(crate) const TREE_ROW_H: f32 = 28.0;
 pub(crate) const TREE_ROW_GAP: f32 = 1.0;
-/// Height of the Files view's filter field.
+/// Height of the Files view's filter field, and of every field atop a
+/// sidebar view ([`side_field`]).
 const FILTER_H: f32 = 30.0;
+/// The size what is typed in a sidebar view's field is set at: the
+/// inputs' (`TextRole::Base`).
+const FIELD_SIZE: f32 = ts::BASE;
 /// The room between the sidebar's views, its filter and its list.
 const SIDEBAR_GAP: f32 = 12.0;
 
@@ -1782,6 +1755,25 @@ pub(crate) fn empty_state_saying<'a>(
     subtitle: &str,
     action: Option<(String, Message)>,
 ) -> Element<'a, Message> {
+    empty_state_within(g, title, subtitle, action, 260.0)
+}
+
+/// [`empty_state`] for a page as wide as the window — a dialog over it, not
+/// a side panel: what stands under its title has a longer line's room. A
+/// reason in the server's words broke into six lines at a panel's measure.
+pub(crate) fn page_empty_state<'a>(g: Glyph, title: &str, subtitle: &str) -> Element<'a, Message> {
+    empty_state_within(g, title, subtitle, None, 440.0)
+}
+
+/// [`empty_state_saying`], what stands under its title no wider than
+/// `measure`.
+fn empty_state_within<'a>(
+    g: Glyph,
+    title: &str,
+    subtitle: &str,
+    action: Option<(String, Message)>,
+    measure: f32,
+) -> Element<'a, Message> {
     let mut col = column![
         glyph::icon(g, theme::empty_state_icon(), 42.0),
         space().height(6),
@@ -1799,7 +1791,7 @@ pub(crate) fn empty_state_saying<'a>(
                     .color(theme::dim())
                     .align_x(iced::Center),
             )
-            .max_width(260),
+            .max_width(measure),
         );
     }
     if let Some((label, msg)) = action {
@@ -1848,14 +1840,11 @@ const OPTION_SIDE: f32 = 30.0;
 pub(crate) fn search_tab(app: &App) -> Element<'_, Message> {
     use crate::SearchOpt;
 
-    let input = text_input(tr!("Search text…"), &app.proj.search.query)
-        .style(theme::input)
+    let input = text_input(tr!("Search text"), &app.proj.search.query)
         .id(search_input_id())
         .on_input(|v| Message::Nav(NavMsg::SearchQueryChanged(v)))
-        .on_submit(Message::Nav(NavMsg::SearchSubmitted))
-        .size(ts::BASE)
-        .padding(7);
-    let input = super::jump::field_named(input, tr!("Search text…"));
+        .on_submit(Message::Nav(NavMsg::SearchSubmitted));
+    let input = side_field(input, &app.proj.search.query, tr!("Search text"));
 
     // Match-option toggles: case-sensitive, whole-word, regex — as round as
     // the fields, outlined while off, filled in the accent while on. Beside
@@ -1900,24 +1889,23 @@ pub(crate) fn search_tab(app: &App) -> Element<'_, Message> {
     ]
     .spacing(4);
 
-    // Include / exclude glob filters.
+    // Include / exclude glob filters: fields as the query's is, their
+    // words in sentence case as every field's are.
     let include = text_input(
-        tr!("files to include (e.g. src/**)"),
+        tr!("Files to include (e.g. src/**)"),
         &app.proj.search.include,
     )
-    .style(theme::input)
     .on_input(|v| Message::Nav(NavMsg::SearchIncludeChanged(v)))
-    .on_submit(Message::Nav(NavMsg::SearchSubmitted))
-    .size(ts::BODY)
-    .padding(5);
-    let include = super::jump::field_named(include, tr!("files to include (e.g. src/**)"));
-    let exclude = text_input(tr!("files to exclude"), &app.proj.search.exclude)
-        .style(theme::input)
+    .on_submit(Message::Nav(NavMsg::SearchSubmitted));
+    let include = side_field(
+        include,
+        &app.proj.search.include,
+        tr!("Files to include (e.g. src/**)"),
+    );
+    let exclude = text_input(tr!("Files to exclude"), &app.proj.search.exclude)
         .on_input(|v| Message::Nav(NavMsg::SearchExcludeChanged(v)))
-        .on_submit(Message::Nav(NavMsg::SearchSubmitted))
-        .size(ts::BODY)
-        .padding(5);
-    let exclude = super::jump::field_named(exclude, tr!("files to exclude"));
+        .on_submit(Message::Nav(NavMsg::SearchSubmitted));
+    let exclude = side_field(exclude, &app.proj.search.exclude, tr!("Files to exclude"));
 
     let status_line = if let Some(err) = &app.proj.search.error {
         // As clew-core, or the host, said it: in the reader's language.
@@ -2227,31 +2215,20 @@ pub(crate) fn trail_tab(app: &App) -> Element<'_, Message> {
         .filter(|v| !app.proj.gone_files.contains(&v.loc.path))
         .collect();
     if visits.is_empty() {
-        return empty_state(Glyph::Minimap, tr!("No reading trail yet"), "", None);
+        return empty_state(Glyph::Minimap, tr!("No Reading Trail Yet"), "", None);
     }
 
-    let header = row![
-        text(tr!("Reading trail"))
-            .size(ts::SMALL)
-            .color(theme::dim()),
-        space().width(Fill),
-        button(text(tr!("Clear")).size(ts::CAPTION).color(theme::dim()))
-            .style(theme::list_row(false))
-            .padding([1, 6])
-            .on_press(super::heard::said(
-                tr!("Clear the trail"),
-                Message::Reading(ReadingMsg::HistoryClear)
-            )),
-    ]
-    .align_y(iced::Center)
-    // Its name at the line for words, its Clear's word ending where the
-    // rows' bands do less their padding.
-    .padding(Padding {
-        top: 0.0,
-        right: SIDE_PAD,
-        bottom: 4.0,
-        left: SIDE_TEXT_X,
-    });
+    // Its name at the line for words, as every list's heading is; its
+    // Clear's word ending where the rows' bands do less their padding.
+    let header = section_head(
+        tr!("Reading trail"),
+        Some(head_action(
+            tr!("Clear"),
+            tr!("Clear the trail"),
+            Message::Reading(ReadingMsg::HistoryClear),
+        )),
+        SIDE_PAD,
+    );
 
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
     for v in &visits {
@@ -2560,26 +2537,22 @@ fn trail_caption(app: &App, v: &crate::history::Visit) -> String {
 
 pub(crate) fn marks_tab(app: &App) -> Element<'_, Message> {
     if app.proj.bookmarks.is_empty() {
-        return empty_state(
-            Glyph::Bookmark,
-            tr!("No bookmarks yet"),
-            tr!("The lines you bookmark are listed here."),
-            None,
-        );
+        return empty_state(Glyph::Bookmark, tr!("No Bookmarks Yet"), "", None);
     }
 
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
     let mut last_rel: Option<&str> = None;
-    // What a preview has beside its line number and the row's pencil and ✕:
-    // cut to it with an ellipsis — cut at 48 characters, a narrower panel
-    // clipped it mid-letter.
+    // What a preview has beside its line number and the row's pencil and ✕,
+    // inside the list's inset: cut to it with an ellipsis — cut at 48
+    // characters, a narrower panel clipped it mid-letter.
     let preview_room = (app.sidebar_width
+        - 2.0 * SIDE_PAD
         - 8.0
         - 4.0
         - 36.0
         - 4.0
         - 2.0 * 2.0
-        - 2.0 * (13.0 + 12.0)
+        - 2.0 * REMOVE_SIDE
         - crate::ui::SCROLLBAR_W
         - 4.0)
         .max(0.0);
@@ -2638,49 +2611,40 @@ pub(crate) fn marks_tab(app: &App) -> Element<'_, Message> {
             .into(),
             None => top.into(),
         };
-        let note_color = if bm.note.is_some() {
-            theme::accent()
-        } else {
-            theme::dim()
-        };
         // The whole row is one full-width button (jump); the pencil/✕ are inner
         // buttons that capture their own clicks, so the highlight spans the row.
-        let pencil = button(glyph::icon(Glyph::Edit, note_color, 13.0))
-            .style(theme::list_row(false))
-            .padding([2, 6])
-            .on_press(super::heard::said_to_with(
+        // Each icon says what it does where the pointer rests: a pencil and
+        // a × said nothing, and × might only have hidden the row. Each is
+        // said by the line it is done to ("Remove: …"). The pencil keeps
+        // its colour: in the accent, it says the line has a note.
+        let pencil = super::chrome::row_toggle(
+            Glyph::Edit,
+            if bm.note.is_some() {
+                theme::accent()
+            } else {
+                theme::dim()
+            },
+            if bm.note.is_some() {
+                tr!("Edit note")
+            } else {
+                tr!("Add a note")
+            },
+            super::heard::said_to_with(
                 tr!("Edit note"),
                 || format!("{} {}", bm.rel, bm.line),
                 Message::Reading(ReadingMsg::BookmarkNoteEdit(bm.rel.clone(), bm.line)),
-            ));
-        let close = button(glyph::icon(Glyph::Close, theme::dim(), 13.0))
-            .style(theme::list_row(false))
-            .padding([2, 6])
-            .on_press(super::heard::said_to_with(
+            ),
+        );
+        let close = super::chrome::remove_button(
+            tr!("Remove bookmark"),
+            super::heard::said_to_with(
                 tr!("Remove"),
                 || format!("{} {}", bm.rel, bm.line),
                 Message::Reading(ReadingMsg::BookmarkRemoved {
                     rel: bm.rel.clone(),
                     line: bm.line,
                 }),
-            ));
-        // Each icon says what it does where the pointer rests: a pencil and
-        // a × said nothing, and × might only have hidden the row.
-        let pencil = super::toolbar::tip_at(
-            pencil,
-            if bm.note.is_some() {
-                tr!("Edit note")
-            } else {
-                tr!("Add a note")
-            },
-            None,
-            tooltip::Position::Bottom,
-        );
-        let close = super::toolbar::tip_at(
-            close,
-            tr!("Remove bookmark"),
-            None,
-            tooltip::Position::Bottom,
+            ),
         );
         rows.push(
             button(row![main, pencil, close].spacing(2).align_y(iced::Center))
@@ -2704,34 +2668,30 @@ pub(crate) fn marks_tab(app: &App) -> Element<'_, Message> {
     }
 
     // Titled as the other lists are ("Reading trail", "History"): it was
-    // the one view whose rows began with no name over them.
-    let header = row![
-        text(tr!("Bookmarks")).size(ts::SMALL).color(theme::dim()),
-        space().width(Fill),
-        text(super::statusbar::thousands(app.proj.bookmarks.len()))
-            .size(ts::CAPTION)
-            .color(theme::dim()),
-    ]
-    .align_y(iced::Center)
-    .padding(Padding {
-        top: 4.0,
-        right: 8.0,
-        bottom: 2.0,
-        left: 8.0,
-    });
+    // the one view whose rows began with no name over them. Its count
+    // ends where the rows' × do, as the notes' count ends at their pencils.
+    let header = section_head(
+        tr!("Bookmarks"),
+        Some(
+            text(super::statusbar::thousands(app.proj.bookmarks.len()))
+                .size(ts::SMALL)
+                .color(theme::fg_muted())
+                .wrapping(Wrapping::None)
+                .into(),
+        ),
+        SIDE_TEXT_X + 4.0,
+    );
     column![
         header,
-        scrollable(Column::with_children(rows).width(Fill))
-            .direction(thin_scroll())
-            .style(theme::overlay_scrollbar)
-            .height(Fill)
+        scrollable(
+            Column::with_children(rows)
+                .width(Fill)
+                .padding([0.0, SIDE_PAD])
+        )
+        .direction(thin_scroll())
+        .style(theme::overlay_scrollbar)
+        .height(Fill)
     ]
-    .padding(Padding {
-        top: 2.0,
-        right: 0.0,
-        bottom: 0.0,
-        left: 0.0,
-    })
     .into()
 }
 
@@ -2748,6 +2708,33 @@ pub(crate) fn notes_tab(app: &App) -> Element<'_, Message> {
         ]
         .into();
     }
+    // Laid out where the room is known (`responsive`), which a gathering of
+    // what voice can press never does: built once more for it, here.
+    if super::heard::gathering() {
+        drop(outline_content(app));
+        drop(notes_export(app));
+        drop(notes_list(app));
+    }
+    // The file's outline takes what its rows need, up to half the room,
+    // cut where a row ends; All notes the rest. Halved between them, the
+    // outline's list ended in a sliver of a row it had no room for, on the
+    // rule over All notes. An outline with nothing in it says so in half.
+    let heights = outline_row_heights(app);
+    let lists = iced::widget::responsive(move |room| {
+        let outline = if heights.is_empty() {
+            Length::FillPortion(1)
+        } else {
+            Length::Fixed(outline_share(&heights, room.height))
+        };
+        column![
+            container(outline_content(app)).height(outline),
+            hairline(),
+            section_head(tr!("All notes"), notes_export(app), SIDE_PAD - 2.0),
+            container(notes_list(app)).height(Length::FillPortion(1)),
+        ]
+        .height(Fill)
+        .into()
+    });
     // The count's words end where the rows' pencils do; the Export button's,
     // inside its own padding, the same.
     column![
@@ -2756,12 +2743,80 @@ pub(crate) fn notes_tab(app: &App) -> Element<'_, Message> {
             super::panes::outline_understood(app),
             SIDE_TEXT_X + 4.0
         ),
-        container(outline_content(app)).height(Length::FillPortion(1)),
-        hairline(),
-        section_head(tr!("All notes"), notes_export(app), SIDE_PAD - 2.0),
-        container(notes_list(app)).height(Length::FillPortion(1)),
+        lists,
     ]
     .into()
+}
+
+/// The height of each row of the open file's outline, as
+/// `panes::outline_content` lays them out: a tree row's line, and under a
+/// symbol's a caption's line, a pixel apart, for its summary (inline
+/// summaries shown, a function explained) and one for the reader's note,
+/// with 2 under them. Empty with no outline.
+fn outline_row_heights(app: &App) -> Vec<f32> {
+    let Some(v) = app.active_viewer() else {
+        return Vec::new();
+    };
+    let under_line = 1.0
+        + iced::widget::text::LineHeight::default()
+            .to_absolute(ts::CAPTION.into())
+            .0;
+    // As the outline finds them: the first note on a name is its note.
+    let mut notes: std::collections::HashMap<&str, &crate::notes::Note> =
+        std::collections::HashMap::new();
+    for n in app.proj.notes.iter().filter(|n| n.rel == v.rel) {
+        notes.entry(n.symbol.as_str()).or_insert(n);
+    }
+    let ordinals = crate::outline::fn_ordinals(&v.symbols);
+    let keys = crate::notes::note_keys(&v.symbols);
+    let groups = app.outline_groups(v);
+    crate::app::outline_entries(&v.symbols, &groups)
+        .into_iter()
+        .map(|entry| {
+            let crate::app::OutlineEntry::Symbol { index, .. } = entry else {
+                return TREE_ROW_H;
+            };
+            let symbol = &v.symbols[index];
+            let summary = app.show_inline_summaries
+                && matches!(symbol.kind.as_str(), "function" | "method")
+                && app
+                    .proj
+                    .explain
+                    .cache
+                    .get(&crate::explain::Node::Function {
+                        file: v.abs.clone(),
+                        name: symbol.name.clone(),
+                        ordinal: ordinals[index],
+                    })
+                    .is_some_and(|c| !crate::explain::is_error_summary(&c.summary));
+            let note = notes
+                .get(keys[index].as_str())
+                .is_some_and(|n| !n.text.is_empty());
+            match usize::from(summary) + usize::from(note) {
+                0 => TREE_ROW_H,
+                under => TREE_ROW_H + under as f32 * under_line + 2.0,
+            }
+        })
+        .collect()
+}
+
+/// How tall the open file's outline stands over All notes in `room`: as
+/// its rows, `heights`, need, up to half the room — ended where a row ends,
+/// so no part of one shows — and at least its first row.
+fn outline_share(heights: &[f32], room: f32) -> f32 {
+    let most = room / 2.0;
+    let mut taken = 0.0;
+    for &row in heights {
+        if taken + row > most {
+            break;
+        }
+        taken += row;
+    }
+    if taken > 0.0 {
+        taken
+    } else {
+        heights.first().copied().unwrap_or(0.0)
+    }
 }
 
 /// How far a sidebar view's boxes — fields, switches, rows' bands — stand
@@ -2775,7 +2830,10 @@ pub(crate) const SIDE_TEXT_X: f32 = 14.0;
 /// A section's name, at the sidebar's line for words, and what it counts
 /// or offers at its other end, `right` in from the edge. The Your notes
 /// view's count stood on a line of its own under its name, 4 to the left
-/// of it, and the rows' circles 6 further left again.
+/// of it, and the rows' circles 6 further left again. Its name in the one
+/// style the side columns' headings have (`explain_view::section_label`):
+/// in a semibold sentence of its own, the sidebar's headings read as
+/// another kind of thing than the margin's beside them.
 fn section_head<'a>(
     name: &'a str,
     end: Option<Element<'a, Message>>,
@@ -2783,11 +2841,7 @@ fn section_head<'a>(
 ) -> Element<'a, Message> {
     container(
         row![
-            text(name)
-                .size(ts::SMALL)
-                .font(crate::fonts::UI_SEMIBOLD)
-                .color(theme::dim())
-                .wrapping(Wrapping::None),
+            super::explain_view::section_label(name),
             space().width(Fill),
         ]
         .extend(end)
@@ -2809,20 +2863,23 @@ fn notes_export(app: &App) -> Option<Element<'_, Message>> {
     if app.proj.notes.is_empty() {
         return None;
     }
-    Some(
-        button(
-            text(tr!("Export…"))
-                .size(ts::SMALL)
-                .color(theme::fg_muted()),
-        )
+    Some(head_action(
+        tr!("Export…"),
+        tr!("Export notes"),
+        Message::Export(ExportMsg::Start),
+    ))
+}
+
+/// Words to press at the end of a list's heading ([`section_head`]) — the
+/// notes' Export…, the trail's Clear: quiet, in the size of the counts
+/// other headings end with, lit under the pointer, offered to voice as
+/// `said`. The trail's Clear was a caption-sized word in a row's band.
+fn head_action<'a>(label: &'a str, said: &'a str, msg: Message) -> Element<'a, Message> {
+    button(text(label).size(ts::SMALL).color(theme::fg_muted()))
         .style(theme::toolbar_button)
         .padding([2, 8])
-        .on_press(super::heard::said(
-            tr!("Export notes"),
-            Message::Export(ExportMsg::Start),
-        ))
-        .into(),
-    )
+        .on_press(super::heard::said(said, msg))
+        .into()
 }
 
 /// Every reading note in the project, file by file — the notes on
@@ -2837,12 +2894,7 @@ fn notes_list(app: &App) -> Element<'_, Message> {
         .filter(|b| b.note.as_deref().is_some_and(|n| !n.trim().is_empty()))
         .collect();
     if app.proj.notes.is_empty() && marked.is_empty() {
-        return empty_state(
-            Glyph::Note,
-            tr!("No notes of your own yet"),
-            tr!("A note you write on a symbol or a bookmark is listed here."),
-            None,
-        );
+        return empty_state(Glyph::Note, tr!("No Notes Of Your Own Yet"), "", None);
     }
 
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
@@ -2859,17 +2911,6 @@ fn notes_list(app: &App) -> Element<'_, Message> {
         } else {
             (Glyph::Circle, theme::dim())
         };
-        let toggle = button(glyph::icon(cg, gcolor, 13.0))
-            .style(theme::list_row(false))
-            .padding([2, 6])
-            .on_press(super::heard::said_to(
-                tr!("Understood"),
-                &n.symbol,
-                Message::Reading(ReadingMsg::NoteToggleUnderstood {
-                    rel: n.rel.clone(),
-                    symbol: n.symbol.clone(),
-                }),
-            ));
 
         // Symbol name + its live location (or a "detached" flag when orphaned).
         let loc: Element<'_, Message> = match line {
@@ -2919,58 +2960,60 @@ fn notes_list(app: &App) -> Element<'_, Message> {
             .into()
         };
 
-        let note_color = if n.text.is_empty() {
-            theme::dim()
-        } else {
-            theme::accent()
-        };
-        let pencil = button(glyph::icon(Glyph::Edit, note_color, 13.0))
-            .style(theme::list_row(false))
-            .padding([2, 6])
-            .on_press(super::heard::said_to(
+        // Each icon says what it does where the pointer rests: an empty
+        // circle beside "0/6 understood" was not seen to be a toggle, and
+        // the pencil and × said nothing. Each is said by the symbol it is
+        // done to ("Remove: …"). The circle and the pencil keep their
+        // colours: in the accent, the symbol is understood, and has a note.
+        let toggle = super::chrome::row_toggle(
+            cg,
+            gcolor,
+            if n.understood {
+                tr!("Mark not understood")
+            } else {
+                tr!("Mark understood")
+            },
+            super::heard::said_to(
+                tr!("Understood"),
+                &n.symbol,
+                Message::Reading(ReadingMsg::NoteToggleUnderstood {
+                    rel: n.rel.clone(),
+                    symbol: n.symbol.clone(),
+                }),
+            ),
+        );
+        let pencil = super::chrome::row_toggle(
+            Glyph::Edit,
+            if n.text.is_empty() {
+                theme::dim()
+            } else {
+                theme::accent()
+            },
+            if n.text.is_empty() {
+                tr!("Add a note")
+            } else {
+                tr!("Edit note")
+            },
+            super::heard::said_to(
                 tr!("Edit note"),
                 &n.symbol,
                 Message::Reading(ReadingMsg::NoteEditStart {
                     rel: n.rel.clone(),
                     symbol: n.symbol.clone(),
                 }),
-            ));
-        let close = button(glyph::icon(Glyph::Close, theme::dim(), 13.0))
-            .style(theme::list_row(false))
-            .padding([2, 6])
-            .on_press(super::heard::said_to(
+            ),
+        );
+        let close = super::chrome::remove_button(
+            tr!("Remove note"),
+            super::heard::said_to(
                 tr!("Remove"),
                 &n.symbol,
                 Message::Reading(ReadingMsg::NoteRemove {
                     rel: n.rel.clone(),
                     symbol: n.symbol.clone(),
                 }),
-            ));
-        // Each icon says what it does where the pointer rests: an empty
-        // circle beside "0/6 understood" was not seen to be a toggle, and
-        // the pencil and × said nothing.
-        let toggle = super::toolbar::tip_at(
-            toggle,
-            if n.understood {
-                tr!("Mark not understood")
-            } else {
-                tr!("Mark understood")
-            },
-            None,
-            tooltip::Position::Bottom,
+            ),
         );
-        let pencil = super::toolbar::tip_at(
-            pencil,
-            if n.text.is_empty() {
-                tr!("Add a note")
-            } else {
-                tr!("Edit note")
-            },
-            None,
-            tooltip::Position::Bottom,
-        );
-        let close =
-            super::toolbar::tip_at(close, tr!("Remove note"), None, tooltip::Position::Bottom);
         // The name area jumps; the toggle/pencil/✕ capture their own clicks.
         let jump = button(main)
             .style(theme::list_row(false))
@@ -2997,23 +3040,10 @@ fn notes_list(app: &App) -> Element<'_, Message> {
     }
 
     // The notes written on bookmarks: each opens its line, as its row in
-    // Bookmarks does; its pencil edits it there.
+    // Bookmarks does; its pencil edits it there. Under a heading of their
+    // own, as the view's other lists have.
+    let mut on_bookmarks: Vec<Element<'_, Message>> = Vec::new();
     if !marked.is_empty() {
-        rows.push(
-            container(
-                text(tr!("On bookmarks"))
-                    .size(ts::SMALL)
-                    .font(crate::fonts::UI_SEMIBOLD)
-                    .color(theme::dim()),
-            )
-            .padding(Padding {
-                top: 10.0,
-                right: 6.0,
-                bottom: 2.0,
-                left: 8.0,
-            })
-            .into(),
-        );
         for bm in marked {
             let place = format!("{}:{}", bm.rel, bm.line);
             let note = bm.note.clone().unwrap_or_default();
@@ -3050,25 +3080,41 @@ fn notes_list(app: &App) -> Element<'_, Message> {
                         line: Some(bm.line),
                     }),
                 ));
-            let pencil = super::toolbar::tip_at(
-                button(glyph::icon(Glyph::Edit, theme::accent(), 13.0))
-                    .style(theme::list_row(false))
-                    .padding([2, 6])
-                    .on_press(super::heard::said_to_with(
-                        tr!("Edit note"),
-                        || place.clone(),
-                        Message::Reading(ReadingMsg::BookmarkNoteEdit(bm.rel.clone(), bm.line)),
-                    )),
+            // In the accent, as a bookmark's pencil is where it has a note.
+            let pencil = super::chrome::row_toggle(
+                Glyph::Edit,
+                theme::accent(),
                 tr!("Edit note"),
-                None,
-                tooltip::Position::Bottom,
+                super::heard::said_to_with(
+                    tr!("Edit note"),
+                    || place.clone(),
+                    Message::Reading(ReadingMsg::BookmarkNoteEdit(bm.rel.clone(), bm.line)),
+                ),
             );
-            rows.push(row![jump, pencil].spacing(1).align_y(iced::Center).into());
+            on_bookmarks.push(row![jump, pencil].spacing(1).align_y(iced::Center).into());
         }
     }
 
+    // Its rows in from the view's edges as the other views' are; its
+    // headings at the line for words.
+    let mut list = Column::new()
+        .push(
+            Column::with_children(rows)
+                .width(Fill)
+                .padding([0.0, SIDE_PAD]),
+        )
+        .width(Fill);
+    if !on_bookmarks.is_empty() {
+        list = list
+            .push(section_head(tr!("On bookmarks"), None, SIDE_PAD))
+            .push(
+                Column::with_children(on_bookmarks)
+                    .width(Fill)
+                    .padding([0.0, SIDE_PAD]),
+            );
+    }
     column![
-        scrollable(Column::with_children(rows).width(Fill))
+        scrollable(list)
             .direction(thin_scroll())
             .style(theme::overlay_scrollbar)
             .height(Fill)
@@ -3082,7 +3128,8 @@ fn notes_list(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// A small filled dot marking a node of the reading trail.
+/// A small filled dot marking a node of the reading trail, or a folder
+/// holding a change.
 fn trail_dot<'a>(color: iced::Color) -> Element<'a, Message> {
     container(space())
         .width(6)
@@ -3109,19 +3156,20 @@ pub(crate) fn kind_short(kind: u8) -> &'static str {
     }
 }
 
+/// Height of Find by meaning's build control, worded or not: the square
+/// of `toolbar::busy_action`, its icon alone.
+const BUILD_H: f32 = 24.0;
+
 /// The "Ask" (semantic search) tab: a natural-language query over the embedding
 /// index, with a build/refresh control and ranked results that jump to the code.
 pub(crate) fn semantic_tab(app: &App) -> Element<'_, Message> {
     use crate::explain::Node;
     let n = app.proj.embed_index.entries.len();
 
-    let input = text_input(tr!("Search by meaning…"), &app.proj.semantic_query)
-        .style(theme::input)
+    let input = text_input(tr!("Search by meaning"), &app.proj.semantic_query)
         .on_input(|v| Message::Semantic(SemanticMsg::QueryChanged(v)))
-        .on_submit(Message::Semantic(SemanticMsg::Search))
-        .size(ts::BASE)
-        .padding(7);
-    let input = super::jump::field_named(input, tr!("Search by meaning…"));
+        .on_submit(Message::Semantic(SemanticMsg::Search));
+    let input = side_field(input, &app.proj.semantic_query, tr!("Search by meaning"));
 
     let building = app.proj.building_embeddings;
     // It is built from the notes Explain All writes, by an embedding model:
@@ -3147,16 +3195,24 @@ pub(crate) fn semantic_tab(app: &App) -> Element<'_, Message> {
             crate::glyph::icon(crate::glyph::Glyph::Refresh, tint, size)
         }
     };
-    // The first build is asked for in words; building again, as the other
-    // rebuilds are, by its icon.
+    // The first build is asked for in words — nothing beside it says what
+    // it is for — its icon scaled to them, as the Walkthroughs' worded
+    // actions are; building again, as the other rebuilds are, by its icon.
+    // Either as tall as that icon's square, so the row stands still when
+    // the index comes.
     let build: Element<'_, Message> = if n == 0 {
         button(
-            row![icon(13.0), text(tr!("Build index")).size(ts::SMALL)]
-                .spacing(6)
-                .align_y(iced::Center),
+            container(
+                row![icon(13.0), text(tr!("Build index")).size(ts::SMALL)]
+                    .spacing(6)
+                    .align_y(iced::Center),
+            )
+            .height(Fill)
+            .align_y(iced::Center),
         )
         .style(theme::toolbar_button)
-        .padding([2, 8])
+        .height(BUILD_H)
+        .padding([0, 8])
         .on_press_maybe(press.map(|m| super::heard::said(tr!("Build index"), m)))
         .into()
     } else {
@@ -3174,7 +3230,7 @@ pub(crate) fn semantic_tab(app: &App) -> Element<'_, Message> {
         // The step that gets there, as a link.
         button(super::toolbar::ai_words(
             tr!("Explain All…"),
-            ts::CAPTION,
+            ts::SMALL,
             theme::accent(),
         ))
         .style(theme::icon_button(false))
@@ -3192,64 +3248,81 @@ pub(crate) fn semantic_tab(app: &App) -> Element<'_, Message> {
         } else {
             tr!("Preparing the index…").to_string()
         })
-        .size(ts::CAPTION)
+        .size(ts::SMALL)
         .color(theme::dim())
         .into()
     };
 
-    let mut rows: Vec<Element<'_, Message>> = Vec::new();
-    if !app.embed_available && n == 0 {
-        // No model and no index: one sentence on what it needs, and one
-        // button to set it up — a greyed Build index, a small link and a
-        // line from Settings said it three ways, none of them a way in.
-        rows.push(
-            text(tr!(
-                "Find by meaning needs an embedding model, on this computer or from a service."
-            ))
-            .size(ts::SMALL)
-            .color(theme::fg_muted())
-            .wrapping(Wrapping::WordOrGlyph)
-            .into(),
-        );
-        rows.push(
-            button(text(tr!("Set Up Find by Meaning…")).size(ts::SMALL))
-                .style(theme::secondary_button)
-                .padding([4, 10])
-                .on_press(super::heard::said(
-                    tr!("Set Up Find by Meaning…"),
-                    Message::Settings(crate::SettingsMsg::OpenAt(crate::SettingsPage::Embeddings)),
-                ))
-                .into(),
-        );
+    // No model and no index: what it needs, and one button to set it up —
+    // a greyed Build index, a small link and a line from Settings said it
+    // three ways, none of them a way in.
+    let unset = !app.embed_available && n == 0;
+    let set_up = || {
+        (
+            tr!("Set Up Find by Meaning…"),
+            Message::Settings(crate::SettingsMsg::OpenAt(crate::SettingsPage::Embeddings)),
+        )
+    };
+    if unset && app.proj.semantic_results.is_empty() && !app.proj.searching_semantic {
+        // With nothing to list, as every empty view says what is missing
+        // (`empty_state`): a grey paragraph and a small button in its
+        // corner were drawn as none of them is.
         // What in particular is missing, when it is more than "set one
-        // up" (the model chosen, not yet downloaded): said under it.
-        if !app.embed_missing.is_empty()
+        // up" (the model chosen, not yet downloaded): that alone under the
+        // title, which says the rest.
+        let said = if !app.embed_missing.is_empty()
             && app.embed_missing != tr!("Configure an embedding endpoint in Settings")
         {
-            rows.push(
-                text(app.embed_missing.clone())
-                    .size(ts::SMALL)
-                    .color(theme::dim())
-                    .wrapping(Wrapping::WordOrGlyph)
-                    .into(),
-            );
-        }
+            app.embed_missing.as_str()
+        } else {
+            ""
+        };
+        return container(
+            column![
+                input,
+                empty_state(
+                    Glyph::FindMeaning,
+                    tr!("No Embedding Model Yet"),
+                    said,
+                    Some(set_up()),
+                ),
+            ]
+            .spacing(8)
+            .padding(Padding {
+                top: 0.0,
+                right: SIDE_PAD,
+                bottom: 8.0,
+                left: SIDE_PAD,
+            }),
+        )
+        .height(Fill)
+        .into();
+    }
+    // Results kept from before the model went, or a search under way, are
+    // listed still: under the way to set it up, where Build index (which
+    // can do nothing without a model) stands.
+    let head: Element<'_, Message> = if unset {
+        let (label, msg) = set_up();
+        button(text(label).size(ts::SMALL))
+            .style(theme::secondary_button)
+            .padding([4, 10])
+            .on_press(super::heard::said(label, msg))
+            .into()
     } else {
+        row![build, space().width(Fill), info]
+            .align_y(iced::Center)
+            .into()
+    };
+    let mut rows: Vec<Element<'_, Message>> = vec![head];
+    // And why the panel stays empty, said in it: a search pressed showed
+    // nothing, and said why only for a moment in the status bar.
+    if !app.embed_available && !app.embed_missing.is_empty() {
         rows.push(
-            row![build, space().width(Fill), info]
-                .align_y(iced::Center)
+            text(app.embed_missing.clone())
+                .size(ts::SMALL)
+                .color(theme::dim())
                 .into(),
         );
-        // And why the panel stays empty, said in it: a search pressed
-        // showed nothing, and said why only for a moment in the status bar.
-        if !app.embed_available && !app.embed_missing.is_empty() {
-            rows.push(
-                text(app.embed_missing.clone())
-                    .size(ts::SMALL)
-                    .color(theme::dim())
-                    .into(),
-            );
-        }
     }
     if app.proj.searching_semantic {
         rows.push(
@@ -3261,7 +3334,7 @@ pub(crate) fn semantic_tab(app: &App) -> Element<'_, Message> {
     }
     for (node, score) in &app.proj.semantic_results {
         let label = match node {
-            Node::Function { file, name, .. } => {
+            Node::Function { file, name, .. } | Node::Type { file, name, .. } => {
                 tr!("{name} in {file}", name = name, file = rel_of(app, file))
             }
             Node::File(p) => rel_of(app, p),
@@ -3334,7 +3407,7 @@ pub(crate) fn semantic_tab(app: &App) -> Element<'_, Message> {
 pub(crate) fn source_chip<'a>(node: &crate::explain::Node) -> Element<'a, Message> {
     use crate::explain::Node;
     let label = match node {
-        Node::Function { name, .. } => name.clone(),
+        Node::Function { name, .. } | Node::Type { name, .. } => name.clone(),
         Node::File(p) | Node::Folder(p) => p
             .file_name()
             .and_then(|s| s.to_str())
@@ -3373,13 +3446,15 @@ fn walk_action<'a>(
             None => msg,
         }
     });
+    // At the size the view's other rows read at, its icon scaled to it: at
+    // the small size they read as notes under the rows, not rows.
     let face = row![
         if spends {
-            crate::glyph::icon(Glyph::Sparkle, theme::accent(), 13.0)
+            crate::glyph::icon(Glyph::Sparkle, theme::accent(), 14.0)
         } else {
-            crate::glyph::icon(glyph, theme::fg_muted(), 13.0)
+            crate::glyph::icon(glyph, theme::fg_muted(), 14.0)
         },
-        text(label).size(ts::SMALL),
+        text(label).size(ts::BODY),
     ]
     .spacing(6)
     .align_y(iced::Center);
@@ -3429,6 +3504,36 @@ pub(crate) fn filter_field<'a>(
     .into()
 }
 
+/// A sidebar view's field, set as its filter is ([`filter_box`]): what is
+/// typed at the inputs' size, in the chrome's well [`FILTER_H`] tall, its
+/// edge lit while it holds something and while it has the keyboard. The
+/// Walkthroughs', Search's and Find by meaning's fields were each of a
+/// height and a size of their own, beside a filter of another again.
+fn side_field<'a>(
+    input: iced::widget::TextInput<'a, Message>,
+    value: &str,
+    name: &str,
+) -> Element<'a, Message> {
+    let field = container(super::jump::field_named(
+        ts::field_in(
+            input.style(theme::bare_input),
+            FILTER_H - 2.0,
+            ts::INTER,
+            FIELD_SIZE,
+        ),
+        name,
+    ))
+    .height(Length::Fixed(FILTER_H))
+    // The design's 10 inside its 1 px border, as the filter's.
+    .padding([1, 11])
+    .style(theme::field(!value.is_empty()));
+    // Its edge lit while it has the keyboard, as the filter's is; Escape
+    // in it does what it did, nothing more.
+    super::escape_clears::EscapeClears::new(field, Message::Noop)
+        .ringed(9.0)
+        .into()
+}
+
 /// [`filter_field`] alone, with no room round it: for a row that sets it
 /// beside something of its own (History's Refresh). Inside that room as
 /// well, History's filter stood 10 in from the switch under it, and its
@@ -3454,7 +3559,7 @@ pub(crate) fn filter_box<'a>(
     let mut field = row![
         glyph::icon(Glyph::Filter, theme::dim(), 13.0),
         super::jump::field_named(
-            ts::field_in(input, FILTER_H - 2.0, ts::INTER, ts::BODY),
+            ts::field_in(input, FILTER_H - 2.0, ts::INTER, FIELD_SIZE),
             placeholder,
         ),
     ]
@@ -3462,17 +3567,9 @@ pub(crate) fn filter_box<'a>(
     .height(Fill)
     .align_y(iced::Center);
     if !value.is_empty() {
-        field = field.push(tip_at(
-            button(glyph::icon(Glyph::Close, theme::dim(), 12.0))
-                .style(theme::toolbar_button)
-                .padding(3)
-                .on_press(super::heard::said(
-                    tr!("Clear filter"),
-                    on_input(String::new()),
-                )),
+        field = field.push(super::chrome::remove_button(
             tr!("Clear filter"),
-            None,
-            tooltip::Position::Bottom,
+            on_input(String::new()),
         ));
     }
     super::escape_clears::EscapeClears::new(

@@ -332,7 +332,7 @@ impl App {
             lsp::store::Located::NeedsInstall { install, .. }
                 if let Some(how) = lsp::store::missing_installer(install.tool, None) =>
             {
-                let said = tr!("not installed: {how}", how = crate::i18n::message(how));
+                let said = tr!("not installed — {how}", how = crate::i18n::message(how));
                 self.proj
                     .link
                     .lsp

@@ -289,7 +289,9 @@ impl App {
                         format!("{name} in {} — {}", self.rel_of(file), cached.summary)
                     }
                     explain::Node::File(p) => format!("{} — {}", self.rel_of(p), cached.summary),
-                    explain::Node::Folder(_) => return None,
+                    // Nor a type: its summary is the Type Graph's, and
+                    // each embedded is one more call to pay for.
+                    explain::Node::Folder(_) | explain::Node::Type { .. } => return None,
                 };
                 let hash = embed::text_hash(&text);
                 Some((node.clone(), text, hash))
@@ -447,7 +449,9 @@ impl App {
                     });
                     self.open_file(file, line, true)
                 }
-                explain::Node::File(p) => self.open_file(p, None, true),
+                explain::Node::File(p) | explain::Node::Type { file: p, .. } => {
+                    self.open_file(p, None, true)
+                }
                 explain::Node::Folder(p) => self.show_explanation(explain::Node::Folder(p)),
             },
         }

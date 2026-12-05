@@ -45,6 +45,58 @@ fn push_debug_output(session: &mut DebugSession, category: String, text: String)
     }
 }
 
+/// How an LLVM tool's report of its own crash begins, on its stderr.
+const CRASH_REPORT_STARTS: &[&str] = &[
+    "PLEASE submit a bug report to",
+    "LLDB diagnostics will be written to",
+];
+
+/// What the startup stream puts before the adapter's own words when it
+/// refused the launch, or ended without answering it.
+const LAUNCH_FAILED: &str = "launch: ";
+
+/// Take the debugger's report of its own crash — LLVM's "PLEASE submit a
+/// bug report…" and the stack under it, forty lines of lldb's frames —
+/// out of a run's output, where it stood as though the program had written
+/// it: the program the report names (the debugger), empty where it names
+/// none. `None` for an output with no such report.
+pub(crate) fn cut_debugger_crash(output: &mut Vec<(String, String)>) -> Option<String> {
+    let at = output.iter().position(|(category, text)| {
+        category == "stderr"
+            && CRASH_REPORT_STARTS
+                .iter()
+                .any(|start| text.trim_start().starts_with(start))
+    })?;
+    let crashed = output[at..]
+        .iter()
+        .flat_map(|(_, text)| text.lines())
+        .find_map(|line| line.split_once("Program arguments: "))
+        .map(|(_, program)| program.trim().to_string())
+        .unwrap_or_default();
+    output.truncate(at);
+    Some(crashed)
+}
+
+/// What is said of a debugger that crashed before its program started:
+/// that it did, for the status line, and after it which debugger it is and
+/// what to do, for the run's output.
+pub(crate) fn debugger_crashed_said(debugger: &str) -> (String, String) {
+    let crashed = tr!("The debugger crashed before the program started.").to_string();
+    let apples = debugger.contains("/Xcode") || debugger.contains("/CommandLineTools/");
+    let then = match (debugger.is_empty(), apples) {
+        (true, _) => tr!("Run runs the program without it.").to_string(),
+        (false, true) => tr!(
+            "It is {debugger}. Updating Xcode may fix it; Run runs the program without it.",
+            debugger = debugger
+        ),
+        (false, false) => tr!(
+            "It is {debugger}. A newer one may fix it; Run runs the program without it.",
+            debugger = debugger
+        ),
+    };
+    (crashed, then)
+}
+
 /// A DAP stop reason as the status line says it: the reasons the protocol
 /// names, in the reader's language; any other as the adapter gave it.
 fn stop_reason_label(reason: &str) -> &str {
@@ -602,6 +654,37 @@ where
         let _ = output.send(console(format!("{line}\n"))).await;
     }
     Some((done.unwrap_or_else(|e| Err(e.to_string())), spoke))
+}
+
+/// Run `program` by itself — no debugger between it and the reader — as a
+/// run of its own ([`run_plain`]): what a plain Run of a program built for
+/// this computer comes to. `env` is added to Clew's own.
+#[allow(clippy::too_many_arguments)]
+async fn run_bare(
+    output: &mut iced::futures::channel::mpsc::Sender<Message>,
+    stamp: &Stamp,
+    run: u64,
+    live: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+    program: PathBuf,
+    args: Vec<String>,
+    cwd: PathBuf,
+    env: Vec<(String, String)>,
+) {
+    run_plain(output, stamp, run, live, move |said, cancel| {
+        let mut command = clew_core::spawn::command(&program);
+        command.args(&args).current_dir(&cwd).envs(env);
+        clew_core::spawn::run_streaming(command, said, cancel).map_err(|e| {
+            tr!(
+                "{program} could not be started: {error}",
+                program = program
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                error = e
+            )
+        })
+    })
+    .await;
 }
 
 async fn run_plain<F>(
@@ -2417,10 +2500,19 @@ impl App {
         // No adapter comes to say a Lean run is running: what is said now
         // is its running state, taken down when the program ends — it
         // said "Running Main.lean with Lean…" long after Main.lean exited.
+        // Nor one to say a program run by itself is: a Rust program's
+        // plain Run, or any built for this computer once its debugger has
+        // crashed at a start (see the stream).
+        let bare_native = self.debug.native_debugger_crashed;
+        let bare = no_debug
+            && !remote
+            && matches!(lang, Some(dap::Lang::Native))
+            && (bare_native || matches!(plan, Some(RunPlan::Cargo { .. })));
         if matches!(
             plan,
             Some(RunPlan::Lean { .. } | RunPlan::Lake { .. } | RunPlan::Doctest { .. })
         ) || (no_debug && matches!(plan, Some(RunPlan::Remote { .. })))
+            || bare
         {
             self.say_debug_state(self.status.clone());
         }
@@ -2979,6 +3071,63 @@ impl App {
                         }
                         _ => (program.clone(), args.clone(), cwd.clone(), None),
                     };
+                    // A program built for this computer, run and not
+                    // debugged: by itself, as a terminal runs it. lldb-dap
+                    // runs every program under the debugger, `noDebug` or
+                    // not, so a Run needed a debugger that works: with
+                    // Xcode 16.2's on a macOS whose programs it cannot
+                    // read, the debugger crashed and nothing ran. A Rust
+                    // program always (it writes its lines as they come,
+                    // terminal or not); another once the debugger is known
+                    // not to start — lldb gives a C program the terminal
+                    // it writes line by line to — or where there is no
+                    // debugger to hand it to: "lldb-dap not found" was
+                    // said of a program nobody asked to debug.
+                    let alone = match no_debug && matches!(lang, dap::Lang::Native) {
+                        false => None,
+                        true if cargo_env.is_some() || bare_native => Some(true),
+                        true => {
+                            let program = program.clone();
+                            tokio::task::spawn_blocking(move || {
+                                clew_core::debugadapter::runs_with_no_debugger(
+                                    &program.to_string_lossy(),
+                                )
+                            })
+                            .await
+                            .unwrap_or(false)
+                            .then_some(false)
+                        }
+                    };
+                    if let Some(known) = alone {
+                        // Not known when the run began: no adapter comes
+                        // to say this one is running.
+                        if !known {
+                            let _ = output
+                                .send(Message::Debug(DebugMsg::RunsAlone {
+                                    stamp: stamp.clone(),
+                                    run,
+                                }))
+                                .await;
+                        }
+                        let mut env = cargo_env.clone().unwrap_or_default();
+                        for (name, value) in &file_env {
+                            if !env.iter().any(|(n, _)| n == name) {
+                                env.push((name.clone(), value.clone()));
+                            }
+                        }
+                        run_bare(
+                            &mut output,
+                            &stamp,
+                            run,
+                            &live,
+                            PathBuf::from(&program),
+                            args.clone(),
+                            PathBuf::from(&cwd),
+                            env,
+                        )
+                        .await;
+                        return;
+                    }
                     // Resolve the adapter for this language (locates its
                     // binary + builds the launch arguments). On the blocking
                     // pool: it may run xcrun or probe a Python interpreter.
@@ -3277,7 +3426,7 @@ impl App {
                                     .send(Message::Debug(DebugMsg::Failed {
                                         stamp: stamp.clone(),
                                         run,
-                                        error: format!("launch: {error}"),
+                                        error: format!("{LAUNCH_FAILED}{error}"),
                                     }))
                                     .await;
                             }
@@ -4307,6 +4456,13 @@ impl App {
             dap::DapEvent::Output(o) if o.category == "telemetry" => Task::none(),
             dap::DapEvent::Output(o) if is_formatter_noise(&o.text) => Task::none(),
             dap::DapEvent::Output(o) if is_debugger_chatter(&o.category, &o.text) => Task::none(),
+            // An lldb-dap that knows no quiet command says each of Clew's
+            // own setup commands as it runs it.
+            dap::DapEvent::Output(o)
+                if o.category == "console" && clew_core::debugadapter::is_setup_echo(&o.text) =>
+            {
+                Task::none()
+            }
             // Delve's word of the program's end, its only one: the run
             // ends with that code, not "finished", the line not the
             // program's.
@@ -4477,7 +4633,7 @@ impl App {
                                                 stamp: stamp.clone(),
                                                 run,
                                                 child,
-                                                error: format!("launch: {error}"),
+                                                error: format!("{LAUNCH_FAILED}{error}"),
                                             }))
                                             .await;
                                     }
@@ -4566,10 +4722,51 @@ impl App {
     /// running"), and the reason left to a status line too short to hold
     /// it ("Failed to launch tests of /home/…/cart: Go version go1.24 is
     /// too old…" ended at the path).
+    ///
+    /// A debugger that crashed says so in forty lines of its own stack
+    /// ("PLEASE submit a bug report to…"), which stood in the run's output
+    /// as the program's, over "launch: debug adapter stopped": cut, and
+    /// said in a line — which debugger, and what to do. A plain Run needs
+    /// none: its program had not started, and is run by itself instead,
+    /// then and from then on.
     pub(crate) fn on_debug_failed(&mut self, run: u64, error: String) -> Task<Message> {
         if run != self.debug_run {
             return Task::none();
         }
+        let crashed = self.debug.session.as_mut().and_then(|session| {
+            let debugger = cut_debugger_crash(&mut session.output)?;
+            // What is left is before the crash: the build's words, and the
+            // program's, had it started.
+            let started = session
+                .output
+                .iter()
+                .any(|(category, _)| matches!(category.as_str(), "stdout" | "stderr"));
+            Some((debugger, started))
+        });
+        let mut said = None;
+        if let Some((debugger, started)) = crashed {
+            let first = !std::mem::replace(&mut self.debug.native_debugger_crashed, true);
+            if first
+                && !started
+                && self.debug.no_debug
+                && !self.connection.is_remote()
+                && error.starts_with(LAUNCH_FAILED)
+            {
+                // Ended, so that the run started now takes its tab.
+                if let Some(session) = self.debug.session.as_mut() {
+                    session.status = DebugStatus::Terminated;
+                }
+                return self.start_session(true, self.debug.plan.clone());
+            }
+            said = Some(debugger_crashed_said(&debugger));
+        }
+        let (error, status) = match said {
+            Some((crashed, then)) => (format!("{crashed} {then}"), crashed),
+            None => {
+                let status = tr!("Debug failed: {error}", error = error);
+                (error, status)
+            }
+        };
         let kept = self.debug.session.as_ref().map(|s| {
             (
                 s.program.clone(),
@@ -4601,7 +4798,7 @@ impl App {
             self.debug.not_run.insert(self.debug.tab);
         }
         self.unsay_debug_state();
-        self.status = tr!("Debug failed: {error}", error = error);
+        self.status = status;
         teardown
     }
 
@@ -5638,6 +5835,16 @@ impl App {
                 self.on_debug_needs_install(run, install)
             }
             DebugMsg::NoDebuggerThere { run, .. } => self.on_no_debugger_there(run),
+            DebugMsg::RunsAlone { run, .. } => {
+                // What the status line says of it is the run's state from
+                // here, taken down when the program ends: left as the
+                // words a start says, "Running tool…" stood there long
+                // after tool had exited.
+                if run == self.debug_run && self.debug.session.is_some() {
+                    self.say_debug_state(self.running_said());
+                }
+                Task::none()
+            }
             DebugMsg::AdapterInstalled {
                 stamp,
                 install,

@@ -410,9 +410,11 @@ fn also_called(title: &str) -> &'static str {
         "Project Graphs" => "map maps schema routes",
         "Type Graph" => "type map",
         "Code Statistics" => "stats",
-        "Overview" => "architecture tour walkthroughs",
+        "Overview" => "architecture summary",
         "Talk" => "voice microphone listen",
         "Diff with Last Commit" => "head diff vs head",
+        "Run" => "without debugging",
+        "Debug" => "start debugging",
         _ => "",
     }
 }
@@ -427,6 +429,8 @@ fn formerly(title: &str) -> Option<&'static str> {
         "Code Statistics" => Some("Stats"),
         "Overview" => Some("Architecture Overview"),
         "Diff with Last Commit" => Some("Diff vs HEAD"),
+        "Run" => Some("Run Without Debugging"),
+        "Debug" => Some("Start Debugging"),
         _ => None,
     }
 }
@@ -910,8 +914,17 @@ impl App {
         if !self.proj.finder.bar {
             return Vec::new();
         }
-        let mut seen: std::collections::HashSet<&str> =
-            commands.iter().map(|c| c.title.as_str()).collect();
+        // Named alike, as a reader would read them: "Search text" on the
+        // sidebar's tab is the command "Search Text…", not a second one.
+        let alike = |title: &str| {
+            title
+                .trim()
+                .trim_end_matches('…')
+                .trim_end_matches("...")
+                .to_lowercase()
+        };
+        let mut seen: std::collections::HashSet<String> =
+            commands.iter().map(|c| alike(&c.title)).collect();
         // A control named for one of the project's files — a tree row, a
         // crumb — is that file, which the bar lists as a file: listed again
         // as a command, it sat above itself.
@@ -926,7 +939,7 @@ impl App {
             .iter()
             .filter(|t| t.typing.is_none() && !t.title.trim().is_empty())
             .filter(|t| !files.contains(t.title.as_str()))
-            .filter(|t| seen.insert(t.title.as_str()))
+            .filter(|t| seen.insert(alike(&t.title)))
             .map(|t| PaletteCommand {
                 title: t.title.clone(),
                 keys: None,

@@ -40,7 +40,8 @@ pub(crate) const GRAPH_MODAL_W: f32 = 760.0;
 /// leaves round it.
 pub(crate) const GRAPH_MODAL_MAX_W: f32 = 1600.0;
 pub(crate) const GRAPH_MODAL_EDGE: f32 = 48.0;
-/// Width of the reading-target dropdown.
+/// Width of the reading-target dropdown, as designed: wider where a row or
+/// its heading needs it (`toolbar::menu_w`).
 pub(crate) const TARGET_MENU_W: f32 = 172.0;
 /// Width of the tutorial's callout card.
 pub(crate) const TUTORIAL_CARD_W: f32 = 440.0;
@@ -55,8 +56,6 @@ pub(crate) const GRAPH_MODAL_MAX_H: f32 = 640.0;
 /// The hover peek: widest and tallest before its text wraps / scrolls.
 pub(crate) const PEEK_MAX_W: f32 = 560.0;
 pub(crate) const PEEK_MAX_H: f32 = 320.0;
-/// Widest a small explanatory tooltip grows before it wraps.
-pub(crate) const TIP_MAX_W: f32 = 320.0;
 /// Widest the release notes' text runs before it wraps.
 pub(crate) const NOTES_MAX_W: f32 = 520.0;
 /// Height of the remote folder picker's listing.
@@ -283,6 +282,84 @@ pub(crate) fn sideways_scroll() -> Direction {
             .width(SCROLLBAR_W_THIN)
             .scroller_width(SCROLLBAR_W_THIN),
     )
+}
+
+/// Side of a [`remove_button`] and a [`row_action`].
+pub(crate) const REMOVE_SIDE: f32 = 20.0;
+
+/// The small × that takes one thing out of a row or a strip — a watch, a
+/// pinned piece of code, a chip, a banner — as against [`close_button`],
+/// which closes a whole panel, card or page. One size and one style
+/// wherever it is (it was drawn at 10, 11, 12 and 15 px in three styles),
+/// named by `tip`, as a bare icon must be.
+pub(crate) fn remove_button<'a>(tip: &'a str, msg: Message) -> Element<'a, Message> {
+    row_icon(Glyph::Close, 11.0, None, tip, Some(msg))
+}
+
+/// Another action on one row (rename, edit, again): `glyph` in the same
+/// square as the row's [`remove_button`], so the two match side by side;
+/// with no message, drawn dimmed, and doing nothing.
+pub(crate) fn row_action<'a>(
+    glyph: Glyph,
+    tip: &'a str,
+    msg: Option<Message>,
+) -> Element<'a, Message> {
+    row_icon(glyph, 12.0, None, tip, msg)
+}
+
+/// A [`row_action`] whose icon says a state in its colour as well as its
+/// shape — a note's circle, ticked in the accent once it is understood; a
+/// pencil in the accent where there is a note — in the same square.
+pub(crate) fn row_toggle<'a>(
+    glyph: Glyph,
+    tint: iced::Color,
+    tip: &'a str,
+    msg: Message,
+) -> Element<'a, Message> {
+    row_icon(glyph, 12.0, Some(tint), tip, Some(msg))
+}
+
+/// `glyph` at `size` in a [`REMOVE_SIDE`] square, quiet until pointed at,
+/// named by `tip`. (The × is drawn a size smaller: it fills its box more.)
+/// In `tint` where its colour says something; else muted, and with
+/// nothing to do, dimmed: an icon's colour is its own, and the button's
+/// disabled look never reached it (a walk's ‹ at its first step stood
+/// lit).
+fn row_icon<'a>(
+    glyph: Glyph,
+    size: f32,
+    tint: Option<iced::Color>,
+    tip: &'a str,
+    msg: Option<Message>,
+) -> Element<'a, Message> {
+    let tint = match tint {
+        Some(tint) => tint,
+        None if msg.is_some() => theme::fg_muted(),
+        None => theme::dim(),
+    };
+    let msg = msg.map(|m| super::heard::said(tip, m));
+    super::chrome_tip(
+        button(container(glyph::icon(glyph, tint, size)).center(Fill))
+            .style(theme::icon_button(false))
+            .width(REMOVE_SIDE)
+            .height(REMOVE_SIDE)
+            .padding(0)
+            .on_press_maybe(msg),
+        tip,
+        None,
+    )
+}
+
+/// A 1 px upright rule, `height` tall, in the hairline's colour: what sets
+/// two things on one line apart (the branch on the status bar, the sheet's
+/// file tools), as [`super::panes::hairline`] sets apart what is stacked.
+pub(crate) fn upright_rule<'a>(height: f32) -> Element<'a, Message> {
+    container(space().width(1).height(height))
+        .style(|_: &iced::Theme| container::Style {
+            background: Some(theme::hairline().into()),
+            ..container::Style::default()
+        })
+        .into()
 }
 
 /// An empty slot: a zero-size placeholder that keeps a container's child

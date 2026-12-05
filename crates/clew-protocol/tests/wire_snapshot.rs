@@ -953,6 +953,13 @@ fn stats_report() -> StatsReport {
             comments: 3,
             blanks: 4,
         }],
+        data: vec![LangStat {
+            name: "JSON".into(),
+            files: 1,
+            code: 5,
+            comments: 0,
+            blanks: 0,
+        }],
         top_files: vec![FileStat {
             rel: "a.rs".into(),
             lang: "Rust".into(),
@@ -2069,10 +2076,18 @@ fn defaulted_fields_decode_as_pinned() {
     ));
 
     let report: StatsReport = serde_json::from_str(
-        r#"{"totals":{"files":0,"code":0,"comments":0,"blanks":0},"langs":[],"top_files":[]}"#,
+        r#"{"totals":{"files":0,"code":0,"comments":0,"blanks":0},"langs":[],"data":[],"top_files":[]}"#,
     )
     .unwrap();
     assert_eq!(report.skipped, 0);
+    // A cache from before data was counted apart counted it as code: it
+    // fails to load, and is counted again.
+    assert!(
+        serde_json::from_str::<StatsReport>(
+            r#"{"totals":{"files":0,"code":0,"comments":0,"blanks":0},"langs":[],"top_files":[]}"#,
+        )
+        .is_err()
+    );
 
     // A chat config without a reply language: the reader's is English, the
     // model's own.

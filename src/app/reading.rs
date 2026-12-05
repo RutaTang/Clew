@@ -661,6 +661,14 @@ impl App {
                 let line = self.note_symbol_line(&rel, &symbol);
                 self.open_file(root.join(&rel), line, true)
             }
+            // Over a map in its dialog, Back and Forward are along the
+            // nodes picked there: the files read are under the dialog.
+            ReadingMsg::GoBack | ReadingMsg::GoForward if self.proj.overlay.is_some() => {
+                match self.steps_graph_picks() {
+                    true => self.step_graph_picks(matches!(message, ReadingMsg::GoForward)),
+                    false => Task::none(),
+                }
+            }
             // Back from a page over the file being read is to that file —
             // it went to the one read before it, skipping this one.
             ReadingMsg::GoBack if self.active_viewer().is_some() && self.put_away_page() => {

@@ -563,7 +563,9 @@ async fn restart_file_has_lean_check_the_file_afresh() {
     {
         // No Lean to be found — elan's folder, where Clew looks for one off
         // PATH, empty too — so none starts.
-        let _no_lean = clew_core::testutil::EnvVars::new().set("ELAN_HOME", root.join("no-elan"));
+        let _no_lean = clew_core::testutil::EnvVars::new()
+            .path_without(&["lake", "lean"])
+            .set("ELAN_HOME", root.join("no-elan"));
         open_synchronously(&mut app, "Proof.lean", None);
         // No server yet: it says how to get one, and sends nothing.
         let _ = app.update(Message::Proof(crate::ProofMsg::RestartFile));
@@ -711,6 +713,9 @@ fn mathlib_cache_get_runs_lake_and_passes_on_what_it_says() {
     let said = std::sync::Mutex::new(Vec::new());
     let root = dir.join("project");
     std::fs::create_dir_all(&root).unwrap();
+    // As the folder it is, which is what the script's `pwd` says: a
+    // temporary one is behind a link on a Mac (`/var`).
+    let root = root.canonicalize().unwrap();
     // Every line passed on (the pace set by the clock, not the test).
     let result =
         crate::app::proof::get_mathlib_cache(&lake, &root, &|line| said.lock().unwrap().push(line));

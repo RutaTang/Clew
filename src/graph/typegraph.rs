@@ -22,6 +22,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use clew_core::apidoc::{BASE_REF, FACT_REF};
 use clew_protocol::{DocFile, DocItem, StructureIndex};
 
 /// The item kinds that are types.
@@ -31,6 +32,8 @@ pub const TYPE_KINDS: &[&str] = &[
     "enum",
     "interface",
     "trait",
+    // A Dart mixin: what a class is declared `with`.
+    "mixin",
     "type",
     "union",
     // A SQL table (or view) is a type of the schema, and its foreign keys
@@ -63,6 +66,46 @@ fn family(lang: Option<&str>) -> Option<&str> {
     }
 }
 
+/// Whether `signature` is a C typedef that gives a struct, union or enum
+/// its own name again and nothing else: `typedef struct Order Order`.
+fn names_its_own_tag(signature: &str, name: &str) -> bool {
+    let words: Vec<&str> = signature.trim_end_matches(';').split_whitespace().collect();
+    matches!(
+        words[..],
+        ["typedef", "struct" | "union" | "enum" | "class", tag, alias] if tag == name && alias == name
+    )
+}
+
+/// The last part of a name written through its module or namespace:
+/// `Line` of Elixir's `Shop.Line`, `Priced` of Ruby's `Shop::Priced`.
+fn last_part(name: &str) -> &str {
+    name.rsplit(['.', ':']).next().unwrap_or(name)
+}
+
+/// Whether a name as written and a type's name can be one type: the shorter
+/// is the longer's end, part for part — `Line` and `Shop.Line`, not
+/// `Billing.Line` and `Shop.Line`.
+fn names_agree(written: &str, name: &str) -> bool {
+    let parts = |name: &str| -> Vec<String> {
+        name.split(['.', ':'])
+            .filter(|part| !part.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let (a, b) = (parts(written), parts(name));
+    a.iter().rev().zip(b.iter().rev()).all(|(a, b)| a == b)
+}
+
+/// Whether `signature` is an Erlang type that names the record of its own
+/// name and nothing else: `-type order() :: #order{}.`
+fn names_its_own_record(signature: &str, name: &str) -> bool {
+    signature
+        .split_once("::")
+        .map(|(_, record)| record.trim().trim_end_matches('.').trim_end())
+        .and_then(|record| record.strip_prefix('#')?.strip_suffix("{}"))
+        .is_some_and(|record| record.trim() == name)
+}
+
 /// Whether a type of `kind` can be inherited from by a type of `lang`: in
 /// Rust only a trait is implemented or extended; elsewhere anything but an
 /// enum or a union can be a base.
@@ -85,6 +128,29 @@ pub enum Relation {
     Uses,
 }
 
+/// One of a type's own members — a field, a variant, a method — as the
+/// index lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    pub name: String,
+    pub kind: String,
+    /// 1-based line it is declared at, in its type's file.
+    pub line: usize,
+    pub signature: String,
+}
+
+impl Member {
+    /// Its name as a row says it: a method's with the brackets that tell
+    /// it from a field (`total()`).
+    pub fn said(&self) -> String {
+        if is_callable_kind(&self.kind) {
+            format!("{}()", self.name)
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
 /// One type of the project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeNode {
@@ -97,6 +163,43 @@ pub struct TypeNode {
     /// 1-based definition line.
     pub line: usize,
     pub public: bool,
+    /// Which type of its name in its file this is (0-based, by line): with
+    /// its file and name, what Explain All keeps it under — as a function
+    /// is kept by its ordinal, which an edit elsewhere in the file leaves
+    /// alone.
+    pub ordinal: u32,
+    /// Its declaration, as the index lists it.
+    pub signature: String,
+    /// Its doc comment, as the index lists it: empty where it has none.
+    pub doc: String,
+    /// Its own members, in source order.
+    pub members: Vec<Member>,
+}
+
+/// The most a type's doc comment says of it in a line, in characters.
+const ABOUT_MAX: usize = 200;
+
+impl TypeNode {
+    /// What its doc comment says it is: the first sentence of the
+    /// comment's first paragraph, plain, as one line. None where it has no
+    /// comment, or one that opens with something other than prose (a
+    /// heading, a code block, a table).
+    pub fn about(&self) -> Option<String> {
+        let first = self
+            .doc
+            .split("\n\n")
+            .map(str::trim)
+            .find(|part| !part.is_empty())?;
+        if ["#", "```", "|", "<", "- ", "* ", "!["]
+            .iter()
+            .any(|mark| first.starts_with(mark))
+        {
+            return None;
+        }
+        // Its code marks and links go: the line is plain text.
+        let plain = first.replace('`', "");
+        crate::architecture::first_sentence(&plain, ABOUT_MAX)
+    }
 }
 
 /// The types and their relations (see the module docs).
@@ -105,9 +208,38 @@ pub struct TypeGraph {
     pub nodes: Vec<TypeNode>,
     /// `(from, to, relation)`, each pair once, `Inherits` winning over `Uses`.
     pub edges: Vec<(usize, usize, Relation)>,
+    /// Per edge, the members of its first type that name its second, as
+    /// indices into that type's [`TypeNode::members`]: what the edge goes
+    /// through. None for an edge its declaration alone draws (a base, a
+    /// generic bound), or lines of its body the index lists no member for.
+    through: Vec<Vec<u32>>,
+    /// Per type, its edges out and its edges in, as indices into `edges`.
+    out: Vec<Vec<usize>>,
+    into: Vec<Vec<usize>>,
     fan_in: Vec<usize>,
     fan_out: Vec<usize>,
     subtypes: Vec<usize>,
+    /// Per type, whether it is the project's own ([`is_own`]).
+    own: Vec<bool>,
+}
+
+/// Whether the code in the file at `rel` is the project's own: not a
+/// test's or a fixture's, and not a dependency kept in its tree — as the
+/// Weak Spots page tells them (`weakspots::is_test_path`,
+/// `weakspots::is_vendored_path`).
+fn is_own(rel: &str) -> bool {
+    use clew_core::weakspots::{is_test_path, is_vendored_path};
+    !is_test_path(rel) && !is_vendored_path(rel)
+}
+
+/// One end of a type's relation to another ([`TypeGraph::leads_to`],
+/// [`TypeGraph::led_from`]): the other type, how the two relate, and the
+/// members of the type the edge starts at that name the one it ends at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Related<'a> {
+    pub other: usize,
+    pub relation: Relation,
+    pub through: &'a [u32],
 }
 
 impl TypeGraph {
@@ -118,44 +250,177 @@ impl TypeGraph {
         struct Raw {
             node: TypeNode,
             refs: Vec<String>,
+            /// The bases its body gives it (`apidoc::BASE_REF`).
+            bases: Vec<String>,
             signature: String,
             lang: Option<&'static str>,
+            /// A Ruby module: a type where a class mixes it in, and a
+            /// namespace otherwise.
+            mixin: bool,
+        }
+        /// An Elixir `defimpl`: the protocol, what it is implemented for,
+        /// and the file it is written in.
+        struct Impl {
+            protocol: String,
+            of: Vec<String>,
+            rel: String,
         }
         let mut raws: Vec<Raw> = Vec::new();
-        fn collect(
-            items: &[DocItem],
-            parent_kind: Option<&str>,
-            rel: &str,
-            file: &Path,
+        let mut impls: Vec<Impl> = Vec::new();
+        /// Where [`collect`] is, and what it fills.
+        struct Into<'a> {
+            rel: &'a str,
+            file: &'a Path,
             lang: Option<&'static str>,
-            out: &mut Vec<Raw>,
-        ) {
+            raws: &'a mut Vec<Raw>,
+            impls: &'a mut Vec<Impl>,
+        }
+        fn collect(items: &[DocItem], parent: Option<(&DocItem, bool)>, into: &mut Into<'_>) {
+            let (rel, file, lang) = (into.rel, into.file, into.lang);
             for item in items {
                 // A type declared in a function body is that function's.
-                let local = parent_kind.is_some_and(is_callable_kind);
-                if TYPE_KINDS.contains(&item.kind.as_str()) && !local {
-                    out.push(Raw {
+                let local = parent.is_some_and(|(p, _)| is_callable_kind(&p.kind));
+                let mut refs: Vec<String> = Vec::new();
+                let mut bases: Vec<String> = Vec::new();
+                let mut facts: Vec<&str> = Vec::new();
+                for written in &item.refs {
+                    if let Some(base) = written.strip_prefix(BASE_REF) {
+                        bases.push(base.to_string());
+                    } else if let Some(fact) = written.strip_prefix(FACT_REF) {
+                        facts.push(fact);
+                    } else {
+                        refs.push(written.clone());
+                    }
+                }
+                // An Elixir module's own type, `t`: the module's, below.
+                let own_type = |child: &&DocItem| child.kind == "type" && child.name == "t";
+                let kind: Option<&str> = match (lang, item.kind.as_str()) {
+                    // An Elixir module is a type by what it holds: a struct
+                    // (`defstruct`, an Ecto schema), a protocol or a
+                    // behaviour (its `@callback`s), the home of a type `t`
+                    // — which is then the module, as `Order.t()` reads — or
+                    // a `@behaviour` it takes on, as a class implements an
+                    // interface (Plug's `Plug.Logger` is a `Plug`).
+                    (Some("elixir"), "module") => {
+                        if facts.contains(&"struct") {
+                            Some("struct")
+                        } else if item.signature.starts_with("defprotocol")
+                            || facts.contains(&"behaviour")
+                        {
+                            Some("interface")
+                        } else if item.children.iter().any(|c| own_type(&c)) {
+                            Some("type")
+                        } else if !bases.is_empty() {
+                            Some("module")
+                        } else {
+                            None
+                        }
+                    }
+                    (Some("elixir"), "type")
+                        if parent.is_some_and(|(_, typed)| typed) && own_type(&item) =>
+                    {
+                        None
+                    }
+                    (Some("elixir"), "impl") => {
+                        let mut named = refs.iter().cloned();
+                        if let Some(protocol) = named.next() {
+                            let mut of: Vec<String> = named.collect();
+                            // Written in the module it is for, it names none.
+                            if let (true, Some((module, _))) = (of.is_empty(), parent) {
+                                of.push(module.name.clone());
+                            }
+                            into.impls.push(Impl {
+                                protocol,
+                                of,
+                                rel: rel.to_string(),
+                            });
+                        }
+                        None
+                    }
+                    (Some("ruby"), "module") => Some("mixin"),
+                    (_, kind) if TYPE_KINDS.contains(&kind) => Some(kind),
+                    _ => None,
+                };
+                let kind = kind.filter(|_| !local);
+                if lang == Some("elixir")
+                    && kind.is_some()
+                    && let Some(own) = item.children.iter().find(own_type)
+                {
+                    refs.extend(own.refs.iter().cloned());
+                }
+                if let Some(kind) = kind {
+                    into.raws.push(Raw {
                         node: TypeNode {
                             name: item.name.clone(),
-                            kind: item.kind.clone(),
+                            kind: kind.to_string(),
                             file: file.to_path_buf(),
                             rel: rel.to_string(),
                             line: item.line,
                             public: item.public,
+                            ordinal: 0,
+                            signature: item.signature.clone(),
+                            doc: item.doc.clone(),
+                            members: item
+                                .children
+                                .iter()
+                                // A type declared inside it is a type of
+                                // its own, not what it holds.
+                                .filter(|child| !TYPE_KINDS.contains(&child.kind.as_str()))
+                                .map(|child| Member {
+                                    name: child.name.clone(),
+                                    kind: child.kind.clone(),
+                                    line: child.line,
+                                    signature: child.signature.clone(),
+                                })
+                                .collect(),
                         },
-                        refs: item.refs.clone(),
+                        refs,
+                        bases,
                         signature: item.signature.clone(),
                         lang,
+                        mixin: lang == Some("ruby") && item.kind == "module",
                     });
                 }
-                collect(&item.children, Some(&item.kind), rel, file, lang, out);
+                collect(&item.children, Some((item, kind.is_some())), into);
             }
         }
         for f in files {
             let file = root.join(&f.rel);
             let lang = crate::highlight::detect(&file);
-            collect(&f.items, None, &f.rel, &file, lang, &mut raws);
+            let mut into = Into {
+                rel: &f.rel,
+                file: &file,
+                lang,
+                raws: &mut raws,
+                impls: &mut impls,
+            };
+            collect(&f.items, None, &mut into);
         }
+        // A Ruby module is a type where a class or module mixes it in
+        // (`include Priced`); one nothing mixes in is a namespace.
+        let mixed: HashSet<String> = raws
+            .iter()
+            .filter(|r| r.lang == Some("ruby"))
+            .flat_map(|r| r.bases.iter().map(|base| last_part(base).to_string()))
+            .collect();
+        raws.retain(|r| !r.mixin || mixed.contains(last_part(&r.node.name)));
+        // C: `typedef struct Order Order;` names again a struct declared
+        // apart (`struct Order { … };`, in this header or another file).
+        // One type to the language, and two to a map that draws no arrow
+        // to a name two types answer to: the typedef is left out where the
+        // project has the type it names. So is Erlang's `-type order() ::
+        // #order{}.`, the record `order` under a type's name.
+        let renames = |r: &Raw| match family(r.lang) {
+            Some("c") => names_its_own_tag(&r.signature, &r.node.name),
+            Some("erlang") => names_its_own_record(&r.signature, &r.node.name),
+            _ => false,
+        };
+        let defined: HashSet<(Option<&str>, String)> = raws
+            .iter()
+            .filter(|r| !renames(r))
+            .map(|r| (family(r.lang), r.node.name.clone()))
+            .collect();
+        raws.retain(|r| !(renames(r) && defined.contains(&(family(r.lang), r.node.name.clone()))));
         raws.sort_by(|a, b| {
             a.node
                 .rel
@@ -163,41 +428,71 @@ impl TypeGraph {
                 .then_with(|| a.node.line.cmp(&b.node.line))
                 .then_with(|| a.node.name.cmp(&b.node.name))
         });
+        // Each by which of its name in its file it is, in line order.
+        let mut named: HashMap<(String, String), u32> = HashMap::new();
+        for r in &mut raws {
+            let nth = named
+                .entry((r.node.rel.clone(), r.node.name.clone()))
+                .or_default();
+            r.node.ordinal = *nth;
+            *nth += 1;
+        }
+        // By the last part of its name: an Elixir module is `Shop.Line` to
+        // the outline and `Line` to a file that aliases it.
         let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
         for (i, r) in raws.iter().enumerate() {
-            by_name.entry(r.node.name.as_str()).or_default().push(i);
+            by_name.entry(last_part(&r.node.name)).or_default().push(i);
         }
-        // `name` as type `from` means it, or `None` (see the module docs).
-        let resolve = |name: &str, from: usize, inherited: bool| -> Option<usize> {
-            let last = name.rsplit(['.', ':']).next().unwrap_or(name);
-            let here = &raws[from];
+        // `name`, written in a `lang` file at `rel`, as a type other than
+        // `skip` — or `None` (see the module docs).
+        let lookup = |name: &str,
+                      lang: Option<&'static str>,
+                      rel: &str,
+                      skip: Option<usize>,
+                      inherited: bool|
+         -> Option<usize> {
             let fits: Vec<usize> = by_name
-                .get(last)?
+                .get(last_part(name))?
                 .iter()
                 .copied()
-                .filter(|&j| j != from)
-                .filter(|&j| family(raws[j].lang) == family(here.lang))
-                .filter(|&j| !inherited || inheritable(&raws[j].node.kind, here.lang))
+                .filter(|&j| Some(j) != skip)
+                .filter(|&j| family(raws[j].lang) == family(lang))
+                .filter(|&j| !inherited || inheritable(&raws[j].node.kind, lang))
+                .filter(|&j| names_agree(name, &raws[j].node.name))
                 .collect();
             let only = |picked: Vec<usize>| (picked.len() == 1).then(|| picked[0]);
             if fits.len() <= 1 {
                 return fits.first().copied();
             }
             let dir = |rel: &str| rel.rsplit_once('/').map_or("", |(d, _)| d).to_string();
+            // The one of that very name, among several of its last part.
             only(
                 fits.iter()
                     .copied()
-                    .filter(|&j| raws[j].node.rel == here.node.rel)
+                    .filter(|&j| raws[j].node.name == name)
                     .collect(),
             )
             .or_else(|| {
                 only(
                     fits.iter()
                         .copied()
-                        .filter(|&j| dir(&raws[j].node.rel) == dir(&here.node.rel))
+                        .filter(|&j| raws[j].node.rel == rel)
                         .collect(),
                 )
             })
+            .or_else(|| {
+                only(
+                    fits.iter()
+                        .copied()
+                        .filter(|&j| dir(&raws[j].node.rel) == dir(rel))
+                        .collect(),
+                )
+            })
+        };
+        // `name` as type `from` means it.
+        let resolve = |name: &str, from: usize, inherited: bool| -> Option<usize> {
+            let here = &raws[from];
+            lookup(name, here.lang, &here.node.rel, Some(from), inherited)
         };
         // The structure index knows a Rust type's trait impls by the type's
         // bare name. With two Rust types of one name it cannot say whose an
@@ -209,9 +504,25 @@ impl TypeGraph {
         }
         let mut inherits: HashSet<(usize, usize)> = HashSet::new();
         let mut uses: HashSet<(usize, usize)> = HashSet::new();
+        // An Elixir type implements each protocol a `defimpl` gives it,
+        // wherever that is written.
+        for implemented in &impls {
+            let at = |name: &str, inherited: bool| {
+                lookup(name, Some("elixir"), &implemented.rel, None, inherited)
+            };
+            let Some(protocol) = at(&implemented.protocol, true) else {
+                continue;
+            };
+            for of in &implemented.of {
+                if let Some(of) = at(of, false).filter(|&of| of != protocol) {
+                    inherits.insert((of, protocol));
+                }
+            }
+        }
         for (i, r) in raws.iter().enumerate() {
-            for base in inherited_names(&r.signature, r.lang) {
-                if let Some(j) = resolve(&base, i, true) {
+            let named = inherited_names(&r.signature, r.lang);
+            for base in named.iter().chain(&r.bases) {
+                if let Some(j) = resolve(base, i, true) {
                     inherits.insert((i, j));
                 }
             }
@@ -243,20 +554,83 @@ impl TypeGraph {
         let mut fan_in = vec![0; n];
         let mut fan_out = vec![0; n];
         let mut subtypes = vec![0; n];
-        for &(a, b, rel) in &edges {
+        let mut out = vec![Vec::new(); n];
+        let mut into = vec![Vec::new(); n];
+        for (at, &(a, b, rel)) in edges.iter().enumerate() {
             fan_out[a] += 1;
             fan_in[b] += 1;
             if rel == Relation::Inherits {
                 subtypes[b] += 1;
             }
+            out[a].push(at);
+            into[b].push(at);
         }
+        // The members an edge goes through: each of the type's whose
+        // signature names the other, read as the type's own text was
+        // (`apidoc::identifiers`) and resolved as its edges were.
+        let mut through: Vec<Vec<u32>> = vec![Vec::new(); edges.len()];
+        for (i, r) in raws.iter().enumerate() {
+            if out[i].is_empty() {
+                continue;
+            }
+            let edge_to: HashMap<usize, usize> =
+                out[i].iter().map(|&at| (edges[at].1, at)).collect();
+            let lang = r.lang.and_then(clew_core::highlight::Lang::from_key);
+            for (m, member) in r.node.members.iter().enumerate() {
+                for word in clew_core::apidoc::type_words(&member.signature, lang) {
+                    if let Some(at) = resolve(word, i, false).and_then(|j| edge_to.get(&j))
+                        && !through[*at].contains(&(m as u32))
+                    {
+                        through[*at].push(m as u32);
+                    }
+                }
+            }
+        }
+        let own = raws.iter().map(|r| is_own(&r.node.rel)).collect();
         TypeGraph {
             nodes: raws.into_iter().map(|r| r.node).collect(),
             edges,
+            through,
+            out,
+            into,
             fan_in,
             fan_out,
             subtypes,
+            own,
         }
+    }
+
+    /// What type `id` leads to — its bases and what it uses — in the
+    /// order of its edges.
+    pub fn leads_to(&self, id: usize) -> impl Iterator<Item = Related<'_>> {
+        self.ends(self.out.get(id), |&(_, to, _)| to)
+    }
+
+    /// What leads to type `id` — its subtypes and what uses it. Each
+    /// through the members of the other type, the one its edge starts at.
+    pub fn led_from(&self, id: usize) -> impl Iterator<Item = Related<'_>> {
+        self.ends(self.into.get(id), |&(from, _, _)| from)
+    }
+
+    fn ends<'a>(
+        &'a self,
+        edges: Option<&'a Vec<usize>>,
+        end: impl Fn(&(usize, usize, Relation)) -> usize + 'a,
+    ) -> impl Iterator<Item = Related<'a>> {
+        edges.into_iter().flatten().map(move |&at| Related {
+            other: end(&self.edges[at]),
+            relation: self.edges[at].2,
+            through: &self.through[at],
+        })
+    }
+
+    /// The type declared at `line` of `file`: where two are (two on one
+    /// line), the one `label` names — a map's label for it is its name,
+    /// or its name and what tells it from another of that name.
+    pub fn at(&self, file: &Path, line: usize, label: &str) -> Option<usize> {
+        (0..self.nodes.len())
+            .filter(|&id| self.nodes[id].line == line && self.nodes[id].file == file)
+            .max_by_key(|&id| label.contains(self.nodes[id].name.as_str()))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -294,10 +668,26 @@ impl TypeGraph {
         self.subtypes.get(id).copied().unwrap_or(0)
     }
 
-    /// The types most others name, most first, then by name; only those
-    /// named at all.
+    /// How many types use this one: those that name it, less its subtypes
+    /// — what its panel lists under "Used By".
+    pub fn used_by(&self, id: usize) -> usize {
+        self.fan_in(id) - self.subtypes(id)
+    }
+
+    /// How many types this one uses: those it names, less its bases —
+    /// what its panel lists under "Uses".
+    pub fn uses(&self, id: usize) -> usize {
+        self.leads_to(id)
+            .filter(|related| related.relation == Relation::Uses)
+            .count()
+    }
+
+    /// The types most others use, most first, then by name; only those
+    /// used at all. Not those most inherit from, which
+    /// [`most_derived`](TypeGraph::most_derived) ranks: counted here too,
+    /// a row said "used by 3" of a trait its panel listed two users of.
     pub fn most_referenced(&self, limit: usize) -> Vec<usize> {
-        self.ranked(limit, |id| self.fan_in(id))
+        self.ranked(limit, |id| self.used_by(id))
     }
 
     /// The types most others inherit from.
@@ -305,13 +695,23 @@ impl TypeGraph {
         self.ranked(limit, |id| self.subtypes(id))
     }
 
-    /// The types naming the most others.
+    /// The types using the most others.
     pub fn most_dependent(&self, limit: usize) -> Vec<usize> {
-        self.ranked(limit, |id| self.fan_out(id))
+        let uses: Vec<usize> = (0..self.nodes.len()).map(|id| self.uses(id)).collect();
+        self.ranked(limit, |id| uses[id])
     }
 
+    /// The `limit` types `count` counts the most of, most first, then by
+    /// name; none it counts nothing of. Of the project's own types, where
+    /// it has any ([`is_own`]): a library kept in its tree and its tests'
+    /// fixtures are no types of its design, and led its rankings — a
+    /// vendored `Id` the third most used, every base type a fixture's.
+    /// They stay on the map and in what the search finds.
     fn ranked(&self, limit: usize, count: impl Fn(usize) -> usize) -> Vec<usize> {
-        let mut ids: Vec<usize> = (0..self.nodes.len()).filter(|&id| count(id) > 0).collect();
+        let any_own = self.own.iter().any(|&own| own);
+        let mut ids: Vec<usize> = (0..self.nodes.len())
+            .filter(|&id| count(id) > 0 && (!any_own || self.own[id]))
+            .collect();
         ids.sort_by(|&a, &b| {
             count(b)
                 .cmp(&count(a))
@@ -384,6 +784,160 @@ mod tests {
                 ("recent", "orders", Relation::Uses),
             ]
         );
+    }
+
+    /// The rankings are of the project's own types: one in a folder of
+    /// vendored code or of tests is in none of them, however much it is
+    /// used — it is still a type of the graph, counted by those that use
+    /// it. A project of nothing else ranks what it has.
+    #[test]
+    fn the_rankings_leave_out_vendored_code_and_tests() {
+        let own = "pub struct Cart {\n    lines: Vec<Line>,\n    id: Id,\n}\npub struct Line;\n";
+        let vendored = "pub struct Id;\npub struct Glyph {\n    id: Id,\n}\n\
+                        pub struct Run {\n    id: Id,\n    glyph: Glyph,\n}\n";
+        let fixture = "export interface Priced {}\nexport class Tea implements Priced {}\n\
+                       export class Cup implements Priced {\n  holds?: Tea;\n}\n";
+        let file = |rel: &str, source: &str, lang: &str| DocFile {
+            rel: rel.into(),
+            doc: String::new(),
+            items: clew_core::apidoc::build_file(source, lang),
+        };
+        let graph = TypeGraph::build(
+            Path::new("/p"),
+            &[
+                file("src/shop.rs", own, "rust"),
+                file("vendor/text/src/lib.rs", vendored, "rust"),
+                file("tests/fixtures/langs/a.ts", fixture, "typescript"),
+            ],
+            &StructureIndex::default(),
+        );
+        let names = |ids: Vec<usize>| -> Vec<&str> {
+            ids.into_iter()
+                .map(|id| graph.nodes[id].name.as_str())
+                .collect()
+        };
+        let id = |name: &str| graph.nodes.iter().position(|n| n.name == name).expect(name);
+        // The vendored `Id` is the most used of all, by the cart too.
+        assert_eq!(graph.used_by(id("Id")), 3);
+        assert_eq!(names(graph.most_referenced(10)), ["Line"]);
+        assert_eq!(names(graph.most_dependent(10)), ["Cart"]);
+        assert!(names(graph.most_derived(10)).is_empty());
+        assert_eq!(graph.subtypes(id("Priced")), 2);
+        // Nothing but fixtures: they are what there is to rank.
+        let fixtures = TypeGraph::build(
+            Path::new("/p"),
+            &[file("tests/fixtures/langs/a.ts", fixture, "typescript")],
+            &StructureIndex::default(),
+        );
+        let named = |ids: Vec<usize>| -> Vec<&str> {
+            ids.into_iter()
+                .map(|id| fixtures.nodes[id].name.as_str())
+                .collect()
+        };
+        assert_eq!(named(fixtures.most_derived(10)), ["Priced"]);
+        assert_eq!(named(fixtures.most_referenced(10)), ["Tea"]);
+    }
+
+    /// An edge goes through the members that name its other end: a
+    /// struct's fields, an enum's variant, a class's field and method —
+    /// each read off the member's own signature, a method told from a
+    /// field by its brackets. A base is named by the declaration alone,
+    /// and goes through none. A type says what its doc comment's first
+    /// sentence does, and which of its name in its file it is.
+    #[test]
+    fn an_edge_goes_through_the_members_that_name_the_other_type() {
+        let rust = "/// An order of the shop. It holds lines.\n\
+                    pub struct Order {\n    /// Who placed it.\n    pub customer: Customer,\n\
+                    \x20   pub billed: Option<Customer>,\n    pub lines: Vec<Line>,\n    status: Status,\n}\n\
+                    pub enum Status {\n    Open,\n    Shipped(Shipment),\n}\n\
+                    pub struct Customer;\npub struct Line;\npub struct Shipment;\n\
+                    mod inner {\n    pub struct Line;\n}\n";
+        let ts = "/** A cart of the shop. */\nexport class Cart extends Base {\n  lines: Line[] = [];\n\
+                  \x20 total(rate: Rate): Line { return this.lines[0]; }\n}\n\
+                  export class Base {}\nexport class Line {}\nexport class Rate {}\n";
+        let file = |rel: &str, source: &str, lang: &str| DocFile {
+            rel: rel.into(),
+            doc: String::new(),
+            items: clew_core::apidoc::build_file(source, lang),
+        };
+        let graph = TypeGraph::build(
+            Path::new("/p"),
+            &[
+                file("src/shop.rs", rust, "rust"),
+                file("web/cart.ts", ts, "typescript"),
+            ],
+            &StructureIndex::default(),
+        );
+        let id = |rel: &str, name: &str, ordinal: u32| {
+            graph
+                .nodes
+                .iter()
+                .position(|n| n.rel == rel && n.name == name && n.ordinal == ordinal)
+                .unwrap_or_else(|| panic!("{rel} {name} {ordinal}: {:#?}", graph.nodes))
+        };
+        let (order, status, cart) = (
+            id("src/shop.rs", "Order", 0),
+            id("src/shop.rs", "Status", 0),
+            id("web/cart.ts", "Cart", 0),
+        );
+        // What `from` goes through to reach the type named `to`, as a row
+        // says its members.
+        let through = |from: usize, to: &str| -> (Relation, Vec<String>) {
+            let related = graph
+                .leads_to(from)
+                .find(|r| graph.nodes[r.other].name == to)
+                .unwrap_or_else(|| panic!("no edge to {to}"));
+            (
+                related.relation,
+                related
+                    .through
+                    .iter()
+                    .map(|&m| graph.nodes[from].members[m as usize].said())
+                    .collect(),
+            )
+        };
+        assert_eq!(
+            through(order, "Customer"),
+            (
+                Relation::Uses,
+                vec!["customer".to_string(), "billed".into()]
+            )
+        );
+        assert_eq!(through(order, "Status").1, ["status"]);
+        assert_eq!(through(status, "Shipment").1, ["Shipped"]);
+        assert_eq!(through(cart, "Line").1, ["lines", "total()"]);
+        assert_eq!(through(cart, "Rate").1, ["total()"]);
+        assert_eq!(through(cart, "Base"), (Relation::Inherits, Vec::new()));
+        // The same edge from its other end, through the same members.
+        let customer = id("src/shop.rs", "Customer", 0);
+        let users: Vec<(usize, Vec<u32>)> = graph
+            .led_from(customer)
+            .map(|r| (r.other, r.through.to_vec()))
+            .collect();
+        assert_eq!(users, [(order, vec![0, 1])]);
+        // A member opens where it is declared.
+        assert_eq!(graph.nodes[order].members[0].line, 4);
+        // Two types of one name in a file are told apart by their order.
+        assert!(
+            graph.nodes[id("src/shop.rs", "Line", 0)].line
+                < graph.nodes[id("src/shop.rs", "Line", 1)].line
+        );
+        // What each says it is; a type with no comment says nothing.
+        assert_eq!(
+            graph.nodes[order].about().as_deref(),
+            Some("An order of the shop. It holds lines.")
+        );
+        assert_eq!(
+            graph.nodes[cart].about().as_deref(),
+            Some("A cart of the shop.")
+        );
+        assert_eq!(graph.nodes[status].about(), None);
+        // Found again from a map's node: its file, its line, its label.
+        assert_eq!(
+            graph.at(Path::new("/p/src/shop.rs"), 2, "Order"),
+            Some(order)
+        );
+        assert_eq!(graph.at(Path::new("/p/src/shop.rs"), 3, "Order"), None);
     }
 
     fn item(name: &str, kind: &str, line: usize, signature: &str, refs: &[&str]) -> DocItem {
@@ -701,12 +1255,18 @@ mod tests {
         assert_eq!(g.fan_out(order), 2);
         let priced = g.nodes.iter().position(|n| n.name == "Priced").unwrap();
         assert_eq!(g.subtypes(priced), 1);
+        // The most used: not `Priced`, which one type inherits and none
+        // uses — it is a base type, ranked as one below.
+        assert_eq!(g.used_by(priced), 0);
+        assert_eq!((g.uses(order), g.uses(priced)), (2, 1));
+        let product = g.nodes.iter().position(|n| n.name == "Product").unwrap();
+        assert_eq!((g.fan_out(product), g.uses(product)), (1, 0));
         assert_eq!(
             g.most_referenced(8)
                 .into_iter()
                 .map(name)
                 .collect::<Vec<_>>(),
-            ["Customer", "Money", "OrderLine", "Priced", "Product"]
+            ["Customer", "Money", "OrderLine", "Product"]
         );
         assert_eq!(
             g.most_derived(8).into_iter().map(name).collect::<Vec<_>>(),
@@ -909,6 +1469,133 @@ mod tests {
                 Relation::Inherits
             )],
             "{edges:?}"
+        );
+    }
+
+    /// An Elixir module is a type by what it holds — a struct, a protocol,
+    /// a behaviour, a `@behaviour` it takes on — its own type `t` being the
+    /// module, and a `defimpl`
+    /// gives a type its protocol wherever it is written; a Ruby module is
+    /// a type where a class mixes it in; an Erlang record names another by
+    /// `#name{}` and a type by `name()`, and a type that only renames its
+    /// record is the record.
+    #[test]
+    fn elixir_modules_ruby_mixins_and_erlang_records_are_types() {
+        let file = |rel: &str, source: &str, lang: &str| DocFile {
+            rel: rel.into(),
+            doc: String::new(),
+            items: clew_core::apidoc::build_file(source, lang),
+        };
+        let files = [
+            file(
+                "lib/shop/line.ex",
+                "defmodule Shop.Line do\n  defstruct [:cents]\n\n  \
+                 @type t :: %__MODULE__{cents: non_neg_integer()}\nend\n",
+                "elixir",
+            ),
+            file(
+                "lib/shop/order.ex",
+                "defmodule Shop.Order do\n  alias Shop.Line\n\n  @behaviour Shop.Sellable\n\n  \
+                 defstruct lines: []\n\n  @type t :: %__MODULE__{lines: [Line.t()]}\n\n  \
+                 def new, do: %__MODULE__{}\nend\n",
+                "elixir",
+            ),
+            file(
+                "lib/shop/priced.ex",
+                "defprotocol Shop.Priced do\n  def price(item)\nend\n\n\
+                 defimpl Shop.Priced, for: Shop.Order do\n  def price(_order), do: 1\nend\n",
+                "elixir",
+            ),
+            file(
+                "lib/shop/sellable.ex",
+                "defmodule Shop.Sellable do\n  @callback sell(term()) :: :ok\nend\n",
+                "elixir",
+            ),
+            file(
+                "lib/shop/pricing.ex",
+                "defmodule Shop.Pricing do\n  def total(order), do: order\nend\n",
+                "elixir",
+            ),
+            // Plug's shape: a module of functions that is one of a
+            // behaviour's, with no struct of its own.
+            file(
+                "lib/shop/stall.ex",
+                "defmodule Shop.Stall do\n  @moduledoc false\n  @behaviour Shop.Sellable\n\n  \
+                 @impl true\n  def sell(_item), do: :ok\nend\n",
+                "elixir",
+            ),
+            // Another `Line`: `Shop.Order`'s is the one its alias names.
+            file(
+                "lib/billing/line.ex",
+                "defmodule Billing.Line do\n  defstruct [:id]\nend\n",
+                "elixir",
+            ),
+            file(
+                "lib/shop/priced.rb",
+                "module Shop\n  module Priced\n    def expensive?\n      price > 100\n    end\n  \
+                 end\nend\n",
+                "ruby",
+            ),
+            file(
+                "lib/shop/cart.rb",
+                "module Shop\n  class Cart\n    include Priced\n    include Comparable\n\n    \
+                 def price\n      1\n    end\n  end\nend\n",
+                "ruby",
+            ),
+            file(
+                "include/shop.hrl",
+                "-record(line, {cents :: integer()}).\n\
+                 -record(order, {lines = [] :: [#line{}], total :: money()}).\n\
+                 -type order() :: #order{}.\n-type money() :: integer().\n",
+                "erlang",
+            ),
+        ];
+        let graph = TypeGraph::build(Path::new("/p"), &files, &StructureIndex::default());
+        let mut nodes: Vec<(&str, &str)> = graph
+            .nodes
+            .iter()
+            .map(|n| (n.name.as_str(), n.kind.as_str()))
+            .collect();
+        nodes.sort();
+        assert_eq!(
+            nodes,
+            [
+                ("Billing.Line", "struct"),
+                ("Cart", "class"),
+                ("Priced", "mixin"),
+                ("Shop.Line", "struct"),
+                ("Shop.Order", "struct"),
+                ("Shop.Priced", "interface"),
+                ("Shop.Sellable", "interface"),
+                ("Shop.Stall", "module"),
+                ("line", "struct"),
+                ("money", "type"),
+                ("order", "struct"),
+            ]
+        );
+        let mut edges: Vec<(&str, &str, Relation)> = graph
+            .edges
+            .iter()
+            .map(|&(a, b, r)| {
+                (
+                    graph.nodes[a].name.as_str(),
+                    graph.nodes[b].name.as_str(),
+                    r,
+                )
+            })
+            .collect();
+        edges.sort();
+        assert_eq!(
+            edges,
+            [
+                ("Cart", "Priced", Relation::Inherits),
+                ("Shop.Order", "Shop.Line", Relation::Uses),
+                ("Shop.Order", "Shop.Priced", Relation::Inherits),
+                ("Shop.Order", "Shop.Sellable", Relation::Inherits),
+                ("Shop.Stall", "Shop.Sellable", Relation::Inherits),
+                ("order", "line", Relation::Uses),
+                ("order", "money", Relation::Uses),
+            ]
         );
     }
 }

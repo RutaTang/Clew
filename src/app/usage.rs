@@ -79,6 +79,7 @@ pub(crate) fn now_secs() -> u64 {
 pub(crate) const ASK: &str = "ask";
 pub(crate) const EXPLAIN: &str = "explain";
 pub(crate) const OVERVIEW: &str = "overview";
+pub(crate) const ARCHITECTURE: &str = "architecture";
 pub(crate) const WALKTHROUGH: &str = "walkthrough";
 pub(crate) const TIME_TRAVEL: &str = "time_travel";
 pub(crate) const WHY_LINE: &str = "why_line";
@@ -92,6 +93,7 @@ pub(crate) fn purpose_label(key: &str) -> &'static str {
         ASK => tr!("Ask"),
         EXPLAIN => tr!("Explanations"),
         OVERVIEW => tr!("Overview"),
+        ARCHITECTURE => tr!("Architecture"),
         WALKTHROUGH => tr!("Walkthroughs"),
         TIME_TRAVEL => tr!("Time Travel"),
         WHY_LINE => tr!("Why this line"),

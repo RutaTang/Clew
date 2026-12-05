@@ -34,6 +34,12 @@ pub enum Glyph {
     // More menu
     Note,
     Info,
+    /// Lines of code, two set in, with the guide line their indent draws
+    /// (the View menu's Indent guides).
+    IndentGuides,
+    /// The arrow of the pointer: what is shown where it rests (the View
+    /// menu's Info when the pointer rests).
+    Pointer,
     Lightbulb,
     Minimap,
     Sparkle,
@@ -41,6 +47,8 @@ pub enum Glyph {
     FakeRun,
     /// A warning triangle: the project's weak spots.
     WeakSpots,
+    /// A box over two, joined: how the project is put together.
+    Architecture,
     /// A step over, and a spark: a run the AI works out, stepped through
     /// (Fake Debug).
     FakeDebug,
@@ -120,6 +128,8 @@ pub enum Glyph {
     /// Send what was typed (an arrow up).
     Send,
     Check,
+    /// Copy: a sheet over the one it was copied from.
+    Copy,
     /// A file: a page with its corner folded.
     File,
     /// A page of text: the file's page, lines on it.
@@ -163,6 +173,18 @@ pub enum Glyph {
     Restart,
 }
 
+impl Glyph {
+    /// Whether this is the mark of the AI itself: the spark, and Ask.
+    /// Leading a menu's row or standing on the strip, it is drawn in the
+    /// accent, and nothing else there is. A command's own glyph that only
+    /// spends a call (Explain All's lines, the fake runs) is a tool like
+    /// the rest, in the chrome's grey: in the accent, the strip read as a
+    /// column of links.
+    pub fn marks_ai(self) -> bool {
+        matches!(self, Glyph::Sparkle | Glyph::AskAi)
+    }
+}
+
 /// The window buttons Clew draws on Windows and Linux. Their own family:
 /// hairline geometry on a 10-unit grid, the way those systems draw them,
 /// not the chrome's rounded strokes.
@@ -188,20 +210,29 @@ fn body(g: Glyph) -> &'static str {
         Layout => {
             "<rect x='3' y='3' width='18' height='18' rx='2'/><path d='M3 9h18'/><path d='M9 21V9'/>"
         }
+        // Three bars, each a box drawn in the strip's line, no axis: the
+        // axis's L read as a box half drawn beside the strip's whole ones;
+        // bars as single lines carried half the ink of the glyphs round
+        // them, and solid ones a heavier line than any. Boxes weigh what
+        // Layout's does, and as far apart as they are wide inside.
         Stats => {
-            "<path d='M3 3v18h18'/><path d='M18 17V9'/>\
-             <path d='M13 17V5'/><path d='M8 17v-3'/>"
+            "<rect x='3' y='12' width='3.8' height='8.5' rx='1'/>\
+             <rect x='10.1' y='3.5' width='3.8' height='17' rx='1'/>\
+             <rect x='17.2' y='7.5' width='3.8' height='13' rx='1'/>"
         }
         Ask => {
             "<path d='M6.5 5 H17.5 A2.5 2.5 0 0 1 20 7.5 V13.5 A2.5 2.5 0 0 1 17.5 16 H10 L6 19.5 V16 A2.5 2.5 0 0 1 3.5 13.5 V7.5 A2.5 2.5 0 0 1 6.5 5 Z'/>"
         }
+        // At 90%, its line kept: its legs reach the grid's edges, and at
+        // full size it stood the strip's largest.
         Debug => {
-            "<path d='m8 2 1.88 1.88'/><path d='M14.12 3.88 16 2'/>\
+            "<g transform='translate(12 12) scale(0.9) translate(-12 -12)' stroke-width='2.111'>\
+             <path d='m8 2 1.88 1.88'/><path d='M14.12 3.88 16 2'/>\
              <path d='M9 7.13v-1a3.003 3.003 0 1 1 6 0v1'/>\
              <path d='M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6'/>\
              <path d='M12 20v-9'/><path d='M6.53 9C4.6 8.8 3 7.1 3 5'/><path d='M6 13H2'/>\
              <path d='M3 21c0-2.1 1.7-3.9 3.8-4'/><path d='M20.97 5c0 2.1-1.6 3.8-3.5 4'/>\
-             <path d='M22 13h-4'/><path d='M17.2 17c2.1.1 3.8 1.9 3.8 4'/>"
+             <path d='M22 13h-4'/><path d='M17.2 17c2.1.1 3.8 1.9 3.8 4'/></g>"
         }
         CallGraph => {
             "<path d='M12 8.65 L7.3 15.25'/><path d='M12 8.65 L16.7 15.25'/>\
@@ -236,9 +267,12 @@ fn body(g: Glyph) -> &'static str {
              <path d='M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z'/>"
         }
         // A question in a circle: help, the tutorial.
+        // At 90%, its line kept: the strip's circles are 20 across, and
+        // at the grid's full 22 it stood larger than the check above it.
         Help => {
-            "<circle cx='12' cy='12' r='10'/><path d='M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3'/>\
-             <path d='M12 17h.01'/>"
+            "<g transform='translate(12 12) scale(0.9) translate(-12 -12)' stroke-width='2.111'>\
+             <circle cx='12' cy='12' r='10'/><path d='M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3'/>\
+             <path d='M12 17h.01'/></g>"
         }
         Settings => {
             "<path d='M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z'/>\
@@ -252,6 +286,14 @@ fn body(g: Glyph) -> &'static str {
             "<circle cx='12' cy='12' r='8'/><path d='M12 11 V15.5'/>\
              <circle cx='12' cy='8.4' r='0.9' fill='STROKE' stroke='none'/>"
         }
+        // A line, and under its start the guide beside the two lines set
+        // in under it.
+        IndentGuides => {
+            "<path d='M4 5 H14'/><path d='M4 9.5 V19.5'/>\
+             <path d='M9 12 H20'/><path d='M9 19 H16.5'/>"
+        }
+        // The pointer's arrow, its tail down and right.
+        Pointer => "<path d='M6.5 3 V18 L10.1 14.6 L12.8 20.3 L15.3 19.2 L12.6 13.5 H17.5 Z'/>",
         Lightbulb => {
             "<path d='M12 4 A5 5 0 0 1 15 13 C14.4 13.8 14 14.4 14 15.5 H10 C10 14.4 9.6 13.8 9 13 A5 5 0 0 1 12 4 Z'/>\
              <path d='M10 18 H14'/><path d='M10.7 20 H13.3'/>"
@@ -267,6 +309,16 @@ fn body(g: Glyph) -> &'static str {
         // thin, it read at 11 px as a narrow diamond.
         Sparkle => {
             "<path d='M12 1.5 C12.9 8.4 15.6 11.1 22.5 12 C15.6 12.9 12.9 15.6 12 22.5 C11.1 15.6 8.4 12.9 1.5 12 C8.4 11.1 11.1 8.4 12 1.5 Z' fill='STROKE' stroke-width='2.2'/>"
+        }
+        // One box over two, joined down to them: a whole, its parts and
+        // what joins them.
+        // At 95%, its line kept: 20 across, as Layout above it is.
+        Architecture => {
+            "<g transform='translate(12 12) scale(0.95) translate(-12 -12)' stroke-width='2'>\
+             <rect x='8' y='2.5' width='8' height='6' rx='1.5'/>\
+             <rect x='2.5' y='15.5' width='8' height='6' rx='1.5'/>\
+             <rect x='13.5' y='15.5' width='8' height='6' rx='1.5'/>\
+             <path d='M12 8.5V12M6.5 15.5V12H17.5V15.5'/></g>"
         }
         // A triangle with a mark in it: look here.
         WeakSpots => {
@@ -285,12 +337,13 @@ fn body(g: Glyph) -> &'static str {
         // play and the spark: each fake one its real twin, worked out by
         // the AI, lined up with it.
         FakeDebug => {
-            "<path d='m8 2 1.88 1.88'/>\
+            "<g transform='translate(12 12) scale(0.9) translate(-12 -12)' stroke-width='2.111'>\
+             <path d='m8 2 1.88 1.88'/>\
              <path d='M9 7.13v-1a3.003 3.003 0 1 1 6 0v1'/>\
              <path d='M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6'/>\
              <path d='M12 20v-9'/><path d='M6.53 9C4.6 8.8 3 7.1 3 5'/><path d='M6 13H2'/>\
              <path d='M3 21c0-2.1 1.7-3.9 3.8-4'/>\
-             <path d='M22 13h-4'/><path d='M17.2 17c2.1.1 3.8 1.9 3.8 4'/>\
+             <path d='M22 13h-4'/><path d='M17.2 17c2.1.1 3.8 1.9 3.8 4'/></g>\
              <path d='M20 0.6C20.39 3.03 20.97 3.61 23.4 4C20.97 4.39 20.39 4.97 20 7.4C19.61 4.97 19.03 4.39 16.6 4C19.03 3.61 19.61 3.03 20 0.6Z' fill='STROKE' stroke-width='1'/>"
         }
         // Ask's bubble, and the spark Explain and the fake runs carry: what
@@ -340,7 +393,9 @@ fn body(g: Glyph) -> &'static str {
         Close => "<path d='M6 6 L18 18'/><path d='M18 6 L6 18'/>",
         ChevronDown => "<path d='m6 9 6 6 6-6'/>",
         ChevronUp => "<path d='m18 15-6-6-6 6'/>",
-        CheckCircle => "<circle cx='12' cy='12' r='8'/><path d='M8.2 12 L11 14.8 L15.8 9.4'/>",
+        // 20 across, as the strip's other circles: at 18 it stood smaller
+        // than Help under it.
+        CheckCircle => "<circle cx='12' cy='12' r='9'/><path d='M7.9 12 L11.1 15.2 L16.3 9.2'/>",
         Circle => "<circle cx='12' cy='12' r='8'/>",
         // The design's own magnifier.
         Search => "<circle cx='11' cy='11' r='8'/><path d='m21 21-4.3-4.3'/>",
@@ -390,9 +445,12 @@ fn body(g: Glyph) -> &'static str {
         }
         Book => "<path d='M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20'/>",
         Prompt => "<path d='m5 7 5 5-5 5'/><path d='M12.5 17H19'/>",
+        // The book with an A on its cover, at 85% of Book: drawn the
+        // grid's full 20 high, and dense with its letter, it stood larger
+        // than the strip's tools round it, which are 18.
         Dictionary => {
-            "<path d='M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20'/>\
-             <path d='m10.5 13 2.7-7 2.7 7'/><path d='M11.5 10.6h3.4'/>"
+            "<path d='M5.2 18.375V5.625A2.125 2.125 0 0 1 7.325 3.5H18.8V20.5H7.325a2.125 2.125 0 0 1 0-4.25H18.8'/>\
+             <path d='M10.725 12.85l2.295-5.95 2.295 5.95'/><path d='M11.575 10.81h2.89'/>"
         }
         Recenter => {
             "<circle cx='12' cy='12' r='7'/><path d='M12 2v4'/><path d='M12 18v4'/>\
@@ -464,6 +522,10 @@ fn body(g: Glyph) -> &'static str {
         // read as "^".
         Send => "<path d='M6 11 L12 5 L18 11 M12 5 V19.5'/>",
         Check => "<path d='M5 12.5 L10 17.5 L19.5 7'/>",
+        Copy => {
+            "<rect x='8' y='8' width='13' height='13' rx='2'/>\
+             <path d='M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3'/>"
+        }
         File => {
             "<path d='M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z'/>\
              <path d='M14 2v4a2 2 0 0 0 2 2h4'/>"
@@ -494,10 +556,13 @@ fn body(g: Glyph) -> &'static str {
         }
         Plus => "<path d='M5 12h14'/><path d='M12 5v14'/>",
         Minus => "<path d='M5 12h14'/>",
+        // At 90%, its line kept: from edge to edge of the grid it stood
+        // larger than the strip's boxes round it.
         Network => {
-            "<rect x='16' y='16' width='6' height='6' rx='1'/><rect x='2' y='16' width='6' height='6' rx='1'/>\
+            "<g transform='translate(12 12) scale(0.9) translate(-12 -12)' stroke-width='2.111'>\
+             <rect x='16' y='16' width='6' height='6' rx='1'/><rect x='2' y='16' width='6' height='6' rx='1'/>\
              <rect x='9' y='2' width='6' height='6' rx='1'/>\
-             <path d='M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3'/><path d='M12 12V8'/>"
+             <path d='M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3'/><path d='M12 12V8'/></g>"
         }
         Clock => "<circle cx='12' cy='12' r='10'/><path d='M12 6v6l4 2'/>",
         // As tall as the glyphs beside it, and a little right of the

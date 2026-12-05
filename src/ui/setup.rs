@@ -15,8 +15,9 @@ use crate::app::state::App;
 use crate::theme;
 use crate::{tr, tr_noop, trn};
 
-/// Room under a tick for what it takes, lined up with its label.
-const DETAIL_INDENT: f32 = 26.0;
+/// Room under a tick for what it takes, lined up with its label: the box
+/// and the gap after it.
+const DETAIL_INDENT: f32 = super::form::CHECK + super::form::CHECK_GAP;
 
 /// The sheet's language-servers row, as `(ticked, changeable, line)`, or
 /// none. Listed once the look is in; the row stands from the first frame,
@@ -190,8 +191,8 @@ pub(crate) fn setup_sheet<'a>(
         let tick = checkbox(on)
             .style(theme::check)
             .label(label)
-            .size(16)
-            .spacing(10)
+            .size(super::form::CHECK)
+            .spacing(super::form::CHECK_GAP)
             .text_size(ts::BASE);
         if let Some(toggle) = toggle {
             super::heard::switch(label, on, toggle);
@@ -204,11 +205,18 @@ pub(crate) fn setup_sheet<'a>(
                     Some(toggle) => super::jump::mark(tick.on_toggle(toggle), toggle(!on)),
                     None => tick.into(),
                 };
-                // What spends AI calls is marked so, as everywhere else.
+                // What spends AI calls is marked so, as everywhere else;
+                // faded with a tick that cannot be changed, as a control's
+                // mark is with its words — lit, it read as live.
                 if ai {
+                    let mark = if toggle.is_some() {
+                        theme::accent()
+                    } else {
+                        theme::dim()
+                    };
                     row![
                         tick,
-                        crate::glyph::icon(crate::glyph::Glyph::Sparkle, theme::accent(), 13.0),
+                        crate::glyph::icon(crate::glyph::Glyph::Sparkle, mark, 13.0),
                     ]
                     .spacing(6)
                     .align_y(iced::Center)
@@ -230,11 +238,12 @@ pub(crate) fn setup_sheet<'a>(
                 ..Padding::ZERO
             }),
         ];
-        // What puts the detail right, under it: "Add an API Key…" stood
+        // What puts the detail right, under it: "Add an API key…" stood
         // apart, below a line kept empty for an estimate that cannot come.
+        // A button's edge on the detail's own.
         let col = match link {
             Some(link) => col.push(container(link).padding(Padding {
-                left: DETAIL_INDENT - 6.0,
+                left: DETAIL_INDENT,
                 ..Padding::ZERO
             })),
             None => col,
@@ -284,21 +293,20 @@ pub(crate) fn setup_sheet<'a>(
             // No key: where one is added, a click away, under the line that
             // says so — the line said "in Settings" and left the reader to
             // find it. No estimate can come without one: no line kept for it.
+            // The same quiet button as the tour's sheet has for it: a link
+            // in the accent here and a filled button there read as two
+            // things. Not the sheet's primary, which is Open at its foot.
             let add_key: Option<Element<'a, Message>> = (!app.llm_available).then(|| {
-                button(
-                    text(tr!("Add an API Key…"))
-                        .size(ts::SMALL)
-                        .color(theme::accent()),
-                )
-                .style(theme::icon_button(false))
-                .padding([2, 6])
-                .on_press(super::heard::said(
-                    tr!("Add an API Key…"),
-                    Message::Settings(crate::SettingsMsg::OpenAt(
-                        crate::SettingsPage::LanguageModel,
-                    )),
-                ))
-                .into()
+                button(text(tr!("Add an API key…")).size(ts::BODY))
+                    .style(theme::secondary_button)
+                    .padding([4, 12])
+                    .on_press(super::heard::said(
+                        tr!("Add an API key…"),
+                        Message::Settings(crate::SettingsMsg::OpenAt(
+                            crate::SettingsPage::LanguageModel,
+                        )),
+                    ))
+                    .into()
             });
             let more = app.llm_available.then_some(explain_also);
             body = body.push(choice(

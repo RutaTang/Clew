@@ -18,6 +18,7 @@ pub(crate) fn explain_child_label(node: &crate::explain::Node) -> String {
         Node::Folder(p) => format!("📁 {}", name(p)),
         Node::File(p) => name(p),
         Node::Function { name, .. } => format!("fn {name}"),
+        Node::Type { name, .. } => name.clone(),
     }
 }
 
@@ -76,7 +77,12 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
         Message::Settings(SettingsMsg::ModelChanged(v))
     })
     .id(super::settings_model_id());
-    let model = column![model, model_list(app)].spacing(6);
+    // Show available models at the card's right edge under the field, as
+    // Test connection is under it: at the column's start, the two buttons
+    // of one card stood at its two ends.
+    let model = column![model, model_list(app)]
+        .spacing(6)
+        .align_x(iced::alignment::Horizontal::Right);
     let base = input(base_hint, &app.settings.base_url, |v| {
         Message::Settings(SettingsMsg::BaseUrlChanged(v))
     })
@@ -337,15 +343,18 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
         let on = p == page;
         button(
             row![
-                glyph::icon(
+                // Each in a box of one size, so the names line up whatever
+                // the mark's own size (`nav_glyph_side`).
+                container(glyph::icon(
                     settings_glyph(p),
                     if on {
                         theme::accent()
                     } else {
                         theme::fg_muted()
                     },
-                    15.0
-                ),
+                    nav_glyph_side(p)
+                ))
+                .center(NAV_GLYPH_BOX),
                 text(crate::i18n::lookup(p.title()))
                     .size(ts::BASE)
                     .wrapping(Wrapping::None),
@@ -448,6 +457,21 @@ fn settings_glyph(page: SettingsPage) -> Glyph {
     }
 }
 
+/// The box a page's mark is drawn in, in Settings' list.
+const NAV_GLYPH_BOX: f32 = 15.0;
+
+/// How large a page's mark is drawn in its box ([`NAV_GLYPH_BOX`]). The
+/// sparkle is filled (see `Glyph::Sparkle`), and at the box's size it laid
+/// half as much ink again as the outline marks round it (273 against
+/// their 149 to 268, 188 on average, in alpha summed at 2×), a heavy star
+/// among them: at 12 its ink is theirs (175), centred on a whole pixel.
+fn nav_glyph_side(page: SettingsPage) -> f32 {
+    match settings_glyph(page) {
+        Glyph::Sparkle => 12.0,
+        _ => NAV_GLYPH_BOX,
+    }
+}
+
 /// A copy of `choices` changed by `change`, chosen.
 fn choose_with(
     choices: &clew_protocol::LanguageChoices,
@@ -516,7 +540,7 @@ fn other_path<'a>(
     use crate::LanguagesMsg as L;
     let mut line = row![
         draft_field(app, placeholder, field),
-        form::action(
+        form::field_action(
             tr!("Use"),
             (!app.proj.lang_drafts.field(field).trim().is_empty())
                 .then_some(Message::Languages(L::UseDraft(field)))
@@ -526,7 +550,7 @@ fn other_path<'a>(
     .align_y(iced::Center);
     // A version or flags are typed: there is no file to browse to.
     if !app.connection.is_remote() && crate::app::languages::browse_for(field).is_some() {
-        line = line.push(form::action(
+        line = line.push(form::field_action(
             tr!("Browse…"),
             Some(Message::Languages(L::Browse(field))),
         ));
@@ -617,6 +641,7 @@ fn model_list(app: &App) -> Element<'_, Message> {
             text(why.clone()).size(ts::SMALL).color(theme::danger()),
         ]
         .spacing(4)
+        .align_x(iced::alignment::Horizontal::Right)
         .into(),
     }
 }
@@ -770,12 +795,16 @@ pub(crate) fn languages_section(app: &App) -> Element<'_, Message> {
     parts.push(form::group_note(
         tr!("By language"),
         servers_about,
+        // Looked at again from an icon beside the servers it looks at, as
+        // every refresh beside what it refreshes is; turning while the
+        // project's options are being read.
         listed.then(|| {
-            form::action(
-                tr!("Refresh"),
+            super::toolbar::busy_action(
+                Glyph::Refresh,
+                tr!("Check again"),
                 Some(Message::Languages(crate::LanguagesMsg::Refresh)),
+                app.proj.lang_options.is_none(),
             )
-            .into()
         }),
         servers,
     ));
@@ -964,7 +993,7 @@ fn server_log(app: &App) -> Element<'_, Message> {
                 theme::dim(),
             ),
         };
-        form::plain(text(why).size(ts::BODY).color(color))
+        form::plain(form::note(why).color(color))
     } else {
         form::plain(
             scrollable(
@@ -1129,8 +1158,8 @@ pub(super) fn rust_block<'a>(
                     choose_with(choices, |c| set(c.rust.get_or_insert_default(), on))
                 })
                 .text_size(ts::BASE)
-                .size(15)
-                .spacing(8),
+                .size(form::CHECK)
+                .spacing(form::CHECK_GAP),
             press,
         )
     };
@@ -1217,7 +1246,7 @@ pub(super) fn rust_block<'a>(
         }),
         row![
             draft_field(app, tr!("Another target triple"), F::RustTarget),
-            form::action(
+            form::field_action(
                 tr!("Use"),
                 (!app.proj.lang_drafts.rust_target.trim().is_empty())
                     .then_some(Message::Languages(L::UseDraft(F::RustTarget)))
@@ -1226,7 +1255,10 @@ pub(super) fn rust_block<'a>(
         .spacing(6)
         .align_y(iced::Center),
     ]
-    .spacing(8);
+    .spacing(8)
+    // The picker at the card's right edge, as every row's control is
+    // (`form::at_end`); the field under it fills the column.
+    .align_x(iced::alignment::Horizontal::Right);
     form::group_with(
         "Rust",
         Some(tr!("What rust-analyzer checks the project with.").to_string()),
@@ -1279,7 +1311,7 @@ pub(super) fn go_block<'a>(
     tags = tags.push(
         row![
             draft_field(app, tr!("Another build tag"), F::GoTag),
-            form::action(
+            form::field_action(
                 tr!("Add"),
                 (!app.proj.lang_drafts.go_tag.trim().is_empty())
                     .then_some(Message::Languages(L::UseDraft(F::GoTag)))
@@ -1393,7 +1425,7 @@ fn c_block<'a>(app: &'a App, options: Option<&'a clew_protocol::COptions>) -> El
     ));
     let mut flags_row = row![
         draft_field(app, "-DDEBUG -Iinclude -std=c++20", F::CFlags),
-        form::action(
+        form::field_action(
             tr!("Use"),
             (!app.proj.lang_drafts.c_flags.trim().is_empty())
                 .then_some(Message::Languages(L::UseDraft(F::CFlags)))
@@ -1402,7 +1434,7 @@ fn c_block<'a>(app: &'a App, options: Option<&'a clew_protocol::COptions>) -> El
     .spacing(6)
     .align_y(iced::Center);
     if !c.flags.is_empty() {
-        flags_row = flags_row.push(form::action(
+        flags_row = flags_row.push(form::field_action(
             tr!("Clear"),
             Some(choose_with(choices, |c| {
                 c.c.get_or_insert_default().flags.clear()
@@ -1658,16 +1690,18 @@ fn servers_block(app: &App) -> Vec<Element<'_, Message>> {
     .spacing(6)
     .align_y(iced::Center);
     if !remote {
-        program = program.push(form::action(
+        program = program.push(form::field_action(
             tr!("Browse…"),
             Some(Message::Languages(L::Browse(F::ServerCommand))),
         ));
     }
     rows.push(form::field(tr!("Program"), None, program));
+    // That it may be left empty said by its label, as every optional
+    // field's is; its placeholder an example of what goes in it.
     rows.push(form::field(
-        tr!("Arguments"),
+        tr!("Arguments (optional)"),
         None,
-        draft_field(app, tr!("Optional"), F::ServerArgs),
+        draft_field(app, tr!("e.g. --stdio"), F::ServerArgs),
     ));
     // In place of the language's server, or beside it: a linter (ruff)
     // adds its warnings to pyright's, and pyright still answers the rest.
@@ -1950,8 +1984,8 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
                 .label(tr!("Share my MCP servers"))
                 .on_toggle(move |on| Message::Integrations(M::AcpShareMcp(name.clone(), on)))
                 .text_size(ts::BODY)
-                .size(15)
-                .spacing(6),
+                .size(form::CHECK)
+                .spacing(form::CHECK_GAP),
             flip,
         );
         super::heard::about_with(
@@ -2103,9 +2137,11 @@ pub(crate) fn connect_modal<'a>(app: &'a App) -> Element<'a, Message> {
         return slot();
     };
 
+    // Titled as every sheet is: its words alone, in a sentence's case —
+    // the only sheet with a mark before its title, and the only one in
+    // Title Case, read as another dialog's.
     let title = row![
-        glyph::icon(Glyph::Remote, theme::accent(), 18.0),
-        text(tr!("Connect to Remote"))
+        text(tr!("Connect to a remote host"))
             .size(ts::TITLE)
             .color(theme::fg()),
         space().width(Fill),
@@ -2173,12 +2209,14 @@ pub(crate) fn connect_modal<'a>(app: &'a App) -> Element<'a, Message> {
         ConnectStage::Picking | ConnectStage::Error(_) => body,
         _ => gutter(body),
     };
+    // In the room the Setup and tour sheets keep round theirs: at the
+    // dialogs' 20, its fields and × sat 2 off theirs.
     let panel = container(column![gutter(title.into()), gutter(keys), body].spacing(14))
         .width(DIALOG_W)
         .max_height(DIALOG_MAX_H)
         .padding(Padding {
-            right: MODAL_PAD - PICKER_GUTTER,
-            ..Padding::new(MODAL_PAD)
+            right: CONFIRM_PAD - PICKER_GUTTER,
+            ..Padding::new(CONFIRM_PAD)
         })
         .style(theme::modal_panel);
 
@@ -2243,9 +2281,9 @@ pub(crate) fn trust_host_prompt<'a>(
         fingerprint,
         row![
             space().width(Fill),
-            button(text(tr!("Cancel")).size(ts::BODY))
+            button(text(tr!("Cancel")).size(ts::BASE))
                 .style(theme::toolbar_button)
-                .padding([6, 14])
+                .padding([6, 16])
                 .on_press(super::heard::answer(
                     tr!("Cancel"),
                     super::heard::Answer::No,
@@ -2253,9 +2291,9 @@ pub(crate) fn trust_host_prompt<'a>(
                 )),
             crate::ui::fresh::allow(
                 ready,
-                button(text(tr!("Trust and connect")).size(ts::BODY))
+                button(text(tr!("Trust and connect")).size(ts::BASE))
                     .style(theme::primary_button)
-                    .padding([6, 14])
+                    .padding([6, 16])
                     .on_press_maybe(super::heard::answer_when(
                         ready,
                         tr!("Trust and connect"),
@@ -2316,9 +2354,9 @@ pub(crate) fn host_key_changed_prompt<'a>(
         )),
         row![
             space().width(Fill),
-            button(text(tr!("Cancel")).size(ts::BODY))
+            button(text(tr!("Cancel")).size(ts::BASE))
                 .style(theme::toolbar_button)
-                .padding([6, 14])
+                .padding([6, 16])
                 .on_press(super::heard::answer(
                     tr!("Cancel"),
                     super::heard::Answer::No,
@@ -2326,9 +2364,9 @@ pub(crate) fn host_key_changed_prompt<'a>(
                 )),
             crate::ui::fresh::allow(
                 ready,
-                button(text(tr!("Forget the old key")).size(ts::BODY))
+                button(text(tr!("Forget the old key")).size(ts::BASE))
                     .style(theme::toolbar_button)
-                    .padding([6, 14])
+                    .padding([6, 16])
                     .on_press_maybe(super::heard::answer_when(
                         ready,
                         tr!("Forget the old key"),
@@ -2404,7 +2442,9 @@ pub(crate) fn connect_picker<'a>(
     error: Option<&'a str>,
 ) -> Element<'a, Message> {
     use crate::ConnectField;
-    let label = |s: &str| text(s.to_string()).size(ts::SMALL).color(theme::dim());
+    // A field's name over it, as every sheet's stacked labels are: small,
+    // in the muted ink — a dim one read as a hint, not what it names.
+    let label = |s: &str| text(s.to_string()).size(ts::SMALL).color(theme::fg_muted());
 
     // What comes before the form — the saved hosts — in a place of its own,
     // there or not: pushed in front of the form's fields, it handed their
@@ -2451,14 +2491,14 @@ pub(crate) fn connect_picker<'a>(
                     port,
                 }),
             ));
-            let remove = button(glyph::icon(Glyph::Close, theme::dim(), 13.0))
-                .style(theme::toolbar_button)
-                .padding([5, 8])
-                .on_press(super::heard::said_to(
+            // The × that takes one thing out of a list, named by its tip;
+            // heard as done to its host ("Forget: staging").
+            let remove = super::heard::about(&title, || {
+                super::chrome::remove_button(
                     tr!("Forget"),
-                    &title,
                     Message::Connect(ConnectMsg::RemoveSaved { user_host, port }),
-                ));
+                )
+            });
             list = list.push(row![open, remove].spacing(4).align_y(iced::Center));
         }
         head = head.push(list);
@@ -2491,19 +2531,23 @@ pub(crate) fn connect_picker<'a>(
             .padding(6)
     };
 
+    // That it may be left empty is said by its label, as Name's is; the
+    // placeholder only shows what goes in it. Browse… as tall as the field
+    // and level with it: shorter, at its top, it hung off the field's edge.
     let identity = row![
         input(
-            tr!("(optional) ~/.ssh/id_ed25519"),
+            tr!("e.g. ~/.ssh/id_ed25519"),
             &ui.identity,
             ConnectField::Identity
         )
         .width(Fill),
-        form::action(
+        form::field_action(
             tr!("Browse…"),
             Some(Message::Connect(ConnectMsg::PickIdentity))
         ),
     ]
-    .spacing(6);
+    .spacing(6)
+    .align_y(iced::Center);
 
     // Named only below the saved hosts, to tell the two apart: alone, the
     // dialog's title says what the form is.
@@ -2542,7 +2586,7 @@ pub(crate) fn connect_picker<'a>(
         // already filled in, and Connect then said the user was missing.
         input(tr!("e.g. root"), &ui.user, ConnectField::User).into(),
     ));
-    col = col.push(field(tr!("Identity file"), identity.into()));
+    col = col.push(field(tr!("Identity file (optional)"), identity.into()));
     // Per-host consent for AI keys. Off: keys stay on this machine and AI
     // calls run locally. On: this host's clew-server receives the keys and
     // runs Ask/Explain remotely.
@@ -2556,13 +2600,13 @@ pub(crate) fn connect_picker<'a>(
                 });
                 |v| Message::Connect(ConnectMsg::ToggleAiKeys(v))
             })
-            .size(14)
+            .size(form::CHECK)
             .text_size(ts::BODY)
-            .spacing(8),
+            .spacing(form::CHECK_GAP),
         Message::Connect(ConnectMsg::ToggleAiKeys(!ui.send_ai_keys)),
     ));
     // What the box decides, said: whether the reader's paid keys leave this
-    // computer. Under its label (the box's 14 px and its 8 px gap).
+    // computer. Under its label (the box and the gap after it).
     col = col.push(
         container(
             text(tr!(
@@ -2572,7 +2616,7 @@ pub(crate) fn connect_picker<'a>(
             .color(theme::fg_muted())
             .wrapping(Wrapping::WordOrGlyph),
         )
-        .padding(Padding::default().left(22.0)),
+        .padding(Padding::default().left(form::CHECK + form::CHECK_GAP)),
     );
     let said: Element<'a, Message> = match error {
         Some(why) => text(crate::i18n::quoted(why).into_owned())
@@ -2583,18 +2627,28 @@ pub(crate) fn connect_picker<'a>(
             .into(),
         None => space().width(Fill).into(),
     };
+    // Its buttons as every sheet's: Cancel before the main one, both of
+    // their height — Connect stood alone, the × the only way out.
     col = col.push(
         row![
             said,
+            button(text(tr!("Cancel")).size(ts::BASE))
+                .style(theme::toolbar_button)
+                .padding([6, 16])
+                .on_press(super::heard::answer(
+                    tr!("Cancel"),
+                    super::heard::Answer::No,
+                    Message::Connect(ConnectMsg::Close)
+                )),
             button(text(tr!("Connect")).size(ts::BASE))
                 .style(theme::primary_button)
-                .padding([6, 18])
+                .padding([6, 16])
                 .on_press(super::heard::said(
                     tr!("Connect"),
                     Message::Connect(ConnectMsg::Submit)
                 )),
         ]
-        .spacing(12)
+        .spacing(10)
         .align_y(iced::Center),
     );
 
@@ -2652,7 +2706,7 @@ pub(crate) fn omitted_note(omitted: usize) -> Option<String> {
 
 /// How wide the browser's path can be drawn: the dialog's content, less the
 /// "up" control beside it (its glyph and padding) and the gap between.
-const REMOTE_PATH_ROOM: f32 = DIALOG_W - 2.0 * MODAL_PAD - (14.0 + 2.0 * 10.0) - 8.0;
+const REMOTE_PATH_ROOM: f32 = DIALOG_W - 2.0 * CONFIRM_PAD - (14.0 + 2.0 * 10.0) - 8.0;
 
 /// The browsing stage: a path bar with an "up" control, the directory's contents
 /// (folders navigable, files dimmed for context), and "Open this folder".
@@ -2666,6 +2720,8 @@ pub(crate) fn remote_browser_view(browser: &crate::RemoteBrowser) -> Element<'_,
             Message::Connect(ConnectMsg::BrowseTo(parent.clone())),
         ));
     }
+    // A bare icon, named by its tip.
+    let up = chrome_tip(up, tr!("Up"), None);
     // Its end, where a long path is cut: the folder being looked in, not
     // the start every folder there shares (the bar showed `/home/…/proj`
     // cut off before the folder's own name).
@@ -2696,8 +2752,9 @@ pub(crate) fn remote_browser_view(browser: &crate::RemoteBrowser) -> Element<'_,
         } else {
             tr!("Empty folder.")
         };
+        // In the rows' place, at their size: only fainter.
         rows.push(
-            container(text(msg).size(ts::BODY).color(theme::dim()))
+            container(text(msg).size(ts::BASE).color(theme::dim()))
                 .padding([4, 8])
                 .into(),
         );
@@ -2803,12 +2860,10 @@ pub(crate) fn remote_browser_view(browser: &crate::RemoteBrowser) -> Element<'_,
 pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
     use crate::keymap::Action;
 
-    // A one-line hint, replaced by a warning when a rebind is rejected.
+    // A one-line hint, replaced by a warning when a rebind is rejected —
+    // the same line, in the warning's colour.
     let notice: Element<'_, Message> = match &app.keymap_notice {
-        Some(msg) => text(msg.clone())
-            .size(ts::BODY)
-            .color(theme::warning())
-            .into(),
+        Some(msg) => form::note(msg.clone()).color(theme::warning()).into(),
         None => form::note(tr!("Click a shortcut, then press new keys.")).into(),
     };
     // Some sixty rows: the ones whose name or keys hold what is typed in
@@ -2885,20 +2940,23 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
                 None => pill.into(),
             };
             if app.keymap.is_overridden(action) {
-                row![
-                    button(text("↺").size(ts::BASE).color(theme::dim()))
-                        .style(theme::toolbar_button)
-                        .padding([2, 7])
+                // Back to as shipped, as Appearance's code text size goes
+                // back: its glyph in a well beside the keys, named by its
+                // tip — a "↺" of text said nothing to the pointer.
+                let reset = super::toolbar::tip_at(
+                    button(glyph::icon(Glyph::Refresh, theme::fg_muted(), 13.0))
+                        .style(theme::secondary_button)
+                        .padding([5, 7])
                         .on_press(super::heard::said_to_with(
                             tr!("Reset"),
                             || action.label().to_string(),
                             Message::Window(WindowMsg::RebindReset(action)),
                         )),
-                    pill,
-                ]
-                .spacing(4)
-                .align_y(iced::Center)
-                .into()
+                    tr!("Reset"),
+                    None,
+                    iced::widget::tooltip::Position::Top,
+                );
+                row![reset, pill].spacing(4).align_y(iced::Center).into()
             } else {
                 pill
             }
@@ -3009,7 +3067,7 @@ fn slim<'a>(label: String, keys: Element<'a, Message>) -> Element<'a, Message> {
 /// name in the reader's language needs it, so none wraps.
 fn settings_nav_w() -> f32 {
     // The list's padding, a row's padding, its icon and the gap after it.
-    const CHROME: f32 = 2.0 * 10.0 + 2.0 * 10.0 + 15.0 + 10.0;
+    const CHROME: f32 = 2.0 * 10.0 + 2.0 * 10.0 + NAV_GLYPH_BOX + 10.0;
     SettingsPage::ALL
         .into_iter()
         .map(|p| {
@@ -3110,7 +3168,7 @@ fn registry_group(draft: &crate::app::integrations::IntegrationsDraft) -> Elemen
                 .on_submit(Message::Integrations(M::RegistrySearch)),
             tr!("Search, e.g. github, postgres, browser"),
         ),
-        form::action(
+        form::field_action(
             if searching {
                 tr!("Searching…")
             } else {
@@ -3127,11 +3185,10 @@ fn registry_group(draft: &crate::app::integrations::IntegrationsDraft) -> Elemen
     match &reg.found {
         None => {}
         Some(Err(why)) => rows.push(form::plain(
-            text(tr!(
+            form::note(tr!(
                 "The registry could not be searched: {why}",
                 why = why.clone()
             ))
-            .size(ts::BODY)
             .color(theme::danger()),
         )),
         Some(Ok(entries)) if entries.is_empty() => {
@@ -3196,9 +3253,12 @@ fn registry_kind(kind: &str) -> String {
     }
 }
 
-/// "Check now", and while a check runs its icon turning and "Checking…" in
-/// its place, as wide either way: pressed, it said nothing — the answer went
-/// to the status bar the Settings window covers.
+/// "Check now", and while a check runs "Checking…" in its place, its icon
+/// turning just before it: pressed, it said nothing — the answer went to
+/// the status bar the Settings window covers. As wide either way, the
+/// wider word's width and no more; the icon has a place of its own beside
+/// it, empty until it turns. Kept inside it, its room was kept in "Check
+/// now" too, which stood in twice a button's padding.
 fn check_now(app: &App) -> Element<'_, Message> {
     use super::steady::width_of;
     let checking = app.update.checking;
@@ -3210,29 +3270,34 @@ fn check_now(app: &App) -> Element<'_, Message> {
     let busy = tr!("Checking…");
     const ICON: f32 = 13.0;
     const GAP: f32 = 6.0;
-    let width = width_of(idle, ts::BODY, crate::fonts::UI)
-        .max(width_of(busy, ts::BODY, crate::fonts::UI) + ICON + GAP)
-        + 2.0 * 12.0
-        + 2.0;
-    let words: Element<'_, Message> = if checking {
-        row![
-            super::meter::spinning(Glyph::Refresh, theme::fg_muted(), ICON),
-            text(busy).size(ts::BODY).wrapping(Wrapping::None),
-        ]
+    // Its words, its padding (as `form::action`'s) and its edge.
+    let width =
+        width_of(idle, ts::BODY, crate::fonts::UI).max(width_of(busy, ts::BODY, crate::fonts::UI))
+            + 2.0 * 12.0
+            + 2.0;
+    let turning: Element<'_, Message> = if checking {
+        super::meter::spinning(Glyph::Refresh, theme::fg_muted(), ICON)
+    } else {
+        space().width(ICON).height(ICON).into()
+    };
+    let press = button(
+        container(
+            text(if checking { busy } else { idle })
+                .size(ts::BODY)
+                .wrapping(Wrapping::None),
+        )
+        .center_x(Fill),
+    )
+    .style(theme::secondary_button)
+    .padding([5, 12])
+    .width(width)
+    .on_press_maybe(
+        (!checking && !updating)
+            .then(|| super::heard::said(idle, Message::Updater(UpdaterMsg::Check))),
+    );
+    row![turning, press]
         .spacing(GAP)
         .align_y(iced::Center)
-        .into()
-    } else {
-        text(idle).size(ts::BODY).wrapping(Wrapping::None).into()
-    };
-    button(container(words).center_x(Fill))
-        .style(theme::secondary_button)
-        .padding([5, 12])
-        .width(width)
-        .on_press_maybe(
-            (!checking && !updating)
-                .then(|| super::heard::said(idle, Message::Updater(UpdaterMsg::Check))),
-        )
         .into()
 }
 
@@ -3321,10 +3386,8 @@ fn update_status(app: &App) -> Option<Element<'_, Message>> {
 fn add_said<'a>(error: Option<&str>) -> Element<'a, Message> {
     match error {
         Some(why) => {
-            text(crate::i18n::quoted(&tr!("Not added: {error}.", error = why)).into_owned())
-                .size(ts::BODY)
+            form::note(crate::i18n::quoted(&tr!("Not added: {error}.", error = why)).into_owned())
                 .color(theme::danger())
-                .wrapping(Wrapping::WordOrGlyph)
                 .width(Fill)
                 .into()
         }

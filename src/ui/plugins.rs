@@ -17,6 +17,8 @@ use clew_plugin::runtime::{Block, Level, Location, View};
 use crate::app::plugins::{Confirm, Installed, PendingInstall, PluginMsg, PluginPage, Prompt};
 use clew_plugin::store::Origin;
 
+use super::docs_stats::on_page_edge;
+
 /// The prompt's field, focused as it opens.
 pub(crate) fn plugin_prompt_id() -> iced::widget::Id {
     iced::widget::Id::new("plugin-prompt")
@@ -125,14 +127,16 @@ fn page_row<'a>(
                     .color(theme::fg_muted())
                     .wrapping(Wrapping::None),
             )
-            .padding([1, 6])
+            .padding(theme::chip_pad(6.0))
             .style(theme::chip),
         );
     }
+    // Its band out in the page's margin, its words on the page's edge, as
+    // every page's rows are (`docs_stats::PAGE_ROW_INSET`).
     let body = button(line)
         .style(theme::list_row(false))
         .width(Fill)
-        .padding([5, 8]);
+        .padding([5.0, super::docs_stats::PAGE_ROW_INSET]);
     match at {
         Some(_) => body
             .on_press(super::heard::row(move || title.clone(), open))
@@ -179,27 +183,38 @@ pub(crate) fn plugin_page<'a>(
     .align_y(iced::Center);
 
     let mut blocks: Vec<Element<'_, Message>> = Vec::new();
+    // A heading waiting for the block it heads, to be set with it: as the
+    // Overview's sections are, nearer what it heads than what is above it
+    // (a block like any other, it stood as far from both).
+    let mut heading: Option<Element<'_, Message>> = None;
     for (b, block) in page.view.blocks.iter().enumerate() {
         let open = |row: usize| Message::Plugin(PluginMsg::Open { block: b, row });
+        // What is not a row stands on the page's left edge, where the
+        // rows' words are; the rows' bands hang into its margin.
         let shown: Element<'_, Message> = match block {
-            Block::Heading(words) => text(words.clone())
-                .size(ts::EMPHASIS)
-                .color(theme::fg())
-                .into(),
+            Block::Heading(words) => {
+                // Two headings in a row: the first heads nothing.
+                blocks.extend(heading.take());
+                heading = Some(on_page_edge(super::archview::page_section(words)));
+                continue;
+            }
             Block::Text(_) => match page.markdown.get(&b) {
-                Some(items) => iced::widget::markdown::view(items, theme::markdown_settings())
-                    .map(|url| Message::Plugin(PluginMsg::Link(url.to_string()))),
+                Some(items) => on_page_edge(
+                    iced::widget::markdown::view(items, theme::markdown_settings())
+                        .map(|url| Message::Plugin(PluginMsg::Link(url.to_string()))),
+                ),
                 None => space().height(0).into(),
             },
-            Block::Notice(notice) => container(
-                text(notice.text.clone())
-                    .size(ts::BASE)
-                    .color(level_color(notice.level)),
-            )
-            .padding([8, 12])
-            .width(Fill)
-            .style(theme::chip)
-            .into(),
+            Block::Notice(notice) => on_page_edge(
+                container(
+                    text(notice.text.clone())
+                        .size(ts::BASE)
+                        .color(level_color(notice.level)),
+                )
+                .padding([8, 12])
+                .width(Fill)
+                .style(theme::chip),
+            ),
             Block::Items(items) => {
                 Column::with_children(items.iter().enumerate().map(|(i, item)| {
                     page_row(
@@ -237,7 +252,7 @@ pub(crate) fn plugin_page<'a>(
                         .into()
                 }))
                 .spacing(12)
-                .padding([0, 8]);
+                .padding([0.0, super::docs_stats::PAGE_ROW_INSET]);
                 let rows = table
                     .rows
                     .iter()
@@ -254,7 +269,7 @@ pub(crate) fn plugin_page<'a>(
                         let body = button(cells)
                             .style(theme::list_row(false))
                             .width(Fill)
-                            .padding([5, 8]);
+                            .padding([5.0, super::docs_stats::PAGE_ROW_INSET]);
                         match &r.at {
                             Some(_) => {
                                 let name = r.cells.first().cloned().unwrap_or_default();
@@ -266,19 +281,20 @@ pub(crate) fn plugin_page<'a>(
                     });
                 column![head].extend(rows).spacing(1).into()
             }
-            Block::Facts(facts) => Column::with_children(facts.iter().map(|f| {
-                row![
-                    text(f.name.clone())
-                        .size(ts::BASE)
-                        .color(theme::dim())
-                        .width(Length::Fixed(220.0)),
-                    text(f.value.clone()).size(ts::BASE).color(theme::fg()),
-                ]
-                .spacing(12)
-                .into()
-            }))
-            .spacing(4)
-            .into(),
+            Block::Facts(facts) => on_page_edge(
+                Column::with_children(facts.iter().map(|f| {
+                    row![
+                        text(f.name.clone())
+                            .size(ts::BASE)
+                            .color(theme::dim())
+                            .width(Length::Fixed(220.0)),
+                        text(f.value.clone()).size(ts::BASE).color(theme::fg()),
+                    ]
+                    .spacing(12)
+                    .into()
+                }))
+                .spacing(4),
+            ),
             Block::Code(code) => {
                 let lines = page
                     .code
@@ -293,40 +309,39 @@ pub(crate) fn plugin_page<'a>(
                     Some(at) => column![
                         button(text(place_words(at)).size(ts::SMALL).color(theme::accent()))
                             .style(theme::toolbar_button)
-                            .padding([2, 6])
+                            .padding([2.0, super::docs_stats::PAGE_ROW_INSET])
                             .on_press(super::heard::said(&place_words(at), open(0))),
-                        framed
+                        on_page_edge(framed)
                     ]
                     .spacing(4)
                     .into(),
-                    None => framed.into(),
+                    None => on_page_edge(framed),
                 }
             }
         };
-        blocks.push(shown);
+        blocks.push(match heading.take() {
+            Some(heading) => column![heading, shown].spacing(10).into(),
+            None => shown,
+        });
     }
-    if page.view.blocks.is_empty() {
-        blocks.push(
-            text(tr!("The plugin had nothing to show."))
-                .size(ts::BASE)
-                .color(theme::dim())
-                .into(),
-        );
-    }
-    container(
-        column![
-            header,
-            scrollable(Column::with_children(blocks).spacing(14).width(Fill))
-                .direction(thin_scroll())
-                .style(theme::overlay_scrollbar)
-                .height(Fill),
-        ]
-        .spacing(14),
-    )
-    .width(Fill)
-    .height(Fill)
-    .padding([20, 28])
-    .into()
+    blocks.extend(heading);
+    // Nothing on it: said as every page's emptiness is, under its header.
+    let body: Element<'_, Message> = if page.view.blocks.is_empty() {
+        on_page_edge(super::sidebar::empty_state(
+            crate::glyph::Glyph::Plug,
+            tr!("The Plugin Had Nothing To Show"),
+            "",
+            None,
+        ))
+    } else {
+        scrollable(Column::with_children(blocks).spacing(14).width(Fill))
+            .direction(thin_scroll())
+            .style(theme::overlay_scrollbar)
+            .height(Fill)
+            .into()
+    };
+    // Its rows' bands out in the page's margin, as every page's rows are.
+    super::docs_stats::page_with_rows(column![on_page_edge(header), body].spacing(14))
 }
 
 /// Where a plugin waiting to be installed came from, as the card says it.
@@ -455,7 +470,7 @@ pub(crate) fn plugin_install_modal(
                         .size(ts::CAPTION)
                         .color(theme::warning()),
                 )
-                .padding([1, 6])
+                .padding(theme::chip_pad(6.0))
                 .style(theme::chip),
             );
         }
@@ -953,8 +968,11 @@ fn building_group(app: &App) -> Element<'_, Message> {
             };
             // Check again always: what Clew offers to do, the user may do
             // outside it (`rustup target add`, as the agent says), and
-            // only leaving the page and coming back looked again.
-            let check = form::action(
+            // only leaving the page and coming back looked again. Its icon,
+            // named by its tip, as every refresh beside what it refreshes
+            // is: while it looks, the row says "Checking…" in its place.
+            let check = super::toolbar::icon_action(
+                crate::glyph::Glyph::Refresh,
                 tr!("Check again"),
                 Some(Message::Plugin(PluginMsg::CheckToolchain)),
             );
@@ -966,7 +984,7 @@ fn building_group(app: &App) -> Element<'_, Message> {
                 .spacing(8)
                 .align_y(iced::Center)
                 .into(),
-                None => check.into(),
+                None => check,
             };
             // Not having Rust (or a recent enough one) is no fault: those
             // who only install plugins never need it. Red is for a Rust

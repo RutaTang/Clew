@@ -42,6 +42,13 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 # kerned (iced's default shapes ASCII text unkerned, which set a line of
 # the interface's words up to a few pixels longer than the design's).
 iced = { version = "0.14", features = ["advanced", "advanced-shaping", "canvas", "image", "markdown", "svg", "tokio"] }
+# The parser iced's markdown reader is built on, the same version: a
+# README's HTML blocks, which iced drops, are found with it and read as
+# the markdown they stand for (`editor::mddoc`).
+pulldown-cmark = { version = "0.12", default-features = false }
+# A picture's size from its file's head, for a document's pictures to be
+# laid out at their size before the renderer has read them.
+imagesize = "0.13"
 # For `task::effect`: a widget operation sent with no answer awaited, as
 # iced's own `snap_to` is (iced re-exports neither).
 iced_runtime = "0.14.0"

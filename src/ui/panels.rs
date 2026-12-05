@@ -28,16 +28,12 @@ pub(crate) fn debug_col(rows: Vec<Element<'_, Message>>) -> Element<'_, Message>
 /// rows' padding): flush with the column's edge, it stood out to the left
 /// of everything under it.
 pub(crate) fn stack_heading<'a>() -> Element<'a, Message> {
-    container(
-        text(tr!("CALL STACK"))
-            .size(ts::CAPTION)
-            .color(theme::dim()),
-    )
-    .padding(Padding {
-        left: STACK_ROW_PAD_X,
-        ..Padding::ZERO
-    })
-    .into()
+    container(super::explain_view::section_label(tr!("CALL STACK")))
+        .padding(Padding {
+            left: STACK_ROW_PAD_X,
+            ..Padding::ZERO
+        })
+        .into()
 }
 
 /// A call stack row's padding either side: its name and place set in from
@@ -131,7 +127,9 @@ pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
     let head: Element<'_, Message> = if faces.is_empty() {
         container(
             row![
-                glyph::icon(Glyph::Debug, theme::fg_bright(), 16.0),
+                // At the run tabs' size: the title a tab would be.
+                container(glyph::icon(Glyph::Debug, theme::fg_bright(), TAB_ICON))
+                    .center(TAB_ICON_BOX),
                 text(if proof {
                     tr!("Proof")
                 } else {
@@ -162,14 +160,17 @@ pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
             .width(Fill)
             .into()
     };
-    // A borderless "hide" affordance — no button box, just a chevron that
-    // brightens on hover.
-    // Named where the pointer rests, with the way back: hidden, the panel
-    // left nothing on screen to bring it back by.
+    // The × every panel is put away by (`chrome::close_button`): a chevron
+    // of its own, a third of its size, read as some other control. Named
+    // where the pointer rests with the way back — hidden, the panel left
+    // nothing on screen to bring it back by — and without the helper's
+    // "Esc", which does not hide it.
     let collapse = super::toolbar::tip_at(
-        button(glyph::icon(Glyph::ChevronDown, theme::fg_muted(), 12.0))
-            .style(theme::list_row(false))
-            .padding([3, 10])
+        button(container(glyph::icon(Glyph::Close, theme::fg_muted(), 14.0)).center(Fill))
+            .style(theme::icon_button(false))
+            .width(super::chrome::CLOSE_SIDE)
+            .height(super::chrome::CLOSE_SIDE)
+            .padding(0)
             .on_press(super::heard::said(
                 tr!("Hide panel"),
                 Message::Window(WindowMsg::CollapseBottom),
@@ -205,11 +206,21 @@ pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
 }
 
 /// The four ways to run, as the strip has them: what the empty panel offers.
+/// Set as every empty view is (`sidebar::empty_state`) — its mark, its
+/// title, its way on under them — with the four ways where that has its
+/// one: a title alone, in no mark, read as a second style.
 fn nothing_running<'a>() -> Element<'a, Message> {
-    let start = |g: Glyph, label: &'static str, msg: Message| {
+    // What the model works out (Fake Run, Fake Debug) marked as every AI
+    // command is: its own glyph, in the accent.
+    let start = |g: Glyph, ai: bool, label: &'static str, msg: Message| {
+        let tint = if ai {
+            theme::accent()
+        } else {
+            theme::fg_muted()
+        };
         button(
             row![
-                glyph::icon(g, theme::fg_muted(), 13.0),
+                glyph::icon(g, tint, 13.0),
                 text(label).size(ts::BODY).wrapping(Wrapping::None),
             ]
             .spacing(6)
@@ -219,31 +230,37 @@ fn nothing_running<'a>() -> Element<'a, Message> {
         .padding([4, 10])
         .on_press(super::heard::said(label, msg))
     };
-    container(
+    center(
         column![
+            glyph::icon(Glyph::Debug, theme::empty_state_icon(), 42.0),
+            space().height(6),
             text(tr!("Nothing is running"))
                 .size(ts::EMPHASIS)
                 .color(theme::fg()),
-            space().height(6),
+            space().height(10),
             row![
                 start(
                     Glyph::Play,
-                    tr!("Run Without Debugging"),
+                    false,
+                    tr!("Run"),
                     Message::Debug(DebugMsg::Run)
                 ),
                 start(
                     Glyph::FakeRun,
-                    tr!("Fake Run…"),
+                    true,
+                    tr!("Fake Run"),
                     Message::Fake(crate::FakeMsg::AtCaret { debug: false })
                 ),
                 start(
                     Glyph::Debug,
-                    tr!("Start Debugging"),
+                    false,
+                    tr!("Debug"),
                     Message::Debug(DebugMsg::Start)
                 ),
                 start(
                     Glyph::FakeDebug,
-                    tr!("Fake Debug…"),
+                    true,
+                    tr!("Fake Debug"),
                     Message::Fake(crate::FakeMsg::AtCaret { debug: true })
                 ),
             ]
@@ -254,8 +271,7 @@ fn nothing_running<'a>() -> Element<'a, Message> {
         .align_x(iced::Center)
         .max_width(560),
     )
-    .center(Fill)
-    .padding(12)
+    .padding(20)
     .into()
 }
 
@@ -427,8 +443,12 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
         (DebugStatus::Terminated, _) if build_failed => {
             (tr!("build failed").to_string(), theme::danger())
         }
-        // Built, and the test asked for was not found to run.
-        (DebugStatus::Terminated, _) if not_run => (tr!("not run").to_string(), theme::warning()),
+        // It never started: its debugger did not, or the test asked for
+        // was not found in what was built. Red, as its tab's mark is.
+        // "not run", in yellow beside "Run", was read as nothing at all.
+        (DebugStatus::Terminated, _) if not_run => {
+            (tr!("did not start").to_string(), theme::danger())
+        }
         (DebugStatus::Launching, _) => (tr!("launching…").to_string(), theme::dim()),
         (DebugStatus::Running, _) => (tr!("running").to_string(), theme::success()),
         // Paused, as its tab says: "stopped" is what Stop leaves.
@@ -578,10 +598,16 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
                 .size(ts::BASE)
                 .color(theme::fg())
                 .wrapping(Wrapping::None),
-            text(status_txt)
-                .size(ts::SMALL)
-                .color(status_color)
-                .wrapping(Wrapping::None),
+            // Its state, and what is said after it, on the baseline of
+            // the run's name: small words beside larger ones.
+            super::steady::on_baseline(
+                text(status_txt)
+                    .size(ts::SMALL)
+                    .color(status_color)
+                    .wrapping(Wrapping::None),
+                ts::BASE,
+                ts::SMALL,
+            ),
             // Picked for the file being read, which does not run itself:
             // said here, with the run, for as long as it is shown.
             // What ran instead, named: the reader had to work it out from
@@ -593,7 +619,7 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
                     // the pointer rests; with too little room to say
                     // anything ("pricin…", or "…" alone in Chinese), it is
                     // not shown at all.
-                    Element::from(
+                    super::steady::on_baseline(
                         container(iced::widget::responsive(move |room| {
                             let cut = super::steady::elide_end(
                                 &said,
@@ -621,7 +647,12 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
                             )
                         }))
                         .width(Fill)
-                        .height(Length::Fixed((ts::SMALL * 1.3).ceil())),
+                        // Its line's own height, to the part of a pixel:
+                        // rounded up, the note stood that part off the
+                        // baseline its state is on.
+                        .height(Length::Fixed(ts::SMALL * 1.3)),
+                        ts::BASE,
+                        ts::SMALL,
                     )
                 }
                 None => Element::from(space().width(Fill)),
@@ -775,17 +806,15 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
     }
 
     // Variables — each scope with its name = value rows.
-    let mut var_rows: Vec<Element<'_, Message>> = vec![
-        text(tr!("VARIABLES"))
-            .size(ts::CAPTION)
-            .color(theme::dim())
-            .into(),
-    ];
+    let mut var_rows: Vec<Element<'_, Message>> =
+        vec![super::explain_view::section_label(tr!("VARIABLES"))];
     for sc in &session.scopes {
+        // A scope's name ("Locals") over its rows, as words — not as
+        // another heading under the column's.
         var_rows.push(
             text(adapter_name(&sc.name))
-                .size(ts::CAPTION)
-                .color(theme::dim())
+                .size(ts::SMALL)
+                .color(theme::fg_muted())
                 .into(),
         );
         push_var_rows(app, &sc.vars, 0, vars_room, &mut var_rows);
@@ -822,12 +851,8 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
     }
 
     // Watch — expressions re-evaluated each stop, with an add box + remove.
-    let mut watch_rows: Vec<Element<'_, Message>> = vec![
-        text(tr!("WATCH"))
-            .size(ts::CAPTION)
-            .color(theme::dim())
-            .into(),
-    ];
+    let mut watch_rows: Vec<Element<'_, Message>> =
+        vec![super::explain_view::section_label(tr!("WATCH"))];
     watch_rows.push(super::jump::field_named(
         text_input(tr!("Add watch…"), &app.debug.watch_input)
             .style(theme::input)
@@ -848,15 +873,17 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
         // with an ellipsis past it, so " = " and the value always show: a
         // long one pushed its value out of the column, and was itself cut
         // mid-letter.
-        let w = |s: &str| super::steady::width_of(s, ts::SMALL, crate::fonts::UI);
-        let room = (watch_room - 22.0 - w(" = ")).max(0.0);
+        // In the code's face, as the variables beside them are.
+        let w = |s: &str, font| super::steady::width_of(s, ts::SMALL, font);
+        let room =
+            (watch_room - super::chrome::REMOVE_SIDE - 4.0 - w(" = ", crate::fonts::UI)).max(0.0);
         let shown_expr =
-            super::steady::cut(expr, room.mul_add(0.55, 0.0), ts::SMALL, crate::fonts::UI);
+            super::steady::cut(expr, room.mul_add(0.55, 0.0), ts::SMALL, crate::fonts::CODE);
         let shown_val = super::steady::cut(
             &val,
-            (room - w(&shown_expr)).max(0.0),
+            (room - w(&shown_expr, crate::fonts::CODE)).max(0.0),
             ts::SMALL,
-            crate::fonts::UI,
+            crate::fonts::CODE,
         );
         // Cut, it is whole where the pointer rests — whatever its length:
         // counted by letters, a short value cut to "Dec…" had no tip.
@@ -867,22 +894,21 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
         let val = shown_val;
         let line: Element<'_, Message> = row![
             // By identity (the expression): an index into the list drawn
-            // here can name another watch once the list changes.
-            button(glyph::icon(Glyph::Close, theme::dim(), 10.0))
-                .style(theme::list_row(false))
-                .padding([0, 4])
-                .on_press(super::heard::said_to(
-                    tr!("Remove"),
-                    expr,
-                    Message::Debug(DebugMsg::WatchRemoveExpr(expr.clone())),
-                )),
+            // here can name another watch once the list changes. Said
+            // with the watch it takes out.
+            super::heard::about(expr, || super::chrome::remove_button(
+                tr!("Remove"),
+                Message::Debug(DebugMsg::WatchRemoveExpr(expr.clone())),
+            )),
             text(shown_expr)
                 .size(ts::SMALL)
+                .font(crate::fonts::CODE)
                 .color(theme::accent())
                 .wrapping(Wrapping::None),
             text(" = ").size(ts::SMALL).color(theme::dim()),
             text(val)
                 .size(ts::SMALL)
+                .font(crate::fonts::CODE)
                 .color(theme::fg())
                 .wrapping(Wrapping::None),
         ]
@@ -911,13 +937,12 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
     // Its heading over the lines, not among them: kept at their end, the
     // lines took it out of sight as soon as they overflowed, while the
     // other columns kept theirs.
-    let heading =
-        container(text(tr!("OUTPUT")).size(ts::CAPTION).color(theme::dim())).padding(Padding {
-            top: 4.0,
-            right: 6.0,
-            bottom: 0.0,
-            left: 6.0,
-        });
+    let heading = container(super::explain_view::section_label(tr!("OUTPUT"))).padding(Padding {
+        top: 4.0,
+        right: 6.0,
+        bottom: 0.0,
+        left: 6.0,
+    });
     // The program's input, while it runs and reads one: typed here, sent
     // as a line with Return.
     let input: Option<Element<'_, Message>> =
@@ -1092,7 +1117,8 @@ pub(crate) fn hover_eval_control(app: &App) -> Element<'_, Message> {
     if app.debug.hover_safe || ended || app.debug.no_debug {
         return space().into();
     }
-    super::tip::tip(
+    // The risk in the tooltip every control's is drawn in.
+    super::toolbar::tip_wrapped(
         super::jump::mark(
             iced::widget::checkbox(app.debug_hover_eval)
                 .style(theme::check)
@@ -1103,18 +1129,9 @@ pub(crate) fn hover_eval_control(app: &App) -> Element<'_, Message> {
                 .spacing(6),
             Message::Debug(DebugMsg::ToggleHoverEval),
         ),
-        container(
-            text(tr!("May run the program's own code."))
-                .size(ts::SMALL)
-                .color(theme::fg()),
-        )
-        .max_width(TIP_MAX_W)
-        .padding([4, 8])
-        .style(theme::modal_panel),
+        tr!("May run the program's own code.").to_string(),
         tooltip::Position::Bottom,
     )
-    .gap(5.0)
-    .into()
 }
 
 /// [`tree_note_row`] for a node that has none to show ("No callers found"):
@@ -1156,10 +1173,11 @@ fn tree_note_row<'a>(depth: usize, note: String) -> Element<'a, Message> {
     .into()
 }
 
-/// A tree traced from code since changed, said under its header with what
-/// traces it again (`refresh`): a press, not a key the reader is told of.
-fn stale_note<'a>(refresh: Message) -> Element<'a, Message> {
-    let label = tr!("Code changed since this was traced");
+/// A tree traced from code since changed, said under its header (`label`)
+/// with what traces it again (`again`, sending `refresh`): a press, not a
+/// key the reader is told of. The call hierarchy's and the value trace's
+/// alike.
+fn stale_note<'a>(label: &'a str, again: &'a str, refresh: Message) -> Element<'a, Message> {
     container(
         row![
             glyph::icon(Glyph::Info, theme::fg_muted(), 12.0),
@@ -1168,10 +1186,10 @@ fn stale_note<'a>(refresh: Message) -> Element<'a, Message> {
                 .color(theme::fg())
                 .wrapping(Wrapping::None),
             space().width(Fill),
-            button(text(tr!("Refresh")).size(ts::SMALL))
+            button(text(again).size(ts::SMALL))
                 .style(theme::toolbar_button)
                 .padding([2, 7])
-                .on_press(super::heard::said(tr!("Refresh"), refresh)),
+                .on_press(super::heard::said(again, refresh)),
         ]
         .spacing(6)
         .align_y(iced::Center),
@@ -1214,10 +1232,10 @@ const COUNT_SLOT_H: f32 = 14.0;
 const APPROVE_BUTTON_H: f32 = 30.0;
 const APPROVE_GAP: f32 = 12.0;
 /// Size of what an approval says it does, under its question.
-const APPROVE_DETAIL_SIZE: f32 = 12.0;
+const APPROVE_DETAIL_SIZE: f32 = ts::BODY;
 /// Size of the "Spoken" over a question said rather than typed, and of its
-/// microphone: the design's 11.
-const SAID_SIZE: f32 = 11.0;
+/// microphone.
+const SAID_SIZE: f32 = ts::SMALL;
 /// Widest the question's bubble grows, of the conversation's text column:
 /// the design's 82%.
 const BUBBLE_SHARE: f32 = 0.82;
@@ -1248,6 +1266,10 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
     let header: Element<'_, Message> = space().into();
 
     let mut convo: Vec<Element<'_, Message>> = Vec::new();
+    // Which of them reach out into the card's padding: rows of buttons
+    // whose words line up with the text over them, the room their wash
+    // has before the words out to the left.
+    let mut reach_out: Vec<usize> = Vec::new();
     if app.proj.ask_turns.is_empty() && !app.proj.asking {
         // An empty conversation shows what to ask, not a paragraph about
         // asking: the box below says what it is for, and "Add to Ask" is in
@@ -1261,15 +1283,17 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
             && app.proj.ask_pins.is_empty()
             && app.proj.ask_notice.is_none()
         {
-            // What answers stand on: the open file, without more.
+            // What answers stand on: the open file, without more. The
+            // command's name held on one line: it broke between "Explain"
+            // and "All", the quotation split over two.
             convo.push(
                 text(if app.active_viewer().is_some() {
                     tr!(
-                        "Answers draw on the open file. To ask about the whole project, run “Explain All”."
+                        "Answers draw on the open file. To ask about the whole project, run “Explain\u{a0}All”."
                     )
                 } else {
                     tr!(
-                        "Open a file to ask about it, or run “Explain All” to ask about the whole project."
+                        "Open a file to ask about it, or run “Explain\u{a0}All” to ask about the whole project."
                     )
                 })
                 .size(ts::CAPTION)
@@ -1327,7 +1351,7 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
                     super::toolbar::tip_at(
                         button(question_text(&q))
                             .style(theme::list_row(false))
-                            .padding([3, 8])
+                            .padding([3.0, CONVO_REACH])
                             .on_press(super::heard::said_with(
                                 || strip_backticks(&q),
                                 Message::Ask(AskMsg::Suggested(q.clone())),
@@ -1340,7 +1364,10 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
                     )
                 })
                 .collect();
+            // Their words under "Try asking", not a button's padding in from
+            // it: the wash out in the card's padding.
             if !chips.is_empty() {
+                reach_out.push(convo.len());
                 convo.push(Row::with_children(chips).spacing(4).wrap().into());
             }
             if coming {
@@ -1537,7 +1564,15 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
                 } else {
                     tr!("Exploring…")
                 };
-                convo.push(text(label).size(ts::BODY).color(theme::dim()).into());
+                // In the answer's own size and leading, fainter: the line
+                // the answer takes the place of.
+                convo.push(
+                    text(label)
+                        .size(theme::PROSE_SIZE)
+                        .line_height(1.6)
+                        .color(theme::dim())
+                        .into(),
+                );
             } else {
                 convo.extend(super::explain_view::render_answer(app, &turn.answer));
                 let writing = turn.answer_md.get(turn.settled..).unwrap_or("").trim();
@@ -1611,15 +1646,28 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
     if let Some(notice) = notice {
         convo.push(notice);
     }
-    // Retrieval phase (before the answer turn exists) shows a spinner line.
+    // Retrieval phase (before the answer turn exists) shows a spinner line,
+    // as the answer's own is said while it is awaited.
     if app.proj.asking {
         convo.push(
             text(tr!("Thinking…"))
-                .size(ts::BODY)
+                .size(theme::PROSE_SIZE)
+                .line_height(1.6)
                 .color(theme::dim())
                 .into(),
         );
     }
+    // Laid out from the card's padding less [`CONVO_REACH`]: everything set
+    // in by that, but what reaches out into it.
+    let convo = convo.into_iter().enumerate().map(|(i, part)| {
+        if reach_out.contains(&i) {
+            part
+        } else {
+            container(part)
+                .padding(iced::padding::left(CONVO_REACH))
+                .into()
+        }
+    });
     let conversation = scrollable(Column::with_children(convo).spacing(14).width(Fill))
         .id(ask_scroll_id())
         .direction(thin_scroll())
@@ -1723,33 +1771,43 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
             .map(|pin| {
                 // By identity: removing one chip shifts every index after it.
                 let key = pin.key();
+                // A chip as the card's others are, its file marked by the
+                // file's glyph (an emoji drew in whatever colours the
+                // system's font gave it), and the × every row's one thing
+                // is taken out by, set to the chip's edge.
                 container(
                     row![
                         button(
-                            text(format!("📎 {}:{}", pin.rel, pin.line))
-                                .size(ts::SMALL)
-                                .color(theme::accent())
+                            row![
+                                glyph::icon(Glyph::File, theme::accent(), 11.0),
+                                text(format!("{}:{}", pin.rel, pin.line))
+                                    .size(ts::SMALL)
+                                    .color(theme::accent()),
+                            ]
+                            .spacing(4)
+                            .align_y(iced::Center),
                         )
                         .style(theme::toolbar_button)
-                        .padding([0, 4])
+                        .padding([0, 2])
                         .on_press(super::heard::said_with(
                             || format!("{} {}", pin.rel, pin.line),
                             Message::Ask(AskMsg::PinGoto(key)),
                         )),
-                        button(glyph::icon(Glyph::Close, theme::dim(), 10.0))
-                            .style(theme::toolbar_button)
-                            .padding([0, 6])
-                            .on_press(super::heard::said_to(
-                                tr!("Remove"),
-                                &pin.rel,
-                                Message::Ask(AskMsg::Unpin(key)),
-                            )),
+                        super::heard::about(&pin.rel, || super::chrome::remove_button(
+                            tr!("Remove"),
+                            Message::Ask(AskMsg::Unpin(key)),
+                        )),
                     ]
                     .spacing(2)
                     .align_y(iced::Center),
                 )
-                .padding([1, 2])
-                .style(theme::panel)
+                .padding(Padding {
+                    top: 2.0,
+                    right: 2.0,
+                    bottom: 2.0,
+                    left: 4.0,
+                })
+                .style(theme::chip)
                 .into()
             })
             .collect();
@@ -2014,17 +2072,9 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
                                 tr!("Send now"),
                                 Message::Ask(AskMsg::SendQueuedNow(at)),
                             )),
-                        super::toolbar::tip_at(
-                            button(glyph::icon(Glyph::Close, theme::dim(), 11.0))
-                                .style(theme::icon_button(false))
-                                .padding([3, 4])
-                                .on_press(super::heard::said(
-                                    tr!("Remove queued question"),
-                                    Message::Ask(AskMsg::DropQueued(at)),
-                                )),
+                        super::chrome::remove_button(
                             tr!("Remove from the queue"),
-                            None,
-                            tooltip::Position::Top,
+                            Message::Ask(AskMsg::DropQueued(at)),
                         ),
                     ]
                     .spacing(8)
@@ -2047,10 +2097,15 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
     container(column![
         // No spacing of the column's own: the header and the pinned card
         // are empty places most of the time, and would each add a gap.
+        // The conversation from [`CONVO_REACH`] inside the card's 16, for
+        // what reaches out into it; the rest set in by as much.
         column![header]
             .push(conversation)
-            .push(pinned)
-            .padding(16)
+            .push(container(pinned).padding(iced::padding::left(CONVO_REACH)))
+            .padding(Padding {
+                left: 16.0 - CONVO_REACH,
+                ..Padding::new(16.0)
+            })
             .height(height),
         hairline(),
         container(Column::with_children(compose)).padding(COMPOSER_PAD),
@@ -2059,6 +2114,11 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
     .height(height)
     .into()
 }
+
+/// How far a suggested question's button reaches out into the Ask card's
+/// padding: its own padding either side, so that its words line up with
+/// the text over it.
+const CONVO_REACH: f32 = 8.0;
 
 /// Side of the composer's round buttons (the microphone, send).
 pub(crate) const ROUND_BUTTON: f32 = 30.0;
@@ -2413,16 +2473,16 @@ const STEP_ROW_H: f32 = 28.0;
 /// The design's gap between what a step's row holds: its mark, its
 /// words, its code.
 const STEP_GAP: f32 = 9.0;
-/// Size of what a step was done to, as code: the design's 12.
-const STEP_CODE_SIZE: f32 = 12.0;
+/// Size of what a step was done to, as code: the words' own size, as code
+/// beside words is set elsewhere.
+const STEP_CODE_SIZE: f32 = ts::BODY;
 
 /// A step's title as the reader takes it in: what was done, in words, then
 /// what it was done to, as code — `read src/lib.rs:1-50` reads "Read
 /// `src/lib.rs:1-50`", and a title in words marks its code with backticks
 /// ("Went to `on_watch_batch`"). A title of another shape is shown as it is.
 fn step_title<'a>(title: &str) -> Element<'a, Message> {
-    // Each centred in the step's row as the design centres it (its words
-    // at 12.5, its code at 12).
+    // Each centred in the step's row as the design centres it.
     let word = |s: &str| -> Element<'a, Message> {
         ts::set_in(
             text(s.to_string())
@@ -2978,14 +3038,7 @@ pub(crate) fn flow_tab(app: &App) -> Element<'_, Message> {
     // Its rows counted from 1, as voice picks them.
     super::heard::list();
     let Some(tree) = &app.proj.flow else {
-        // How to fill it, as the call hierarchy's says: the tab alone gave
-        // no way in.
-        return empty_state(
-            Glyph::Flow,
-            tr!("No value trace yet"),
-            tr!("Right-click a variable and choose Trace Value."),
-            None,
-        );
+        return empty_state(Glyph::Flow, tr!("No Value Trace Yet"), "", None);
     };
     let pending = app.proj.flow_pending == Some(tree.token);
     let header = tree_head(
@@ -3010,28 +3063,14 @@ pub(crate) fn flow_tab(app: &App) -> Element<'_, Message> {
     );
 
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
+    // Said as the call hierarchy says its own: one note for a tree traced
+    // from code since changed.
     if tree.stale {
-        rows.push(
-            container(
-                row![
-                    text(tr!("A traced file changed."))
-                        .size(ts::CAPTION)
-                        .color(theme::warning())
-                        .width(Fill),
-                    button(text(tr!("Trace again")).size(ts::SMALL))
-                        .style(theme::toolbar_button)
-                        .padding([2, 7])
-                        .on_press(super::heard::said(
-                            tr!("Trace again"),
-                            Message::Flow(crate::FlowMsg::Retrace)
-                        )),
-                ]
-                .spacing(6)
-                .align_y(iced::Center),
-            )
-            .padding([4, 10])
-            .into(),
-        );
+        rows.push(stale_note(
+            tr!("A traced file changed"),
+            tr!("Trace again"),
+            Message::Flow(crate::FlowMsg::Retrace),
+        ));
     }
     if let Some(note) = &tree.note {
         rows.push(
@@ -3042,20 +3081,8 @@ pub(crate) fn flow_tab(app: &App) -> Element<'_, Message> {
     }
     let token = tree.token;
     for (role, ids) in tree.grouped_roots() {
-        rows.push(
-            container(
-                text(role.heading())
-                    .size(ts::CAPTION)
-                    .color(theme::fg_muted()),
-            )
-            .padding(Padding {
-                top: 8.0,
-                right: 10.0,
-                bottom: 2.0,
-                left: 10.0,
-            })
-            .into(),
-        );
+        // Headed as every panel's sections are.
+        rows.push(super::explain_view::section_header(role.heading()));
         for root in ids {
             for id in tree.visible_under(root) {
                 rows.push(flow_row(app, tree, id, token));
@@ -3184,8 +3211,7 @@ pub(crate) fn calls_tab(app: &App) -> Element<'_, Message> {
     // Its rows counted from 1, as voice picks them.
     super::heard::list();
     let Some(tree) = &app.proj.call_graph else {
-        // How to fill it: the tab alone gave no way in. With the caret in a
-        // function, its hierarchy a click away.
+        // With the caret in a function, its hierarchy a click away.
         let here = match &app.proj.explain.view {
             Some(crate::explain::Node::Function { name, .. }) => Some(name.as_str()),
             _ => None,
@@ -3193,19 +3219,14 @@ pub(crate) fn calls_tab(app: &App) -> Element<'_, Message> {
         return match here {
             Some(name) => super::sidebar::empty_state_saying(
                 Glyph::CallGraph,
-                tr!("No call hierarchy yet"),
-                tr!("Right-click a function and choose Call Hierarchy."),
+                tr!("No Call Hierarchy Yet"),
+                "",
                 Some((
                     tr!("Show for {name}()", name = name),
                     Message::Calls(CallsMsg::OfFunction),
                 )),
             ),
-            None => empty_state(
-                Glyph::CallGraph,
-                tr!("No call hierarchy yet"),
-                tr!("Right-click a function and choose Call Hierarchy."),
-                None,
-            ),
+            None => empty_state(Glyph::CallGraph, tr!("No Call Hierarchy Yet"), "", None),
         };
     };
 
@@ -3322,7 +3343,11 @@ pub(crate) fn calls_tab(app: &App) -> Element<'_, Message> {
     // is nothing to say): inserting it pushed the tree's scrollable down a
     // position, iced rebuilt it at the top, and the reader lost their place.
     let stale: Element<'_, Message> = if tree.stale {
-        stale_note(Message::Calls(CallsMsg::Refresh))
+        stale_note(
+            tr!("Code changed since this was traced"),
+            tr!("Refresh"),
+            Message::Calls(CallsMsg::Refresh),
+        )
     } else {
         slot()
     };
@@ -3337,23 +3362,9 @@ pub(crate) fn imports_tab(app: &App) -> Element<'_, Message> {
     use crate::imports::Target;
 
     let Some(tree) = &app.proj.import_tree else {
-        return container(
-            column![
-                text(tr!("No file focused."))
-                    .size(ts::BODY)
-                    .color(theme::dim()),
-                space().height(6),
-                text(tr!(
-                    "Open a source file to see what it imports and what imports it."
-                ))
-                .size(ts::SMALL)
-                .color(theme::dim())
-                .wrapping(Wrapping::Word),
-            ]
-            .spacing(2),
-        )
-        .padding(12)
-        .into();
+        // The empty state the Calls and Flow tabs beside it have: two dim
+        // lines in a corner read as another style.
+        return empty_state(Glyph::ImportGraph, tr!("No File Focused"), "", None);
     };
 
     use crate::graph::imports::Dir;
@@ -3504,6 +3515,10 @@ fn push_var_rows<'a>(
         } else {
             space().width(10).into()
         };
+        // A name and its value as the fake debugger's and the watches set
+        // theirs: the name in the accent, both in the code's face. Names
+        // in the warning colour read as "changed", which is what the fake
+        // debugger marks with it.
         let mut line = row![
             space().width(depth as f32 * 12.0),
             marker,
@@ -3513,7 +3528,8 @@ fn push_var_rows<'a>(
                 v.name.clone()
             })
             .size(ts::SMALL)
-            .color(theme::warning()),
+            .font(crate::fonts::CODE)
+            .color(theme::accent()),
         ]
         .spacing(3)
         .align_y(iced::Center);
@@ -3521,15 +3537,21 @@ fn push_var_rows<'a>(
         if !v.value.is_empty() {
             // What is left of the column for the value, cut to it with an
             // ellipsis; whole where the pointer rests (below).
-            let w = |s: &str| super::steady::width_of(s, ts::SMALL, crate::fonts::UI);
-            let left = room - depth as f32 * 12.0 - 10.0 - w(&v.name) - w("=") - 3.0 * 3.0;
-            let shown = super::steady::cut(&v.value, left.max(0.0), ts::SMALL, crate::fonts::UI);
+            let w = |s: &str, font| super::steady::width_of(s, ts::SMALL, font);
+            let left = room
+                - depth as f32 * 12.0
+                - 10.0
+                - w(&v.name, crate::fonts::CODE)
+                - w("=", crate::fonts::UI)
+                - 3.0 * 3.0;
+            let shown = super::steady::cut(&v.value, left.max(0.0), ts::SMALL, crate::fonts::CODE);
             cut = shown != v.value;
             line = line
                 .push(text("=").size(ts::SMALL).color(theme::dim()))
                 .push(
                     text(shown)
                         .size(ts::SMALL)
+                        .font(crate::fonts::CODE)
                         .color(theme::fg())
                         .wrapping(Wrapping::None),
                 );

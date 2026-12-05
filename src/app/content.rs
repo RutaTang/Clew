@@ -269,6 +269,7 @@ impl App {
             self.proj.overview.showing = false;
             self.proj.stats.showing = false;
             self.proj.weak.showing = false;
+            self.proj.arch.showing = false;
             self.proj.glossary.showing = false;
             return self.open_file(abs, line, true);
         }
@@ -475,8 +476,9 @@ impl App {
     }
 }
 
-/// An outline row's label line, as tall as its toggle and pencil make it.
-const OUTLINE_LINE_H: f32 = 27.0;
+/// An outline row's label line: a tree row's height, as the Files,
+/// Calls and Imports trees' rows are (`ui::sidebar::TREE_ROW_H`).
+const OUTLINE_LINE_H: f32 = 28.0;
 
 /// One row of a file's outline: a symbol, or the `impl` block heading the
 /// items in it — each with how deep it sits.
@@ -537,6 +539,15 @@ impl App {
                 generation, map, ..
             } => self.on_svgs_generated(generation, map),
             ContentMsg::OpenLink(url) => self.on_open_link(url),
+            ContentMsg::WebPicture { url, picture } => {
+                self.web_pictures.insert(url, picture);
+                Task::none()
+            }
+            ContentMsg::Copy(words) => {
+                let n = words.lines().count();
+                self.status = trn!("Copied 1 line", "Copied {n} lines", n);
+                iced::clipboard::write(words)
+            }
         }
     }
 }

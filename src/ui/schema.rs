@@ -35,10 +35,11 @@ const NAME_TYPE_GAP: f32 = 18.0;
 const MIN_W: f32 = 210.0;
 const MAX_W: f32 = 440.0;
 const RADIUS: f32 = 8.0;
-const TITLE_SIZE: f32 = 13.0;
-const NAME_SIZE: f32 = 12.5;
-const TYPE_SIZE: f32 = 11.5;
-const BADGE_SIZE: f32 = 9.5;
+const TITLE_SIZE: f32 = ts::BASE;
+const NAME_SIZE: f32 = ts::BODY;
+const TYPE_SIZE: f32 = ts::SMALL;
+/// A view's or an enum's word on its card: the type scale's least.
+const BADGE_SIZE: f32 = ts::CAPTION;
 /// Below this zoom a card shows its name alone: the columns' words would
 /// be too small to read.
 const DETAIL_ZOOM: f32 = 0.45;
@@ -470,10 +471,10 @@ impl SchemaCanvas<'_> {
                 node: i,
                 label: n.label.clone(),
                 file: abs.clone(),
-                open: Box::new(Message::Graph(GraphMsg::OverlayOpenAt {
+                open: Some(Box::new(Message::Graph(GraphMsg::OverlayOpenAt {
                     abs,
                     line: n.line.max(1),
-                })),
+                }))),
             },
         ))))
     }
@@ -698,7 +699,7 @@ impl canvas::Program<Message> for SchemaCanvas<'_> {
         &self,
         state: &SchemaState,
         renderer: &iced::Renderer,
-        _theme: &iced::Theme,
+        look: &iced::Theme,
         bounds: Rectangle,
         _cursor: iced::advanced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
@@ -809,7 +810,7 @@ impl canvas::Program<Message> for SchemaCanvas<'_> {
             draw_legend(&mut over, at, &self.words);
         }
         if let (Some((lines, _)), Some(at)) = (tip_lines, tip_at) {
-            draw_tip(&mut over, at, &lines);
+            draw_tip(&mut over, at, &lines, look);
         }
         vec![frame.into_geometry(), over.into_geometry()]
     }
@@ -1450,7 +1451,7 @@ fn draw_line(
     frame.fill(&Shape::circle(end, (2.4 * zoom).clamp(1.4, 3.2)), color);
 }
 
-const LEGEND_TEXT: f32 = 11.0;
+const LEGEND_TEXT: f32 = ts::SMALL;
 
 fn legend_items(words: &Words) -> [(&str, u8); 5] {
     [
@@ -1629,10 +1630,12 @@ fn tip(map: &ProjectMap, hit: Hit, words: &Words) -> Vec<String> {
 const TIP_LINE_H: f32 = 17.0;
 const TIP_MAX_W: f32 = 420.0;
 
+/// A tip's line `k`: its first, what is pointed at, at a tip's size; the
+/// rest smaller under it.
 fn tip_style(k: usize) -> (f32, iced::Font) {
     match k {
-        0 => (12.5, crate::fonts::UI_SEMIBOLD),
-        _ => (11.5, crate::fonts::UI),
+        0 => (ts::BODY, crate::fonts::UI_SEMIBOLD),
+        _ => (ts::SMALL, crate::fonts::UI),
     }
 }
 
@@ -1664,8 +1667,10 @@ fn tip_rect(size: Size, at: Point, lines: &[String]) -> Option<Rectangle> {
     Some(Rectangle::new(Point::new(x, y), Size::new(w, h)))
 }
 
-/// The tip: its lines in a card at `at`.
-fn draw_tip(frame: &mut Frame, at: Rectangle, lines: &[String]) {
+/// The tip: its lines in a card at `at`, drawn as every tooltip's bubble
+/// is (`theme::tip`): its raised fill, its edge and its corners. It was the
+/// panel's, with the border's stroke, and rounded less.
+fn draw_tip(frame: &mut Frame, at: Rectangle, lines: &[String], look: &iced::Theme) {
     let shown: Vec<String> = lines
         .iter()
         .enumerate()
@@ -1675,18 +1680,21 @@ fn draw_tip(frame: &mut Frame, at: Rectangle, lines: &[String]) {
         })
         .collect();
     let (x, y, w, h) = (at.x, at.y, at.width, at.height);
-    let card = Shape::rounded_rectangle(Point::new(x, y), Size::new(w, h), 6.0.into());
-    frame.fill(&card, theme::bg_panel());
+    let bubble = theme::tip(look);
+    let card = Shape::rounded_rectangle(Point::new(x, y), Size::new(w, h), bubble.border.radius);
+    if let Some(iced::Background::Color(fill)) = bubble.background {
+        frame.fill(&card, fill);
+    }
     frame.stroke(
         &card,
         Stroke::default()
-            .with_width(1.0)
-            .with_color(theme::border()),
+            .with_width(bubble.border.width)
+            .with_color(bubble.border.color),
     );
     for (k, line) in shown.into_iter().enumerate() {
         let (sz, f) = tip_style(k);
         let color = if k == 0 {
-            theme::fg()
+            theme::tip_text()
         } else {
             theme::fg_muted()
         };

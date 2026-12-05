@@ -457,10 +457,7 @@ pub(crate) const TRY_SAYING: [(&str, &str); 5] = [
         tr_noop!("Clew finds it and takes you there"),
     ),
     (tr_noop!("“Why is this function here?”"), CLEW_ANSWERS),
-    (
-        tr_noop!("“Start debugging”"),
-        tr_noop!("Clew asks you first"),
-    ),
+    (tr_noop!("“Debug”"), tr_noop!("Clew asks you first")),
 ];
 
 /// What a question said aloud comes to: the row of [`TRY_SAYING`] the
@@ -576,16 +573,19 @@ fn header_button<'a>(g: Glyph, tip: &'a str, msg: Message) -> Element<'a, Messag
 }
 
 /// A [`header_button`] whose tooltip also shows its key (`keys`), in the
-/// keycap every control's tooltip shows its own in.
+/// keycap every control's tooltip shows its own in. Drawn as
+/// `chrome::close_button` is, the card's Close beside them: its × a size
+/// smaller, as there (it fills its box more).
 fn header_button_keyed<'a>(
     g: Glyph,
     tip: &'a str,
     keys: Option<&str>,
     msg: Message,
 ) -> Element<'a, Message> {
+    let size = if g == Glyph::Close { 14.0 } else { 15.0 };
     super::tip_at(
-        button(container(glyph::icon(g, theme::fg_muted(), 15.0)).center(Fill))
-            .style(theme::toolbar_button)
+        button(container(glyph::icon(g, theme::fg_muted(), size)).center(Fill))
+            .style(theme::icon_button(false))
             .width(Length::Fixed(HEADER_BUTTON))
             .height(Length::Fixed(HEADER_BUTTON))
             .padding(0)
@@ -724,12 +724,13 @@ fn ask_card(app: &App, place: AskPlace) -> Element<'_, Message> {
         } else {
             header_button(Glyph::Expand, tr!("Expand"), Message::Ask(AskMsg::Expand))
         })
-        .push(header_button_keyed(
-            Glyph::Close,
-            tr!("Close Ask"),
-            (!large).then_some("Esc"),
-            Message::Ask(AskMsg::Close),
-        ));
+        // The card's Close, every panel's (`chrome::close_button`) — but
+        // large, where Esc shrinks it instead, its tip names no key.
+        .push(if large {
+            header_button(Glyph::Close, tr!("Close Ask"), Message::Ask(AskMsg::Close))
+        } else {
+            super::chrome::close_button_saying(Message::Ask(AskMsg::Close), tr!("Close Ask"))
+        });
     let card: Element<'_, Message> = column![
         container(header)
             .height(Length::Fixed(ASK_HEADER_H))
@@ -912,20 +913,16 @@ fn sessions_menu(app: &App) -> Element<'_, Message> {
         ));
         let mut line = row![pick].spacing(2).align_y(iced::Center);
         if !current {
-            line = line.push(tip_at(
-                button(container(glyph::icon(Glyph::Close, theme::dim(), 12.0)).center(Fill))
-                    .style(theme::toolbar_button)
-                    .width(Length::Fixed(24.0))
-                    .height(Length::Fixed(24.0))
-                    .padding(0)
-                    .on_press(super::heard::said_to(
-                        tr!("Forget"),
-                        &crate::app::ask_sessions::shown_title(&session.title),
+            // The × a row's one thing is taken out by, said with the
+            // session it forgets.
+            line = line.push(super::heard::about(
+                &crate::app::ask_sessions::shown_title(&session.title),
+                || {
+                    super::chrome::remove_button(
+                        tr!("Forget this session"),
                         Message::Ask(AskMsg::DeleteSession(session.id)),
-                    )),
-                tr!("Forget this session"),
-                None,
-                tooltip::Position::Right,
+                    )
+                },
             ));
         }
         list = list.push(line);
@@ -1269,17 +1266,12 @@ fn blocked_line(app: &App) -> Option<Element<'_, Message>> {
             .wrapping(Wrapping::WordOrGlyph)
             .width(Fill)
     };
-    let hide = tr!("Hide this notice");
-    let dismiss = button(glyph::icon(Glyph::Close, theme::dim(), 11.0))
-        .style(theme::icon_button(false))
-        .padding([5, 7])
-        .on_press(super::heard::said(
-            hide,
-            Message::Voice(VoiceMsg::DismissBlocked(blocked.clone())),
-        ));
-    // Under it, as the header's buttons have theirs: over them, it hid
-    // the card's Close.
-    let dismiss = tip_at(dismiss, hide, None, tooltip::Position::Bottom);
+    // Its tip under it, as the header's buttons have theirs: over them, it
+    // hid the card's Close.
+    let dismiss = super::chrome::remove_button(
+        tr!("Hide this notice"),
+        Message::Voice(VoiceMsg::DismissBlocked(blocked.clone())),
+    );
     match blocked {
         Blocked::Missing { model, .. } => {
             let model = speech::find(model)?;

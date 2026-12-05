@@ -133,6 +133,7 @@ fn building_an_index_retires_a_query_before_taking_its_vectors() {
     app.proj.explain.cache.insert(
         node,
         explain::Cached {
+            calls: Vec::new(),
             summary: "Defines a point.".into(),
             prompt_hash: 1,
             detail: None,

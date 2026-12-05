@@ -128,6 +128,7 @@ impl App {
             debug_hover_eval: false,
             llm_available: llm::Config::available(),
             llm_config_cache: None,
+            web_pictures: std::collections::HashMap::new(),
             model_check: Default::default(),
             show_tools_menu: false,
             show_run_menu: false,

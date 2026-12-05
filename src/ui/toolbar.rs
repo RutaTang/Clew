@@ -383,8 +383,8 @@ const TIP_KEY_PAD: f32 = 4.0;
 /// Height of a key cap, and its least width.
 const KEYCAP_H: f32 = 19.0;
 const KEYCAP_MIN_W: f32 = 18.0;
-/// Size of a tooltip's words.
-const TIP_SIZE: f32 = 12.0;
+/// Size of a tooltip's words: the panels' body text.
+const TIP_SIZE: f32 = ts::BODY;
 
 /// A shortcut on a control (the chat field), drawn as its keys — one cap
 /// for each (⌘ ⇧ A, or Ctrl Shift A) — whose words keep the face's own
@@ -419,9 +419,9 @@ impl CapSize {
         height: KEYCAP_H,
         least: KEYCAP_MIN_W,
     };
-    /// In a row of the command bar.
+    /// In a row of the command bar: its words as the field's caps' are.
     const ROW: Self = Self {
-        text: 11.0,
+        text: ts::CAPTION,
         height: 20.0,
         least: 19.0,
     };
@@ -567,17 +567,11 @@ pub(crate) fn toolbar(app: &App) -> Element<'_, Message> {
     )
     .width(Length::Fixed(left_cluster_w(app)));
 
-    // Back / forward along the reading trail.
+    // Back / forward along the reading trail: with nowhere to go, faded
+    // as any strip control that can do nothing now is. In a dimmer grey
+    // it was a shade off the one that works.
     let nav = |glyph: Glyph, enabled: bool, name: &str, msg: Message| {
-        let mut b = icon_button(
-            glyph,
-            if enabled {
-                theme::fg_muted()
-            } else {
-                theme::dim()
-            },
-            false,
-        );
+        let mut b = strip_button(glyph, theme::fg_muted(), false, enabled);
         if enabled {
             b = b.on_press(super::heard::said(name, msg));
         }
@@ -852,6 +846,8 @@ const STRIP_RULE_H: f32 = 11.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StripTool {
     Overview,
+    /// The architecture page.
+    Architecture,
     Stats,
     /// The weak spots page.
     WeakSpots,
@@ -885,14 +881,16 @@ pub(crate) enum StripTool {
 pub(crate) const STRIP_FOOT: [StripTool; 2] = [StripTool::Ask, StripTool::Settings];
 
 /// The strip's tools from the top, in their groups, in the order a project
-/// is come to know: the whole of it (Overview, Stats, its weak spots), how its parts
-/// connect (its graphs and maps), running it ([`RUN_TOOLS`]) — and More. A
-/// rule stands before each group but the first ([`STRIP_RULE_BEFORE`]). The
-/// strip holds what opens over the code or below it; what opens in the
-/// sidebar is the sidebar's to show ([`super::SIDEBAR_TABS`]). Ask and
-/// Settings stand apart, at the strip's foot ([`STRIP_FOOT`]).
-pub(crate) const STRIP_TOP: [StripTool; 12] = [
+/// is come to know: the whole of it (Overview, its architecture, Stats, its
+/// weak spots), how its parts connect (its graphs and maps), running it
+/// ([`RUN_TOOLS`]) — and More. A rule stands before each group but the
+/// first ([`STRIP_RULE_BEFORE`]). The strip holds what opens over the code
+/// or below it; what opens in the sidebar is the sidebar's to show
+/// ([`super::SIDEBAR_TABS`]). Ask and Settings stand apart, at the strip's
+/// foot ([`STRIP_FOOT`]).
+pub(crate) const STRIP_TOP: [StripTool; 13] = [
     StripTool::Overview,
+    StripTool::Architecture,
     StripTool::Stats,
     StripTool::WeakSpots,
     StripTool::CallGraph,
@@ -906,7 +904,7 @@ pub(crate) const STRIP_TOP: [StripTool; 12] = [
     StripTool::More,
 ];
 /// The [`STRIP_TOP`] positions a group rule stands before.
-const STRIP_RULE_BEFORE: [usize; 3] = [3, 7, 11];
+const STRIP_RULE_BEFORE: [usize; 3] = [4, 8, 12];
 /// The four ways to run, each a button of its own: for real or worked out
 /// by the model, each beside its twin. Behind one bug, Fake Run and Fake
 /// Debug were not found. Where the strip is too short for all four, they
@@ -1061,6 +1059,12 @@ pub(crate) fn strip_tool(
             caps(Action::Overview),
             Message::Overview(OverviewMsg::Show),
         ),
+        StripTool::Architecture => (
+            Glyph::Architecture,
+            tr!("Architecture"),
+            caps(Action::Architecture),
+            Message::Arch(crate::ArchMsg::Show),
+        ),
         StripTool::Stats => (
             Glyph::Stats,
             tr!("Code Statistics"),
@@ -1078,25 +1082,25 @@ pub(crate) fn strip_tool(
         // names it.
         StripTool::Run => (
             Glyph::Play,
-            tr!("Run Without Debugging"),
+            tr!("Run"),
             caps(Action::Run),
             Message::Debug(DebugMsg::Run),
         ),
         StripTool::FakeRun => (
             Glyph::FakeRun,
-            tr!("Fake Run…"),
+            tr!("Fake Run"),
             caps(Action::FakeRun),
             Message::Fake(crate::FakeMsg::AtCaret { debug: false }),
         ),
         StripTool::Debug => (
             Glyph::Debug,
-            tr!("Start Debugging"),
+            tr!("Debug"),
             caps(Action::StartDebug),
             Message::Debug(DebugMsg::Start),
         ),
         StripTool::FakeDebug => (
             Glyph::FakeDebug,
-            tr!("Fake Debug…"),
+            tr!("Fake Debug"),
             caps(Action::FakeDebug),
             Message::Fake(crate::FakeMsg::AtCaret { debug: true }),
         ),
@@ -1198,10 +1202,11 @@ pub(crate) fn tool_strip(app: &App) -> Element<'_, Message> {
     let tool = |tool: StripTool| -> Element<'_, Message> {
         let (glyph, label, shortcut, msg) = strip_tool(app, tool);
         // Its menu open, the ⋯ is lit: drawn in the text's colour. So is
-        // the bug, its Run menu open.
+        // the bug, its Run menu open. Fake Run and Fake Debug, which spend
+        // AI calls, in the accent, as their rows in every menu are.
         let on = (tool == StripTool::More && app.show_tools_menu)
             || (tool == StripTool::RunMenu && app.show_run_menu);
-        let tint = if on { theme::fg() } else { theme::fg_muted() };
+        let tint = if on { theme::fg() } else { strip_tint(glyph) };
         let able = strip_tool_able(app, tool);
         tip_at_why(
             strip_button(glyph, tint, on, able)
@@ -1213,17 +1218,10 @@ pub(crate) fn tool_strip(app: &App) -> Element<'_, Message> {
         )
     };
     let rule = || {
-        container(
-            container(space())
-                .width(Length::Fixed(16.0))
-                .height(Length::Fixed(1.0))
-                .style(|_: &iced::Theme| container::Style {
-                    background: Some(theme::hairline().into()),
-                    ..container::Style::default()
-                }),
-        )
-        .height(Length::Fixed(STRIP_RULE_H))
-        .align_y(iced::Center)
+        container(hairline())
+            .width(Length::Fixed(16.0))
+            .height(Length::Fixed(STRIP_RULE_H))
+            .align_y(iced::Center)
     };
     // As wide as the strip, so its tools are centred in it (a column only
     // as wide as its tools was laid at the strip's left edge).
@@ -1240,7 +1238,7 @@ pub(crate) fn tool_strip(app: &App) -> Element<'_, Message> {
                 // Greyed, it says why, as the strip's own tools do.
                 let why = msg.is_none().then_some(tr!("Open a folder first"));
                 tip_at_why(
-                    strip_button(glyph, theme::fg_muted(), false, msg.is_some())
+                    strip_button(glyph, strip_tint(glyph), false, msg.is_some())
                         .on_press_maybe(msg.map(|m| super::heard::said(&label, m))),
                     label,
                     caps(tools_row_action(row)),
@@ -1267,6 +1265,17 @@ pub(crate) fn tool_strip(app: &App) -> Element<'_, Message> {
     .height(Fill)
     .style(theme::strip)
     .into()
+}
+
+/// A strip tool's colour at rest: the accent for the AI's own mark
+/// ([`Glyph::marks_ai`]), as Ask at the strip's foot is; the chrome's
+/// muted grey for the rest, Explain All and the fake runs among them.
+fn strip_tint(glyph: Glyph) -> iced::Color {
+    if glyph.marks_ai() {
+        theme::accent()
+    } else {
+        theme::fg_muted()
+    }
 }
 
 /// Ask, on the strip's foot: its mark in the accent, as what asks the
@@ -1345,7 +1354,7 @@ const TOOLS_MENU_DESIGN_W: f32 = 248.0;
 /// Width of a menu panel holding `rows` (each a label and the width of what
 /// trails it) and `headings`: as designed, or wider when a label in the
 /// reader's language needs it, so no row wraps.
-fn menu_w(design: f32, rows: &[(&str, f32)], headings: &[&str]) -> f32 {
+pub(crate) fn menu_w(design: f32, rows: &[(&str, f32)], headings: &[&str]) -> f32 {
     // A row: its padding, its icon's gutter and the gaps around the label.
     const ROW_CHROME: f32 = 2.0 * 9.0 + 15.0 + 3.0 * 10.0 + 2.0 * MENU_PAD;
     let label = |l: &str| super::sheet::text_width(l, ts::BASE, crate::fonts::UI);
@@ -1430,13 +1439,13 @@ pub(crate) fn tools_menu_w(app: &App) -> f32 {
 }
 /// Inner padding of a menu panel: the design's 5, inside the panel's 1 px
 /// edge — which CSS lays outside the padding and iced draws inside it.
-const MENU_PAD: f32 = 5.0 + 1.0;
+pub(crate) const MENU_PAD: f32 = 5.0 + 1.0;
 /// Height of one menu row.
 const MENU_ROW_H: f32 = 32.0;
 /// Height of a heading over a group of menu rows.
 const MENU_HEADING_H: f32 = 24.0;
 /// Gap between menu rows.
-const MENU_ROW_SPACING: f32 = 0.0;
+pub(crate) const MENU_ROW_SPACING: f32 = 0.0;
 /// Height of a separator between groups of rows.
 const MENU_SEP_H: f32 = 11.0;
 /// Gap between the strip's buttons and a menu one of them opened.
@@ -1511,34 +1520,59 @@ pub(crate) fn tools_menu_rows_rect(app: &App, first: usize, count: usize) -> ice
 }
 
 /// One row of a menu: an icon in a fixed gutter, the label, and what
-/// trails it (a shortcut, a check).
-fn menu_item<'a>(
+/// trails it (a shortcut, a check). Every menu's rows are these — the
+/// strip's, View, ☰, and the code's right-click menu — and [`menu_w`]
+/// counts them so. With no `glyph` its gutter is kept empty, so its label
+/// stands in line with its neighbours' that have one; a menu none of whose
+/// rows has an icon has no gutter at all ([`menu_item_plain`]).
+pub(crate) fn menu_item<'a>(
     glyph: Option<Glyph>,
     label: String,
     trailing: Element<'a, Message>,
     msg: Option<Message>,
 ) -> Element<'a, Message> {
     let gutter: Element<'a, Message> = match glyph {
-        // What spends an AI call, in the accent as everywhere.
-        Some(Glyph::Sparkle) => glyph::icon(Glyph::Sparkle, theme::accent(), 15.0),
+        // The AI's own mark, in the accent as everywhere; every other
+        // row's icon is quiet, an AI command's own glyph among them.
+        Some(g) if g.marks_ai() => glyph::icon(g, theme::accent(), 15.0),
         Some(g) => glyph::icon(g, theme::fg_muted(), 15.0),
         None => space().width(15).into(),
     };
+    menu_row(Some(gutter), label, trailing, msg)
+}
+
+/// [`menu_item`] in a menu whose rows have no icons — the file tree's
+/// right-click menu, the reading target's: its label at the line its
+/// heading starts on, where an empty gutter set every row 25 in past it.
+pub(crate) fn menu_item_plain<'a>(
+    label: String,
+    trailing: Element<'a, Message>,
+    msg: Option<Message>,
+) -> Element<'a, Message> {
+    menu_row(None, label, trailing, msg)
+}
+
+/// A menu's row, its icon's `gutter` before its label where it has one.
+fn menu_row<'a>(
+    gutter: Option<Element<'a, Message>>,
+    label: String,
+    trailing: Element<'a, Message>,
+    msg: Option<Message>,
+) -> Element<'a, Message> {
     let mut b = button(
-        row![
-            container(gutter).width(15),
-            ts::set_in(
+        Row::new()
+            .push(gutter.map(|g| container(g).width(15)))
+            .push(ts::set_in(
                 text(label.clone()).wrapping(Wrapping::None),
                 MENU_ROW_H,
                 ts::INTER,
-                ts::BASE
-            ),
-            space().width(Fill),
-            trailing,
-        ]
-        .spacing(10)
-        .height(Fill)
-        .align_y(iced::Center),
+                ts::BASE,
+            ))
+            .push(space().width(Fill))
+            .push(trailing)
+            .spacing(10)
+            .height(Fill)
+            .align_y(iced::Center),
     )
     .style(theme::menu_row)
     .width(Fill)
@@ -1566,7 +1600,7 @@ pub(crate) fn views_menu(app: &App) -> Element<'_, Message> {
         .skip(STRIP_VIEWS)
         .map(|(_, tab)| {
             let trailing: Element<'_, Message> = if app.sidebar == *tab && app.show_left_sidebar {
-                glyph::icon(Glyph::Check, theme::accent(), 13.0)
+                glyph::icon(Glyph::Check, theme::accent(), 14.0)
             } else {
                 slot()
             };
@@ -1595,7 +1629,7 @@ pub(crate) fn views_menu(app: &App) -> Element<'_, Message> {
 }
 
 /// A heading over a group of menu rows, naming it.
-fn menu_heading<'a>(label: &'a str) -> Element<'a, Message> {
+pub(crate) fn menu_heading<'a>(label: &'a str) -> Element<'a, Message> {
     container(ts::set_in(
         text(label)
             .font(crate::fonts::UI_MEDIUM)
@@ -1616,7 +1650,7 @@ fn menu_heading<'a>(label: &'a str) -> Element<'a, Message> {
 }
 
 /// A separator between groups of menu rows.
-fn menu_separator<'a>() -> Element<'a, Message> {
+pub(crate) fn menu_separator<'a>() -> Element<'a, Message> {
     container(hairline())
         .height(Length::Fixed(MENU_SEP_H))
         .align_y(iced::Center)
@@ -1662,8 +1696,8 @@ pub(crate) fn tools_menu(app: &App) -> Element<'_, Message> {
     let panel = container(rows)
         .width(tools_menu_w(app))
         .padding(MENU_PAD)
-        // The design's ⋯ menu is rounded 11.
-        .style(theme::modal_panel_rounded(11.0));
+        // Rounded as every other menu is: its 11 set it apart by a pixel.
+        .style(theme::modal_panel);
     modal(
         panel,
         Placement::TopRight {
@@ -1693,6 +1727,9 @@ pub(crate) const RUN_MENU_ROWS: [RunRow; 4] = [
     RunRow::FakeDebug,
 ];
 
+/// The [`RUN_MENU_ROWS`] positions a separator stands before: between the
+/// real runs and the model's, as the ⋯ menu's groups are set apart.
+const RUN_MENU_SEPARATORS: [usize; 1] = [2];
 /// The [`RUN_MENU_ROWS`] positions a heading stands over, and what it says.
 const RUN_MENU_HEADINGS: [(usize, &str); 2] = [
     (0, tr_noop!("Run the program")),
@@ -1722,22 +1759,22 @@ pub(crate) fn run_row(app: &App, row: RunRow) -> (Glyph, &'static str, Option<Me
     match row {
         RunRow::Run => (
             Glyph::Play,
-            tr!("Run Without Debugging"),
+            tr!("Run"),
             project.then_some(Message::Debug(DebugMsg::Run)),
         ),
         RunRow::Debug => (
             Glyph::Debug,
-            tr!("Start Debugging"),
+            tr!("Debug"),
             project.then_some(Message::Debug(DebugMsg::Start)),
         ),
         RunRow::FakeRun => (
             Glyph::FakeRun,
-            tr!("Fake Run…"),
+            tr!("Fake Run"),
             fake.then_some(Message::Fake(crate::FakeMsg::AtCaret { debug: false })),
         ),
         RunRow::FakeDebug => (
             Glyph::FakeDebug,
-            tr!("Fake Debug…"),
+            tr!("Fake Debug"),
             fake.then_some(Message::Fake(crate::FakeMsg::AtCaret { debug: true })),
         ),
     }
@@ -1777,6 +1814,7 @@ pub(crate) fn run_menu_w(app: &App) -> f32 {
 fn run_menu_h() -> f32 {
     2.0 * MENU_PAD
         + RUN_MENU_ROWS.len() as f32 * (MENU_ROW_H + MENU_ROW_SPACING)
+        + RUN_MENU_SEPARATORS.len() as f32 * (MENU_SEP_H + MENU_ROW_SPACING)
         + RUN_MENU_HEADINGS.len() as f32 * (MENU_HEADING_H + MENU_ROW_SPACING)
 }
 
@@ -1793,6 +1831,9 @@ pub(crate) fn run_menu_top(app: &App) -> f32 {
 pub(crate) fn run_menu(app: &App) -> Element<'_, Message> {
     let mut items: Vec<Element<'_, Message>> = Vec::new();
     for (i, &r) in RUN_MENU_ROWS.iter().enumerate() {
+        if RUN_MENU_SEPARATORS.contains(&i) {
+            items.push(menu_separator());
+        }
         if let Some(&(_, heading)) = RUN_MENU_HEADINGS.iter().find(|&&(h, _)| h == i) {
             items.push(menu_heading(crate::i18n::lookup(heading)));
         }
@@ -1810,7 +1851,7 @@ pub(crate) fn run_menu(app: &App) -> Element<'_, Message> {
     let panel = container(Column::with_children(items).spacing(MENU_ROW_SPACING))
         .width(run_menu_w(app))
         .padding(MENU_PAD)
-        .style(theme::modal_panel_rounded(11.0));
+        .style(theme::modal_panel);
     modal(
         panel,
         Placement::TopRight {
@@ -1948,6 +1989,7 @@ pub(crate) fn view_menu_w(app: &App) -> f32 {
         tr!("Inlay hints"),
         tr!("Inline blame"),
         tr!("Indent guides"),
+        tr!("Info when the pointer rests"),
         tr!("Minimap"),
     ]
     .into_iter()
@@ -2015,13 +2057,15 @@ pub(crate) fn view_menu(app: &App) -> Element<'_, Message> {
                     tr!("Inline blame"),
                     app.show_inline_blame,
                 ),
+                // Each row its own mark: Indent guides wore Explain All's
+                // lines and spark, and the pointer's info File summary's ⓘ.
                 ViewRow::IndentGuides => (
-                    Glyph::TextLines,
+                    Glyph::IndentGuides,
                     tr!("Indent guides"),
                     app.show_indent_guides,
                 ),
                 ViewRow::PeekOnRest => (
-                    Glyph::Info,
+                    Glyph::Pointer,
                     tr!("Info when the pointer rests"),
                     app.peek_on_rest,
                 ),
@@ -2126,8 +2170,14 @@ fn app_menu_w(app: &App) -> f32 {
     }
     rows.push((tr!("Close Window").to_string(), 0.0));
     let rows: Vec<(&str, f32)> = rows.iter().map(|(l, w)| (l.as_str(), *w)).collect();
+    // Its headings too: the recent folders' and each section's.
+    let headings: Vec<&str> = (!app_menu_recent(app).is_empty())
+        .then_some(tr!("Open Recent"))
+        .into_iter()
+        .chain(MenuSection::ALL.iter().map(|s| s.title()))
+        .collect();
     // And its scroller's lane, at the right of its rows (`APP_MENU_LANE`).
-    menu_w(280.0, &rows, &[]) + APP_MENU_LANE
+    menu_w(280.0, &rows, &headings) + APP_MENU_LANE
 }
 
 /// The most a recent folder's place takes beside its name in the app menu;
@@ -2231,13 +2281,14 @@ pub(crate) fn menu_action_able(app: &App, action: Action) -> bool {
         | Action::ExplainAll
         | Action::Walkthrough
         | Action::Overview
+        | Action::Architecture
         | Action::Stats
         | Action::WeakSpots
         | Action::Glossary
         | Action::SetUpProject => project,
         // As the top bar's arrows: somewhere to go back or on to.
-        Action::GoBack => app.proj.history.can_back(),
-        Action::GoForward => app.proj.history.can_forward(),
+        Action::GoBack => app.can_go_back(),
+        Action::GoForward => app.can_go_forward(),
         _ => true,
     }
 }
@@ -2256,6 +2307,18 @@ pub(crate) fn menu_action_why(app: &App, action: Action) -> Option<&'static str>
         Action::GoBack | Action::GoForward => None,
         _ if app.proj.project.is_none() => Some(tr!("Open a folder first")),
         _ => Some(tr!("Open a file first")),
+    }
+}
+
+/// The mark a keymap action that spends an AI call leads its menu row
+/// with: its own glyph, as the strip and the ⋯ menu draw it, else the
+/// spark.
+fn ai_mark(action: Action) -> Glyph {
+    match action {
+        Action::ExplainAll => Glyph::TextLines,
+        Action::FakeRun => Glyph::FakeRun,
+        Action::FakeDebug => Glyph::FakeDebug,
+        _ => Glyph::Sparkle,
     }
 }
 
@@ -2284,16 +2347,7 @@ pub(crate) fn app_menu(app: &App) -> Element<'_, Message> {
     let recent = app_menu_recent(app);
     if !recent.is_empty() {
         items.push(menu_separator());
-        items.push(
-            container(text(tr!("Open Recent")).size(ts::SMALL).color(theme::dim()))
-                .padding(Padding {
-                    top: 2.0,
-                    right: 8.0,
-                    bottom: 2.0,
-                    left: 37.0,
-                })
-                .into(),
-        );
+        items.push(menu_heading(tr!("Open Recent")));
         for (name, place, msg) in recent {
             let shown = super::steady::cut_middle(&place, RECENT_PLACE_MAX_W, ts::SMALL);
             items.push(tip_wrapped(
@@ -2310,25 +2364,17 @@ pub(crate) fn app_menu(app: &App) -> Element<'_, Message> {
     }
     for section in MenuSection::ALL {
         items.push(menu_separator());
-        items.push(
-            container(text(section.title()).size(ts::SMALL).color(theme::dim()))
-                .padding(Padding {
-                    top: 2.0,
-                    right: 8.0,
-                    bottom: 2.0,
-                    left: 37.0,
-                })
-                .into(),
-        );
+        items.push(menu_heading(section.title()));
         for action in Action::ALL {
             let placed = action.menu();
             if placed.section != section {
                 continue;
             }
             let msg = Message::Editor(EditorMsg::RunAction(action));
-            // What spends AI calls carries the sparkle here too: Explain
-            // All and the fake runs looked like the free rows around them.
-            let mark = crate::app::palette::spends_ai(&msg).then_some(Glyph::Sparkle);
+            // What spends AI calls leads with its own mark, in the accent,
+            // as in every menu: Explain All and the fake runs looked like
+            // the free rows around them.
+            let mark = crate::app::palette::spends_ai(&msg).then(|| ai_mark(action));
             items.push(said_why(
                 menu_item(
                     mark,
@@ -2392,44 +2438,30 @@ pub(crate) fn app_menu(app: &App) -> Element<'_, Message> {
 /// it hugs its trigger button.
 pub(crate) fn target_menu(app: &App) -> Element<'_, Message> {
     let current = app.proj.reading_target.clone();
-    let items: Vec<Element<'_, Message>> = crate::inactive::Target::presets()
-        .into_iter()
-        .map(|t| {
-            let selected = t == current;
-            let mark: Element<'_, Message> = if selected {
-                glyph::icon(Glyph::Check, theme::accent(), 13.0)
-            } else {
-                slot()
-            };
-            button(
-                row![
-                    container(mark).width(18),
-                    text(super::statusbar::target_label(&t)).size(ts::BODY)
-                ]
-                .align_y(iced::Center),
-            )
-            .style(theme::menu_row)
-            .width(Fill)
-            .padding([5, 8])
-            .on_press(super::heard::said_with(
-                || super::statusbar::target_label(&t),
-                Message::Reading(ReadingMsg::TargetSelected(t.clone())),
-            ))
-            .into()
-        })
-        .collect();
+    let targets = crate::inactive::Target::presets();
     // What choosing does, over the choices: a list of platforms alone said
-    // nothing of what would change.
-    let head: Element<'_, Message> = container(
-        text(tr!("Read the code as built for"))
-            .size(ts::SMALL)
-            .color(theme::dim())
-            .wrapping(Wrapping::WordOrGlyph),
-    )
-    .padding([4, 8])
-    .into();
-    let panel = container(Column::with_children(std::iter::once(head).chain(items)).spacing(1))
-        .width(TARGET_MENU_W)
+    // nothing of what would change. A heading as every menu's group has.
+    let heading = tr!("Read the code as built for");
+    let mut items: Vec<Element<'_, Message>> = vec![menu_heading(heading)];
+    // Its rows as every menu's are: the one read for checked at the end,
+    // as the View menu checks what shows. With no icons, their words at
+    // the heading's line: an empty icon's room set them 25 past it.
+    let labels: Vec<String> = targets.iter().map(super::statusbar::target_label).collect();
+    for (t, label) in targets.into_iter().zip(labels.iter().cloned()) {
+        let mark: Element<'_, Message> = if t == current {
+            glyph::icon(Glyph::Check, theme::accent(), 14.0)
+        } else {
+            slot()
+        };
+        items.push(menu_item_plain(
+            label,
+            mark,
+            Some(Message::Reading(ReadingMsg::TargetSelected(t))),
+        ));
+    }
+    let rows: Vec<(&str, f32)> = labels.iter().map(|l| (l.as_str(), 14.0)).collect();
+    let panel = container(Column::with_children(items).spacing(MENU_ROW_SPACING))
+        .width(menu_w(TARGET_MENU_W, &rows, &[heading]))
         .padding(MENU_PAD)
         .style(theme::modal_panel);
     modal(
@@ -2592,7 +2624,11 @@ mod tests {
         let pitch = ICON_BTN + STRIP_SPACING;
         let rule = STRIP_RULE_H + STRIP_SPACING;
         assert_eq!(
-            y(&app, StripTool::Stats) - y(&app, StripTool::Overview),
+            y(&app, StripTool::Architecture) - y(&app, StripTool::Overview),
+            pitch
+        );
+        assert_eq!(
+            y(&app, StripTool::Stats) - y(&app, StripTool::Architecture),
             pitch
         );
         assert_eq!(

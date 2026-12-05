@@ -1391,6 +1391,10 @@ pub struct DiffState {
 /// over the map, an Open beside it — and a click on the one picked opens
 /// it: a first click closed the map on a node the reader may only have
 /// wanted to look at.
+///
+/// A node defined in no file (a trait of another crate, a route's path)
+/// is picked as any other, and opens nothing: what it is linked with is
+/// what there is to read of it, and it could not be clicked at all.
 #[derive(Debug, Clone)]
 pub struct GraphPick {
     /// The node's index in the layout it was picked on: lit there while it
@@ -1398,7 +1402,105 @@ pub struct GraphPick {
     pub node: usize,
     pub label: String,
     pub file: PathBuf,
-    pub open: Box<crate::Message>,
+    pub open: Option<Box<crate::Message>>,
+}
+
+impl GraphPick {
+    /// Whether `other` is this node: the same name in the same file, at
+    /// the same place in the layout.
+    pub fn is(&self, other: &GraphPick) -> bool {
+        self.node == other.node && self.label == other.label && self.file == other.file
+    }
+}
+
+/// The nodes the reader went through on a map, in the order they were
+/// shown, and which of them is shown now: Back and Forward step along
+/// them, as they do along the files read. A node picked after going back
+/// drops the ones ahead of it.
+#[derive(Debug, Clone, Default)]
+pub struct PickTrail {
+    /// Each with whether the search found it: the matches a search passes
+    /// through as it is typed, or stepped along, are one stop — the last.
+    nodes: Vec<(GraphPick, bool)>,
+    at: usize,
+}
+
+impl PickTrail {
+    /// The most nodes kept: the oldest goes first.
+    const MOST: usize = 200;
+
+    /// `pick` is shown now, found by the search (`searched`) or picked by
+    /// hand.
+    pub fn show(&mut self, pick: &GraphPick, searched: bool) {
+        match self.nodes.get_mut(self.at) {
+            Some((now, _)) if now.is(pick) => return,
+            Some((now, by_search)) if searched && *by_search => *now = pick.clone(),
+            Some(_) => {
+                self.nodes.truncate(self.at + 1);
+                self.nodes.push((pick.clone(), searched));
+                self.at += 1;
+            }
+            None => {
+                self.nodes.push((pick.clone(), searched));
+                self.at = self.nodes.len() - 1;
+            }
+        }
+        self.nodes.truncate(self.at + 1);
+        // The search came round to the node it set out from.
+        if self.at > 0 && self.nodes[self.at - 1].0.is(pick) {
+            self.nodes.pop();
+            self.at -= 1;
+        }
+        if self.nodes.len() > Self::MOST {
+            self.nodes.remove(0);
+            self.at -= 1;
+        }
+    }
+
+    pub fn can_back(&self) -> bool {
+        self.at > 0
+    }
+
+    pub fn can_forward(&self) -> bool {
+        self.at + 1 < self.nodes.len()
+    }
+
+    /// One node back, or on: the node now shown, where there was one that
+    /// way.
+    pub fn step(&mut self, forward: bool) -> Option<&GraphPick> {
+        if forward && self.can_forward() {
+            self.at += 1;
+        } else if !forward && self.can_back() {
+            self.at -= 1;
+        } else {
+            return None;
+        }
+        self.nodes.get(self.at).map(|(pick, _)| pick)
+    }
+
+    /// The node just stepped to is on the map no more: it is left out, and
+    /// the trail stands at the one stepped from.
+    pub fn forget(&mut self, forward: bool) {
+        if self.at < self.nodes.len() {
+            self.nodes.remove(self.at);
+            if forward {
+                self.at = self.at.saturating_sub(1);
+            }
+        }
+        self.at = self.at.min(self.nodes.len().saturating_sub(1));
+    }
+
+    /// The node shown is at another place in the layout now.
+    pub fn relaid(&mut self, pick: &GraphPick) {
+        if let Some((now, _)) = self.nodes.get_mut(self.at) {
+            *now = pick.clone();
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.nodes.clear();
+        self.at = 0;
+    }
 }
 
 /// One run of same-kind diff lines as the diff view draws it: its code

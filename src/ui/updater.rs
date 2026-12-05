@@ -110,11 +110,13 @@ pub(crate) fn update_banner(app: &App) -> Option<Element<'_, Message>> {
                 .color(theme::fg_muted())
                 .width(Fill),
         ],
+        // Said as Settings → Updates says it: its mark and its words in
+        // the colour failures are said in.
         UpdatePhase::Failed(e) => row![
-            text("⚠").size(ts::BODY).color(theme::warn()),
+            crate::glyph::icon(crate::glyph::Glyph::Info, theme::danger(), 13.0),
             text(tr!("Update failed: {error}", error = e))
                 .size(ts::BODY)
-                .color(theme::fg_muted())
+                .color(theme::danger())
                 .width(Fill),
             action_button(
                 tr!("Retry"),
@@ -231,18 +233,11 @@ fn action_button(label: &'static str, msg: Message, primary: bool) -> Element<'s
     }
 }
 
-/// The banner's dismiss (✕) button.
+/// The banner's dismiss (✕) button: the × that takes one thing away,
+/// named by its tip.
 fn dismiss_button() -> Element<'static, Message> {
-    button(crate::glyph::icon(
-        crate::glyph::Glyph::Close,
-        theme::dim(),
-        10.0,
-    ))
-    .style(theme::toolbar_button)
-    .padding([2, 6])
-    .on_press(super::heard::said(
+    super::chrome::remove_button(
         tr!("Dismiss"),
         Message::Updater(UpdaterMsg::BannerDismissed),
-    ))
-    .into()
+    )
 }

@@ -296,6 +296,8 @@ impl App {
         }
         // Give the server the AI config so server-endpoint calls work.
         self.send_ai_config();
+        // A Type Graph opened before its server was up has waited for this.
+        self.feed_type_graph();
         // If the Connect modal was waiting on this transport, move it into
         // the remote folder picker and list the home directory.
         if let Some(ui) = &self.connect
@@ -676,11 +678,13 @@ impl App {
         if self.proj.link.pending_search == Some(id) {
             self.proj.link.pending_search = None;
             self.proj.search.running = false;
-            self.proj.search.error = error;
+            self.proj.search.error = error.clone();
             ended = true;
         }
         if self.proj.link.pending_docs == Some(id) {
             self.proj.link.pending_docs = None;
+            // Why, for the Type Graph to say where it would draw from it.
+            self.proj.docs.failed = error;
             // No index arrives, so the revision this build was requested at
             // must not stay stamped on the older index still on screen.
             self.proj.docs.rev = crate::app::docs::DOCS_REV_STALE;
@@ -1639,6 +1643,9 @@ impl App {
                         self.send_remote_edits();
                     }
                     if std::mem::take(&mut self.proj.link.pending_tree_resync) {
+                        // The server has read the project: an index it
+                        // refused to build until then can be had now.
+                        self.feed_type_graph();
                         return self.splice_tree(&tree_root, seq, tree, files, tracked_ignored);
                     }
                     return Task::none();

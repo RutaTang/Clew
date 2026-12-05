@@ -864,9 +864,11 @@ impl App {
                 )));
                 Task::batch([left, shown])
             }
-            // Over a map, Find finds in the map.
+            // Over a map, Find finds in the map — and over a list that has
+            // the map's search (the Call Graph's, the Import Graph's), in
+            // the list.
             FindInFile
-                if self.graph_mode
+                if (self.graph_mode || self.proj.overlay.is_some_and(ui::list_is_searched))
                     && matches!(ui::active_overlay(self), Some(ui::ActiveOverlay::Graph(_))) =>
             {
                 operation::focus(ui::graph_search_id())
@@ -881,19 +883,16 @@ impl App {
             ToggleBookmark => self.update(Message::Reading(ReadingMsg::BookmarkToggled)),
             GotoLine => self.update(Message::Nav(NavMsg::GotoLineRequested)),
             ToggleSplit => self.update(Message::Editor(EditorMsg::ToggleSplit)),
-            // Over the overview, the keys zoom its diagram: the code whose
-            // letters they size is not what is shown.
-            ZoomIn | ZoomOut | ZoomReset if self.zooms_architecture() => {
-                let zoom = self.proj.overview.arch_zoom.zoom;
+            // Over the architecture page, the keys zoom its diagram: the
+            // code whose letters they size is not what is shown.
+            ZoomIn | ZoomOut | ZoomReset if self.zooms_arch_page() => {
+                let zoom = self.arch_zoom_now();
                 let zoom = match action {
                     ZoomIn => ui::arch_zoom_step(zoom, true),
                     ZoomOut => ui::arch_zoom_step(zoom, false),
                     _ => 1.0,
                 };
-                self.update(Message::Overview(OverviewMsg::ArchZoom {
-                    zoom,
-                    about: None,
-                }))
+                self.update(Message::Arch(ArchMsg::Zoom { zoom, about: None }))
             }
             ZoomIn => self.update(Message::Editor(EditorMsg::FontSizeDelta(1.0))),
             ZoomOut => self.update(Message::Editor(EditorMsg::FontSizeDelta(-1.0))),
@@ -916,6 +915,7 @@ impl App {
                 no_debug: false,
             })),
             WeakSpots => self.update(Message::Weak(WeakMsg::Show)),
+            Architecture => self.update(Message::Arch(ArchMsg::Show)),
             Jump => self.start_jump(),
             CallGraph => self.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls))),
             TypeGraph => self.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectTypes))),

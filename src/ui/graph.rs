@@ -12,23 +12,48 @@ const PICKED_ROW_H: f32 = 28.0;
 /// The room between the graph dialog's header controls.
 const HEADER_GAP: f32 = 4.0;
 
-/// How wide the map's search is: its field, its count, its two steps
-/// (`graph_search_field`).
-const GRAPH_SEARCH_W: f32 = 190.0 + 72.0 + 2.0 * (14.0 + 12.0) + 3.0 * 2.0;
+/// How wide the map's search is with room: its field with, inside it, the
+/// room of its two steps (`graph_search_field`).
+const GRAPH_SEARCH_W: f32 = GRAPH_FIELD_W + 2.0 * (SEARCH_STEP_W + SEARCH_GAP);
+/// A graph's find field: its width with room, the least it is squeezed to
+/// before the header takes a second line, and its height — the sidebar's
+/// fields' (`sidebar::filter_box`), as every field atop a view or in a
+/// header is.
+const GRAPH_FIELD_W: f32 = 240.0;
+const GRAPH_FIELD_MIN_W: f32 = 150.0;
+const GRAPH_FIELD_H: f32 = 30.0;
+/// One of the search's two steps — its 14 px mark in its padding — the
+/// room before each, and the room round them inside the field: as much to
+/// its edge beside them as over and under them.
+const SEARCH_STEP_W: f32 = 14.0 + 2.0 * 6.0;
+const SEARCH_GAP: f32 = 2.0;
+const SEARCH_STEP_INSET: f32 = 3.0;
+
+/// How a graph dialog shows the node picked on its map.
+pub(crate) enum PickShown<'a> {
+    /// In a row over the map: what it is, where, and Open. Its place is
+    /// kept whether a node is picked or not.
+    Row(Option<Element<'a, Message>>),
+    /// In a panel over the map's right side, while one is picked
+    /// ([`node_panel`]).
+    Side(Option<Element<'a, Message>>),
+}
 
 /// Modal frame shared by the project-graph overlays: a titled panel with a
 /// List/Map toggle, over a dismissable backdrop.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn graph_modal_frame<'a>(
     title: &'a str,
+    which: Option<(Element<'a, Message>, f32)>,
+    beside: Option<(Element<'a, Message>, f32)>,
     graph_mode: bool,
     tables: bool,
     graph_3d: bool,
     graph_spin: bool,
     graph_heat: bool,
     extra: Option<(Element<'a, Message>, f32)>,
-    search: Option<Element<'a, Message>>,
-    picked: Option<Element<'a, Message>>,
+    search: Option<(Element<'a, Message>, f32)>,
+    picked: PickShown<'a>,
     window: iced::Size,
     body: Element<'a, Message>,
 ) -> Element<'a, Message> {
@@ -40,44 +65,42 @@ pub(crate) fn graph_modal_frame<'a>(
         .max(GRAPH_MODAL_W.min(window.width - 2.0 * MODAL_MARGIN));
     let height = (window.height - 2.0 * GRAPH_MODAL_EDGE)
         .max(GRAPH_MODAL_MAX_H.min(window.height - 2.0 * MODAL_MARGIN));
-    // Header controls are icon buttons; each names itself on hover (`chrome_tip`).
+    // Header actions are the page actions' icons (`icon_action`), each
+    // named on hover: 16 px in a wider button, they stood out of the page's
+    // and the panels' one size.
     let icon_btn = |g: Glyph, tip: &'static str, msg: Message| -> Element<'a, Message> {
-        chrome_tip(
-            button(glyph::icon(g, theme::fg_muted(), 16.0))
-                .style(theme::toolbar_button)
-                .padding([4, 8])
-                .on_press(super::heard::said(tip, msg)),
-            tip,
-            None,
-        )
+        super::toolbar::icon_action(g, tip, Some(msg))
     };
-    // Two choices side by side, the one in effect lit: what each is, in
-    // words — shapes for 2D and the map read as ◇ and ▽.
+    // Two choices side by side, the one in effect raised, as the Docs' and
+    // Settings' are (`form::segmented_across`): what each is, in words —
+    // shapes for 2D and the map read as ◇ and ▽. Two accent-lit buttons
+    // read as two toggles, not one choice.
     let pair = |a: (String, bool), b: (String, bool), msg: Message| -> Element<'a, Message> {
-        // The chosen one filled in the accent, its word in the colour made
-        // to be read on it: the ink, on a cyan accent, was white on cyan.
-        let seg = |(label, on): (String, bool)| {
-            button(text(label.clone()).size(ts::SMALL).color(if on {
-                theme::on_accent()
-            } else {
-                theme::fg_muted()
-            }))
-            .style(theme::toggle(on))
-            .padding([4, 8])
-            .on_press_maybe((!on).then(|| super::heard::said(&label, msg.clone())))
-        };
-        row![seg(a), seg(b)].spacing(2).into()
+        let width = switch_w(&a.0, &b.0);
+        container(super::form::segmented_across([
+            (a.0, a.1, msg.clone()),
+            (b.0, b.1, msg),
+        ]))
+        .width(width)
+        .into()
     };
     // The map's own controls: a spin start/stop (3D only), back to where
     // the map starts (its zoom, its pan, its turn), the 2D/3D projection,
     // and Heat. Each icon shows the action / the mode it switches to.
     let mut map_controls: Vec<Element<'a, Message>> = Vec::new();
+    // A map of tables lies flat, and its cards are no files to heat: what
+    // turns a map and what colours it keep their places over it, faded
+    // and unpressed, as any control that can do nothing now. Left out,
+    // the header of that one graph had room on its first line for the
+    // search the others' set on a second, at the dialog's other side —
+    // from one graph to the next the field was gone from where it stood.
+    let flat = !graph_3d || tables;
     // In 2D its place is kept, empty: gone, the controls after it moved
     // 36 px — "Find in the graph" jumped under the pointer at each switch.
-    if graph_mode && !graph_3d && !tables {
-        map_controls.push(space().width(Length::Fixed(16.0 + 16.0)).into());
+    if graph_mode && flat {
+        map_controls.push(space().width(Length::Fixed(ICON_W)).into());
     }
-    if graph_mode && graph_3d && !tables {
+    if graph_mode && !flat {
         map_controls.push(if graph_spin {
             icon_btn(
                 Glyph::Pause,
@@ -95,39 +118,79 @@ pub(crate) fn graph_modal_frame<'a>(
     if graph_mode {
         map_controls.push(icon_btn(
             Glyph::Recenter,
-            tr!("Fit the graph"),
+            tr!("Fit to view"),
             Message::Graph(GraphMsg::FitView),
         ));
     }
-    // A map of tables lies flat, and its cards are no files to heat.
-    if graph_mode && !tables {
-        map_controls.push(pair(
-            ("2D".to_string(), !graph_3d),
-            ("3D".to_string(), graph_3d),
-            Message::Graph(GraphMsg::Toggle3D),
-        ));
+    if graph_mode {
+        map_controls.push(if tables {
+            container(super::form::segmented_across_off([
+                ("2D".to_string(), true),
+                ("3D".to_string(), false),
+            ]))
+            .width(switch_w("2D", "3D"))
+            .into()
+        } else {
+            pair(
+                ("2D".to_string(), !graph_3d),
+                ("3D".to_string(), graph_3d),
+                Message::Graph(GraphMsg::Toggle3D),
+            )
+        });
+        let heat = graph_heat && !tables;
         // Heat: colour by how often each file changed, instead of by language.
-        // A toggle: lit while on, its word the same either way — a dot
-        // added after it widened the button, and moved those beside it.
-        map_controls.push(chrome_tip(
-            button(text(tr!("Heat")).size(ts::SMALL).color(if graph_heat {
-                theme::on_accent()
-            } else {
-                theme::fg_muted()
-            }))
-            .style(theme::toggle(graph_heat))
-            .padding([4, 8])
-            .on_press(super::heard::said(
-                tr!("Heat"),
-                Message::Graph(GraphMsg::ToggleHeat),
-            )),
-            if graph_heat {
-                tr!("Color by language")
-            } else {
-                tr!("Color by change frequency (commits in the recent history)")
-            },
-            None,
-        ));
+        // A toggle: its word the same either way — a dot added after it
+        // widened the button, and moved those beside it. Set as the
+        // switches beside it are, one segment in their trough, raised
+        // while on: an outlined button a size shorter stood between them.
+        // Its word's box is the segment's width, its face centred in it,
+        // so on (the medium face) and off it takes the same room.
+        let toggle = container(
+            button(
+                container(
+                    text(tr!("Heat"))
+                        .size(ts::SMALL)
+                        .font(if heat {
+                            crate::fonts::UI_MEDIUM
+                        } else {
+                            crate::fonts::UI
+                        })
+                        .width(Fill)
+                        .align_x(iced::alignment::Horizontal::Center),
+                )
+                .center_y(Fill),
+            )
+            .style(move |theme: &iced::Theme, status| {
+                if tables {
+                    theme::segment_off(false, super::toolbar::DISABLED_OPACITY)(theme, status)
+                } else {
+                    theme::segment(heat)(theme, status)
+                }
+            })
+            .padding(0)
+            .width(Fill)
+            .height(Length::Fixed(super::form::ACROSS_SIDE_H))
+            .on_press_maybe(
+                (!tables)
+                    .then(|| super::heard::said(tr!("Heat"), Message::Graph(GraphMsg::ToggleHeat))),
+            ),
+        )
+        .padding(2)
+        .width(heat_w())
+        .style(theme::trough);
+        map_controls.push(if tables {
+            toggle.into()
+        } else {
+            chrome_tip(
+                toggle,
+                if heat {
+                    tr!("Color by language")
+                } else {
+                    tr!("Color by change frequency (commits in the recent history)")
+                },
+                None,
+            )
+        });
     }
     // What leaves the dialog, and the List it switches to, are always
     // placed, at the right: in French at 1100 px the row ran past the
@@ -138,74 +201,109 @@ pub(crate) fn graph_modal_frame<'a>(
             (tr!("List").to_string(), !graph_mode),
             Message::Graph(GraphMsg::OverlayViewToggle),
         ),
-        icon_btn(
-            Glyph::Close,
-            tr!("Close"),
-            Message::Graph(GraphMsg::CloseOverlay),
-        ),
+        super::chrome::close_button(Message::Graph(GraphMsg::CloseOverlay)),
     ]
     .spacing(HEADER_GAP)
     .align_y(iced::Center);
-    // Whether the map's controls and its search fit beside the title on
-    // one line, in the words of the language spoken: else they go on a
-    // line of their own under it.
-    let one_line = {
-        let measure = |s: &str, size: f32| super::steady::width_of(s, size, crate::fonts::UI);
-        let seg = |s: &str| measure(s, ts::SMALL) + 16.0;
-        let icon = 16.0 + 16.0;
-        let fixed_w = seg(tr!("Graph")) + seg(tr!("List")) + 2.0 + HEADER_GAP + icon;
-        let lead_w =
-            measure(title, ts::TITLE) + extra.as_ref().map_or(0.0, |(_, w)| w + HEADER_GAP);
-        let map_w = if graph_mode && tables {
-            let search = if search.is_some() {
-                GRAPH_SEARCH_W + HEADER_GAP
-            } else {
-                0.0
-            };
-            search + icon + HEADER_GAP
-        } else if graph_mode {
-            let spin = icon + HEADER_GAP;
-            let search = if search.is_some() {
-                GRAPH_SEARCH_W + HEADER_GAP
-            } else {
-                0.0
-            };
-            search
-                + spin
-                + icon
-                + HEADER_GAP
-                + seg("2D")
-                + seg("3D")
-                + 2.0
-                + HEADER_GAP
-                + seg(tr!("Heat"))
-                + HEADER_GAP
-        } else {
-            0.0
-        };
-        lead_w + map_w + fixed_w + 2.0 * HEADER_GAP <= width - 2.0 * MODAL_PAD
+    // What the header's one line has room for, in the words of the
+    // language spoken. The search gives first: its field is squeezed, down
+    // to `GRAPH_FIELD_MIN_W`, before the map's controls and it go on a
+    // line of their own under the title — where the chips beside the
+    // title sent them in a window that had held them all. And what stands
+    // beside the title goes where the title's own line has no room for it
+    // and the control beside it: over a list, on a line of their own —
+    // a list's counts are said nowhere else — and from over a map, whose
+    // room they would take.
+    let inner = width - 2.0 * MODAL_PAD;
+    let title_w = super::steady::width_of(title, ts::HEADING, crate::fonts::UI);
+    let fixed_w = switch_w(tr!("Graph"), tr!("List")) + HEADER_GAP + super::chrome::CLOSE_SIDE;
+    let extra_w = extra.as_ref().map_or(0.0, |(_, w)| w + HEADER_GAP);
+    let which_w = which
+        .as_ref()
+        .map_or(0.0, |(_, w)| WHICH_LEAD + w + HEADER_GAP);
+    let (beside, under) = match beside {
+        Some((chips, w))
+            if title_w + which_w + CHIPS_LEAD + w + extra_w + fixed_w + 3.0 * HEADER_GAP
+                <= inner =>
+        {
+            (Some((chips, CHIPS_LEAD + w)), None)
+        }
+        Some((chips, _)) if !graph_mode => (None, Some(chips)),
+        _ => (None, None),
     };
-    let mut lead = row![
-        text(title).size(ts::TITLE).color(theme::fg()),
-        space().width(Fill)
-    ]
-    .spacing(HEADER_GAP)
-    .align_y(iced::Center);
+    let lead_w = title_w + which_w + beside.as_ref().map_or(0.0, |(_, w)| w + HEADER_GAP) + extra_w;
+    let controls_w = if graph_mode {
+        // Spin (or its room), Fit to view, 2D/3D and Heat.
+        2.0 * (ICON_W + HEADER_GAP) + switch_w("2D", "3D") + heat_w() + 2.0 * HEADER_GAP
+    } else {
+        0.0
+    };
+    // The room left for the search on the title's line.
+    let search_room = inner - (lead_w + controls_w + fixed_w + 3.0 * HEADER_GAP);
+    let squeeze = GRAPH_FIELD_W - GRAPH_FIELD_MIN_W;
+    let one_line = match &search {
+        Some((_, w)) => search_room >= w - squeeze,
+        None => search_room >= 0.0,
+    };
+    // Titled at a page's size, as Weak Spots' and the Overview's are: a
+    // size under theirs, it read as a part of a page, not one.
+    let mut lead = row![text(title).size(ts::HEADING).color(theme::fg())]
+        .spacing(HEADER_GAP)
+        .align_y(iced::Center);
+    // Which of several graphs the dialog shows, where it shows one of
+    // several: beside the title it is a part of — "Project Graphs", then
+    // which — and before what is counted of that one. Among the map's
+    // controls, at the header's other end, it moved with them from the
+    // map to the list, and stood against the search as a second field.
+    let after_which = which.is_some();
+    if let Some((which, _)) = which {
+        lead = lead.push(container(which).padding(Padding {
+            left: WHICH_LEAD,
+            ..Padding::ZERO
+        }));
+    }
+    // What stands beside the title — what the map draws, or the list
+    // holds — is on its edge, before the room the controls are pushed
+    // right by. Its words on the title's baseline: set on the middle of
+    // its line, as a row sets them, small words ride high beside large
+    // ones — the chips stood 3 over the title's baseline, and read as
+    // out of line with it. A row centres what it holds, so twice that
+    // over them moves them down by it.
+    // After a picker they are on its middle, as it is on the row's: beside
+    // a well, chips set lower than it read as having slipped.
+    if let Some((chips, _)) = beside {
+        // Less what a chip already sets its words under its own middle.
+        let pad = theme::chip_pad(0.0);
+        let drop = if after_which {
+            0.0
+        } else {
+            super::steady::baseline_drop(ts::HEADING, ts::CAPTION) - (pad.top - pad.bottom) / 2.0
+        };
+        lead = lead.push(container(chips).padding(Padding {
+            left: CHIPS_LEAD,
+            top: 2.0 * drop,
+            ..Padding::ZERO
+        }));
+    }
+    lead = lead.push(space().width(Fill));
     if let Some((extra, _)) = extra {
         lead = lead.push(extra);
     }
     let mut second = None;
     if one_line {
-        if let Some(search) = search {
-            lead = lead.push(search);
+        if let Some((search, w)) = search {
+            lead = lead.push(container(search).width(w.min(search_room)));
         }
         for control in map_controls {
             lead = lead.push(control);
         }
-    } else {
+    } else if search.is_some() || !map_controls.is_empty() {
+        // Under the title: the search at its own width on the line's left,
+        // the map's controls on its right.
         let mut line = row![].spacing(HEADER_GAP).align_y(iced::Center);
-        if let Some(search) = search {
-            line = line.push(search);
+        if let Some((search, w)) = search {
+            let room = (inner - controls_w - HEADER_GAP).max(0.0);
+            line = line.push(container(search).width(w.min(room)));
         }
         line = line.push(space().width(Fill));
         for control in map_controls {
@@ -220,19 +318,66 @@ pub(crate) fn graph_modal_frame<'a>(
     ]
     .push(second)
     .spacing(8);
-    let mut parts = column![header].spacing(12);
-    // On the map, the picked node's row has its place whether a node is
-    // picked or not: coming as one was clicked, it pushed the map down and
-    // every node moved from under the pointer.
-    if graph_mode {
-        parts = parts.push(
-            container(picked.unwrap_or_else(|| space().into()))
-                .height(PICKED_ROW_H)
+    let mut parts = column![header].spacing(12).push(under);
+    // The map with what is said of its picked node — a row over it, or a
+    // panel over its right side — under one roof whichever it is: a slot
+    // for the row, then the map and what stands over it. The map is then
+    // the same widget, in the same place among the others, with a node
+    // picked or none and in a window of any width; set alone in one case
+    // and inside a row in another, it began again — its camera, its turn
+    // and where its nodes had settled lost — at every click that picked a
+    // node or put one down.
+    let on_map = |row: Option<Element<'a, Message>>,
+                  body: Element<'a, Message>,
+                  over: Element<'a, Message>|
+     -> Element<'a, Message> {
+        // A slot with no row in it shrinks to nothing rather than being
+        // set to a height of 0: a column leaves out a child of no height,
+        // and the map would be its first child here and its second there.
+        let (slot, gap) = if row.is_some() {
+            (iced::Length::Fixed(PICKED_ROW_H), 12.0)
+        } else {
+            (iced::Length::Shrink, 0.0)
+        };
+        column![
+            container(row.unwrap_or_else(|| space().into()))
+                .height(slot)
                 .align_y(iced::Center),
-        );
-    } else if let Some(picked) = picked {
-        parts = parts.push(picked);
-    }
+            iced::widget::stack![body, over],
+        ]
+        .spacing(gap)
+        .into()
+    };
+    let body = match picked {
+        // On the map, the picked node's row has its place whether a node
+        // is picked or not: coming as one was clicked, it pushed the map
+        // down and every node moved from under the pointer.
+        PickShown::Row(picked) if graph_mode => on_map(
+            Some(picked.unwrap_or_else(|| space().into())),
+            body,
+            space().into(),
+        ),
+        PickShown::Row(picked) => {
+            if let Some(picked) = picked {
+                parts = parts.push(picked);
+            }
+            body
+        }
+        // Over the map's right side, which keeps its size and its place:
+        // beside it, the panel took its room from the map.
+        PickShown::Side(side) => {
+            let over: Element<'a, Message> = match side {
+                // Its own ground under the pointer: a click on its words
+                // is not one on the map under them.
+                Some(side) => container(iced::widget::opaque(side))
+                    .align_right(Fill)
+                    .height(Fill)
+                    .into(),
+                None => space().into(),
+            };
+            on_map(None, body, over)
+        }
+    };
     let panel = container(parts.push(body))
         .width(width)
         .max_height(height)
@@ -244,6 +389,34 @@ pub(crate) fn graph_modal_frame<'a>(
         Placement::Center,
         Backdrop::Dim(Some(Message::Graph(GraphMsg::CloseOverlay))),
     )
+}
+
+/// How wide an icon action of the graph dialog's header is
+/// (`toolbar::icon_action`).
+const ICON_W: f32 = 24.0;
+
+/// The room between a graph dialog's title and the picker of which graph
+/// it shows, more than the header's own gap: the chips' lead after it.
+const WHICH_LEAD: f32 = CHIPS_LEAD;
+
+/// The room either side of a label in one of the header's two-way
+/// switches, in its half.
+const SWITCH_PAD_X: f32 = 10.0;
+
+/// How wide one of the header's two-way switches is: two halves, each as
+/// wide as the wider label needs (the chosen one's medium face), in the
+/// trough's 2 a side and with its 2 between them.
+fn switch_w(a: &str, b: &str) -> f32 {
+    let label = |s: &str| super::steady::width_of(s, ts::SMALL, crate::fonts::UI_MEDIUM);
+    2.0 * (label(a).max(label(b)) + 2.0 * SWITCH_PAD_X) + 2.0 + 2.0 * 2.0
+}
+
+/// How wide Heat is: one half of a switch ([`switch_w`]) for its word, in
+/// the trough's 2 a side — as wide on as off.
+fn heat_w() -> f32 {
+    super::steady::width_of(tr!("Heat"), ts::SMALL, crate::fonts::UI_MEDIUM)
+        + 2.0 * SWITCH_PAD_X
+        + 2.0 * 2.0
 }
 
 /// A project graph's title, in English: titled as the strip, the menu and
@@ -262,70 +435,28 @@ pub(crate) fn project_graph_modal(app: &App, overlay: crate::Overlay) -> Element
     // Its list's rows counted from 1, as voice picks them.
     super::heard::list();
     let title = crate::i18n::lookup(graph_title(overlay));
-    // The call graph can be refined to exact LSP edges; show its control/status.
     let extra: Option<Element<'_, Message>> = match overlay {
-        // Each state in the room the button takes (`calls_extra_room`),
-        // what does not fit whole where the pointer rests: as wide as its
-        // words, the header changed lines as refining ended — the search
-        // field moved with it, and lost its caret mid-word.
-        crate::Overlay::ProjectCalls => Some(if let Some(progress) = app.refine_progress_label() {
-            // As wide as it reads at its end: counting, its left edge — and
-            // what it said — shook at every file.
-            let widest = match app.proj.project_calls.refine_progress {
-                Some((_, total)) if total > 0 => {
-                    tr!("Refining {done}/{total}…", done = total, total = total)
-                }
-                _ => progress.clone(),
-            };
-            let label = super::steady::slot(
-                text(progress.clone())
-                    .size(ts::SMALL)
-                    .color(theme::warning())
-                    .wrapping(iced::widget::text::Wrapping::None),
-                &progress,
-                &[&widest],
-                ts::SMALL,
-            );
-            in_calls_room(label, progress)
-        } else if let Some(precise) = app.precise_label() {
-            let label = text(precise.clone())
-                .size(ts::SMALL)
-                .color(theme::accent())
-                .wrapping(iced::widget::text::Wrapping::None)
-                .into();
-            in_calls_room(label, precise)
-        } else {
-            // With no project there is nothing to refine.
-            // In words, with what it does said where the pointer rests:
-            // "Refine with LSP" was an acronym and no more.
-            super::toolbar::tip_at(
-                // A button that looks like one: as plain words it read as a
-                // caption until the pointer found it.
-                button(text(tr!("Check calls with the language server")).size(ts::SMALL))
-                    .style(theme::secondary_button)
-                    .padding([3, 10])
-                    .on_press_maybe(app.proj.project.is_some().then(|| {
-                        super::heard::said(
-                            tr!("Check calls with the language server"),
-                            Message::Graph(GraphMsg::RefineProjectCalls),
-                        )
-                    })),
-                tr!(
-                    "Ask each language's server which calls are real, and redraw the graph with only those"
-                ),
-                None,
-                iced::widget::tooltip::Position::Bottom,
-            )
-        }),
+        // A button stood here to have its calls checked with the language
+        // server, and then "LSP-precise" in its place: they are checked
+        // unasked (`App::check_calls_unasked`), and nothing says so. What
+        // it draws is beside its title (`count_chips`).
+        crate::Overlay::ProjectCalls => None,
         crate::Overlay::ProjectImports => None,
-        crate::Overlay::ProjectTypes => app.docs_loading().then(|| {
-            text(tr!("Building the API docs…"))
-                .size(ts::SMALL)
-                .color(theme::dim())
-                .into()
-        }),
-        crate::Overlay::ProjectMaps => map_picker(app),
+        // Beside a graph drawn from the last index: with none yet, the
+        // page says it is being built, in its middle (`nothing_in`).
+        crate::Overlay::ProjectTypes => (app.docs_loading() && !app.proj.type_graph.is_empty())
+            .then(|| {
+                text(tr!("Building the API docs…"))
+                    .size(ts::SMALL)
+                    .color(theme::dim())
+                    .into()
+            }),
+        crate::Overlay::ProjectMaps => None,
     };
+    let which = (overlay == crate::Overlay::ProjectMaps)
+        .then(|| map_picker(app))
+        .flatten()
+        .map(|picker| (picker, map_picker_w(app)));
     let body = if app.graph_mode {
         graph_map_view(app)
     } else {
@@ -342,40 +473,29 @@ pub(crate) fn project_graph_modal(app: &App, overlay: crate::Overlay) -> Element
         Some(note) => column![container(note).padding([6, 8]), body].into(),
         None => body,
     };
-    // The node picked: what it is and where, and the way into it.
-    let picked = app.proj.graph_pick.as_ref().filter(|_| app.graph_mode).map(
-        |pick| -> Element<'_, Message> {
-            let place = app
-                .proj
-                .project
-                .as_ref()
-                .and_then(|p| pick.file.strip_prefix(&p.root).ok())
-                .map(|rel| rel.display().to_string())
-                .unwrap_or_default();
-            row![
-                text(pick.label.as_str())
-                    .size(ts::BASE)
-                    .color(theme::fg())
-                    .wrapping(iced::widget::text::Wrapping::None),
-                container(
-                    text(place)
-                        .size(ts::SMALL)
-                        .color(theme::dim())
-                        .wrapping(iced::widget::text::Wrapping::None)
-                )
-                .width(Fill)
-                .clip(true),
-                button(text(tr!("Open")).size(ts::SMALL))
-                    .style(theme::primary_button)
-                    .padding([3, 12])
-                    .on_press(super::heard::said(tr!("Open"), (*pick.open).clone())),
-            ]
-            .spacing(10)
-            .align_y(iced::Center)
-            .into()
-        },
-    );
-    let search = app.graph_mode.then(|| graph_search_field(app));
+    // The node picked: what it is and where, and the way into it — with
+    // what it is linked with, in a panel beside the map, where the window
+    // has room for both; else in a row over the map.
+    let pick = app.proj.graph_pick.as_ref().filter(|_| app.graph_mode);
+    let picked = if node_panel_fits(app) {
+        PickShown::Side(pick.and_then(|pick| node_panel(app, overlay, pick)))
+    } else {
+        PickShown::Row(pick.map(|pick| picked_row(app, overlay, pick)))
+    };
+    // What the map draws, or the list holds, beside its title.
+    let counts = if app.graph_mode {
+        match overlay {
+            crate::Overlay::ProjectImports => imports_drawn(app),
+            crate::Overlay::ProjectTypes => types_drawn(app),
+            crate::Overlay::ProjectMaps => maps_drawn(app),
+            crate::Overlay::ProjectCalls => calls_drawn(app).map(CallsDrawn::counts),
+        }
+    } else {
+        listed(app, overlay).map(|said| said.into_iter().map(Count::of).collect())
+    };
+    let beside = counts.map(count_chips);
+    // Over the map, and over a list whose rows it finds.
+    let search = (app.graph_mode || list_is_searched(overlay)).then(|| graph_search_field(app));
     let extra = extra.map(|extra| (extra, graph_extra_w(app, overlay)));
     let tables = overlay == crate::Overlay::ProjectMaps
         && app
@@ -384,6 +504,8 @@ pub(crate) fn project_graph_modal(app: &App, overlay: crate::Overlay) -> Element
             .is_some_and(super::schema::is_tables);
     graph_modal_frame(
         title,
+        which,
+        beside,
         app.graph_mode,
         tables,
         app.graph_3d,
@@ -397,67 +519,1891 @@ pub(crate) fn project_graph_modal(app: &App, overlay: crate::Overlay) -> Element
     )
 }
 
-/// The room beside the call graph's title, whatever stands there: the
-/// button's, which every state of it keeps.
-pub(crate) fn calls_extra_room() -> f32 {
-    super::steady::width_of(
-        tr!("Check calls with the language server"),
-        ts::SMALL,
-        crate::fonts::UI,
-    ) + 20.0
+/// Where the node `pick` names is, as every list says it: its file from
+/// the project's root, and — a function's — its line. A file's own node
+/// is in its folder: its name is the node's. A project graph's node is at
+/// its line too, but for one that is its file (a module, at its top).
+fn pick_place(app: &App, overlay: crate::Overlay, pick: &crate::app::model::GraphPick) -> String {
+    if overlay == crate::Overlay::ProjectImports {
+        return folder_of(app, &pick.file);
+    }
+    let place = app
+        .proj
+        .project
+        .as_ref()
+        .and_then(|p| pick.file.strip_prefix(&p.root).ok())
+        .map(|rel| rel.display().to_string())
+        .unwrap_or_default();
+    let line = app
+        .proj
+        .graph_layout
+        .as_ref()
+        .filter(|_| !place.is_empty())
+        .and_then(|layout| layout.nodes.get(pick.node))
+        .map(|node| node.line)
+        .filter(|&line| match overlay {
+            crate::Overlay::ProjectCalls => true,
+            crate::Overlay::ProjectMaps => line > 1,
+            _ => false,
+        });
+    match line {
+        Some(line) => format!("{place}:{line}"),
+        None => place,
+    }
 }
 
-/// `label` in the call graph's room beside the title, cut at its edge and
-/// said whole (`said`) where the pointer rests.
-fn in_calls_room<'a>(label: Element<'a, Message>, said: String) -> Element<'a, Message> {
-    super::toolbar::tip_at(
-        container(label)
-            .width(calls_extra_room())
-            .align_x(iced::Right)
-            .clip(true),
-        said,
-        None,
-        iced::widget::tooltip::Position::Bottom,
+/// The picked node in a row over the map: what it is, where, and Open.
+fn picked_row<'a>(
+    app: &'a App,
+    overlay: crate::Overlay,
+    pick: &'a crate::app::model::GraphPick,
+) -> Element<'a, Message> {
+    row![
+        text(pick.label.as_str())
+            .size(ts::BASE)
+            .color(theme::fg())
+            .wrapping(iced::widget::text::Wrapping::None),
+        container(
+            text(pick_place(app, overlay, pick))
+                .size(ts::SMALL)
+                .color(theme::dim())
+                .wrapping(iced::widget::text::Wrapping::None)
+        )
+        .width(Fill)
+        .clip(true),
+        button(text(tr!("Open")).size(ts::SMALL))
+            .style(theme::primary_button)
+            .padding([3, 12])
+            // One that opens nothing keeps its Open, unpressed.
+            .on_press_maybe(
+                pick.open
+                    .as_deref()
+                    .map(|open| super::heard::said(tr!("Open"), open.clone()))
+            ),
+    ]
+    .spacing(10)
+    .align_y(iced::Center)
+    .into()
+}
+
+/// The room between the map and the picked node's panel, as between the
+/// Architecture's diagram and its panel.
+/// How much of the map's right side the picked node's panel stands over.
+const NODE_PANEL_COVER: f32 = super::archpage::PANEL_W;
+/// The room a row of the panel has for its words: the panel
+/// ([`super::archpage::PANEL_W`]) less its frame's line and padding and
+/// the row's own.
+const NODE_PANEL_TEXT_W: f32 = super::archpage::PANEL_W
+    - 2.0 * (1.0 + super::archpage::PANEL_PAD_X + super::archpage::ROW_PAD as f32);
+/// Back and Forward at the panel's head: each mark's size and the room
+/// round it — as tall as the title's line — the gap between the two, and
+/// how wide they stand together.
+const NODE_STEP_ICON: f32 = 14.0;
+const NODE_STEP_PAD: [f32; 2] = [3.0, 5.0];
+const NODE_STEP_GAP: f32 = 2.0;
+const NODE_STEPS_W: f32 = 2.0 * (NODE_STEP_ICON + 2.0 * NODE_STEP_PAD[1]) + NODE_STEP_GAP;
+/// A linked row's dot, and the room after it and between its name and its
+/// place.
+const LINKED_DOT: f32 = 6.0;
+const LINKED_GAP: f32 = 8.0;
+/// The least room a row's place is said in, after its name: in less, the
+/// name alone.
+const LINKED_PLACE_MIN_W: f32 = 56.0;
+/// Between a link's name and the reason under it.
+const LINKED_WHY_GAP: f32 = 2.0;
+/// The most of a node's links one of the panel's lists names: the rest
+/// are counted under it.
+const NODE_LINKS_MOST: usize = 200;
+
+/// Whether a picked node is shown in a panel beside the map
+/// ([`node_panel`]): on a map of nodes — a schema's tables are cards that
+/// say their own — in a window wide enough for the map and it, as the
+/// reader's right panel asks ([`super::panes::RIGHT_PANEL_MIN_WINDOW_W`]).
+/// Else it is named in a row over the map.
+pub(crate) fn node_panel_fits(app: &App) -> bool {
+    let tables = app.proj.overlay == Some(crate::Overlay::ProjectMaps)
+        && app
+            .selected_map_index()
+            .and_then(|at| app.proj.maps.get(at))
+            .is_some_and(super::schema::is_tables);
+    app.graph_mode && !tables && app.window_width >= super::panes::RIGHT_PANEL_MIN_WINDOW_W
+}
+
+/// Something a picked node is linked with: a function that calls it, a
+/// file it imports.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Linked {
+    pub name: String,
+    /// Where it is, as a list says it.
+    pub place: String,
+    /// Its node on the map, where the map draws it: a map of a part of
+    /// the project (`App::calls_graph_layout`) leaves functions out.
+    pub node: Option<usize>,
+    /// Where it opens: a line of its file, or 0 for the file as the reader
+    /// left it.
+    pub file: std::path::PathBuf,
+    pub line: usize,
+    /// What it is to Explain All, where it is a function: what the reason
+    /// for a call to or from it is kept by ([`call_why`]).
+    pub explained: Option<crate::explain::Node>,
+    /// What the import between it and the picked file takes, where the
+    /// import's own text says ([`import_taken`]).
+    pub takes: Option<String>,
+    /// Why a project graph's arrow between it and the picked node is
+    /// there, where Explain All wrote a reason for the arrow itself
+    /// ([`map_links`]): `derive Debug` leads to no code of the project's
+    /// that a row could say anything of.
+    pub why: Option<String>,
+}
+
+/// What a picked node is linked with: what leads to it (its callers, the
+/// files that import it), and what it leads to.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct NodeLinks {
+    pub from: Vec<Linked>,
+    pub to: Vec<Linked>,
+    /// The files a picked file is in an import cycle with: the others its
+    /// ring on the map is drawn for.
+    pub cycle: Vec<Linked>,
+    /// A picked type's subtypes and bases, each list under its own heading,
+    /// in the panel's order ([`type_links`]): what it inherits is not what
+    /// it uses, and the one list said both. None for another node.
+    pub kin: Vec<(Kin, Vec<Linked>)>,
+    /// What kind of type a picked type is, as its code writes it (`struct`,
+    /// `trait`).
+    pub kind: Option<String>,
+    /// What a picked type's doc comment says it is ([`TypeNode::about`]):
+    /// said at the panel's top until Explain All has said.
+    ///
+    /// [`TypeNode::about`]: crate::typegraph::TypeNode::about
+    pub doc: Option<String>,
+    /// What the node is to Explain All — a function, a file — where it is
+    /// either: what its summary is kept under ([`node_about`]).
+    pub explained: Option<crate::explain::Node>,
+    /// A project graph's own name for its node, where the map's label is
+    /// that and more: of two of a name, the map says each with what tells
+    /// it from the other (`Layout (web/app/Layout.jsx)`), which the panel
+    /// says as the node's place.
+    pub name: Option<String>,
+    /// What a project graph's own reader says of its node, a fact a line
+    /// (`MapNode::detail`: a supervisor's strategy, a component's props),
+    /// in the reader's language: under what Explain All says it does,
+    /// quieter. None for a node of another graph.
+    pub said: Option<String>,
+}
+
+/// How a type is kin to those of one list of its panel: what the list is
+/// headed. A type implements a trait or an interface and extends anything
+/// else, as its language says it — a struct under "Extends" with the
+/// traits it implements read as a subclass of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Kin {
+    ExtendedBy,
+    ImplementedBy,
+    Extends,
+    Implements,
+}
+
+impl Kin {
+    /// The kin a type of kind `sub` is to its base of kind `base`, from
+    /// the base's side (`up` false) or its own.
+    fn of(sub: &str, base: &str, up: bool) -> Kin {
+        let contract = |kind: &str| matches!(kind, "trait" | "interface");
+        match (contract(base) && !contract(sub), up) {
+            (true, true) => Kin::Implements,
+            (true, false) => Kin::ImplementedBy,
+            (false, true) => Kin::Extends,
+            (false, false) => Kin::ExtendedBy,
+        }
+    }
+
+    fn heading(self) -> &'static str {
+        match self {
+            Kin::ExtendedBy => tr!("Extended by"),
+            Kin::ImplementedBy => tr!("Implemented by"),
+            Kin::Extends => tr!("Extends"),
+            Kin::Implements => tr!("Implements"),
+        }
+    }
+}
+
+/// The links of node `i` of the map `kind` laid out as `layout`, each
+/// list by name. A function's are the call graph's own — every caller and
+/// callee, drawn on the map or not: a map of the largest call trees said
+/// of a function called from forty places that two call it. A file's are
+/// the import graph's own likewise ([`import_links`]), a type's the type
+/// graph's ([`type_links`]), and a project graph's node's that graph's
+/// ([`map_links`]). Any other node's are the map's arrows.
+pub(crate) fn node_links(
+    app: &App,
+    kind: crate::Overlay,
+    layout: &crate::graphlayout::Layout,
+    i: usize,
+) -> NodeLinks {
+    let mut links = match kind {
+        crate::Overlay::ProjectCalls => call_links(app, layout, i),
+        crate::Overlay::ProjectImports => import_links(app, layout, i),
+        crate::Overlay::ProjectTypes => type_links(app, layout, i),
+        crate::Overlay::ProjectMaps => map_links(app, layout, i),
+    }
+    .unwrap_or_else(|| arrow_links(app, kind, layout, i));
+    let kin = links.kin.iter_mut().map(|(_, list)| list);
+    for list in [&mut links.from, &mut links.to, &mut links.cycle]
+        .into_iter()
+        .chain(kin)
+    {
+        list.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.place.cmp(&b.place))
+        });
+        list.dedup();
+    }
+    links
+}
+
+/// The arrows of `layout` into and out of its node `i`.
+fn arrow_links(
+    app: &App,
+    kind: crate::Overlay,
+    layout: &crate::graphlayout::Layout,
+    i: usize,
+) -> NodeLinks {
+    let linked = |k: usize| -> Option<Linked> {
+        let node = layout.nodes.get(k)?;
+        let place = rel_of(app, &node.file);
+        // A file by its name, in its folder, as its graph's own links
+        // say one ([`import_links`]).
+        let file_name = node
+            .file
+            .file_name()
+            .filter(|_| kind == crate::Overlay::ProjectImports)
+            .map(|name| name.to_string_lossy().into_owned());
+        Some(Linked {
+            name: file_name.unwrap_or_else(|| node.label.clone()),
+            // A type is at a line of its file.
+            place: match kind {
+                crate::Overlay::ProjectTypes if !place.is_empty() => {
+                    format!("{place}:{}", node.line)
+                }
+                crate::Overlay::ProjectImports => folder_of(app, &node.file),
+                _ => place,
+            },
+            node: Some(k),
+            file: node.file.clone(),
+            line: node.line,
+            explained: None,
+            takes: None,
+            why: None,
+        })
+    };
+    NodeLinks {
+        from: layout
+            .edges
+            .iter()
+            .filter(|&&(a, b)| b == i && a != i)
+            .filter_map(|&(a, _)| linked(a))
+            .collect(),
+        to: layout
+            .edges
+            .iter()
+            .filter(|&&(a, b)| a == i && b != i)
+            .filter_map(|&(_, b)| linked(b))
+            .collect(),
+        // A file is explained as one; a plugin's node is not.
+        explained: layout
+            .nodes
+            .get(i)
+            .filter(|n| kind == crate::Overlay::ProjectImports && !n.file.as_os_str().is_empty())
+            .map(|n| crate::explain::Node::File(n.file.clone())),
+        ..NodeLinks::default()
+    }
+}
+
+/// What Explain All wrote of the node `links` are of: its summary, as a
+/// short view shows one. None where it wrote none, or failed to.
+fn node_about(app: &App, links: &NodeLinks) -> Option<String> {
+    let cached = app.proj.explain.cache.get(links.explained.as_ref()?)?;
+    (!crate::explain::is_error_summary(&cached.summary))
+        .then(|| crate::app::shown_summary(cached).into_owned())
+        .filter(|about| !about.is_empty())
+}
+
+/// Why the function `from` calls the function `to` — or the file `from`
+/// imports the file `to`, or the type `from` uses the type `to` — in the
+/// clause Explain All wrote with `from`'s summary — the caller's, the
+/// importing file's, the using type's, whichever of the two the panel is
+/// of — as plain words. None where it wrote none: the two are
+/// not of a kind, `from` has no summary, or its summary is from before
+/// reasons were asked for.
+fn call_why(
+    app: &App,
+    from: Option<&crate::explain::Node>,
+    to: Option<&crate::explain::Node>,
+) -> Option<String> {
+    use crate::explain::Node;
+    let (from, to) = (from?, to?);
+    let cached = app.proj.explain.cache.get(from)?;
+    if crate::explain::is_error_summary(&cached.summary) || cached.calls.is_empty() {
+        return None;
+    }
+    let why = match (from, to) {
+        (
+            Node::Function { .. },
+            Node::Function {
+                file,
+                name,
+                ordinal,
+            },
+        ) => cached.why_calls(file, name, *ordinal)?,
+        // What a type uses another for, in the entry of the type that
+        // uses it.
+        (
+            Node::Type { .. },
+            Node::Type {
+                file,
+                name,
+                ordinal,
+            },
+        ) => cached.why_uses(file, name, *ordinal)?,
+        (Node::File(from), Node::File(to)) => {
+            // The reason is kept under what the import names: the file,
+            // or the package or namespace that reaches it.
+            let g = &app.proj.import_graph;
+            let packages = g.packages();
+            g.imports(from).iter().find_map(|edge| {
+                let crate::imports::Target::Internal(target) = &edge.target else {
+                    return None;
+                };
+                let reaches = target == to
+                    || g.package_files(target, &packages)
+                        .is_some_and(|files| files.contains(to));
+                reaches.then(|| cached.why_imports(target)).flatten()
+            })?
+        }
+        _ => return None,
+    };
+    let why = why.replace('`', "");
+    let why = why.trim();
+    (!why.is_empty()).then(|| why.to_string())
+}
+
+/// Where a line may break inside a name too long for one: a zero-width
+/// space.
+const NAME_BREAK: char = '\u{200B}';
+
+/// `name` with a place to break after each of its seams — `_`, `/`, `.`,
+/// `-`, the last `:` of `::` — so one too long for its line goes on at a
+/// seam: set as it is, a name has no space to break at and broke
+/// mid-word.
+fn breakable(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 8);
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        let seam = match c {
+            '_' | '/' | '.' | '-' => true,
+            ':' => chars.peek() != Some(&':'),
+            _ => false,
+        };
+        if seam && chars.peek().is_some_and(|next| !next.is_whitespace()) {
+            out.push(NAME_BREAK);
+        }
+    }
+    out
+}
+
+/// The callers and callees of the function node `i` of `layout` is, from
+/// the project's call graph; none when the graph has no function there (a
+/// graph built again since the map was laid out).
+fn call_links(app: &App, layout: &crate::graphlayout::Layout, i: usize) -> Option<NodeLinks> {
+    use std::collections::HashMap;
+    let g = &app.proj.project_calls.graph;
+    let picked = layout.nodes.get(i)?;
+    // The function at the node's file and line: where two are (a closure
+    // on its function's line), the one the node's label names.
+    let here = |id: &usize| {
+        let n = g.node(*id);
+        n.line == picked.line && n.file == picked.file
+    };
+    let id = (0..g.node_count())
+        .filter(here)
+        .max_by_key(|&id| picked.label.contains(g.node(id).name.as_str()))?;
+    let on_map: HashMap<(&std::path::Path, usize), usize> = layout
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(k, n)| ((n.file.as_path(), n.line), k))
+        .collect();
+    // The call graph keys a function as Explain All does.
+    let explained = |j: usize| {
+        g.key_of(j)
+            .map(|(file, name, ordinal)| crate::explain::Node::Function {
+                file,
+                name,
+                ordinal,
+            })
+    };
+    let linked = |&j: &usize| -> Linked {
+        let n = g.node(j);
+        let node = on_map.get(&(n.file.as_path(), n.line)).copied();
+        Linked {
+            // As the map names it, where it does.
+            name: node.map_or_else(|| n.name.clone(), |k| layout.nodes[k].label.clone()),
+            place: format!("{}:{}", rel_of(app, &n.file), n.line),
+            node,
+            file: n.file.clone(),
+            line: n.line,
+            explained: explained(j),
+            takes: None,
+            why: None,
+        }
+    };
+    // A call of itself is no link to another.
+    let others = |ids: &[usize]| ids.iter().filter(|&&j| j != id).map(linked).collect();
+    Some(NodeLinks {
+        from: others(g.callers_of(id)),
+        to: others(g.callees_of(id)),
+        explained: explained(id),
+        ..NodeLinks::default()
+    })
+}
+
+/// The most names a link's row says its import takes: the rest are
+/// counted after them.
+const TAKEN_MOST: usize = 6;
+
+/// The folder `path` is in, from the project's root: none for a file at
+/// the root.
+fn folder_of(app: &App, path: &std::path::Path) -> String {
+    std::path::Path::new(&rel_of(app, path))
+        .parent()
+        .map(|folder| folder.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// One thing an import takes from the file it reaches ([`import_taken`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Taken {
+    /// A name a `use` brings in; a glob's as its module's (`prelude::*`).
+    Name(String),
+    /// A module a `mod` declares.
+    Mod(String),
+    /// A name a `pub use` passes on.
+    Reexport(String),
+}
+
+/// What the import `edge`, written in a file of the language `lang`,
+/// takes from the file `target` it reaches — where its text says: the
+/// last name of a Rust `use` path, a glob's with the module it reads
+/// (`prelude::*`: a star alone under a row read as a stray mark), a
+/// re-export's and a declaration's told apart; the name a Python `from
+/// package import name` reads out of the package's own file. None where
+/// the import names its file and no more — a `use` of the module itself,
+/// and every other language's, whose specifier is the way to the file:
+/// the row says that already.
+pub(crate) fn import_taken(
+    lang: Option<&str>,
+    edge: &crate::imports::Edge,
+    target: &std::path::Path,
+) -> Option<Taken> {
+    use clew_core::rustscope;
+    fn part(part: Option<&std::ffi::OsStr>) -> &str {
+        part.and_then(|s| s.to_str()).unwrap_or("")
+    }
+    let stem = part(target.file_stem());
+    // A module by its file's name, or its folder's where the file is the
+    // folder's own (`app/mod.rs`, `shop/__init__.py`).
+    let is_module = |name: &str| {
+        name == stem
+            || (matches!(stem, "mod" | "lib" | "main" | "__init__")
+                && name == part(target.parent().and_then(|folder| folder.file_name())))
+    };
+    match lang? {
+        "rust" if edge.kind == crate::imports::EdgeKind::ModDecl => Some(Taken::Mod(
+            rustscope::mod_decl_parts(&edge.specifier).0.to_string(),
+        )),
+        "rust" => {
+            let used = rustscope::RustUse::parse(&edge.specifier);
+            let last = used.path.rsplit("::").next().unwrap_or("");
+            let name = match (used.glob, last.is_empty()) {
+                (true, true) => rustscope::GLOB.to_string(),
+                (true, false) => format!("{last}::{}", rustscope::GLOB),
+                (false, true) => return None,
+                (false, false) => last.to_string(),
+            };
+            if used.reexport {
+                Some(Taken::Reexport(name))
+            } else {
+                (used.glob || !is_module(last)).then_some(Taken::Name(name))
+            }
+        }
+        "python" => {
+            let (_, name) = edge.specifier.split_once(clew_core::imports::PY_NAME_SEP)?;
+            (!name.is_empty() && !is_module(name)).then(|| Taken::Name(name.to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// What an import takes, in a line under its row, as its language
+/// writes it: the modules declared (`mod cart`), the names used, then
+/// the names passed on — `pub use name`, or several in the braces of
+/// one statement (`pub use {a, b}`: "pub use" before each took the
+/// line). The first [`TAKEN_MOST`], and how many more after them where
+/// that is more than one: "+1" took the room of the name it stood for.
+pub(crate) fn taken_said(taken: &[Taken]) -> Option<String> {
+    let more = match taken.len().saturating_sub(TAKEN_MOST) {
+        0 | 1 => 0,
+        more => more,
+    };
+    let shown = &taken[..taken.len() - more];
+    let mut said: Vec<String> = Vec::new();
+    said.extend(shown.iter().filter_map(|taken| match taken {
+        Taken::Mod(name) => Some(format!("mod {name}")),
+        _ => None,
+    }));
+    said.extend(shown.iter().filter_map(|taken| match taken {
+        Taken::Name(name) => Some(name.clone()),
+        _ => None,
+    }));
+    let passed: Vec<&str> = shown
+        .iter()
+        .filter_map(|taken| match taken {
+            Taken::Reexport(name) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    match passed.as_slice() {
+        [] => {}
+        [name] => said.push(format!("pub use {name}")),
+        names => said.push(format!("pub use {{{}}}", names.join(", "))),
+    }
+    if more > 0 {
+        said.push(format!("+{more}"));
+    }
+    (!said.is_empty()).then(|| said.join(", "))
+}
+
+/// How `from` writes its import of `to`: the line of its first statement
+/// of it — of its package's, where it is reached as a file of one (Go,
+/// Java); 0 where no statement names either — and what its statements
+/// take from it ([`taken_said`]), in the order written, each once.
+fn import_written(
+    g: &crate::imports::ImportGraph,
+    from: &std::path::Path,
+    to: &std::path::Path,
+) -> (usize, Option<String>) {
+    use crate::imports::{Edge, Target};
+    let reaches =
+        |edge: &Edge, at: &std::path::Path| matches!(&edge.target, Target::Internal(t) if t == at);
+    let lang = crate::highlight::detect(from);
+    let mut line = None;
+    let mut taken: Vec<Taken> = Vec::new();
+    for edge in g.imports(from).iter().filter(|edge| reaches(edge, to)) {
+        line = Some(line.map_or(edge.line, |first: usize| first.min(edge.line)));
+        if let Some(one) = import_taken(lang, edge, to)
+            && !taken.contains(&one)
+        {
+            taken.push(one);
+        }
+    }
+    let line = line.or_else(|| {
+        let package = to.parent()?;
+        g.imports(from)
+            .iter()
+            .filter(|edge| reaches(edge, package))
+            .map(|edge| edge.line)
+            .min()
+    });
+    (line.unwrap_or(0), taken_said(&taken))
+}
+
+/// The files that import the file node `i` of `layout` is, the files it
+/// imports, and the files it is in a cycle with, from the project's
+/// import graph — every one, drawn on the map or not: a map of a large
+/// project's most linked files (`graphlayout::MAX_LAYOUT_NODES`) said of
+/// a file ninety import that forty-five do, where its list a click away
+/// said ninety. Each by its name and its folder, as that list's rows are:
+/// by the map's label and its path it said its name twice. None for a
+/// node of no file, and for a file the graph has nothing of (a graph
+/// built again since the map was laid out): the map's arrows are what is
+/// known of it then.
+fn import_links(app: &App, layout: &crate::graphlayout::Layout, i: usize) -> Option<NodeLinks> {
+    use std::collections::HashMap;
+    let g = &app.proj.import_graph;
+    let picked = layout
+        .nodes
+        .get(i)
+        .filter(|node| !node.file.as_os_str().is_empty())?;
+    let file = picked.file.as_path();
+    let on_map: HashMap<&std::path::Path, usize> = layout
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(k, node)| (node.file.as_path(), k))
+        .collect();
+    let linked = |other: &std::path::Path, (line, takes): (usize, Option<String>)| Linked {
+        name: other
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        place: folder_of(app, other),
+        node: on_map.get(other).copied(),
+        file: other.to_path_buf(),
+        line,
+        // A file, as Explain All explains it: its reason for an import
+        // is in its entry (`call_why`).
+        explained: Some(crate::explain::Node::File(other.to_path_buf())),
+        takes,
+        why: None,
+    };
+    let links = NodeLinks {
+        // An importer off the map opens at its import of this file.
+        from: g
+            .importers(file)
+            .iter()
+            .filter(|other| other.as_path() != file)
+            .map(|other| linked(other, import_written(g, other, file)))
+            .collect(),
+        to: g
+            .imported_files(file, &g.packages())
+            .iter()
+            .map(|other| linked(other, (0, import_written(g, file, other).1)))
+            .collect(),
+        cycle: app
+            .proj
+            .import_cycles
+            .iter()
+            .find(|cycle| cycle.iter().any(|other| other == file))
+            .map(|cycle| {
+                cycle
+                    .iter()
+                    .filter(|other| other.as_path() != file)
+                    .map(|other| linked(other, (0, None)))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        explained: Some(crate::explain::Node::File(file.to_path_buf())),
+        ..NodeLinks::default()
+    };
+    (!(links.from.is_empty() && links.to.is_empty() && links.cycle.is_empty())).then_some(links)
+}
+
+/// The names in `said` as a line under a row says them: the first
+/// [`TAKEN_MOST`], and how many more after them where that is more than
+/// one, as an import's names are ([`taken_said`]). None of none.
+fn names_said(said: Vec<String>) -> Option<String> {
+    let more = match said.len().saturating_sub(TAKEN_MOST) {
+        0 | 1 => 0,
+        more => more,
+    };
+    let mut shown: Vec<String> = said;
+    shown.truncate(shown.len() - more);
+    if more > 0 {
+        shown.push(format!("+{more}"));
+    }
+    (!shown.is_empty()).then(|| shown.join(", "))
+}
+
+/// What the type node `i` of `layout` is — its kind, and what its doc
+/// comment says of it — and every type it is related to, from the
+/// project's type graph, drawn on the map or not: a map of a large
+/// project's most related types (`graphlayout::MAX_LAYOUT_NODES`) said of
+/// a type that uses seventy-nine that it uses twenty-four. Its subtypes
+/// and bases apart from what uses it and what it uses ([`Kin`]): the two
+/// were one list, an implemented trait among the fields' types. Each by
+/// its name and its file's — its path and line said the name's place
+/// twice over, and took the row — and, under a type used, what it is
+/// used for, where Explain All has said (`call_why`); until then the
+/// members that name it (`customer, total()`): its own under what it
+/// uses, the other type's under what uses it. One off the map opens where it is
+/// declared — one that uses the picked type, at the first member that
+/// names it. None for a node the graph has no type at (a graph built
+/// again since the map was laid out): the map's arrows are what is known
+/// of it then.
+fn type_links(app: &App, layout: &crate::graphlayout::Layout, i: usize) -> Option<NodeLinks> {
+    use crate::typegraph::{Related, Relation, TypeNode};
+    use std::collections::HashMap;
+    let g = &app.proj.type_graph;
+    let picked = layout.nodes.get(i)?;
+    let id = g.at(&picked.file, picked.line, &picked.label)?;
+    let here = &g.nodes[id];
+    let on_map: HashMap<(&std::path::Path, usize), usize> = layout
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(k, node)| ((node.file.as_path(), node.line), k))
+        .collect();
+    let explained = |t: &TypeNode| crate::explain::Node::Type {
+        file: t.file.clone(),
+        name: t.name.clone(),
+        ordinal: t.ordinal,
+    };
+    // `related`, a type at the other end of an edge that starts at `user`.
+    let linked = |related: &Related, user: &TypeNode, opens_at_use: bool| -> Linked {
+        let other = &g.nodes[related.other];
+        let members = || {
+            related
+                .through
+                .iter()
+                .filter_map(|&m| user.members.get(m as usize))
+        };
+        Linked {
+            name: other.name.clone(),
+            place: other
+                .file
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            node: on_map.get(&(other.file.as_path(), other.line)).copied(),
+            file: other.file.clone(),
+            line: members()
+                .next()
+                .filter(|_| opens_at_use)
+                .map_or(other.line, |member| member.line),
+            // A type, as Explain All explains it: its reason for a use is
+            // in the entry of the type that uses (`call_why`).
+            explained: Some(explained(other)),
+            // An inherited type is named by the declaration, which the
+            // list's heading says.
+            takes: (related.relation == Relation::Uses)
+                .then(|| names_said(members().map(|member| member.said()).collect()))
+                .flatten(),
+            why: None,
+        }
+    };
+    let mut links = NodeLinks {
+        kind: Some(here.kind.clone()),
+        doc: here.about(),
+        explained: Some(explained(here)),
+        ..NodeLinks::default()
+    };
+    let mut kin: std::collections::BTreeMap<Kin, Vec<Linked>> = Default::default();
+    for related in g.led_from(id) {
+        let other = &g.nodes[related.other];
+        let row = linked(&related, other, true);
+        match related.relation {
+            Relation::Inherits => kin
+                .entry(Kin::of(&other.kind, &here.kind, false))
+                .or_default()
+                .push(row),
+            Relation::Uses => links.from.push(row),
+        }
+    }
+    for related in g.leads_to(id) {
+        let other = &g.nodes[related.other];
+        let row = linked(&related, here, false);
+        match related.relation {
+            Relation::Inherits => kin
+                .entry(Kin::of(&here.kind, &other.kind, true))
+                .or_default()
+                .push(row),
+            Relation::Uses => links.to.push(row),
+        }
+    }
+    links.kin = kin.into_iter().collect();
+    Some(links)
+}
+
+/// The most lines of a node's detail its panel says.
+const MAP_SAID_MOST: usize = 6;
+
+/// What the node `i` of a project graph's map is linked with: the graph's
+/// own arrows to and from it — every one, to a node the map draws or not.
+/// A map of a part of a large graph (`project_map_layout`) said of a
+/// module with thirty arrows that nothing led from it: the nodes at their
+/// ends were not drawn. One row for each node at an arrow's other end,
+/// with what the arrows between the two say under it (`impl`, `handled
+/// by`) — the one thing a line on the map cannot. With them what kind of
+/// node it is, what the graph says of it, and what it is to Explain All,
+/// where it is something that explains ([`map_explained`]): nothing is
+/// asked of a model for it. None for a node the graph no longer has at
+/// its place (read again since the map was laid out): the map's arrows
+/// are what is known of it then.
+fn map_links(app: &App, layout: &crate::graphlayout::Layout, i: usize) -> Option<NodeLinks> {
+    use std::collections::{BTreeMap, HashMap};
+    let map = app.proj.maps.get(app.selected_map_index()?)?;
+    let id = *layout.origin.get(i)?;
+    let (here, picked) = (map.nodes.get(id)?, layout.nodes.get(i)?);
+    let root = app
+        .proj
+        .project
+        .as_ref()
+        .map(|p| p.root.clone())
+        .unwrap_or_default();
+    let abs = |n: &clew_protocol::MapNode| match n.file.is_empty() {
+        true => std::path::PathBuf::new(),
+        false => root.join(&n.file),
+    };
+    // The node at its place, under its name: the map's label for one of
+    // two of a name is its name and what tells it from the other.
+    if !picked.label.contains(here.label.as_str()) || abs(here) != picked.file {
+        return None;
+    }
+    let drawn: HashMap<usize, usize> = layout
+        .origin
+        .iter()
+        .enumerate()
+        .map(|(k, &at)| (at, k))
+        .collect();
+    let functions = functions_at(app);
+    let explained = map_explained(app, &functions, &abs(here), here.line, &here.label);
+    // Why an arrow is there — one of `words`, from the node labelled
+    // `from` to the one labelled `to`: the reason Explain All wrote for
+    // it, kept in the entry of what it starts at (`owner`), as plain
+    // words. None where it wrote none.
+    let why = |owner: Option<&crate::explain::Node>, from: &str, words: &[&str], to: &str| {
+        let cached = app.proj.explain.cache.get(owner?)?;
+        if crate::explain::is_error_summary(&cached.summary) || cached.calls.is_empty() {
+            return None;
+        }
+        let why = words
+            .iter()
+            .find_map(|word| cached.why_linked(&map.id, from, word, to))?
+            .replace('`', "");
+        let why = why.trim();
+        (!why.is_empty()).then(|| why.to_string())
+    };
+    // What the arrows between it and each other node say, by that node.
+    type Said<'a> = BTreeMap<usize, Vec<&'a str>>;
+    let (mut from, mut to) = (Said::new(), Said::new());
+    for e in &map.edges {
+        // An arrow from a node to itself is no link to another.
+        if e.from == e.to || e.from >= map.nodes.len() || e.to >= map.nodes.len() {
+            continue;
+        }
+        let words = if e.to == id {
+            from.entry(e.from).or_default()
+        } else if e.from == id {
+            to.entry(e.to).or_default()
+        } else {
+            continue;
+        };
+        if !e.label.is_empty() && !words.contains(&e.label.as_str()) {
+            words.push(&e.label);
+        }
+    }
+    let linked = |leads_here: bool, (&other, words): (&usize, &Vec<&str>)| {
+        let n = &map.nodes[other];
+        let said: Vec<String> = words.iter().map(|word| map_text(word)).collect();
+        let there = map_explained(app, &functions, &abs(n), n.line, &n.label);
+        // The arrow's reason is of the node it starts at: the other
+        // one's, where it leads here.
+        let why = match leads_here {
+            true => why(there.as_ref(), &n.label, words, &here.label),
+            false => why(explained.as_ref(), &here.label, words, &n.label),
+        };
+        Linked {
+            name: n.label.clone(),
+            place: match n.file.is_empty() {
+                true => String::new(),
+                false => format!("{}:{}", n.file, n.line.max(1)),
+            },
+            node: drawn.get(&other).copied(),
+            file: abs(n),
+            line: n.line.max(1),
+            // What it is to Explain All, where it is something that
+            // explains: its row says what it has written of it
+            // ([`map_row_said`]).
+            explained: there,
+            takes: (!said.is_empty()).then(|| said.join(", ")),
+            why,
+        }
+    };
+    // What its graph says of it — but a line on an arrow of its own
+    // (`impl for Depot at …`: what the arrow says, and the node at its
+    // other end), which that node's row says.
+    let names: Vec<&str> = from
+        .keys()
+        .chain(to.keys())
+        .map(|&other| map.nodes[other].label.as_str())
+        .collect();
+    let words: Vec<&str> = from
+        .values()
+        .chain(to.values())
+        .flatten()
+        .copied()
+        .collect();
+    let of_a_link = |line: &str| {
+        words.iter().any(|word| {
+            line.strip_prefix(word)
+                .is_some_and(|rest| rest.starts_with(' '))
+        }) && line
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|name| names.contains(&name))
+    };
+    let lines: Vec<&str> = here
+        .detail
+        .lines()
+        .filter(|line| !of_a_link(line))
+        .collect();
+    let mut said: Vec<String> = lines
+        .iter()
+        .take(MAP_SAID_MOST)
+        .map(|line| map_text(line))
+        .collect();
+    if lines.len() > MAP_SAID_MOST {
+        said.push("…".into());
+    }
+    Some(NodeLinks {
+        from: from.iter().map(|at| linked(true, at)).collect(),
+        to: to.iter().map(|at| linked(false, at)).collect(),
+        name: Some(here.label.clone()),
+        kind: Some(map_kind_label(&here.kind).to_string()).filter(|kind| !kind.is_empty()),
+        explained,
+        said: (!said.is_empty()).then(|| said.join("\n")),
+        ..NodeLinks::default()
+    })
+}
+
+/// What a project graph's node at `line` of `file` is to Explain All,
+/// where it is something that explains: the type declared there, or the
+/// function, where the node's `label` names it — a trait of the trait
+/// graph, a route's handler — or its file, for a node that is its file (a
+/// module, at its top). What it has written of that is said in the node's
+/// panel; none is asked for.
+fn map_explained(
+    app: &App,
+    functions: &FunctionsAt<'_>,
+    file: &std::path::Path,
+    line: usize,
+    label: &str,
+) -> Option<crate::explain::Node> {
+    use crate::explain::Node;
+    if file.as_os_str().is_empty() {
+        return None;
+    }
+    let types = &app.proj.type_graph;
+    let named = types
+        .at(file, line, label)
+        .map(|id| &types.nodes[id])
+        .filter(|t| label.contains(t.name.as_str()));
+    if let Some(t) = named {
+        return Some(Node::Type {
+            file: t.file.clone(),
+            name: t.name.clone(),
+            ordinal: t.ordinal,
+        });
+    }
+    let calls = &app.proj.project_calls.graph;
+    let function = functions
+        .get(&(file, line))
+        .into_iter()
+        .flatten()
+        .copied()
+        .find(|&id| label.contains(calls.node(id).name.as_str()));
+    if let Some((file, name, ordinal)) = function.and_then(|id| calls.key_of(id)) {
+        return Some(Node::Function {
+            file,
+            name,
+            ordinal,
+        });
+    }
+    (line <= 1).then(|| Node::File(file.to_path_buf()))
+}
+
+/// The call graph's functions by where each is declared: what a project
+/// graph's node is looked for in ([`map_explained`]) — once for a panel of
+/// three hundred rows, not once a row through every function.
+type FunctionsAt<'a> = std::collections::HashMap<(&'a std::path::Path, usize), Vec<usize>>;
+
+fn functions_at(app: &App) -> FunctionsAt<'_> {
+    let calls = &app.proj.project_calls.graph;
+    let mut at = FunctionsAt::new();
+    for id in 0..calls.node_count() {
+        let n = calls.node(id);
+        at.entry((n.file.as_path(), n.line)).or_default().push(id);
+    }
+    at
+}
+
+/// The most a row of a project graph's node panel says of what its node
+/// is, in characters: a sentence.
+const MAP_ROW_ABOUT_MAX: usize = 140;
+
+/// What a row of a project graph's node panel says under its name: why
+/// the arrow between its node and the picked one is there, where Explain
+/// All wrote that ([`Linked::why`]) — as a Call Graph's row says why the
+/// call is made — and else what its node is: the first sentence of what
+/// Explain All wrote of it, where it has. Three rows that said `derive`
+/// beside `Debug`, `Serialize` and `Deserialize` said nothing under them:
+/// none is code of the project's. Under forty rows that each said `impl`,
+/// the list named what
+/// implements a trait and said of none what it is. What the arrows between
+/// it and the picked node say (`impl`) is beside its name ([`linked_row`]):
+/// the two were one line, a mark between them, and read as one sentence.
+fn map_row_said(app: &App, linked: &Linked) -> Option<String> {
+    if linked.why.is_some() {
+        return linked.why.clone();
+    }
+    linked
+        .explained
+        .as_ref()
+        .and_then(|node| app.proj.explain.cache.get(node))
+        .filter(|cached| !crate::explain::is_error_summary(&cached.summary))
+        .and_then(|cached| {
+            crate::architecture::first_sentence(
+                &crate::app::shown_summary(cached),
+                MAP_ROW_ABOUT_MAX,
+            )
+        })
+}
+
+/// What the two lists of a picked node's panel are headed, on the map
+/// `kind`: what leads to it, then what it leads to.
+fn link_heads(kind: crate::Overlay) -> (&'static str, &'static str) {
+    match kind {
+        crate::Overlay::ProjectCalls => (tr!("Called by"), tr!("Calls")),
+        crate::Overlay::ProjectImports => (tr!("Imported by"), tr!("Imports")),
+        crate::Overlay::ProjectTypes => (tr!("Used by"), tr!("Uses")),
+        crate::Overlay::ProjectMaps => (tr!("Linked from"), tr!("Links to")),
+    }
+}
+
+/// The picked node in a panel beside the map, set as the Architecture's
+/// panel is of the box pointed at — its frame, its head, its sections and
+/// rows are that panel's own (`archpage`): the node's dot and name, what
+/// language it is in and where it is as labels, then what it is linked
+/// with, each a row that picks it in turn, so the graph is walked from
+/// here (the camera goes to each: `App::update`'s `GraphMsg::Picked`),
+/// and the way into its code. One the map does not draw opens where it
+/// is. On a dense map a node's lines are not to be followed by eye, and
+/// the row over the map said only what the node's label did. None for a
+/// pick the map no longer has.
+pub(crate) fn node_panel<'a>(
+    app: &'a App,
+    overlay: crate::Overlay,
+    pick: &'a crate::app::model::GraphPick,
+) -> Option<Element<'a, Message>> {
+    use super::archpage as panel;
+    let layout = app
+        .proj
+        .graph_layout
+        .as_ref()
+        .filter(|_| app.proj.graph_layout_for == Some(overlay))?;
+    layout
+        .nodes
+        .get(pick.node)
+        .filter(|n| n.label == pick.label && n.file == pick.file)?;
+    let links = app.proj.view_memo.node_links.get_or(
+        (
+            app.proj.graph_layout_rev,
+            app.proj.project_calls.graph_rev,
+            app.proj.import_graph_rev,
+            app.proj.type_graph_key,
+            pick.node,
+        ),
+        || node_links(app, overlay, layout, pick.node),
+    );
+    // Its dot the node's own on the map; its language, and where it is —
+    // a path cut at its start: its file and line are what tell it apart.
+    let defined = !pick.file.as_os_str().is_empty();
+    let language = crate::highlight::detect(&pick.file).filter(|_| defined);
+    let mut facts: Vec<panel::Fact> = Vec::new();
+    // What kind of type it is first, in its code's own word: a struct and
+    // the trait it implements were two dots of one colour.
+    if let Some(kind) = &links.kind {
+        facts.push((kind.clone(), None));
+    }
+    if let Some(name) = language.and_then(clew_core::highlight::lang_name) {
+        facts.push((name.to_string(), None));
+    }
+    let place = pick_place(app, overlay, pick);
+    if !place.is_empty() {
+        let room = NODE_PANEL_TEXT_W - 2.0 * 6.0;
+        facts.push((
+            super::steady::elide_start(&place, ts::CAPTION, crate::fonts::UI, room),
+            None,
+        ));
+    }
+    // Its name as the map and the rows under it set one, in the title's
+    // weight; one too long for the line breaks at its seams.
+    let title_room = NODE_PANEL_TEXT_W
+        - NODE_STEPS_W
+        - panel::PANEL_ACTION_GAP
+        - (panel::PANEL_DOT + panel::PANEL_DOT_GAP);
+    let name = links.name.as_deref().unwrap_or(pick.label.as_str());
+    let fits = super::steady::width_of(name, ts::SUBTITLE, crate::fonts::UI_SEMIBOLD) <= title_room;
+    let title = if fits {
+        name.to_string()
+    } else {
+        breakable(name)
+    };
+    // Back and Forward along the nodes picked, at the title's right: both
+    // there from the first node, the one with nowhere to go faded as any
+    // control that can do nothing now is (`toolbar::DISABLED_OPACITY`),
+    // and not pressed. Set in a dimmer grey it was a shade off the one
+    // that works, and read as working; left out, the other stood alone at
+    // the head, a mark with nothing beside it, and came and went under
+    // the pointer. Coming with the second node, they took their room
+    // from the name beside them.
+    let step = |mark: Glyph, name: &'static str, able: bool, action: crate::keymap::Action| {
+        let message = match action {
+            crate::keymap::Action::GoBack => crate::ReadingMsg::GoBack,
+            _ => crate::ReadingMsg::GoForward,
+        };
+        let icon = if able {
+            glyph::icon(mark, theme::fg_muted(), NODE_STEP_ICON)
+        } else {
+            glyph::icon_faded(
+                mark,
+                theme::fg_muted(),
+                NODE_STEP_ICON,
+                super::toolbar::DISABLED_OPACITY,
+            )
+        };
+        chrome_tip(
+            button(icon)
+                .style(theme::toolbar_button)
+                .padding(NODE_STEP_PAD)
+                .on_press_maybe(able.then(|| super::heard::said(name, Message::Reading(message)))),
+            name,
+            Some(app.keymap.chord(action).caps()),
+        )
+    };
+    let steps = row![
+        step(
+            Glyph::ChevronLeft,
+            tr!("Back"),
+            app.can_go_back(),
+            crate::keymap::Action::GoBack,
+        ),
+        step(
+            Glyph::ChevronRight,
+            tr!("Forward"),
+            app.can_go_forward(),
+            crate::keymap::Action::GoForward,
+        ),
+    ]
+    .spacing(NODE_STEP_GAP);
+    // Its dot the node's own on the map, a node defined in no file's too:
+    // the map draws one for it.
+    let head = panel::panel_head(
+        Some(lang_dot_color(language)),
+        title,
+        false,
+        facts,
+        Some(steps.into()),
+    );
+    let mut col = column![head].spacing(18);
+    // What it does, where Explain All has said — until then what a
+    // type's own doc comment says it is: nothing in its place where
+    // neither has.
+    if let Some(about) = node_about(app, &links).or_else(|| links.doc.clone()) {
+        col = col.push(panel::panel_about(about));
+    }
+    // What its graph says of it, a fact a line, quieter than what it does.
+    if let Some(said) = &links.said {
+        col = col.push(panel::inset(
+            text(said.clone())
+                .size(ts::SMALL)
+                .line_height(1.4)
+                .color(theme::fg_muted()),
+        ));
+    }
+    let (from, to) = link_heads(overlay);
+    // The files it is in an import cycle with first, under the mark its
+    // node has on the map: what the ring round it is, said where the
+    // reader looks for what the node is. Then a type's subtypes and its
+    // bases; then what leads to it, and what it leads to.
+    let mut lists: Vec<(&str, &Vec<Linked>, Option<bool>, bool)> =
+        vec![(tr!("In a cycle with"), &links.cycle, None, true)];
+    lists.extend(
+        links
+            .kin
+            .iter()
+            .map(|(kin, list)| (kin.heading(), list, None, false)),
+    );
+    lists.extend([
+        (from, &links.from, Some(true), false),
+        (to, &links.to, Some(false), false),
+    ]);
+    for (words, list, calls_it, ringed) in lists {
+        // A list of none is not headed: "Calls 0" said what its absence does.
+        if list.is_empty() {
+            continue;
+        }
+        let mut rows: Vec<Element<'a, Message>> = list
+            .iter()
+            .take(NODE_LINKS_MOST)
+            .map(|linked| {
+                // Why the one calls or imports the other: the reason of
+                // the caller, or of the importing file, on either list —
+                // and, of an import nothing has explained, what it takes.
+                let (here, there) = (links.explained.as_ref(), linked.explained.as_ref());
+                if overlay == crate::Overlay::ProjectMaps {
+                    // Of a project graph's node, what its arrow says
+                    // beside its name, and what it is under it.
+                    let how = linked.takes.clone();
+                    return linked_row(layout, overlay, linked, how, map_row_said(app, linked));
+                }
+                let why = calls_it
+                    .and_then(|calls_it| match calls_it {
+                        true => call_why(app, there, here),
+                        false => call_why(app, here, there),
+                    })
+                    .or_else(|| linked.takes.clone());
+                linked_row(layout, overlay, linked, None, why)
+            })
+            .collect();
+        if list.len() > NODE_LINKS_MOST {
+            rows.push(panel::panel_link(
+                text(tr!("… and {n} more", n = list.len() - NODE_LINKS_MOST))
+                    .size(ts::SMALL)
+                    .color(theme::dim()),
+                None,
+            ));
+        }
+        // How many, at the heading's end, over the rows' own right column.
+        let heading = row![panel::panel_heading(words)]
+            .push(ringed.then(cycle_mark))
+            .spacing(CYCLE_MARK_GAP)
+            .align_y(iced::Center);
+        let heading = row![
+            heading,
+            space().width(Fill),
+            text(super::docs_stats::fmt_thousands(list.len()))
+                .size(ts::CAPTION)
+                .color(theme::dim()),
+        ]
+        .align_y(iced::Center);
+        col = col.push(column![panel::inset(heading), panel::rows(rows)].spacing(4));
+    }
+    // The way into its code under what scrolls, where it stays from one
+    // node to the next.
+    // A node defined in no file keeps it, faded and unpressed: gone, the
+    // panel's foot came and went from one node to the next.
+    let open = panel::inset(panel::panel_way(
+        tr!("Open code"),
+        pick.open.as_deref().cloned(),
+    ));
+    // Keyed by its node: the next node's panel starts at its top, not
+    // where the last one's long list was scrolled to.
+    let framed = panel::panel_frame(col, Some(open), true)
+        .width(NODE_PANEL_COVER)
+        .height(Fill);
+    Some(
+        iced::widget::keyed::Column::with_children([(pick.node, framed.into())])
+            .width(NODE_PANEL_COVER)
+            .height(Fill)
+            .into(),
+    )
+}
+
+/// One of a picked node's links, a row of its panel as a box is one of
+/// the Architecture's: its dot — its node's on the map — its name, and at
+/// the row's end where it is, where the row has room to say it (a path
+/// cut at its start). On the map it is picked in turn; off it (paler) it
+/// opens where it is. Under its name `why`: what the call between it and
+/// the picked function is for, where Explain All has said — quieter than
+/// the name, under where the name starts, in as many lines as it takes.
+/// `how` is what a project graph's arrow says of the link (`impl`): a word
+/// beside the name, as a list's row says a node's kind — on a line of its
+/// own under the name where the name leaves it no room.
+fn linked_row<'a>(
+    layout: &crate::graphlayout::Layout,
+    kind: crate::Overlay,
+    linked: &Linked,
+    how: Option<String>,
+    why: Option<String>,
+) -> Element<'a, Message> {
+    let on_press = match linked.node {
+        // The camera goes with it: it may be anywhere on the map.
+        Some(k) => node_pick(layout, kind, k).map(|pick| Message::Graph(GraphMsg::GoTo(pick))),
+        None => (!linked.file.as_os_str().is_empty()).then(|| match linked.line {
+            0 => Message::Graph(GraphMsg::OverlayOpenImports(linked.file.clone())),
+            line => Message::Graph(GraphMsg::OverlayOpenAt {
+                abs: linked.file.clone(),
+                line,
+            }),
+        }),
+    };
+    let drawn = linked.node.is_some();
+    let dot = lang_dot_color(crate::highlight::detect(&linked.file));
+    // The name whole while it can be: the place has what it leaves.
+    let room = NODE_PANEL_TEXT_W - LINKED_DOT - LINKED_GAP;
+    let name = super::steady::elide_end(&linked.name, ts::BASE, crate::fonts::UI, room);
+    let after_name = room - super::steady::width_of(&name, ts::BASE, crate::fonts::UI);
+    // What the arrow says, whole beside the name or whole under it: cut,
+    // `handled b…` said less than nothing.
+    let how_w = how
+        .as_deref()
+        .map(|how| super::steady::width_of(how, ts::SMALL, crate::fonts::UI));
+    let beside = how_w.is_some_and(|w| w + LINKED_GAP <= after_name);
+    let said = |how: String| {
+        text(how)
+            .size(ts::SMALL)
+            .color(theme::dim())
+            .wrapping(Wrapping::None)
+    };
+    let (how_beside, how_under) = match how {
+        Some(how) if beside => (Some(said(how)), None),
+        how => (None, how),
+    };
+    // What the place has: the row less the name and what stands beside
+    // it, and the gap either side of what pushes the place to the row's
+    // end.
+    let left =
+        after_name - how_w.filter(|_| beside).map_or(0.0, |w| w + LINKED_GAP) - 2.0 * LINKED_GAP;
+    // Whole, or from a folder on: cut inside its file's name
+    // ("…sts.rs:67") a place says nowhere.
+    let place = Some(&linked.place)
+        .filter(|place| left >= LINKED_PLACE_MIN_W && !place.is_empty())
+        .map(|place| super::steady::elide_start(place, ts::SMALL, crate::fonts::UI, left))
+        .filter(|cut| *cut == linked.place || cut.starts_with("…/"))
+        .map(|cut| {
+            text(cut)
+                .size(ts::SMALL)
+                .color(theme::dim())
+                .wrapping(Wrapping::None)
+        });
+    let line = row![
+        super::archpage::role_dot(
+            if drawn {
+                dot
+            } else {
+                theme::with_alpha(dot, 0.35)
+            },
+            LINKED_DOT
+        ),
+        text(name)
+            .size(ts::BASE)
+            .color(if drawn {
+                theme::fg()
+            } else {
+                theme::fg_muted()
+            })
+            .wrapping(Wrapping::None),
+    ]
+    .push(how_beside)
+    .push(space().width(Fill))
+    .push(place)
+    .spacing(LINKED_GAP)
+    .align_y(iced::Center);
+    let under = |words: iced::widget::Text<'a>| {
+        container(words).padding(iced::Padding {
+            left: LINKED_DOT + LINKED_GAP,
+            ..iced::Padding::ZERO
+        })
+    };
+    let how_under = how_under.map(|how| under(said(how)));
+    let why = why.map(|why| {
+        under(
+            text(why)
+                .size(ts::SMALL)
+                .line_height(1.4)
+                .color(theme::fg_muted()),
+        )
+    });
+    super::archpage::panel_link(
+        column![line]
+            .push(how_under)
+            .push(why)
+            .spacing(LINKED_WHY_GAP),
+        on_press.map(|m| (linked.name.clone(), m)),
+    )
+}
+
+/// How wide the mark of an import cycle is beside words, and the room
+/// between it and them.
+const CYCLE_MARK: f32 = 8.0;
+const CYCLE_MARK_GAP: f32 = 6.0;
+
+/// The mark of an import cycle beside words: the ring the map draws round
+/// each file of one ([`CYCLE_RING`]), in the map's colour for it — the
+/// one thing of a cycle's row or heading that is not said in grey.
+pub(crate) fn cycle_mark<'a>() -> Element<'a, Message> {
+    container(space().width(CYCLE_MARK).height(CYCLE_MARK))
+        .style(|_| iced::widget::container::Style {
+            border: iced::Border {
+                color: theme::with_alpha(theme::warning(), 0.75),
+                width: 1.5,
+                radius: (CYCLE_MARK / 2.0).into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// The turn of every map kept in `tree`, each set to `set` first where
+/// one is given: how a test marks a map and finds it again after the view
+/// around it has changed — a map that began again has its first turn.
+#[cfg(test)]
+pub(crate) fn map_turns(tree: &mut iced::advanced::widget::Tree, set: Option<f32>) -> Vec<f32> {
+    use iced::advanced::widget::tree;
+    fn walk(tree: &mut tree::Tree, set: Option<f32>, out: &mut Vec<f32>) {
+        if let tree::State::Some(state) = &mut tree.state
+            && let Some(st) = state.downcast_mut::<GraphState>()
+        {
+            if let Some(yaw) = set {
+                st.yaw = yaw;
+            }
+            out.push(st.yaw);
+        }
+        for child in &mut tree.children {
+            walk(child, set, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(tree, set, &mut out);
+    out
+}
+
+/// How far each map in `tree` was moved by hand in 3D (Alt+drag).
+#[cfg(test)]
+pub(crate) fn map_moves(tree: &iced::advanced::widget::Tree) -> Vec<iced::Vector> {
+    use iced::advanced::widget::tree;
+    fn walk(tree: &tree::Tree, out: &mut Vec<iced::Vector>) {
+        if let tree::State::Some(state) = &tree.state
+            && let Some(st) = state.downcast_ref::<GraphState>()
+        {
+            out.push(st.pan_3d);
+        }
+        for child in &tree.children {
+            walk(child, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(tree, &mut out);
+    out
+}
+
+/// What the Call Graph's map draws, in the words of the two chips beside
+/// its title ([`count_chips`]): its functions — of how many, where the
+/// project has more than a map holds — and the calls between them.
+pub(crate) struct CallsDrawn {
+    pub functions: String,
+    pub calls: String,
+    /// The map holds a part of the project's functions: its largest call
+    /// trees (`App::calls_graph_layout`).
+    pub partial: bool,
+}
+
+/// What the Call Graph's map draws, for its title to say. None while the
+/// map draws nothing: its hint says why.
+pub(crate) fn calls_drawn(app: &App) -> Option<CallsDrawn> {
+    let calls = crate::Overlay::ProjectCalls;
+    if app.proj.overlay != Some(calls) || app.proj.graph_layout_for != Some(calls) {
+        return None;
+    }
+    let layout = app.proj.graph_layout.as_ref()?;
+    if layout.nodes.is_empty() {
+        return None;
+    }
+    let partial = layout.total > layout.nodes.len();
+    Some(CallsDrawn {
+        functions: if partial {
+            tr!(
+                "{shown} of {total} functions",
+                shown = layout.nodes.len(),
+                total = super::docs_stats::fmt_thousands(layout.total)
+            )
+            .to_string()
+        } else {
+            trn!("1 function", "{n} functions", layout.nodes.len())
+        },
+        calls: trn!("1 call edge", "{n} call edges", layout.edges.len()),
+        partial,
+    })
+}
+
+/// Whether the list of the graph `overlay` has the map's search, its rows
+/// what it finds: every graph's — the Call Graph's (`project_calls_body`),
+/// the Import Graph's (`project_imports_body`), the Type Graph's
+/// (`project_types_body`) and a project graph's (`project_maps_body`),
+/// whose lists name a part of a project's hundreds. A graph added says
+/// here whether its list is one of them.
+pub(crate) fn list_is_searched(overlay: crate::Overlay) -> bool {
+    match overlay {
+        crate::Overlay::ProjectCalls
+        | crate::Overlay::ProjectImports
+        | crate::Overlay::ProjectTypes
+        | crate::Overlay::ProjectMaps => true,
+    }
+}
+
+/// `n` files, imports and cycles in words, a large count's thousands set
+/// apart ("1,789 imports").
+fn files_said(n: usize) -> String {
+    if n < 1000 {
+        trn!("1 file", "{n} files", n)
+    } else {
+        tr!("{n} files", n = super::docs_stats::fmt_thousands(n)).to_string()
+    }
+}
+
+fn imports_said(n: usize) -> String {
+    if n < 1000 {
+        trn!("1 import", "{n} imports", n)
+    } else {
+        tr!("{n} imports", n = super::docs_stats::fmt_thousands(n)).to_string()
+    }
+}
+
+/// `n` types, relations and inheritance links in words, as [`files_said`]
+/// says a count: "2077 types" stood beside a list whose every other count
+/// set its thousands apart.
+fn types_said(n: usize) -> String {
+    if n < 1000 {
+        trn!("1 type", "{n} types", n)
+    } else {
+        tr!("{n} types", n = super::docs_stats::fmt_thousands(n)).to_string()
+    }
+}
+
+fn relations_said(n: usize) -> String {
+    if n < 1000 {
+        trn!("1 relation", "{n} relations", n)
+    } else {
+        tr!("{n} relations", n = super::docs_stats::fmt_thousands(n)).to_string()
+    }
+}
+
+fn inherited_said(n: usize) -> String {
+    if n < 1000 {
+        trn!("{n} inheritance link", "{n} inheritance links", n)
+    } else {
+        tr!(
+            "{n} inheritance links",
+            n = super::docs_stats::fmt_thousands(n)
+        )
+        .to_string()
+    }
+}
+
+/// What the Type Graph's map draws, in the chips beside its title, as the
+/// Import Graph's are ([`imports_drawn`]): its types — of how many, where
+/// the project has more than a map holds, which are told under the pointer
+/// — the relations between them, and how many of those are inheritance.
+/// None while the map draws nothing: its hint says why. The map had no
+/// count: nothing said that it drew 160 of a project's 2,077 types.
+pub(crate) fn types_drawn(app: &App) -> Option<Vec<Count>> {
+    let types = crate::Overlay::ProjectTypes;
+    if app.proj.overlay != Some(types) || app.proj.graph_layout_for != Some(types) {
+        return None;
+    }
+    let layout = app.proj.graph_layout.as_ref()?;
+    if layout.nodes.is_empty() {
+        return None;
+    }
+    let g = &app.proj.type_graph;
+    let total = g.node_count().max(layout.total);
+    let partial = total > layout.nodes.len();
+    // An edge of the graph between two types the map has nodes for.
+    let inherited = app
+        .proj
+        .view_memo
+        .types_inherited
+        .get_or(app.proj.graph_layout_rev, || {
+            let drawn: std::collections::HashSet<(&std::path::Path, usize)> = layout
+                .nodes
+                .iter()
+                .map(|node| (node.file.as_path(), node.line))
+                .collect();
+            let on_map = |id: usize| {
+                let t = &g.nodes[id];
+                drawn.contains(&(t.file.as_path(), t.line))
+            };
+            g.edges
+                .iter()
+                .filter(|&&(a, b, relation)| {
+                    relation == crate::typegraph::Relation::Inherits && on_map(a) && on_map(b)
+                })
+                .count()
+        });
+    Some(vec![
+        Count {
+            words: if partial {
+                tr!(
+                    "{shown} of {total} types",
+                    shown = layout.nodes.len(),
+                    total = super::docs_stats::fmt_thousands(total)
+                )
+                .to_string()
+            } else {
+                types_said(layout.nodes.len())
+            },
+            tip: partial.then(|| tr!("The types with the most relations to and from them")),
+        },
+        Count::of(relations_said(layout.edges.len())),
+        Count::of(inherited_said(*inherited)),
+    ])
+}
+
+/// `n` nodes and arrows of a project graph in words, as [`files_said`]
+/// says a count.
+fn nodes_said(n: usize) -> String {
+    if n < 1000 {
+        trn!("1 node", "{n} nodes", n)
+    } else {
+        tr!("{n} nodes", n = super::docs_stats::fmt_thousands(n)).to_string()
+    }
+}
+
+fn arrows_said(n: usize) -> String {
+    if n < 1000 {
+        trn!("1 arrow", "{n} arrows", n)
+    } else {
+        tr!("{n} arrows", n = super::docs_stats::fmt_thousands(n)).to_string()
+    }
+}
+
+/// What a project graph's map draws, in the chips beside its title, as the
+/// other graphs' are ([`imports_drawn`]): its nodes — of how many, where
+/// the graph has more than a map holds, which are told under the pointer —
+/// and the arrows between them. A schema's cards are every table: what
+/// its list holds. None while the map draws nothing: its hint says why.
+/// The map had no count: nothing said that it drew 160 of a graph's 626
+/// nodes.
+pub(crate) fn maps_drawn(app: &App) -> Option<Vec<Count>> {
+    let maps = crate::Overlay::ProjectMaps;
+    if app.proj.overlay != Some(maps) {
+        return None;
+    }
+    let map = app.proj.maps.get(app.selected_map_index()?)?;
+    let whole = || listed(app, maps).map(|said| said.into_iter().map(Count::of).collect());
+    if map.nodes.is_empty() {
+        return None;
+    }
+    if super::schema::is_tables(map) {
+        return whole();
+    }
+    let layout = app
+        .proj
+        .graph_layout
+        .as_ref()
+        .filter(|_| app.proj.graph_layout_for == Some(maps))?;
+    if layout.nodes.is_empty() {
+        return None;
+    }
+    // The map of the graph picked before, until this one's is laid out:
+    // the graph's own counts are said over it.
+    if layout.total != map.nodes.len() || layout.origin.len() != layout.nodes.len() {
+        return whole();
+    }
+    let partial = layout.total > layout.nodes.len();
+    Some(vec![
+        Count {
+            words: if partial {
+                tr!(
+                    "{shown} of {total} nodes",
+                    shown = layout.nodes.len(),
+                    total = super::docs_stats::fmt_thousands(layout.total)
+                )
+                .to_string()
+            } else {
+                nodes_said(layout.nodes.len())
+            },
+            tip: partial
+                .then(|| tr!("The nodes with the most arrows, and what they are linked with")),
+        },
+        Count::of(arrows_said(layout.edges.len())),
+    ])
+}
+
+/// What the Import Graph's map draws, in the chips beside its title: its
+/// files — of how many, where the project has more than a map holds
+/// (`graphlayout::MAX_LAYOUT_NODES`), which are told under the pointer —
+/// the imports between them, and the project's cycles, whose files it
+/// rings. None while the map draws nothing: its hint says why. The map
+/// had no count: nothing said that it drew 160 of a project's 532 files.
+pub(crate) fn imports_drawn(app: &App) -> Option<Vec<Count>> {
+    let imports = crate::Overlay::ProjectImports;
+    if app.proj.overlay != Some(imports) || app.proj.graph_layout_for != Some(imports) {
+        return None;
+    }
+    let layout = app.proj.graph_layout.as_ref()?;
+    if layout.nodes.is_empty() {
+        return None;
+    }
+    // Of every file the list counts: a file of a language the map does not
+    // draw is one it leaves out too.
+    let total = app.proj.import_ranks.files.max(layout.total);
+    let partial = total > layout.nodes.len();
+    Some(vec![
+        Count {
+            words: if partial {
+                tr!(
+                    "{shown} of {total} files",
+                    shown = layout.nodes.len(),
+                    total = super::docs_stats::fmt_thousands(total)
+                )
+                .to_string()
+            } else {
+                files_said(layout.nodes.len())
+            },
+            tip: partial.then(|| tr!("The files with the most imports to and from them")),
+        },
+        Count::of(imports_said(layout.edges.len())),
+        Count::of(trn!("1 cycle", "{n} cycles", app.proj.import_cycles.len())),
+    ])
+}
+
+/// The room between a graph's title and the chips beside it, over the
+/// header's own gap.
+const CHIPS_LEAD: f32 = 8.0;
+/// A chip's padding either side of its words, and the room between two.
+const CHIP_PAD_X: f32 = 6.0;
+const CHIP_GAP: f32 = 4.0;
+
+/// A count beside a graph's title: its words, and what the pointer over
+/// them is told, where they leave something unsaid.
+pub(crate) struct Count {
+    pub(crate) words: String,
+    pub(crate) tip: Option<&'static str>,
+}
+
+impl Count {
+    fn of(words: String) -> Self {
+        Self { words, tip: None }
+    }
+}
+
+impl CallsDrawn {
+    /// Its two chips. Which functions a part of them is: said under the
+    /// pointer, where a clause after the count made a sentence of it.
+    fn counts(self) -> Vec<Count> {
+        vec![
+            Count {
+                words: self.functions,
+                tip: self
+                    .partial
+                    .then(|| tr!("The largest call trees, from the entry points down")),
+            },
+            Count::of(self.calls),
+        ]
+    }
+}
+
+/// What a graph's list holds, in the words of the chips beside its title
+/// ([`count_chips`]): none while it lists nothing — its hint says why.
+pub(crate) fn listed(app: &App, overlay: crate::Overlay) -> Option<Vec<String>> {
+    match overlay {
+        crate::Overlay::ProjectCalls => {
+            let g = &app.proj.project_calls.graph;
+            (!g.is_empty()).then(|| {
+                vec![
+                    trn!("1 function", "{n} functions", g.function_count()),
+                    trn!("1 call edge", "{n} call edges", g.edge_count()),
+                ]
+            })
+        }
+        crate::Overlay::ProjectImports => {
+            let ranks = &app.proj.import_ranks;
+            (!app.proj.import_graph.is_empty()).then(|| {
+                vec![
+                    files_said(ranks.files),
+                    imports_said(ranks.internal_edges),
+                    trn!(
+                        "1 external package",
+                        "{n} external packages",
+                        ranks.externals.len()
+                    ),
+                    trn!("1 cycle", "{n} cycles", app.proj.import_cycles.len()),
+                ]
+            })
+        }
+        crate::Overlay::ProjectTypes => {
+            let g = &app.proj.type_graph;
+            (!g.is_empty()).then(|| {
+                vec![
+                    types_said(g.node_count()),
+                    relations_said(g.edge_count()),
+                    inherited_said(g.inherits_count()),
+                ]
+            })
+        }
+        // Which graph it is, its picker says beside them.
+        crate::Overlay::ProjectMaps => {
+            let map = app.proj.maps.get(app.selected_map_index()?)?;
+            Some(vec![
+                nodes_said(map.nodes.len()),
+                arrows_said(map.edges.len()),
+            ])
+        }
+    }
+}
+
+/// What a map draws or a list holds, beside its title: each count a chip,
+/// as a weak spot's reasons are — and how wide they stand, for the header
+/// to know what fits beside them. A grey sentence stood alone under the
+/// map's title, in the picked node's place: there it read as a stray
+/// line, and went as soon as a node was picked. And an accent sentence
+/// headed each list: the same counts said another way a click away, in
+/// the colour of something to press.
+fn count_chips<'a>(counts: Vec<Count>) -> (Element<'a, Message>, f32) {
+    let width = |words: &str| {
+        super::steady::width_of(words, ts::CAPTION, crate::fonts::UI) + 2.0 * CHIP_PAD_X
+    };
+    let w = counts.iter().map(|count| width(&count.words)).sum::<f32>()
+        + CHIP_GAP * counts.len().saturating_sub(1) as f32;
+    let chips = counts.into_iter().map(|count| {
+        let chip = container(
+            text(count.words)
+                .size(ts::CAPTION)
+                .color(theme::fg_muted())
+                .wrapping(iced::widget::text::Wrapping::None),
+        )
+        .padding(theme::chip_pad(CHIP_PAD_X))
+        .style(theme::chip);
+        match count.tip {
+            Some(tip) => chrome_tip(chip, tip, None),
+            None => chip.into(),
+        }
+    });
+    (
+        iced::widget::Row::with_children(chips)
+            .spacing(CHIP_GAP)
+            .align_y(iced::Center)
+            .into(),
+        w,
     )
 }
 
 /// How wide the control beside a graph dialog's title is, as
 /// `project_graph_modal` draws it — measured in the words of the language
 /// spoken, for the header to know whether the map's controls fit beside it.
-pub(crate) fn graph_extra_w(app: &App, overlay: crate::Overlay) -> f32 {
+pub(crate) fn graph_extra_w(_app: &App, overlay: crate::Overlay) -> f32 {
     let measure = |s: &str| super::steady::width_of(s, ts::SMALL, crate::fonts::UI);
     match overlay {
-        // One room whatever stands in it, so the header keeps its lines.
-        crate::Overlay::ProjectCalls => calls_extra_room(),
-        crate::Overlay::ProjectImports => 0.0,
+        crate::Overlay::ProjectCalls | crate::Overlay::ProjectImports => 0.0,
         crate::Overlay::ProjectTypes => measure(tr!("Building the API docs…")),
-        // The picker as wide as its widest map, its padding and its arrow.
-        crate::Overlay::ProjectMaps => {
-            app.proj
-                .maps
-                .iter()
-                .map(|m| measure(&MapChoice::of(m).to_string()))
-                .fold(0.0, f32::max)
-                + 16.0
-                + 24.0
-        }
+        // Its picker is beside its title ([`map_picker_w`]).
+        crate::Overlay::ProjectMaps => 0.0,
     }
 }
 
+/// The room either side of the words in the picker of the project's
+/// graphs: a field's.
+const MAP_PICKER_PAD_X: f32 = 10.0;
+
+/// How wide the picker of the project's graphs stands ([`map_picker`]):
+/// as its widest graph's name, whichever is picked.
+pub(crate) fn map_picker_w(app: &App) -> f32 {
+    let names: Vec<String> = app
+        .proj
+        .maps
+        .iter()
+        .map(|m| MapChoice::of(m).to_string())
+        .collect();
+    super::picker::well_width(names.iter().map(String::as_str), ts::BASE, MAP_PICKER_PAD_X)
+}
+
 /// Node `i` of the map `kind` laid out as `layout`, picked: what it is,
-/// and how to open it — none for a node that opens nothing.
+/// and how to open it, where it opens anything.
 pub(crate) fn node_pick(
     layout: &crate::graphlayout::Layout,
     kind: crate::Overlay,
     i: usize,
 ) -> Option<crate::app::model::GraphPick> {
     let node = layout.nodes.get(i)?;
-    let open = node_open_message(layout, kind, i)?;
     Some(crate::app::model::GraphPick {
         node: i,
         label: node.label.clone(),
         file: node.file.clone(),
-        open: Box::new(open),
+        open: node_open_message(layout, kind, i).map(Box::new),
     })
 }
 
@@ -472,13 +2418,13 @@ pub(crate) fn node_open_message(
     let file = node.file.clone();
     Some(match kind {
         crate::Overlay::ProjectImports => Message::Graph(GraphMsg::OverlayOpenImports(file)),
-        crate::Overlay::ProjectCalls => {
-            Message::Graph(GraphMsg::OverlayOpenAt { abs: file, line: 1 })
+        // A function or a type opens where it is defined.
+        crate::Overlay::ProjectCalls | crate::Overlay::ProjectTypes => {
+            Message::Graph(GraphMsg::OverlayOpenAt {
+                abs: file,
+                line: node.line,
+            })
         }
-        crate::Overlay::ProjectTypes => Message::Graph(GraphMsg::OverlayOpenAt {
-            abs: file,
-            line: node.line,
-        }),
         // A node defined nowhere (a route's path) opens nothing.
         crate::Overlay::ProjectMaps if file.as_os_str().is_empty() => return None,
         crate::Overlay::ProjectMaps => Message::Graph(GraphMsg::OverlayOpenAt {
@@ -544,29 +2490,16 @@ impl Lit {
     }
 }
 
-/// The map's search, in its header: the field, how many it found and which
-/// the camera is on, and the way to the one before and after.
-pub(crate) fn graph_search_field(app: &App) -> Element<'_, Message> {
+/// A graph's search, in its header, and how wide it stands with room: one
+/// field. On the map, once something is typed, it says at its end which of
+/// how many the camera is on, and holds the way to the one before and
+/// after. The two steps stood outside it, after it: two marks adrift in the
+/// header, dim until something was typed. Over a list, the field alone:
+/// its rows are what it found.
+pub(crate) fn graph_search_field(app: &App) -> (Element<'_, Message>, f32) {
+    let on_map = app.graph_mode;
     let found = app.graph_matches().len();
-    let searching = !app.graph_search.trim().is_empty();
-    // As wide as it reads at its widest, so the field never shifts.
-    let count: Element<'_, Message> = if !searching {
-        slot()
-    } else if found == 0 {
-        text(tr!("No matches"))
-            .size(ts::SMALL)
-            .color(theme::dim())
-            .into()
-    } else {
-        text(tr!(
-            "{step} of {total}",
-            step = app.graph_found % found + 1,
-            total = found
-        ))
-        .size(ts::SMALL)
-        .color(theme::fg_muted())
-        .into()
-    };
+    let stepping = on_map && !app.graph_search.trim().is_empty();
     let step = |g: Glyph, tip: &'static str, forward: bool| -> Element<'_, Message> {
         chrome_tip(
             button(glyph::icon(g, theme::fg_muted(), 14.0))
@@ -579,27 +2512,79 @@ pub(crate) fn graph_search_field(app: &App) -> Element<'_, Message> {
             None,
         )
     };
-    row![
-        super::jump::field_named(
-            text_input(tr!("Find in the graph"), &app.graph_search)
-                .id(super::graph_search_id())
-                .on_input(|q| Message::Graph(GraphMsg::Search(q)))
-                .on_submit(Message::Graph(GraphMsg::SearchStep(true)))
-                .style(theme::input)
+    // "0 of 0" where nothing is found: as short in every language, in a
+    // field "No matches" left a few letters of.
+    let steps = stepping.then(|| {
+        let at = if found == 0 {
+            0
+        } else {
+            app.graph_found % found + 1
+        };
+        row![
+            text(tr!("{step} of {total}", step = at, total = found))
                 .size(ts::SMALL)
-                .padding([4, 8])
-                .width(190),
-            tr!("Find in the graph"),
-        ),
-        container(count)
-            .width(72)
-            .align_x(iced::alignment::Horizontal::Center),
-        step(Glyph::ChevronLeft, tr!("Previous match"), false),
-        step(Glyph::ChevronRight, tr!("Next match"), true),
-    ]
-    .spacing(2)
-    .align_y(iced::Center)
-    .into()
+                .color(if found == 0 {
+                    theme::dim()
+                } else {
+                    theme::fg_muted()
+                })
+                .wrapping(Wrapping::None),
+            step(Glyph::ChevronLeft, tr!("Previous match"), false),
+            step(Glyph::ChevronRight, tr!("Next match"), true),
+        ]
+        .spacing(SEARCH_GAP)
+        .align_y(iced::Center)
+    });
+    // A find field as every one is (the sidebar's, `sidebar::filter_box`):
+    // its Search mark, what is typed at the inputs' size, in the chrome's
+    // well as tall as theirs, its edge lit while it has the keyboard. It
+    // was a plain input of 23, in a smaller size, with no mark.
+    let field = container(
+        row![
+            glyph::icon(Glyph::Search, theme::dim(), 13.0),
+            super::jump::field_named(
+                ts::field_in(
+                    text_input(tr!("Find in the graph"), &app.graph_search)
+                        .id(super::graph_search_id())
+                        .on_input(|q| Message::Graph(GraphMsg::Search(q)))
+                        .on_submit(Message::Graph(GraphMsg::SearchStep(true)))
+                        .style(theme::bare_input),
+                    GRAPH_FIELD_H - 2.0,
+                    ts::INTER,
+                    ts::BASE,
+                ),
+                tr!("Find in the graph"),
+            ),
+        ]
+        .push(steps)
+        .spacing(8)
+        .height(Fill)
+        .align_y(iced::Center),
+    )
+    // As wide as the header gives it (`graph_modal_frame`).
+    .width(Fill)
+    .height(Length::Fixed(GRAPH_FIELD_H))
+    // The design's 10 inside its 1 px border, as the sidebar's fields;
+    // its steps nearer its end, as far from it as from its top.
+    .padding(Padding {
+        top: 1.0,
+        bottom: 1.0,
+        left: 11.0,
+        right: if stepping {
+            1.0 + SEARCH_STEP_INSET
+        } else {
+            11.0
+        },
+    })
+    .style(theme::field(!app.graph_search.is_empty()));
+    // Escape in it does what it did (`Noop`): the ring is all it adds.
+    let field = super::escape_clears::EscapeClears::new(field, Message::Noop).ringed(9.0);
+    let width = if on_map {
+        GRAPH_SEARCH_W
+    } else {
+        GRAPH_FIELD_W
+    };
+    (field.into(), width)
 }
 
 /// A plugin's graph that could not be built: why, Try again (the same
@@ -724,6 +2709,193 @@ pub(crate) fn hidden_graph_note(app: &App) -> Option<Element<'static, Message>> 
     )
 }
 
+/// A graph page's own icon: the one the strip opens it by.
+fn graph_glyph(overlay: Option<crate::Overlay>) -> Glyph {
+    match overlay {
+        Some(crate::Overlay::ProjectCalls) | None => Glyph::Network,
+        Some(crate::Overlay::ProjectImports) => Glyph::ImportGraph,
+        Some(crate::Overlay::ProjectTypes) => Glyph::TypeMap,
+        Some(crate::Overlay::ProjectMaps) => Glyph::ProjectMaps,
+    }
+}
+
+/// What a graph page says where it has nothing to draw or to list: its
+/// icon over a title — and, where something went wrong, why under that. In
+/// the middle of the page, map or list ([`sidebar::page_empty_state`], as
+/// every page with nothing in it is drawn): a line of dim words in the
+/// page's corner read as a stray label, not as all the page had to say.
+/// Nothing to press: what a graph waits for is asked for unasked.
+struct Nothing {
+    glyph: Glyph,
+    title: String,
+    more: String,
+}
+
+impl Nothing {
+    fn of(overlay: Option<crate::Overlay>, title: impl Into<String>) -> Self {
+        Self {
+            glyph: graph_glyph(overlay),
+            title: title.into(),
+            more: String::new(),
+        }
+    }
+
+    /// A search that found none of what is there.
+    fn found() -> Self {
+        Self {
+            glyph: Glyph::Search,
+            ..Self::of(None, tr!("No Matches"))
+        }
+    }
+
+    fn more(mut self, more: impl Into<String>) -> Self {
+        self.more = more.into();
+        self
+    }
+
+    fn view<'a>(self) -> Element<'a, Message> {
+        super::sidebar::page_empty_state(self.glyph, &self.title, &self.more)
+    }
+}
+
+/// Why `overlay`'s graph has nothing in it, where it has nothing: what it
+/// waits for, or what was not found. One answer for its map and its list —
+/// the Type Graph's map said "Nothing to show." of an API index its list
+/// said was not built.
+///
+/// A graph empty while the project is still read, or while what it is
+/// made from is built, is no finding: only a build over the whole of it
+/// says there is none.
+fn nothing_in(app: &App, overlay: crate::Overlay) -> Option<Nothing> {
+    use crate::Overlay;
+    let say = |title: &str| Nothing::of(Some(overlay), title);
+    let indexing = app.scanning || app.proj.indexing;
+    Some(match overlay {
+        Overlay::ProjectImports => {
+            if !app.proj.import_graph.is_empty() {
+                return None;
+            }
+            // Imports are resolved by the import job, after the index.
+            let work = &app.proj.import_work;
+            if indexing {
+                say(tr!("Indexing The Project…"))
+            } else if work.running || !work.pending.is_empty() {
+                say(tr!("Resolving Imports…"))
+            } else {
+                say(tr!("No Imports Found"))
+            }
+        }
+        Overlay::ProjectCalls => {
+            if !app.proj.project_calls.graph.is_empty() {
+                return None;
+            }
+            // The graph is linked from the symbol index.
+            if app.proj.project_calls.building {
+                say(tr!("Building The Call Graph…"))
+            } else if indexing {
+                say(tr!("Indexing The Project…"))
+            } else {
+                say(tr!("No Functions Found"))
+            }
+        }
+        Overlay::ProjectTypes => {
+            if !app.proj.type_graph.is_empty() {
+                return None;
+            }
+            // Said for what it is: the graph is drawn from the API index,
+            // and an index never built is no project without types — it
+            // said "No types found" of a project of a thousand.
+            let never_built = app.proj.docs.generation == 0;
+            // The index is asked of Clew's server as the graph opens, and
+            // again by itself whenever one may be had
+            // (`App::feed_type_graph`): no button here builds it. A server
+            // up and not yet heard from is asked the moment it is.
+            let server = &app.server;
+            if app.docs_loading() || (never_built && server.is_up() && !server.ready) {
+                say(tr!("Building The API Index…"))
+            } else if indexing {
+                say(tr!("Indexing The Project…"))
+            } else if never_built && !server.is_up() {
+                // Why the graph needs the server was said under this: a
+                // sentence more than the page's news. Why the server is
+                // not there is news, where the window knows.
+                say(tr!("The Server Isn't Running"))
+                    .more(app.handshake_failure.as_deref().unwrap_or_default())
+            } else if never_built {
+                // Asked for, and refused: in the server's words.
+                say(tr!("Couldn't Build The API Index"))
+                    .more(app.proj.docs.failed.as_deref().unwrap_or_default())
+            } else {
+                say(tr!("No Types Found"))
+            }
+        }
+        Overlay::ProjectMaps => {
+            if app.selected_map_index().is_some() {
+                return None;
+            }
+            if let Some(e) = &app.proj.maps_error {
+                say(tr!("Couldn't Read The Project's Graphs")).more(e.as_str())
+            } else if app.proj.maps_building || app.scanning {
+                say(tr!("Reading The Project's Graphs…"))
+            } else {
+                say(tr!("No Graphs For This Project"))
+            }
+        }
+    })
+}
+
+/// What the map says where none is drawn: a plugin's word on its own
+/// graph, why the graph itself is empty ([`nothing_in`]), or what a graph
+/// with something in it still waits for.
+fn nothing_on_map(app: &App, overlay: Option<crate::Overlay>) -> Nothing {
+    use crate::app::plugins::PluginMapStatus;
+    let say = |title: &str| Nothing::of(overlay, title);
+    if app.proj.project.is_none() {
+        // Not "Nothing To Show", which reads as a project with nothing in
+        // it.
+        return say(tr!("Open A Project To See Its Graph"));
+    }
+    let plugin = (overlay == Some(crate::Overlay::ProjectMaps))
+        .then(|| app.plugin_map_status())
+        .flatten();
+    match &plugin {
+        // A plugin's graph, asked of the plugin: the list says whose. It
+        // reads the files itself, so Clew's own indexing is not its news.
+        Some(PluginMapStatus::Building) => return say(tr!("Building This Graph…")),
+        // What it answered in its own words instead of its graph, as a
+        // command's answer is: not "could not be built" — nor "Indexing
+        // The Project…", said over it while Clew indexed.
+        Some(PluginMapStatus::Said(said)) => return say(said),
+        _ => {}
+    }
+    if overlay == Some(crate::Overlay::ProjectMaps) && app.proj.maps_building {
+        // Not "Nothing To Show" while they are still being read: the graph
+        // picked is the last one read.
+        return say(tr!("Reading The Project's Graphs…"));
+    }
+    if let Some(nothing) = overlay.and_then(|overlay| nothing_in(app, overlay)) {
+        return nothing;
+    }
+    if overlay == Some(crate::Overlay::ProjectCalls) && app.proj.project_calls.building {
+        say(tr!("Building The Call Graph…"))
+    } else if app.scanning || app.proj.indexing {
+        say(tr!("Indexing The Project…"))
+    } else if app.proj.graph_layout_pending {
+        // Laid out off the UI thread (`App::refresh_graph_layout`).
+        say(tr!("Laying Out The Graph…"))
+    } else if overlay == Some(crate::Overlay::ProjectCalls) {
+        // Functions, and no call between two of them: not "Nothing To
+        // Show", which read as a project without any.
+        say(tr!("No Function Calls Another"))
+    } else if plugin == Some(PluginMapStatus::Built) {
+        // Whose empty graph it is, as the list says: "Nothing To Show"
+        // read as Clew's own finding.
+        say(tr!("The Plugin Found Nothing To Draw"))
+    } else {
+        say(tr!("Nothing To Show"))
+    }
+}
+
 /// The node-link map: a force-directed canvas plus a legend.
 pub(crate) fn graph_map_view(app: &App) -> Element<'_, Message> {
     let overlay = app.proj.overlay;
@@ -735,56 +2907,9 @@ pub(crate) fn graph_map_view(app: &App) -> Element<'_, Message> {
     {
         return super::schema::schema_view(app, map, at);
     }
-    let hint = |msg: &str| {
-        container(text(msg.to_string()).size(ts::BODY).color(theme::dim()))
-            .padding(8)
-            .width(Fill)
-            .height(iced::Length::Fill)
-            .into()
-    };
-    // While the project is still being scanned/indexed the graph is legitimately
-    // empty — say so, rather than "Nothing to show" (which reads as "no data").
-    // What a plugin answered in its own words instead of its graph.
-    let plugin_said = match app.plugin_map_status() {
-        Some(crate::app::plugins::PluginMapStatus::Said(said))
-            if overlay == Some(crate::Overlay::ProjectMaps) =>
-        {
-            Some(said)
-        }
-        _ => None,
-    };
-    let empty_msg = if app.proj.project.is_none() {
-        // Not "Nothing to show.", which reads as a project with nothing in it.
-        tr!("Open a project to see its graph")
-    } else if overlay == Some(crate::Overlay::ProjectMaps)
-        && app.plugin_map_status() == Some(crate::app::plugins::PluginMapStatus::Building)
-    {
-        // A plugin's graph, asked of the plugin: the list says whose. It
-        // reads the files itself, so Clew's own indexing is not its news.
-        tr!("Building this graph…")
-    } else if let Some(said) = plugin_said.as_deref() {
-        // Its answer, as a command's is: not "could not be built" — nor
-        // "Indexing the project…", said over it while Clew indexed.
-        said
-    } else if overlay == Some(crate::Overlay::ProjectMaps) && app.proj.maps_building {
-        // Not "Nothing to show." while they are still being read.
-        tr!("Reading the project's graphs…")
-    } else if app.proj.project_calls.building {
-        tr!("Building call graph…")
-    } else if app.scanning || app.proj.indexing {
-        tr!("Indexing the project…")
-    } else if app.proj.graph_layout_pending {
-        // Laid out off the UI thread (`App::refresh_graph_layout`).
-        tr!("Laying out the graph…")
-    } else if overlay == Some(crate::Overlay::ProjectMaps)
-        && app.plugin_map_status() == Some(crate::app::plugins::PluginMapStatus::Built)
-    {
-        // Whose empty graph it is, as the list says: "Nothing to show."
-        // read as Clew's own finding.
-        tr!("The plugin found nothing to draw.")
-    } else {
-        tr!("Nothing to show.")
-    };
+    // What the page says in place of a map it has none of: asked for only
+    // where none is drawn.
+    let nothing = || nothing_on_map(app, overlay).view();
     // A plugin's graph that failed says why, and what to do, here: "Switch
     // to List to see why" sent the reader to another view for both.
     let failed = match app.plugin_map_status() {
@@ -810,13 +2935,13 @@ pub(crate) fn graph_map_view(app: &App) -> Element<'_, Message> {
             .into();
     }
     let Some(layout) = &app.proj.graph_layout else {
-        return hint(empty_msg);
+        return nothing();
     };
     if layout.nodes.is_empty() {
-        return hint(empty_msg);
+        return nothing();
     }
     let Some(kind) = overlay else {
-        return hint(empty_msg);
+        return nothing();
     };
     let map = iced::widget::canvas::Canvas::new(
         GraphCanvas::new(
@@ -841,7 +2966,8 @@ pub(crate) fn graph_map_view(app: &App) -> Element<'_, Message> {
             app.graph_found,
             app.graph_focus_rev,
         )
-        .with_pick(app.proj.graph_pick.as_ref()),
+        .with_pick(app.proj.graph_pick.as_ref())
+        .with_panel(node_panel_fits(app)),
     )
     .width(Fill)
     .height(Fill);
@@ -950,6 +3076,10 @@ pub(crate) struct GraphCanvas<'a> {
     /// when the app keeps the pick ([`GraphCanvas::with_pick`]); else the
     /// map keeps its own.
     pub(crate) pick: Option<Option<usize>>,
+    /// The picked node's panel stands over the map's right side, or will
+    /// once one is picked ([`GraphCanvas::with_panel`]): a node the camera
+    /// is sent to is brought to the middle of what the panel leaves.
+    pub(crate) panel: bool,
 }
 
 impl<'a> GraphCanvas<'a> {
@@ -976,7 +3106,117 @@ impl<'a> GraphCanvas<'a> {
             lit: None,
             focus_rev: 0,
             pick: None,
+            panel: false,
         }
+    }
+
+    /// The picked node is shown in a panel over the map's right side
+    /// (`node_panel`): the map keeps its size, and stays where it is at a
+    /// click on one of its nodes. The camera goes to the node picked each
+    /// time `focus_rev` moves on — one picked from the panel's rows, which
+    /// may be off the screen — at the zoom it is seen at, to the middle
+    /// of what the panel leaves; and to a node clicked where the panel
+    /// will stand over it.
+    pub(crate) fn with_panel(mut self, panel: bool) -> Self {
+        self.panel = panel;
+        self
+    }
+
+    /// The node the camera is sent to, and whether the search sent it: the
+    /// one the search is on, else the one picked while its panel is beside
+    /// the map.
+    fn camera_on(&self) -> (Option<usize>, bool) {
+        let n = self.layout.nodes.len();
+        let found = self
+            .lit
+            .as_ref()
+            .and_then(|lit| lit.focus)
+            .filter(|&f| f < n);
+        let picked = self.pick.flatten().filter(|&p| self.panel && p < n);
+        match (picked, found) {
+            (Some(p), Some(f)) if p != f => (Some(p), false),
+            (_, Some(f)) => (Some(f), true),
+            (picked, None) => (picked, false),
+        }
+    }
+
+    /// Whether the picked node's panel is over the map now.
+    fn beside(&self) -> bool {
+        self.panel && self.pick.flatten().is_some()
+    }
+
+    /// Whether node `i`, picked now, would be under its panel: the panel
+    /// is not open yet (open, nothing under it can be clicked) and the
+    /// node is drawn where it will stand.
+    fn covered(&self, state: &GraphState, bounds: iced::Rectangle, i: usize) -> bool {
+        if !self.panel || self.pick.flatten().is_some() {
+            return false;
+        }
+        self.project_all(bounds, state)
+            .get(i)
+            .is_some_and(|&(x, _, _, persp)| {
+                let r = node_radius(self.layout.nodes[i].weight, persp);
+                x + r > bounds.width - NODE_PANEL_COVER
+            })
+    }
+
+    /// A node is being looked at — the search is on one, or one is picked
+    /// with its panel open: the spin holds for it.
+    fn inspecting(&self) -> bool {
+        self.beside() || self.lit.as_ref().is_some_and(|lit| lit.focus.is_some())
+    }
+
+    /// Send the camera to `focus` — the node the search is on (`searched`)
+    /// or one picked — or, with none, back over the whole map. A node
+    /// picked is centred at the zoom it is seen at, and let go at it: the
+    /// search's zoom is the search's. `aside`: its panel stands over the
+    /// map's right side, and it is brought to the middle of the rest.
+    fn go_to(&self, state: &mut GraphState, focus: Option<usize>, searched: bool, aside: bool) {
+        state.zoom_target = if searched {
+            state.zoom_target.max(FOCUS_ZOOM)
+        } else if focus.is_some() || state.focus_picked {
+            state.zoom_target
+        } else {
+            1.0
+        };
+        state.focus = focus;
+        state.focus_picked = focus.is_some() && !searched;
+        state.focus_aside = if focus.is_some() && aside {
+            NODE_PANEL_COVER / 2.0
+        } else {
+            0.0
+        };
+        state.zoom_at = None;
+        // How far the map was moved by hand is taken up by the framing,
+        // which eases to the node: dropped at once, the map jumped back by
+        // it before the camera set out.
+        let (scale, pan) = (state.fit_scale.max(1e-3), state.moved_by());
+        state.shift.0 -= pan.x / scale;
+        state.shift.1 -= pan.y / scale;
+        state.unmove();
+    }
+
+    /// Let go of the node the camera was sent to, the map about to be
+    /// turned — by hand, or by its idle spin: the camera goes back over
+    /// the whole map, which turns about its own middle as a map sent
+    /// nowhere does. Sent to a node by a row of the panel, the camera kept
+    /// it for its centre, and a drag swung the whole map round a file at
+    /// its rim, half of it out of the frame.
+    ///
+    /// Not while the graph's middle is out of the frame: zoomed in on a
+    /// node far from it, the camera turns about the node — back over a
+    /// middle out of sight, a touch of the map took the node out of sight.
+    fn let_go(&self, state: &mut GraphState, bounds: iced::Rectangle) {
+        if state.focus.is_none() || state.pos.len() != self.layout.nodes.len() {
+            return;
+        }
+        let (x, y, _, _) = Self::point_screen(middle_of(&state.pos), state);
+        if !(0.0..=bounds.width).contains(&x) || !(0.0..=bounds.height).contains(&y) {
+            return;
+        }
+        state.focus = None;
+        state.focus_picked = false;
+        state.focus_aside = 0.0;
     }
 
     /// Light the node `pick` names, the app's pick: the row over the map
@@ -1109,6 +3349,12 @@ pub(crate) fn heat_color(heat: f32) -> iced::Color {
 const GRAPH_PAD: f32 = 48.0;
 /// Below this cooling factor the force simulation stops stepping.
 const ALPHA_REST: f32 = 0.02;
+/// The speed (world units a simulated second, the mean over the nodes)
+/// under which a graph being settled unseen has stopped moving: a
+/// hundredth of a pixel a frame.
+const STILL_SPEED: f32 = 0.3;
+/// How many frames in a row it has to be that still.
+const STILL_FRAMES: usize = 20;
 
 /// How far a press may move and still be a click, not a drag.
 const CLICK_SLOP: f32 = 5.0;
@@ -1123,6 +3369,17 @@ const HIT_SLOP: f32 = 16.0;
 /// How far past its disc the pointer may stray from the node holding the
 /// spin before letting it go.
 const HOLD_SLACK: f32 = 28.0;
+/// The middle of the graph as it stands: of the box round its nodes. What
+/// the camera turns about.
+fn middle_of(pos: &[crate::graphlayout::V3]) -> crate::graphlayout::V3 {
+    std::array::from_fn(|axis| {
+        let (lo, hi) = pos.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+            (lo.min(p[axis]), hi.max(p[axis]))
+        });
+        if pos.is_empty() { 0.0 } else { (lo + hi) / 2.0 }
+    })
+}
+
 /// The longest a frame may turn the camera by: a late frame turns it as far
 /// as the time that passed, so the spin keeps its pace through it — but a
 /// map drawn again after a pause does not leap.
@@ -1131,6 +3388,18 @@ const MAX_TURN_DT: f32 = 0.25;
 const SPIN_RATE: f32 = 0.10;
 /// How much of itself what a search did not light keeps.
 const DIMMED: f32 = 0.22;
+
+/// The ring round the node the camera is on: how far past the disc the
+/// middle of its line runs, and how wide the line is. Close on the disc —
+/// a hair of the map between them — where it stood 3.5 off it, a circle
+/// the node's own edges ran through.
+const FOCUS_RING: (f32, f32) = (2.0, 2.0);
+/// The ring round a node a search found, as [`FOCUS_RING`] is given.
+const FOUND_RING: (f32, f32) = (1.7, 1.4);
+/// The ring round a node the last debug run stopped in.
+const VISITED_RING: (f32, f32) = (2.5, 1.6);
+/// The ring round a file in an import cycle.
+const CYCLE_RING: (f32, f32) = (1.5, 1.3);
 /// How far the camera zooms in, at least, on the node a search found.
 const FOCUS_ZOOM: f32 = 2.4;
 
@@ -1140,7 +3409,8 @@ pub(crate) enum Drag {
     None,
     /// Orbiting the camera (3D, press began on empty space).
     Orbit,
-    /// Panning the view (2D, press began on empty space).
+    /// Moving the view: a press on empty space in 2D, or one with Alt held
+    /// anywhere, in 2D or 3D.
     Pan,
     /// Moving a single node, pinned to the cursor while the rest reacts. The
     /// second field is the signature of the node set the index belongs to: a
@@ -1183,8 +3453,15 @@ pub(crate) struct GraphState {
     /// `raw2d * fit_scale + fit_off`.
     fit_scale: f32,
     fit_off: (f32, f32),
-    /// Extra pan offset, used only in 2D mode (3D re-centres on the origin).
+    /// How far the flat map was moved by hand, in screen pixels. It is the
+    /// flat map's alone: in 3D the camera centres the graph again.
     pan: iced::Vector,
+    /// How far the 3D map was moved by hand (Alt+drag), in screen pixels:
+    /// its own, as `pan` is the flat map's, each fading out as the picture
+    /// switches to the other mode and back in as it returns.
+    pan_3d: iced::Vector,
+    /// The modifier keys held: Alt makes a drag move the map.
+    mods: iced::keyboard::Modifiers,
     /// Per-node label opacity, eased each frame toward `label_target` (depth
     /// fade × whether decluttering keeps it). Animating this — rather than
     /// deciding draw/skip per frame — means labels cross-fade instead of
@@ -1264,6 +3541,14 @@ pub(crate) struct GraphState {
     focus: Option<usize>,
     /// The `GraphCanvas::focus_rev` the camera last went by.
     focus_rev: u64,
+    /// The camera is on a node picked, not one the search found: let go,
+    /// it keeps its zoom.
+    focus_picked: bool,
+    /// How far left of the map's middle the node the camera is on is
+    /// held, in pixels: half of what its panel stands over, so the node is
+    /// in the middle of the rest (`GraphCanvas::go_to`). Kept until the
+    /// camera is sent again: the panel put away moves nothing.
+    focus_aside: f32,
     /// The search the cached scene and labels were laid out for.
     lit_key: u64,
     /// The node clicked once (its index, under the layout signature it was
@@ -1293,6 +3578,8 @@ impl Default for GraphState {
             fit_scale: 1.0,
             fit_off: (0.0, 0.0),
             pan: iced::Vector::new(0.0, 0.0),
+            pan_3d: iced::Vector::new(0.0, 0.0),
+            mods: iced::keyboard::Modifiers::empty(),
             label_alpha: Vec::new(),
             label_target: Vec::new(),
             label_w: Vec::new(),
@@ -1327,6 +3614,8 @@ impl Default for GraphState {
             hold: None,
             focus: None,
             focus_rev: 0,
+            focus_picked: false,
+            focus_aside: 0.0,
             lit_key: 0,
             picked: None,
             fit_rev: 0,
@@ -1342,6 +3631,23 @@ impl GraphState {
     fn touch(&mut self) {
         self.dirty = true;
         self.scene.clear();
+    }
+
+    /// How far the map stands from where the camera frames it, moved there
+    /// by hand: the flat map's pan and the 3D one's, by how flat the
+    /// picture is.
+    fn moved_by(&self) -> iced::Vector {
+        let e = self.dim;
+        iced::Vector::new(
+            self.pan.x * (1.0 - e) + self.pan_3d.x * e,
+            self.pan.y * (1.0 - e) + self.pan_3d.y * e,
+        )
+    }
+
+    /// Put the map back where the camera frames it, in 2D and in 3D.
+    fn unmove(&mut self) {
+        self.pan = iced::Vector::new(0.0, 0.0);
+        self.pan_3d = iced::Vector::new(0.0, 0.0);
     }
 }
 
@@ -1562,8 +3868,13 @@ impl GraphCanvas<'_> {
             let p = self.node_fit(i, bounds);
             return (p.x, p.y, 0.0, 1.0);
         }
+        Self::point_screen(st.pos[i], st)
+    }
+
+    /// Where the point `p` of the graph's space is on screen, as
+    /// [`Self::node_screen`] says of a node.
+    fn point_screen(p: crate::graphlayout::V3, st: &GraphState) -> (f32, f32, f32, f32) {
         let e = st.dim;
-        let p = st.pos[i];
         let q = [
             p[0] - st.center[0],
             p[1] - st.center[1],
@@ -1574,9 +3885,10 @@ impl GraphCanvas<'_> {
         // flatter picture does not have.
         let persp = 1.0 + (persp3 - 1.0) * e;
         let (x, y) = (rx / persp3 * persp, ry / persp3 * persp);
+        let pan = st.moved_by();
         (
-            (x - st.shift.0) * st.fit_scale + st.fit_off.0 + st.pan.x * (1.0 - e),
-            (y - st.shift.1) * st.fit_scale + st.fit_off.1 + st.pan.y * (1.0 - e),
+            (x - st.shift.0) * st.fit_scale + st.fit_off.0 + pan.x,
+            (y - st.shift.1) * st.fit_scale + st.fit_off.1 + pan.y,
             z * e,
             persp,
         )
@@ -1622,8 +3934,9 @@ impl GraphCanvas<'_> {
         let z2 = rotate([p[0] - c[0], p[1] - c[1], p[2] - c[2]], yaw, pitch)[2];
         let persp = 1.0 + (FOCAL / (CAM - z2).max(FOCAL * 0.15) - 1.0) * e;
         let scale = st.fit_scale.max(1e-3) * persp;
-        let x1 = (cursor.x - st.fit_off.0 - st.pan.x * (1.0 - e)) / scale + st.shift.0 / persp;
-        let y2 = (cursor.y - st.fit_off.1 - st.pan.y * (1.0 - e)) / scale + st.shift.1 / persp;
+        let pan = st.moved_by();
+        let x1 = (cursor.x - st.fit_off.0 - pan.x) / scale + st.shift.0 / persp;
+        let y2 = (cursor.y - st.fit_off.1 - pan.y) / scale + st.shift.1 / persp;
         // Un-rotate (inverse pitch, then inverse yaw).
         let (sy, cy) = yaw.sin_cos();
         let (sp, cp) = pitch.sin_cos();
@@ -1636,8 +3949,8 @@ impl GraphCanvas<'_> {
         ]
     }
 
-    /// The message that picks node `i` (see `GraphPick`), if it opens to
-    /// anything.
+    /// The message that picks node `i` (see `GraphPick`), if it is part of
+    /// this layout.
     pub(crate) fn pick_message(&self, i: usize) -> Option<Message> {
         node_pick(self.layout, self.kind, i)
             .map(|pick| Message::Graph(GraphMsg::Picked(Some(pick))))
@@ -1649,9 +3962,12 @@ impl GraphCanvas<'_> {
     }
 
     /// Whether the idle spin turns the camera now: in 3D with the spin on,
-    /// nothing grabbed, and no node holding it.
+    /// nothing grabbed, no node holding it, and none being looked at. (Not
+    /// "the camera is on none": it is still on the last node it was sent
+    /// to when that one is put down, and the map turns again — letting go
+    /// of it as it sets off, `let_go`.)
     fn spins(&self, st: &GraphState) -> bool {
-        self.is_3d && self.spin && st.drag == Drag::None && st.hold.is_none() && st.focus.is_none()
+        self.is_3d && self.spin && st.drag == Drag::None && st.hold.is_none() && !self.inspecting()
     }
 
     /// The node holding the spin, the pointer being where `cursor` says and
@@ -1682,7 +3998,8 @@ impl GraphCanvas<'_> {
 
     /// Seed the simulation for the current node set, lifted into 3D with a
     /// deterministic z spread so the graph opens as a volume rather than a
-    /// flat sheet. Any drag in progress belonged to the old node set and ends.
+    /// flat sheet, and run it to rest unseen ([`GraphCanvas::settle`]). Any
+    /// drag in progress belonged to the old node set and ends.
     fn reseed(&self, st: &mut GraphState) {
         use crate::graphlayout::WORLD;
         let n = self.layout.nodes.len();
@@ -1716,6 +4033,7 @@ impl GraphCanvas<'_> {
             .map(|nd| super::graph_labels::label_width(&nd.label))
             .collect();
         st.alpha = 1.0;
+        self.settle(st);
         st.last_frame = None;
         st.sig = layout_sig(self.layout);
         st.drag = Drag::None;
@@ -1728,22 +4046,80 @@ impl GraphCanvas<'_> {
         st.zoom_target = 1.0;
         st.zoom_at = None;
         st.zoom_vel = 0.0;
-        st.pan = iced::Vector::new(0.0, 0.0);
+        st.unmove();
         st.hold = None;
         st.picked = None;
         // But the search's node is this set's (`with_search` ran on this
         // layout): the camera goes to it. A search typed while the graph was
         // being laid out lit its match and left the camera over the whole
         // map — the focus it was sent had gone with the reseed.
-        st.focus = self
-            .lit
-            .as_ref()
-            .and_then(|lit| lit.focus)
-            .filter(|&f| f < n);
-        if st.focus.is_some() {
+        let (focus, searched) = self.camera_on();
+        st.focus = focus;
+        st.focus_picked = focus.is_some() && !searched;
+        st.focus_aside = if focus.is_some() && self.beside() {
+            NODE_PANEL_COVER / 2.0
+        } else {
+            0.0
+        };
+        if searched {
             st.zoom_target = FOCUS_ZOOM;
         }
         st.touch();
+    }
+
+    /// Run the simulation of a graph just seeded to rest, unseen: it opens
+    /// where it will stay. Watched, the nodes drew about a third closer in
+    /// the first third of a second and the framing caught up after them:
+    /// every map shrank and grew back as it opened.
+    ///
+    /// Frame by frame as [`GraphCanvas::tick`] would have at 60 a second,
+    /// the flat map's depth relaxing with it, so it rests where it did.
+    fn settle(&self, st: &mut GraphState) {
+        let n = st.pos.len();
+        let k = crate::graphlayout::ideal_k(n);
+        let frame = 1.0 / 60.0;
+        let flatter = 1.0 - ease_step(frame, 1.0 / 7.0);
+        let mut still = 0;
+        while st.alpha > ALPHA_REST {
+            let energy = crate::graphlayout::fr_step3(
+                &mut st.pos,
+                &mut st.vel,
+                &self.layout.edges,
+                None,
+                k,
+                st.alpha,
+                frame * 4.0,
+            );
+            st.alpha = crate::graphlayout::cool(st.alpha, frame * 4.0);
+            if !self.is_3d {
+                for p in st.pos.iter_mut() {
+                    p[2] *= flatter;
+                }
+                for v in st.vel.iter_mut() {
+                    v[2] = 0.0;
+                }
+            }
+            // Nothing moves any more: the rest of the cooling changes
+            // nothing that shows. Still for a while, not for a frame — a
+            // graph swinging back through its rest is still for one.
+            still = if energy <= n as f32 * STILL_SPEED * STILL_SPEED {
+                still + 1
+            } else {
+                0
+            };
+            if still >= STILL_FRAMES {
+                break;
+            }
+        }
+        st.alpha = st.alpha.min(ALPHA_REST);
+        for v in st.vel.iter_mut() {
+            *v = [0.0; 3];
+        }
+        if !self.is_3d {
+            for p in st.pos.iter_mut() {
+                p[2] = 0.0;
+            }
+        }
     }
 
     /// Advance the physics, camera and label fades by one frame, when anything
@@ -1759,7 +4135,8 @@ impl GraphCanvas<'_> {
     ) -> bool {
         use crate::graphlayout::WORLD;
         let n = self.layout.nodes.len();
-        if st.sig != layout_sig(self.layout) || st.pos.len() != n {
+        let opening = st.sig != layout_sig(self.layout) || st.pos.len() != n;
+        if opening {
             self.reseed(st);
         } else if st.rev != self.rev {
             // The same nodes, other content (edges rebuilt, cycle rings
@@ -1845,6 +4222,12 @@ impl GraphCanvas<'_> {
             st.yaw_vel += (yaw_rate.clamp(-MAX_TURN, MAX_TURN) - st.yaw_vel) * follow;
             st.pitch_vel += (pitch_rate.clamp(-MAX_TURN, MAX_TURN) - st.pitch_vel) * follow;
         } else {
+            // The idle spin is the map's own turn too, as it sets off:
+            // about its middle, not the node the camera was last sent to
+            // and has put down.
+            if self.spins(st) && st.spin_goal == 0.0 {
+                self.let_go(st, bounds);
+            }
             let spin = if self.spins(st) { SPIN_RATE } else { 0.0 };
             st.spin_goal += (spin - st.spin_goal) * ease_step(turn_dt, LEAD_TAU);
             if (st.spin_goal - spin).abs() < 1e-4 {
@@ -1959,12 +4342,7 @@ impl GraphCanvas<'_> {
         let e = st.dim;
         let inner_w = (bounds.width - 2.0 * GRAPH_PAD).max(1.0);
         let inner_h = (bounds.height - 2.0 * GRAPH_PAD).max(1.0);
-        let box_center: crate::graphlayout::V3 = std::array::from_fn(|axis| {
-            let (lo, hi) = st.pos.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
-                (lo.min(p[axis]), hi.max(p[axis]))
-            });
-            if n == 0 { 0.0 } else { (lo + hi) / 2.0 }
-        });
+        let box_center = middle_of(&st.pos);
         // In 3D: how far out each node is drawn — across and up — at the
         // farthest it gets at any angle the camera can take: a whole turn of
         // the spin, at every tilt an orbit reaches, its perspective
@@ -2024,7 +4402,11 @@ impl GraphCanvas<'_> {
         // and eases to the graph as it has become once it is let go. (A new
         // frame, or a switch between 3D and 2D, still frames it at once.)
         let reframe = st.fit_base <= 0.0 || resized || switching;
-        let held = matches!(st.drag, Drag::Node(..)) && !reframe;
+        // Nor is the map moved by hand in 3D: the camera, which is not
+        // turning, would leave the middle of the picture for the pivot as
+        // the drag began and come back as it ended, under the hand.
+        let moved_3d = st.drag == Drag::Pan && self.is_3d;
+        let held = (matches!(st.drag, Drag::Node(..)) || moved_3d) && !reframe;
         let still = !st.spinning && st.drag == Drag::None;
         let shift_to = if held {
             st.shift_goal
@@ -2061,8 +4443,10 @@ impl GraphCanvas<'_> {
         // any re-centring is.
         let focused = st.focus.filter(|&f| f < n && !held);
         let center_to = focused.map_or(center_to, |f| st.pos[f]);
+        // In the middle of the map — or, its panel over the map's right
+        // side, of what the panel leaves.
         let shift_to = if focused.is_some() {
-            (0.0, 0.0)
+            (st.focus_aside / (fit_to * st.zoom).max(1e-3), 0.0)
         } else {
             shift_to
         };
@@ -2112,7 +4496,6 @@ impl GraphCanvas<'_> {
         }
         st.fit_scale = st.fit_base.max(1e-4) * st.zoom;
         st.fit_off = (bounds.width * 0.5, bounds.height * 0.5);
-
         // --- Label opacities ------------------------------------------------
         // Compute each label's *target* opacity (depth fade × whether the
         // declutter keeps it) and side, then ease the stored ones toward
@@ -2131,7 +4514,10 @@ impl GraphCanvas<'_> {
         // named one of them. Full from a few dozen nodes up.
         let depth_fade = e * ((n as f32 - FADE_FREE_NODES) / FADE_FULL_NODES).clamp(0.0, 1.0);
         // Priority: hovered first, then what a search found (the node in
-        // focus before the rest), then nearest the camera.
+        // focus before the rest), then nearest the camera — and of those
+        // as near, as all are on a flat map, the weightiest: the nodes the
+        // map hangs from went unnamed in its crowd, placed in the order
+        // the layout listed them.
         let lit = self.lit.as_ref();
         let first = |i: usize| -> u8 {
             u8::from(hovered == Some(i)) * 4
@@ -2143,6 +4529,11 @@ impl GraphCanvas<'_> {
             first(b)
                 .cmp(&first(a))
                 .then(lproj[b].2.total_cmp(&lproj[a].2))
+                .then(
+                    self.layout.nodes[b]
+                        .weight
+                        .total_cmp(&self.layout.nodes[a].weight),
+                )
         });
         // What a label must keep clear of: the labels placed before it, and
         // every node's own disc. A label moved off a neighbour's label went
@@ -2195,7 +4586,13 @@ impl GraphCanvas<'_> {
                 } else {
                     &[&placed, &discs]
                 };
-                label_spot(obstacles, x, y, r, width, left, bounds.width)
+                // A map in 3D turns, and what stands in a label's way
+                // comes and goes with every node that passes: given the
+                // other side whenever its own was taken, a name crossed
+                // its node and back again and again as the map turned. It
+                // keeps its side there, and waits out what covers it.
+                let across = (!self.is_3d).then_some(bounds.width);
+                label_spot(obstacles, x, y, r, width, left, across)
             };
             if let Some((rect, left)) = spot {
                 side[i] = if left { 1.0 } else { 0.0 };
@@ -2255,6 +4652,13 @@ impl GraphCanvas<'_> {
                 *now = *to;
             }
         }
+        // A graph just opened is named as it will be, at once: its names
+        // faded in, and those on the left of their nodes crossed over from
+        // the right, over a map that otherwise stood still.
+        if opening {
+            st.label_alpha.clone_from(&target);
+            st.label_side.clone_from(&side);
+        }
         st.label_target = target;
         st.label_side_target = side;
         !graph_settled(st)
@@ -2303,9 +4707,18 @@ impl GraphCanvas<'_> {
             }
             let (ux, uy) = (dx / len, dy / len);
             let (nx, ny) = (-uy, ux); // perpendicular
-            // From just off the importer to the imported node's near edge.
-            let (sx, sy) = (ax + ux * (radius(a) + 1.0), ay + uy * (radius(a) + 1.0));
-            let (tx, ty) = (bx - ux * (radius(b) + 1.0), by - uy * (radius(b) + 1.0));
+            // From just off the importer to the imported node's near edge —
+            // off its ring, where it has one: a line ran through the ring
+            // to the disc, and the arrowhead stood inside it.
+            let (from, to) = (
+                radius(a) + self.ring_reach(a) + 1.0,
+                radius(b) + self.ring_reach(b) + 1.0,
+            );
+            if len <= from + to {
+                continue;
+            }
+            let (sx, sy) = (ax + ux * from, ay + uy * from);
+            let (tx, ty) = (bx - ux * to, by - uy * to);
             let (edge, width) = if toward {
                 (theme::with_alpha(theme::accent(), 0.75), 1.4)
             } else {
@@ -2392,40 +4805,67 @@ impl GraphCanvas<'_> {
         frame.fill(&Path::circle(iced::Point::new(x, y), r), color);
         // What it found is ringed in the accent; the one the camera is on,
         // more strongly.
-        if let Some(lit) = lit {
-            let (pad, width) = if lit.focus == Some(i) {
-                (3.5, 2.4)
-            } else if lit.found.get(i) == Some(&true) {
-                (2.5, 1.4)
-            } else {
-                (0.0, 0.0)
-            };
-            if width > 0.0 {
-                frame.stroke(
-                    &Path::circle(iced::Point::new(x, y), r + pad),
-                    Stroke::default()
-                        .with_width(width)
-                        .with_color(theme::accent()),
-                );
-            }
-        }
-        if self.visited.as_ref().is_some_and(|v| v.contains(&nd.file)) {
-            // The last run stopped here: a ring in the live colour.
+        if let Some((pad, width)) = self.lit_ring(i) {
             frame.stroke(
-                &Path::circle(iced::Point::new(x, y), r + 2.5),
+                &Path::circle(iced::Point::new(x, y), r + pad),
                 Stroke::default()
-                    .with_width(1.6)
+                    .with_width(width)
+                    .with_color(theme::accent()),
+            );
+        }
+        if self.is_visited(i) {
+            // The last run stopped here: a ring in the live colour.
+            let (pad, width) = VISITED_RING;
+            frame.stroke(
+                &Path::circle(iced::Point::new(x, y), r + pad),
+                Stroke::default()
+                    .with_width(width)
                     .with_color(theme::with_alpha(theme::success(), 0.9)),
             );
         }
         if nd.cyclic {
+            let (pad, width) = CYCLE_RING;
             frame.stroke(
-                &Path::circle(iced::Point::new(x, y), r + 1.5),
+                &Path::circle(iced::Point::new(x, y), r + pad),
                 Stroke::default()
-                    .with_width(1.3)
+                    .with_width(width)
                     .with_color(theme::with_alpha(theme::warning(), 0.75)),
             );
         }
+    }
+
+    /// Whether the last debug run stopped in node `i`'s file (`visited`).
+    fn is_visited(&self, i: usize) -> bool {
+        self.visited
+            .as_ref()
+            .is_some_and(|v| v.contains(&self.layout.nodes[i].file))
+    }
+
+    /// The ring a search draws round node `i`, as [`FOCUS_RING`] is given:
+    /// the one the camera is on, or one it found.
+    fn lit_ring(&self, i: usize) -> Option<(f32, f32)> {
+        let lit = self.lit.as_ref()?;
+        if lit.focus == Some(i) {
+            Some(FOCUS_RING)
+        } else if lit.found.get(i) == Some(&true) {
+            Some(FOUND_RING)
+        } else {
+            None
+        }
+    }
+
+    /// How far past its disc node `i` is drawn: to the outer edge of its
+    /// outermost ring, or nothing. An edge stops short of it.
+    fn ring_reach(&self, i: usize) -> f32 {
+        let outer = |(pad, width): (f32, f32)| pad + width / 2.0;
+        let mut reach = self.lit_ring(i).map_or(0.0, outer);
+        if self.is_visited(i) {
+            reach = reach.max(outer(VISITED_RING));
+        }
+        if self.layout.nodes[i].cyclic {
+            reach = reach.max(outer(CYCLE_RING));
+        }
+        reach
     }
 
     /// Keep a faded-out label's texture on the GPU: drawn invisibly, at a
@@ -2580,9 +5020,10 @@ fn node_disc(x: f32, y: f32, r: f32) -> iced::Rectangle {
 }
 
 /// A free place for a node's label among those `placed`: on its side
-/// (`left` or right), else on the other where that is free and inside the
-/// frame — a label its neighbour's took the place of was hidden, and left a
-/// node unnamed with room to spare across it. `None`: no room either side.
+/// (`left` or right), else — on a map `across` wide that lets it cross —
+/// on the other where that is free and inside the frame: a label its
+/// neighbour's took the place of was hidden, and left a node unnamed with
+/// room to spare across it. `None`: no room.
 fn label_spot(
     placed: &[&[iced::Rectangle]],
     x: f32,
@@ -2590,7 +5031,7 @@ fn label_spot(
     r: f32,
     width: f32,
     left: bool,
-    frame_w: f32,
+    across: Option<f32>,
 ) -> Option<(iced::Rectangle, bool)> {
     let free = |rect: iced::Rectangle| {
         !placed
@@ -2602,6 +5043,7 @@ fn label_spot(
     if free(own) {
         return Some((own, left));
     }
+    let frame_w = across?;
     let other = label_rect(x, y, r, width, !left);
     let inside = other.x >= 2.0 && other.x + other.width <= frame_w - 2.0;
     (inside && free(other)).then_some((other, !left))
@@ -2680,7 +5122,7 @@ impl iced::widget::canvas::Program<Message> for GraphCanvas<'_> {
             state.zoom_target = 1.0;
             state.zoom_at = None;
             state.zoom_vel = 0.0;
-            state.pan = iced::Vector::new(0.0, 0.0);
+            state.unmove();
             state.yaw = 0.6;
             state.pitch = 0.35;
             state.yaw_vel = 0.0;
@@ -2699,19 +5141,8 @@ impl iced::widget::canvas::Program<Message> for GraphCanvas<'_> {
         if state.focus_rev != self.focus_rev || state.lit_key != lit_key {
             if state.focus_rev != self.focus_rev {
                 state.focus_rev = self.focus_rev;
-                let focus = self
-                    .lit
-                    .as_ref()
-                    .and_then(|lit| lit.focus)
-                    .filter(|&f| f < self.layout.nodes.len());
-                state.focus = focus;
-                state.zoom_target = if focus.is_some() {
-                    state.zoom_target.max(FOCUS_ZOOM)
-                } else {
-                    1.0
-                };
-                state.zoom_at = None;
-                state.pan = iced::Vector::new(0.0, 0.0);
+                let (focus, searched) = self.camera_on();
+                self.go_to(state, focus, searched, self.beside());
             }
             state.lit_key = lit_key;
             state.touch();
@@ -2723,6 +5154,11 @@ impl iced::widget::canvas::Program<Message> for GraphCanvas<'_> {
             }
         }
         match event {
+            // Alt held makes a drag move the map (`ButtonPressed`).
+            iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(mods)) => {
+                state.mods = *mods;
+                None
+            }
             // Drive the live simulation: one step per frame while anything
             // moves, requesting the next frame only then — a settled map stops
             // asking.
@@ -2777,7 +5213,11 @@ impl iced::widget::canvas::Program<Message> for GraphCanvas<'_> {
                 // A press on a node heats nothing: a click to pick it set
                 // the map moving under the pointer. A drag does, as it
                 // moves (`CursorMoved`).
+                // With Alt held the drag moves the map, wherever it begins:
+                // in 3D a plain drag turns the camera, and a map of many
+                // nodes has little empty space to begin one on.
                 state.drag = match self.hit(cin, bounds, state) {
+                    _ if state.mods.alt() => Drag::Pan,
                     Some(i) => Drag::Node(i, state.sig),
                     None if self.is_3d => Drag::Orbit,
                     None => Drag::Pan,
@@ -2788,12 +5228,22 @@ impl iced::widget::canvas::Program<Message> for GraphCanvas<'_> {
             iced::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let abs = cursor.position().unwrap_or(state.last_cursor);
                 let (dx, dy) = (abs.x - state.last_cursor.x, abs.y - state.last_cursor.y);
+                let pressed = state.moved < CLICK_SLOP;
                 state.moved += (dx * dx + dy * dy).sqrt();
                 state.last_cursor = abs;
                 match state.drag {
                     Drag::Orbit => {
+                        // A turn by hand, as the press becomes one: the
+                        // map's own, about its middle (`let_go`). What it
+                        // is about is settled there, for the whole of it.
+                        if pressed && state.moved >= CLICK_SLOP {
+                            self.let_go(state, bounds);
+                        }
                         state.yaw += dx * 0.008;
                         state.pitch = (state.pitch + dy * 0.008).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+                    }
+                    Drag::Pan if self.is_3d => {
+                        state.pan_3d = iced::Vector::new(state.pan_3d.x + dx, state.pan_3d.y + dy);
                     }
                     Drag::Pan => {
                         state.pan = iced::Vector::new(state.pan.x + dx, state.pan.y + dy);
@@ -2831,10 +5281,15 @@ impl iced::widget::canvas::Program<Message> for GraphCanvas<'_> {
                         self.open_message(i)
                     } else {
                         let pick = self.pick_message(i);
-                        // Picked only once the app is told: a node that
-                        // opens nothing is not lit as picked.
+                        // Picked only once the app is told.
                         if pick.is_some() {
                             state.picked = Some((i, sig));
+                            // The map stays where it is — but for a node
+                            // its panel is about to stand over, which is
+                            // brought out from under it.
+                            if self.covered(state, bounds, i) {
+                                self.go_to(state, Some(i), false, true);
+                            }
                         }
                         pick
                     };
@@ -2852,8 +5307,12 @@ impl iced::widget::canvas::Program<Message> for GraphCanvas<'_> {
                         Action::publish(Message::Graph(GraphMsg::Picked(None))).and_capture(),
                     );
                 }
-                // A moved node re-settles its neighbourhood.
-                state.alpha = state.alpha.max(0.2);
+                // A moved node re-settles its neighbourhood. The camera
+                // turned or the map moved, the graph is as it was: heated
+                // all the same, it stirred under the hand that let it go.
+                if matches!(was, Drag::Node(..)) {
+                    state.alpha = state.alpha.max(0.2);
+                }
                 Some(Action::request_redraw().and_capture())
             }
             _ => None,
@@ -2971,28 +5430,49 @@ impl iced::widget::canvas::Program<Message> for TrafficGlyph {
     }
 }
 
-/// A file row in the import overlay: name + directory + fan-in/out counts.
+/// Room in a row of a graph's list: its text [`SECTION_INSET`] in, as
+/// `section_header`'s title above it is, so the two line up.
+const LIST_ROW_PAD: Padding = Padding {
+    top: 2.0,
+    right: SECTION_INSET,
+    bottom: 2.0,
+    left: SECTION_INSET,
+};
+
+/// A file row in the import overlay: name + directory, and `trailing` at
+/// its end — the count its section ranks it by, in words ("imported by
+/// 3"). Both counts stood there as arrows ("←3 →5"), in either section:
+/// which way an arrow pointed was the reader's to guess.
 /// A file at the project's root has no directory to name: none is shown
 /// (it said ".", which reads as a stray mark).
-pub(crate) fn import_file_row<'a>(app: &'a App, file: &RankedFile) -> Element<'a, Message> {
-    let path = file.path.as_path();
+pub(crate) fn import_file_row<'a>(
+    app: &'a App,
+    file: &RankedFile,
+    trailing: String,
+) -> Element<'a, Message> {
+    import_path_row(app, &file.path, trailing)
+}
+
+/// [`import_file_row`], of the file at `path`.
+fn import_path_row<'a>(
+    app: &'a App,
+    path: &std::path::Path,
+    trailing: String,
+) -> Element<'a, Message> {
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-    let dir = std::path::Path::new(&rel_of(app, path))
-        .parent()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
+    let said = path.display().to_string();
     button(
         row![
             text(name.to_string())
                 .size(ts::BODY)
                 .wrapping(Wrapping::None),
             space().width(6),
-            text(dir)
+            text(folder_of(app, path))
                 .size(ts::CAPTION)
                 .color(theme::dim())
                 .wrapping(Wrapping::None),
             space().width(Fill),
-            text(format!("←{} →{}", file.fan_in, file.fan_out))
+            text(trailing)
                 .size(ts::CAPTION)
                 .color(theme::dim())
                 .wrapping(Wrapping::None),
@@ -3003,117 +5483,138 @@ pub(crate) fn import_file_row<'a>(app: &'a App, file: &RankedFile) -> Element<'a
     .width(Fill)
     // Left padding matches `section_header`'s so the file name lines up with
     // the section title above it.
-    .padding(Padding {
-        top: 2.0,
-        right: SECTION_INSET,
-        bottom: 2.0,
-        left: SECTION_INSET,
-    })
+    .padding(LIST_ROW_PAD)
     .on_press(super::heard::row(
-        || path.display().to_string(),
+        move || said,
         Message::Graph(GraphMsg::OverlayOpenImports(path.to_path_buf())),
     ))
     .into()
 }
 
+/// An external package's row in the import overlay: its name, and at its
+/// end how many files import it, in the words a file's row says that in.
+/// No row to press: it is in no file of the project.
+fn package_row<'a>(name: &str, files: usize) -> Element<'a, Message> {
+    container(
+        row![
+            text(name.to_string())
+                .size(ts::BODY)
+                .wrapping(Wrapping::None),
+            space().width(Fill),
+            text(tr!("imported by {n}", n = files).to_string())
+                .size(ts::CAPTION)
+                .color(theme::dim())
+                .wrapping(Wrapping::None),
+        ]
+        .align_y(iced::Center),
+    )
+    .width(Fill)
+    .padding(LIST_ROW_PAD)
+    .into()
+}
+
+/// What a list leaves out of what it has rows for, under them.
+fn more_row<'a>(left_out: usize) -> Element<'a, Message> {
+    container(
+        text(tr!("… and {n} more", n = left_out).to_string())
+            .size(ts::CAPTION)
+            .color(theme::dim()),
+    )
+    .padding([2.0, SECTION_INSET])
+    .into()
+}
+
+/// The most files one import cycle's rows name, and the room between two
+/// cycles' rows.
+const CYCLE_ROWS_MOST: usize = 12;
+const CYCLE_GAP: f32 = 6.0;
+/// The most external packages the list has rows for.
+const PACKAGE_ROWS_MOST: usize = 200;
+
 pub(crate) fn project_imports_body(app: &App) -> Element<'_, Message> {
-    let g = &app.proj.import_graph;
-    if g.is_empty() {
-        // An empty graph while the project is still being read — or its
-        // imports resolved, which the import job does after the index — is
-        // not a finding: say it is being built rather than "nothing found".
-        let work = &app.proj.import_work;
-        let msg = if app.scanning || app.proj.indexing {
-            tr!("Indexing the project…")
-        } else if work.running || !work.pending.is_empty() {
-            tr!("Resolving imports…")
-        } else {
-            tr!("No imports found in this project.")
-        };
-        return container(text(msg).size(ts::BODY).color(theme::dim()))
-            .padding(8)
-            .into();
+    if let Some(nothing) = nothing_in(app, crate::Overlay::ProjectImports) {
+        return nothing.view();
     }
+
+    // Something typed in its search: the files and packages it finds, in
+    // place of the rankings — which name a dozen files each.
+    if !app.graph_search.trim().is_empty() {
+        return imports_found_body(app);
+    }
+
     // Counting, collecting and ranking walk the whole graph: done by the
     // import job, off this thread, when the graph's structure changed.
     let ranks = &app.proj.import_ranks;
 
+    // How many of each, the chips beside the title say (`listed`).
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
-    rows.push(
-        text(
-            [
-                trn!("1 file", "{n} files", ranks.files),
-                trn!(
-                    "1 internal edge",
-                    "{n} internal edges",
-                    ranks.internal_edges
-                ),
-                trn!(
-                    "1 external package",
-                    "{n} external packages",
-                    ranks.externals.len()
-                ),
-                trn!("1 cycle", "{n} cycles", app.proj.import_cycles.len()),
-            ]
-            .join(", "),
-        )
-        .size(ts::BODY)
-        .color(theme::accent())
-        .into(),
-    );
 
-    // Cycles — a real structural smell worth surfacing first.
+    // Cycles — a real structural smell worth surfacing first. Each a
+    // group of rows, a file a row as any of the list is: its name, its
+    // folder — two `mod.rs` of a cycle are told apart by it — and opened
+    // by a press. A cycle was a line of bare names joined by arrows, in
+    // the warning's colour and not to be pressed; and files that import
+    // one another are in no order a line of arrows can honestly draw
+    // (a cycle is a strongly connected part of the graph). Their mark
+    // the map's ring, once, by the heading.
     if !app.proj.import_cycles.is_empty() {
-        rows.push(section_header(tr!("Import cycles")));
-        for cycle in &app.proj.import_cycles {
-            let names: Vec<String> = cycle
-                .iter()
-                .map(|p| {
-                    p.file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("")
-                        .to_string()
-                })
-                .collect();
-            rows.push(
-                container(
-                    text(format!("↺ {}", names.join(" → ")))
-                        .size(ts::SMALL)
-                        .color(theme::warning())
-                        .wrapping(Wrapping::None),
-                )
-                .padding([2.0, SECTION_INSET])
-                .into(),
+        rows.push(super::explain_view::section_header_marked(
+            tr!("Import cycles"),
+            Some(cycle_mark()),
+        ));
+        for (k, cycle) in app.proj.import_cycles.iter().enumerate() {
+            if k > 0 {
+                rows.push(space().height(CYCLE_GAP).into());
+            }
+            rows.extend(
+                cycle
+                    .iter()
+                    .take(CYCLE_ROWS_MOST)
+                    .map(|file| import_path_row(app, file, String::new())),
             );
+            if cycle.len() > CYCLE_ROWS_MOST {
+                rows.push(more_row(cycle.len() - CYCLE_ROWS_MOST));
+            }
         }
     }
 
-    // Most depended-on (highest fan-in) — the architectural hubs.
-    rows.push(section_header(tr!("Most depended-on (fan-in)")));
+    // The files the most others import — the architectural hubs.
+    rows.push(section_header(tr!("Most imported")));
     for file in &ranks.by_fan_in {
-        rows.push(import_file_row(app, file));
+        rows.push(import_file_row(
+            app,
+            file,
+            tr!("imported by {n}", n = file.fan_in).to_string(),
+        ));
     }
 
-    // Most dependencies (highest fan-out).
-    rows.push(section_header(tr!("Most dependencies (fan-out)")));
+    // The files that import the most others.
+    rows.push(section_header(tr!("Imports the most")));
     for file in &ranks.by_fan_out {
-        rows.push(import_file_row(app, file));
+        rows.push(import_file_row(
+            app,
+            file,
+            tr!("imports {n}", n = file.fan_out).to_string(),
+        ));
     }
 
     rows.extend(churn_rows(app));
 
-    // External packages the project pulls in.
+    // External packages the project pulls in, the most imported first:
+    // a row each. They were one paragraph of names by the alphabet, a
+    // package one file imports beside one every file does.
     if !ranks.externals.is_empty() {
         rows.push(section_header(tr!("External packages")));
-        rows.push(
-            container(
-                text(ranks.externals.join(", "))
-                    .size(ts::SMALL)
-                    .color(theme::dim()),
-            )
-            .padding([2.0, SECTION_INSET])
-            .into(),
+        rows.extend(
+            ranks
+                .externals
+                .iter()
+                .take(PACKAGE_ROWS_MOST)
+                .map(|(name, files)| package_row(name, *files)),
         );
+        if ranks.externals.len() > PACKAGE_ROWS_MOST {
+            rows.push(more_row(ranks.externals.len() - PACKAGE_ROWS_MOST));
+        }
     }
 
     scrollable(Column::with_children(rows).spacing(3).width(Fill))
@@ -3123,11 +5624,132 @@ pub(crate) fn project_imports_body(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-/// The import overlay's numbers for graph `g`: its file and edge counts, its
-/// external packages, and the top 12 files by fan-in and by fan-out (ties by
-/// path). Each count is taken once per file (a fan-out count builds a set),
-/// not once per comparison.
+/// The most rows the Import Graph's list shows of the files its search
+/// finds.
+const IMPORTS_FOUND_MOST: usize = 200;
+
+/// The Import Graph's list while its search holds a query: every file of
+/// the graph it finds — on the map or not — each with how many import it,
+/// and opened as any row of the list is; then the external packages it
+/// finds.
+fn imports_found_body(app: &App) -> Element<'_, Message> {
+    let ranks = &app.proj.import_ranks;
+    let found = imports_found(app);
+    if found.files.is_empty() && found.packages.is_empty() {
+        return Nothing::found().view();
+    }
+    let mut rows: Vec<Element<'_, Message>> = found
+        .files
+        .iter()
+        .take(IMPORTS_FOUND_MOST)
+        .filter_map(|&at| ranks.all.get(at))
+        .map(|file| {
+            import_file_row(
+                app,
+                file,
+                tr!("imported by {n}", n = file.fan_in).to_string(),
+            )
+        })
+        .collect();
+    if found.files.len() > IMPORTS_FOUND_MOST {
+        rows.push(more_row(found.files.len() - IMPORTS_FOUND_MOST));
+    }
+    if !found.packages.is_empty() {
+        rows.push(section_header(tr!("External packages")));
+        rows.extend(
+            found
+                .packages
+                .iter()
+                .take(PACKAGE_ROWS_MOST)
+                .filter_map(|&at| ranks.externals.get(at))
+                .map(|(name, files)| package_row(name, *files)),
+        );
+    }
+    scrollable(Column::with_children(rows).spacing(3).width(Fill))
+        .direction(thin_scroll())
+        .style(theme::overlay_scrollbar)
+        .height(iced::Length::Fill)
+        .into()
+}
+
+/// What the Import Graph's search finds, best first, as the map's search
+/// ranks its nodes ([`graph_matches`]): a file whose name is the query —
+/// with its extension or without — then one whose name starts with it,
+/// then one whose name holds it, then one a folder over it does, case
+/// aside; among each, the file with the most imports to and from it
+/// first. An external package by its name likewise, the most imported
+/// first.
+pub(crate) fn imports_found(app: &App) -> std::sync::Arc<ImportsFound> {
+    let query = app.graph_search.trim().to_lowercase();
+    app.proj
+        .view_memo
+        .imports_found
+        .get_or((app.proj.import_graph_rev, query.clone()), || {
+            if query.is_empty() {
+                return ImportsFound::default();
+            }
+            let ranks = &app.proj.import_ranks;
+            let rank = |name: &str| {
+                if name == query {
+                    Some(0)
+                } else if name.starts_with(&query) {
+                    Some(1)
+                } else if name.contains(&query) {
+                    Some(2)
+                } else {
+                    None
+                }
+            };
+            let mut files: Vec<(u8, usize)> = ranks
+                .all
+                .iter()
+                .enumerate()
+                .filter_map(|(at, file)| {
+                    let part = |part: Option<&std::ffi::OsStr>| {
+                        part.map(|s| s.to_string_lossy().to_lowercase())
+                            .unwrap_or_default()
+                    };
+                    let (name, stem) = (part(file.path.file_name()), part(file.path.file_stem()));
+                    let found = rank(&name)
+                        .map(|found| if stem == query { 0 } else { found })
+                        .or_else(|| {
+                            rel_of(app, &file.path)
+                                .to_lowercase()
+                                .contains(&query)
+                                .then_some(3)
+                        })?;
+                    Some((found, at))
+                })
+                .collect();
+            files.sort_by(|&(ra, a), &(rb, b)| {
+                let (fa, fb) = (&ranks.all[a], &ranks.all[b]);
+                ra.cmp(&rb)
+                    .then((fb.fan_in + fb.fan_out).cmp(&(fa.fan_in + fa.fan_out)))
+                    .then_with(|| fa.path.cmp(&fb.path))
+            });
+            let mut packages: Vec<(u8, usize)> = ranks
+                .externals
+                .iter()
+                .enumerate()
+                .filter_map(|(at, (name, _))| Some((rank(&name.to_lowercase())?, at)))
+                .collect();
+            // By place within a rank: the packages are held the most
+            // imported first.
+            packages.sort();
+            ImportsFound {
+                files: files.into_iter().map(|(_, at)| at).collect(),
+                packages: packages.into_iter().map(|(_, at)| at).collect(),
+            }
+        })
+}
+
+/// The import overlay's numbers for graph `g`: its file and edge counts,
+/// its external packages by how many files import each, every file's
+/// fan-in and fan-out, and the top 12 files by each (ties by path). Each
+/// count is taken once per file (a fan-out count builds a set), not once
+/// per comparison.
 pub(crate) fn import_ranks(g: &crate::imports::ImportGraph) -> ImportRanks {
+    use std::collections::{HashMap, HashSet};
     const TOP: usize = 12;
     let counted: Vec<RankedFile> = g
         .files()
@@ -3145,12 +5767,31 @@ pub(crate) fn import_ranks(g: &crate::imports::ImportGraph) -> ImportRanks {
         ranked.truncate(TOP);
         ranked
     };
+    // A package once for each file that imports it, however many of its
+    // statements do.
+    let mut imported: HashMap<&str, usize> = HashMap::new();
+    for file in &counted {
+        let mut seen: HashSet<&str> = HashSet::new();
+        for edge in g.imports(&file.path) {
+            if let crate::imports::Target::External(name) = &edge.target
+                && seen.insert(name.as_str())
+            {
+                *imported.entry(name.as_str()).or_default() += 1;
+            }
+        }
+    }
+    let mut externals: Vec<(String, usize)> = imported
+        .into_iter()
+        .map(|(name, files)| (name.to_string(), files))
+        .collect();
+    externals.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     ImportRanks {
         files: counted.len(),
         internal_edges: g.internal_edge_count(),
-        externals: g.external_packages(),
+        externals,
         by_fan_in: top(|f| f.fan_in),
         by_fan_out: top(|f| f.fan_out),
+        all: counted,
     }
 }
 
@@ -3193,12 +5834,7 @@ pub(crate) fn call_symbol_row_at<'a>(
     .width(Fill)
     // Left padding matches `section_header`'s so a row's name lines up with
     // the section title above it.
-    .padding(Padding {
-        top: 2.0,
-        right: SECTION_INSET,
-        bottom: 2.0,
-        left: SECTION_INSET,
-    })
+    .padding(LIST_ROW_PAD)
     .on_press(super::heard::row(
         || n.name.clone(),
         Message::Graph(GraphMsg::OverlayOpenAt {
@@ -3211,35 +5847,19 @@ pub(crate) fn call_symbol_row_at<'a>(
 
 pub(crate) fn project_calls_body(app: &App) -> Element<'_, Message> {
     let g = &app.proj.project_calls.graph;
-    if g.is_empty() {
-        // Empty while a build runs, or while the project is still being read
-        // (the graph is linked from its symbol index), is not a finding: only
-        // a build over the whole index says there are no functions.
-        let msg = if app.proj.project_calls.building {
-            tr!("Building call graph…")
-        } else if app.scanning || app.proj.indexing {
-            tr!("Indexing the project…")
-        } else {
-            tr!("No functions found in this project.")
-        };
-        return container(text(msg).size(ts::BODY).color(theme::dim()))
-            .padding(8)
-            .into();
+    if let Some(nothing) = nothing_in(app, crate::Overlay::ProjectCalls) {
+        return nothing.view();
     }
 
+    // Something typed in its search: the functions it finds, in place of
+    // the rankings.
+    if !app.graph_search.trim().is_empty() {
+        return calls_found_body(app, g);
+    }
+
+    // How many of each, the chips beside the title say (`listed`).
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
-    rows.push(
-        text(format!(
-            "{}, {}",
-            trn!("1 function", "{n} functions", g.function_count()),
-            trn!("1 call edge", "{n} call edges", g.edge_count()),
-        ))
-        .size(ts::BODY)
-        .color(theme::accent())
-        .into(),
-    );
-    // What the refinement left out, if anything: how precise the calls
-    // are is the header's badge.
+    // What a check with the language servers left out, if anything.
     if let Some(missing) = app.precise_summary() {
         rows.push(text(missing).size(ts::CAPTION).color(theme::dim()).into());
     }
@@ -3306,7 +5926,16 @@ pub(crate) fn project_calls_body(app: &App) -> Element<'_, Message> {
     let uncalled = &summary.uncalled;
     rows.push(section_header(tr!("Uncalled (possibly dead)")));
     for &(id, out) in uncalled.iter().take(60) {
-        rows.push(call_symbol_row(app, id, format!("→{out}")));
+        // How many functions it calls, in the word its panel heads them
+        // with — a root of code that runs, or a leaf nothing reaches. It
+        // was "→2", and "→0" on most rows: an arrow to a number, read by
+        // no one. One that calls nothing says nothing.
+        let calls = if out > 0 {
+            tr!("calls {n}", n = out).to_string()
+        } else {
+            String::new()
+        };
+        rows.push(call_symbol_row(app, id, calls));
     }
     if uncalled.len() > 60 {
         rows.push(
@@ -3325,6 +5954,127 @@ pub(crate) fn project_calls_body(app: &App) -> Element<'_, Message> {
         .style(theme::overlay_scrollbar)
         .height(iced::Length::Fill)
         .into()
+}
+
+/// The most rows the Call Graph's list shows of what its search finds.
+const CALLS_FOUND_MOST: usize = 200;
+
+/// The Call Graph's list while its search holds a query: every function of
+/// the graph it finds — on the map or not, where a large project's map
+/// holds a part of them — each with who calls it, and opened as any row
+/// of the list is.
+fn calls_found_body<'a>(
+    app: &'a App,
+    g: &'a crate::projectcalls::ProjectCallGraph,
+) -> Element<'a, Message> {
+    let found = calls_found(app, g);
+    if found.is_empty() {
+        return Nothing::found().view();
+    }
+    let mut rows: Vec<Element<'_, Message>> = found
+        .iter()
+        .take(CALLS_FOUND_MOST)
+        .map(|&id| {
+            let callers = g.node(id).caller_count();
+            call_symbol_row(app, id, trn!("1 caller", "{n} callers", callers))
+        })
+        .collect();
+    if found.len() > CALLS_FOUND_MOST {
+        rows.push(
+            container(
+                text(tr!("… and {n} more", n = found.len() - CALLS_FOUND_MOST))
+                    .size(ts::CAPTION)
+                    .color(theme::dim()),
+            )
+            .padding([2.0, SECTION_INSET])
+            .into(),
+        );
+    }
+    scrollable(Column::with_children(rows).spacing(3).width(Fill))
+        .direction(thin_scroll())
+        .style(theme::overlay_scrollbar)
+        .height(iced::Length::Fill)
+        .into()
+}
+
+/// The functions of `g` the Call Graph's search finds, best first, as the
+/// map's search ranks its nodes ([`graph_matches`]): a name that is the
+/// query, then one that starts with it (or a part of it does — `total` of
+/// `Cart::total`), then one that holds it, case aside; among each, the
+/// most called first. A function is found by its name as it is called
+/// from outside its owner, the map's label for it.
+pub(crate) fn calls_found(
+    app: &App,
+    g: &crate::projectcalls::ProjectCallGraph,
+) -> std::sync::Arc<Vec<usize>> {
+    let revs = (app.proj.project_calls.graph_rev, app.proj.symbol_index_rev);
+    let query = app.graph_search.trim().to_lowercase();
+    let memo = &app.proj.view_memo;
+    memo.calls_found
+        .get_or((revs.0, revs.1, query.clone()), || {
+            if query.is_empty() {
+                return Vec::new();
+            }
+            let names = memo.calls_names.get_or(revs, || calls_names(app, g));
+            let mut found: Vec<(u8, usize)> = names
+                .iter()
+                .enumerate()
+                .filter_map(|(id, name)| {
+                    let parts = || name.split([':', '.']);
+                    let rank = if *name == query || parts().any(|p| p == query) {
+                        0
+                    } else if name.starts_with(&query) || parts().any(|p| p.starts_with(&query)) {
+                        1
+                    } else if name.contains(&query) {
+                        2
+                    } else {
+                        return None;
+                    };
+                    Some((rank, id))
+                })
+                .collect();
+            found.sort_by(|&(ra, a), &(rb, b)| {
+                let (na, nb) = (g.node(a), g.node(b));
+                ra.cmp(&rb)
+                    .then(nb.caller_count().cmp(&na.caller_count()))
+                    .then_with(|| names[a].cmp(&names[b]))
+                    .then_with(|| na.file.cmp(&nb.file))
+                    .then(na.line.cmp(&nb.line))
+            });
+            found.into_iter().map(|(_, id)| id).collect()
+        })
+}
+
+/// Each node of `g` as the Call Graph's search reads it: in lower case,
+/// its name as it is called from outside its owner where the index knows
+/// it (`SymbolEntry::shown_name`), else its name alone. By node id.
+fn calls_names(app: &App, g: &crate::projectcalls::ProjectCallGraph) -> Vec<String> {
+    use std::collections::HashMap;
+    // A file's entries by name and line, built once per file: a file of a
+    // thousand functions was searched a thousand times.
+    let mut by_file: HashMap<&std::path::Path, HashMap<(&str, usize), &crate::index::SymbolEntry>> =
+        HashMap::new();
+    (0..g.node_count())
+        .map(|id| {
+            let node = g.node(id);
+            let entries = by_file.entry(node.file.as_path()).or_insert_with(|| {
+                app.proj
+                    .symbol_index_by_file
+                    .get(&node.file)
+                    .map(|entries| {
+                        entries
+                            .iter()
+                            .map(|e| ((e.name.as_str(), e.line), e))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            });
+            entries
+                .get(&(node.name.as_str(), node.line))
+                .map_or_else(|| node.name.clone(), |e| e.shown_name())
+                .to_lowercase()
+        })
+        .collect()
 }
 
 /// A project graph's English — an edge's label, a line of a node's detail,
@@ -3467,79 +6217,39 @@ pub(crate) fn map_text(english: &str) -> String {
     }
 }
 
-/// The type map's list: how many types and relations, then the types most
-/// others name, the base types with the most subtypes, the types naming the
-/// most others, and the most changed files. Each type row opens its
-/// definition.
+/// The type map's list: the types most others name, the base types with
+/// the most subtypes, the types naming the most others, and the most
+/// changed files. Each type row opens its definition. How many types and
+/// relations there are, the chips beside its title say ([`listed`]).
 pub(crate) fn project_types_body(app: &App) -> Element<'_, Message> {
     let g = &app.proj.type_graph;
-    if g.is_empty() {
-        // Said for what it is: the map is drawn from the API index, and an
-        // index never built is no project without types — it said "No types
-        // found" of a project of a thousand.
-        let never_built = app.proj.docs.generation == 0;
-        let (msg, build) = if app.docs_loading() {
-            (tr!("Building the API docs…"), false)
-        } else if app.scanning || app.proj.indexing {
-            (tr!("Indexing the project…"), false)
-        } else if never_built && !app.server.is_up() {
-            (
-                tr!(
-                    "The type graph is drawn from the project's API index, which Clew's server builds. The server isn't running."
-                ),
-                false,
-            )
-        } else if never_built {
-            (
-                tr!("The type graph is drawn from the project's API index, which isn't built yet."),
-                true,
-            )
-        } else {
-            (tr!("No types found in this project."), false)
-        };
-        let mut said = column![text(msg).size(ts::BODY).color(theme::dim())].spacing(10);
-        if build {
-            said = said.push(
-                button(text(tr!("Build the API index")).size(ts::BODY))
-                    .style(theme::primary_button)
-                    .padding([4, 12])
-                    .on_press(super::heard::said(
-                        tr!("Build the API index"),
-                        Message::Docs(DocsMsg::Refresh),
-                    )),
-            );
-        }
-        return container(said).padding(8).into();
+    if let Some(nothing) = nothing_in(app, crate::Overlay::ProjectTypes) {
+        return nothing.view();
     }
+    // Something typed in its search: the types it finds, in place of the
+    // rankings — which name a dozen each of a project's thousands.
+    if !app.graph_search.trim().is_empty() {
+        return types_found_body(app);
+    }
+    // How many of each, the chips beside the title say (`listed`). Each
+    // ranking headed as the Import Graph's are, in the words its rows end
+    // with: a heading said its ranking twice, once in brackets.
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
-    rows.push(
-        text(format!(
-            "{}, {}, {}",
-            trn!("1 type", "{n} types", g.node_count()),
-            trn!("1 relation", "{n} relations", g.edge_count()),
-            trn!(
-                "{n} inheritance link",
-                "{n} inheritance links",
-                g.inherits_count()
-            ),
-        ))
-        .size(ts::BODY)
-        .color(theme::accent())
-        .into(),
-    );
     const TOP: usize = 12;
     let referenced = g.most_referenced(TOP);
     if !referenced.is_empty() {
-        rows.push(section_header(tr!(
-            "Most referenced (used by the most types)"
-        )));
+        rows.push(section_header(tr!("Most used")));
         for id in referenced {
-            rows.push(type_row(app, id, format!("{} ←", g.fan_in(id))));
+            rows.push(type_row(
+                app,
+                id,
+                tr!("used by {n}", n = g.used_by(id)).to_string(),
+            ));
         }
     }
     let derived = g.most_derived(TOP);
     if !derived.is_empty() {
-        rows.push(section_header(tr!("Base types (most subtypes)")));
+        rows.push(section_header(tr!("Base types")));
         for id in derived {
             rows.push(type_row(
                 app,
@@ -3550,11 +6260,13 @@ pub(crate) fn project_types_body(app: &App) -> Element<'_, Message> {
     }
     let dependent = g.most_dependent(TOP);
     if !dependent.is_empty() {
-        rows.push(section_header(tr!(
-            "Most dependencies (uses the most types)"
-        )));
+        rows.push(section_header(tr!("Uses the most")));
         for id in dependent {
-            rows.push(type_row(app, id, format!("→ {}", g.fan_out(id))));
+            rows.push(type_row(
+                app,
+                id,
+                tr!("uses {n}", n = g.uses(id)).to_string(),
+            ));
         }
     }
     rows.extend(churn_rows(app));
@@ -3626,68 +6338,282 @@ pub(crate) fn map_picker(app: &App) -> Option<Element<'_, Message>> {
         0 => None,
         _ => Some(
             // Each map said by its name; opened, walked and picked from by
-            // the keys too.
+            // the keys too. A drop-down as every one of the app is
+            // (`form::pick`), its words at the inputs' size in a well as
+            // tall as the search field of its header: in small words and a
+            // well of two thirds that height it was a pill, a shape the
+            // header has no other of.
             super::picker::picker(choices, selected, |c: MapChoice| {
                 Message::Graph(GraphMsg::SelectMap(c.id))
             })
             .label(tr!("Graph"))
-            .text_size(ts::SMALL)
-            .padding([3, 8])
+            .text_size(ts::BASE)
+            .padding([0.0, MAP_PICKER_PAD_X])
+            .height(GRAPH_FIELD_H)
             .into(),
         ),
     }
 }
 
-/// A field of a map's node as the list says it: `id uuid · primary key ·
-/// not null`.
-fn field_line(f: &clew_protocol::MapField) -> String {
-    let mut line = format!("  {} {}", f.name, f.ty).trim_end().to_string();
-    let mut marks: Vec<&str> = Vec::new();
-    if f.key {
-        marks.push(tr!("primary key"));
-    }
-    if f.identity {
-        marks.push(tr!("identity"));
-    }
-    if f.unique {
-        marks.push(tr!("unique"));
-    }
-    if f.generated {
-        marks.push(tr!("generated"));
-    }
-    if !f.nullable && !f.ty.is_empty() {
-        marks.push(tr!("not null"));
-    }
-    if !marks.is_empty() {
-        line.push_str(&format!(" ({})", marks.join(", ")));
-    }
-    if !f.default.is_empty() {
-        line.push_str(" = ");
-        line.push_str(&f.default);
-    }
-    line
+/// The most nodes a section of a large project graph's list names, the
+/// most nodes a graph has for its list to name every one, and the most
+/// rows the list shows of what its search finds.
+const MAP_RANKED_MOST: usize = 12;
+const MAP_LIST_WHOLE: usize = 200;
+const MAPS_FOUND_MOST: usize = 200;
+/// The most room a row's end has for how its node is linked.
+const MAP_ROW_END_W: f32 = 420.0;
+
+/// A project graph's list, arranged ([`MapListed`]): how many other nodes
+/// lead to each of its nodes and how many each leads to — two arrows
+/// between a pair are one link, as a node's panel lists them
+/// ([`map_links`]), and an arrow from a node to itself is none — and its
+/// sections ([`map_arranged`]).
+pub(crate) fn map_listed(app: &App, at: usize) -> std::sync::Arc<MapListed> {
+    let key = (super::memo::Same(app.proj.maps.clone()), at);
+    app.proj.view_memo.map_listed.get_or(key, || {
+        app.proj.maps.get(at).map(map_arranged).unwrap_or_default()
+    })
 }
 
-/// The most nodes the Maps overlay lists (the graph shows them all).
-const MAP_LIST_MAX: usize = 400;
-
-/// The Maps overlay's list: the map's own line on how to read it, then its
-/// nodes by kind — each opening where it is defined, with its detail and the
-/// arrows from it.
-pub(crate) fn project_maps_body(app: &App) -> Element<'_, Message> {
-    let hint = |msg: String| -> Element<'_, Message> {
-        container(text(msg).size(ts::BODY).color(theme::dim()))
-            .padding(8)
-            .into()
-    };
-    let Some(at) = app.selected_map_index() else {
-        return hint(if let Some(e) = &app.proj.maps_error {
-            tr!("Couldn't read the project's graphs: {error}", error = e)
-        } else if app.proj.maps_building || app.scanning {
-            tr!("Reading the project's graphs…").into()
-        } else {
-            tr!("No graphs for this project.").into()
+/// [`map_listed`], of `map`. Its sections are its kinds of node, each
+/// kind's nodes the most linked first: every node of a graph small enough
+/// to list ([`MAP_LIST_WHOLE`]) — a project's routes are read down, not
+/// ranked — and of a larger one the first dozen of each kind. A graph's
+/// kinds are mostly the two ends of its arrows — a trait is led to, a type
+/// leads — so the most linked of a kind is the ranking the other graphs'
+/// lists head "Most imported": under those headings too, each list stood
+/// twice. A large graph of one kind has no kinds to tell its arrows' ends
+/// apart, and is ranked by them as the Type Graph is: the nodes the most
+/// others lead to, and the ones that lead to the most.
+pub(crate) fn map_arranged(map: &clew_protocol::ProjectMap) -> MapListed {
+    let n = map.nodes.len();
+    let arrow = |e: &clew_protocol::MapEdge| e.from != e.to && e.from < n && e.to < n;
+    let mut pairs: Vec<(usize, usize)> = map
+        .edges
+        .iter()
+        .filter(|e| arrow(e))
+        .map(|e| (e.from, e.to))
+        .collect();
+    pairs.sort_unstable();
+    pairs.dedup();
+    let (mut from, mut to) = (vec![0usize; n], vec![0usize; n]);
+    for &(a, b) in &pairs {
+        to[a] += 1;
+        from[b] += 1;
+    }
+    // The arrow of a node that leads to one other: the first of them that
+    // says what it is.
+    let mut only: Vec<Option<usize>> = vec![None; n];
+    for (at, e) in map.edges.iter().enumerate().filter(|(_, e)| arrow(e)) {
+        let unsaid = only[e.from].is_none_or(|held| map.edges[held].label.is_empty());
+        if to[e.from] == 1 && unsaid && (only[e.from].is_none() || !e.label.is_empty()) {
+            only[e.from] = Some(at);
+        }
+    }
+    let linked = |i: usize| from[i] + to[i];
+    // Each kind where the graph first has a node of it; among nodes as
+    // linked, the graph's own order — routes as their router declares
+    // them.
+    let mut kinds: Vec<(String, Vec<usize>, usize)> = Vec::new();
+    for (i, node) in map.nodes.iter().enumerate() {
+        match kinds.iter_mut().find(|(kind, ..)| *kind == node.kind) {
+            Some((_, ids, _)) => ids.push(i),
+            None => kinds.push((node.kind.clone(), vec![i], 0)),
+        }
+    }
+    for (_, ids, _) in &mut kinds {
+        ids.sort_by(|&a, &b| linked(b).cmp(&linked(a)).then(a.cmp(&b)));
+    }
+    kinds.sort_by_key(|(_, ids, _)| std::cmp::Reverse(ids.first().map_or(0, |&i| linked(i))));
+    let several = kinds.len() > 1;
+    let name: Vec<String> = map.nodes.iter().map(|n| n.label.to_lowercase()).collect();
+    let most = |count: &[usize]| -> Vec<usize> {
+        let mut order: Vec<usize> = (0..n).filter(|&i| count[i] > 0).collect();
+        order.sort_by(|&a, &b| {
+            count[b]
+                .cmp(&count[a])
+                .then_with(|| name[a].cmp(&name[b]))
+                .then(a.cmp(&b))
         });
+        order.truncate(MAP_RANKED_MOST);
+        order
+    };
+    let (mut most_from, mut most_to) = (Vec::new(), Vec::new());
+    if n > MAP_LIST_WHOLE {
+        if !several {
+            (most_from, most_to) = (most(&from), most(&to));
+        }
+        // Ranked by its arrows' ends, a graph has no rows by kind — but
+        // one with no arrow at all, which has nothing else to list.
+        if most_from.is_empty() && most_to.is_empty() {
+            for (_, ids, left_out) in &mut kinds {
+                *left_out = ids.len().saturating_sub(MAP_RANKED_MOST);
+                ids.truncate(MAP_RANKED_MOST);
+            }
+        } else {
+            kinds.clear();
+        }
+    }
+    MapListed {
+        from,
+        to,
+        only,
+        several,
+        most_from,
+        most_to,
+        kinds,
+    }
+}
+
+/// The nodes a project graph's search finds, best first, as the map's
+/// search ranks its nodes ([`graph_matches`]) and the Type Graph's list
+/// its types ([`types_found`]): a node whose name is the query, then one
+/// whose name starts with it, then one whose name holds it, then one
+/// whose file's path does, case aside; among each, the most linked first.
+/// Every node of the graph, on the map or not.
+pub(crate) fn maps_found(app: &App, at: usize) -> std::sync::Arc<Vec<usize>> {
+    let query = app.graph_search.trim().to_lowercase();
+    let key = (super::memo::Same(app.proj.maps.clone()), at, query.clone());
+    app.proj.view_memo.maps_found.get_or(key, || {
+        let Some(map) = app.proj.maps.get(at).filter(|_| !query.is_empty()) else {
+            return Vec::new();
+        };
+        let listed = map_listed(app, at);
+        let mut found: Vec<(u8, usize)> = map
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(id, n)| {
+                let name = n.label.to_lowercase();
+                let rank = if name == query {
+                    0
+                } else if name.starts_with(&query) {
+                    1
+                } else if name.contains(&query) {
+                    2
+                } else if n.file.to_lowercase().contains(&query) {
+                    3
+                } else {
+                    return None;
+                };
+                Some((rank, id))
+            })
+            .collect();
+        let linked = |id: usize| listed.from[id] + listed.to[id];
+        found.sort_by(|&(ra, a), &(rb, b)| {
+            ra.cmp(&rb)
+                .then(linked(b).cmp(&linked(a)))
+                .then_with(|| map.nodes[a].label.cmp(&map.nodes[b].label))
+                .then(a.cmp(&b))
+        });
+        found.into_iter().map(|(_, id)| id).collect()
+    })
+}
+
+/// How the node `id` of `map` is linked, at its row's end: how many
+/// others lead to it, and what it leads to — the one node, after what the
+/// arrow to it says, as it is read (`handled by → list_teas`, `impl →
+/// Handler`), or how many. Nothing for a node linked with none. A route's
+/// row said "links to 1" of the one thing a list of routes is read for.
+fn links_said(map: &clew_protocol::ProjectMap, listed: &MapListed, id: usize) -> String {
+    let count = |of: &[usize]| of.get(id).copied().unwrap_or(0);
+    let mut said: Vec<String> = Vec::new();
+    if count(&listed.from) > 0 {
+        said.push(tr!("linked from {n}", n = count(&listed.from)).to_string());
+    }
+    let only = listed
+        .only
+        .get(id)
+        .copied()
+        .flatten()
+        .and_then(|at| map.edges.get(at))
+        .and_then(|edge| Some((edge, map.nodes.get(edge.to)?)));
+    match only {
+        Some((edge, other)) if edge.label.is_empty() => said.push(format!("→ {}", other.label)),
+        Some((edge, other)) => said.push(format!("{} → {}", map_text(&edge.label), other.label)),
+        None if count(&listed.to) > 0 => {
+            said.push(tr!("links to {n}", n = count(&listed.to)).to_string())
+        }
+        None => {}
+    }
+    said.join(", ")
+}
+
+/// One node in a project graph's list, a row as a type is one of the Type
+/// Graph's ([`type_row`]): its name, then quieter what kind of node it is
+/// — where its section's heading has not said (`kind`) — and where it is,
+/// and at its end how it is linked, in words; opens where it is defined.
+/// One defined in no file (a trait of another crate) is no row to press,
+/// as an external package is none of the Import Graph's. Its place gives
+/// way to a long name and a long end, and is cut where it has no room.
+fn map_node_row<'a>(
+    root: &std::path::Path,
+    n: &'a clew_protocol::MapNode,
+    kind: bool,
+    trailing: String,
+) -> Element<'a, Message> {
+    let quiet = |words: String| {
+        text(words)
+            .size(ts::CAPTION)
+            .color(theme::dim())
+            .wrapping(Wrapping::None)
+    };
+    let mut line = row![
+        text(n.label.as_str())
+            .size(ts::BODY)
+            .wrapping(Wrapping::None)
+    ]
+    .align_y(iced::Center);
+    if kind && !n.kind.is_empty() {
+        line = line
+            .push(space().width(6))
+            .push(quiet(map_kind_label(&n.kind).to_string()));
+    }
+    let place = match n.file.is_empty() {
+        true => String::new(),
+        false => format!("{}:{}", n.file, n.line.max(1)),
+    };
+    let trailing =
+        super::steady::elide_end(&trailing, ts::CAPTION, crate::fonts::UI, MAP_ROW_END_W);
+    let line = line
+        .push(space().width(6))
+        .push(container(quiet(place)).width(Fill).clip(true))
+        .push(space().width(6))
+        .push(quiet(trailing));
+    button(line)
+        .style(theme::list_row(false))
+        .width(Fill)
+        .padding(LIST_ROW_PAD)
+        .on_press_maybe((!n.file.is_empty()).then(|| {
+            super::heard::row(
+                || n.label.clone(),
+                Message::Graph(GraphMsg::OverlayOpenAt {
+                    abs: root.join(&n.file),
+                    line: n.line.max(1),
+                }),
+            )
+        }))
+        .into()
+}
+
+/// A project graph's list, shaped as the other graphs' are: sections of
+/// rows ([`map_arranged`]) — its nodes by kind, the most linked first, or
+/// a large graph of one kind's two rankings — a row each, opening where
+/// the node is defined, with how it is linked at its end. Its search finds
+/// every node, in place of them. How many nodes and arrows it has, the
+/// chips beside its title say ([`listed`]).
+///
+/// Each node had its fields, its detail and its arrows as lines of text
+/// under its row: a page of them, no two rows in sight at once. A node's
+/// arrows and what its graph says of it are in its panel on the map
+/// ([`map_links`]), and a table's columns on its card.
+pub(crate) fn project_maps_body(app: &App) -> Element<'_, Message> {
+    let Some(at) = app.selected_map_index() else {
+        return match nothing_in(app, crate::Overlay::ProjectMaps) {
+            Some(nothing) => nothing.view(),
+            None => space().into(),
+        };
     };
     let root = app
         .proj
@@ -3696,26 +6622,11 @@ pub(crate) fn project_maps_body(app: &App) -> Element<'_, Message> {
         .map(|p| p.root.clone())
         .unwrap_or_default();
     let map = &app.proj.maps[at];
-    let mut rows: Vec<Element<'_, Message>> = vec![
-        text(format!(
-            "{}, {}, {}",
-            map_title(&map.title),
-            trn!("1 node", "{n} nodes", map.nodes.len()),
-            trn!("1 arrow", "{n} arrows", map.edges.len())
-        ))
-        .size(ts::BODY)
-        .color(theme::accent())
-        .into(),
-        // Its line on how to read it, from clew-core: in the reader's
-        // language where the catalog has it.
-        // As a sentence, its first letter a capital: the extractors write
-        // it to follow a dash ("a node per table and view, …"), and alone
-        // under the title it read as cut from something.
-        text(sentence_start(crate::i18n::lookup(&map.description)))
-            .size(ts::CAPTION)
-            .color(theme::dim())
-            .into(),
-    ];
+    // Which graph it is, its picker says, and how many nodes and arrows,
+    // the chips beside the title (`listed`). Its line on how to read it
+    // stood over the list, a sentence no other graph's list has: its rows
+    // say what its arrows are.
+    let mut rows: Vec<Element<'_, Message>> = Vec::new();
     if let Some(e) = &app.proj.maps_error {
         rows.push(
             text(tr!("Could not read the graphs: {error}", error = e))
@@ -3727,121 +6638,102 @@ pub(crate) fn project_maps_body(app: &App) -> Element<'_, Message> {
     // A plugin's graph: whose it is, and how its build stands.
     if let Some(plugin) = app.shown_graph_plugin() {
         use crate::app::plugins::PluginMapStatus;
+        let whose = tr!("Added by the plugin {plugin}", plugin = plugin);
+        let status = app.plugin_map_status();
+        // With nothing in it to list, what its plugin says of it is the
+        // page's whole news: in its middle, and no more under it, as the
+        // map says it ([`nothing_on_map`]).
+        let said = match &status {
+            _ if !map.nodes.is_empty() || app.proj.maps_error.is_some() => None,
+            Some(PluginMapStatus::Building) => Some(tr!("Building This Graph…").to_string()),
+            // Its answer in its own words, as a command's is shown.
+            Some(PluginMapStatus::Said(said)) => Some(said.clone()),
+            Some(PluginMapStatus::Built) => {
+                Some(tr!("The Plugin Found Nothing To Draw").to_string())
+            }
+            _ => None,
+        };
+        if let Some(said) = said {
+            return Nothing::of(Some(crate::Overlay::ProjectMaps), said).view();
+        }
         rows.push(
-            text(tr!("Added by the plugin {plugin}", plugin = plugin))
-                .size(ts::CAPTION)
-                .color(theme::dim())
+            container(text(whose).size(ts::CAPTION).color(theme::dim()))
+                .padding([0.0, SECTION_INSET])
                 .into(),
         );
-        match app.plugin_map_status() {
-            Some(PluginMapStatus::Building) if map.nodes.is_empty() => {
-                rows.push(hint(tr!("Building this graph…").into()));
-            }
+        match status {
             Some(PluginMapStatus::Failed(why)) => {
                 rows.push(plugin_graph_failure(app, &why, !map.nodes.is_empty()));
             }
-            // Its answer in its own words, as a command's is shown.
+            // Its answer over the nodes of the last graph it gave.
             Some(PluginMapStatus::Said(said)) => {
-                rows.push(hint(said));
-            }
-            Some(PluginMapStatus::Built) if map.nodes.is_empty() => {
-                rows.push(hint(tr!("The plugin found nothing to draw.").into()));
+                rows.push(
+                    container(text(said).size(ts::BODY).color(theme::dim()))
+                        .padding(8)
+                        .into(),
+                );
             }
             _ => {}
         }
     }
-    let mut out_edges: Vec<Vec<(usize, &str)>> = vec![Vec::new(); map.nodes.len()];
-    for e in &map.edges {
-        if let Some(list) = out_edges.get_mut(e.from)
-            && e.to < map.nodes.len()
-        {
-            list.push((e.to, e.label.as_str()));
+    let listed = map_listed(app, at);
+    let row_of = |id: usize, kind: bool, trailing: String| {
+        map.nodes
+            .get(id)
+            .map(|n| map_node_row(&root, n, kind, trailing))
+    };
+    let linked = |id: usize| links_said(map, &listed, id);
+    if !app.graph_search.trim().is_empty() {
+        // Something typed in its search: the nodes it finds, in place of
+        // its sections — which name a part of a large graph.
+        let found = maps_found(app, at);
+        if found.is_empty() {
+            return Nothing::found().view();
         }
-    }
-    let mut kinds: Vec<&str> = Vec::new();
-    for n in &map.nodes {
-        if !kinds.contains(&n.kind.as_str()) {
-            kinds.push(&n.kind);
-        }
-    }
-    let mut listed = 0;
-    'kinds: for kind in kinds {
-        // A kind of node, as clew-core names it ("table", "route").
-        rows.push(section_header(map_kind_label(kind)));
-        for (i, n) in map.nodes.iter().enumerate().filter(|(_, n)| n.kind == kind) {
-            if listed == MAP_LIST_MAX {
-                break 'kinds;
-            }
-            listed += 1;
-            let place = match n.file.is_empty() {
-                true => String::new(),
-                false => format!("{}:{}", n.file, n.line.max(1)),
-            };
-            let head = row![
-                text(n.label.clone()).size(ts::SMALL).color(theme::fg()),
-                space().width(Fill),
-                text(place).size(ts::CAPTION).color(theme::dim()),
-            ]
-            .spacing(6);
-            let mut button = button(head)
-                .style(theme::list_row(false))
-                .width(Fill)
-                .padding([3, 8]);
-            if !n.file.is_empty() {
-                button = button.on_press(super::heard::row(
-                    || n.label.clone(),
-                    Message::Graph(GraphMsg::OverlayOpenAt {
-                        abs: root.join(&n.file),
-                        line: n.line.max(1),
-                    }),
-                ));
-            }
-            rows.push(button.into());
-            // A table's columns, each with what the schema says of it, then
-            // what else the node has.
-            let mut lines: Vec<String> = n.fields.iter().take(60).map(field_line).collect();
-            if n.fields.len() > 60 {
-                lines.push("  …".into());
-            }
-            lines.extend(
-                n.detail
-                    .lines()
-                    .take(12)
-                    .map(|l| format!("  {}", map_text(l))),
-            );
-            if n.detail.lines().count() > 12 {
-                lines.push("  …".into());
-            }
-            for (to, label) in &out_edges[i] {
-                let target = &map.nodes[*to].label;
-                // What the arrow says, then where it goes, as it is read:
-                // "→ list_teas (handled by)" read backwards.
-                lines.push(match label.is_empty() {
-                    true => format!("  → {target}"),
-                    false => format!("  {} → {target}", map_text(label)),
-                });
-            }
-            if !lines.is_empty() {
-                rows.push(
-                    text(lines.join("\n"))
-                        .size(ts::CAPTION)
-                        .color(theme::dim())
-                        .into(),
-                );
-            }
-        }
-    }
-    if listed < map.nodes.len() {
-        rows.push(
-            text(trn!(
-                "1 more. The graph view shows every node.",
-                "{n} more. The graph view shows every node.",
-                map.nodes.len() - listed
-            ))
-            .size(ts::CAPTION)
-            .color(theme::dim())
-            .into(),
+        rows.extend(
+            found
+                .iter()
+                .take(MAPS_FOUND_MOST)
+                .filter_map(|&id| row_of(id, listed.several, linked(id))),
         );
+        if found.len() > MAPS_FOUND_MOST {
+            rows.push(more_row(found.len() - MAPS_FOUND_MOST));
+        }
+    } else {
+        // Each ranking headed in the words its rows end with, as the
+        // Import Graph's are.
+        if !listed.most_from.is_empty() {
+            rows.push(section_header(tr!("Most linked to")));
+            rows.extend(listed.most_from.iter().filter_map(|&id| {
+                row_of(
+                    id,
+                    false,
+                    tr!("linked from {n}", n = listed.from[id]).to_string(),
+                )
+            }));
+        }
+        if !listed.most_to.is_empty() {
+            rows.push(section_header(tr!("Links the most")));
+            rows.extend(listed.most_to.iter().filter_map(|&id| {
+                row_of(
+                    id,
+                    false,
+                    tr!("links to {n}", n = listed.to[id]).to_string(),
+                )
+            }));
+        }
+        for (kind, ids, left_out) in &listed.kinds {
+            // A kind of node, as clew-core names it ("table", "route");
+            // a plugin's node may name none.
+            rows.push(section_header(match kind.is_empty() {
+                true => tr!("Other"),
+                false => map_kind_label(kind),
+            }));
+            rows.extend(ids.iter().filter_map(|&id| row_of(id, false, linked(id))));
+            if *left_out > 0 {
+                rows.push(more_row(*left_out));
+            }
+        }
     }
     scrollable(Column::with_children(rows).spacing(3).width(Fill))
         .direction(thin_scroll())
@@ -3850,23 +6742,121 @@ pub(crate) fn project_maps_body(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-/// One type in the type map's list: its name, kind and file, with a
-/// trailing count; opens its definition.
+/// The most rows the Type Graph's list shows of the types its search
+/// finds.
+const TYPES_FOUND_MOST: usize = 200;
+
+/// The Type Graph's list while its search holds a query: every type of
+/// the graph it finds — on the map or not — each with how many use it,
+/// where any does, and opened as any row of the list is.
+fn types_found_body(app: &App) -> Element<'_, Message> {
+    let g = &app.proj.type_graph;
+    let found = types_found(app);
+    if found.is_empty() {
+        return Nothing::found().view();
+    }
+    let mut rows: Vec<Element<'_, Message>> = found
+        .iter()
+        .take(TYPES_FOUND_MOST)
+        .map(|&id| {
+            // One that nothing uses says nothing, as a function that calls
+            // nothing does in the Call Graph's list.
+            let used = match g.used_by(id) {
+                0 => String::new(),
+                n => tr!("used by {n}", n = n).to_string(),
+            };
+            type_row(app, id, used)
+        })
+        .collect();
+    if found.len() > TYPES_FOUND_MOST {
+        rows.push(more_row(found.len() - TYPES_FOUND_MOST));
+    }
+    scrollable(Column::with_children(rows).spacing(3).width(Fill))
+        .direction(thin_scroll())
+        .style(theme::overlay_scrollbar)
+        .height(iced::Length::Fill)
+        .into()
+}
+
+/// The types the Type Graph's search finds, best first, as the map's
+/// search ranks its nodes ([`graph_matches`]): a type whose name is the
+/// query, then one whose name starts with it, then one whose name holds
+/// it, then one whose file's path does, case aside; among each, the type
+/// with the most relations first.
+pub(crate) fn types_found(app: &App) -> std::sync::Arc<Vec<usize>> {
+    let query = app.graph_search.trim().to_lowercase();
+    app.proj
+        .view_memo
+        .types_found
+        .get_or((app.proj.type_graph_key, query.clone()), || {
+            if query.is_empty() {
+                return Vec::new();
+            }
+            let g = &app.proj.type_graph;
+            let mut found: Vec<(u8, usize)> = g
+                .nodes
+                .iter()
+                .enumerate()
+                .filter_map(|(id, t)| {
+                    let name = t.name.to_lowercase();
+                    let rank = if name == query {
+                        0
+                    } else if name.starts_with(&query) {
+                        1
+                    } else if name.contains(&query) {
+                        2
+                    } else if t.rel.to_lowercase().contains(&query) {
+                        3
+                    } else {
+                        return None;
+                    };
+                    Some((rank, id))
+                })
+                .collect();
+            let related = |id: usize| g.fan_in(id) + g.fan_out(id);
+            found.sort_by(|&(ra, a), &(rb, b)| {
+                let (ta, tb) = (&g.nodes[a], &g.nodes[b]);
+                ra.cmp(&rb)
+                    .then(related(b).cmp(&related(a)))
+                    .then_with(|| ta.name.cmp(&tb.name))
+                    .then_with(|| ta.rel.cmp(&tb.rel))
+                    .then(ta.line.cmp(&tb.line))
+            });
+            found.into_iter().map(|(_, id)| id).collect()
+        })
+}
+
+/// One type in the Type Graph's list, a row as a file is one of the
+/// Import Graph's ([`import_path_row`]): its name, then quieter what kind
+/// it is and its file, and at its end the count its section ranks it by,
+/// in words; opens its definition. The count stood in the accent, the
+/// colour of something to press, beside the same count in grey a list
+/// away.
 pub(crate) fn type_row(app: &App, id: usize, trailing: String) -> Element<'_, Message> {
     let t = &app.proj.type_graph.nodes[id];
+    let quiet = |words: String| {
+        text(words)
+            .size(ts::CAPTION)
+            .color(theme::dim())
+            .wrapping(Wrapping::None)
+    };
     button(
         row![
-            text(t.name.clone()).size(ts::SMALL).color(theme::fg()),
-            text(t.kind.clone()).size(ts::CAPTION).color(theme::dim()),
-            text(t.rel.clone()).size(ts::CAPTION).color(theme::dim()),
+            text(t.name.clone()).size(ts::BODY).wrapping(Wrapping::None),
+            space().width(6),
+            quiet(t.kind.clone()),
+            space().width(6),
+            quiet(t.rel.clone()),
             space().width(Fill),
-            text(trailing).size(ts::CAPTION).color(theme::accent()),
+            quiet(trailing),
         ]
-        .spacing(6),
+        .align_y(iced::Center),
     )
     .style(theme::list_row(false))
     .width(Fill)
-    .padding([3, 8])
+    // Left padding matches `section_header`'s so a row's name lines up with
+    // the section title above it.
+    .padding(LIST_ROW_PAD)
     .on_press(super::heard::row(
         || t.name.clone(),
         Message::Graph(GraphMsg::OverlayOpenAt {
@@ -4101,7 +7091,9 @@ pub(crate) fn churn_rows(app: &App) -> Vec<Element<'_, Message>> {
             .parent()
             .map(|p| p.to_string_lossy().to_string())
             .filter(|s| !s.is_empty());
-        let mut line = row![text(name.to_string()).size(ts::SMALL).color(theme::fg()),].spacing(6);
+        let mut line = row![text(name.to_string()).size(ts::BODY).color(theme::fg()),]
+            .spacing(6)
+            .align_y(iced::Center);
         if let Some(dir) = dir {
             line = line.push(text(dir).size(ts::CAPTION).color(theme::dim()));
         }
@@ -4112,13 +7104,10 @@ pub(crate) fn churn_rows(app: &App) -> Vec<Element<'_, Message>> {
                 crate::i18n::ago(f.last, now)
             ))
             .size(ts::CAPTION)
-            .color(heat_color(
-                churn.heat_of(
-                    &root
-                        .as_ref()
-                        .map_or_else(|| path.to_path_buf(), |r| r.join(path)),
-                ),
-            )),
+            // As any row's last words are: in the colour of its heat, red
+            // down to orange, each read as a warning — and the order says
+            // which changed most.
+            .color(theme::dim()),
         );
         let abs = root
             .as_ref()
@@ -4127,7 +7116,7 @@ pub(crate) fn churn_rows(app: &App) -> Vec<Element<'_, Message>> {
             button(line)
                 .style(theme::list_row(false))
                 .width(Fill)
-                .padding([3, 8])
+                .padding(LIST_ROW_PAD)
                 .on_press(super::heard::row(
                     || path.display().to_string(),
                     Message::Graph(GraphMsg::OverlayOpenAt { abs, line: 1 }),
@@ -4152,15 +7141,6 @@ fn map_kind_label(kind: &str) -> &str {
         "step" => tr!("Build step"),
         "entry" => tr!("Entry point"),
         other => crate::i18n::lookup(other),
-    }
-}
-
-/// `words` with its first letter a capital (where its script has them).
-fn sentence_start(words: &str) -> String {
-    let mut chars = words.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
     }
 }
 
@@ -4269,6 +7249,7 @@ mod tests {
                 .collect(),
             edges: (1..n).map(|i| (i - 1, i)).collect(),
             total: n,
+            origin: Vec::new(),
         }
     }
 
@@ -4282,6 +7263,86 @@ mod tests {
         width: 700.0,
         height: 500.0,
     };
+
+    /// A star of callers round what they call, laid out as the app lays
+    /// its maps out.
+    fn star(n: usize) -> Layout {
+        let nodes = (0..n)
+            .map(|i| crate::graphlayout::NodeInput {
+                label: format!("file_{i}.rs"),
+                file: std::path::PathBuf::from(format!("/p/file_{i}.rs")),
+                line: 1,
+                weight: if i == 0 { n as f32 } else { 1.0 },
+                cyclic: false,
+            })
+            .collect();
+        crate::graphlayout::layout(nodes, (1..n).map(|i| (i, 0)).collect())
+    }
+
+    /// A ring is drawn close on its node, and an edge stops short of it:
+    /// the one the camera is on stood 3.5 off its disc, and its edges ran
+    /// through it to the disc.
+    #[test]
+    fn a_ring_is_close_on_its_node_and_edges_stop_at_it() {
+        let l = star(4);
+        let mut c = canvas(&l, false, false);
+        assert_eq!(c.ring_reach(0), 0.0, "no ring, nothing to stop at");
+        c.lit = Some(Lit {
+            found: vec![true, true, false, false],
+            near: vec![false; 4],
+            focus: Some(0),
+            key: 1,
+        });
+        let outer = |(pad, width): (f32, f32)| pad + width / 2.0;
+        assert_eq!(c.ring_reach(0), outer(FOCUS_RING));
+        assert_eq!(c.ring_reach(1), outer(FOUND_RING));
+        assert_eq!(c.ring_reach(2), 0.0);
+        // Close: its inner edge a point off the disc, its outer within 3.
+        let (pad, width) = FOCUS_RING;
+        assert!(pad - width / 2.0 <= 1.0 && outer(FOCUS_RING) <= 3.0);
+    }
+
+    /// A graph opens where it rests, named: the first frame is the picture.
+    /// Its nodes drew a third closer in the first third of a second while
+    /// the framing caught up after them — the Call Graph shrank by an
+    /// eighth and grew back as it opened — and its names faded in.
+    #[test]
+    fn a_graph_opens_where_it_rests() {
+        for (n, is_3d) in [(6, true), (6, false), (40, true), (40, false)] {
+            let l = star(n);
+            let c = canvas(&l, is_3d, false);
+            let mut st = GraphState::default();
+            let start = std::time::Instant::now();
+            let cursor = iced::advanced::mouse::Cursor::Unavailable;
+            let moving = c.tick(&mut st, BOUNDS, start, cursor);
+            assert!(!moving, "{n} nodes, 3D {is_3d}: still moving as it opens");
+            assert!(graph_settled(&st));
+            assert_eq!(st.label_alpha, st.label_target, "names fading in");
+            assert!(st.label_alpha.iter().any(|&a| a > 0.0), "no node named");
+            if !is_3d {
+                assert!(st.pos.iter().all(|p| p[2] == 0.0), "a flat map with depth");
+            }
+            // Left alone, it stays as it opened.
+            let opened = c.project_all(BOUNDS, &st);
+            for f in 1..120 {
+                let now = start + std::time::Duration::from_micros(16_667 * f);
+                let _ = c.tick(&mut st, BOUNDS, now, cursor);
+            }
+            for (was, is) in opened.iter().zip(c.project_all(BOUNDS, &st)) {
+                assert!(
+                    (was.0 - is.0).abs() < 0.01 && (was.1 - is.1).abs() < 0.01,
+                    "{n} nodes, 3D {is_3d}: moved after it opened, {was:?} to {is:?}"
+                );
+            }
+            // And it is where the simulation rests, not where it was
+            // seeded: the nodes have moved off the flat layout's places.
+            let seeded = l.nodes.iter().zip(&st.pos).any(|(node, p)| {
+                let x = (node.x - 0.5) * crate::graphlayout::WORLD;
+                (p[0] - x).abs() > 1.0
+            });
+            assert!(seeded, "{n} nodes, 3D {is_3d}: drawn as seeded");
+        }
+    }
 
     /// Tick at 60 fps until the map reports rest; the frames it took.
     fn frames_to_rest(c: &GraphCanvas<'_>, st: &mut GraphState, limit: usize) -> Option<usize> {
@@ -4299,6 +7360,10 @@ mod tests {
         let l = layout(6);
         let c = canvas(&l, true, false);
         let mut st = GraphState::default();
+        // It opens at rest (`a_graph_opens_where_it_rests`); woken, it
+        // moves for a while, then stops.
+        assert_eq!(frames_to_rest(&c, &mut st, 5_000), Some(0));
+        st.alpha = 0.5;
         let rest = frames_to_rest(&c, &mut st, 5_000).expect("the map never settled");
         assert!(rest > 10, "it settled before the physics even ran: {rest}");
         assert!(graph_settled(&st));
@@ -4578,8 +7643,8 @@ mod tests {
             Some(Message::Graph(GraphMsg::Picked(Some(pick)))) => {
                 assert_eq!(pick.file, std::path::PathBuf::from("/p/file_1.rs"));
                 assert!(matches!(
-                    *pick.open,
-                    Message::Graph(GraphMsg::OverlayOpenImports(_))
+                    pick.open.as_deref(),
+                    Some(Message::Graph(GraphMsg::OverlayOpenImports(_)))
                 ));
             }
             other => panic!("expected the node to be picked, got {other:?}"),
@@ -4827,6 +7892,210 @@ mod tests {
         assert_eq!(st.focus, None);
     }
 
+    /// A name too long for the panel's line may go on after any of its
+    /// seams, and nowhere else: none at its end, none between the colons
+    /// of a path, none where a space already is.
+    #[test]
+    fn a_long_name_breaks_at_its_seams() {
+        let b = NAME_BREAK;
+        assert_eq!(breakable("Cart::total"), format!("Cart::{b}total"));
+        assert_eq!(
+            breakable("test_real_embeddings"),
+            format!("test_{b}real_{b}embeddings")
+        );
+        assert_eq!(breakable("app/mod.rs"), format!("app/{b}mod.{b}rs"));
+        assert_eq!(breakable("main (a.rs)"), format!("main (a.{b}rs)"));
+        assert_eq!(breakable("trailing_"), "trailing_");
+        assert_eq!(breakable("a: b"), "a: b");
+    }
+
+    /// A node clicked on the map is picked where it is: its panel comes
+    /// over the map's right side and no node moves — sent to the node
+    /// clicked, the camera moved the whole map from under the pointer.
+    /// Picked from a row of the panel, where it may be off the screen, it
+    /// is brought to the middle of what the panel leaves, at the zoom it
+    /// is seen at, eased there. Put down, the map stays again; and a node
+    /// clicked where the panel will stand over it is brought out.
+    #[test]
+    fn a_click_leaves_the_map_where_it_is_and_a_row_sends_the_camera() {
+        let l = layout(8);
+        let t0 = std::time::Instant::now();
+        let mut st = GraphState::default();
+        let redraw = |c: &GraphCanvas<'_>, st: &mut GraphState, at: f64| {
+            let now = t0 + std::time::Duration::from_secs_f64(at / 1000.0);
+            let _ = <GraphCanvas<'_> as iced::widget::canvas::Program<Message>>::update(
+                c,
+                st,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(now)),
+                BOUNDS,
+                iced::advanced::mouse::Cursor::Unavailable,
+            );
+        };
+        let far = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1);
+        let at = |c: &GraphCanvas<'_>, st: &GraphState, i: usize| {
+            let (x, y, _, _) = c.node_screen(i, BOUNDS, st);
+            (x, y)
+        };
+        let all = |c: &GraphCanvas<'_>, st: &GraphState| -> Vec<(f32, f32)> {
+            (0..8).map(|i| at(c, st, i)).collect()
+        };
+        let moved = |a: &[(f32, f32)], b: &[(f32, f32)]| {
+            a.iter()
+                .zip(b)
+                .map(|(a, b)| far(*a, *b))
+                .fold(0.0f32, f32::max)
+        };
+        // The middle of what the panel leaves of the map.
+        let room = ((BOUNDS.width - NODE_PANEL_COVER) / 2.0, BOUNDS.height / 2.0);
+        let mut t = 0.0;
+        let none = canvas(&l, false, false).with_pick(None).with_panel(true);
+        while t < 3_000.0 {
+            redraw(&none, &mut st, t);
+            t += 16.667;
+        }
+        let before = all(&none, &st);
+        // The node farthest from where a row would bring it.
+        let node = (0..8)
+            .max_by(|&a, &b| far(before[a], room).total_cmp(&far(before[b], room)))
+            .unwrap();
+        let whole = far(before[node], room);
+        assert!(whole > 80.0, "a way to go: {whole}");
+        let pick = node_pick(&l, crate::Overlay::ProjectImports, node).unwrap();
+
+        // Clicked on the map: picked, its panel over the map, nothing sent.
+        let clicked = canvas(&l, false, false)
+            .with_pick(Some(&pick))
+            .with_panel(true);
+        for _ in 0..90 {
+            t += 16.667;
+            redraw(&clicked, &mut st, t);
+        }
+        let shift = moved(&all(&clicked, &st), &before);
+        assert!(shift < 0.5, "the map moved {shift} at a click");
+        assert_eq!(st.focus, None);
+
+        // Picked from a row: the camera is sent, and eases there.
+        let sent = canvas(&l, false, false)
+            .with_search("", &[], 0, 1)
+            .with_pick(Some(&pick))
+            .with_panel(true);
+        t += 16.667;
+        redraw(&sent, &mut st, t);
+        let jumped = far(at(&sent, &st, node), before[node]);
+        assert!(jumped < whole / 4.0, "jumped {jumped} of {whole}");
+        while t < 8_000.0 {
+            t += 16.667;
+            redraw(&sent, &mut st, t);
+        }
+        let rest = far(at(&sent, &st, node), room);
+        assert!(rest < 1.0, "not in the middle of the room left: {rest}");
+        assert!((st.zoom - 1.0).abs() < 1e-3, "zoomed: {}", st.zoom);
+        assert_eq!(st.focus, Some(node));
+
+        // Put down: the panel goes, and nothing moves for it.
+        let there = all(&sent, &st);
+        let put_down = canvas(&l, false, false)
+            .with_search("", &[], 0, 1)
+            .with_pick(None)
+            .with_panel(true);
+        for _ in 0..120 {
+            t += 16.667;
+            redraw(&put_down, &mut st, t);
+        }
+        let shift = moved(&all(&put_down, &st), &there);
+        assert!(shift < 0.5, "the map moved {shift} as the panel went");
+
+        // Another clicked on the map: still nothing moves.
+        let other = (0..8).find(|&i| i != node).unwrap();
+        let pick = node_pick(&l, crate::Overlay::ProjectImports, other).unwrap();
+        let clicked = canvas(&l, false, false)
+            .with_search("", &[], 0, 1)
+            .with_pick(Some(&pick))
+            .with_panel(true);
+        for _ in 0..120 {
+            t += 16.667;
+            redraw(&clicked, &mut st, t);
+        }
+        let shift = moved(&all(&clicked, &st), &there);
+        assert!(shift < 0.5, "the map moved {shift} at a click");
+    }
+
+    /// A node clicked where its panel is about to stand over it is
+    /// brought out to the middle of the rest; one clicked clear of it is
+    /// left where it is.
+    #[test]
+    fn a_node_the_panel_would_cover_is_brought_out() {
+        let l = layout(8);
+        let t0 = std::time::Instant::now();
+        let mut st = GraphState::default();
+        let c = canvas(&l, false, false).with_pick(None).with_panel(true);
+        let mut t = 0.0;
+        while t < 3_000.0 {
+            frame_at(
+                &c,
+                &mut st,
+                t0,
+                t,
+                iced::advanced::mouse::Cursor::Unavailable,
+            );
+            t += 16.667;
+        }
+        let edge = BOUNDS.width - NODE_PANEL_COVER;
+        let xs: Vec<f32> = (0..8).map(|i| c.node_screen(i, BOUNDS, &st).0).collect();
+        let under = (0..8)
+            .filter(|&i| xs[i] > edge + 20.0)
+            .max_by(|&a, &b| xs[a].total_cmp(&xs[b]))
+            .expect("a node on the map's right side");
+        let clear = (0..8)
+            .filter(|&i| xs[i] < edge - 40.0)
+            .min_by(|&a, &b| xs[a].total_cmp(&xs[b]))
+            .expect("a node on the map's left side");
+        assert!(c.covered(&st, BOUNDS, under) && !c.covered(&st, BOUNDS, clear));
+        let click = |st: &mut GraphState, i: usize| {
+            let (x, y, _, _) = c.node_screen(i, BOUNDS, st);
+            let at = iced::advanced::mouse::Cursor::Available(Point::new(x, y));
+            for event in [
+                iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left),
+                iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left),
+            ] {
+                let _ = <GraphCanvas<'_> as iced::widget::canvas::Program<Message>>::update(
+                    &c,
+                    st,
+                    &iced::Event::Mouse(event),
+                    BOUNDS,
+                    at,
+                );
+            }
+        };
+        click(&mut st, clear);
+        assert_eq!(st.focus, None, "clear of the panel: left where it is");
+        // Put down, then the one the panel would stand over.
+        st.picked = None;
+        click(&mut st, under);
+        assert_eq!(st.focus, Some(under));
+        let pick = node_pick(&l, crate::Overlay::ProjectImports, under).unwrap();
+        let open = canvas(&l, false, false)
+            .with_pick(Some(&pick))
+            .with_panel(true);
+        while t < 8_000.0 {
+            frame_at(
+                &open,
+                &mut st,
+                t0,
+                t,
+                iced::advanced::mouse::Cursor::Unavailable,
+            );
+            t += 16.667;
+        }
+        let (x, y, _, _) = open.node_screen(under, BOUNDS, &st);
+        assert!(
+            (x - edge / 2.0).abs() < 1.0 && (y - BOUNDS.height / 2.0).abs() < 1.0,
+            "at {x}, {y}"
+        );
+        // Open, the panel is what is clicked there: nothing is under it.
+        assert!(!open.covered(&st, BOUNDS, clear) && !open.covered(&st, BOUNDS, under));
+    }
+
     /// A search typed before the map was first drawn — while the graph was
     /// laid out — still sends the camera to its match: the first frame's
     /// reseed went to it, not over the whole map.
@@ -4872,6 +8141,7 @@ mod tests {
         let mut st = GraphState {
             zoom_target: 3.0,
             pan: iced::Vector::new(120.0, -40.0),
+            pan_3d: iced::Vector::new(-60.0, 25.0),
             yaw: 2.0,
             ..Default::default()
         };
@@ -4888,6 +8158,7 @@ mod tests {
         );
         assert_eq!(st.zoom_target, 1.0);
         assert_eq!(st.pan, iced::Vector::new(0.0, 0.0));
+        assert_eq!(st.pan_3d, iced::Vector::new(0.0, 0.0));
         assert!((st.yaw - 0.6).abs() < 0.2, "{}", st.yaw);
         // Once: it is not put back again until asked.
         st.zoom_target = 2.0;
@@ -5258,6 +8529,265 @@ mod tests {
         assert!(graph_settled(&st), "and came to rest");
     }
 
+    /// A turn of the map by hand is about the map's own middle, where it
+    /// stands — also after a row of the panel sent the camera to a node:
+    /// the camera kept that node for its centre, and a drag swung the
+    /// whole map round a file at its rim. The camera lets go of the node
+    /// as the turn begins, and nothing slides for it. Zoomed in on a node
+    /// with the map's middle out of the frame, the turn is about the node:
+    /// about a middle out of sight, it swung the node out of sight too.
+    #[test]
+    fn a_turn_by_hand_is_about_the_maps_middle() {
+        let l = star(7);
+        let (mut st, t0, mut f) = settled(&l, true);
+        let far = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1);
+        let middle = |st: &GraphState| {
+            let (x, y, _, _) = GraphCanvas::point_screen(middle_of(&st.pos), st);
+            (x, y)
+        };
+        // The camera sent to the leaf farthest from the map's middle, by a
+        // row of its panel (`sent`) — and a map with the same leaf picked,
+        // its camera sent nowhere (`unsent`).
+        let at_rest = on_screen(&canvas(&l, true, false), &st);
+        let leaf = (1..7)
+            .max_by(|&a, &b| far(at_rest[a], middle(&st)).total_cmp(&far(at_rest[b], middle(&st))))
+            .unwrap();
+        let pick = node_pick(&l, crate::Overlay::ProjectImports, leaf).unwrap();
+        let shown = |focus_rev: u64| {
+            canvas(&l, true, false)
+                .with_search("", &[], 0, focus_rev)
+                .with_pick(Some(&pick))
+                .with_panel(true)
+        };
+        let (sent, unsent) = (shown(1), shown(0));
+        let event = |c: &GraphCanvas<'_>, st: &mut GraphState, e: iced::Event, at: Point| {
+            <GraphCanvas<'_> as iced::widget::canvas::Program<Message>>::update(
+                c,
+                st,
+                &e,
+                BOUNDS,
+                iced::advanced::mouse::Cursor::Available(at),
+            )
+        };
+        let redraw = |c: &GraphCanvas<'_>, st: &mut GraphState, f: usize| {
+            let now = t0 + std::time::Duration::from_micros(16_667 * f as u64);
+            let _ = event(
+                c,
+                st,
+                iced::Event::Window(iced::window::Event::RedrawRequested(now)),
+                Point::new(-10.0, -10.0),
+            );
+        };
+        // A drag from the map's empty corner, then the frames it comes to
+        // rest in: where the map's middle and the leaf stood at each.
+        let turn = |c: &GraphCanvas<'_>, st: &mut GraphState, f: &mut usize| {
+            let corner = Point::new(2.0, 2.0);
+            let _ = event(
+                c,
+                st,
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                corner,
+            );
+            assert_eq!(st.drag, Drag::Orbit, "a press on the map's empty corner");
+            let mut seen = Vec::new();
+            for k in 1..=40 {
+                let at = Point::new(2.0 + 6.0 * k as f32, 2.0 + 2.0 * k as f32);
+                let _ = event(
+                    c,
+                    st,
+                    iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: at }),
+                    at,
+                );
+                *f += 1;
+                redraw(c, st, *f);
+                seen.push((middle(st), on_screen(c, st)[leaf]));
+            }
+            let _ = event(
+                c,
+                st,
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )),
+                Point::new(242.0, 82.0),
+            );
+            for _ in 0..400 {
+                *f += 1;
+                redraw(c, st, *f);
+            }
+            seen
+        };
+        let rest = |c: &GraphCanvas<'_>, st: &mut GraphState, f: &mut usize| {
+            for _ in 0..400 {
+                *f += 1;
+                redraw(c, st, *f);
+            }
+        };
+        rest(&sent, &mut st, &mut f);
+        assert_eq!(st.focus, Some(leaf), "precondition: the camera is on it");
+        let (held, leaf_at) = (middle(&st), on_screen(&sent, &st)[leaf]);
+        assert!(
+            far(held, leaf_at) > 60.0,
+            "precondition: the leaf is off the middle: {held:?} {leaf_at:?}"
+        );
+        let seen = turn(&sent, &mut st, &mut f);
+        assert_eq!(st.focus, None, "the camera kept the node");
+        // The same turn of the map sent nowhere: the two end as one.
+        let (mut plain, _, mut g) = settled(&l, true);
+        rest(&unsent, &mut plain, &mut g);
+        assert_eq!(
+            plain.focus, None,
+            "precondition: this camera was sent nowhere"
+        );
+        let _ = turn(&unsent, &mut plain, &mut g);
+        let (ours, theirs) = (on_screen(&sent, &st), on_screen(&unsent, &plain));
+        for (i, (a, b)) in ours.iter().zip(&theirs).enumerate() {
+            assert!(
+                far(*a, *b) < 1.5,
+                "node {i} is at {a:?}, and at {b:?} on a map sent nowhere"
+            );
+        }
+        // And it is eased back over the map, not thrown there.
+        let home = far(held, seen[0].0).max(far(held, seen.last().unwrap().0));
+        let leap = std::iter::once(held)
+            .chain(seen.iter().map(|(m, _)| *m))
+            .collect::<Vec<_>>()
+            .windows(2)
+            .map(|w| far(w[0], w[1]))
+            .fold(0.0f32, f32::max);
+        assert!(
+            home > 20.0,
+            "precondition: the map had somewhere to go back to"
+        );
+        assert!(
+            leap < home * 0.3,
+            "the map leapt {leap} of {home} in a frame"
+        );
+
+        // Zoomed in on the leaf, the map's middle out of the frame: the
+        // turn is about the leaf, which stays where it is.
+        let (mut st, _, mut f) = settled(&l, true);
+        redraw(&sent, &mut st, f + 1);
+        st.zoom = 5.0;
+        st.zoom_target = 5.0;
+        rest(&sent, &mut st, &mut f);
+        assert_eq!(st.focus, Some(leaf));
+        let (x, y) = middle(&st);
+        assert!(
+            !(0.0..=BOUNDS.width).contains(&x) || !(0.0..=BOUNDS.height).contains(&y),
+            "precondition: the middle is out of the frame: {x} {y}"
+        );
+        let leaf_at = on_screen(&sent, &st)[leaf];
+        let seen = turn(&sent, &mut st, &mut f);
+        assert_eq!(st.focus, Some(leaf), "the camera let go of what it shows");
+        let strayed = seen
+            .iter()
+            .map(|(_, at)| far(*at, leaf_at))
+            .fold(0.0f32, f32::max);
+        assert!(strayed < 1.5, "the leaf strayed {strayed} from the middle");
+    }
+
+    #[test]
+    fn alt_drag_moves_the_map_in_3d() {
+        let l = layout(40);
+        let (mut st, t0, f) = settled(&l, true);
+        let c = canvas(&l, true, false);
+        let event = |st: &mut GraphState, e: iced::Event, at: Point| {
+            <GraphCanvas<'_> as iced::widget::canvas::Program<Message>>::update(
+                &c,
+                st,
+                &e,
+                BOUNDS,
+                iced::advanced::mouse::Cursor::Available(at),
+            )
+        };
+        let held = |mods: iced::keyboard::Modifiers| {
+            iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(mods))
+        };
+        let press =
+            || iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left));
+        let release = || {
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            ))
+        };
+        let before = on_screen(&c, &st);
+        let (yaw, pitch, world) = (st.yaw, st.pitch, st.pos.clone());
+
+        // Alt held, the press on a node: the map is what the drag moves.
+        let on = Point::new(before[7].0, before[7].1);
+        let _ = event(&mut st, held(iced::keyboard::Modifiers::ALT), on);
+        let _ = event(&mut st, press(), on);
+        assert_eq!(st.drag, Drag::Pan);
+        let mut at = on;
+        for k in 1..=6 {
+            at = Point::new(on.x + 10.0 * k as f32, on.y - 5.0 * k as f32);
+            let _ = event(
+                &mut st,
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: at }),
+                at,
+            );
+            let _ = steps(&c, &mut st, t0, f + k, 1);
+            // Under the hand the whole way: no frame of it drifts.
+            let here = on_screen(&c, &st);
+            let off = here
+                .iter()
+                .zip(&before)
+                .map(|(h, b)| (h.0 - b.0 - 10.0 * k as f32).hypot(h.1 - b.1 + 5.0 * k as f32))
+                .fold(0.0f32, f32::max);
+            assert!(off < 0.5, "frame {k}: a node is {off} off the hand");
+        }
+        let said = event(&mut st, release(), at);
+        assert!(
+            said.is_none_or(|a| a.into_inner().0.is_none()),
+            "a drag that moved the map picked a node"
+        );
+        let _ = steps(&c, &mut st, t0, f + 7, 120);
+        let after = on_screen(&c, &st);
+        for (i, (b, a)) in before.iter().zip(&after).enumerate() {
+            let off = (a.0 - b.0 - 60.0).hypot(a.1 - b.1 + 30.0);
+            assert!(off < 0.5, "node {i} is {off} from where the hand left it");
+        }
+        assert_eq!((st.yaw, st.pitch), (yaw, pitch), "the camera turned");
+        assert_eq!(st.pos, world, "a node was pulled out of the graph");
+        assert_eq!(st.pan_3d, iced::Vector::new(60.0, -30.0));
+        assert_eq!(st.pan, iced::Vector::new(0.0, 0.0), "the flat map moved");
+        assert!(graph_settled(&st), "and came to rest");
+
+        // Alt let go, a drag turns the camera again and moves nothing.
+        let corner = Point::new(2.0, 2.0);
+        let _ = event(&mut st, held(iced::keyboard::Modifiers::empty()), corner);
+        let _ = event(&mut st, press(), corner);
+        assert_eq!(st.drag, Drag::Orbit);
+        let to = Point::new(40.0, 2.0);
+        let _ = event(
+            &mut st,
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: to }),
+            to,
+        );
+        let _ = event(&mut st, release(), to);
+        assert!(st.yaw > yaw + 0.1, "it did not turn: {}", st.yaw);
+        assert_eq!(st.pan_3d, iced::Vector::new(60.0, -30.0));
+    }
+
+    /// The 3D map's move is the 3D map's: flat, the map is where the flat
+    /// one was left, and each comes back as the picture returns to it.
+    #[test]
+    fn each_mode_keeps_its_own_move() {
+        let mut st = GraphState {
+            pan: iced::Vector::new(120.0, -40.0),
+            pan_3d: iced::Vector::new(-60.0, 25.0),
+            ..Default::default()
+        };
+        st.dim = 1.0;
+        assert_eq!(st.moved_by(), iced::Vector::new(-60.0, 25.0));
+        st.dim = 0.0;
+        assert_eq!(st.moved_by(), iced::Vector::new(120.0, -40.0));
+        st.dim = 0.5;
+        assert_eq!(st.moved_by(), iced::Vector::new(30.0, -7.5));
+        st.unmove();
+        assert_eq!(st.moved_by(), iced::Vector::new(0.0, 0.0));
+    }
+
     /// A label whose side of its node a neighbour's label has taken goes to
     /// the other side, when there is room there; it was hidden.
     #[test]
@@ -5265,18 +8795,18 @@ mod tests {
         // A neighbour's label already right of the node.
         let taken = [label_rect(100.0, 50.0, 5.0, 60.0, false)];
         let (rect, left) =
-            label_spot(&[&taken], 100.0, 50.0, 5.0, 60.0, false, 800.0).expect("a place");
+            label_spot(&[&taken], 100.0, 50.0, 5.0, 60.0, false, Some(800.0)).expect("a place");
         assert!(left, "{rect:?}");
         assert!(rect.x + rect.width <= 100.0 - 5.0);
         // At the frame's left edge there is no other side.
         let near_edge = [label_rect(20.0, 50.0, 5.0, 60.0, false)];
         assert_eq!(
-            label_spot(&[&near_edge], 20.0, 50.0, 5.0, 60.0, false, 800.0).map(|s| s.1),
+            label_spot(&[&near_edge], 20.0, 50.0, 5.0, 60.0, false, Some(800.0)).map(|s| s.1),
             None
         );
         // Nothing in the way: its own side.
         assert_eq!(
-            label_spot(&[], 100.0, 50.0, 5.0, 60.0, false, 800.0).map(|s| s.1),
+            label_spot(&[], 100.0, 50.0, 5.0, 60.0, false, Some(800.0)).map(|s| s.1),
             Some(false)
         );
     }
@@ -5289,11 +8819,11 @@ mod tests {
         // run.
         let discs = [node_disc(100.0, 50.0, 5.0), node_disc(140.0, 52.0, 5.0)];
         let (rect, left) =
-            label_spot(&[&discs], 100.0, 50.0, 5.0, 60.0, false, 800.0).expect("a place");
+            label_spot(&[&discs], 100.0, 50.0, 5.0, 60.0, false, Some(800.0)).expect("a place");
         assert!(left, "{rect:?}");
         // Its own disc is never in its way.
         assert_eq!(
-            label_spot(&[&discs[..1]], 100.0, 50.0, 5.0, 60.0, false, 800.0).map(|s| s.1),
+            label_spot(&[&discs[..1]], 100.0, 50.0, 5.0, 60.0, false, Some(800.0)).map(|s| s.1),
             Some(false)
         );
         // A disc either side: no name at rest (the pointer still shows it).
@@ -5303,9 +8833,46 @@ mod tests {
             node_disc(60.0, 48.0, 5.0),
         ];
         assert_eq!(
-            label_spot(&[&boxed], 100.0, 50.0, 5.0, 60.0, false, 800.0),
+            label_spot(&[&boxed], 100.0, 50.0, 5.0, 60.0, false, Some(800.0)),
             None
         );
+    }
+
+    /// On a map that turns, a label keeps its side: with its own side
+    /// taken it has no place, where a flat map gives it the other. Given
+    /// the other, a name crossed its node and back with every neighbour
+    /// that passed as the map turned.
+    #[test]
+    fn a_label_keeps_its_side_on_a_turning_map() {
+        let taken = [label_rect(100.0, 50.0, 5.0, 60.0, false)];
+        let flat = label_spot(&[&taken], 100.0, 50.0, 5.0, 60.0, false, Some(800.0));
+        assert_eq!(flat.map(|s| s.1), Some(true), "a flat map: across");
+        let turning = label_spot(&[&taken], 100.0, 50.0, 5.0, 60.0, false, None);
+        assert_eq!(turning, None, "a turning map: it waits");
+        // Free, it is on its side either way.
+        let free = label_spot(&[], 100.0, 50.0, 5.0, 60.0, true, None);
+        assert_eq!(free.map(|s| s.1), Some(true));
+        // And as the map turns for a while, no name goes to its node's
+        // left: nothing here is near the frame's right edge.
+        let l = star(24);
+        let c = canvas(&l, true, true);
+        let mut st = GraphState::default();
+        let start = std::time::Instant::now();
+        let cursor = iced::advanced::mouse::Cursor::Unavailable;
+        for f in 0..240 {
+            let now = start + std::time::Duration::from_micros(16_667 * f);
+            let _ = c.tick(&mut st, BOUNDS, now, cursor);
+            let proj = c.project_all(BOUNDS, &st);
+            for (i, side) in st.label_side_target.iter().enumerate() {
+                let (x, _, _, persp) = proj[i];
+                let r = node_radius(l.nodes[i].weight, persp);
+                let past = x + r + 3.0 + st.label_w[i] - (BOUNDS.width - 2.0);
+                assert!(
+                    *side < 0.5 || past > -LABEL_SIDE_SLACK,
+                    "frame {f}: node {i} named on its left with room on its right"
+                );
+            }
+        }
     }
 
     /// A label coming in never fades in over one going out: it waits until

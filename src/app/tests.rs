@@ -5,26 +5,33 @@ use crate::finder::FinderMode;
 use crate::*;
 use iced::keyboard;
 
+mod archpage;
 mod ask_space;
 mod askfloat;
 #[cfg(unix)]
 mod build_app;
+mod callmap;
 mod corpus;
 mod embedding;
+mod everylang;
 mod fakerun;
 mod graph_search;
+mod importmap;
 mod insight;
 mod integrations;
 mod navigation_debug;
 mod overview_walks;
 mod palette;
+mod projectmap;
 mod proof;
 mod remote_state_refresh;
 mod runplan;
+mod screen_tour;
 mod semantic_space;
 mod setup;
 mod speech;
 mod tour;
+mod typemap;
 mod voice;
 mod weakspots;
 mod windowtools;
@@ -635,7 +642,7 @@ fn the_outline_follow_counts_a_note_as_one_line() {
         app.outline_offset(v, "c", 0).unwrap()
     };
     let bare = offset(&app);
-    assert_eq!(bare, 2.0 * 27.0);
+    assert_eq!(bare, 2.0 * 28.0);
     let note = |symbol: &str, text: String| crate::notes::Note {
         rel: "src/three.rs".into(),
         symbol: symbol.into(),
@@ -1771,6 +1778,7 @@ fn explain_done_from_a_stale_generation_is_ignored() {
         cache.insert(
             node.clone(),
             explain::Cached {
+                calls: Vec::new(),
                 summary: format!("from pass {generation}"),
                 prompt_hash: 1,
                 detail: None,
@@ -3533,6 +3541,7 @@ fn auto_refresh_throttles_but_manual_does_not() {
     app.proj.explain.cache.insert(
         explain::Node::File(PathBuf::from("a.rs")),
         explain::Cached {
+            calls: Vec::new(),
             summary: "s".into(),
             prompt_hash: 1,
             detail: None,
@@ -3599,6 +3608,7 @@ fn explanations_kept_fresh_only_when_switched_on() {
     app.proj.explain.cache.insert(
         explain::Node::File(PathBuf::from("a.rs")),
         explain::Cached {
+            calls: Vec::new(),
             summary: "s".into(),
             prompt_hash: 1,
             detail: None,
@@ -3645,6 +3655,7 @@ fn a_queued_refresh_does_not_fire_once_switched_off() {
     app.proj.explain.cache.insert(
         explain::Node::File(PathBuf::from("a.rs")),
         explain::Cached {
+            calls: Vec::new(),
             summary: "s".into(),
             prompt_hash: 1,
             detail: None,
@@ -5952,7 +5963,7 @@ async fn stale_lsp_start_result_is_dropped() {
 /// A4: a refine pass that is superseded is STOPPED, not just outdated by the
 /// generation: a second pass, or its refinement handed back to the
 /// name-based graph (`App::drop_refinement`, which resets the precise state
-/// and offers "Refine with LSP" again), aborts it — an iced handle does not
+/// for the next opening of the Call Graph to check again), aborts it — an iced handle does not
 /// abort on drop, and the orphan kept querying the language servers for a
 /// result nothing would accept. A pass left alone runs to its result — a
 /// name-based build landing meanwhile included: nothing starts one while the
@@ -6905,7 +6916,7 @@ fn a_consent_after_the_remote_link_gave_up_dials_again() {
 /// The Connect modal's branch of `on_server_unavailable` drops the parked root
 /// too, so it owes the same pairing: a bootstrap failure reported into the
 /// modal must not leave `scanning` set behind the error, or dismissing the
-/// modal reveals a window masked by "Scanning project…" with nothing left that
+/// modal reveals a window masked by "Scanning Project…" with nothing left that
 /// could ever answer it.
 #[test]
 fn connect_bootstrap_failure_clears_the_scanning_placeholder() {
@@ -8119,6 +8130,7 @@ fn remote_symbol_update_advances_the_registry_and_ages_the_caches() {
     app.proj.explain.cache.insert(
         explain::Node::File(root.join("src/lib.rs")),
         explain::Cached {
+            calls: Vec::new(),
             summary: "s".into(),
             prompt_hash: 1,
             detail: None,
@@ -9601,6 +9613,7 @@ fn an_aborted_explain_pass_does_not_prune_the_stored_summaries() {
         ordinal: 0,
     };
     let cached = |s: &str| explain::Cached {
+        calls: Vec::new(),
         summary: s.into(),
         prompt_hash: 1,
         detail: None,
@@ -15085,6 +15098,7 @@ fn leaving_a_project_stops_its_index_build_at_the_endpoint() {
     app.proj.explain.cache.insert(
         explain::Node::File(root.join("src/lib.rs")),
         explain::Cached {
+            calls: Vec::new(),
             summary: "Defines a point and its origin.".into(),
             prompt_hash: 1,
             detail: None,
@@ -15220,6 +15234,7 @@ fn an_explain_merge_a_newer_change_overtook_does_not_roll_the_cache_back() {
         ordinal: 0,
     };
     let cached = |summary: &str| explain::Cached {
+        calls: Vec::new(),
         summary: summary.into(),
         prompt_hash: 1,
         detail: None,
@@ -16070,7 +16085,7 @@ fn a_file_outside_the_project_is_read_without_its_git() {
     let mut app = scanned_app("outside-file");
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let git_run = |args: &[&str]| {
-        let done = std::process::Command::new("git")
+        let done = std::process::Command::new(clew_core::testutil::tool("git"))
             .args(["-c", "user.name=clew", "-c", "user.email=clew@test"])
             .args(args)
             .current_dir(&root)
@@ -16115,7 +16130,7 @@ fn why_asks_a_commit_s_diff_under_the_file_s_path_in_it() {
     let app = scanned_app("why-renamed");
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let git_run = |args: &[&str]| {
-        let done = std::process::Command::new("git")
+        let done = std::process::Command::new(clew_core::testutil::tool("git"))
             .args(["-c", "user.name=clew", "-c", "user.email=clew@test"])
             .args(args)
             .current_dir(&root)
@@ -16164,7 +16179,7 @@ fn the_margin_history_lists_commits_and_opens_time_travel_on_the_one_picked() {
     let mut app = scanned_app("margin-history");
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let git = |args: &[&str]| {
-        let done = std::process::Command::new("git")
+        let done = std::process::Command::new(clew_core::testutil::tool("git"))
             .args(["-c", "user.name=clew", "-c", "user.email=clew@test"])
             .args(args)
             .current_dir(&root)
@@ -16342,7 +16357,7 @@ fn the_files_view_learns_what_the_working_tree_changes() {
     app.sidebar = SidebarTab::Files;
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let git = |args: &[&str]| {
-        let done = std::process::Command::new("git")
+        let done = std::process::Command::new(clew_core::testutil::tool("git"))
             .args(["-c", "user.name=clew", "-c", "user.email=clew@test"])
             .args(args)
             .current_dir(&root)
@@ -16551,7 +16566,7 @@ fn the_trees_keys_go_back_when_it_goes() {
 fn opening_a_project_reads_its_branch() {
     let root = fixture_project("git-head-open");
     let git = |args: &[&str]| {
-        let done = std::process::Command::new("git")
+        let done = std::process::Command::new(clew_core::testutil::tool("git"))
             .args(["-c", "user.name=clew", "-c", "user.email=clew@test"])
             .args(args)
             .current_dir(&root)
@@ -16591,7 +16606,7 @@ fn the_status_bar_learns_the_branch_checked_out() {
     let mut app = scanned_app("git-head-bar");
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let git = |args: &[&str]| {
-        let done = std::process::Command::new("git")
+        let done = std::process::Command::new(clew_core::testutil::tool("git"))
             .args(["-c", "user.name=clew", "-c", "user.email=clew@test"])
             .args(args)
             .current_dir(&root)
@@ -16649,7 +16664,7 @@ fn symbol_history_follows_the_block_under_the_caret_in_heads_lines() {
     let mut app = scanned_app("tt-same-name");
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let git = |args: &[&str]| {
-        let done = std::process::Command::new("git")
+        let done = std::process::Command::new(clew_core::testutil::tool("git"))
             .args(["-c", "user.name=clew", "-c", "user.email=clew@test"])
             .args(args)
             .current_dir(&root)
@@ -17530,7 +17545,7 @@ fn a_call_graph_without_functions_is_built_once_and_says_so() {
         "reopening the map built it again"
     );
     let mut body = iced_test::simulator(crate::ui::project_calls_body(&app));
-    assert!(body.find("No functions found in this project.").is_ok());
+    assert!(body.find("No Functions Found").is_ok());
 }
 
 /// A call graph built before the symbol index landed (the file opened, then
@@ -17921,6 +17936,28 @@ fn settle_graphs(app: &mut App, task: Task<Message>) -> usize {
             )
     });
     builds.get()
+}
+
+/// The Call Graph opened with its own check of the calls held back
+/// (`App::check_calls_unasked`), for a test that starts the pass itself:
+/// left to it, a pass runs as the graph lands, and the test's is a second.
+fn open_calls_unchecked(app: &mut App) -> Task<Message> {
+    let opened = app.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls)));
+    app.proj.project_calls.check_due = false;
+    opened
+}
+
+/// The languages whose servers the Call Graph's calls are checked by
+/// (`ProjectCallsState::refined_langs`), sorted: none while it is the
+/// graph matched by name. Nothing on the page says them.
+fn checked_for(app: &App) -> Vec<&str> {
+    let calls = &app.proj.project_calls;
+    let mut langs: Vec<&str> = match calls.precise {
+        true => calls.refined_langs.iter().map(String::as_str).collect(),
+        false => Vec::new(),
+    };
+    langs.sort_unstable();
+    langs
 }
 
 /// Run `task` and land the project maps and the layouts it computes: the
@@ -18374,7 +18411,7 @@ async fn every_change_while_the_refine_owns_the_graph_is_folded_in() {
         true,
     );
     refine_ready(&mut app, &root).await;
-    let opened = app.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls)));
+    let opened = open_calls_unchecked(&mut app);
     settle_graphs(&mut app, opened);
     let refine = app.update(Message::Graph(GraphMsg::RefineProjectCalls));
     // b.rs is deleted while the first pass runs.
@@ -18448,7 +18485,7 @@ fn a_refinement_no_server_can_follow_gives_way_to_the_name_based_graph() {
         app.status.starts_with("No Rust server is ready")
             && app
                 .status
-                .ends_with("(refine it with LSP once a server is ready)"),
+                .ends_with("(its calls are checked again the next time the Call Graph is opened)"),
         "{}",
         app.status
     );
@@ -18480,7 +18517,7 @@ async fn a_refine_begun_before_the_index_landed_gives_way_to_it() {
     let msg = rewritten(&app, &root, "src/lib.rs", text);
     let batch = app.update(msg);
     settle_graphs(&mut app, batch);
-    let opened = app.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls)));
+    let opened = open_calls_unchecked(&mut app);
     settle_graphs(&mut app, opened);
     let refine = app.update(Message::Graph(GraphMsg::RefineProjectCalls));
     settle_graphs(&mut app, refine);
@@ -18529,7 +18566,7 @@ async fn refined_project(tag: &str) -> (App, PathBuf) {
         true,
     );
     refine_ready(&mut app, &root).await;
-    let opened = app.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls)));
+    let opened = open_calls_unchecked(&mut app);
     settle_graphs(&mut app, opened);
     let refine = app.update(Message::Graph(GraphMsg::RefineProjectCalls));
     settle_graphs(&mut app, refine);
@@ -18808,7 +18845,7 @@ async fn a_replaced_call_graph_is_freed_off_the_update_loop() {
             "{what}: the graph it replaced was never freed"
         );
     };
-    let opened = app.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls)));
+    let opened = open_calls_unchecked(&mut app);
     let built = call_builds(run_task(opened))
         .pop()
         .expect("the map is built");
@@ -19104,7 +19141,11 @@ async fn a_refine_pass_that_fails_hands_the_call_graph_back() {
         "the failed pass stayed in flight"
     );
     assert!(!calls.precise, "the failed refinement stayed");
-    assert!(app.status.contains("refinement failed"), "{}", app.status);
+    assert!(
+        app.status.contains("language server failed"),
+        "{}",
+        app.status
+    );
     assert_eq!(builds, 1, "the name-based graph was not rebuilt");
 }
 
@@ -19218,7 +19259,7 @@ async fn a_change_whose_server_is_down_hands_the_refinement_back() {
         .link
         .lsp
         .insert("python".into(), LspSlot::Ready(python));
-    let opened = app.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls)));
+    let opened = open_calls_unchecked(&mut app);
     settle_graphs(&mut app, opened);
     let refine = app.update(Message::Graph(GraphMsg::RefineProjectCalls));
     settle_graphs(&mut app, refine);
@@ -19279,7 +19320,7 @@ async fn refine_with_python(tag: &str, answers: StubAnswers) -> (App, PathBuf, S
         .link
         .lsp
         .insert("python".into(), LspSlot::Ready(python));
-    let opened = app.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls)));
+    let opened = open_calls_unchecked(&mut app);
     settle_graphs(&mut app, opened);
     let refine = app.update(Message::Graph(GraphMsg::RefineProjectCalls));
     settle_graphs(&mut app, refine);
@@ -19342,13 +19383,16 @@ async fn a_full_refine_leaves_out_the_language_of_a_dead_server() {
         .link
         .lsp
         .insert("python".into(), LspSlot::Ready(dead));
-    let opened = app.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls)));
+    let opened = open_calls_unchecked(&mut app);
     settle_graphs(&mut app, opened);
     let refine = app.update(Message::Graph(GraphMsg::RefineProjectCalls));
     settle_graphs(&mut app, refine);
     assert!(app.proj.project_calls.precise, "{}", app.status);
-    let label = app.precise_label().expect("refined");
-    assert!(label.contains("Python left out"), "{label}");
+    let summary = app.precise_summary().unwrap_or_default();
+    assert!(
+        summary.contains("Functions in Python are left out"),
+        "{summary}"
+    );
 }
 
 /// One function a language server fails — an error it would give again —
@@ -19361,13 +19405,12 @@ async fn one_function_a_server_fails_is_left_unrefined_and_the_rest_kept() {
     let (mut app, root, python) =
         refine_with_python("calls-refine-one-error", StubAnswers::ErrorsOn(4)).await;
     assert!(app.proj.project_calls.precise, "{}", app.status);
-    let unrefined = "1 function not refined (b in tool.py: the server is busy)";
+    let unrefined = "1 function not checked (b in tool.py: the server is busy)";
     assert_eq!(
         app.status,
-        format!("Call graph refined with LSP. {unrefined}")
+        format!("Calls checked by the language server. {unrefined}")
     );
-    let label = app.precise_label().expect("refined");
-    assert!(label.contains(". 1 function not refined"), "{label}");
+    assert_eq!(app.proj.project_calls.unrefined.len(), 1);
     assert_eq!(
         python.prepared(4),
         1,
@@ -19385,7 +19428,7 @@ async fn one_function_a_server_fails_is_left_unrefined_and_the_rest_kept() {
     settle_graphs(&mut app, batch);
     assert_eq!(
         app.status,
-        format!("Call graph refined with LSP. {unrefined}")
+        format!("Calls checked by the language server. {unrefined}")
     );
     // Its own file changes, and the server answers now: refined.
     app.proj.link.lsp.insert(
@@ -19395,7 +19438,7 @@ async fn one_function_a_server_fails_is_left_unrefined_and_the_rest_kept() {
     let batch = app.update(tool_edited(&app, &root));
     settle_graphs(&mut app, batch);
     assert!(app.proj.project_calls.unrefined.is_empty());
-    assert_eq!(app.status, "Call graph refined with LSP");
+    assert_eq!(app.status, "Calls checked by the language server");
 }
 
 /// What the Calls list says of a function the refinement could not refine
@@ -19409,7 +19452,7 @@ async fn what_the_list_says_is_missing_follows_the_pass_that_missed_it() {
         refine_with_python("calls-refine-missing", StubAnswers::ErrorsOn(4)).await;
     let summary = app.precise_summary().unwrap_or_default();
     assert!(
-        summary.ends_with("1 function could not be refined, so calls into it may be missing."),
+        summary.ends_with("1 function could not be checked, so calls into it may be missing."),
         "{summary}"
     );
     let batch = app.update(tool_edited(&app, &root));
@@ -19418,7 +19461,7 @@ async fn what_the_list_says_is_missing_follows_the_pass_that_missed_it() {
     let summary = app.precise_summary().unwrap_or_default();
     assert!(
         summary.ends_with(
-            "1 function could not be refined, so calls into and out of it may be missing."
+            "1 function could not be checked, so calls into and out of it may be missing."
         ),
         "{summary}"
     );
@@ -19436,7 +19479,7 @@ async fn a_function_a_server_never_answers_is_asked_again_then_left_unrefined() 
     assert!(app.proj.project_calls.precise, "{}", app.status);
     assert_eq!(
         app.status,
-        "Call graph refined with LSP. 1 function not refined (b in tool.py: request timed out)"
+        "Calls checked by the language server. 1 function not checked (b in tool.py: request timed out)"
     );
     assert_eq!(python.prepared(4), 2, "not asked once more");
     until(|| python.asked("$/cancelRequest") == 2);
@@ -19457,7 +19500,7 @@ async fn a_query_dropped_as_its_file_changed_is_asked_again() {
     let (app, _, python) = refine_with_python("calls-refine-modified", modified).await;
     assert!(app.proj.project_calls.precise, "{}", app.status);
     assert!(app.proj.project_calls.unrefined.is_empty());
-    assert_eq!(app.status, "Call graph refined with LSP");
+    assert_eq!(app.status, "Calls checked by the language server");
     let asked = python.prepared_at(4);
     assert_eq!(asked.len(), 2, "not asked again");
     assert!(
@@ -19526,7 +19569,7 @@ async fn a_function_whose_failure_may_pass_is_asked_again_with_the_next_pass() {
         "{}",
         app.status
     );
-    assert_eq!(app.status, "Call graph refined with LSP");
+    assert_eq!(app.status, "Calls checked by the language server");
 }
 
 /// A server that is alive and answers nothing in time — wedged — is asked
@@ -19549,7 +19592,7 @@ async fn a_server_that_stops_answering_in_time_is_asked_no_more_in_the_pass() {
         .link
         .lsp
         .insert("python".into(), LspSlot::Ready(python));
-    let opened = app.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls)));
+    let opened = open_calls_unchecked(&mut app);
     settle_graphs(&mut app, opened);
     let refine = app.update(Message::Graph(GraphMsg::RefineProjectCalls));
     settle_graphs(&mut app, refine);
@@ -19584,7 +19627,7 @@ async fn a_server_that_stops_during_a_refine_hands_it_back() {
     );
     assert!(
         app.status
-            .starts_with("The Python server stopped while refining tool.py"),
+            .starts_with("The Python server stopped while checking the calls of tool.py"),
         "{}",
         app.status
     );
@@ -19722,12 +19765,6 @@ async fn a_change_waits_for_a_starting_server() {
             .contains("waiting for the python server to start"),
         "{}",
         app.status
-    );
-    assert!(
-        app.precise_label()
-            .is_some_and(|label| label.ends_with(". Waiting for Python")),
-        "{:?}",
-        app.precise_label()
     );
     let started = app.update(Message::Lsp(LspMsg::StartResult {
         stamp: app.transport_stamp(),
@@ -19937,10 +19974,8 @@ async fn a_server_just_started_holds_the_files_until_it_says_it_has_loaded() {
     );
     assert_eq!(server.asked("textDocument/prepareCallHierarchy"), 0);
     assert!(
-        app.precise_label()
-            .is_some_and(|label| label.ends_with(". Waiting for Rust")),
-        "{:?}",
-        app.precise_label()
+        app.proj.project_calls.refine_wait.is_some(),
+        "not held for the Rust server"
     );
     assert!(app.wants_tick(), "nothing would notice it has loaded");
     // It says it is loading: still held. Then that it has loaded.
@@ -20033,7 +20068,7 @@ async fn a_query_failed_while_its_server_loads_is_asked_again_once_it_has() {
     assert_eq!(python.prepared(4), 2, "not asked again once loaded");
 }
 
-/// "Refine with LSP" while a server still loads the project waits for it:
+/// A full check of the calls while a server still loads the project waits for it:
 /// the pass starts once it has loaded — the map saying what it waits for
 /// meanwhile — and covers its language. It ran at once, the server
 /// answered from what it had loaded so far, and the map said "LSP-precise"
@@ -20056,7 +20091,7 @@ async fn a_full_refine_waits_for_a_server_still_loading_the_project() {
         .insert("python".into(), LspSlot::Ready(python.clone()));
     server.notify.send(server_status(false)).unwrap();
     until(|| python.loading());
-    let opened = app.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls)));
+    let opened = open_calls_unchecked(&mut app);
     settle_graphs(&mut app, opened);
     let refine = app.update(Message::Graph(GraphMsg::RefineProjectCalls));
     settle_graphs(&mut app, refine);
@@ -20072,25 +20107,17 @@ async fn a_full_refine_waits_for_a_server_still_loading_the_project() {
         "{}",
         app.status
     );
-    {
-        let mut header =
-            iced_test::simulator(crate::ui::project_graph_modal(&app, Overlay::ProjectCalls));
-        assert!(
-            header
-                .find("Waiting for the language servers (Python) to load the project…")
-                .is_ok()
-        );
-    }
+    assert!(
+        app.proj.project_calls.refine_full_wait.is_some(),
+        "the pass is not held"
+    );
     assert!(app.wants_tick(), "nothing would notice it has loaded");
     server.notify.send(server_status(true)).unwrap();
     until(|| !python.loading());
     let tick = app.update(Message::Tick);
     settle_graphs(&mut app, tick);
     assert!(app.proj.project_calls.precise, "{}", app.status);
-    assert_eq!(
-        app.precise_label().as_deref(),
-        Some("● LSP-precise: Python, Rust")
-    );
+    assert_eq!(checked_for(&app), ["python", "rust"]);
     assert!(server.prepared(4) > 0);
 }
 
@@ -20260,7 +20287,7 @@ async fn a_refine_with_a_server_down_says_what_it_covers() {
         true,
     );
     refine_ready(&mut app, &root).await;
-    let opened = app.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls)));
+    let opened = open_calls_unchecked(&mut app);
     settle_graphs(&mut app, opened);
     let refine = app.update(Message::Graph(GraphMsg::RefineProjectCalls));
     assert!(
@@ -20271,10 +20298,7 @@ async fn a_refine_with_a_server_down_says_what_it_covers() {
     );
     settle_graphs(&mut app, refine);
     assert!(app.proj.project_calls.precise, "precondition: refined");
-    let badge = "● LSP-precise: Rust. Python left out";
-    let mut header =
-        iced_test::simulator(crate::ui::project_graph_modal(&app, Overlay::ProjectCalls));
-    assert!(header.find(badge).is_ok(), "{:?}", app.precise_label());
+    assert_eq!(checked_for(&app), ["rust"]);
     assert!(
         app.precise_summary()
             .is_some_and(|s| s.contains("Functions in Python are left out")),
@@ -20300,25 +20324,24 @@ async fn what_a_refinement_leaves_out_follows_the_project() {
         true,
     );
     refine_ready(&mut app, &root).await;
-    let opened = app.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls)));
+    let opened = open_calls_unchecked(&mut app);
     settle_graphs(&mut app, opened);
     let refine = app.update(Message::Graph(GraphMsg::RefineProjectCalls));
     settle_graphs(&mut app, refine);
     assert!(app.proj.project_calls.precise, "precondition: refined");
-    assert_eq!(app.precise_label().as_deref(), Some("● LSP-precise: Rust"));
+    assert_eq!(
+        (checked_for(&app), app.precise_summary()),
+        (vec!["rust"], None)
+    );
 
     // tool.py gains a function: left out.
     let text = "LIMIT = 3\n\n\ndef a():\n    pass\n";
     let batch = app.update(rewritten(&app, &root, "tool.py", text));
     settle_graphs(&mut app, batch);
-    assert_eq!(
-        app.precise_label().as_deref(),
-        Some("● LSP-precise: Rust. Python left out")
-    );
     let summary = app.precise_summary().unwrap_or_default();
     assert!(
         summary.ends_with(
-            "Functions in Python are left out because no server was ready to refine them."
+            "Functions in Python are left out because no language server was ready to check them."
         ),
         "{summary}"
     );
@@ -20328,7 +20351,11 @@ async fn what_a_refinement_leaves_out_follows_the_project() {
     std::fs::remove_file(&tool).unwrap();
     let batch = app.update(rehashed(&app, vec![watch::FileEvent::Deleted(tool)]));
     settle_graphs(&mut app, batch);
-    assert_eq!(app.precise_label().as_deref(), Some("● LSP-precise: Rust"));
+    assert_eq!(
+        app.precise_summary(),
+        None,
+        "left out with no function of it"
+    );
 }
 
 /// The languages the server panel offers a server for follow the project's
@@ -20363,31 +20390,6 @@ fn the_languages_served_follow_the_project_s_files() {
     assert_eq!(app.proj.project_languages, ["python"]);
 }
 
-/// An incremental refine pass says what it refines while it lists what it
-/// queries — the files that changed — where the map read "Refining 0/0…"
-/// until then.
-#[tokio::test]
-async fn an_incremental_pass_says_what_it_refines_before_its_count() {
-    let (mut app, root) = refined_project("calls-refine-label").await;
-    app.note_refine_change(&root.join("src/b.rs"));
-    let pass = app.ensure_call_graph();
-    assert_eq!(
-        app.proj.project_calls.refine_progress,
-        Some((0, 0)),
-        "precondition: a pass that has not listed its queries"
-    );
-    {
-        let mut header =
-            iced_test::simulator(crate::ui::project_graph_modal(&app, Overlay::ProjectCalls));
-        assert!(
-            header.find("Refining 0/0…").is_err(),
-            "the map read Refining 0/0…"
-        );
-        assert!(header.find("Refining the files that changed…").is_ok());
-    }
-    settle_graphs(&mut app, pass);
-}
-
 /// A language server ready only after the refine ran adds nothing to its
 /// graph: the refinement covers the languages that answered its full pass,
 /// and a later pass leaves the new one's functions out, as that pass did.
@@ -20404,7 +20406,7 @@ async fn a_server_ready_after_the_refine_adds_no_unrefined_functions() {
         true,
     );
     refine_ready(&mut app, &root).await;
-    let opened = app.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls)));
+    let opened = open_calls_unchecked(&mut app);
     settle_graphs(&mut app, opened);
     let refine = app.update(Message::Graph(GraphMsg::RefineProjectCalls));
     settle_graphs(&mut app, refine);
@@ -20451,7 +20453,7 @@ async fn an_edit_the_refinement_does_not_cover_starts_no_pass() {
         true,
     );
     refine_ready(&mut app, &root).await;
-    let opened = app.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls)));
+    let opened = open_calls_unchecked(&mut app);
     settle_graphs(&mut app, opened);
     let refine = app.update(Message::Graph(GraphMsg::RefineProjectCalls));
     settle_graphs(&mut app, refine);
@@ -20479,7 +20481,7 @@ async fn an_edit_the_refinement_does_not_cover_starts_no_pass() {
 }
 
 /// A name-based build that lands while the first refine pass runs — the
-/// Calls map opened for the first time, and "Refine with LSP" clicked before
+/// Calls map opened for the first time, and its full check started before
 /// its build landed — is shown until that pass lands, and laid out on the
 /// map; the refine's state is left alone. It was dropped: the list said "No
 /// functions found in this project." and the map kept the Imports map's
@@ -20507,9 +20509,9 @@ async fn a_build_that_lands_during_the_first_refine_is_shown_meanwhile() {
     )));
     settle_layouts(&mut app, opened);
     assert!(app.proj.graph_layout.is_some(), "precondition: laid out");
-    let build = app.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls)));
+    let build = open_calls_unchecked(&mut app);
     assert!(
-        map_says(&app, "Building call graph…"),
+        map_says(&app, "Building The Call Graph…"),
         "the Calls map drew the Imports map's layout"
     );
     let refine = app.update(Message::Graph(GraphMsg::RefineProjectCalls));
@@ -20528,7 +20530,7 @@ async fn a_build_that_lands_during_the_first_refine_is_shown_meanwhile() {
         "the build was dropped"
     );
     let listed = iced_test::simulator(crate::ui::project_calls_body(&app))
-        .find("No functions found in this project.")
+        .find("No Functions Found")
         .is_ok();
     assert!(!listed, "the list said the project has no functions");
     let on_map = |app: &App| {
@@ -20597,7 +20599,7 @@ fn a_landing_lays_the_open_map_out_off_the_update_loop() {
         Overlay::ProjectImports,
     )));
     let says = iced_test::simulator(crate::ui::graph_map_view(&app))
-        .find("Laying out the graph…")
+        .find("Laying Out The Graph…")
         .is_ok();
     assert!(says, "the Imports map drew the Calls map's layout");
     settle_layouts(&mut app, opened);
@@ -21227,7 +21229,7 @@ fn a_remote_refinement_the_first_snapshot_hands_back_says_so() {
     assert!(!app.proj.project_calls.precise);
     assert!(
         app.status
-            .starts_with("The project finished indexing after refinement began"),
+            .starts_with("The project finished indexing after the check of its calls began"),
         "{}",
         app.status
     );
@@ -21780,7 +21782,7 @@ fn a_change_review_lets_the_index_go_before_its_prompt_is_answered() {
     let root = app.proj.project.as_ref().unwrap().root.clone();
     // A repository whose last commit changed src/lib.rs: that is reviewed.
     let git = |args: &[&str]| {
-        let done = std::process::Command::new("git")
+        let done = std::process::Command::new(clew_core::testutil::tool("git"))
             .args(["-c", "user.name=clew", "-c", "user.email=clew@test"])
             .args(args)
             .current_dir(&root)
@@ -21925,7 +21927,7 @@ fn expand_macro_waits_for_the_server() {
     assert!(offered(&app), "its server up: offered");
 }
 
-/// Refine with LSP, no server running and a file open, says where one is
+/// A full check of the calls, no server running and a file open, says where one is
 /// started — not "open a file", with one open.
 #[test]
 fn refine_with_no_server_says_where_to_start_one() {
@@ -22625,72 +22627,51 @@ fn a_failed_stats_or_overview_cache_write_is_reported() {
     let _ = std::fs::remove_file(&blocker);
 }
 
-/// The regenerate menu: the architecture alone is read again with no model
-/// call; a part ticked alone is written alone and replaces that part, the
-/// rest kept, in the language the menu chose — which the next regeneration
+/// The regenerate menu reads the architecture again and writes all of the
+/// overview, in the language the menu chose — which the next regeneration
 /// keeps unasked.
 #[test]
-fn the_regenerate_menu_rewrites_what_it_ticks_in_its_language() {
+fn the_regenerate_menu_rewrites_all_of_it_in_its_language() {
     let mut app = scanned_app("regen-menu");
     let root = app.proj.project.as_ref().unwrap().root.clone();
     app.proj.derived_dir = None;
     app.proj.overview.showing = true;
-    app.proj.overview.content = Some(std::sync::Arc::new(crate::overview::Overview {
-        what: "Old what.".into(),
-        how: "Old how.".into(),
-        ..Default::default()
-    }));
-    // The architecture alone: read again, no model asked, the menu shut.
-    app.proj.overview.architecture = None;
-    app.proj.overview.regen.open = true;
-    app.proj.overview.regen.summary = false;
-    app.proj.overview.regen.walkthroughs = false;
-    let _ = app.update(Message::Overview(OverviewMsg::Regenerate));
-    assert!(!app.proj.overview.regen.open);
-    assert!(app.proj.overview.architecture.is_some(), "read again");
-    assert!(!app.proj.overview.generating, "no model asked");
-    assert_eq!(app.status, "Architecture regenerated");
-    // The walkthroughs alone, in French.
     app.llm_available = true;
     app.llm_config_cache = Some(Some(unreachable_llm()));
     app.proj.explain.cache.insert(
         explain::Node::File(root.join("src/lib.rs")),
         explain::Cached {
+            calls: Vec::new(),
             summary: "Points.".into(),
             prompt_hash: 1,
             detail: None,
             basis: None,
         },
     );
-    app.proj.overview.regen.walkthroughs = true;
+    app.proj.overview.architecture = None;
+    app.proj.overview.regen.open = true;
     let _ = app.update(Message::Overview(OverviewMsg::RegenLanguage(
         "French".into(),
     )));
     assert_eq!(app.regen_language(), "French");
     let _ = app.update(Message::Overview(OverviewMsg::Regenerate));
+    assert!(!app.proj.overview.regen.open, "the menu shut");
+    assert!(app.proj.overview.architecture.is_some(), "read again");
     assert!(app.proj.overview.generating);
-    assert_eq!(
-        app.proj.overview.asked.parts,
-        crate::overview::Parts {
-            summary: false,
-            walkthroughs: true,
-        }
-    );
+    assert_eq!(app.proj.overview.asked.parts, crate::overview::Parts::ALL);
     assert_eq!(app.proj.overview.asked.language.as_deref(), Some("French"));
     app.proj.overview.awaiting_calls = false;
     let _ = app.update(Message::Overview(OverviewMsg::Done {
         stamp: app.stamp(),
         seq: app.proj.overview.seq,
         prompt_hash: 7,
-        result: Ok(r#"{"walkthroughs": [{"kind": "main", "title": "Un point", "stops": [
+        result: Ok(r#"{"what": "Il vend du thé.", "walkthroughs": [{"kind": "main", "title": "Un point", "stops": [
             {"id": "a", "symbol": "origin", "file": "src/lib.rs", "title": "Il commence.", "next": [{"to": "b"}]},
             {"id": "b", "symbol": "Point", "file": "src/lib.rs", "title": "Le point."}]}]}"#
             .into()),
     }));
-    let written = app.proj.overview.content.clone().expect("still written");
-    assert_eq!(written.what, "Old what.", "the summary kept");
-    assert_eq!(written.how, "Old how.");
-    assert_eq!(written.walkthroughs.len(), 1);
+    let written = app.proj.overview.content.clone().expect("written");
+    assert_eq!(written.what, "Il vend du thé.");
     assert_eq!(written.walkthroughs[0].title, "Un point");
     assert_eq!(written.language.as_deref(), Some("French"));
     // Written again unasked — after an Explain All — all of it, in French.
@@ -22707,7 +22688,9 @@ fn an_overview_asked_for_before_explaining_waits_for_explain_all() {
     app.llm_available = true;
     app.llm_config_cache = Some(Some(unreachable_llm()));
     assert!(app.proj.explain.cache.is_empty());
-    app.proj.overview.regen.summary = false;
+    let _ = app.update(Message::Overview(OverviewMsg::RegenLanguage(
+        "French".into(),
+    )));
     let task = app.update(Message::Overview(OverviewMsg::Regenerate));
     assert!(app.proj.overview.after_explain);
     assert!(!app.proj.overview.generating);
@@ -22718,11 +22701,12 @@ fn an_overview_asked_for_before_explaining_waits_for_explain_all() {
             .any(|m| matches!(m, Message::Project(ProjectMsg::SetupShow(_)))),
         "{sent:?}"
     );
-    // Asked for again by the pass's end: what the menu asked for, not all.
+    // Asked for again by the pass's end: as the menu asked, in its language.
     let root = app.proj.project.as_ref().unwrap().root.clone();
     app.proj.explain.cache.insert(
         explain::Node::File(root.join("src/lib.rs")),
         explain::Cached {
+            calls: Vec::new(),
             summary: "Points.".into(),
             prompt_hash: 1,
             detail: None,
@@ -22732,13 +22716,8 @@ fn an_overview_asked_for_before_explaining_waits_for_explain_all() {
     let _ = app.update(Message::Overview(OverviewMsg::Generate));
     assert!(!app.proj.overview.after_explain);
     assert!(app.proj.overview.generating);
-    assert_eq!(
-        app.proj.overview.asked.parts,
-        crate::overview::Parts {
-            summary: false,
-            walkthroughs: true,
-        }
-    );
+    assert_eq!(app.proj.overview.asked.parts, crate::overview::Parts::ALL);
+    assert_eq!(app.proj.overview.asked.language.as_deref(), Some("French"));
 }
 
 /// D1-9: supersession is decided before any busy flag is touched. An older
@@ -23741,6 +23720,7 @@ fn every_llm_flow_reports_a_missing_key_the_same_way() {
     app.explain_cache_mut().insert(
         node.clone(),
         explain::Cached {
+            calls: Vec::new(),
             summary: "s".into(),
             prompt_hash: 1,
             detail: None,
@@ -23826,6 +23806,7 @@ fn connecting_elsewhere_forgets_the_project_and_its_in_flight_work() {
     app.explain_cache_mut().insert(
         explain::Node::File(root.join("src/lib.rs")),
         explain::Cached {
+            calls: Vec::new(),
             summary: "s".into(),
             prompt_hash: 1,
             detail: None,
@@ -25197,6 +25178,7 @@ fn stamped_samples(app: &App, stamp: &Stamp) -> Vec<Message> {
             install: crate::dap::AdapterInstall::JsDebug,
         }),
         Message::Debug(DebugMsg::NoDebuggerThere { stamp: s(), run }),
+        Message::Debug(DebugMsg::RunsAlone { stamp: s(), run }),
         Message::Fake(crate::FakeMsg::Suggested {
             stamp: s(),
             seq: 1,
@@ -25260,6 +25242,13 @@ fn stamped_samples(app: &App, stamp: &Stamp) -> Vec<Message> {
             rev: 1,
             files: 0,
             result: Ok(Vec::new()),
+        }),
+        Message::Arch(crate::ArchMsg::Written {
+            stamp: s(),
+            seq: 0,
+            key: String::new(),
+            hash: incremental::content_hash(b""),
+            result: Err(String::new()),
         }),
     ]
 }
@@ -26716,6 +26705,7 @@ fn summaries_the_store_lacks_stay_for_the_session_and_removals_stay_removed() {
 #[test]
 fn keeping_what_the_store_lacks_never_overrides_the_store() {
     let entry = |s: &str| explain::Cached {
+        calls: Vec::new(),
         summary: s.into(),
         prompt_hash: 1,
         detail: None,
@@ -26896,6 +26886,7 @@ fn a_refresh_that_paid_for_nothing_leaves_the_index_and_overview_alone() {
     app.explain_cache_mut().insert(
         explain::Node::File(root.join("src/lib.rs")),
         explain::Cached {
+            calls: Vec::new(),
             summary: "s".into(),
             prompt_hash: 1,
             detail: None,
@@ -26941,6 +26932,50 @@ fn a_refresh_that_paid_for_nothing_leaves_the_index_and_overview_alone() {
         vec: vec![0.5, 0.5],
     });
     assert_eq!(refreshed(&mut app, 1), (true, true));
+}
+
+/// An Explain All someone started writes the overview when none is
+/// written: the Overview was left empty after it. An automatic pass writes
+/// none nobody asked for.
+#[test]
+fn an_explain_all_started_writes_the_overview_none_was_written() {
+    let mut app = scanned_app("explain-writes-overview");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    app.explain_cache_mut().insert(
+        explain::Node::File(root.join("src/lib.rs")),
+        explain::Cached {
+            calls: Vec::new(),
+            summary: "s".into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    assert!(app.proj.overview.content.is_none());
+    assert!(!app.proj.overview.after_explain, "never asked for");
+    let done = |app: &mut App, automatic: bool| {
+        app.proj.explain.running = true;
+        app.proj.explain.pass_automatic = automatic;
+        let done = Message::Explain(ExplainMsg::Done {
+            stamp: app.stamp(),
+            generation: app.proj.explain.generation,
+            cache: (*app.proj.explain.cache).clone(),
+            failures: PassFailures::default(),
+            tally: Box::new(explain::Tally {
+                regenerated: 1,
+                ..Default::default()
+            }),
+            written: Default::default(),
+        });
+        run_task(app.update(done))
+            .iter()
+            .any(|m| matches!(m, Message::Overview(OverviewMsg::Generate)))
+    };
+    assert!(!done(&mut app, true), "an automatic pass writes none");
+    assert!(done(&mut app, false), "a pass someone started writes it");
+    // Being written already: not asked for twice.
+    app.proj.overview.generating = true;
+    assert!(!done(&mut app, false));
 }
 
 /// A refresh the provider stopped (a rejected key) leaves the files it was
@@ -27069,6 +27104,7 @@ fn a_second_explain_pass_is_refused_while_one_runs() {
     app.explain_cache_mut().insert(
         node.clone(),
         explain::Cached {
+            calls: Vec::new(),
             summary: "old".into(),
             prompt_hash: 1,
             detail: None,
@@ -28187,7 +28223,7 @@ fn a_pass_whose_calls_were_cancelled_says_so() {
     let _run_below = app.update(Message::Explain(ExplainMsg::Project));
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = calls.clone();
-    let complete = move |_prompt: String| {
+    let complete = move |_prompt: String, _room: u32| {
         counted.fetch_add(1, Ordering::SeqCst);
         async { Err::<String, CallError>(CallError::Llm(llm::LlmError::Cancelled)) }
     };
@@ -28868,6 +28904,7 @@ fn browse_picks_what_its_field_names_and_a_missing_dialog_is_said() {
 #[test]
 fn a_short_view_of_a_summary_drops_its_code_marks() {
     let cached = |summary: &str| crate::explain::Cached {
+        calls: Vec::new(),
         summary: summary.into(),
         prompt_hash: 0,
         detail: None,
@@ -31685,6 +31722,55 @@ fn the_readers_scroll_in_a_markdown_steps_file_supersedes_the_step() {
         app.proj.walk.anchor_note
     );
     assert_eq!(app.proj.walk.pending_anchor, None);
+}
+
+/// A README shown rendered has its web pictures downloaded, once each,
+/// while its source shown asks for none; a picture downloaded is kept for
+/// the page to draw.
+#[test]
+fn a_readmes_web_pictures_are_downloaded_once() {
+    use crate::app::webpics::WebPicture;
+    let root = fixture_project("web-pictures");
+    let badge = "https://img.shields.io/badge/docs-latest-blue";
+    std::fs::write(
+        root.join("README.md"),
+        format!("# Tool\n\n![docs]({badge}) ![again]({badge})\n"),
+    )
+    .unwrap();
+    let mut app = blank_app();
+    scan_synchronously(&mut app, root);
+    open_synchronously(&mut app, "README.md", None);
+    assert!(
+        app.web_pictures.contains_key(badge),
+        "opening it asked for none"
+    );
+    let pane = app.proj.active;
+    app.web_pictures.clear();
+
+    app.proj.panes[pane].as_mut().unwrap().show_source = true;
+    assert!(
+        app.sync_web_pictures().is_none(),
+        "the source has no pictures"
+    );
+
+    app.proj.panes[pane].as_mut().unwrap().show_source = false;
+    assert!(app.sync_web_pictures().is_some());
+    assert_eq!(app.web_pictures.len(), 1, "{:?}", app.web_pictures.keys());
+    assert!(matches!(
+        app.web_pictures.get(badge),
+        Some(WebPicture::Loading)
+    ));
+    assert!(app.sync_web_pictures().is_none(), "asked for twice");
+
+    let drawn = b"<svg xmlns='http://www.w3.org/2000/svg' width='60' height='20'/>";
+    let _ = app.update(Message::Content(ContentMsg::WebPicture {
+        url: badge.into(),
+        picture: crate::app::webpics::picture_of(drawn.to_vec()),
+    }));
+    assert!(matches!(
+        app.web_pictures.get(badge),
+        Some(WebPicture::Svg(_))
+    ));
 }
 
 /// Every view a pane shows a file in reports the reader's scroll of it while
@@ -34777,6 +34863,7 @@ fn an_explanation_cache_this_build_cannot_read_is_reported_and_kept() {
         disk.insert(
             explain::Node::File(root.join("src/lib.rs")),
             explain::Cached {
+                calls: Vec::new(),
                 summary: "mine".into(),
                 prompt_hash: 7,
                 detail: None,
@@ -35479,7 +35566,7 @@ async fn a_remote_refine_leaves_a_file_the_host_cannot_read_unrefined() {
     assert!(app.proj.project_calls.precise, "{}", app.status);
     assert_eq!(
         app.status,
-        "Call graph refined with LSP. 1 function not refined (run in src/secret.rs: the remote \
+        "Calls checked by the language server. 1 function not checked (run in src/secret.rs: the remote \
          host could not read it: Permission denied (os error 13))"
     );
 }
@@ -35499,7 +35586,7 @@ async fn a_remote_refine_stops_asking_at_the_first_failed_round_trip() {
     assert!(!app.proj.project_calls.precise);
     assert!(
         app.status.starts_with(
-            "LSP refinement failed (could not read src/f000.rs from the remote host: the \
+            "Checking calls with the language server failed (could not read src/f000.rs from the remote host: the \
              connection dropped)"
         ),
         "{}",
@@ -35529,8 +35616,9 @@ async fn a_remote_refine_says_why_of_the_file_it_could_not_read() {
     assert_eq!(
         app.status,
         format!(
-            "LSP refinement failed (could not read {HOST_UNREADABLE} from the remote host), so \
-             the call graph is name-based again (refine it with LSP for exact calls)"
+            "Checking calls with the language server failed (could not read {HOST_UNREADABLE} from the remote host), so \
+             the call graph is name-based again (its calls are checked again the next time the \
+             Call Graph is opened)"
         )
     );
 }
@@ -35549,8 +35637,9 @@ async fn a_remote_refine_that_could_not_read_a_file_fails_and_says_which() {
     assert!(!app.proj.project_calls.precise);
     assert_eq!(
         app.status,
-        "LSP refinement failed (could not read src/a.rs from the remote host: the connection \
-         dropped), so the call graph is name-based again (refine it with LSP for exact calls)"
+        "Checking calls with the language server failed (could not read src/a.rs from the remote host: the connection \
+         dropped), so the call graph is name-based again (its calls are checked again the next time the \
+             Call Graph is opened)"
     );
 }
 
@@ -35870,15 +35959,15 @@ fn an_empty_outline_says_why() {
     );
     assert_eq!(
         crate::ui::empty_outline_note(Some("rust")),
-        "No symbols in this file."
+        "No Symbols In This File"
     );
     assert_eq!(
         crate::ui::empty_outline_note(Some("toml")),
-        "No outline for this language."
+        "No Outline For This Language"
     );
     assert_eq!(
         crate::ui::empty_outline_note(None),
-        "No outline for this language."
+        "No Outline For This Language"
     );
     // A16 / B7: the failure branches say what failed. A language the
     // highlighter cannot color reads as that, not as a file without syntax…
@@ -35895,7 +35984,7 @@ fn an_empty_outline_says_why() {
     );
     assert_eq!(
         crate::ui::outline_note_for(Some(Err(clew_core::highlight::QueryError::Unsupported))),
-        "No outline for this language."
+        "No Outline For This Language"
     );
 }
 
@@ -39559,6 +39648,7 @@ fn a_failed_explain_is_not_buried_by_what_follows_it() {
         ordinal: 0,
     };
     let cached = explain::Cached {
+        calls: Vec::new(),
         summary: "does other things".into(),
         prompt_hash: 1,
         detail: None,
@@ -39653,6 +39743,7 @@ fn a_failure_that_will_recur_does_not_hold_up_what_follows_the_pass() {
             ordinal: 0,
         },
         explain::Cached {
+            calls: Vec::new(),
             summary: "makes a point".into(),
             prompt_hash: 1,
             detail: None,
@@ -42872,7 +42963,7 @@ fn a_plugin_graph_turned_off_while_picked_says_so_and_comes_back() {
         node: 0,
         label: "a".into(),
         file: PathBuf::from("a.rs"),
-        open: Box::new(Message::Noop),
+        open: Some(Box::new(Message::Noop)),
     });
     assert_eq!(app.hidden_plugin_graph(), None);
 
@@ -43073,7 +43164,7 @@ fn picking_another_project_graph_lets_go_of_the_node_picked() {
         node: 0,
         label: "a".into(),
         file: PathBuf::from("a.rs"),
-        open: Box::new(Message::Noop),
+        open: Some(Box::new(Message::Noop)),
     };
     app.proj.graph_pick = Some(pick());
     let _ = app.update(Message::Graph(GraphMsg::SelectMap("one".into())));
@@ -44478,8 +44569,11 @@ fn settings_check_again_after_rust_is_set_up_outside_clew() {
             page.find("Install Rust from rustup.rs, then check again.")
                 .is_ok()
         );
-        assert!(page.find("Check again").is_ok());
     }
+    // Check again is the refresh icon beside it, named by its tip.
+    let (targets, _) = crate::ui::heard::gather_all_of(|| crate::ui::plugins_settings(&app));
+    assert!(targets.iter().any(|t| t.shown == "Check again"
+        && matches!(t.message, Message::Plugin(PluginMsg::CheckToolchain))));
     let _ = app.update(Message::Plugin(PluginMsg::CheckToolchain));
     assert!(matches!(app.plugins.building, Building::Checking));
 }
@@ -44499,6 +44593,14 @@ fn settings_say_whether_plugins_can_be_built_and_offer_the_fix() {
         iced_test::simulator(crate::ui::plugins_settings(app))
             .find(words)
             .is_ok()
+    };
+    // Check again is the refresh icon beside a step, named by its tip.
+    let offers_check = |app: &App| {
+        let (targets, _) = crate::ui::heard::gather_all_of(|| crate::ui::plugins_settings(app));
+        targets.iter().any(|t| {
+            t.shown == "Check again"
+                && matches!(t.message, Message::Plugin(PluginMsg::CheckToolchain))
+        })
     };
     let _ = app.update(Message::Settings(SettingsMsg::OpenAt(
         crate::SettingsPage::Plugins,
@@ -44530,7 +44632,7 @@ fn settings_say_whether_plugins_can_be_built_and_offer_the_fix() {
     assert!(says(&app, "Rust is not installed on this computer."));
     assert!(says(&app, "Install Rust for Clew"));
     // Check again beside it: what Clew offers, the user may do outside it.
-    assert!(says(&app, "Check again"));
+    assert!(offers_check(&app));
 
     checked(
         &mut app,
@@ -44544,7 +44646,7 @@ fn settings_say_whether_plugins_can_be_built_and_offer_the_fix() {
         false,
     );
     assert!(says(&app, "Add the WebAssembly target"));
-    assert!(says(&app, "Check again"));
+    assert!(offers_check(&app));
 
     // Too old: which version is needed, and the lighter way first.
     checked(

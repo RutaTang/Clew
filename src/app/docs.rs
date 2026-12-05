@@ -49,6 +49,19 @@ impl App {
         if let Some(id) = self.send_retrying(clew_protocol::Request::BuildDocs) {
             self.proj.docs.rev = self.proj.registry.revision();
             self.proj.link.pending_docs = Some(id);
+            self.proj.docs.failed = None;
+        }
+    }
+
+    /// The Type Graph is drawn from the API index: while it is open, an
+    /// index missing or stale is asked for by itself whenever one may now
+    /// be had — its server just up, or done reading the project. It was
+    /// asked for as the graph opened, and after that at the press of a
+    /// button the page showed: a graph opened before its server was up
+    /// waited for that press.
+    pub(crate) fn feed_type_graph(&mut self) {
+        if self.proj.overlay == Some(Overlay::ProjectTypes) {
+            self.ensure_docs();
         }
     }
 
@@ -59,6 +72,7 @@ impl App {
         // A new index: the DOCS tree's memoized grouping is recomputed.
         self.proj.docs.generation += 1;
         self.proj.link.pending_docs = None;
+        self.proj.docs.failed = None;
         // The open doc page was flattened from the PREVIOUS index, so a
         // rebuild would leave it presenting pre-edit signatures and doc text,
         // with an "Open source" button carrying the pre-edit line. Re-resolve
@@ -105,6 +119,11 @@ impl App {
         if self.proj.overlay == Some(Overlay::ProjectTypes) {
             self.rebuild_type_graph();
             return self.refresh_graph_layout();
+        }
+        // A project graph's nodes are found among its types: its map is
+        // its own, and stays as it is.
+        if self.proj.overlay == Some(Overlay::ProjectMaps) {
+            self.rebuild_type_graph();
         }
         Task::none()
     }
@@ -162,6 +181,7 @@ impl App {
         self.proj.overview.showing = false;
         self.proj.stats.showing = false;
         self.proj.weak.showing = false;
+        self.proj.arch.showing = false;
         self.proj.glossary.showing = false;
         self.proj.plugin_page = None;
     }

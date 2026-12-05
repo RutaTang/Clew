@@ -9,7 +9,7 @@ use iced::widget::{column, row};
 
 use clew_core::leanproof::{self, Change};
 
-use super::fakerun::{control, heading};
+use super::fakerun::{control, heading, rule};
 use crate::ProofMsg;
 use crate::app::proof::ProofWalk;
 
@@ -28,11 +28,9 @@ pub(crate) fn proof_panel(app: &App) -> Element<'_, Message> {
     } else {
         tr!("step {n} of {total}", n = walk.at + 1, total = total).to_string()
     };
+    // The panel's head above already says "Proof": here, which proof and
+    // where in it.
     let lead = row![
-        text(tr!("Proof"))
-            .size(ts::BASE)
-            .color(theme::fg())
-            .wrapping(Wrapping::None),
         text(walk.name.clone())
             .size(ts::SMALL)
             .font(crate::fonts::CODE)
@@ -46,33 +44,57 @@ pub(crate) fn proof_panel(app: &App) -> Element<'_, Message> {
     .spacing(8)
     .align_y(iced::Center);
     let last = total.saturating_sub(1);
-    let controls = row![
-        control(
-            tr!("↺ Start"),
-            Message::Proof(ProofMsg::Goto(0)),
-            ready && walk.at > 0
+    // The steps as the debuggers step, each its glyph alone, named where
+    // the pointer rests, and in the fake debugger's order: on, then back.
+    // Words led by arrows ("◀ Back") were a second way of drawing them.
+    let asking = if walk.failed.is_some() {
+        Some(tr!("The Lean server gave no goals for this proof"))
+    } else {
+        (!ready).then_some(tr!("Asking the Lean server…"))
+    };
+    let at_first = asking.or((walk.at == 0).then_some(tr!("This is the first step")));
+    let at_last = asking.or((walk.at >= last).then_some(tr!("This is the last step")));
+    let step = |glyph, name, msg, why_not| {
+        super::panels::step_control(glyph, name, None, Message::Proof(msg), why_not)
+    };
+    let steps = row![
+        step(
+            Glyph::Continue,
+            tr!("Last step"),
+            ProofMsg::Goto(last),
+            at_last
         ),
-        control(
-            tr!("◀ Back"),
-            Message::Proof(ProofMsg::Step(false)),
-            ready && walk.at > 0
+        step(
+            Glyph::StepOver,
+            tr!("Next step"),
+            ProofMsg::Step(true),
+            at_last
         ),
-        control(
-            tr!("▶ Next"),
-            Message::Proof(ProofMsg::Step(true)),
-            ready && walk.at < last
+        step(
+            Glyph::StepBack,
+            tr!("Previous step"),
+            ProofMsg::Step(false),
+            at_first
         ),
-        control(
-            tr!("⇥ End"),
-            Message::Proof(ProofMsg::Goto(last)),
-            ready && walk.at < last
+        step(
+            Glyph::Restart,
+            tr!("Start over"),
+            ProofMsg::Goto(0),
+            at_first
         ),
-        control(tr!("Close"), Message::Proof(ProofMsg::Close), true),
     ]
-    .spacing(4);
-    let header = row![container(lead).width(Fill).clip(true), controls]
-        .spacing(8)
-        .align_y(iced::Center);
+    .spacing(super::panels::CONTROL_GAP)
+    .align_y(iced::Center);
+    // Close in words, before the hairline and the steps: no run's tab
+    // here, with a × of its own, to close it by.
+    let header = row![
+        container(lead).width(Fill).clip(true),
+        control(tr!("Close"), Message::Proof(ProofMsg::Close), true),
+        rule(),
+        steps,
+    ]
+    .spacing(8)
+    .align_y(iced::Center);
     let body: Element<'_, Message> = if let Some(why) = walk.failed.as_ref() {
         super::panels::debug_col(vec![
             text(tr!(

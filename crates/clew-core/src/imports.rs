@@ -95,8 +95,8 @@ pub fn imports_in(tree: &Tree, source: &str, lang: Lang) -> Vec<RawImport> {
         Lang::Scala => scala_imports(root, source, query),
         Lang::Elixir => elixir_imports(root, source, query),
         Lang::C | Lang::Cpp => c_includes(root, source, query),
+        Lang::Bash => bash_imports(root, source, query),
         Lang::Json
-        | Lang::Bash
         | Lang::Yaml
         | Lang::Toml
         | Lang::Html
@@ -133,8 +133,8 @@ pub fn import_query(lang: Lang) -> Result<&'static Query, QueryError> {
         Lang::Scala => Some(SCALA_QUERY),
         Lang::Elixir => Some(ELIXIR_QUERY),
         Lang::C | Lang::Cpp => Some(C_QUERY),
+        Lang::Bash => Some(BASH_QUERY),
         Lang::Json
-        | Lang::Bash
         | Lang::Yaml
         | Lang::Toml
         | Lang::Html
@@ -1050,7 +1050,20 @@ fn capture<'t>(caps: &[(&str, Node<'t>)], name: &str) -> Option<Node<'t>> {
 const RUST_QUERY: &str = r#"
 (mod_item name: (identifier) @mod_name) @mod_item
 (use_declaration argument: (_) @use_arg) @use_decl
+(macro_invocation macro: (identifier) @macro_name (token_tree) @macro_body) @macro
 "#;
+
+/// How many `cfg…!` blocks deep the items inside them are read.
+const MAX_CFG_MACRO_DEPTH: usize = 4;
+
+/// Whether a macro named `name` wraps items that are compiled under a
+/// condition (`cfg_if!`, salvo's `cfg_feature!`, tokio's `cfg_rt!`): what it
+/// holds is the file's own `use`s and `mod`s, read as if it were not there.
+/// Another macro's body is not read: one that writes code (`quote!`) holds
+/// the uses of the code it writes, not of this file.
+fn wraps_items(name: &str) -> bool {
+    name.starts_with("cfg")
+}
 
 fn rust_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
     let mut out = Vec::new();
@@ -1068,7 +1081,56 @@ pub(crate) fn for_each_rust_import<'tree>(
 ) {
     // What is left of the file's import budget (see `MAX_RUST_IMPORTS`).
     let mut budget = MAX_RUST_IMPORTS;
+    rust_imports_under(root, src, query, &mut budget, 0, &mut emit);
+}
+
+/// [`for_each_rust_import`] under `root`, `depth` `cfg…!` blocks in, from
+/// what is left of the file's `budget`.
+fn rust_imports_under<'tree>(
+    root: Node<'tree>,
+    src: &str,
+    query: &Query,
+    budget: &mut usize,
+    depth: usize,
+    emit: &mut dyn FnMut(RawImport, Node<'tree>),
+) {
     for_each_match(root, query, src, |caps| {
+        if let Some(mac) = capture(caps, "macro") {
+            // Items a `cfg…!` block holds, its body read as Rust: each
+            // import on its own line of the file, owned by the block (so
+            // scoping finds the inline modules it is in).
+            let (Some(name), Some(body)) =
+                (capture(caps, "macro_name"), capture(caps, "macro_body"))
+            else {
+                return;
+            };
+            if depth >= MAX_CFG_MACRO_DEPTH || *budget == 0 || !wraps_items(node_text(name, src)) {
+                return;
+            }
+            let text = node_text(body, src);
+            let Some(inner) = text.get(1..text.len().saturating_sub(1)) else {
+                return;
+            };
+            if !inner.contains("use") && !inner.contains("mod") {
+                return;
+            }
+            let Some(tree) = crate::highlight::parse(inner, Lang::Rust) else {
+                return;
+            };
+            let rows = body.start_position().row;
+            rust_imports_under(
+                tree.root_node(),
+                inner,
+                query,
+                budget,
+                depth + 1,
+                &mut |mut raw, _| {
+                    raw.line += rows;
+                    emit(raw, mac);
+                },
+            );
+            return;
+        }
         if let Some(mi) = capture(caps, "mod_item") {
             // `mod x { ... }` (has a body) is an inline module, not a file edge.
             if mi.child_by_field_name("body").is_some() {
@@ -1077,10 +1139,10 @@ pub(crate) fn for_each_rust_import<'tree>(
             if let Some(name) = capture(caps, "mod_name") {
                 // A declaration is an import too: scoping copies the inline
                 // modules around it into each one (`rustscope`).
-                if budget == 0 {
+                if *budget == 0 {
                     return;
                 }
-                budget -= 1;
+                *budget -= 1;
                 // A `#[path = "…"]` says which file the module is: it goes
                 // with the name (see `rustscope::PATH_ATTR`).
                 let module = match path_attribute(mi, src) {
@@ -1107,8 +1169,8 @@ pub(crate) fn for_each_rust_import<'tree>(
             // tree-sitter finds a parent by walking down from the root, a
             // cost of the depth per import.
             let reexport = capture(caps, "use_decl").is_some_and(|decl| is_reexport(decl, src));
-            let paths = expand_use_tree(arg, src, budget);
-            budget -= paths.len();
+            let paths = expand_use_tree(arg, src, *budget);
+            *budget -= paths.len();
             for (module, line) in paths {
                 emit(
                     RawImport {
@@ -1283,12 +1345,30 @@ fn join_path(prefix: &str, path: &str) -> String {
 /// languages' specifiers read as written.
 pub fn statement_of(raw: &RawImport, lang: Lang) -> String {
     match lang {
-        Lang::Java if raw.is_mod_decl => format!("package {}", raw.module),
+        Lang::Java | Lang::Kotlin | Lang::Scala if raw.is_mod_decl => {
+            format!("package {}", raw.module)
+        }
+        // A script run reads as its path.
+        Lang::Bash => raw
+            .module
+            .strip_prefix(SHELL_RUN)
+            .unwrap_or(&raw.module)
+            .to_string(),
         Lang::CSharp if raw.is_mod_decl => format!("namespace {}", raw.module),
         Lang::Erlang => match raw.module.strip_prefix(ERLANG_LIB) {
             Some(path) => format!("-include_lib(\"{path}\")"),
-            None => raw.module.clone(),
+            None => raw
+                .module
+                .strip_prefix(MENTION)
+                .unwrap_or(&raw.module)
+                .to_string(),
         },
+        // A module named in the code reads as its name.
+        Lang::Elixir => raw
+            .module
+            .strip_prefix(MENTION)
+            .unwrap_or(&raw.module)
+            .to_string(),
         Lang::Rust if raw.is_mod_decl => match crate::rustscope::mod_decl_parts(&raw.module) {
             (name, Some(path)) => format!("#[path = \"{path}\"] mod {name}"),
             (name, None) => format!("mod {name}"),
@@ -1605,24 +1685,64 @@ fn java_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
     out
 }
 
+/// Prefix of a name a Kotlin or Scala file declares at its top level, by its
+/// full name (`declares:a.b.Priced`) — a declaration, as the file's package
+/// is: what an import of a name no file is named after resolves against (a
+/// class beside another in `Order.kt`, a top-level function). No package's
+/// name begins with it.
+pub const JVM_DECLARES: &str = "declares:";
+
+/// The names a Kotlin or Scala file of `package` declares, as declarations
+/// ([`JVM_DECLARES`]), each once. A file of no package declares none: no
+/// import reaches the default package.
+fn push_jvm_names(out: &mut Vec<RawImport>, package: Option<&str>, names: Vec<(String, usize)>) {
+    let Some(package) = package else {
+        return;
+    };
+    let mut seen: std::collections::HashSet<String> = Default::default();
+    for (name, line) in names {
+        let full = format!("{JVM_DECLARES}{package}.{name}");
+        if out.len() < MAX_RUST_IMPORTS && full.len() <= MAX_RUST_IMPORT_LEN && seen.insert(name) {
+            push_declaration(out, &full, line);
+        }
+    }
+}
+
 // Kotlin: the file's package, as a declaration, and one specifier per
 // import, as Java's (`a.b.C`, `a.b.*`); an alias (`as D`) is the same
-// import.
+// import. And the names the file declares at its top level
+// (`JVM_DECLARES`).
 const KOTLIN_QUERY: &str = r#"
 (package_header (qualified_identifier) @package)
 (import (qualified_identifier) @name) @import
+(source_file [
+  (class_declaration name: (identifier) @declared)
+  (object_declaration name: (identifier) @declared)
+  (function_declaration name: (identifier) @declared)
+  (type_alias type: (identifier) @declared)
+  (property_declaration (variable_declaration (identifier) @declared))
+])
 "#;
 
 fn kotlin_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
     let mut out = Vec::new();
+    let mut package: Option<String> = None;
+    let mut declared: Vec<(String, usize)> = Vec::new();
     for_each_match(root, query, src, |caps| {
+        if let Some(name) = capture(caps, "declared") {
+            if declared.len() < MAX_RUST_IMPORTS {
+                declared.push((node_text(name, src).to_string(), line_of(name)));
+            }
+            return;
+        }
         if out.len() >= MAX_RUST_IMPORTS {
             return;
         }
-        if let Some(package) = capture(caps, "package") {
-            let name = path_text(package, src);
+        if let Some(header) = capture(caps, "package") {
+            let name = path_text(header, src);
             if name.len() <= MAX_RUST_IMPORT_LEN {
-                push_declaration(&mut out, &name, line_of(package));
+                push_declaration(&mut out, &name, line_of(header));
+                package = Some(name);
             }
             return;
         }
@@ -1640,6 +1760,7 @@ fn kotlin_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
         }
         push_module(&mut out, &spec, line_of(name));
     });
+    push_jvm_names(&mut out, package.as_deref(), declared);
     out
 }
 
@@ -1720,19 +1841,58 @@ fn scala_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
             push_module(&mut out, &base, line);
         }
     });
-    if let Some((name, line)) = package
-        && name.len() <= MAX_RUST_IMPORT_LEN
-    {
-        push_declaration(&mut out, &name, line);
+    let Some((name, line)) = package.filter(|(name, _)| name.len() <= MAX_RUST_IMPORT_LEN) else {
+        return out;
+    };
+    push_declaration(&mut out, &name, line);
+    // What the file declares at its top level (`JVM_DECLARES`): its classes,
+    // objects, traits and enums, Scala 3's top-level definitions, and a
+    // package object, whose members are imported as the package's own.
+    let mut declared: Vec<(String, usize)> = Vec::new();
+    let mut cursor = root.walk();
+    for definition in root.named_children(&mut cursor) {
+        let top = matches!(
+            definition.kind(),
+            "class_definition"
+                | "object_definition"
+                | "trait_definition"
+                | "enum_definition"
+                | "package_object"
+                | "function_definition"
+                | "val_definition"
+                | "var_definition"
+                | "type_definition"
+                | "given_definition"
+        );
+        let named = definition
+            .child_by_field_name("name")
+            .or_else(|| definition.child_by_field_name("pattern"))
+            .filter(|n| matches!(n.kind(), "identifier" | "type_identifier"));
+        if let Some(named) = named.filter(|_| top && declared.len() < MAX_RUST_IMPORTS) {
+            declared.push((node_text(named, src).to_string(), line_of(named)));
+        }
     }
+    push_jvm_names(&mut out, Some(&name), declared);
     out
 }
+
+/// Prefix of a module an Erlang or Elixir file names in its code where no
+/// statement imports it — a remote call's (`shop_pricing:total_of(O)`,
+/// `Shop.Pricing.total_of(order)`), a struct's (`%Shop.Order{}`), a child
+/// spec's (`[Shop.Store]`, `{shop_store, start_link, []}`), a protocol's
+/// and its type's (`defimpl Shop.Priced, for: Shop.Order`): how these
+/// languages' modules depend on one another, with no import to say so. A
+/// dependency only on a module the project has — the others are the
+/// language's own at every turn (`lists`, `Enum`). No module's name begins
+/// with it.
+pub const MENTION: &str = "mention:";
 
 // Elixir: the module each `alias`, `import`, `use` and `require` names
 // (`A.B`, each of `alias A.{B, C}`'s), and each module the file defines,
 // by its full name (`defmodule A do defmodule B` defines `A` and `A.B`), as
-// declarations.
+// declarations. And every other module the code names (`MENTION`).
 const ELIXIR_QUERY: &str = r#"
+(alias) @mention
 (call
   target: (identifier) @kw
   (arguments . (alias) @module)
@@ -1749,12 +1909,29 @@ const ELIXIR_QUERY: &str = r#"
 
 fn elixir_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
     let mut out = Vec::new();
+    // What each `alias` lets the file call a module: `alias Shop.Pricing`
+    // makes `Pricing` it, `alias Shop.Pricing, as: P` makes `P` it.
+    let mut aliases: std::collections::HashMap<String, String> = Default::default();
+    let mut mentions: Vec<Node> = Vec::new();
     for_each_match(root, query, src, |caps| {
+        if let Some(mention) = capture(caps, "mention") {
+            if mentions.len() < MAX_RUST_IMPORTS {
+                mentions.push(mention);
+            }
+            return;
+        }
         if out.len() >= MAX_RUST_IMPORTS {
             return;
         }
+        let aliasing = capture(caps, "kw").is_some_and(|kw| node_text(kw, src) == "alias");
+        let last = |name: &str| name.rsplit('.').next().unwrap_or(name).to_string();
         if let Some(module) = capture(caps, "module") {
-            push_module(&mut out, node_text(module, src), line_of(module));
+            let name = node_text(module, src);
+            push_module(&mut out, name, line_of(module));
+            if aliasing {
+                let short = elixir_alias_as(module, src).unwrap_or_else(|| last(name));
+                aliases.insert(short, name.to_string());
+            }
         } else if let (Some(base), Some(group)) = (capture(caps, "base"), capture(caps, "group")) {
             let base = node_text(base, src);
             let mut cursor = group.walk();
@@ -1762,11 +1939,11 @@ fn elixir_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
                 .named_children(&mut cursor)
                 .filter(|m| m.kind() == "alias")
             {
-                push_module(
-                    &mut out,
-                    &format!("{base}.{}", node_text(member, src)),
-                    line_of(member),
-                );
+                let full = format!("{base}.{}", node_text(member, src));
+                push_module(&mut out, &full, line_of(member));
+                if aliasing {
+                    aliases.insert(last(&full), full);
+                }
             }
         } else if let (Some(name), Some(definition)) =
             (capture(caps, "defines"), capture(caps, "definition"))
@@ -1793,7 +1970,82 @@ fn elixir_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
             }
         }
     });
+    // The modules the code names besides, by their full names — an alias
+    // read back to what it stands for — each once, and none a statement of
+    // the file names already.
+    let mut named: std::collections::HashSet<String> = out
+        .iter()
+        .filter(|r| !r.is_mod_decl)
+        .map(|r| r.module.clone())
+        .collect();
+    for mention in mentions {
+        if out.len() >= MAX_RUST_IMPORTS {
+            break;
+        }
+        // `__MODULE__.Line`, `mod.Line`: under a module no name says.
+        let under_a_value = mention
+            .parent()
+            .is_some_and(|p| p.kind() == "dot" && p.child_by_field_name("right") == Some(mention));
+        if under_a_value || in_elixir_directive(mention, src) {
+            continue;
+        }
+        let text = node_text(mention, src);
+        let (first, rest) = match text.split_once('.') {
+            Some((first, rest)) => (first, Some(rest)),
+            None => (text, None),
+        };
+        let full = match (aliases.get(first), rest) {
+            (Some(base), Some(rest)) => format!("{base}.{rest}"),
+            (Some(base), None) => base.clone(),
+            (None, _) => text.to_string(),
+        };
+        if full.len() <= MAX_RUST_IMPORT_LEN && named.insert(full.clone()) {
+            push_module(&mut out, &format!("{MENTION}{full}"), line_of(mention));
+        }
+    }
     out
+}
+
+/// The name an Elixir `alias Shop.Pricing, as: P` gives its module (`P`).
+fn elixir_alias_as(module: Node, src: &str) -> Option<String> {
+    let arguments = module.parent()?;
+    let mut cursor = arguments.walk();
+    let keywords = arguments
+        .named_children(&mut cursor)
+        .find(|c| c.kind() == "keywords")?;
+    let mut cursor = keywords.walk();
+    keywords.named_children(&mut cursor).find_map(|pair| {
+        let key = pair.child_by_field_name("key")?;
+        let value = pair.child_by_field_name("value")?;
+        let named = node_text(key, src).trim().trim_end_matches(':') == "as";
+        (named && value.kind() == "alias").then(|| node_text(value, src).to_string())
+    })
+}
+
+/// Whether an Elixir module name is a statement's own — what an `alias`,
+/// `import`, `use` or `require` names (its group's members and its `as:`
+/// too), or the module a `defmodule` or `defprotocol` defines — and no
+/// mention in the code ([`MENTION`]).
+fn in_elixir_directive(name: Node, src: &str) -> bool {
+    let mut node = name;
+    while let Some(parent) = node.parent() {
+        match parent.kind() {
+            "dot" | "tuple" | "keywords" | "pair" => node = parent,
+            "arguments" => {
+                return parent
+                    .parent()
+                    .and_then(|call| call.child_by_field_name("target"))
+                    .is_some_and(|target| {
+                        matches!(
+                            node_text(target, src),
+                            "alias" | "import" | "use" | "require" | "defmodule" | "defprotocol"
+                        )
+                    });
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 
 // C# `using` directives (`global`, `static` and aliased ones too) and the
@@ -2065,20 +2317,36 @@ pub const ERLANG_LIB: &str = "lib:";
 // Erlang headers (`-include`, `-include_lib`: a path in one string, or in
 // several written side by side) and the modules a file names as its
 // behaviour (`-behaviour`, `-behavior`) or imports functions from (`-import`).
-// A remote call's module (`lists:map(…)`) is a call, not an import.
+// And the modules its code names (`MENTION`): a remote call's or a remote
+// type's (`shop_pricing:total_of(O)`, `shop_order:order()`), a function's
+// taken by name (`fun shop_store:save/1`), a child spec's or any other
+// module, function and arguments (`{shop_store, start_link, []}`).
 const ERLANG_QUERY: &str = r#"
 (pp_include) @include
 (pp_include_lib) @include_lib
 (import_attribute module: (atom) @module)
 (behaviour_attribute name: (atom) @module)
+(remote module: (remote_module module: (atom) @mention))
+(external_fun module: (module name: (atom) @mention))
+(tuple . (atom) @mention . (atom) . (list) .)
 "#;
 
 /// Erlang: a module by name (`gen_server`, unquoted), a header by its path
 /// (`x.hrl`; an `-include_lib`'s prefixed [`ERLANG_LIB`]).
 fn erlang_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
     let mut out = Vec::new();
+    // Each module the code names, once, with the line it is first named on.
+    let mut mentioned: std::collections::HashSet<String> = Default::default();
+    let mut mentions: Vec<(String, usize)> = Vec::new();
     for_each_match(root, query, src, |caps| {
         if out.len() >= MAX_RUST_IMPORTS {
+            return;
+        }
+        if let Some(module) = capture(caps, "mention") {
+            let name = node_text(module, src).trim().trim_matches('\'');
+            if name.len() <= MAX_RUST_IMPORT_LEN && mentioned.insert(name.to_string()) {
+                mentions.push((name.to_string(), line_of(module)));
+            }
             return;
         }
         if let Some(module) = capture(caps, "module") {
@@ -2109,6 +2377,13 @@ fn erlang_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
         }
         push_module(&mut out, &path, line_of(attr));
     });
+    // None an attribute of the file names already (its behaviour, a module
+    // it imports from).
+    for (name, line) in mentions {
+        if out.len() < MAX_RUST_IMPORTS && !out.iter().any(|stated| stated.module == name) {
+            push_module(&mut out, &format!("{MENTION}{name}"), line);
+        }
+    }
     out
 }
 
@@ -2156,6 +2431,133 @@ fn zig_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
         }
     });
     out
+}
+
+// A shell script's commands: the ones that read another script are picked
+// out by their words in `bash_imports`.
+const BASH_QUERY: &str = r#"
+(command name: (command_name) @name) @command
+"#;
+
+/// Prefix of a script a shell script runs (`./build.sh`, `bash
+/// "$HERE/build.sh"`) where a `source` reads one into itself: a dependency
+/// only on a file the project has. No path a `source` writes begins with it.
+pub const SHELL_RUN: &str = "run:";
+
+/// The extensions a shell script goes by.
+pub const SHELL_EXTENSIONS: [&str; 4] = [".sh", ".bash", ".zsh", ".ksh"];
+
+/// Shell: the script each `source x.sh` and `. x.sh` reads, as written with
+/// its quotes off (`$HERE/../lib/x.sh`, `$(dirname "$0")/x.sh`), and each
+/// script run by its path or handed to a shell ([`SHELL_RUN`]). A path that
+/// is a variable alone (`. "$1"`), or has one after its start
+/// (`"lib/$name.sh"`), names no file as written.
+fn bash_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
+    let mut out = Vec::new();
+    for_each_match(root, query, src, |caps| {
+        if out.len() >= MAX_RUST_IMPORTS {
+            return;
+        }
+        let (Some(name), Some(command)) = (capture(caps, "name"), capture(caps, "command")) else {
+            return;
+        };
+        let name = shell_word(node_text(name, src));
+        let mut cursor = command.walk();
+        let mut arguments = command
+            .children_by_field_name("argument", &mut cursor)
+            .map(|a| shell_word(node_text(a, src)));
+        let script = |path: &String| {
+            let (_, rest) = shell_path(path);
+            SHELL_EXTENSIONS.iter().any(|e| rest.ends_with(e))
+        };
+        let run = match name.as_str() {
+            "source" | "." => {
+                if let Some(path) = arguments.next().filter(|p| names_a_shell_path(p)) {
+                    push_module(&mut out, &path, line_of(command));
+                }
+                return;
+            }
+            // The script a shell is handed: its first word that is no option.
+            "bash" | "sh" | "zsh" | "ksh" | "dash" | "exec" => {
+                arguments.find(|a| !a.starts_with('-'))
+            }
+            _ => name.contains('/').then_some(name),
+        };
+        if let Some(path) = run.filter(|p| names_a_shell_path(p) && script(p)) {
+            push_module(&mut out, &format!("{SHELL_RUN}{path}"), line_of(command));
+        }
+    });
+    out
+}
+
+/// A shell word with its quotes off, a command substitution's own kept
+/// (`"$(dirname "$0")/x.sh"` is `$(dirname "$0")/x.sh`).
+fn shell_word(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut depth = 0usize;
+    let mut previous = '\0';
+    for c in text.chars() {
+        match c {
+            '(' if previous == '$' || depth > 0 => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            '"' | '\'' if depth == 0 => {
+                previous = c;
+                continue;
+            }
+            _ => {}
+        }
+        out.push(c);
+        previous = c;
+    }
+    out
+}
+
+/// Whether a shell word names a file as written: a path, after at most one
+/// expansion at its start.
+fn names_a_shell_path(word: &str) -> bool {
+    let (_, rest) = shell_path(word);
+    !rest.is_empty()
+        && rest != "/"
+        && !word.starts_with(['<', '>', '-'])
+        && !rest.contains(['$', '`', '*', '?', '<', '>', ' '])
+}
+
+/// A shell path as its leading expansion and the rest: `$HERE/lib/x.sh` is
+/// `$HERE` and `/lib/x.sh`, `$(dirname "$0")/x.sh` and `${ROOT}/x.sh` so too,
+/// `lib/x.sh` has none. An expansion a name runs on from (`$prefix.sh`) is
+/// part of the name: no leading folder, and the rest is the whole word.
+pub fn shell_path(word: &str) -> (Option<&str>, &str) {
+    let closing = |open: char, close: char, from: usize| {
+        let mut depth = 0usize;
+        word[from..].char_indices().find_map(|(i, c)| {
+            if c == open {
+                depth += 1;
+            } else if c == close {
+                depth -= 1;
+            }
+            (depth == 0).then_some(from + i + 1)
+        })
+    };
+    let end = if word.starts_with("$(") {
+        closing('(', ')', 1)
+    } else if word.starts_with("${") {
+        closing('{', '}', 1)
+    } else if let Some(rest) = word.strip_prefix('`') {
+        rest.find('`').map(|at| at + 2)
+    } else if let Some(rest) = word.strip_prefix('$') {
+        let name = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        (name > 0).then_some(name + 1)
+    } else {
+        None
+    };
+    match end {
+        Some(end) if word[end..].starts_with('/') || end == word.len() => {
+            (Some(&word[..end]), &word[end..])
+        }
+        _ => (None, word),
+    }
 }
 
 // C's and C++'s `#include "cart.hpp"` and `#include <vector>`; an include
@@ -2356,7 +2758,6 @@ mod extraction_tests {
                         Lang::C
                             | Lang::Cpp
                             | Lang::Json
-                            | Lang::Bash
                             | Lang::Yaml
                             | Lang::Toml
                             | Lang::Html
@@ -2451,6 +2852,30 @@ mod extraction_tests {
         );
         let u = crate::rustscope::RustUse::parse("pub c::*");
         assert!(u.glob && u.reexport && u.path == "c");
+    }
+
+    /// What a `cfg…!` block holds is the file's own: its uses and modules
+    /// are read, each on its line, as salvo's facade re-exports its crates
+    /// (`cfg_feature! { pub use salvo_cache as cache; }`). A macro that
+    /// writes code holds that code's uses, not the file's.
+    #[test]
+    fn rust_uses_inside_a_cfg_block_are_read() {
+        let src = "use a::b;\n\
+                   cfg_feature! {\n    #![feature = \"cache\"]\n    pub use salvo_cache as cache;\n}\n\
+                   cfg_if! {\n    if #[cfg(unix)] {\n        mod unix;\n    }\n}\n\
+                   quote! { use generated::Thing; }\n\
+                   cfg_rt! { cfg_net! { use tokio::net; } }\n";
+        let got = imports_of(src, "rust");
+        let said: Vec<(&str, usize)> = got.iter().map(|r| (r.module.as_str(), r.line)).collect();
+        assert_eq!(
+            said,
+            [
+                ("a::b", 1),
+                ("pub salvo_cache", 4),
+                ("unix", 8),
+                ("tokio::net", 12)
+            ]
+        );
     }
 
     /// Deeply nested groups must not overflow the stack: the nesting is the
@@ -2603,7 +3028,7 @@ mod extraction_tests {
     #[test]
     fn languages_without_an_import_model_extract_nothing() {
         assert!(imports_of("{\"a\": 1}\n", "json").is_empty());
-        assert!(imports_of("source ./lib.sh\n", "bash").is_empty());
+        assert!(imports_of("include: ./lib.yml\n", "yaml").is_empty());
         assert!(imports_of("x", "klingon").is_empty());
     }
 
@@ -2648,17 +3073,33 @@ mod extraction_tests {
     #[test]
     fn kotlin_scala_and_elixir_imports() {
         let kt = "package com.acme.shop\n\nimport kotlin.math.max\nimport com.acme.model.*\n\
-                  import com.acme.repo.OrderRepository as Repo\n\nclass A\n";
+                  import com.acme.repo.OrderRepository as Repo\n\nclass A {\n  fun inner() = 1\n}\n\
+                  interface Priced\nobject Registry\ntypealias Cents = Int\nval rate = 10\n\
+                  fun totalOf(a: A): Int = 1\nfun totalOf(a: A, b: A): Int = 2\n";
         let mut want = vec![("com.acme.shop".to_string(), true)];
         want.extend(uses(&[
             "kotlin.math.max",
             "com.acme.model.*",
             "com.acme.repo.OrderRepository",
         ]));
-        assert_eq!(entries(kt, "kotlin"), want);
+        // What the file declares at its top level, each name once: what an
+        // import of a name no file is named after resolves against.
+        for name in ["A", "Priced", "Registry", "Cents", "rate", "totalOf"] {
+            want.push((format!("declares:com.acme.shop.{name}"), true));
+        }
+        let mut got = entries(kt, "kotlin");
+        let declared = got.split_off(want.len() - 6);
+        let mut sorted = (declared, want.split_off(want.len() - 6));
+        sorted.0.sort();
+        sorted.1.sort();
+        assert_eq!(got, want);
+        assert_eq!(sorted.0, sorted.1);
+        // A file of no package declares nothing an import could name.
+        assert!(entries("class A\n", "kotlin").is_empty());
         let scala = "package com.acme\npackage shop\n\nimport scala.util.{Try, Success => Ok}\n\
                      import com.acme.model._\nimport com.acme.repo.OrderRepository\n\
-                     import cats.implicits.*\n\nclass A\n";
+                     import cats.implicits.*\n\nclass A {\n  def inner = 1\n}\ntrait Priced\n\
+                     object Registry\npackage object pricing {\n  def totalOf(a: A): Int = 1\n}\n";
         let mut want = uses(&[
             "scala.util.Try",
             "scala.util.Success",
@@ -2667,19 +3108,40 @@ mod extraction_tests {
             "cats.implicits.*",
         ]);
         want.push(("com.acme.shop".to_string(), true));
+        // A package object's members are imported as its package's: the
+        // object is what the file declares.
+        for name in ["A", "Priced", "Registry", "pricing"] {
+            want.push((format!("declares:com.acme.shop.{name}"), true));
+        }
         assert_eq!(entries(scala, "scala"), want);
         let ex = "defmodule Shop.Checkout do\n  alias Shop.{Order, Repo}\n  alias Shop.Pricing.Tax\n\
-                  import Ecto.Query, only: [from: 2]\n  use GenServer\n  require Logger\n\n\
-                  defmodule Error do\n    defexception [:message]\n  end\nend\n";
+                  alias Shop.Billing, as: B\n  import Ecto.Query, only: [from: 2]\n  use GenServer\n\
+                  require Logger\n  @behaviour Shop.Runner\n\n\
+                  defmodule Error do\n    defexception [:message]\n  end\n\n\
+                  def run(id) do\n    order = %Order{id: id}\n    Shop.Store.save(order)\n\
+                  Shop.Store.flush()\n    B.charge(order)\n    B.Card.check(order)\n    Tax.of(order)\n\
+                  Enum.map([], & &1)\n    __MODULE__.Error\n    [Shop.Worker]\n  end\nend\n\n\
+                  defimpl Shop.Priced, for: Shop.Order do\n  def price(o), do: o.id\nend\n";
         let mut got = entries(ex, "elixir");
         got.sort();
         let mut want = uses(&[
             "Shop.Order",
             "Shop.Repo",
             "Shop.Pricing.Tax",
+            "Shop.Billing",
             "Ecto.Query",
             "GenServer",
             "Logger",
+            // Named in the code with no statement to import them, each
+            // once and in full — an alias read back to its module; one a
+            // statement names already (`%Order{}`, `B.charge`) is not
+            // named again.
+            "mention:Shop.Runner",
+            "mention:Shop.Store",
+            "mention:Shop.Billing.Card",
+            "mention:Enum",
+            "mention:Shop.Worker",
+            "mention:Shop.Priced",
         ]);
         want.push(("Shop.Checkout".to_string(), true));
         want.push(("Shop.Checkout.Error".to_string(), true));
@@ -2779,14 +3241,18 @@ mod extraction_tests {
     }
 
     /// Erlang headers by path (an `-include_lib`'s marked as such) and the
-    /// modules a file implements or imports from; a remote call names no
-    /// import.
+    /// modules a file implements or imports from; then each module its
+    /// code names besides — a remote call's, a function's taken by name, a
+    /// child spec's — once, as a mention.
     #[test]
     fn erlang_includes_behaviours_and_imports() {
         let src = "-module(m).\n-include(\"m.hrl\").\n-include_lib(\"kernel/include/file.hrl\").\n\
                    -include(\"inc/\" \"defs.hrl\").\n-include(?DIR \"x.hrl\").\n\
                    -behaviour(gen_server).\n-behavior('my_behaviour').\n\
-                   -import(lists, [map/2]).\nf() -> io:format(\"x\").\n";
+                   -import(lists, [map/2]).\nf() -> io:format(\"x\").\n\
+                   g(X) -> lists:reverse(X), io:nl(), F = fun shop_store:save/1,\n\
+                   ?MODULE:f(), X:run(), #{start => {shop_sup, start_link, []}},\n\
+                   {ok, error, []}.\n";
         assert_eq!(
             modules(src, "erlang"),
             [
@@ -2795,7 +3261,11 @@ mod extraction_tests {
                 "inc/defs.hrl",
                 "gen_server",
                 "my_behaviour",
-                "lists"
+                "lists",
+                "mention:io",
+                "mention:shop_store",
+                "mention:shop_sup",
+                "mention:ok"
             ]
         );
         let lib = &imports_of(src, "erlang")[1];
@@ -3475,5 +3945,118 @@ mod web_tests {
                 m("https://cdn.example.com/x.js", 10)
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    fn modules(src: &str) -> Vec<String> {
+        imports_of(src, "bash")
+            .into_iter()
+            .map(|i| i.module)
+            .collect()
+    }
+
+    /// A script's `source` and `.` name the file they read, quotes off and
+    /// the folder variable kept; a variable alone, a process substitution
+    /// and a name built from a variable name no file.
+    #[test]
+    fn a_shell_script_sources_the_files_it_names() {
+        let src = r#"#!/usr/bin/env bash
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$HERE/../lib/pricing.sh"
+. "$(dirname "$0")/../lib/store.sh"
+. ./lib/log.sh
+source lib/plain.sh
+source "${ROOT}/lib/braced.sh"
+source `dirname $0`/ticks.sh
+source ~/.bashrc
+. /etc/os-release
+. "$1"
+source "$HERE/lib/$name.sh"
+source <(kubectl completion bash)
+[ -f .env ] && source .env
+"#;
+        assert_eq!(
+            modules(src),
+            [
+                "$HERE/../lib/pricing.sh",
+                "$(dirname \"$0\")/../lib/store.sh",
+                "./lib/log.sh",
+                "lib/plain.sh",
+                "${ROOT}/lib/braced.sh",
+                "`dirname $0`/ticks.sh",
+                "~/.bashrc",
+                "/etc/os-release",
+                ".env",
+            ]
+        );
+    }
+
+    /// A script run by its path, or handed to a shell, is named apart from a
+    /// sourced one; a program that is no shell script is none.
+    #[test]
+    fn a_shell_script_names_the_scripts_it_runs() {
+        let src = r#"#!/bin/sh
+./scripts/build.sh --release
+"$HERE/deploy.sh" "$@"
+bash -eu scripts/test.sh
+exec "$(dirname "$0")/serve.sh"
+sh -c "cd x && ./run.sh"
+./configure --prefix=/usr
+/usr/bin/env python3 tool.py
+echo scripts/build.sh
+"#;
+        assert_eq!(
+            modules(src),
+            [
+                "run:./scripts/build.sh",
+                "run:$HERE/deploy.sh",
+                "run:scripts/test.sh",
+                "run:$(dirname \"$0\")/serve.sh",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_shell_path_is_its_leading_folder_and_the_rest() {
+        assert_eq!(shell_path("$HERE/lib/x.sh"), (Some("$HERE"), "/lib/x.sh"));
+        assert_eq!(
+            shell_path("$(dirname \"$0\")/x.sh"),
+            (Some("$(dirname \"$0\")"), "/x.sh")
+        );
+        assert_eq!(
+            shell_path("${BASH_SOURCE%/*}/x.sh"),
+            (Some("${BASH_SOURCE%/*}"), "/x.sh")
+        );
+        assert_eq!(shell_path("lib/x.sh"), (None, "lib/x.sh"));
+        assert_eq!(shell_path("$prefix.sh"), (None, "$prefix.sh"));
+        assert_eq!(shell_path("$1"), (Some("$1"), ""));
+    }
+}
+
+#[cfg(test)]
+mod probe {
+    /// Prints a file's syntax tree and the imports read off it: `TREE_LANG`
+    /// names the language, `TREE_FILE` the file. A tool for whoever extends
+    /// an extractor, not a check.
+    #[test]
+    #[ignore = "a probe: set TREE_LANG and TREE_FILE"]
+    fn probe_the_tree_of_a_file() {
+        let (Ok(lang), Ok(file)) = (std::env::var("TREE_LANG"), std::env::var("TREE_FILE")) else {
+            return;
+        };
+        let source = std::fs::read_to_string(&file).expect("the file reads");
+        let (lang, source) = crate::highlight::read_as(&lang, &source).expect("a language");
+        let tree = crate::highlight::parse(&source, lang).expect("it parses");
+        println!("{}", tree.root_node().to_sexp());
+        for import in super::imports_in(&tree, &source, lang) {
+            println!(
+                "{}: {} (declares: {})",
+                import.line, import.module, import.is_mod_decl
+            );
+        }
     }
 }

@@ -483,7 +483,7 @@ pub(crate) fn margin_tabs(app: &App) -> Element<'_, Message> {
         };
         let face = button(
             container(glyph::icon(glyph, tint, FILE_TOOL_GLYPH))
-                .height(Length::Fixed(HEADER_CONTROL_H))
+                .height(Length::Fixed(HEADER_CONTROL_H - 2.0 * MARGIN_TABS_TROUGH_PAD))
                 .align_y(iced::Center),
         )
         .style(theme::segment(chosen))
@@ -495,13 +495,24 @@ pub(crate) fn margin_tabs(app: &App) -> Element<'_, Message> {
         // Its name and what it shows, as the tools beside it say theirs.
         super::toolbar::tip_at_why(face, label, None, Some(why), tooltip::Position::Bottom)
     };
-    iced::widget::Row::with_children(tabs.into_iter().map(tab))
+    // In a trough, as the sidebar's views are: the chosen tab's raised face
+    // alone was white on the light header's white, and read as no tab
+    // chosen. The trough as tall as the tools beside it, so their glyphs
+    // stay on one line.
+    let tabs = container(
+        iced::widget::Row::with_children(tabs.into_iter().map(tab)).spacing(TOOLS_SPACING),
+    )
+    .padding(MARGIN_TABS_TROUGH_PAD)
+    .style(theme::trough);
+    row![tabs, space().width(Fill), margin_toggle(app)]
         .spacing(TOOLS_SPACING)
-        .push(space().width(Fill))
-        .push(margin_toggle(app))
         .align_y(iced::Center)
         .into()
 }
+
+/// How far the margin's tabs stand in their trough, as the sidebar's views
+/// stand in theirs.
+const MARGIN_TABS_TROUGH_PAD: f32 = 2.0;
 
 /// The margin's own way to be hidden, at its header's right end — and, at
 /// the same place while it is hidden, the way to bring it back: it was
@@ -600,16 +611,8 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
     }
     let time_travel = time_travel_on_screen(app).is_some();
     let diffing = app.proj.diff.as_ref().is_some_and(|d| d.abs == v.abs);
-    let rule = container(
-        container(space())
-            .width(Length::Fixed(1.0))
-            .height(Length::Fixed(16.0))
-            .style(|_: &iced::Theme| container::Style {
-                background: Some(theme::hairline().into()),
-                ..container::Style::default()
-            }),
-    )
-    .padding([0.0, (TOOLS_RULE_W - 1.0) / 2.0]);
+    let rule =
+        container(super::chrome::upright_rule(16.0)).padding([0.0, (TOOLS_RULE_W - 1.0) / 2.0]);
     // Glyphs, their names in their tooltips.
     let short = true;
     let view_face = row![

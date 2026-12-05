@@ -71,6 +71,7 @@ pub(crate) mod placed;
 mod reader_scroll;
 pub(crate) use reader_scroll::*;
 mod docs_stats;
+mod document;
 mod file_icon;
 pub(crate) use docs_stats::*;
 mod panels;
@@ -89,6 +90,9 @@ pub(crate) use connect::*;
 mod graph;
 pub(crate) use graph::*;
 mod archview;
+// The architecture page: a level of the project at a time.
+mod archpage;
+pub(crate) use archpage::{arch_home, arch_shown_zoom};
 // A walkthrough drawn as the graph it is.
 mod walkgraph;
 pub(crate) use archview::{
@@ -99,7 +103,9 @@ mod history;
 mod memo;
 mod schema;
 pub use memo::ViewMemo;
-pub(crate) use memo::{CallsSummary, DocsGroup, DocsKey, ImportRanks, RankedFile};
+pub(crate) use memo::{
+    CallsSummary, DocsGroup, DocsKey, ImportRanks, ImportsFound, MapListed, RankedFile,
+};
 mod notebook;
 pub(crate) use notebook::*;
 mod overlays;
@@ -434,7 +440,7 @@ pub(crate) fn panes_rect(app: &App) -> Option<iced::Rectangle> {
 /// The overlay on top right now, if any (see [`ActiveOverlay`]).
 pub(crate) fn active_overlay(app: &App) -> Option<ActiveOverlay<'_>> {
     use ActiveOverlay as O;
-    // Settings opened from the project's sheet — its "Add an API Key…" —
+    // Settings opened from the project's sheet — its "Add an API key…" —
     // comes up over it, and closes back to it: under the sheet, the click
     // seemed to do nothing.
     let sheet_up = !app.settings.open;
@@ -815,6 +821,10 @@ pub(crate) fn escape_message(app: &App) -> Option<Message> {
         // A map's search is cleared before the map is closed.
         Some(ActiveOverlay::Graph(_)) if !app.graph_search.is_empty() => {
             Some(Message::Graph(GraphMsg::Search(String::new())))
+        }
+        // The picked node's panel is put away before the map is.
+        Some(ActiveOverlay::Graph(_)) if app.proj.graph_pick.is_some() && node_panel_fits(app) => {
+            Some(Message::Graph(GraphMsg::Picked(None)))
         }
         overlay => overlay.map(|o| o.dismiss_message()),
     }

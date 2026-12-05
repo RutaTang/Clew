@@ -1196,7 +1196,7 @@ mod tests {
         {
             let pipe = dir.join("pipe.rs");
             assert!(
-                std::process::Command::new("mkfifo")
+                std::process::Command::new(crate::testutil::tool("mkfifo"))
                     .arg(&pipe)
                     .status()
                     .is_ok_and(|s| s.success())
@@ -1284,7 +1284,7 @@ mod tests {
     /// Plain git for the fixture, isolated from the developer's global and
     /// system config (a hook or `commit.gpgsign` there must not decide it).
     fn git(dir: &Path, args: &[&str]) {
-        let ok = std::process::Command::new("git")
+        let ok = std::process::Command::new(crate::testutil::tool("git"))
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .args(args)

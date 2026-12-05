@@ -308,6 +308,9 @@ impl iced::widget::canvas::Program<Message> for Spotlight {
     }
 }
 
+/// The room inside the tour's card, round what it says.
+const CARD_PAD: f32 = 18.0;
+
 pub(crate) fn tutorial_overlay(app: &App) -> Element<'_, Message> {
     let Some(step_i) = app.tutorial else {
         return slot();
@@ -386,7 +389,7 @@ pub(crate) fn tutorial_overlay(app: &App) -> Element<'_, Message> {
         .spacing(12),
     )
     .width(TUTORIAL_CARD_W)
-    .padding(18)
+    .padding(CARD_PAD)
     .style(theme::modal_panel);
 
     // Place the card next to the region the step is about, from the same
@@ -548,31 +551,16 @@ pub(crate) fn tutorial_overlay(app: &App) -> Element<'_, Message> {
 }
 
 /// How far along the tour is, as a thin bar across the card: `done` of 1.
+/// The progress bar every other is (`meter::eased_bar`, the update's
+/// download's), gliding to each step's share.
 fn progress_bar<'a>(done: f32) -> Element<'a, Message> {
-    let track = |_: &iced::Theme| container::Style {
-        background: Some(theme::hairline().into()),
-        border: iced::border::rounded(1.5),
-        ..container::Style::default()
-    };
-    let fill = |_: &iced::Theme| container::Style {
-        background: Some(theme::accent().into()),
-        border: iced::border::rounded(1.5),
-        ..container::Style::default()
-    };
-    let done = done.clamp(0.0, 1.0);
-    // Portions of a row: what is done, and what is not.
-    let parts = |share: f32| ((share * 1000.0).round() as u16).max(1);
-    container(row![
-        container(space())
-            .width(Length::FillPortion(parts(done)))
-            .height(3)
-            .style(fill),
-        space().width(Length::FillPortion(parts(1.0 - done))),
-    ])
-    .width(Fill)
-    .height(3)
-    .style(track)
-    .into()
+    super::meter::eased_bar(
+        done,
+        TUTORIAL_CARD_W - 2.0 * CARD_PAD,
+        3.0,
+        theme::progress,
+        super::meter::PROGRESS,
+    )
 }
 
 /// Whether a step of the sheet before the tour failed — its model could
@@ -713,15 +701,13 @@ pub(crate) fn tour_prep_sheet<'a>(
         }
         row![marker, lines.width(Fill)].spacing(14).into()
     };
-    // A step's button: the lit step's the primary one, every other quiet.
-    let action = |need: Need, label: &'a str, msg: Message| -> Element<'a, Message> {
-        let style = if current == Some(need) {
-            theme::primary_button
-        } else {
-            theme::secondary_button
-        };
+    // A step's button: quiet, lit step or not — the sheet's primary is
+    // Start the tour at its foot, and the step to do is lit by its number.
+    // The lit one filled read as a second primary, and "Add an API key…"
+    // looked one way here and another on the project's sheet.
+    let action = |label: &'a str, msg: Message| -> Element<'a, Message> {
         button(text(label).size(ts::BODY))
-            .style(style)
+            .style(theme::secondary_button)
             .padding([4, 12])
             .on_press(super::heard::said(label, msg))
             .into()
@@ -795,8 +781,7 @@ pub(crate) fn tour_prep_sheet<'a>(
                 ]
             } else {
                 vec![action(
-                    Need::Model,
-                    tr!("Add an API Key…"),
+                    tr!("Add an API key…"),
                     Message::Tutorial(TutorialMsg::SetUp(crate::SettingsPage::LanguageModel)),
                 )]
             },
@@ -809,7 +794,6 @@ pub(crate) fn tour_prep_sheet<'a>(
             embeddings,
             vec![
                 action(
-                    Need::Embeddings,
                     tr!("Set Up…"),
                     Message::Tutorial(TutorialMsg::SetUp(crate::SettingsPage::Embeddings)),
                 ),
@@ -946,6 +930,7 @@ mod tests {
                 builds: false,
             }],
             calls: Some(12),
+            left: None,
         };
         let without = tea_shop_line(&census, false, false, None);
         assert!(without.contains("pyright"), "{without}");

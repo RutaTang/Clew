@@ -21,7 +21,8 @@ pub(crate) fn usage_page(app: &App) -> Element<'_, Message> {
             vec![form::item(
                 tr!("This month"),
                 None,
-                text(tr!("Loading…")).size(ts::BODY).color(theme::dim()),
+                // In the cost's place, at its size: only fainter.
+                text(tr!("Loading…")).size(ts::BASE).color(theme::dim()),
             )],
         )),
         Some(entries) => {
@@ -80,10 +81,14 @@ pub(crate) fn usage_page(app: &App) -> Element<'_, Message> {
                                 || "—".to_string(),
                                 |c| usage::money_in_column(c, fine),
                             );
+                            // As every other cost on the page is said.
                             form::item(
                                 usage::call_label(&e.purpose),
                                 Some(about),
-                                text(cost).size(ts::BODY).color(theme::fg()),
+                                text(cost)
+                                    .size(ts::BASE)
+                                    .font(crate::fonts::UI_MEDIUM)
+                                    .color(theme::fg()),
                             )
                         })
                         .collect(),
@@ -202,7 +207,8 @@ fn balance_group(app: &App) -> Element<'_, Message> {
                 tr!("Balance"),
                 Some(told),
                 row![
-                    text(tr!("Checking…")).size(ts::BODY).color(theme::dim()),
+                    // In the balance's place, at its size: only fainter.
+                    text(tr!("Checking…")).size(ts::BASE).color(theme::dim()),
                     refresh(true),
                 ]
                 .spacing(8)

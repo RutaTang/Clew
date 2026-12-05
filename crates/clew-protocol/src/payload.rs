@@ -262,7 +262,8 @@ impl GitResult {
 
 // -- code statistics ----------------------------------------------------------
 
-/// Project-wide totals across every counted language.
+/// Project-wide totals across every counted language (code only: the data
+/// and configuration formats are not in them).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Totals {
     pub files: usize,
@@ -319,7 +320,12 @@ pub struct StatsReport {
     pub totals: Totals,
     /// Languages sorted by code lines, descending.
     pub langs: Vec<LangStat>,
-    /// Largest files by total lines, descending.
+    /// The data and configuration formats (JSON, YAML, TOML…) by lines, as
+    /// `langs` are: counted apart from the code, in neither `totals` nor
+    /// `top_files`. Not defaulted: a cache from before the split counted
+    /// them as code, and fails to load rather than show those numbers.
+    pub data: Vec<LangStat>,
+    /// Largest code files by total lines, descending.
     pub top_files: Vec<FileStat>,
     /// Files in a counted language that were NOT counted: over the per-file
     /// size cap, or unreadable.
@@ -328,8 +334,9 @@ pub struct StatsReport {
 }
 
 impl StatsReport {
+    /// Nothing counted: no code, and no data or configuration either.
     pub fn is_empty(&self) -> bool {
-        self.langs.is_empty()
+        self.langs.is_empty() && self.data.is_empty()
     }
 }
 

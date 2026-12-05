@@ -132,26 +132,6 @@ fn an_overviews_walkthroughs_take_the_last_ones_place_in_the_library() {
     );
 }
 
-/// Walk through, on the page: the walkthrough opens in the Walkthroughs
-/// tab at its first stop — kept in the library first, where it was not.
-#[test]
-fn a_walkthrough_is_started_from_the_overview() {
-    let mut app = indexed_app("overview-walks-start");
-    land(&mut app, answer("Main", 0));
-    app.proj.walk.library.clear();
-    app.sidebar = crate::SidebarTab::Files;
-    let _ = app.update(Message::Overview(OverviewMsg::StartWalk(
-        crate::overview::MAIN_SCOPE.into(),
-    )));
-    assert_eq!(app.sidebar, crate::SidebarTab::Walk);
-    assert_eq!(
-        app.proj.walk.open.as_deref(),
-        Some(crate::overview::MAIN_SCOPE)
-    );
-    assert_eq!(app.proj.walk.step, 0);
-    assert_eq!(overview_scopes(&app), [crate::overview::MAIN_SCOPE]);
-}
-
 /// A walkthrough that forks, walked: Next goes on in reading order, a way
 /// on is taken by its stop, and Back goes back along the stops walked —
 /// from the other way's stop to the fork, not to the stop before it in
@@ -161,7 +141,8 @@ fn back_retraces_the_way_walked() {
     let mut app = indexed_app("overview-walks-back");
     land(&mut app, answer("Main", 0));
     let scope = crate::overview::MAIN_SCOPE.to_string();
-    let _ = app.update(Message::Overview(OverviewMsg::StartWalk(scope.clone())));
+    let _ = app.update(Message::Walk(WalkMsg::Open(scope.clone())));
+    assert_eq!(app.proj.walk.step, 0);
     // The fork's other way: from stop 0 straight to stop 2.
     let _ = app.update(Message::Walk(WalkMsg::Goto {
         scope: scope.clone(),

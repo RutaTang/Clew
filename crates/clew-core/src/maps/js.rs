@@ -16,7 +16,7 @@ use clew_protocol::ProjectMap;
 use super::{Corpus, MapBuilder};
 
 #[path = "js_components.rs"]
-mod components;
+pub(super) mod components;
 #[path = "js_stores.rs"]
 mod stores;
 

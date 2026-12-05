@@ -52,6 +52,7 @@ pub(crate) mod state;
 
 pub(crate) mod corners;
 
+pub(crate) mod archpage;
 mod ask;
 pub(crate) mod ask_sessions;
 pub(crate) mod breakpoints_store;
@@ -114,6 +115,7 @@ mod updater;
 pub(crate) mod voice;
 mod walkthrough;
 mod watch;
+pub(crate) mod webpics;
 pub(crate) mod windowtools;
 
 // The edits a closing window would lose, which the shell asks the user about

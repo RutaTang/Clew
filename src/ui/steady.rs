@@ -83,6 +83,55 @@ thread_local! {
     static CUT: RefCell<HashMap<(String, u32, Font, u32), String>> = RefCell::new(HashMap::new());
 }
 
+/// The interface face's ascent and descent, per point of size (Inter's
+/// 2728 and 680 of 2816 to the em).
+const ASCENT: f32 = 0.96875;
+const DESCENT: f32 = 0.24148;
+/// A line's height over its text's size, where a text sets none (iced's).
+const LINE_HEIGHT: f32 = 1.3;
+
+/// How far under its line's top a text of `size` has its baseline, as the
+/// shaper sets it (`vendor/cosmic-text`, as a browser does): the face's
+/// ascent and descent each rounded to a whole pixel, the leading over them
+/// floored to one.
+pub(crate) fn baseline_under_top(size: f32) -> f32 {
+    let (ascent, descent) = ((ASCENT * size).round(), (DESCENT * size).round());
+    ((LINE_HEIGHT * size - (ascent + descent)) / 2.0).floor() + ascent
+}
+
+/// How far words of size `small` come down to stand on the baseline of the
+/// words of size `large` beside them, in a row that sets both on its
+/// middle: there, small words ride high beside large ones — a run's
+/// "running" stood a pixel over the baseline of its "Run", and read as out
+/// of line with it. What the larger's baseline is under the smaller's,
+/// each from its line's top, less what the smaller line's top is already
+/// under the larger's. Worked out from the face alone (half of what its
+/// ascent has over its descent, per point of the difference), it was half
+/// a pixel short of where the shaper sets them.
+pub(crate) fn baseline_drop(large: f32, small: f32) -> f32 {
+    let centred = LINE_HEIGHT * (large - small) / 2.0;
+    baseline_under_top(large) - baseline_under_top(small) - centred
+}
+
+/// `content`, words of size `small`, set on the baseline of the words of
+/// size `large` beside them in a row that centres what it holds
+/// ([`baseline_drop`]). A row centres what it holds, so twice the drop
+/// over them moves them down by it — or under them, up.
+pub(crate) fn on_baseline<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    large: f32,
+    small: f32,
+) -> Element<'a, Message> {
+    let drop = baseline_drop(large, small);
+    container(content)
+        .padding(iced::Padding {
+            top: (2.0 * drop).max(0.0),
+            bottom: (-2.0 * drop).max(0.0),
+            ..iced::Padding::ZERO
+        })
+        .into()
+}
+
 /// The width `content` is set in at `size` in `font`, on one line, to the
 /// whole pixel above.
 pub(crate) fn width_of(content: &str, size: f32, font: Font) -> f32 {

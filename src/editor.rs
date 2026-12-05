@@ -5,4 +5,5 @@ pub mod codeview;
 pub mod find;
 pub mod flow;
 pub mod highlight;
+pub mod mddoc;
 pub mod viewer;

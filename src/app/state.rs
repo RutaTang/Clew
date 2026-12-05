@@ -296,6 +296,10 @@ pub struct DebugState {
     /// The tabs whose program was built, and whose test was then not found
     /// in it: said "not run" — "build failed" said of a build that worked.
     pub not_run: std::collections::HashSet<u64>,
+    /// The debugger of this computer's own programs (lldb-dap) crashed
+    /// before the program it was given had started: a plain Run runs its
+    /// program by itself from then on ([`App::on_debug_failed`]).
+    pub native_debugger_crashed: bool,
     /// What the adapter said of a breakpoint (`breakpoint` events) before
     /// its answer gave the handle it is known by — sent while it was being
     /// configured (Clew's Erlang adapter, setting an Elixir test file's as
@@ -546,8 +550,8 @@ pub struct ProjectCallsState {
     /// The wait for a starting server that changed files are held for
     /// (`App::fold_refine_pending`), while one is armed.
     pub refine_wait: Option<RefineWait>,
-    /// The wait of a full pass ("Refine with LSP") held for its servers to
-    /// load the project (`App::refine_project_calls`): started once none of
+    /// The wait of a full pass held for its servers to load the project
+    /// (`App::refine_project_calls`): started once none of
     /// them is loading. Apart from `refine_wait`, which the refinement on
     /// screen holds its changed files under, and which a name-based build
     /// landing drops.
@@ -563,6 +567,14 @@ pub struct ProjectCallsState {
     /// Bumped on every change to `graph` (see `App::set_project_calls_graph`):
     /// the generation the overlay's derived rankings are memoized by.
     pub graph_rev: u64,
+    /// The Call Graph was opened and its calls have yet to be checked with
+    /// the language servers (`App::check_calls_unasked`): once per opening,
+    /// as soon as servers that cover the project are ready.
+    pub check_due: bool,
+    /// The graph (`graph_rev`) and the ready servers' languages a check was
+    /// last weighed for and not started: weighed again only when either
+    /// has changed, not at every message.
+    pub check_weighed: Option<(u64, std::collections::BTreeSet<String>)>,
     /// The functions of the refined graph its passes could not refine — the
     /// server answered them with an error, or not in time, even asked again
     /// — each with why (`RefineDone::unrefined`): calls into them may be
@@ -620,11 +632,12 @@ pub struct OverviewState {
     /// and the folders' summaries while the overview is shown, and let go
     /// while it is not, to be read afresh on Show.
     pub architecture: Option<Arc<crate::architecture::Architecture>>,
+    /// What `architecture` was read from: kept for the architecture page's
+    /// levels, each read from a component's files alone.
+    pub arch_facts: Option<Arc<crate::archlevel::Facts>>,
     /// The revision of `architecture` (`ui::next_layout_rev`), bumped where
     /// it is read: what tells the diagram's layout and hover it is stale.
     pub arch_rev: u64,
-    /// How far the architecture diagram is zoomed.
-    pub arch_zoom: ArchZoom,
     /// The overview's prose prepared for display (markdown + math/mermaid
     /// SVG segments): what it does, why it exists, how it works.
     pub prose: OverviewProse,
@@ -645,63 +658,13 @@ pub struct OverviewState {
     pub seq: u64,
 }
 
-/// One of the parts of the overview the regenerate menu lists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RegenPart {
-    /// The diagram, read again from the project: no model call.
-    Architecture,
-    /// What it does, why it exists, how it works.
-    Summary,
-    Walkthroughs,
-}
-
-/// The regenerate menu: open or not, what it has ticked, and the language
-/// it writes in (`None`: the overview's own, else the interface's).
-#[derive(Debug, Clone)]
+/// The regenerate menu: open or not, and the language it writes in
+/// (`None`: the overview's own, else the interface's). It regenerates the
+/// whole overview: a part ticked alone was a choice nobody needed.
+#[derive(Debug, Clone, Default)]
 pub struct RegenChoice {
     pub open: bool,
-    pub architecture: bool,
-    pub summary: bool,
-    pub walkthroughs: bool,
     pub language: Option<String>,
-}
-
-impl Default for RegenChoice {
-    fn default() -> Self {
-        RegenChoice {
-            open: false,
-            architecture: true,
-            summary: true,
-            walkthroughs: true,
-            language: None,
-        }
-    }
-}
-
-impl RegenChoice {
-    pub fn has(&self, part: RegenPart) -> bool {
-        match part {
-            RegenPart::Architecture => self.architecture,
-            RegenPart::Summary => self.summary,
-            RegenPart::Walkthroughs => self.walkthroughs,
-        }
-    }
-
-    pub fn set(&mut self, part: RegenPart, on: bool) {
-        match part {
-            RegenPart::Architecture => self.architecture = on,
-            RegenPart::Summary => self.summary = on,
-            RegenPart::Walkthroughs => self.walkthroughs = on,
-        }
-    }
-
-    /// The written parts it has ticked.
-    pub fn parts(&self) -> crate::overview::Parts {
-        crate::overview::Parts {
-            summary: self.summary,
-            walkthroughs: self.walkthroughs,
-        }
-    }
 }
 
 /// What a generation writes and in what language (`None`: the
@@ -727,10 +690,23 @@ pub struct OverviewProse {
     pub what: Vec<PreparedSeg>,
     pub why: Vec<PreparedSeg>,
     pub how: Vec<PreparedSeg>,
+    /// Its main flow's names, each where the symbol index finds it defined
+    /// (`App::sync_overview_flow`).
+    pub flow: Vec<FlowStop>,
+    /// The overview and the symbol index's revision `flow` was found for.
+    pub flow_for: Option<(usize, u64)>,
 }
 
-/// How far the overview's architecture diagram is zoomed: 1 is the size it
-/// is laid out to the page at.
+/// A name the overview's main flow passes through, and the file and line
+/// (1-based) it is defined at, where the symbol index finds one place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowStop {
+    pub name: String,
+    pub at: Option<(String, usize)>,
+}
+
+/// How far the architecture page's diagram is zoomed: 1 is the size it is
+/// laid out to the page at.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ArchZoom {
     pub zoom: f32,
@@ -738,6 +714,9 @@ pub struct ArchZoom {
     /// it was: the pointer's, for the wheel; `None`, the frame's middle,
     /// for the buttons and the keys.
     pub about: Option<iced::Point>,
+    /// Zoomed to fit the frame, as a level opens: `zoom` is then not what
+    /// is drawn — the frame decides ([`crate::ui::arch_shown_zoom`]).
+    pub fit: bool,
 }
 
 impl Default for ArchZoom {
@@ -745,6 +724,7 @@ impl Default for ArchZoom {
         ArchZoom {
             zoom: 1.0,
             about: None,
+            fit: true,
         }
     }
 }
@@ -762,6 +742,9 @@ pub struct StatsState {
     /// (a created / deleted / edited file) marks them stale. `u64::MAX` on
     /// project load forces one background refresh over the warm disk cache.
     pub rev: u64,
+    /// The languages past the colours' series listed one by one, not folded
+    /// into the one row of "N more" the bar's grey stretch stands for.
+    pub all_langs: bool,
 }
 
 impl Default for StatsState {
@@ -771,6 +754,7 @@ impl Default for StatsState {
             showing: false,
             building: false,
             rev: u64::MAX,
+            all_langs: false,
         }
     }
 }
@@ -1488,6 +1472,10 @@ pub struct DocsState {
     /// The doc page rendered in the main pane, with the selected item's doc
     /// markdown pre-parsed (the markdown widget borrows it). `None` = no page.
     pub page: Option<DocPage>,
+    /// Why the build asked for last gave no index, in the server's words,
+    /// until one is asked for again: what the Type Graph, which is drawn
+    /// from the index and asks for it by itself, says in place of a graph.
+    pub failed: Option<String>,
 }
 
 /// The DOCS tab's view options. The window's, not the project's: they shape
@@ -1814,6 +1802,10 @@ pub struct App {
     /// when a project opens, and when the window regains focus (another
     /// window may have saved Settings meanwhile). See `App::llm_config`.
     pub llm_config_cache: Option<Option<llm::Config>>,
+    /// The pictures on the web the documents read show, by address: being
+    /// downloaded, downloaded, or not (`app::webpics`). Kept for the run:
+    /// a README opened again draws them at once.
+    pub web_pictures: HashMap<String, crate::app::webpics::WebPicture>,
     /// Test connection of the saved model, as the tour's sheet asked for it.
     pub model_check: ModelCheck,
     /// Whether the toolbar's "More" overflow menu is open.
@@ -2709,6 +2701,9 @@ pub struct ProjectSession {
     pub overlay: Option<Overlay>,
     /// The node of the map the reader picked (see [`GraphPick`]).
     pub graph_pick: Option<crate::app::model::GraphPick>,
+    /// The nodes picked on the map one after another: Back and Forward
+    /// step along them while the map's dialog is open.
+    pub graph_trail: crate::app::model::PickTrail,
     /// Precomputed force-directed layout for the current overlay's map.
     pub graph_layout: Option<graphlayout::Layout>,
     /// The overlay `graph_layout` was laid out for: shown again when that
@@ -2851,6 +2846,8 @@ pub struct ProjectSession {
     pub lean_restarting: Option<(PathBuf, u64)>,
     /// The weak spots page (`app::weakspots`).
     pub weak: crate::app::weakspots::WeakSpots,
+    /// The architecture page (`app::archpage`).
+    pub arch: crate::app::archpage::ArchPage,
     /// The API documentation view's state (see [`DocsState`]).
     pub docs: DocsState,
     /// The Glossary page (`app::glossary`).
@@ -3180,6 +3177,7 @@ impl Default for ProjectSession {
             time_start: Default::default(),
             overlay: Default::default(),
             graph_pick: None,
+            graph_trail: Default::default(),
             graph_layout: Default::default(),
             graph_layout_for: Default::default(),
             graph_layout_rev: Default::default(),
@@ -3227,6 +3225,7 @@ impl Default for ProjectSession {
             lean_outer: None,
             lean_restarting: None,
             weak: Default::default(),
+            arch: Default::default(),
             docs: Default::default(),
             glossary: Default::default(),
             plugin_page: None,

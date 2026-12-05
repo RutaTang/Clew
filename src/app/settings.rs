@@ -675,7 +675,7 @@ impl App {
                 self.settings.page = page;
                 let opened = self.on_open_settings();
                 let usage = self.on_usage_page();
-                // "Add an API Key…": the keyboard in the field it is added
+                // "Add an API key…": the keyboard in the field it is added
                 // to, while there is none.
                 let key =
                     if page == SettingsPage::LanguageModel && self.settings.key.trim().is_empty() {

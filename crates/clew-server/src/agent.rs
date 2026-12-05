@@ -2094,6 +2094,11 @@ fn exec_tool_basic(
                     explain::Node::Function { name, .. } => {
                         lines.push(format!("fn {name}: {}", first_sentence(&cached.summary)));
                     }
+                    // A type of the file, by its name: under `_` it read
+                    // as the file's own summary.
+                    explain::Node::Type { name, .. } => {
+                        lines.push(format!("type {name}: {}", first_sentence(&cached.summary)));
+                    }
                     _ => lines.insert(0, format!("file: {}", cached.summary.clone())),
                 }
             }
@@ -3849,6 +3854,7 @@ mod tests {
         assert!(refs.is_empty(), "explanations: {refs:?} ({content})");
         let store = clew_core::derived::dir(None, &dir).expect("the project's store");
         let recorded = explain::Cached {
+            calls: Vec::new(),
             summary: "Stale summary.".into(),
             prompt_hash: 0,
             detail: None,
@@ -3983,7 +3989,7 @@ mod tests {
     fn changes_review_the_branch_against_main_whole_or_one_file() {
         let dir = Scratch::new("agent-changes");
         let git = |args: &[&str]| {
-            let ok = std::process::Command::new("git")
+            let ok = std::process::Command::new(clew_core::testutil::tool("git"))
                 .args(args)
                 .current_dir(&dir)
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -4148,7 +4154,7 @@ mod tests {
         clew_core::testutil::isolate_git_config();
         let dir = project("history-linked");
         let git = |args: &[&str]| {
-            let ok = std::process::Command::new("git")
+            let ok = std::process::Command::new(clew_core::testutil::tool("git"))
                 .args(args)
                 .current_dir(&*dir)
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")

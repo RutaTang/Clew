@@ -17,6 +17,7 @@ use clew_core::{fs_scan, highlight, lsp, outline};
 use crate::app::message::{Message, ProjectMsg};
 use crate::app::model::LspSlot;
 use crate::app::state::App;
+use crate::explain;
 use crate::{tr, trn};
 
 /// What the sheet is for.
@@ -94,6 +95,11 @@ pub struct Census {
     /// About how many AI calls explaining what is not explained yet takes;
     /// `None` where it cannot be told (a project on another machine).
     pub calls: Option<usize>,
+    /// How many AI calls an Explain All makes now, counted over what is
+    /// explained already ([`explain::calls_left`]): what `calls` becomes,
+    /// where there was something explained to count over. `None` where
+    /// there was not, and `calls` is an estimate of all the code.
+    pub left: Option<usize>,
 }
 
 /// The sheet on screen: what it is for, for which project, what is ticked,
@@ -137,9 +143,9 @@ const SAMPLE_FILES: usize = 400;
 const SAMPLE_MAX_BYTES: u64 = 512 * 1024;
 
 /// About how many AI calls explaining `files` takes: one for each function,
-/// each file with something to explain and each folder holding one (the
-/// pass's own units), read from an even sample of the code files and
-/// scaled to all of them.
+/// each type, each file with something to explain and each folder holding
+/// one (the pass's own units), read from an even sample of the code files
+/// and scaled to all of them.
 pub(crate) fn estimate_calls(files: &[fs_scan::FileEntry]) -> usize {
     let code: Vec<(&fs_scan::FileEntry, &'static str)> = files
         .iter()
@@ -149,7 +155,7 @@ pub(crate) fn estimate_calls(files: &[fs_scan::FileEntry]) -> usize {
         return 0;
     }
     let step = code.len().div_ceil(SAMPLE_FILES);
-    let (mut read, mut functions, mut with_content) = (0usize, 0usize, 0usize);
+    let (mut read, mut units, mut with_content) = (0usize, 0usize, 0usize);
     let mut folders = std::collections::HashSet::new();
     for (i, (file, lang)) in code.iter().enumerate() {
         let in_sample = i % step == 0;
@@ -165,11 +171,14 @@ pub(crate) fn estimate_calls(files: &[fs_scan::FileEntry]) -> usize {
         };
         read += 1;
         let symbols = outline::extract(&source, lang);
-        let callables = symbols
+        // A function and a type each take a call of their own.
+        units += symbols
             .iter()
-            .filter(|s| outline::is_callable(&s.kind))
+            .filter(|s| {
+                outline::is_callable(&s.kind)
+                    || crate::typegraph::TYPE_KINDS.contains(&s.kind.as_str())
+            })
             .count();
-        functions += callables;
         if !symbols.is_empty() {
             with_content += 1;
             if let Some(parent) = Path::new(&file.rel).parent() {
@@ -190,7 +199,7 @@ pub(crate) fn estimate_calls(files: &[fs_scan::FileEntry]) -> usize {
     let folders = (folders.len() as f64 * scale.sqrt()).round() as usize;
     // At least one where there is code: scripts with no functions in them
     // are code too.
-    (((functions + with_content) as f64 * scale).round() as usize + folders).max(1)
+    (((units + with_content) as f64 * scale).round() as usize + folders).max(1)
 }
 
 /// Whether there is code among `files`: any file of a language Clew reads
@@ -386,22 +395,48 @@ pub(crate) fn setup_languages(files: &[fs_scan::FileEntry]) -> Vec<String> {
 
 /// A look at the project at `root` — its files listed, or `files` when they
 /// already are: the servers it needs and about what explaining it costs.
-/// Blocking: reads files.
+/// `explained`: what Explain All has written of it already, where it is the
+/// project open; what is left is counted over it. Blocking: reads files.
 pub(crate) fn census(
     root: &Path,
     files: Option<Arc<Vec<fs_scan::FileEntry>>>,
     look: &ServerLook,
+    explained: Option<&explain::Cache>,
 ) -> Census {
     let files = files.unwrap_or_else(|| Arc::new(fs_scan::scan(root.to_path_buf()).files));
     Census {
         servers: look.servers_for(root, &setup_languages(&files)),
         calls: Some(estimate_calls(&files)),
+        left: explained
+            .filter(|cache| !cache.is_empty())
+            .and_then(|cache| explain_calls_left(root, &files, cache)),
     }
 }
 
+/// How many AI calls an Explain All of the project at `root` makes now,
+/// over what `explained` holds of it: the pass itself, run with no model
+/// ([`explain::calls_left`]). `None` where its folder could not be read.
+///
+/// The estimate less the summaries there are said "Nothing is left to
+/// explain." of every project explained once, and its Explain could not be
+/// pressed: a newer build's prompts — the reasons for a function's calls —
+/// were never asked, with no way to ask them. Blocking: reads every file a
+/// pass explains.
+fn explain_calls_left(
+    root: &Path,
+    files: &[fs_scan::FileEntry],
+    explained: &explain::Cache,
+) -> Option<usize> {
+    let listed: Vec<PathBuf> = files.iter().map(|f| f.abs.clone()).collect();
+    let inputs =
+        crate::app::tasks::gather_explain_inputs(listed, root.to_path_buf(), explained).ok()?;
+    Some(explain::calls_left(inputs, explained.clone()))
+}
+
 /// How the sheet names the servers it would set up: each, with what it
-/// takes — "rust-analyzer: download, builds the project" — in a list as the
-/// reader's language writes one ("a, b", 「a、b」).
+/// takes — "rust-analyzer: download, builds the project" — the servers
+/// apart by a stronger mark than what each takes ("a: x, y; b: z",
+/// 「a：x、y；b：z」), so the list reads as one server after another.
 pub(crate) fn servers_line(servers: &[SetupServer]) -> String {
     let servers = servers
         .iter()
@@ -412,9 +447,10 @@ pub(crate) fn servers_line(servers: &[SetupServer]) -> String {
                 Fetch::Download => takes.push(tr!("download").into()),
                 Fetch::Install(tool) => takes.push(tr!("install with {tool}", tool = tool)),
                 Fetch::OnPath(_) => takes.push(tr!("already installed").into()),
-                Fetch::Missing(how) => {
-                    takes.push(tr!("not installed: {how}", how = crate::i18n::message(how)))
-                }
+                Fetch::Missing(how) => takes.push(tr!(
+                    "not installed — {how}",
+                    how = crate::i18n::message(how)
+                )),
             }
             if s.builds {
                 takes.push(tr!("builds the project (runs its code)").into());
@@ -426,7 +462,10 @@ pub(crate) fn servers_line(servers: &[SetupServer]) -> String {
             }
         })
         .collect::<Vec<_>>();
-    listed(servers)
+    servers
+        .into_iter()
+        .reduce(|list, item| tr!("{list}; {item}", list = list, item = item))
+        .unwrap_or_default()
 }
 
 /// Items in a list as the reader's language writes one: "a, b, c" in
@@ -510,12 +549,22 @@ impl App {
             .filter(|p| p.root == root)
             .map(|p| p.files.clone());
         let look = self.server_look(&root);
+        // What is explained of the project open: what an Explain All of it
+        // has left to do is counted over it.
+        let explained = self
+            .proj
+            .project
+            .as_ref()
+            .filter(|p| p.root == root)
+            .map(|_| self.proj.explain.cache.clone());
         Task::perform(
             async move {
                 let looked = root.clone();
-                let census = tokio::task::spawn_blocking(move || census(&looked, files, &look))
-                    .await
-                    .unwrap_or_default();
+                let census = tokio::task::spawn_blocking(move || {
+                    census(&looked, files, &look, explained.as_deref())
+                })
+                .await
+                .unwrap_or_default();
                 (root, census)
             },
             |(root, census)| Message::Project(ProjectMsg::SetupCounted { root, census }),
@@ -531,7 +580,12 @@ impl App {
             0
         };
         let no_code = census.calls == Some(0);
-        census.calls = census.calls.map(|c| c.saturating_sub(explained));
+        // Counted over what is explained, where it was; else the estimate,
+        // less the summaries there are.
+        census.calls = match census.left {
+            Some(left) => Some(left),
+            None => census.calls.map(|c| c.saturating_sub(explained)),
+        };
         if let Some(setup) = self.setup.as_mut().filter(|s| s.root == root) {
             setup.no_code = no_code;
             // Nothing to set up for the servers: nothing ticked for them.
@@ -935,16 +989,20 @@ mod tests {
         }
     }
 
-    /// The estimate counts what a pass explains — functions, files with
-    /// something in them, their folders — and nothing for files that are no
-    /// code.
+    /// The estimate counts what a pass explains — functions, types, files
+    /// with something in them, their folders — and nothing for files that
+    /// are no code.
     #[test]
-    fn the_estimate_counts_functions_files_and_folders() {
+    fn the_estimate_counts_functions_types_files_and_folders() {
         let dir = std::env::temp_dir().join(format!("clew-setup-estimate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src/net")).unwrap();
         std::fs::write(dir.join("src/lib.rs"), "pub fn a() {}\npub fn b() {}\n").unwrap();
-        std::fs::write(dir.join("src/net/mod.rs"), "fn c() {}\n").unwrap();
+        std::fs::write(
+            dir.join("src/net/mod.rs"),
+            "struct Link {\n    up: bool,\n}\nfn c() {}\n",
+        )
+        .unwrap();
         std::fs::write(dir.join("README.md"), "# words\n").unwrap();
         std::fs::write(dir.join("notes.bin"), [0u8, 1, 2]).unwrap();
         let files = vec![
@@ -952,8 +1010,8 @@ mod tests {
             entry(&dir, "src/net/mod.rs"),
             entry(&dir, "notes.bin"),
         ];
-        // Three functions, two files, two folders.
-        assert_eq!(estimate_calls(&files), 3 + 2 + 2);
+        // Three functions, a type, two files, two folders.
+        assert_eq!(estimate_calls(&files), 3 + 1 + 2 + 2);
         assert_eq!(estimate_calls(&[]), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1057,13 +1115,13 @@ mod tests {
         ];
         assert_eq!(
             servers_line(&servers),
-            "rust-analyzer: download, builds the project (runs its code), pyright: install with npm"
+            "rust-analyzer: download, builds the project (runs its code); pyright: install with npm"
         );
         // As a list is written in the reader's language.
         crate::i18n::with_lang(crate::i18n::Lang::Zh, || {
             assert_eq!(
                 servers_line(&servers),
-                "rust-analyzer：需下载、会构建项目（运行其代码）、pyright：使用 npm 安装"
+                "rust-analyzer：需下载、会构建项目（运行其代码）；pyright：使用 npm 安装"
             );
         });
         assert_eq!(

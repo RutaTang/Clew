@@ -20,7 +20,7 @@ pub(crate) const SHOWN: usize = 150;
 const MAX_FILES: usize = 6_000;
 /// A file larger than this is not measured: generated code, a vendored
 /// bundle.
-const MAX_FILE_BYTES: u64 = 512 * 1024;
+pub(super) const MAX_FILE_BYTES: u64 = 512 * 1024;
 
 /// The weak spots page.
 #[derive(Debug, Default)]
@@ -31,6 +31,8 @@ pub struct WeakSpots {
     pub(crate) spots: Option<Arc<Vec<Spot>>>,
     /// How many files they were measured in.
     pub(crate) files: usize,
+    /// More spots were found than the [`SHOWN`] the page lists.
+    pub(crate) more: bool,
     /// A pass is running.
     pub(crate) building: bool,
     /// Why the last pass brought nothing.
@@ -43,15 +45,16 @@ pub struct WeakSpots {
 /// The largest SQL file read: a large application's schema dump.
 const MAX_SQL_BYTES: u64 = 16 << 20;
 
-/// The files of `files` worth measuring: code, not tests, not data — each
-/// with its language — the first [`MAX_FILES`] of them; and the project's
-/// SQL, whose schema and migrations have weak spots of their own.
-fn code_files(
+/// The files of `files` worth measuring: code, not tests, not data, not a
+/// vendored dependency — each with its language — the first [`MAX_FILES`]
+/// of them; and the project's SQL, whose schema and migrations have weak
+/// spots of their own.
+pub(super) fn code_files(
     files: &[clew_core::fs_scan::FileEntry],
 ) -> Vec<(String, std::path::PathBuf, &'static str)> {
     files
         .iter()
-        .filter(|f| !weakspots::is_test_path(&f.rel))
+        .filter(|f| !weakspots::is_test_path(&f.rel) && !weakspots::is_vendored_path(&f.rel))
         .filter_map(|f| {
             let lang = highlight::detect(Path::new(&f.rel))?;
             (!matches!(
@@ -71,7 +74,7 @@ fn schema_file(rel: &str, lang: &str) -> bool {
 
 /// Measure each `(rel, text, lang)` on a few threads: code by its
 /// functions, the project's databases by their schemas and migrations.
-fn measure_all(files: Vec<(String, String, &'static str)>) -> Vec<Spot> {
+pub(super) fn measure_all(files: Vec<(String, String, &'static str)>) -> Vec<Spot> {
     let schema: Vec<(String, String)> = files
         .iter()
         .filter(|(rel, _, lang)| schema_file(rel, lang))
@@ -117,6 +120,7 @@ impl App {
     /// since its files changed.
     fn on_weak_show(&mut self) -> Task<Message> {
         self.proj.weak.showing = true;
+        self.proj.arch.showing = false;
         self.proj.overview.showing = false;
         self.proj.stats.showing = false;
         self.proj.glossary.showing = false;
@@ -164,7 +168,9 @@ impl App {
             .unwrap_or_default();
         let rank = move |spots: Vec<Spot>| {
             let churn: std::collections::HashMap<String, u32> = churn.into_iter().collect();
-            weakspots::rank(spots, |rel| churn.get(rel).copied(), SHOWN)
+            // One more than the page lists, for it to tell a list cut
+            // short from one that ends there.
+            weakspots::rank(spots, |rel| churn.get(rel).copied(), SHOWN + 1)
         };
         let stamp = self.stamp();
         let count = files.len();
@@ -256,7 +262,9 @@ impl App {
             self.settle_status(&[tr!("Looking for weak spots…")]);
         }
         match result {
-            Ok(spots) => {
+            Ok(mut spots) => {
+                self.proj.weak.more = spots.len() > SHOWN;
+                spots.truncate(SHOWN);
                 // "0 weak spots found" read as a count of nothing.
                 if say {
                     self.status = if spots.is_empty() {

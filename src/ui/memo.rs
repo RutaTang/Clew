@@ -62,6 +62,33 @@ pub struct ViewMemo {
     /// `(ProjectCallsState::graph_rev, ProjectSession::symbol_index_rev)`: the
     /// graph they rank, and the symbol index that says which nodes are tests.
     pub(crate) calls_summary: Memo<(u64, u64), CallsSummary>,
+    /// Each of the call graph's nodes as its list's search reads it — its
+    /// name as it is called from outside its owner (`SymbolEntry::shown_name`),
+    /// in lower case — by node id. Keyed as `calls_summary` is.
+    pub(crate) calls_names: Memo<(u64, u64), Vec<String>>,
+    /// What the Call Graph's list finds for a query, best first: node ids.
+    /// Keyed by the graph's and the index's generation and the query.
+    pub(crate) calls_found: Memo<(u64, u64, String), Vec<usize>>,
+    /// What the Import Graph's list finds for a query (`ui::imports_found`).
+    /// Keyed by the import graph's generation and the query.
+    pub(crate) imports_found: Memo<(u64, String), ImportsFound>,
+    /// What the Type Graph's list finds for a query, best first: type ids
+    /// (`ui::types_found`).
+    pub(crate) types_found: Memo<TypesFoundKey, Vec<usize>>,
+    /// How many inheritance links run between the types the Type Graph's
+    /// map draws (`ui::types_drawn`). Keyed by the layout's generation.
+    pub(crate) types_inherited: Memo<u64, usize>,
+    /// What the node picked on a map is linked with, as its panel lists
+    /// it (`ui::node_links`). Keyed by the layout's, the call graph's and
+    /// the import graph's generation, what the type graph was built from,
+    /// and the node.
+    pub(crate) node_links: Memo<NodeLinksKey, crate::ui::NodeLinks>,
+    /// A project graph's list (`ui::map_listed`): its rankings and its
+    /// nodes by kind. Keyed by the graphs read and which of them it is.
+    pub(crate) map_listed: Memo<(Graphs, usize), MapListed>,
+    /// What a project graph's list finds for a query, best first: node
+    /// ids (`ui::maps_found`). Keyed as `map_listed` is, and by the query.
+    pub(crate) maps_found: Memo<(Graphs, usize, String), Vec<usize>>,
     /// The "reached from" chains of the explained function: node ids, entry
     /// first, keyed by graph and index generation and the function's node id
     /// in that graph — the id the walk starts from, which tells a file's
@@ -87,8 +114,56 @@ pub struct ViewMemo {
         Memo<(std::path::PathBuf, Arc<String>), Vec<clew_core::outline::ImplBlock>>,
 }
 
+/// What a picked node's links are of ([`ViewMemo::node_links`]).
+pub(crate) type NodeLinksKey = (u64, u64, u64, Option<(u64, u64)>, usize);
+
+/// A key that is one allocation, equal to itself alone: what a memo of
+/// something with no generation of its own is keyed by. Held by the memo,
+/// so nothing else is made at its address while it is the key.
+#[derive(Debug)]
+pub(crate) struct Same<T>(pub(crate) Arc<T>);
+
+impl<T> PartialEq for Same<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// The project's graphs as last read, as a memo's key: these, and no
+/// others read since.
+pub(crate) type Graphs = Same<Vec<clew_protocol::ProjectMap>>;
+
+/// A project graph's list, arranged (`ui::map_listed`): node ids
+/// throughout.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct MapListed {
+    /// For each node, how many others have an arrow to it, and how many it
+    /// has an arrow to.
+    pub(crate) from: Vec<usize>,
+    pub(crate) to: Vec<usize>,
+    /// For a node with an arrow to one other alone, that arrow: its place
+    /// among the graph's edges.
+    pub(crate) only: Vec<Option<usize>>,
+    /// Whether the graph has nodes of more than one kind: a row says its
+    /// node's kind where a heading has not.
+    pub(crate) several: bool,
+    /// A large graph of one kind's rankings: the nodes the most others
+    /// lead to, and the ones that lead to the most, the first of each
+    /// first. Empty for any other graph.
+    pub(crate) most_from: Vec<usize>,
+    pub(crate) most_to: Vec<usize>,
+    /// Each kind of node, the kind of the most linked node first, with the
+    /// nodes of it the list has rows for — the most linked first — and how
+    /// many it leaves out. Empty where the rankings stand for them.
+    pub(crate) kinds: Vec<(String, Vec<usize>, usize)>,
+}
+
 /// One "CONTAINS" row: what it shows, and the node it opens.
 pub(crate) type ChildRow = (String, crate::explain::Node);
+
+/// What a search of the Type Graph's list is of: what the type graph was
+/// built from (`ProjectSession::type_graph_key`), and the query.
+pub(crate) type TypesFoundKey = (Option<(u64, u64)>, String);
 
 /// What the DOCS grouping depends on: the index generation
 /// (`DocsState::generation`) and the three view options that shape it.
@@ -116,9 +191,23 @@ pub(crate) struct DocsGroup {
 pub(crate) struct ImportRanks {
     pub(crate) files: usize,
     pub(crate) internal_edges: usize,
-    pub(crate) externals: Vec<String>,
+    /// Each external package with how many of the project's files import
+    /// it, the most imported first (ties by name).
+    pub(crate) externals: Vec<(String, usize)>,
     pub(crate) by_fan_in: Vec<RankedFile>,
     pub(crate) by_fan_out: Vec<RankedFile>,
+    /// Every file of the graph with its counts, by path: what the list's
+    /// search finds its files among.
+    pub(crate) all: Vec<RankedFile>,
+}
+
+/// What the Import Graph's list finds for a query, best first: files, as
+/// places in [`ImportRanks::all`], and external packages, as places in
+/// [`ImportRanks::externals`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ImportsFound {
+    pub(crate) files: Vec<usize>,
+    pub(crate) packages: Vec<usize>,
 }
 
 /// A ranked file with its fan-in and fan-out.

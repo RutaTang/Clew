@@ -39,11 +39,11 @@ mod editor;
 pub(crate) use editor::{analyze, codeview, find, flow, highlight, viewer};
 mod graph;
 pub(crate) use graph::{
-    architecture, callgraph, graphlayout, imports, index, projectcalls, schemalayout, structure,
-    typegraph,
+    architecture, archlevel, callgraph, graphlayout, imports, index, projectcalls, schemalayout,
+    structure, typegraph,
 };
 mod ai;
-pub(crate) use ai::{fakerun, overview, render, richmd, walkthrough};
+pub(crate) use ai::{archhow, fakerun, overview, render, richmd, walkthrough};
 mod session;
 pub(crate) use session::{bookmarks, cache, finder, history, notes, reading};
 mod backend;
@@ -54,11 +54,11 @@ pub(crate) use miscellaneous::{fonts, glyph, i18n, icons, keymap, resize, stats,
 mod app;
 mod shell;
 pub use app::message::{
-    AskMsg, CallsMsg, ConnectMsg, ContentMsg, DebugMsg, DocsMsg, EditorMsg, ExplainMsg, ExportMsg,
-    FakeMsg, FlowMsg, GlossaryMsg, GraphMsg, HistoryMsg, HoverMsg, IntegrationsMsg, LangField,
-    LanguagesMsg, LspMsg, Message, NavMsg, OverviewMsg, ProjectMsg, ProofMsg, ReadingMsg,
-    SemanticMsg, ServerMsg, SettingsMsg, SimCmd, TimeTravelMsg, TutorialMsg, UpdaterMsg, UsageMsg,
-    WalkMsg, WatchMsg, WeakMsg, WindowMsg,
+    ArchMsg, AskMsg, CallsMsg, ConnectMsg, ContentMsg, DebugMsg, DocsMsg, EditorMsg, ExplainMsg,
+    ExportMsg, FakeMsg, FlowMsg, GlossaryMsg, GraphMsg, HistoryMsg, HoverMsg, IntegrationsMsg,
+    LangField, LanguagesMsg, LspMsg, Message, NavMsg, OverviewMsg, ProjectMsg, ProofMsg,
+    ReadingMsg, SemanticMsg, ServerMsg, SettingsMsg, SimCmd, TimeTravelMsg, TutorialMsg,
+    UpdaterMsg, UsageMsg, WalkMsg, WatchMsg, WeakMsg, WindowMsg,
 };
 pub(crate) use app::message::{Handoff, Origin, Stamp};
 pub(crate) use app::model::*;

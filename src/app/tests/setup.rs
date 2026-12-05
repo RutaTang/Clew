@@ -39,6 +39,7 @@ fn a_first_open_asks_in_the_sheet_and_closing_it_opens_nothing() {
     let census = Census {
         servers: vec![builds_and_downloads()],
         calls: Some(42),
+        left: None,
     };
     let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
         root: root.clone(),
@@ -75,6 +76,7 @@ fn not_now_opens_the_project_with_nothing_set_up() {
         census: Census {
             servers: vec![builds_and_downloads()],
             calls: Some(42),
+            left: None,
         },
     }));
     let _ = app.update(Message::Project(ProjectMsg::SetupExplain(true)));
@@ -149,6 +151,7 @@ fn opening_records_the_leave_to_build_and_queues_the_downloads() {
         census: Census {
             servers: vec![builds_and_downloads()],
             calls: Some(42),
+            left: None,
         },
     }));
     let _ = app.update(Message::Project(ProjectMsg::ConsentAllowed(root.clone())));
@@ -187,6 +190,7 @@ fn servers_unticked_leave_the_questions_for_later() {
         census: Census {
             servers: vec![builds_and_downloads()],
             calls: Some(42),
+            left: None,
         },
     }));
     let _ = app.update(Message::Project(ProjectMsg::SetupServers(false)));
@@ -219,6 +223,7 @@ fn opened_without_setup_no_server_is_asked_about() {
         census: Census {
             servers: vec![builds_and_downloads()],
             calls: Some(42),
+            left: None,
         },
     }));
     let _ = app.update(Message::Project(ProjectMsg::OpenWithoutSetup(root.clone())));
@@ -276,6 +281,7 @@ fn opening_with_nothing_to_set_up_declines_nothing() {
         census: Census {
             servers: vec![],
             calls: Some(42),
+            left: None,
         },
     }));
     let _ = app.update(Message::Project(ProjectMsg::ConsentAllowed(root.clone())));
@@ -301,6 +307,7 @@ fn what_cannot_be_done_cannot_be_ticked() {
         census: Census {
             servers: Vec::new(),
             calls: Some(10),
+            left: None,
         },
     }));
     let _ = app.update(Message::Project(ProjectMsg::SetupExplain(true)));
@@ -343,6 +350,7 @@ fn the_count_leaves_out_what_is_explained() {
     app.explain_cache_mut().insert(
         explain::Node::File(root.join("src/lib.rs")),
         explain::Cached {
+            calls: Vec::new(),
             summary: "s".into(),
             prompt_hash: 1,
             detail: None,
@@ -354,6 +362,7 @@ fn the_count_leaves_out_what_is_explained() {
         census: Census {
             servers: Vec::new(),
             calls: Some(10),
+            left: None,
         },
     }));
     let calls = app.setup.as_ref().unwrap().census.as_ref().unwrap().calls;
@@ -367,6 +376,7 @@ fn the_count_leaves_out_what_is_explained() {
         census: Census {
             servers: Vec::new(),
             calls: Some(1),
+            left: None,
         },
     }));
     let setup = app.setup.as_ref().unwrap();
@@ -377,6 +387,7 @@ fn the_count_leaves_out_what_is_explained() {
         census: Census {
             servers: Vec::new(),
             calls: Some(0),
+            left: None,
         },
     }));
     assert!(app.setup.as_ref().unwrap().no_code);
@@ -425,6 +436,7 @@ fn a_first_opens_sheet_is_not_replaced_by_another() {
     let census = Census {
         servers: vec![builds_and_downloads()],
         calls: Some(42),
+        left: None,
     };
     let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
         root: asked.clone(),
@@ -468,6 +480,7 @@ fn a_first_opens_answer_goes_when_its_project_does_not_open() {
             census: Census {
                 servers: vec![builds_and_downloads()],
                 calls: Some(42),
+                left: None,
             },
         }));
         let _ = app.update(Message::Project(ProjectMsg::ConsentAllowed(root.clone())));
@@ -517,6 +530,7 @@ fn set_up_project_fetches_a_server_once_declined() {
                 ..builds_and_downloads()
             }],
             calls: Some(0),
+            left: None,
         },
     }));
     let _ = app.update(Message::Project(ProjectMsg::SetupApply));
@@ -549,6 +563,7 @@ fn a_first_opens_tick_answers_the_download_a_waiting_file_would_ask() {
             census: Census {
                 servers: vec![builds_and_downloads()],
                 calls: Some(42),
+                left: None,
             },
         }));
         let _ = app.update(Message::Project(ProjectMsg::ConsentAllowed(root.clone())));
@@ -621,6 +636,7 @@ fn set_up_project_starts_a_server_once_declined_leave_to_build() {
                 ..builds_and_downloads()
             }],
             calls: Some(0),
+            left: None,
         },
     }));
     let _ = app.update(Message::Project(ProjectMsg::SetupApply));
@@ -791,7 +807,7 @@ fn a_server_on_this_computer_is_used_not_installed_again() {
     );
     assert_eq!(
         servers_line(&servers),
-        "pyright: not installed: install Node.js, which brings npm"
+        "pyright: not installed — install Node.js, which brings npm"
     );
 }
 
@@ -821,7 +837,7 @@ fn a_toolchain_not_installed_is_said_on_the_sheet() {
     assert!(!servers[0].fetch.fetches());
     assert_eq!(
         servers_line(&servers),
-        "lean: not installed: install Lean with elan"
+        "lean: not installed — install Lean with elan"
     );
     // Installed: the leave to build is what is asked.
     drop(_no_lean);
@@ -876,6 +892,7 @@ fn enter_on_explain_alls_sheet_presses_explain_once_read() {
         census: Census {
             servers: vec![builds_and_downloads()],
             calls: Some(10),
+            left: None,
         },
     }));
     // Counted this instant: not read yet.
@@ -899,6 +916,43 @@ fn enter_on_explain_alls_sheet_presses_explain_once_read() {
     );
 }
 
+/// Explain All's sheet counts what a pass would pay for now. A project
+/// explained whole has nothing left; one an older build explained — a
+/// summary for everything, each asked with words this build has changed —
+/// has all of it left, and its Explain starts the pass that asks again.
+/// The count was the code less the summaries there are: "Nothing is left
+/// to explain." of every project explained once, its Explain dead, and
+/// what a newer build asks for (why a function calls another) never asked.
+#[test]
+fn explain_alls_sheet_counts_what_an_older_build_left_unasked() {
+    let data = test_dir("setup-data-older-build");
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    let _env = data_dir_override(&data);
+    let (mut app, root, provider) = explained_project("setup-older-build");
+    let left = |app: &mut App| {
+        let look = app.show_setup(SetupMode::Explain, root.clone());
+        settle(app, look);
+        let census = app.setup.as_ref().and_then(|s| s.census.clone());
+        census.expect("the look is in").calls
+    };
+    assert_eq!(left(&mut app), Some(0), "explained by this build");
+    let _ = app.update(Message::Project(ProjectMsg::SetupClose));
+
+    // As an older build left it.
+    let summaries = app.proj.explain.cache.len();
+    for entry in app.explain_cache_mut().values_mut() {
+        entry.prompt_hash = entry.prompt_hash.wrapping_add(1);
+    }
+    assert_eq!(left(&mut app), Some(summaries), "each is asked again");
+    let asked = provider.calls();
+    let explain = app.update(Message::Project(ProjectMsg::SetupApply));
+    assert!(app.proj.explain.running, "{}", app.status);
+    drive(&mut app, explain, explain_and_save);
+    assert_eq!(provider.calls(), asked + summaries, "{}", app.status);
+    assert_eq!(left(&mut app), Some(0), "and nothing is left after it");
+}
+
 /// Enter does not answer a sheet whose Open or Apply downloads language
 /// servers and gives them leave to build the project: Set Up Project's
 /// stays up, nothing recorded.
@@ -916,6 +970,7 @@ fn enter_does_not_apply_set_up_project() {
         census: Census {
             servers: vec![builds_and_downloads()],
             calls: Some(10),
+            left: None,
         },
     }));
     app.setup_counted_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(5));

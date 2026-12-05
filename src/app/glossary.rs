@@ -608,6 +608,7 @@ impl App {
                 self.proj.overview.showing = false;
                 self.proj.stats.showing = false;
                 self.proj.weak.showing = false;
+                self.proj.arch.showing = false;
                 self.proj.docs.page = None;
                 self.proj.plugin_page = None;
                 // The terms come from the docs index, which is only built
@@ -811,6 +812,7 @@ mod glossary_tests {
         ];
         let mut cache = explain::Cache::new();
         let cached = |s: &str| explain::Cached {
+            calls: Vec::new(),
             summary: s.into(),
             prompt_hash: 1,
             detail: None,
@@ -914,6 +916,7 @@ mod glossary_tests {
         cache.insert(
             explain::Node::File(root.join("shop/catalog.py")),
             explain::Cached {
+                calls: Vec::new(),
                 summary: "Model words about the catalog.".into(),
                 prompt_hash: 1,
                 detail: None,

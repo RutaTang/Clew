@@ -85,15 +85,8 @@ pub(crate) fn thousands(n: usize) -> String {
 /// the system's usual one ("Windows (arm64)"). The machine's own is its
 /// system's name. A target of no known system is called by its label.
 pub(crate) fn target_name(target: &crate::inactive::Target) -> String {
-    let system = match target.os.as_str() {
-        "linux" => "Linux",
-        "macos" => "macOS",
-        "windows" => "Windows",
-        "freebsd" => "FreeBSD",
-        "ios" => "iOS",
-        "android" => "Android",
-        _ if target.family == "wasm" => "Web",
-        _ => return target.label.clone(),
+    let Some(system) = system_name(target) else {
+        return target.label.clone();
     };
     // The architecture each is usually read for: said only when it is
     // another.
@@ -112,15 +105,32 @@ pub(crate) fn target_name(target: &crate::inactive::Target) -> String {
     format!("{system} ({arch})")
 }
 
+/// A target's system as the reader names it ("macOS", "Windows"), `None`
+/// for one of no known system.
+fn system_name(target: &crate::inactive::Target) -> Option<&'static str> {
+    Some(match target.os.as_str() {
+        "linux" => "Linux",
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "freebsd" => "FreeBSD",
+        "ios" => "iOS",
+        "android" => "Android",
+        _ if target.family == "wasm" => "Web",
+        _ => return None,
+    })
+}
+
 /// A reading target as its picker lists it: its label, the machine's own
-/// ("Host (linux)", clew-core's) in the reader's language.
+/// in the reader's language, its system named as the status bar names it
+/// ("Host (macOS)"): clew-core's label said the system's id, "Host
+/// (macos)", over "macOS (arm64)".
 pub(crate) fn target_label(target: &crate::inactive::Target) -> String {
     match target
         .label
         .strip_prefix("Host (")
         .and_then(|rest| rest.strip_suffix(')'))
     {
-        Some(os) => tr!("Host ({os})", os = os),
+        Some(os) => tr!("Host ({os})", os = system_name(target).unwrap_or(os)),
         None => target.label.clone(),
     }
 }
@@ -169,14 +179,14 @@ fn goals_chip(app: &App) -> Option<Element<'_, Message>> {
         ),
     };
     let face = row![
-        glyph::icon(Glyph::Turnstile, theme::dim(), 12.0),
+        glyph::icon(Glyph::Turnstile, theme::dim(), 11.0),
         status_text(tr!("Goals").to_string()),
     ]
     .spacing(5)
     .align_y(iced::Center);
     let chip = button(face)
         .style(theme::icon_button(false))
-        .padding([2, 6])
+        .padding([2, 8])
         .on_press(super::heard::said(tr!("Goals"), msg));
     Some(super::toolbar::tip_at(
         chip,
@@ -200,43 +210,38 @@ fn branch_item(app: &App) -> Option<Element<'_, Message>> {
     // Set apart from the scan's state before it: "Up to date main" read
     // as the branch's sync with its remote. Outside the button: its hover
     // took the rule in, and stood wider before the branch than after it.
-    let rule = container(space().width(1).height(12)).style(|_: &iced::Theme| container::Style {
-        background: Some(theme::border().into()),
-        ..container::Style::default()
-    });
+    let rule = super::chrome::upright_rule(12.0);
     let shown = row![
-        glyph::icon(Glyph::Branch, theme::dim(), 12.0),
+        glyph::icon(Glyph::Branch, theme::dim(), 11.0),
         status_text(head_shown(head)),
     ]
     .spacing(5)
     .align_y(iced::Center);
     // Pressed, the branch's history: its commits, in the History view —
-    // which its tooltip says, as it named only the branch.
+    // which its tooltip says, as it named only the branch. Padded as the
+    // bar's other chips are; the rule kept as far from its mark as the
+    // state before it is from the rule.
     let shown = button(shown)
         .style(theme::icon_button(false))
-        .padding([2, 4])
+        .padding([2, 8])
         .on_press(super::heard::said(
             tr!("History"),
             Message::History(crate::HistoryMsg::Show { path: None }),
         ));
-    let tip = iced::widget::column![
-        text(about).size(ts::SMALL).color(theme::tip_text()),
-        text(tr!("Click for its history"))
-            .size(ts::SMALL)
-            .color(theme::tip_text()),
-    ]
-    .spacing(2);
+    // In the bar's own bubble, as its other tips are: what HEAD is, and
+    // under it what a click does.
     Some(
         row![
             rule,
-            super::tip::tip(
+            super::toolbar::tip_at_why(
                 shown,
-                container(tip).padding([3, 7]).style(theme::tip),
+                about,
+                None,
+                Some(tr!("Click for its history")),
                 tooltip::Position::Top,
-            )
-            .gap(5.0),
+            ),
         ]
-        .spacing(4)
+        .spacing(2)
         .align_y(iced::Center)
         .into(),
     )
@@ -290,19 +295,12 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
             // What is up to date: the Updates page's "Clew is up to date"
             // is of the app, this of the project's files.
             if state == tr!("Indexed") {
-                super::tip::tip(
+                super::toolbar::tip_at(
                     slot,
-                    container(
-                        text(tr!("Every file is scanned and indexed"))
-                            .size(ts::SMALL)
-                            .color(theme::tip_text()),
-                    )
-                    .padding([3, 7])
-                    .style(theme::tip),
+                    tr!("Every file is scanned and indexed"),
+                    None,
                     tooltip::Position::Top,
                 )
-                .gap(5.0)
-                .into()
             } else {
                 slot
             }
@@ -312,7 +310,7 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
     // A chevron after it, as the target picker has: it opens something —
     // Connect — which nothing said until the pointer rested on it (L23).
     let opens = glyph::icon(Glyph::ChevronDown, theme::dim(), 11.0);
-    let conn_indicator = super::tip::tip(
+    let conn_indicator = super::toolbar::tip_at(
         button(
             row![dot, place_text, opens]
                 .spacing(7)
@@ -324,17 +322,10 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
             tr!("Connect to a remote host"),
             Message::Connect(ConnectMsg::Open),
         )),
-        // The design's tooltip bubble.
-        container(
-            text(tr!("Connect to a remote host"))
-                .size(ts::SMALL)
-                .color(theme::tip_text()),
-        )
-        .padding([3, 7])
-        .style(theme::tip),
+        tr!("Connect to a remote host"),
+        None,
         tooltip::Position::Top,
-    )
-    .gap(5.0);
+    );
 
     // What stays while it lasts — setting up, a pass's progress — and what
     // Clew says, laid out for the room there is (`status_left`). Built only
@@ -915,6 +906,24 @@ pub(crate) fn failure_head<'a>(whole: &'a str, subject: Option<&str>) -> &'a str
         .map_or(whole, |at| &whole[..at])
 }
 
+/// A way on from a failure, in words — Try again, Settings: the accent's
+/// medium weight at the status bar's size, quiet until pointed at, pressing
+/// `press`. The status line's failure and a failed row in a list offer
+/// theirs alike: a list's were plain buttons of another size.
+pub(crate) fn failure_link<'a>(label: &str, press: Message) -> Element<'a, Message> {
+    button(
+        text(label.to_string())
+            .size(ts::SMALL)
+            .font(crate::fonts::UI_MEDIUM)
+            .color(theme::accent())
+            .wrapping(iced::widget::text::Wrapping::None),
+    )
+    .style(theme::icon_button(false))
+    .padding([1, 6])
+    .on_press(press)
+    .into()
+}
+
 /// What a failure on the status line offers (`App::failure_notice`): try
 /// it again, where it can be; the settings it may be about; and a way to
 /// take it off the line — what fits in `room` of them, the way to take it
@@ -924,22 +933,13 @@ fn failure_controls(
     failure: &crate::app::state::FailureNotice,
     room: f32,
 ) -> (Element<'_, Message>, f32) {
-    let font = crate::fonts::UI_MEDIUM;
-    let link = |label: &str, msg: Message| {
-        button(
-            text(label.to_string())
-                .size(ts::SMALL)
-                .font(font)
-                .color(theme::accent())
-                .wrapping(iced::widget::text::Wrapping::None),
-        )
-        .style(theme::icon_button(false))
-        .padding([1, 6])
-        .on_press(super::heard::said(label, msg))
+    let link = |label: &str, msg: Message| failure_link(label, super::heard::said(label, msg));
+    let link_w = |label: &str| {
+        super::steady::width_of(label, ts::SMALL, crate::fonts::UI_MEDIUM) + 12.0 + 2.0
     };
-    let link_w = |label: &str| super::steady::width_of(label, ts::SMALL, font) + 12.0 + 2.0;
-    // A target the pointer finds: the glyph alone was 8 px of it.
-    let dismiss_w = 11.0 + 14.0;
+    // A target the pointer finds: the glyph alone was 8 px of it. Padded
+    // as the chips' Stops are, inside the line's height.
+    let dismiss_w = 11.0 + 8.0;
     // Where trying again asks first — Explain All's cost, a key — it says
     // so, as a menu's row that opens a dialog does: "Try again" opened the
     // cost sheet where it read as done at once.
@@ -979,7 +979,7 @@ fn failure_controls(
     }
     let dismiss = button(glyph::icon(Glyph::Close, theme::dim(), 11.0))
         .style(theme::icon_button(false))
-        .padding([5, 7])
+        .padding([1, 4])
         .on_press(super::heard::said(
             tr!("Dismiss"),
             Message::Window(WindowMsg::DismissFailure),
@@ -1316,11 +1316,12 @@ pub(crate) fn explain_label_for_tests(app: &App) -> Option<(String, String)> {
 }
 
 /// A node as the explaining chip names it: a function with its brackets,
-/// a file or folder by its own name.
+/// a type by its name, a file or folder by its own.
 fn node_name(node: &crate::explain::Node) -> String {
     use crate::explain::Node;
     match node {
         Node::Function { name, .. } => format!("{name}()"),
+        Node::Type { name, .. } => name.clone(),
         Node::File(path) | Node::Folder(path) => path.file_name().map_or_else(
             || path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
@@ -1416,16 +1417,12 @@ pub(crate) fn refresh_chip(app: &App) -> Option<Element<'_, Message>> {
     // (label, colour, clickable). A running pass is shown but not clickable.
     let (label, color, enabled) = if app.proj.overview.generating {
         (
-            format!("↻ {}", tr!("Refreshing overview…")),
+            tr!("Refreshing overview…").to_string(),
             theme::accent(),
             false,
         )
     } else if app.proj.building_embeddings {
-        (
-            format!("↻ {}", tr!("Refreshing index…")),
-            theme::accent(),
-            false,
-        )
+        (tr!("Refreshing index…").to_string(), theme::accent(), false)
     } else if app.proj.refresh_pending {
         // Seconds left before the auto pass fires (a click opens the Explain
         // sheet, as the chip always does).
@@ -1440,7 +1437,7 @@ pub(crate) fn refresh_chip(app: &App) -> Option<Element<'_, Message>> {
             })
             .unwrap_or(0);
         (
-            format!("↻ {}", tr!("Refresh in {seconds}s", seconds = secs)),
+            tr!("Refresh in {seconds}s", seconds = secs),
             theme::accent(),
             true,
         )
@@ -1448,7 +1445,7 @@ pub(crate) fn refresh_chip(app: &App) -> Option<Element<'_, Message>> {
         // Code changed, and nothing refreshes it by itself (Settings →
         // Usage and cost): said, not claimed up to date.
         (
-            format!("↻ {}", tr!("Explanations out of date")),
+            tr!("Explanations out of date").to_string(),
             theme::accent(),
             true,
         )
@@ -1456,34 +1453,34 @@ pub(crate) fn refresh_chip(app: &App) -> Option<Element<'_, Message>> {
         // What it knows: nothing changed since the explanations were
         // written. "Explanations up to date" read as all of the project
         // explained, beside a card saying "Not explained yet."
-        (
-            format!("↻ {}", tr!("No changes to explain")),
-            theme::dim(),
-            true,
-        )
+        (tr!("No changes to explain").to_string(), theme::dim(), true)
     };
     // Its words in a slot as wide as the widest of them: counting down, and
     // turning from one to the next, it moved everything to its right.
     let every = [
-        format!("↻ {}", tr!("Refreshing overview…")),
-        format!("↻ {}", tr!("Refreshing index…")),
-        format!(
-            "↻ {}",
-            tr!(
-                "Refresh in {seconds}s",
-                seconds = crate::AUTO_REFRESH_MIN_INTERVAL.as_secs()
-            )
+        tr!("Refreshing overview…").to_string(),
+        tr!("Refreshing index…").to_string(),
+        tr!(
+            "Refresh in {seconds}s",
+            seconds = crate::AUTO_REFRESH_MIN_INTERVAL.as_secs()
         ),
-        format!("↻ {}", tr!("No changes to explain")),
-        format!("↻ {}", tr!("Explanations out of date")),
+        tr!("No changes to explain").to_string(),
+        tr!("Explanations out of date").to_string(),
     ];
     let every: Vec<&str> = every.iter().map(String::as_str).collect();
-    let words = super::steady::slot(
-        text(label.clone()).size(ts::SMALL).color(color),
-        &label,
-        &every,
-        ts::SMALL,
-    );
+    // Its mark drawn before its words, as every chip of the bar has one:
+    // a "↻" typed into them stood in the words' size and face.
+    let words = row![
+        glyph::icon(Glyph::Refresh, color, 11.0),
+        super::steady::slot(
+            text(label.clone()).size(ts::SMALL).color(color),
+            &label,
+            &every,
+            ts::SMALL,
+        ),
+    ]
+    .spacing(5)
+    .align_y(iced::Center);
     let mut b = button(words)
         .style(theme::icon_button(false))
         .padding([2, 8]);
@@ -1544,6 +1541,15 @@ mod target_name_tests {
         assert_eq!(named("Web (wasm32)"), "Web");
         let host = Target::host();
         assert!(!target_name(&host).contains('('), "{}", target_name(&host));
+    }
+
+    /// The machine's own target is listed by its system's name, as the
+    /// status bar says it ("Host (macOS)"), not by its id ("macos").
+    #[test]
+    fn the_host_target_is_listed_by_its_systems_name() {
+        let host = Target::host();
+        let listed = super::target_label(&host);
+        assert_eq!(listed, format!("Host ({})", target_name(&host)));
     }
 }
 

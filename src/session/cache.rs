@@ -303,7 +303,15 @@ use crate::incremental::Version;
 /// 110: a Scala lambda's lone parameter called is no function; a Zig
 ///     value unwrapped (`(try x.f()).?`) and a method's result on a value
 ///     typed; a C++ standard string the library's.
-pub(crate) const CACHE_VERSION: u32 = 110;
+/// 111: Rust `use`s and `mod`s inside a `cfg…!` block
+///     (`cfg_feature! { pub use salvo_cache as cache; }`).
+/// 112: a shell script's functions, their calls and the scripts it sources
+///     or runs; a SQL function's calls; a bare Ruby name's call; a Lean
+///     parameter's method (`o.price`); the modules Erlang and Elixir code
+///     names, and the names a Kotlin or Scala file declares, among a
+///     file's imports; C unions and callback typedefs, Java records and
+///     enums, Dart extension types and Elixir `defimpl`s in the outline.
+pub(crate) const CACHE_VERSION: u32 = 112;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).

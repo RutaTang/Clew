@@ -1541,7 +1541,7 @@ fn each_languages_examples_run_what_they_say() {
             say(&mut app, &script);
             assert_eq!(
                 app.voice.heard.as_ref().map(|h| &h.outcome),
-                Some(&HeardOutcome::Confirm("Start Debugging".into())),
+                Some(&HeardOutcome::Confirm("Debug".into())),
                 "{}: {:?}",
                 lang.code(),
                 words(TRY_SAYING[4].0)
@@ -1726,21 +1726,18 @@ fn the_debugger_is_driven_by_voice() {
     // first, before what was heard: a long utterance cut off at the end of
     // the status bar takes nothing of it.
     say_words(&mut app, &script, "Start debugging.");
-    assert_eq!(
-        app.voice.confirm.as_ref().map(|w| w.said()),
-        Some("Start Debugging")
-    );
+    assert_eq!(app.voice.confirm.as_ref().map(|w| w.said()), Some("Debug"));
     assert_eq!(
         app.status,
-        "Start Debugging? Say yes or no (heard “Start debugging.”)"
+        "Debug? Say yes or no (heard “Start debugging.”)"
     );
     say_words(&mut app, &script, "No, never mind.");
     assert!(app.voice.confirm.is_none());
-    assert!(app.status.contains("Start Debugging"), "{}", app.status);
+    assert!(app.status.contains("Debug"), "{}", app.status);
     say_words(&mut app, &script, "Start debugging.");
     say_words(&mut app, &script, "Yes, run it.");
     assert!(app.voice.confirm.is_none());
-    assert_eq!(ran(&app), Some("Start Debugging"));
+    assert_eq!(ran(&app), Some("Debug"));
     // Something else said instead puts the question away and is read as
     // itself.
     say_words(&mut app, &script, "Start debugging.");
@@ -1900,17 +1897,17 @@ fn phrases_are_heard_in_the_readers_language() {
         say_words(&mut app, &script, "Rechercher les références");
         assert_eq!(ran(&app), Some("Find References"), "{}", app.status);
         assert!(app.proj.search.query.is_empty());
-        say_words(&mut app, &script, "Démarrer le débogage");
+        say_words(&mut app, &script, "Débogage");
         assert!(
             matches!(
                 &app.voice.confirm,
-                Some(crate::app::voice::Waiting::Command(t)) if t == "Start Debugging"
+                Some(crate::app::voice::Waiting::Command(t)) if t == "Debug"
             ),
             "{:?}",
             app.voice.confirm
         );
         say_words(&mut app, &script, "Oui, vas-y.");
-        assert_eq!(ran(&app), Some("Start Debugging"), "{}", app.status);
+        assert_eq!(ran(&app), Some("Debug"), "{}", app.status);
     });
     with_lang(Lang::Zh, || {
         let (mut app, script, _) = voice_app("voice-phrase-zh", "");
@@ -2015,9 +2012,27 @@ fn every_command_runs_when_its_name_is_said() {
         ("margin explanations", "Margin: Explanations"),
         ("margin calls", "Margin: Calls"),
         ("margin history", "Margin: History"),
+        // The four ways to run it, by their plain names: "run" is a word
+        // that elsewhere only says "do it".
+        ("run", "Run"),
+        ("debug", "Debug"),
+        ("fake run", "Fake Run"),
+        ("fake debug", "Fake Debug"),
+        ("run test", "Run Test"),
     ] {
         assert_eq!(
             clew_voice::intent::command(said, &titles).map(|i| titles[i]),
+            Some(title),
+            "{said:?}"
+        );
+    }
+    // And by the names two of them had, as the window hears a command.
+    for (said, title) in [
+        ("run without debugging", "Run"),
+        ("start debugging", "Debug"),
+    ] {
+        assert_eq!(
+            crate::app::palette::command_said(said, &commands).map(|i| titles[i]),
             Some(title),
             "{said:?}"
         );
@@ -2952,7 +2967,7 @@ fn a_yes_for_a_question_not_drawn_is_held() {
             app.status
         );
     };
-    // The project's sheet, under the Settings its "Add an API Key…" opened.
+    // The project's sheet, under the Settings its "Add an API key…" opened.
     let root = app.proj.project.as_ref().unwrap().root.clone();
     app.pending_consent = Some(root.clone());
     app.settings.open = true;
@@ -3132,6 +3147,7 @@ fn a_button_said_before_it_can_be_pressed_says_why() {
     app.setup.as_mut().unwrap().census = Some(Census {
         servers: Vec::new(),
         calls: Some(40),
+        left: None,
     });
     held(
         &mut app,

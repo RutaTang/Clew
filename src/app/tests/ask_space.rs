@@ -20,6 +20,7 @@ fn indexed_ask(tag: &str) -> (App, embed::Space, DataDirOverride) {
     app.proj.explain.cache.insert(
         node,
         explain::Cached {
+            calls: Vec::new(),
             summary: "The old-space point implementation.".into(),
             prompt_hash: 1,
             detail: None,

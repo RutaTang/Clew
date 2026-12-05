@@ -9,9 +9,6 @@ use crate::app::fakerun::{Sheet, Sim, field_id};
 use crate::fakerun::Field;
 use crate::{FakeMsg, SimCmd};
 
-/// The sheet's width: room for a parameter's value written out.
-const SHEET_W: f32 = 520.0;
-
 /// What typing into the sheet's `i`th field sends, as a plain function so
 /// voice can type into it too (`heard::field`); the sheet has at most this
 /// many fields that can be typed into by voice — the rest by hand only.
@@ -62,9 +59,11 @@ pub(crate) fn field_words(field: &Field) -> (String, String) {
             tr!("Then call").to_string(),
             tr!("e.g. add(\"tea\", 2); total()").to_string(),
         ),
+        // That it may be left empty, said by its label, as every optional
+        // field's is: its hint gives an example, no more.
         Field::Context => (
-            tr!("Anything else it depends on").to_string(),
-            tr!("optional, e.g. a file's contents, what a service returns, the time…").to_string(),
+            tr!("Anything else it depends on (optional)").to_string(),
+            tr!("e.g. a file's contents, what a service returns, the time").to_string(),
         ),
     }
 }
@@ -78,12 +77,12 @@ pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
     for (i, (field, value)) in sheet.fields.iter().zip(&sheet.values).enumerate() {
         let (label, hint) = field_words(field);
         let named = label.clone();
+        // Over its field, as every stacked label is: small and muted, the
+        // field what is read. A parameter by its name, in the code's face.
+        let label = text(label).size(ts::SMALL).color(theme::fg_muted());
         let label = match field {
-            Field::Param { .. } => text(label)
-                .size(ts::SMALL)
-                .font(crate::fonts::CODE)
-                .color(theme::fg()),
-            _ => text(label).size(ts::SMALL).color(theme::fg()),
+            Field::Param { .. } => label.font(crate::fonts::CODE),
+            _ => label,
         };
         let mut input = text_input(&hint, value)
             .style(theme::input)
@@ -143,11 +142,13 @@ pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
         suggest_name
     };
     // Both ask the AI: marked so, each with what it costs where the
-    // pointer rests.
+    // pointer rests. Every button of the sheet at the size and height the
+    // other sheets' are (Setup's, the tour's): a prompt's smaller ones sat
+    // in a sheet built as a prompt.
     let suggest = super::toolbar::tip_at(
         button(super::toolbar::ai_words(
             suggest_label,
-            ts::BODY,
+            ts::BASE,
             if sheet.suggesting.is_some() {
                 theme::dim()
             } else {
@@ -155,7 +156,7 @@ pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
             },
         ))
         .style(theme::toolbar_button)
-        .padding([4, 12])
+        .padding(SHEET_BUTTON_PAD)
         .on_press_maybe(
             sheet
                 .suggesting
@@ -166,9 +167,9 @@ pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
         None,
         iced::widget::tooltip::Position::Top,
     );
-    let cancel_b = button(text(tr!("Cancel")).size(ts::BODY))
+    let cancel_b = button(text(tr!("Cancel")).size(ts::BASE))
         .style(theme::toolbar_button)
-        .padding([4, 12])
+        .padding(SHEET_BUTTON_PAD)
         .on_press(super::heard::answer(
             tr!("Cancel"),
             super::heard::Answer::No,
@@ -182,9 +183,9 @@ pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
         (tr!("Fake run"), tr!("Run"))
     };
     let run_b = super::toolbar::tip_at(
-        button(super::toolbar::ai_words(go, ts::BODY, theme::on_accent()))
+        button(super::toolbar::ai_words(go, ts::BASE, theme::on_accent()))
             .style(theme::primary_button)
-            .padding([4, 12])
+            .padding(SHEET_BUTTON_PAD)
             .on_press(super::heard::answer(
                 go,
                 super::heard::Answer::Yes,
@@ -196,13 +197,18 @@ pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
         None,
         iced::widget::tooltip::Position::Top,
     );
+    // Its title as every sheet's is, its × at the end of it: what it runs
+    // named in the code's face, in the title's colour — in the accent, a
+    // name that leads nowhere read as a link.
     let title = row![
-        text(heading).size(ts::EMPHASIS).color(theme::fg()),
+        text(heading).size(ts::TITLE).color(theme::fg()),
         text(sheet.target.name.clone())
-            .size(ts::EMPHASIS)
+            .size(ts::TITLE)
             .font(crate::fonts::CODE)
-            .color(theme::accent())
+            .color(theme::fg())
             .wrapping(Wrapping::None),
+        space().width(Fill),
+        super::chrome::close_button(cancel.clone()),
     ]
     .spacing(8)
     .align_y(iced::Center);
@@ -225,32 +231,38 @@ pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
         .into(),
         None => space().height(0).into(),
     };
+    // Framed and placed as the other sheets are: centred, at their width
+    // and padding. Pinned near the top in a prompt's frame, it was a
+    // narrower sheet of its own.
     let panel = container(
         column![
             title,
             Column::with_children(fields).spacing(10),
             failed,
-            row![suggest, space().width(Fill), cancel_b, run_b].spacing(8),
+            row![suggest, space().width(Fill), cancel_b, run_b]
+                .spacing(10)
+                .align_y(iced::Center),
         ]
-        .spacing(12),
+        .spacing(14),
     )
-    .width(SHEET_W)
-    .padding(PROMPT_PAD)
+    .width(super::chrome::DIALOG_W)
+    .padding(super::chrome::CONFIRM_PAD)
     .style(theme::modal_panel);
-    modal(
-        panel,
-        Placement::Top(PROMPT_TOP),
-        Backdrop::Dim(Some(cancel)),
-    )
+    modal(panel, Placement::Center, Backdrop::Dim(Some(cancel)))
 }
 
-/// A step control: its words, what it does, and whether it can now.
+/// A sheet's button's padding, as the Setup and tour sheets set theirs.
+const SHEET_BUTTON_PAD: [u16; 2] = [6, 16];
+
+/// A header's control in words: what it says, what it does, and whether it
+/// can now. At the small size the debug header's Walk this run is set in,
+/// as the words beside them are.
 pub(crate) fn control<'a>(
     label: &'static str,
     msg: Message,
     enabled: bool,
 ) -> Element<'a, Message> {
-    let mut b = button(text(label).size(ts::BODY).wrapping(Wrapping::None))
+    let mut b = button(text(label).size(ts::SMALL).wrapping(Wrapping::None))
         .style(theme::toolbar_button)
         .padding([2, 8]);
     if enabled {
@@ -261,7 +273,7 @@ pub(crate) fn control<'a>(
 
 /// The hairline between a header's words and its stepping controls, as the
 /// real debugger's header has it.
-fn rule<'a>() -> Element<'a, Message> {
+pub(crate) fn rule<'a>() -> Element<'a, Message> {
     container(space().width(1).height(16))
         .style(|_: &iced::Theme| iced::widget::container::Style {
             background: Some(theme::hairline().into()),
@@ -270,9 +282,9 @@ fn rule<'a>() -> Element<'a, Message> {
         .into()
 }
 
-/// A column's heading.
+/// A column's heading, in the style of every panel's section headings.
 pub(crate) fn heading<'a>(words: &'a str) -> Element<'a, Message> {
-    text(words).size(ts::CAPTION).color(theme::dim()).into()
+    super::explain_view::section_label(words)
 }
 
 /// The bottom panel's fake debug session: the run being worked out, why
@@ -312,7 +324,7 @@ pub(crate) fn fake_panel(app: &App) -> Element<'_, Message> {
         .spacing(8)
         .align_y(iced::Center)
     };
-    let close = || control(tr!("Close"), Message::Fake(FakeMsg::Close), true);
+    // No Close of its own: its run's tab has the × that closes it.
     let edit = || control(tr!("Edit inputs"), Message::Fake(FakeMsg::EditInputs), true);
 
     let (header, body): (Element<'_, Message>, Element<'_, Message>) =
@@ -356,15 +368,11 @@ pub(crate) fn fake_panel(app: &App) -> Element<'_, Message> {
             .align_y(iced::Center);
             // Where it points at a setting (the base URL, the key), the
             // way there: it said "in Settings" with only Try again and
-            // Close beside it.
+            // Close beside it. The Settings every failure has, as the
+            // fake run's sheet has it.
             if let Some(field) = crate::app::tasks::setting_to_fix(why) {
-                header = header.push(control(
-                    tr!("Settings"),
-                    Message::Settings(crate::SettingsMsg::Fix(field)),
-                    true,
-                ));
+                header = header.push(super::panes::settings_fix_button(field));
             }
-            let header = header.push(close());
             let rows = vec![
                 text(crate::app::fakerun::fake_failed(
                     fake.last.as_ref().is_some_and(|s| s.debug),
@@ -414,7 +422,6 @@ pub(crate) fn fake_panel(app: &App) -> Element<'_, Message> {
             let controls = row![
                 control(tr!("Ask why"), Message::Fake(FakeMsg::AskWhy), live),
                 edit(),
-                close(),
             ]
             .spacing(4)
             .align_y(iced::Center);

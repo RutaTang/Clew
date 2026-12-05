@@ -196,10 +196,10 @@ pub struct Viewer {
     pub collapsed: HashSet<usize>,
     /// Per-line git blame + change status, once loaded for this file.
     pub git: Option<Arc<crate::git::GitInfo>>,
-    /// Rendered-markdown items for a `.md`/`.markdown` file (`None` otherwise),
+    /// A `.md`/`.markdown` file read as a document (`None` otherwise),
     /// parsed once so the view doesn't re-parse per frame. Shown instead of the
     /// code view unless `show_source` is set.
-    pub md: Option<Arc<Vec<iced::widget::markdown::Item>>>,
+    pub md: Option<Arc<super::mddoc::Doc>>,
     /// For a markdown file, show the raw source instead of the rendered view;
     /// for a notebook, its cells as one script in the code view.
     pub show_source: bool,
@@ -253,12 +253,13 @@ pub struct Viewer {
     in_cargo: std::cell::OnceCell<bool>,
 }
 
-/// Parse markdown items for `.md`-family files, so a readme renders as a
-/// document instead of raw source. `None` for every other extension.
+/// Read `.md`-family files as documents, so a readme renders as GitHub
+/// shows it instead of raw source. `None` for every other extension.
 fn parse_markdown(
     abs: &std::path::Path,
+    rel: &str,
     source: &str,
-) -> Option<Arc<Vec<iced::widget::markdown::Item>>> {
+) -> Option<Arc<super::mddoc::Doc>> {
     let ext = abs
         .extension()
         .and_then(|e| e.to_str())?
@@ -267,7 +268,7 @@ fn parse_markdown(
         // Single-threaded UI state; Arc only for cheap clones into
         // iced widgets (markdown items are not Sync).
         #[allow(clippy::arc_with_non_send_sync)]
-        Arc::new(iced::widget::markdown::parse(source).collect())
+        Arc::new(super::mddoc::parse(source, rel))
     })
 }
 
@@ -328,7 +329,7 @@ impl Viewer {
         let max_cols = max_cols_of(&lines);
         let folds = folds_of(lang_key, &source, &lines);
         let fold_header_set = folds.iter().map(|&(h, _)| h).collect();
-        let md = parse_markdown(&abs, &source);
+        let md = parse_markdown(&abs, &rel, &source);
         Self {
             md,
             show_source: false,
@@ -495,7 +496,7 @@ impl Viewer {
     /// caret is clamped to the new bounds and stale collapsed headers dropped;
     /// symbols/highlighting are refreshed asynchronously afterwards.
     pub fn reload(&mut self, source: Arc<String>, lines: Vec<HlLine>) {
-        self.md = parse_markdown(&self.abs, &source);
+        self.md = parse_markdown(&self.abs, &self.rel, &source);
         self.line_starts = Arc::new(line_starts_of(&source));
         self.source = source;
         self.set_lines(Arc::new(lines)); // recomputes folds / header set / visible / max_cols

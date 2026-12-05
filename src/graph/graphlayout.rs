@@ -58,6 +58,10 @@ pub struct Layout {
     /// Node count before any [`MAX_LAYOUT_NODES`] cap (so the UI can say
     /// "showing N of total").
     pub total: usize,
+    /// Each node's index among the nodes its caller gave: a cap leaves
+    /// some out, and what is drawn is asked of the graph it was drawn
+    /// from. Empty for a layout made by hand.
+    pub origin: Vec<usize>,
 }
 
 /// Labels that name different places are told apart: a file's by as many
@@ -133,10 +137,11 @@ pub fn layout(nodes: Vec<NodeInput>, mut edges: Vec<(usize, usize)>) -> Layout {
     edges.dedup();
     // Cap huge graphs to their highest-degree nodes so the O(n²) layout on the
     // UI thread stays cheap (and the map stays legible).
-    let (mut nodes, mut edges) = if nodes.len() > MAX_LAYOUT_NODES {
+    let (mut nodes, mut edges, origin) = if nodes.len() > MAX_LAYOUT_NODES {
         cap_by_weight(nodes, edges, MAX_LAYOUT_NODES)
     } else {
-        (nodes, edges)
+        let all = (0..nodes.len()).collect();
+        (nodes, edges, all)
     };
     distinguish_labels(&mut nodes);
     let n = nodes.len();
@@ -158,6 +163,7 @@ pub fn layout(nodes: Vec<NodeInput>, mut edges: Vec<(usize, usize)>) -> Layout {
             }],
             edges: Vec::new(),
             total,
+            origin,
         };
     }
 
@@ -347,6 +353,7 @@ pub fn layout(nodes: Vec<NodeInput>, mut edges: Vec<(usize, usize)>) -> Layout {
         nodes: out_nodes,
         edges,
         total,
+        origin,
     }
 }
 
@@ -531,13 +538,106 @@ pub fn ideal_k(n: usize) -> f32 {
 /// Side length of the live simulation's world space.
 pub const WORLD: f32 = 1000.0;
 
+/// How many of a cut map's nodes are its hubs ([`hubs_with_neighbours`]):
+/// one in this many — the rest are what they are linked with.
+const HUB_SHARE: usize = 5;
+
+/// The `cap` nodes of a graph of `n` to draw when it has more, in
+/// ascending order: its busiest nodes (a [`HUB_SHARE`]th of them), then
+/// what each is linked with — a round at a time, the busiest first: one
+/// of its own for every hub, then as many a round as it has neighbours to
+/// the least hub's one, so a hub of thirty is drawn with more of its own
+/// than a hub of three — then the busiest of the rest while there is room.
+///
+/// Cut by weight alone ([`cap_by_weight`]), a graph of hubs and leaves — a
+/// module and what it makes public — kept every hub and the leaves of the
+/// first few: its busiest module stood alone, linked with nothing.
+pub fn hubs_with_neighbours(n: usize, edges: &[(usize, usize)], cap: usize) -> Vec<usize> {
+    if n <= cap {
+        return (0..n).collect();
+    }
+    let mut near: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for &(a, b) in edges {
+        if a < n && b < n && a != b {
+            near[a].push(b);
+            near[b].push(a);
+        }
+    }
+    for list in &mut near {
+        list.sort_unstable();
+        list.dedup();
+    }
+    let busier = |a: &usize, b: &usize| near[*b].len().cmp(&near[*a].len()).then(a.cmp(b));
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(busier);
+    let mut kept = vec![false; n];
+    let mut count = 0usize;
+    let hubs: Vec<usize> = order
+        .iter()
+        .copied()
+        .take(cap / HUB_SHARE)
+        .filter(|&i| near[i].len() >= 2)
+        .collect();
+    for &hub in &hubs {
+        kept[hub] = true;
+        count += 1;
+    }
+    let mut lists: Vec<std::vec::IntoIter<usize>> = hubs
+        .iter()
+        .map(|&hub| {
+            let mut list = near[hub].clone();
+            list.sort_by(busier);
+            list.into_iter()
+        })
+        .collect();
+    let least = hubs
+        .iter()
+        .map(|&hub| near[hub].len())
+        .min()
+        .unwrap_or(1)
+        .max(1);
+    let (mut took, mut first) = (true, true);
+    while count < cap && took {
+        took = false;
+        for (list, &hub) in lists.iter_mut().zip(&hubs) {
+            let share = match first {
+                true => 1,
+                false => (near[hub].len() / least).max(1),
+            };
+            for _ in 0..share {
+                if count == cap {
+                    break;
+                }
+                let Some(next) = list.by_ref().find(|&j| !kept[j]) else {
+                    break;
+                };
+                kept[next] = true;
+                count += 1;
+                took = true;
+            }
+        }
+        first = false;
+    }
+    for i in order {
+        if count == cap {
+            break;
+        }
+        if !kept[i] {
+            kept[i] = true;
+            count += 1;
+        }
+    }
+    (0..n).filter(|&i| kept[i]).collect()
+}
+
 /// Keep the `cap` highest-weight nodes (ties broken by original order) and the
-/// edges between survivors, remapping indices to the reduced set.
+/// edges between survivors, remapping indices to the reduced set — with each
+/// survivor's index before the cut.
 fn cap_by_weight(
     nodes: Vec<NodeInput>,
     edges: Vec<(usize, usize)>,
     cap: usize,
-) -> (Vec<NodeInput>, Vec<(usize, usize)>) {
+) -> (Vec<NodeInput>, Vec<(usize, usize)>, Vec<usize>) {
     let mut order: Vec<usize> = (0..nodes.len()).collect();
     order.sort_by(|&a, &b| {
         nodes[b]
@@ -550,10 +650,12 @@ fn cap_by_weight(
 
     let mut new_idx = vec![usize::MAX; nodes.len()];
     let mut new_nodes = Vec::with_capacity(cap);
+    let mut origin = Vec::with_capacity(cap);
     for (old, node) in nodes.into_iter().enumerate() {
         if keep.contains(&old) {
             new_idx[old] = new_nodes.len();
             new_nodes.push(node);
+            origin.push(old);
         }
     }
     let new_edges = edges
@@ -561,7 +663,7 @@ fn cap_by_weight(
         .filter(|(a, b)| keep.contains(a) && keep.contains(b))
         .map(|(a, b)| (new_idx[a], new_idx[b]))
         .collect();
-    (new_nodes, new_edges)
+    (new_nodes, new_edges, origin)
 }
 
 /// Depth of each node in the *directed* hierarchy: the BFS distance (in edges)
@@ -775,6 +877,69 @@ mod tests {
         assert!(labels.contains((count - 1).to_string().as_str()));
         assert!(!labels.contains("0"));
         assert_eq!(l.edges.len(), 1);
+    }
+
+    /// A cut graph says where each node it kept stood among those it was
+    /// given: what a map of a part of a graph finds its nodes by.
+    #[test]
+    fn a_cut_graph_knows_where_its_nodes_were() {
+        let count = MAX_LAYOUT_NODES + 50;
+        let nodes: Vec<NodeInput> = (0..count)
+            .map(|i| NodeInput {
+                label: i.to_string(),
+                file: PathBuf::from(i.to_string()),
+                line: 1,
+                weight: i as f32,
+                cyclic: false,
+            })
+            .collect();
+        let l = layout(nodes, Vec::new());
+        assert_eq!(l.origin.len(), l.nodes.len());
+        for (node, &was) in l.nodes.iter().zip(&l.origin) {
+            assert_eq!(node.label, was.to_string());
+        }
+        let whole = layout(vec![ni("a"), ni("b")], Vec::new());
+        assert_eq!(whole.origin, [0, 1]);
+    }
+
+    /// The nodes kept of a graph past the cap are its hubs with what they
+    /// are linked with: every hub has some of its own beside it, a hub of
+    /// many more of them than a hub of few. Cut by weight alone, a graph
+    /// of hubs and leaves kept every hub and no leaf of most of them.
+    #[test]
+    fn a_cut_keeps_each_hub_with_its_neighbours() {
+        // A graph under the cap is kept whole.
+        assert_eq!(hubs_with_neighbours(3, &[(0, 1)], 8), [0, 1, 2]);
+        // Twenty hubs of four leaves each, and one of sixty.
+        let mut edges = Vec::new();
+        let mut next = 21;
+        for hub in 0..21 {
+            let leaves = if hub == 0 { 60 } else { 4 };
+            for _ in 0..leaves {
+                edges.push((hub, next));
+                next += 1;
+            }
+        }
+        let cap = 80;
+        let kept = hubs_with_neighbours(next, &edges, cap);
+        assert_eq!(kept.len(), cap);
+        assert!(kept.windows(2).all(|w| w[0] < w[1]), "in ascending order");
+        let has = |i: usize| kept.binary_search(&i).is_ok();
+        let beside = |hub: usize| edges.iter().filter(|&&(a, b)| a == hub && has(b)).count();
+        // The busiest sixteenth of eighty are hubs: each is drawn with
+        // some of its own.
+        for hub in 0..cap / HUB_SHARE {
+            assert!(has(hub), "hub {hub} is kept");
+            assert!(beside(hub) >= 1, "hub {hub} stands alone");
+        }
+        assert!(
+            beside(0) > 3 * beside(1),
+            "the hub of sixty has {} beside it, a hub of four {}",
+            beside(0),
+            beside(1)
+        );
+        // The same graph, the same cut.
+        assert_eq!(kept, hubs_with_neighbours(next, &edges, cap));
     }
 
     /// The same graph with its edges in a different order (as a `HashSet`

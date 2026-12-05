@@ -362,6 +362,7 @@ fn going_back_to_the_service_finds_its_index() {
     app.proj.explain.cache.insert(
         explain::Node::File(root.join("src/lib.rs")),
         explain::Cached {
+            calls: Vec::new(),
             summary: "Defines a point and its origin.".into(),
             prompt_hash: 1,
             detail: None,
@@ -432,6 +433,7 @@ fn choosing_another_source_stops_the_build_running() {
     app.proj.explain.cache.insert(
         explain::Node::File(root.join("src/lib.rs")),
         explain::Cached {
+            calls: Vec::new(),
             summary: "Defines a point and its origin.".into(),
             prompt_hash: 1,
             detail: None,

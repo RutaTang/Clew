@@ -92,8 +92,27 @@ where
         size: ts::BASE,
         padding: Padding::from([6, 10]),
         width: Length::Shrink,
+        height: None,
         _life: std::marker::PhantomData,
     }
+}
+
+/// The room a well has between its words and its mark.
+const WELL_GAP: f32 = 8.0;
+
+/// How wide a drop-down sized to itself stands ([`Pick::width`] left as it
+/// is): its widest choice, its mark, the room between them and its
+/// padding. What stands beside one in a line measured by hand asks here.
+pub(crate) fn well_width<'a>(
+    choices: impl IntoIterator<Item = &'a str>,
+    size: f32,
+    pad_x: f32,
+) -> f32 {
+    let widest = choices
+        .into_iter()
+        .map(|said| super::steady::width_of(said, size, crate::fonts::UI))
+        .fold(0.0, f32::max);
+    widest.ceil() + 1.0 + WELL_GAP + size + 2.0 * pad_x
 }
 
 /// A drop-down as [`picker()`] builds it.
@@ -109,6 +128,9 @@ pub(crate) struct Pick<'a> {
     size: f32,
     padding: Padding,
     width: Length,
+    /// How tall its well stands, where it is set beside a field of that
+    /// height: its words in the middle of it.
+    height: Option<f32>,
     _life: std::marker::PhantomData<&'a ()>,
 }
 
@@ -139,6 +161,13 @@ impl Pick<'_> {
         self.width = width.into();
         self
     }
+
+    /// As tall as the field it stands in a line with: its own height is
+    /// its words' and its padding's, a point off a field's.
+    pub(crate) fn height(mut self, height: f32) -> Self {
+        self.height = Some(height);
+        self
+    }
 }
 
 /// Which drop-down `picks` is: the same list with the same sends is the
@@ -162,13 +191,23 @@ impl<'a> From<Pick<'a>> for Element<'a, Message> {
             size,
             padding,
             width,
+            height,
             ..
         } = pick;
+        // A well of a set height has its words in the middle of it.
+        let tall = |inner: iced::widget::Row<'a, Message>| match height {
+            Some(_) => inner.height(Length::Fill),
+            None => inner,
+        };
+        let stands = match height {
+            Some(height) => Length::Fixed(height),
+            None => Length::Shrink,
+        };
         // Nothing to choose from: shown, dimmed, and not pressed — it was
         // a stop of the ring, a code and a word that opened nothing and
         // said nothing.
         if picks.is_empty() {
-            return container(
+            return container(tall(
                 row![
                     text(placeholder.unwrap_or_default())
                         .size(size)
@@ -176,11 +215,12 @@ impl<'a> From<Pick<'a>> for Element<'a, Message> {
                         .wrapping(Wrapping::None),
                     glyph::icon(Glyph::ChevronDown, theme::dim(), size),
                 ]
-                .spacing(8)
+                .spacing(WELL_GAP)
                 .align_y(iced::Center),
-            )
+            ))
             .padding(padding)
             .width(width)
+            .height(stands)
             .style(theme::pick_well_idle)
             .into();
         }
@@ -211,22 +251,24 @@ impl<'a> From<Pick<'a>> for Element<'a, Message> {
         } else {
             Length::Fill
         };
-        let well = row![
-            text(shown.clone().or(placeholder).unwrap_or_default())
-                .size(size)
-                .color(if shown.is_some() {
-                    theme::fg()
-                } else {
-                    theme::dim()
-                })
-                .wrapping(Wrapping::None)
-                .width(words),
-            // As plain as its words, nearly: dim, it was a few faint pixels
-            // on a dark theme, and the well read as a field.
-            glyph::icon(Glyph::ChevronDown, theme::fg_muted(), size),
-        ]
-        .spacing(8)
-        .align_y(iced::Center);
+        let well = tall(
+            row![
+                text(shown.clone().or(placeholder).unwrap_or_default())
+                    .size(size)
+                    .color(if shown.is_some() {
+                        theme::fg()
+                    } else {
+                        theme::dim()
+                    })
+                    .wrapping(Wrapping::None)
+                    .width(words),
+                // As plain as its words, nearly: dim, it was a few faint pixels
+                // on a dark theme, and the well read as a field.
+                glyph::icon(Glyph::ChevronDown, theme::fg_muted(), size),
+            ]
+            .spacing(WELL_GAP)
+            .align_y(iced::Center),
+        );
         let press = if open.is_some() {
             Message::Picker(PickerMsg::Close)
         } else {
@@ -248,6 +290,7 @@ impl<'a> From<Pick<'a>> for Element<'a, Message> {
         let well = iced::widget::button(well)
             .padding(padding)
             .width(width)
+            .height(stands)
             .style(theme::pick_well(open.is_some()))
             .on_press(super::heard::said(&spoken, press.clone()));
         // Named by its field and the value it shows ("Display language:

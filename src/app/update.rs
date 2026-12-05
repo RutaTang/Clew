@@ -20,6 +20,9 @@ impl App {
         // arrives (see below).
         let left_focus = ui::active_overlay(self).and_then(|o| o.leaves_focus());
         self.picked_elsewhere(&message);
+        // Whether the sidebar shows Search as this message arrives (see
+        // below).
+        let was_searching = self.sidebar == SidebarTab::Search;
         let task = self.dispatch(message);
         self.drop_stale_tree_menu();
         self.drop_stale_picker();
@@ -58,6 +61,20 @@ impl App {
             Some(ask) => Task::batch([task, ask]),
             None => task,
         };
+        // A search's count is said on the status line for the Search view
+        // it counts: the view left, it goes, and the line says what is
+        // open again, whichever message changed the view.
+        if was_searching
+            && self.sidebar != SidebarTab::Search
+            && self
+                .proj
+                .search
+                .said
+                .as_deref()
+                .is_some_and(|said| self.status == said)
+        {
+            self.status.clear();
+        }
         // A notice on the status line is timed from when it was first said,
         // whichever message said it.
         self.note_status();
@@ -105,6 +122,12 @@ impl App {
             Some(back) => Task::batch([task, back]),
             None => task,
         };
+        // The pictures on the web of the documents on screen, downloaded.
+        self.sync_overview_flow();
+        let task = match self.sync_web_pictures() {
+            Some(download) => Task::batch([task, download]),
+            None => task,
+        };
         // The status bar names the branch checked out.
         let task = match self.sync_head() {
             Some(read) => Task::batch([task, read]),
@@ -144,6 +167,12 @@ impl App {
         // `settle_refine_wait`), whichever message readied it.
         let task = match self.settle_refine_wait() {
             Some(refine) => Task::batch([task, refine]),
+            None => task,
+        };
+        // The Call Graph's calls, checked with the language servers once
+        // they can be, whichever message made it so.
+        let task = match self.check_calls_unasked() {
+            Some(check) => Task::batch([task, check]),
             None => task,
         };
         // The server's lifetime, made explicit. The subscription runs only
@@ -540,6 +569,7 @@ impl App {
             Message::Plugin(message) => self.update_plugins(message),
             Message::Proof(message) => self.update_proof(message),
             Message::Weak(message) => self.update_weak(message),
+            Message::Arch(message) => self.update_arch(message),
             Message::Picker(message) => self.update_picker(message),
             Message::Tick => self.on_tick(),
             Message::Noop => Task::none(),

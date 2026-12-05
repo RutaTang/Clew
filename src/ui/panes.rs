@@ -48,7 +48,7 @@ pub(crate) fn pane_view(app: &App, pane: usize) -> Element<'_, Message> {
                 // pane, with no line number, read as one still loading.
                 mouse_area(empty_state(
                     Glyph::Note,
-                    tr!("This file is empty"),
+                    tr!("This File Is Empty"),
                     "",
                     None,
                 ))
@@ -58,8 +58,8 @@ pub(crate) fn pane_view(app: &App, pane: usize) -> Element<'_, Message> {
                 code_pane(app, pane, v)
             }
         }
-        // A folder with no file Clew reads: there is no tree to pick from
-        // ("Pick a file from the tree" over "Nothing here to read").
+        // A folder with no file Clew reads: there is no tree to pick from,
+        // so it is not "No File Open" that is the news here.
         (None, None)
             if app
                 .proj
@@ -69,8 +69,8 @@ pub(crate) fn pane_view(app: &App, pane: usize) -> Element<'_, Message> {
         {
             mouse_area(empty_state(
                 Glyph::Folder,
-                tr!("Nothing here to read"),
-                tr!("This folder has no files Clew can read."),
+                tr!("Nothing Here To Read"),
+                "",
                 Some((
                     tr!("Open Folder…"),
                     Message::Project(ProjectMsg::OpenFolderPressed),
@@ -79,14 +79,9 @@ pub(crate) fn pane_view(app: &App, pane: usize) -> Element<'_, Message> {
             .on_press(Message::Editor(EditorMsg::PaneFocused(pane)))
             .into()
         }
-        (None, None) => mouse_area(empty_state(
-            Glyph::Note,
-            tr!("No file open"),
-            tr!("Pick a file from the tree."),
-            None,
-        ))
-        .on_press(Message::Editor(EditorMsg::PaneFocused(pane)))
-        .into(),
+        (None, None) => mouse_area(empty_state(Glyph::Note, tr!("No File Open"), "", None))
+            .on_press(Message::Editor(EditorMsg::PaneFocused(pane)))
+            .into(),
     };
 
     // The find bar stands over the active pane's code, in a row of its own:
@@ -593,16 +588,12 @@ pub(crate) fn time_travel_story<'a>(
         Some(name) => tr!("Story of “{name}”", name = name),
         None => tr!("Story of this block").to_string(),
     };
+    // Its × the one every strip over the code has, named: not the panel's
+    // Close, whose Esc here leaves Time Travel, story and all.
     let header = row![
         text(title).size(ts::BODY).color(theme::accent()),
         space().width(Fill),
-        button(glyph::icon(Glyph::Close, theme::dim(), 10.0))
-            .style(theme::toolbar_button)
-            .padding([4, 6])
-            .on_press(super::heard::said(
-                tr!("Hide story"),
-                Message::TimeTravel(TimeTravelMsg::Story)
-            )),
+        super::chrome::remove_button(tr!("Hide story"), Message::TimeTravel(TimeTravelMsg::Story)),
     ]
     .align_y(iced::Center);
     let body = scrollable(
@@ -927,37 +918,70 @@ pub(crate) fn find_bar(app: &App) -> Element<'_, Message> {
     };
 
     let find = &app.proj.find;
-    // A pattern that is not one is marked, as a field in error is.
-    let input = text_input(tr!("Find in file…"), &app.proj.find.query)
-        .style(if find.invalid {
-            theme::input_marked
-        } else {
-            theme::input
-        })
+    // Set as the sidebar's filter is (`sidebar::filter_box`): what is typed
+    // at the inputs' size in the chrome's well, its mark before it — here
+    // Search's, for a find — its edge lit while it holds something and
+    // while it has the keyboard. It stood a size of its own, 25 tall, no
+    // mark, beside a filter of another again.
+    let input = text_input(tr!("Find in file"), &find.query)
+        .style(theme::bare_input)
         .id(find_input_id())
         .on_input(|v| Message::Editor(EditorMsg::FindQueryChanged(v)))
-        .on_submit(Message::Editor(EditorMsg::FindStep(1)))
-        .size(ts::BASE)
-        .padding([4, 8])
-        .width(190);
-    let input = super::jump::field_named(input, tr!("Find in file…"));
+        .on_submit(Message::Editor(EditorMsg::FindStep(1)));
+    let field = row![
+        glyph::icon(Glyph::Search, theme::dim(), 13.0),
+        super::jump::field_named(
+            ts::field_in(input, FIND_FIELD_H - 2.0, ts::INTER, ts::BASE),
+            tr!("Find in file"),
+        ),
+    ]
+    .spacing(8)
+    .height(Fill)
+    .align_y(iced::Center);
+    // A pattern that is not one is marked, as a field in error is.
+    let lit = !find.query.is_empty();
+    let invalid = find.invalid;
+    // Escape in it does what it did — closes the bar — and nothing more.
+    let input = super::escape_clears::EscapeClears::new(
+        container(field)
+            .width(FIND_FIELD_W)
+            .height(Length::Fixed(FIND_FIELD_H))
+            // The design's 10 inside its 1 px border, as the filter's.
+            .padding([1, 11])
+            .style(move |t: &iced::Theme| {
+                let mut style = theme::field(lit)(t);
+                if invalid {
+                    style.border.color = theme::danger();
+                }
+                style
+            }),
+        Message::Noop,
+    )
+    .ringed(9.0);
 
-    let btn = |g: Glyph, msg: Message| {
-        button(glyph::icon(g, theme::fg_muted(), 12.0))
-            .style(theme::toolbar_button)
-            .padding([6, 7])
-            .on_press(msg)
-    };
     // Previous and next read as live while there is a match to go to — in
     // the text's own colour, a size up — and as off, and are, while there
     // is none: in the muted grey of the ×, they looked off with 16 matches.
-    let step = |g: Glyph, msg: Message| {
+    // Each in the square of the × beside them (the panel's Close), named
+    // with its key where the pointer rests, as a bare icon is.
+    let enter = if crate::keymap::MAC_KEYS {
+        "↩"
+    } else {
+        "Enter"
+    };
+    let step = |g: Glyph, name: &'static str, keys: String, msg: Message| {
         let live = !find.matches.is_empty();
         let tint = if live { theme::fg() } else { theme::dim() };
-        button(glyph::icon(g, tint, 14.0))
-            .style(theme::toolbar_button)
-            .padding([5, 6])
-            .on_press_maybe(live.then_some(msg))
+        chrome_tip(
+            button(container(glyph::icon(g, tint, 14.0)).center(Fill))
+                .style(theme::icon_button(false))
+                .width(super::chrome::CLOSE_SIDE)
+                .height(super::chrome::CLOSE_SIDE)
+                .padding(0)
+                .on_press_maybe(live.then(|| super::heard::said(name, msg))),
+            name,
+            Some(keys),
+        )
     };
 
     // Match case, whole word, regular expression: as project search has
@@ -1000,22 +1024,26 @@ pub(crate) fn find_bar(app: &App) -> Element<'_, Message> {
                 find.regex,
                 crate::SearchOpt::Regex
             ),
-            text(count).size(ts::SMALL).color(theme::dim()).width(46),
+            // At the end of its slot, by the arrows it counts the steps of:
+            // at its start, "1/3" stood beside ".*" and far from ‹ ›.
+            text(count)
+                .size(ts::SMALL)
+                .color(theme::dim())
+                .width(FIND_COUNT_W)
+                .align_x(iced::alignment::Horizontal::Right),
             step(
                 Glyph::ChevronLeft,
-                super::heard::said(
-                    tr!("Previous match"),
-                    Message::Editor(EditorMsg::FindStep(-1))
-                )
+                tr!("Previous match"),
+                crate::keymap::local_keys(&format!("⇧{enter}")),
+                Message::Editor(EditorMsg::FindStep(-1))
             ),
             step(
                 Glyph::ChevronRight,
-                super::heard::said(tr!("Next match"), Message::Editor(EditorMsg::FindStep(1)))
+                tr!("Next match"),
+                enter.to_string(),
+                Message::Editor(EditorMsg::FindStep(1))
             ),
-            btn(
-                Glyph::Close,
-                super::heard::said(tr!("Close"), Message::Editor(EditorMsg::FindClosed))
-            ),
+            super::chrome::close_button(Message::Editor(EditorMsg::FindClosed)),
         ]
         .spacing(6)
         .align_y(iced::Center),
@@ -1039,8 +1067,16 @@ pub(crate) fn find_bar(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-/// The side of each of the find bar's option toggles.
-const FIND_OPTION_SIDE: f32 = 26.0;
+/// The side of each of the find bar's option toggles: as the sidebar
+/// Search's (`sidebar::OPTION_SIDE`), the field's height beside them.
+const FIND_OPTION_SIDE: f32 = 30.0;
+/// The find bar's field: as tall as the sidebar's filter, and as wide as
+/// it was before it had a mark, with room for the mark and the gap after
+/// it added.
+const FIND_FIELD_H: f32 = 30.0;
+const FIND_FIELD_W: f32 = 190.0 + 13.0 + 8.0;
+/// The slot the find bar's count ("1/3") is set at the end of.
+const FIND_COUNT_W: f32 = 46.0;
 
 pub(crate) fn pane_header(app: &App, pane: usize) -> Element<'_, Message> {
     let active = app.proj.active == pane;
@@ -1198,28 +1234,21 @@ pub(crate) fn welcome(app: &App) -> Element<'_, Message> {
                 tooltip::Position::Bottom,
             );
             // Taken off the list: a folder moved or no longer wanted stayed
-            // on it for good.
-            let forget = super::toolbar::tip_at(
-                button(glyph::icon(Glyph::Close, theme::dim(), 12.0))
-                    .style(theme::icon_button(false))
-                    .padding(6)
-                    .on_press(super::heard::said_to(
-                        tr!("Remove from Recent"),
-                        &name,
-                        Message::Project(ProjectMsg::ForgetRecent(folder.clone())),
-                    )),
-                tr!("Remove from Recent"),
-                None,
-                tooltip::Position::Bottom,
-            );
+            // on it for good. Said with the folder it takes off.
+            let forget = super::heard::about(&name, || {
+                super::chrome::remove_button(
+                    tr!("Remove from Recent"),
+                    Message::Project(ProjectMsg::ForgetRecent(folder.clone())),
+                )
+            });
             row![open, forget].spacing(2).align_y(iced::Center).into()
         });
         page = page.push(space().height(18)).push(
             column![
-                text(tr!("Recent"))
-                    .size(ts::CAPTION)
-                    .font(crate::fonts::UI_MEDIUM)
-                    .color(theme::dim()),
+                // Headed as every panel's sections are, in from the edge
+                // as far as its rows' words.
+                container(super::explain_view::section_label(tr!("Recent")))
+                    .padding(iced::padding::left(8)),
                 Column::with_children(rows).spacing(2),
             ]
             .spacing(6)
@@ -1234,32 +1263,27 @@ const RECENT_W: f32 = 360.0;
 
 /// What a recent folder's row takes beside its name and place: the row's
 /// padding, the folder icon, the gaps, and the × after it.
-const RECENT_ROW_AROUND: f32 = 2.0 * 8.0 + 14.0 + 2.0 * 8.0 + 2.0 + 12.0 + 2.0 * 6.0 + 4.0;
+const RECENT_ROW_AROUND: f32 =
+    2.0 * 8.0 + 14.0 + 2.0 * 8.0 + 2.0 + super::chrome::REMOVE_SIDE + 4.0;
 
 /// The Clew "C" mark (monochrome arcs, transparent background) for the welcome
 /// screen. Rendered with a theme-adaptive tint (see `welcome`), so the asset's
 /// own stroke colour doesn't matter.
 const MARK_SVG: &[u8] = include_bytes!("../../assets/icon/mark.svg");
 
-/// Render a markdown file (`v`'s `items`) as a document — readmes,
-/// changelogs — instead of raw source. Links open via the normal `OpenLink`
-/// path; the `PaneFocused` mouse area keeps click-to-focus working like the
-/// code view, and the reader's scroll counts as it does there
-/// (`reader_scroll_report`).
+/// Render a markdown file (`doc`) as a document — readmes, changelogs —
+/// as GitHub shows it ([`super::document`]), instead of raw source. Links
+/// open via the normal `OpenLink` path; the `PaneFocused` mouse area keeps
+/// click-to-focus working like the code view, and the reader's scroll
+/// counts as it does there (`reader_scroll_report`).
 pub(crate) fn markdown_pane<'a>(
-    app: &App,
+    app: &'a App,
     pane: usize,
     v: &Viewer,
-    items: &'a [iced::widget::markdown::Item],
+    doc: &'a crate::editor::mddoc::Doc,
 ) -> Element<'a, Message> {
-    let doc = iced::widget::markdown::view(
-        items,
-        theme::document_markdown_settings_at(theme::DOCUMENT_SIZE),
-    )
-    .map(|url| Message::Content(ContentMsg::OpenLink(url.to_string())));
-    let body = container(doc).padding([16, 28]).width(Fill);
     mouse_area(reader_scroll(
-        scrollable(body)
+        scrollable(super::document::document(app, doc))
             .width(Fill)
             .height(Fill)
             .style(theme::overlay_scrollbar),
@@ -1531,10 +1555,11 @@ pub(crate) fn file_banner<'a>(summary: String, file: crate::explain::Node) -> El
                 None,
                 tooltip::Position::Bottom,
             ),
-            button(glyph::icon(Glyph::Close, theme::dim(), 10.0))
-                .style(theme::toolbar_button)
-                .padding([4, 6])
-                .on_press(Message::Window(WindowMsg::ToggleFileBanner)),
+            // Named, as a bare icon is: the View menu brings it back.
+            super::chrome::remove_button(
+                tr!("Hide the file summary"),
+                Message::Window(WindowMsg::ToggleFileBanner)
+            ),
         ]
         .spacing(8)
         .align_y(iced::Center),
@@ -1614,9 +1639,9 @@ pub(crate) fn right_panel(app: &App) -> Option<Element<'_, Message>> {
 /// with its function before it is drawn.
 const NOTE_H: f32 = 104.0;
 /// The raised card less what it says: its padding (13 above and below),
-/// its head (16) and the 6 under it, the 10 over its rows, and its two
-/// rows of facts and actions (26 each, 2 apart).
-const RAISED_CARD_CHROME: f32 = 13.0 + 16.0 + 6.0 + 10.0 + 26.0 + 2.0 + 26.0 + 13.0;
+/// its head (a code name's line, 17) and the 6 under it, the 10 over its
+/// rows, and its two rows of facts and actions (26 each, 2 apart).
+const RAISED_CARD_CHROME: f32 = 13.0 + 17.0 + 6.0 + 10.0 + 26.0 + 2.0 + 26.0 + 13.0;
 /// Room kept between notes that would otherwise overlap.
 const NOTE_GAP: f32 = 8.0;
 /// The least the raised card is given for the explanation in blocks, where
@@ -1890,13 +1915,13 @@ fn margin_notes(app: &App) -> Element<'_, Message> {
             .zip(&ordinals)
             .any(|(sym, &o)| app.proj.explain.cache.contains_key(&function_node(sym, o)));
         if !any_note {
-            return compact_empty_state(Glyph::Lightbulb, tr!("Move the cursor into a function."));
+            return compact_empty_state(Glyph::Lightbulb, tr!("Move The Cursor Into A Function"));
         }
         return notes_beside_code(app, v, None, ordinals);
     };
     // A folder, or another file, ⌘-clicked: its note, whole, at the top.
     let elsewhere = match active {
-        Node::Function { file, .. } | Node::File(file) => *file != v.abs,
+        Node::Function { file, .. } | Node::Type { file, .. } | Node::File(file) => *file != v.abs,
         Node::Folder(_) => true,
     };
     if elsewhere {
@@ -2146,11 +2171,7 @@ fn note_head<'a>(
     room: f32,
     back: Option<(bool, usize)>,
 ) -> Element<'a, Message> {
-    let name_font = if code {
-        crate::fonts::CODE_SEMIBOLD
-    } else {
-        crate::fonts::UI_SEMIBOLD
-    };
+    let name_font = note_name_font(code);
     let meta_w = super::steady::width_of(&meta, ts::SMALL, crate::fonts::UI)
         + if back.is_some() {
             BACK_ICON + 4.0 + 2.0 * BACK_PAD_X
@@ -2203,27 +2224,41 @@ fn note_head<'a>(
     };
     // Each in its face's own line height, as the design sets the head: the
     // row as tall as the taller, the two on one baseline.
-    row![
-        text(shown)
-            .size(NOTE_NAME_SIZE)
-            .line_height(if code {
-                ts::normal_line_code(NOTE_NAME_SIZE)
-            } else {
-                ts::normal_line(NOTE_NAME_SIZE)
-            })
-            .font(name_font)
-            .color(if raised {
-                theme::fg()
-            } else {
-                theme::fg_muted()
-            })
-            .wrapping(Wrapping::None),
-        space().width(Fill),
-        meta,
-    ]
-    .spacing(8)
-    .align_y(iced::Center)
-    .into()
+    row![note_name(shown, code, raised), space().width(Fill), meta,]
+        .spacing(8)
+        .align_y(iced::Center)
+        .into()
+}
+
+/// The name a note is about, as every note's head sets it — the margin's
+/// notes, the raised card and a ⌘-clicked file's or folder's card alike: a
+/// function's as code, at [`NOTE_NAME_SIZE`], semibold, in its face's own
+/// line height; muted on a note not raised. The ⌘-clicked card set it a
+/// size up, bold and brighter, beside a raised card setting it so.
+pub(crate) fn note_name<'a>(shown: String, code: bool, raised: bool) -> iced::widget::Text<'a> {
+    text(shown)
+        .size(NOTE_NAME_SIZE)
+        .line_height(if code {
+            ts::normal_line_code(NOTE_NAME_SIZE)
+        } else {
+            ts::normal_line(NOTE_NAME_SIZE)
+        })
+        .font(note_name_font(code))
+        .color(if raised {
+            theme::fg()
+        } else {
+            theme::fg_muted()
+        })
+        .wrapping(Wrapping::None)
+}
+
+/// The face a note's name is set in: a function's as code.
+fn note_name_font(code: bool) -> iced::Font {
+    if code {
+        crate::fonts::CODE_SEMIBOLD
+    } else {
+        crate::fonts::UI_SEMIBOLD
+    }
 }
 
 /// The way back's arrow, and the room either side of it and its words.
@@ -2240,8 +2275,8 @@ fn note_room(width: f32) -> f32 {
 /// [`NOTE_H`].
 const PLAIN_NOTE_LINES: usize = 3;
 
-/// A note's name, over what is said of it.
-const NOTE_NAME_SIZE: f32 = 12.0;
+/// A note's name, over what is said of it: the panels' body text.
+const NOTE_NAME_SIZE: f32 = ts::BODY;
 
 /// A note on a function the caret is not in: what clew says of it, a
 /// click away from the function itself.
@@ -2434,11 +2469,14 @@ pub(crate) fn short_date(time: i64, now: i64) -> String {
     let local = crate::app::usage::local_secs;
     let (y, m, d) = civil(local(time));
     let month = crate::i18n::lookup(SHORT_MONTHS[(m - 1) as usize]);
-    if y == civil(local(now)).0 {
+    let date = if y == civil(local(now)).0 {
         tr!("{month} {day}", month = month, day = d)
     } else {
         tr!("{month} {day}, {year}", month = month, day = d, year = y)
-    }
+    };
+    // One date, one piece: wherever it is said, a line never breaks inside
+    // it ("checked on Nov / 21.").
+    date.replace(' ', "\u{a0}")
 }
 
 /// The widest [`short_date`] can read, in the reader's language: a slot
@@ -2486,8 +2524,8 @@ fn active_note<'a>(
 ) -> Element<'a, Message> {
     let code = matches!(of, NoteOf::Function { .. });
     // The file's history on its way (its blame being read): the History
-    // action's words are held back until its date comes. "History" turned
-    // into the date a moment later, at every file opened.
+    // action is held back until its date comes. "History" turned into the
+    // date a moment later, at every file opened.
     let date_coming = app
         .active_viewer()
         .is_some_and(|v| v.git.is_none() && app.proj.git_latest.contains_key(&v.abs));
@@ -2673,17 +2711,22 @@ fn active_note<'a>(
     };
     // The date first, in a room as wide as any: the count after it may
     // change its width as the call graph comes in, and moves nothing.
-    facts = facts.push(tipped(
-        action(
-            Glyph::Clock,
-            history_label,
-            false,
-            Some(history_room),
-            !date_coming,
-            Message::Window(WindowMsg::MarginTabPicked(crate::MarginTab::History)),
-        ),
-        history_tip,
-    ));
+    // Left out while it is on its way: its clock alone, words held back in
+    // a room kept as wide as a date, stood on a row of its own and pushed
+    // the count under it.
+    if !date_coming {
+        facts = facts.push(tipped(
+            action(
+                Glyph::Clock,
+                history_label,
+                false,
+                Some(history_room),
+                true,
+                Message::Window(WindowMsg::MarginTabPicked(crate::MarginTab::History)),
+            ),
+            history_tip,
+        ));
+    }
     // A function's calls: a file's card had the way in too, to a margin
     // tab that follows the function the caret is in and said only "Move
     // the cursor into a function" — on a README as on a module.
@@ -2725,7 +2768,7 @@ fn active_note<'a>(
     let mut note = if failed.is_some() {
         Vec::new()
     } else {
-        super::explain_view::render_note(app, &app.proj.explain.prepared)
+        super::explain_view::note_said(app)
     };
     // The reason alone, as a sentence: "Couldn't explain it: couldn't
     // reach…" said it twice, and ran a line longer than a function's card
@@ -2751,8 +2794,13 @@ fn active_note<'a>(
     // Each row runs on to a second line only where the margin is too
     // narrow for it. Their icons line up with the text above: the buttons
     // reach out into the card's padding by their own.
-    let facts = facts.wrap().vertical_spacing(2);
-    let actions = actions.wrap().vertical_spacing(2);
+    // A file's card with its date still to come has no facts yet: their row
+    // left out, not an empty one with its gap.
+    let has_facts = !date_coming || matches!(of, NoteOf::Function { .. });
+    let foot = column![]
+        .push(has_facts.then(|| facts.wrap().vertical_spacing(2)))
+        .push(actions.wrap().vertical_spacing(2))
+        .spacing(2);
     let inset = iced::padding::left(NOTE_ACTION_PAD_X);
     container(
         column![
@@ -2765,7 +2813,7 @@ fn active_note<'a>(
             )
             .padding(inset)
             .height(Fill),
-            column![facts, actions].spacing(2),
+            foot,
         ]
         .spacing(10),
     )
@@ -2784,7 +2832,7 @@ fn active_note<'a>(
 
 /// A raised note's actions: their text size, height, and the padding either
 /// side of what they say.
-const NOTE_ACTION_SIZE: f32 = 12.0;
+const NOTE_ACTION_SIZE: f32 = ts::BODY;
 const NOTE_ACTION_H: f32 = 26.0;
 const NOTE_ACTION_PAD_X: f32 = 7.0;
 
@@ -2798,7 +2846,7 @@ fn margin_calls(app: &App) -> Element<'_, Message> {
         .as_ref()
         .filter(|n| matches!(n, crate::explain::Node::Function { .. }));
     let Some(node) = node else {
-        return compact_empty_state(Glyph::CallGraph, tr!("Move the cursor into a function."));
+        return compact_empty_state(Glyph::CallGraph, tr!("Move The Cursor Into A Function"));
     };
     let rows = call_flow_rows(app, node);
     let open = button(
@@ -2811,7 +2859,7 @@ fn margin_calls(app: &App) -> Element<'_, Message> {
     )
     .style(theme::menu_row)
     .width(Fill)
-    .padding([6, 8])
+    .padding([6.0, super::explain_view::SECTION_INSET])
     .on_press(super::heard::said(
         tr!("Calls of this function"),
         Message::Calls(CallsMsg::OfFunction),
@@ -2819,12 +2867,7 @@ fn margin_calls(app: &App) -> Element<'_, Message> {
     scrollable(
         column![Column::with_children(rows).spacing(8).width(Fill), open,]
             .spacing(10)
-            .padding(Padding {
-                top: 2.0,
-                right: 12.0,
-                bottom: 10.0,
-                left: 12.0,
-            }),
+            .padding(MARGIN_PAD),
     )
     .direction(thin_scroll())
     .style(theme::overlay_scrollbar)
@@ -2906,18 +2949,20 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
         if !actions.is_empty() {
             col = col.push(iced::widget::Row::with_children(actions).spacing(6).wrap());
         }
-        column![container(col).padding([10, 12]).width(Fill), hairline()]
+        column![
+            container(col)
+                .padding([10.0, super::explain_view::SECTION_INSET])
+                .width(Fill),
+            hairline()
+        ]
     };
+    // The form's buttons, as every card of choices has them.
     let action = |label: &'static str, msg: Message, primary: bool| -> Element<'static, Message> {
-        button(text(label).size(ts::SMALL).wrapping(Wrapping::None))
-            .style(if primary {
-                theme::primary_button
-            } else {
-                theme::secondary_button
-            })
-            .padding([4, 10])
-            .on_press(super::heard::said(label, msg))
-            .into()
+        if primary {
+            super::form::primary(label, Some(msg)).into()
+        } else {
+            super::form::action(label, Some(msg)).into()
+        }
     };
     match &app.proj.mathlib {
         crate::app::proof::MathlibCache::Missing => {
@@ -2970,10 +3015,6 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| outer.display().to_string());
         let open = tr!("Open {folder}", folder = name);
-        let press = super::heard::said(
-            &open,
-            Message::Project(crate::ProjectMsg::FolderPicked(Some(outer.clone()))),
-        );
         rows = rows.push(card(
             tr!("This folder is part of a Lake project").into(),
             tr!(
@@ -2981,11 +3022,13 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
                 folder = outer.display()
             ),
             vec![
-                button(text(open).size(ts::SMALL).wrapping(Wrapping::None))
-                    .style(theme::primary_button)
-                    .padding([4, 10])
-                    .on_press(press)
-                    .into(),
+                super::form::primary(
+                    &open,
+                    Some(Message::Project(crate::ProjectMsg::FolderPicked(Some(
+                        outer.clone(),
+                    )))),
+                )
+                .into(),
             ],
         ));
     }
@@ -3005,23 +3048,23 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
                 tr!("The Lean server is starting. The goals at the cursor show here once it is ready.")
                     .into(),
             ));
-            return scrollable(rows).height(Fill).into();
+            return goals_scroll(rows);
         }
         Some(crate::LspSlot::AwaitingConsent) => {
             rows = rows.push(note(
                 tr!("The Lean server is waiting for your answer before it starts.").into(),
             ));
-            return scrollable(rows).height(Fill).into();
+            return goals_scroll(rows);
         }
         Some(crate::LspSlot::Failed(error)) => {
             rows = rows.push(note(tr!("The Lean server stopped: {error}", error = error)));
             rows = rows.push(servers());
-            return scrollable(rows).height(Fill).into();
+            return goals_scroll(rows);
         }
         Some(crate::LspSlot::Unsupported(why) | crate::LspSlot::Declined(why)) => {
             rows = rows.push(note(crate::i18n::message(why)));
             rows = rows.push(servers());
-            return scrollable(rows).height(Fill).into();
+            return goals_scroll(rows);
         }
         // Stopped while `lake exe cache get` puts Mathlib's build in place.
         None if matches!(
@@ -3032,14 +3075,14 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
             rows = rows.push(note(
                 tr!("The Lean server starts again once Mathlib's build cache is in place.").into(),
             ));
-            return scrollable(rows).height(Fill).into();
+            return goals_scroll(rows);
         }
         None => {
             rows = rows.push(note(
                 tr!("Start the Lean server to see the goals at the cursor here.").into(),
             ));
             rows = rows.push(servers());
-            return scrollable(rows).height(Fill).into();
+            return goals_scroll(rows);
         }
     }
     // Lean says the file's imports changed since it read them: it checks
@@ -3212,7 +3255,17 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
             }
         }
     }
-    scrollable(rows).height(Fill).into()
+    goals_scroll(rows)
+}
+
+/// The Goals tab's rows, scrolled as the margin's other tabs scroll theirs,
+/// inside the same edge.
+fn goals_scroll(rows: Column<'_, Message>) -> Element<'_, Message> {
+    scrollable(rows.padding(MARGIN_PAD))
+        .direction(thin_scroll())
+        .style(theme::overlay_scrollbar)
+        .height(Fill)
+        .into()
 }
 
 /// Where a Lean file's header ends: the line after its `module`,
@@ -3278,8 +3331,13 @@ fn margin_history(app: &App) -> Element<'_, Message> {
     {
         None | Some(None) => rows = rows.push(note(tr!("Reading the file's history…").into())),
         Some(Some(Err(e))) => rows = rows.push(note(crate::i18n::message(e))),
+        // The margin's empty state, as its Notes and Calls tabs say theirs;
+        // its links still under it.
         Some(Some(Ok(commits))) if commits.is_empty() => {
-            rows = rows.push(note(tr!("No commit has touched this file yet.").into()))
+            rows = rows.push(compact_empty_state(
+                Glyph::Branch,
+                tr!("No Commit Has Touched This File Yet"),
+            ))
         }
         Some(Some(Ok(commits))) => {
             let now = std::time::SystemTime::now()
@@ -3412,18 +3470,24 @@ fn margin_history(app: &App) -> Element<'_, Message> {
             container(column![links.wrap(), why].spacing(2)).padding([4, 4])
         ]
         .spacing(6)
-        .padding(Padding {
-            top: 2.0,
-            right: 8.0,
-            bottom: 8.0,
-            left: 8.0,
-        }),
+        .padding(MARGIN_PAD),
     )
     .direction(thin_scroll())
     .style(theme::overlay_scrollbar)
     .height(Fill)
     .into()
 }
+
+/// The padding round each of the margin's tabs that lists (Calls, History,
+/// Goals): one edge for all of them, their words then starting where the
+/// section headings' do. Each set its own (12, 8, none), and a tab's words
+/// moved as the tab was changed.
+const MARGIN_PAD: Padding = Padding {
+    top: 2.0,
+    right: 8.0,
+    bottom: 8.0,
+    left: 8.0,
+};
 
 /// A 1px horizontal divider spanning the panel width.
 pub(crate) fn hairline() -> Element<'static, Message> {
@@ -3461,8 +3525,8 @@ pub(crate) fn outline_note_for(query: Option<Result<(), crate::highlight::QueryE
                 error = e
             )
         }
-        Some(Err(QueryError::Unsupported)) | None => tr!("No outline for this language.").into(),
-        Some(Ok(())) => tr!("No symbols in this file.").into(),
+        Some(Err(QueryError::Unsupported)) | None => tr!("No Outline For This Language").into(),
+        Some(Ok(())) => tr!("No Symbols In This File").into(),
     }
 }
 
@@ -3531,8 +3595,9 @@ pub(crate) fn outline_content(app: &App) -> Element<'_, Message> {
                 .color(theme::kind_color(kind))
                 .width(34),
             // Understood symbols dim, so the outline shows at a glance what's left.
+            // At a tree row's size, as the Files view's names are.
             text(&symbol.name)
-                .size(ts::BODY)
+                .size(ts::BASE)
                 .color(if understood {
                     theme::dim()
                 } else {
@@ -3599,20 +3664,12 @@ pub(crate) fn outline_content(app: &App) -> Element<'_, Message> {
                 bottom: 0.0,
                 left: under_left,
             });
-            let bubble = container(text(clean).size(ts::SMALL).color(theme::fg()))
-                .padding(Padding {
-                    top: 6.0,
-                    right: 9.0,
-                    bottom: 6.0,
-                    left: 9.0,
-                })
-                .max_width(TIP_MAX_W)
-                .style(theme::modal_panel);
-            under.push(
-                super::tip::tip(line, bubble, tooltip::Position::Bottom)
-                    .gap(4.0)
-                    .into(),
-            );
+            // In the tooltip every control's is drawn in.
+            under.push(super::toolbar::tip_wrapped(
+                line,
+                clean,
+                tooltip::Position::Bottom,
+            ));
         }
         if let Some(n) = note.filter(|n| !n.text.is_empty()) {
             // The reader's own note, in accent so it's distinct from the
@@ -3639,20 +3696,11 @@ pub(crate) fn outline_content(app: &App) -> Element<'_, Message> {
                 bottom: 0.0,
                 left: under_left,
             });
-            let bubble = container(text(n.text.as_str()).size(ts::SMALL).color(theme::fg()))
-                .padding(Padding {
-                    top: 6.0,
-                    right: 9.0,
-                    bottom: 6.0,
-                    left: 9.0,
-                })
-                .max_width(TIP_MAX_W)
-                .style(theme::modal_panel);
-            under.push(
-                super::tip::tip(line, bubble, tooltip::Position::Bottom)
-                    .gap(4.0)
-                    .into(),
-            );
+            under.push(super::toolbar::tip_wrapped(
+                line,
+                n.text.clone(),
+                tooltip::Position::Bottom,
+            ));
         }
 
         // Leading "understood" toggle and trailing note pencil sit inside
@@ -3725,13 +3773,17 @@ pub(crate) fn outline_content(app: &App) -> Element<'_, Message> {
             None,
             tooltip::Position::Bottom,
         );
+        let has_under = !under.is_empty();
         // The circle, the name and the pencil centred on one line, what is
         // said of the symbol under it: top-aligned beside the whole column,
-        // the circle and pencil sat 3 below the name they belong to.
+        // the circle and pencil sat 3 below the name they belong to. The
+        // line a tree row's height, as the Files, Calls and Imports rows
+        // are: the outline's were three short of them.
         let jump = button(
             column![
                 row![space().width(indent), toggle, label.width(Fill), pencil]
                     .spacing(2)
+                    .height(super::sidebar::TREE_ROW_H)
                     .align_y(iced::Center),
             ]
             .extend(under)
@@ -3740,11 +3792,12 @@ pub(crate) fn outline_content(app: &App) -> Element<'_, Message> {
         .style(theme::list_row(is_current))
         .width(Fill)
         // Its circle at the sidebar's line for words, under the section's
-        // name; its pencil's end where the name's count ends.
+        // name; its pencil's end where the name's count ends. Under what is
+        // said below the line, the room it had.
         .padding(Padding {
-            top: 2.0,
+            top: 0.0,
             right: 2.0,
-            bottom: 2.0,
+            bottom: if has_under { 2.0 } else { 0.0 },
             left: 0.0,
         })
         .on_press(super::heard::row(
@@ -3872,7 +3925,7 @@ fn outline_group_row<'a>(
         - SCROLLBAR_W
         - 12.0)
         .max(40.0);
-    let shown = super::steady::cut(&group.label, room, ts::BODY, crate::fonts::UI);
+    let shown = super::steady::cut(&group.label, room, ts::BASE, crate::fonts::UI);
     // Cut ("From<HashMap<…") — the whole of it where the pointer rests.
     let cut = shown != group.label;
     let label = row![
@@ -3887,7 +3940,7 @@ fn outline_group_row<'a>(
             })
             .width(34),
         text(shown)
-            .size(ts::BODY)
+            .size(ts::BASE)
             .color(if empty {
                 theme::dim()
             } else {
@@ -3897,17 +3950,16 @@ fn outline_group_row<'a>(
     ]
     .spacing(4)
     .align_y(iced::Center);
+    // As tall as an item's line: a tree row's.
     let face = row![
         space().width(indent),
         space().width(OUTLINE_TOGGLE_W).height(OUTLINE_TOGGLE_W),
-        container(label)
-            .width(Fill)
-            .height(OUTLINE_TOGGLE_W)
-            .align_y(iced::Center),
+        container(label).width(Fill),
         space().width(OUTLINE_PENCIL_W),
     ]
     .spacing(2)
-    .align_y(iced::alignment::Vertical::Top);
+    .height(super::sidebar::TREE_ROW_H)
+    .align_y(iced::Center);
     let word = match group.kind {
         "instance" => "instance",
         _ => "impl",
@@ -3918,9 +3970,9 @@ fn outline_group_row<'a>(
         .style(theme::list_row(false))
         .width(Fill)
         .padding(Padding {
-            top: 2.0,
+            top: 0.0,
             right: 2.0,
-            bottom: 2.0,
+            bottom: 0.0,
             left: 0.0,
         })
         .on_press(super::heard::row(

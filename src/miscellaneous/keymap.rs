@@ -87,6 +87,8 @@ pub enum Action {
     Jump,
     Voice,
     Overview,
+    /// The architecture page (`app::archpage`).
+    Architecture,
     Stats,
     /// The weak spots page (`app::weakspots`).
     WeakSpots,
@@ -96,7 +98,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 41] = [
+    pub const ALL: [Action; 42] = [
         Action::OpenFile,
         Action::OpenSymbol,
         Action::ProjectSearch,
@@ -133,6 +135,7 @@ impl Action {
         Action::Jump,
         Action::Voice,
         Action::Overview,
+        Action::Architecture,
         Action::Stats,
         Action::WeakSpots,
         Action::Glossary,
@@ -179,6 +182,7 @@ impl Action {
             Action::Jump => "jump",
             Action::Voice => "voice",
             Action::Overview => "overview",
+            Action::Architecture => "architecture",
             Action::Stats => "stats",
             Action::WeakSpots => "weak_spots",
             Action::Glossary => "glossary",
@@ -213,8 +217,8 @@ impl Action {
             Action::FakeRun => tr!("Fake run"),
             Action::FakeDebug => tr!("Fake debug"),
             Action::ToggleAsk => tr!("Ask"),
-            Action::Run => tr!("Run without debugging"),
-            Action::StartDebug => tr!("Start debugging"),
+            Action::Run => tr!("Run"),
+            Action::StartDebug => tr!("Debug"),
             Action::RunTest => tr!("Run test"),
             Action::DebugTest => tr!("Debug test"),
             Action::CallGraph => tr!("Call graph"),
@@ -231,6 +235,7 @@ impl Action {
             Action::Jump => tr!("Jump to a control"),
             Action::Voice => tr!("Talk"),
             Action::Overview => tr!("Overview"),
+            Action::Architecture => tr!("Architecture"),
             Action::Stats => tr!("Code statistics"),
             Action::WeakSpots => tr!("Weak spots"),
             Action::Glossary => tr!("Glossary"),
@@ -262,11 +267,15 @@ impl Action {
             Action::ShowInfo => at(MenuSection::Go, tr_noop!("Show Info")),
             Action::ToggleBookmark => at(MenuSection::Go, tr_noop!("Toggle Bookmark")),
             Action::TraceValue => at(MenuSection::Go, tr_noop!("Trace Value")),
-            Action::FakeRun => at(MenuSection::Tools, tr_noop!("Fake Run…")),
-            Action::FakeDebug => at(MenuSection::Tools, tr_noop!("Fake Debug…")),
+            // The four ways to run it, each by its plain name: "Run
+            // Without Debugging" and "Start Debugging" said what the pair
+            // beside them already did, and a "…" after the fake ones was a
+            // mark of the menu bar's on a button's tip.
+            Action::FakeRun => at(MenuSection::Tools, tr_noop!("Fake Run")),
+            Action::FakeDebug => at(MenuSection::Tools, tr_noop!("Fake Debug")),
             Action::ToggleAsk => at(MenuSection::Tools, tr_noop!("Ask")),
-            Action::Run => at(MenuSection::Tools, tr_noop!("Run Without Debugging")),
-            Action::StartDebug => at(MenuSection::Tools, tr_noop!("Start Debugging")),
+            Action::Run => at(MenuSection::Tools, tr_noop!("Run")),
+            Action::StartDebug => at(MenuSection::Tools, tr_noop!("Debug")),
             Action::RunTest => at(MenuSection::Tools, tr_noop!("Run Test")),
             Action::DebugTest => at(MenuSection::Tools, tr_noop!("Debug Test")),
             Action::CallGraph => at(MenuSection::Tools, tr_noop!("Call Graph")),
@@ -285,6 +294,7 @@ impl Action {
             Action::Jump => at(MenuSection::Go, tr_noop!("Jump to a Control")),
             Action::Voice => at(MenuSection::Tools, tr_noop!("Talk")),
             Action::Overview => at(MenuSection::Tools, tr_noop!("Overview")),
+            Action::Architecture => at(MenuSection::Tools, tr_noop!("Architecture")),
             Action::Stats => at(MenuSection::Tools, tr_noop!("Code Statistics")),
             Action::WeakSpots => at(MenuSection::Tools, tr_noop!("Weak Spots")),
             Action::Glossary => at(MenuSection::Tools, tr_noop!("Glossary")),
@@ -346,6 +356,8 @@ impl Action {
             // Overview, the Numbers, glossarY, setting up to Read it,
             // tUtorial.
             Action::Overview => Chord::cmd_shift('o'),
+            // Its Blueprint: how it is put together.
+            Action::Architecture => Chord::cmd('b'),
             Action::Stats => Chord::cmd_shift('n'),
             // Where the Issues are likely to be.
             Action::WeakSpots => Chord::cmd('i'),

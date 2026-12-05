@@ -669,7 +669,9 @@ fn a_lean_main_has_a_play_mark_that_runs_it() {
     );
     assert_eq!(menu.test, None);
     // Run: through Lake — not found here, which it says — the menu gone.
-    let _no_lean = clew_core::testutil::EnvVars::new().set("ELAN_HOME", root.join("no-elan"));
+    let _no_lean = clew_core::testutil::EnvVars::new()
+        .path_without(&["lake", "lean"])
+        .set("ELAN_HOME", root.join("no-elan"));
     let _ = app.update(Message::Debug(DebugMsg::RunMain {
         line: 3,
         no_debug: true,
@@ -691,6 +693,8 @@ fn lake_builds_and_tests_the_lean_files_project() {
     write(&root, "proofs/lakefile.toml", "name = \"proofs\"\n");
     write(&root, "proofs/Proofs.lean", "theorem t : 1 = 1 := rfl\n");
     open_synchronously(&mut app, "proofs/Proofs.lean", None);
+    // No Lean of this machine's: the one the test sets down is the one found.
+    let _no_lean = clew_core::testutil::EnvVars::new().path_without(&["lake", "lean"]);
     {
         let _no_lean = clew_core::testutil::EnvVars::new().set("ELAN_HOME", root.join("no-elan"));
         let _ = app.update(Message::Debug(DebugMsg::RunLake(LakeTask::Build)));
@@ -1319,4 +1323,577 @@ fn a_javascript_projects_scripts_and_files_run_as_the_project_runs_them() {
         "{:?}",
         app.debug.plan
     );
+}
+
+/// What Xcode 16.2's lldb-dap writes as it crashes reading a program, as
+/// its output events came: LLVM's banner, then lldb's own stack.
+fn a_debuggers_crash_report() -> Vec<(String, String)> {
+    [
+        "PLEASE submit a bug report to https://developer.apple.com/bug-reporting/ and include the crash backtrace.\nStack dump:\n0.\tProgram arguments: /Applications/Xcode.app/Contents/Developer/usr/bin/lldb-dap\n",
+        "Stack dump without symbol names (ensure you have llvm-symbolizer in your PATH or set the environment var `LLVM_SYMBOLIZER_PATH` to point to it):\n",
+        "0  lldb-dap                 0x0000000102cce6f8 ",
+        "llvm::sys::PrintStackTrace(llvm::raw_ostream&, int) + 56\n",
+        "4  LLDB                     0x0000000116a5a6a0 ObjectFileMachO::ParseSymtab(lldb_private::Symtab&) + 5196\n",
+    ]
+    .into_iter()
+    .map(|text| ("stderr".to_string(), text.to_string()))
+    .collect()
+}
+
+/// Run on a Rust program runs it by itself, as `cargo run` does: built by
+/// Cargo, then started with no debugger between it and the reader. It was
+/// handed to lldb-dap, which runs every program under the debugger — and
+/// with Xcode 16.2's, on a macOS whose programs that lldb cannot read, the
+/// debugger crashed, its stack filled the output, and nothing ran. (Built
+/// with this machine's Cargo; skipped without one.)
+#[test]
+fn a_rust_programs_run_needs_no_debugger() {
+    if clew_core::cargorun::find_cargo().is_none() {
+        eprintln!("no cargo here: skipped");
+        return;
+    }
+    let mut app = scanned_app("runplan-bare-run");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    write(&root, "Cargo.toml", MANIFEST);
+    write(&root, "src/lib.rs", LIB);
+    write(
+        &root,
+        "src/main.rs",
+        "fn main() {\n    println!(\"area {}\", shapes::area(2.0));\n    eprintln!(\"from {}\", env!(\"CARGO_PKG_NAME\"));\n    std::process::exit(3);\n}\n",
+    );
+    open_synchronously(&mut app, "src/main.rs", None);
+    let task = app.update(Message::Debug(DebugMsg::Run));
+    let tab = app.debug.tab;
+    assert_eq!(app.status, "Building shapes with Cargo…");
+    let said = run_task(task);
+    assert!(
+        !said
+            .iter()
+            .any(|m| matches!(m, Message::Debug(DebugMsg::DapStarted { .. }))),
+        "a debugger was started to run it"
+    );
+    let mut running = None;
+    for message in said {
+        let _ = app.update(message);
+        if running.is_none()
+            && app.debug.session.as_ref().map(|s| s.status) == Some(DebugStatus::Running)
+        {
+            running = Some(app.status.clone());
+        }
+    }
+    let session = app.debug.session.as_ref().expect("its tab");
+    let output: String = session.output.iter().map(|(_, t)| t.as_str()).collect();
+    // While it ran, the status line said so: not that it was still built.
+    assert_eq!(
+        running.as_deref(),
+        Some("Running shapes…"),
+        "{:?} after {output}",
+        session.status
+    );
+    assert!(output.contains("area 12"), "{output}");
+    assert!(output.contains("from shapes"), "{output}");
+    assert_eq!(session.status, DebugStatus::Terminated);
+    assert_eq!(session.exit_code, Some(3));
+    assert!(!app.debug.not_run.contains(&tab));
+    assert_ne!(app.status, "Running shapes…", "said of a run that ended");
+    let _ = std::fs::remove_dir_all(root.join("target"));
+}
+
+/// A debugger that crashes before its program starts says so in forty
+/// lines of its own stack ("PLEASE submit a bug report to…"), which stood
+/// in the run's output as the program's, over "launch: debug adapter
+/// stopped". Cut, and said in a line: that it crashed, which debugger it
+/// is, and what to do.
+#[test]
+fn a_debugger_that_crashed_is_said_in_a_line() {
+    let mut app = scanned_app("debugger-crashed");
+    let built = (
+        "console".to_string(),
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s\n".to_string(),
+    );
+    let mut output = vec![built.clone()];
+    output.extend(a_debuggers_crash_report());
+    app.debug.session = Some(DebugSession {
+        client: None,
+        status: DebugStatus::Running,
+        exit_code: None,
+        thread_id: None,
+        frames: Vec::new(),
+        scopes: Vec::new(),
+        watches: Vec::new(),
+        output,
+        current: None,
+        program: PathBuf::from("/p/target/debug/benchmark"),
+        args: Vec::new(),
+        cwd: PathBuf::from("/p"),
+        addr: None,
+        takes_input: false,
+    });
+    app.debug.no_debug = false;
+    app.bump_debug_run();
+    let run = app.debug_run;
+    let _ = app.update(Message::Debug(DebugMsg::Failed {
+        stamp: app.transport_stamp(),
+        run,
+        error: "launch: debug adapter stopped".into(),
+    }));
+    let kept = app.debug.session.as_ref().expect("the run's tab");
+    assert_eq!(kept.status, DebugStatus::Terminated);
+    assert_eq!(
+        kept.output,
+        vec![
+            built,
+            (
+                "stderr".to_string(),
+                "The debugger crashed before the program started. It is /Applications/Xcode.app/Contents/Developer/usr/bin/lldb-dap. Updating Xcode may fix it; Run runs the program without it.\n".to_string()
+            ),
+        ]
+    );
+    assert_eq!(
+        app.status,
+        "The debugger crashed before the program started."
+    );
+    assert!(app.debug.not_run.contains(&app.debug.tab));
+    assert!(app.debug.native_debugger_crashed);
+    // Another's is not told to update Xcode; one that names nothing says
+    // what there is to do.
+    let mut output = vec![(
+        "stderr".to_string(),
+        "PLEASE submit a bug report to https://github.com/llvm/llvm-project/issues/ and include the crash backtrace.\nStack dump:\n0.\tProgram arguments: /usr/lib/llvm-19/bin/lldb-dap\n".to_string(),
+    )];
+    assert_eq!(
+        crate::app::debug::cut_debugger_crash(&mut output).as_deref(),
+        Some("/usr/lib/llvm-19/bin/lldb-dap")
+    );
+    assert!(output.is_empty());
+    let (_, then) = crate::app::debug::debugger_crashed_said("/usr/lib/llvm-19/bin/lldb-dap");
+    assert_eq!(
+        then,
+        "It is /usr/lib/llvm-19/bin/lldb-dap. A newer one may fix it; Run runs the program without it."
+    );
+    let (_, then) = crate::app::debug::debugger_crashed_said("");
+    assert_eq!(then, "Run runs the program without it.");
+    // A program's own words are no crash report of a debugger's.
+    let mut output = vec![(
+        "stdout".to_string(),
+        "PLEASE submit a bug report to me\n".to_string(),
+    )];
+    assert_eq!(crate::app::debug::cut_debugger_crash(&mut output), None);
+    assert_eq!(output.len(), 1);
+}
+
+/// A plain Run needs no debugger: where the one it was handed to crashes
+/// before the program starts, the program is run by itself instead — then,
+/// and at every Run after, with nothing of the crash left in its output.
+/// Its Run ended "not run" under the debugger's stack. (A program named in
+/// the launch file, which Cargo does not build: a Rust program's Run is
+/// never handed to the debugger.)
+#[cfg(unix)]
+#[test]
+fn a_run_whose_debugger_crashed_runs_its_program_by_itself() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut app = scanned_app("run-debugger-crashed");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    write(&root, "tool", "#!/bin/sh\necho \"said $1 in $WHERE\"\n");
+    std::fs::set_permissions(root.join("tool"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    write(
+        &root,
+        ".clew/launch.json",
+        r#"{"type": "native", "program": "tool", "args": ["hi"], "env": {"WHERE": "here"}}"#,
+    );
+    let _ = app.update(Message::Debug(DebugMsg::Run));
+    let tab = app.debug.tab;
+    let run = app.debug_run;
+    let session = app.debug.session.as_mut().expect("a run");
+    assert_eq!(session.program.file_name().unwrap(), "tool");
+    session.output.extend(a_debuggers_crash_report());
+    let again = app.update(Message::Debug(DebugMsg::Failed {
+        stamp: app.transport_stamp(),
+        run,
+        error: "launch: debug adapter stopped".into(),
+    }));
+    assert!(app.debug.native_debugger_crashed);
+    assert_ne!(app.debug_run, run, "run again");
+    assert_eq!(app.debug.tab, tab, "in its own tab");
+    assert!(!app.debug.not_run.contains(&tab));
+    let said = run_task(again);
+    assert!(
+        !said
+            .iter()
+            .any(|m| matches!(m, Message::Debug(DebugMsg::DapStarted { .. }))),
+        "handed to the debugger again"
+    );
+    for message in said {
+        let _ = app.update(message);
+    }
+    let session = app.debug.session.as_ref().expect("its tab");
+    let output: String = session.output.iter().map(|(_, t)| t.as_str()).collect();
+    assert_eq!(output, "said hi in here\n");
+    assert_eq!(session.exit_code, Some(0));
+    assert!(!app.debug.not_run.contains(&tab));
+
+    // The next Run is not handed to the debugger at all.
+    let task = app.update(Message::Debug(DebugMsg::Run));
+    let said = run_task(task);
+    assert!(
+        !said
+            .iter()
+            .any(|m| matches!(m, Message::Debug(DebugMsg::DapStarted { .. }))),
+        "handed to the debugger again"
+    );
+    for message in said {
+        let _ = app.update(message);
+    }
+    let session = app.debug.session.as_ref().expect("its tab");
+    let output: String = session.output.iter().map(|(_, t)| t.as_str()).collect();
+    assert_eq!(output, "said hi in here\n");
+
+    // Debug has no other way to run it: the crash is said, once it has
+    // crashed again, and nothing is run in its place.
+    app.debug.no_debug = false;
+    let session = app.debug.session.as_mut().unwrap();
+    session.status = DebugStatus::Running;
+    session.output = a_debuggers_crash_report();
+    app.bump_debug_run();
+    let run = app.debug_run;
+    let _ = app.update(Message::Debug(DebugMsg::Failed {
+        stamp: app.transport_stamp(),
+        run,
+        error: "launch: debug adapter stopped".into(),
+    }));
+    assert_eq!(
+        app.status,
+        "The debugger crashed before the program started."
+    );
+    assert!(app.debug.not_run.contains(&app.debug.tab));
+}
+
+/// A plain Run needs no debugger, and a computer need not have one: where
+/// none is to be found for the programs built for it, the program is run
+/// by itself. "Debug failed: lldb-dap not found — install LLVM (lldb-dap)
+/// or the Xcode command-line tools" was what a Run of a C program came to
+/// there. Its status line says it is running while it is, and no longer
+/// once it has ended; Debug, which has no other way, still says what is
+/// missing.
+#[cfg(unix)]
+#[test]
+fn a_run_with_no_debugger_to_be_found_runs_its_program_by_itself() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut app = scanned_app("run-no-debugger");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    write(&root, "tool", "#!/bin/sh\necho \"said $1 in $WHERE\"\n");
+    std::fs::set_permissions(root.join("tool"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    write(
+        &root,
+        ".clew/launch.json",
+        r#"{"type": "native", "program": "tool", "args": ["hi"], "env": {"WHERE": "here"}}"#,
+    );
+    // No lldb-dap under any of its names on the PATH, and no Xcode to
+    // have one — with the environment held from every other test's `App`
+    // (this crate's `EnvVars`, not core's): changed under core's lock
+    // alone, a test building with Cargo beside this one had no Xcode
+    // either, and its link failed for want of an SDK one run in three.
+    let none = root.join(".none");
+    std::fs::create_dir_all(&none).unwrap();
+    let _no_debugger = EnvVars::new()
+        .set("PATH", &none)
+        .set("DEVELOPER_DIR", &none);
+    let task = app.update(Message::Debug(DebugMsg::Run));
+    let tab = app.debug.tab;
+    assert_eq!(app.status, "Running tool…");
+    let said = run_task(task);
+    assert!(
+        !said.iter().any(|m| matches!(
+            m,
+            Message::Debug(DebugMsg::Failed { .. } | DebugMsg::DapStarted { .. })
+        )),
+        "failed for want of a debugger, or handed to one"
+    );
+    let mut running = false;
+    for message in said {
+        let alone = matches!(message, Message::Debug(DebugMsg::RunsAlone { .. }));
+        let _ = app.update(message);
+        if alone {
+            running = true;
+            assert_eq!(app.debug.said.as_deref(), Some("Running tool…"));
+        }
+    }
+    assert!(running, "never said to be running");
+    let session = app.debug.session.as_ref().expect("its tab");
+    let output: String = session.output.iter().map(|(_, t)| t.as_str()).collect();
+    assert_eq!(output, "said hi in here\n");
+    assert_eq!(session.exit_code, Some(0));
+    assert!(!app.debug.not_run.contains(&tab));
+    assert!(!app.debug.native_debugger_crashed);
+    assert_ne!(app.status, "Running tool…", "said long after it had exited");
+
+    // Debug cannot do without one: what is missing is said.
+    let task = app.update(Message::Debug(DebugMsg::Start));
+    for message in run_task(task) {
+        let _ = app.update(message);
+    }
+    let session = app.debug.session.as_ref().expect("its tab");
+    let output: String = session.output.iter().map(|(_, t)| t.as_str()).collect();
+    assert!(output.contains("lldb-dap not found"), "{output}");
+    assert!(app.debug.not_run.contains(&app.debug.tab));
+}
+
+/// The run panel in the states a run that did not start leaves it in, and
+/// beside them one that ran — drawn as the app draws it, to PNGs in
+/// `RUN_SHOT`. Not a test of anything: a way to look at the panel.
+/// Without `RUN_SHOT`, it passes.
+#[test]
+#[ignore = "needs RUN_SHOT"]
+fn probe_the_run_panel() {
+    let Some(shots) = std::env::var_os("RUN_SHOT").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    super::archpage::probe_light();
+    let size = super::archpage::probe_size();
+    let shoot = |app: &App, name: &str| {
+        crate::fonts::load();
+        let theme = app.theme();
+        let settings = iced::Settings {
+            default_font: crate::fonts::UI,
+            ..Default::default()
+        };
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old.file_name().to_string_lossy().starts_with(name) {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        let mut sim = iced_test::Simulator::with_size(settings, size, crate::ui::view(app));
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    let built = (
+        "console".to_string(),
+        "   Compiling nano-vectordb-rs v0.1.0 (/Users/ada/code/nano-vectordb-rs)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.31s\n".to_string(),
+    );
+    let session = |output: Vec<(String, String)>| DebugSession {
+        client: None,
+        status: DebugStatus::Running,
+        exit_code: None,
+        thread_id: None,
+        frames: Vec::new(),
+        scopes: Vec::new(),
+        watches: Vec::new(),
+        output,
+        current: None,
+        program: PathBuf::from("/Users/ada/code/nano-vectordb-rs/target/debug/benchmark"),
+        args: Vec::new(),
+        cwd: PathBuf::from("/Users/ada/code/nano-vectordb-rs"),
+        addr: None,
+        takes_input: false,
+    };
+    let start = |name: &str, no_debug: bool, output: Vec<(String, String)>| {
+        let mut app = scanned_app(name);
+        app.window_width = size.width;
+        app.window_height = size.height;
+        app.debug.session = Some(session(output));
+        app.debug.no_debug = no_debug;
+        app.debug.tab = app.next_run_tab();
+        app.bump_debug_run();
+        let _ = app.show_run_tab(RunTab::Real(app.debug.tab));
+        super::archpage::probe_light();
+        app
+    };
+
+    // Debug, its debugger crashed before the program started.
+    let mut output = vec![built.clone()];
+    output.extend(a_debuggers_crash_report());
+    let mut app = start("run-probe-crashed", false, output);
+    let run = app.debug_run;
+    let _ = app.update(Message::Debug(DebugMsg::Failed {
+        stamp: app.transport_stamp(),
+        run,
+        error: "launch: debug adapter stopped".into(),
+    }));
+    let _ = app.show_run_tab(RunTab::Real(app.debug.tab));
+    shoot(&app, "1-debugger-crashed");
+
+    // Run, the program run by itself to its end.
+    let mut app = start("run-probe-ran", true, vec![built.clone()]);
+    let run = app.debug_run;
+    let event = |event: crate::dap::DapEvent, app: &App| {
+        Message::Debug(DebugMsg::DapEvent {
+            stamp: app.transport_stamp(),
+            run,
+            event,
+        })
+    };
+    let said = "inserted 10000 vectors in 412 ms\nqueried 1000 times in 96 ms\n";
+    for e in [
+        crate::dap::DapEvent::Continued {
+            thread_id: None,
+            all_threads: true,
+        },
+        crate::dap::DapEvent::Output(crate::dap::proto::Output {
+            category: "stdout".into(),
+            text: said.into(),
+        }),
+    ] {
+        let m = event(e, &app);
+        let _ = app.update(m);
+    }
+    shoot(&app, "2-running");
+    for e in [
+        crate::dap::DapEvent::Exited { code: 0 },
+        crate::dap::DapEvent::Terminated,
+    ] {
+        let m = event(e, &app);
+        let _ = app.update(m);
+    }
+    shoot(&app, "3-ran");
+
+    // Run Test, built, and the test not found in what was built.
+    let mut app = start("run-probe-no-test", true, vec![built]);
+    let run = app.debug_run;
+    let _ = app.update(Message::Debug(DebugMsg::BuildFailed {
+        stamp: app.transport_stamp(),
+        run,
+        error: "When built, nano-vectordb-rs has no test named upserts. It may be behind a #[cfg] or a Cargo feature this run doesn't turn on (Settings → Language servers → Rust).".into(),
+        built: true,
+    }));
+    shoot(&app, "4-test-not-found");
+}
+
+/// A run's state stands on the baseline of its name. Smaller than it, and
+/// set on the middle of the row as a row sets it, it rode most of a pixel
+/// over that baseline: "Run" and "running" read as out of line. Whatever
+/// the state is, and for the note beside it of what ran.
+#[test]
+fn a_runs_state_is_on_the_baseline_of_its_name() {
+    use crate::ui::ts;
+    use iced_test::selector::Candidate;
+    let mut app = scanned_app("run-state-baseline");
+    app.window_width = 1280.0;
+    app.window_height = 760.0;
+    app.debug.session = Some(DebugSession {
+        client: None,
+        status: DebugStatus::Running,
+        exit_code: None,
+        thread_id: None,
+        frames: Vec::new(),
+        scopes: Vec::new(),
+        watches: Vec::new(),
+        output: Vec::new(),
+        current: None,
+        program: PathBuf::from("/p/target/debug/benchmark"),
+        args: Vec::new(),
+        cwd: PathBuf::from("/p"),
+        addr: None,
+        takes_input: false,
+    });
+    app.debug.no_debug = true;
+    app.debug.tab = app.next_run_tab();
+    app.debug.ran_for = Some("lib.rs".into());
+    let _ = app.show_run_tab(RunTab::Real(app.debug.tab));
+    // Where a text's baseline is, from where its line is set, as the
+    // shaper sets it there.
+    let baseline = |app: &App, want: &str, size: f32| -> f32 {
+        crate::fonts::load();
+        let settings = iced::Settings {
+            default_font: crate::fonts::UI,
+            ..Default::default()
+        };
+        let mut sim = iced_test::Simulator::with_size(
+            settings,
+            iced::Size::new(1280.0, 760.0),
+            crate::ui::view(app),
+        );
+        let want = want.to_string();
+        let bounds = sim
+            .find(move |c: Candidate<'_>| match c {
+                Candidate::Text {
+                    content, bounds, ..
+                } if content == want => Some(bounds),
+                _ => None,
+            })
+            .unwrap_or_else(|_| panic!("not drawn"));
+        bounds.y + crate::ui::steady::baseline_under_top(size)
+    };
+    let check = |app: &App, state: &str| {
+        let name = baseline(app, "Run", ts::BASE);
+        let said = baseline(app, state, ts::SMALL);
+        assert!(
+            (name - said).abs() < 0.01,
+            "{state:?} is {} off the baseline of its run's name",
+            said - name
+        );
+        let note = baseline(
+            app,
+            "lib.rs does not run on its own, so benchmark ran",
+            ts::SMALL,
+        );
+        assert!(
+            (name - note).abs() < 0.01,
+            "the note is {} off",
+            note - name
+        );
+    };
+    check(&app, "running");
+    let session = app.debug.session.as_mut().unwrap();
+    session.status = DebugStatus::Terminated;
+    session.exit_code = Some(0);
+    check(&app, "exited with code 0");
+    app.debug.session.as_mut().unwrap().exit_code = None;
+    check(&app, "finished");
+    app.debug.not_run.insert(app.debug.tab);
+    check(&app, "did not start");
+    app.debug.not_run.clear();
+    app.debug.build_failed.insert(app.debug.tab);
+    check(&app, "build failed");
+}
+
+/// Run on the file `RUN_FILE` of the project `RUN_PROBE` names, for real:
+/// built and started as the app does it, every message of the run applied
+/// — what the status line said on the way, how the run ended, and the end
+/// of what it printed, to stderr. Not a test of anything: a way to see a
+/// real project's Run. Without them, it passes.
+#[test]
+#[ignore = "needs RUN_PROBE and RUN_FILE"]
+fn probe_a_real_run() {
+    let (Some(root), Ok(file)) = (
+        std::env::var_os("RUN_PROBE").map(PathBuf::from),
+        std::env::var("RUN_FILE"),
+    ) else {
+        eprintln!("skipped: RUN_PROBE or RUN_FILE is not set");
+        return;
+    };
+    let mut app = blank_app();
+    scan_synchronously(&mut app, root.canonicalize().unwrap());
+    open_synchronously(&mut app, &file, None);
+    let task = app.update(Message::Debug(DebugMsg::Run));
+    eprintln!("status: {}", app.status);
+    eprintln!("plan: {:?}", app.debug.plan.as_ref().map(|p| p.label()));
+    let said = run_task(task);
+    let debugger = said
+        .iter()
+        .any(|m| matches!(m, Message::Debug(DebugMsg::DapStarted { .. })));
+    eprintln!("a debugger was started: {debugger}");
+    let mut last = app.status.clone();
+    for message in said {
+        let _ = app.update(message);
+        if app.status != last {
+            last = app.status.clone();
+            eprintln!("status: {last}");
+        }
+    }
+    let Some(session) = app.debug.session.as_ref() else {
+        eprintln!("no session");
+        return;
+    };
+    eprintln!(
+        "ended: {:?}, exit code {:?}, did not start: {}",
+        session.status,
+        session.exit_code,
+        app.debug.not_run.contains(&app.debug.tab)
+    );
+    let output: String = session.output.iter().map(|(_, t)| t.as_str()).collect();
+    let lines: Vec<&str> = output.lines().collect();
+    for line in &lines[lines.len().saturating_sub(24)..] {
+        eprintln!("| {line}");
+    }
 }

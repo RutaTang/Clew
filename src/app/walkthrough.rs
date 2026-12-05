@@ -772,40 +772,6 @@ impl App {
         Task::none()
     }
 
-    /// Start one of the overview's walkthroughs: kept in the library if it
-    /// was not (a library emptied since), opened at its first stop in the
-    /// Walkthroughs tab.
-    pub(crate) fn start_overview_walkthrough(&mut self, scope: &str) -> Task<Message> {
-        let Some(tour) = self
-            .proj
-            .overview
-            .content
-            .as_ref()
-            .and_then(|o| o.walkthroughs.iter().find(|w| w.scope == scope))
-            .cloned()
-        else {
-            return Task::none();
-        };
-        let shelve = match self.proj.walk.library.iter().find(|w| w.scope == scope) {
-            Some(kept) if kept.steps.len() == tour.steps.len() && kept.links == tour.links => {
-                Task::none()
-            }
-            _ => {
-                let all = self
-                    .proj
-                    .overview
-                    .content
-                    .as_ref()
-                    .map(|o| o.walkthroughs.clone())
-                    .unwrap_or_default();
-                self.shelve_overview_walkthroughs(&all)
-            }
-        };
-        let tab = self.on_sidebar_tab_picked(SidebarTab::Walk);
-        let open = self.update(Message::Walk(WalkMsg::Open(scope.to_string())));
-        Task::batch([shelve, tab, open])
-    }
-
     /// What the status line said while a walkthrough was being made, gone
     /// once it is done or has failed.
     fn settle_walk_status(&mut self) {

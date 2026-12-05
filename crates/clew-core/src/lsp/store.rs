@@ -405,7 +405,15 @@ pub fn locate_on(server: &EffectiveServer, path: Option<&OsStr>) -> Located {
         // rustup) put a shim on PATH that is a link to ONE multiplexer, which
         // decides what to run from the name it was started under.
         Provision::Toolchain { binary } => {
-            return match find_on_path_unresolved(binary) {
+            // On the look's own PATH, where it was given one — as what its
+            // toolchain is missing is ([`missing_toolchain`]): looked for on
+            // the process's whatever the look said, a toolchain this machine
+            // has was found for a look that has none.
+            let found = match path {
+                Some(path) => find_in_unresolved(path, binary),
+                None => find_on_path_unresolved(binary),
+            };
+            return match found {
                 Some(p) => Located::Ready(p),
                 None => Located::Unsupported(format!(
                     "'{binary}' was not found on PATH. To fix this, {}, or choose where it is",

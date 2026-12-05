@@ -1367,6 +1367,45 @@ fn lean_head_located(command: &str, head: &crate::lean::Head, line: usize) -> Lo
     }
 }
 
+/// Whether `def`, which the C or C++ tags take for a type's definition,
+/// only names again a type defined elsewhere — or right there:
+///
+/// - `enum Color color;`, `union Value v;`: a field or a variable of the
+///   type, which has no body here. The grammars' own tags take any `enum`
+///   specifier, and any declaration of a union's, for a definition: a
+///   struct with a field of an enum held a type of the enum's name, and
+///   the project two types called `Color`.
+/// - `typedef struct Line { … } Line;`: the struct, and a typedef of its
+///   own name around it. One type to C, it was listed twice, the struct
+///   inside the typedef — and a name two types answer to draws no arrow on
+///   the Type Graph, so the commonest way to declare a C type drew none.
+///   The struct is the one kept: it has the fields.
+fn names_a_c_type_again(def: Node, name: &str, source: &str) -> bool {
+    let specifier = |n: Node| {
+        matches!(
+            n.kind(),
+            "struct_specifier" | "union_specifier" | "enum_specifier" | "class_specifier"
+        )
+    };
+    match def.kind() {
+        "enum_specifier" => def.child_by_field_name("body").is_none(),
+        // A union's declaration: one with a body is the union's own
+        // definition, tagged as a struct's is (`C_TYPE_TAGS`).
+        "declaration" => def
+            .child_by_field_name("type")
+            .is_some_and(|ty| ty.kind() == "union_specifier"),
+        "type_definition" => def.child_by_field_name("type").is_some_and(|ty| {
+            specifier(ty)
+                && ty.child_by_field_name("body").is_some()
+                && ty
+                    .child_by_field_name("name")
+                    .and_then(|n| source.get(n.byte_range()))
+                    == Some(name)
+        }),
+        _ => false,
+    }
+}
+
 /// The outline of `tree`, `source` parsed with `lang`'s grammar whole.
 fn located_in_tree(tree: &Tree, source: &str, lang: Lang) -> Vec<Located> {
     let Ok(query) = crate::highlight::tags_query(lang) else {
@@ -1409,6 +1448,9 @@ fn located_in_tree(tree: &Tree, source: &str, lang: Lang) -> Vec<Located> {
             continue;
         };
         if declared_in_a_body(def, lang) || conversion_operator(def, lang, source) {
+            continue;
+        }
+        if matches!(lang, Lang::C | Lang::Cpp) && names_a_c_type_again(def, name, source) {
             continue;
         }
         let name: std::borrow::Cow<str> = match lang {
@@ -1583,6 +1625,14 @@ fn declaration_bytes(def: Node, lang: Lang, source: &str) -> ((usize, usize), us
                 .next_named_sibling()
                 .filter(|n| n.kind() == "function_body")
         });
+        // A mixin's body is a child of no field name: its signature ran on
+        // through every member it has.
+        if body.is_none() && declaration.kind() == "mixin_declaration" {
+            let mut cursor = declaration.walk();
+            body = declaration
+                .named_children(&mut cursor)
+                .find(|c| c.kind() == "class_body");
+        }
     }
     let end = body.map_or(declaration.end_byte(), |b| {
         b.end_byte().max(declaration.end_byte())
@@ -1631,6 +1681,14 @@ fn declaration_bytes(def: Node, lang: Lang, source: &str) -> ((usize, usize), us
     if lang == Lang::Lean {
         return lean_declaration_bytes(declaration, end);
     }
+    // An Elixir definition is a call, with no body to the grammar: its
+    // signature ran through the whole module or function. It ends where the
+    // `do` block it is given begins, or before the `do:` of its keywords
+    // (`def f(x), do: x`).
+    let signature_end = match lang {
+        Lang::Elixir => elixir_head_end(declaration, source).unwrap_or(signature_end),
+        _ => signature_end,
+    };
     // A table's signature is its name, not its columns (they are its
     // members); a view's, not its query; a function's, not its body.
     let signature_end = match lang {
@@ -1653,6 +1711,33 @@ fn declaration_bytes(def: Node, lang: Lang, source: &str) -> ((usize, usize), us
         signature_end,
         top.start_position().row + 1,
     )
+}
+
+/// Where the head of an Elixir definition ends (`defmodule Shop.Order`,
+/// `def total(order)`, `defimpl Priced, for: Order`): at its `do` block, or
+/// before its `do:` keyword. `None` for one with neither — a protocol's
+/// `def price(item)`, a `@type`.
+fn elixir_head_end(definition: Node, source: &str) -> Option<usize> {
+    let mut cursor = definition.walk();
+    let mut arguments = None;
+    for child in definition.named_children(&mut cursor) {
+        match child.kind() {
+            "do_block" => return Some(child.start_byte()),
+            "arguments" => arguments = Some(child),
+            _ => {}
+        }
+    }
+    let arguments = arguments?;
+    let mut cursor = arguments.walk();
+    let keywords = arguments
+        .named_children(&mut cursor)
+        .last()
+        .filter(|last| last.kind() == "keywords")?;
+    let key = keywords.named_child(0)?.child_by_field_name("key")?;
+    let written = source.get(key.byte_range())?.trim();
+    (written.trim_end_matches(':') == "do")
+        .then(|| keywords.prev_named_sibling().map(|head| head.end_byte()))
+        .flatten()
 }
 
 /// The keywords that may come before a Lean declaration's own (`private`,
@@ -2415,38 +2500,52 @@ fn analyze_impl(source: &str, lang_key: &str, scope_rust: bool) -> Option<Analys
     let (lang, source) = crate::highlight::read_as(lang_key, source)?;
     let source = &*source;
     let tree = crate::highlight::parse(source, lang)?;
+    Some(analysis_of(&tree, source, lang, scope_rust))
+}
+
+/// [`analyze`] off a parse its caller has: `tree` is `source` parsed as
+/// `lang`, the two as [`crate::highlight::read_as`] gives them — a
+/// component file's script, any other file's own text. For a caller that
+/// reads more off the file's tree than its outline (an Explain All pass,
+/// which builds the project's graphs from the same files): the file is
+/// parsed once for both.
+pub fn analyze_parsed(tree: &Tree, source: &str, lang: Lang) -> Analysis {
+    analysis_of(tree, source, lang, false)
+}
+
+fn analysis_of(tree: &Tree, source: &str, lang: Lang, scope_rust: bool) -> Analysis {
     // A page or a stylesheet is indexed for what it loads (`<script src>`,
     // `@import`), not for its ids and rules: those are its outline, not
     // symbols for the project's search.
     if matches!(lang, Lang::Html | Lang::Css | Lang::Scss | Lang::Less) {
-        return Some(Analysis {
+        return Analysis {
             lang,
             symbols: Vec::new(),
-            imports: crate::imports::imports_in(&tree, source, lang),
+            imports: crate::imports::imports_in(tree, source, lang),
             calls: Vec::new(),
             owners: Default::default(),
             context: Default::default(),
-        });
+        };
     }
-    let symbols = located_in(&tree, source, lang);
-    let mut imports = crate::imports::imports_in(&tree, source, lang);
+    let symbols = located_in(tree, source, lang);
+    let mut imports = crate::imports::imports_in(tree, source, lang);
     if scope_rust && lang == Lang::Rust {
-        imports = crate::rustscope::scope_rust_imports_in(&tree, source, imports);
+        imports = crate::rustscope::scope_rust_imports_in(tree, source, imports);
     }
-    let calls = crate::projectcalls::calls_in(&tree, source, lang, &symbols);
+    let calls = crate::projectcalls::calls_in(tree, source, lang, &symbols);
     let owners = match lang {
         Lang::Lean => lean_owners(source, &symbols),
-        _ => crate::projectcalls::owners_in(&tree, source, lang, &symbols),
+        _ => crate::projectcalls::owners_in(tree, source, lang, &symbols),
     };
     let context = crate::projectcalls::context_in(source, lang, &symbols);
-    Some(Analysis {
+    Analysis {
         lang,
         symbols,
         imports,
         calls,
         owners,
         context,
-    })
+    }
 }
 
 /// [`analyze`] for a caller that needs only the definitions (and their body

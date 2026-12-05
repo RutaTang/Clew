@@ -179,7 +179,10 @@ pub use payload::*;
 /// names, so `@import("greet")` resolves to the file the build roots it at
 /// on a remote project too; and [`SourceManifests::dart`], each Dart
 /// package's name, so a workspace's packages import one another.
-pub const PROTOCOL_VERSION: u32 = 37;
+///
+/// v38: [`StatsReport::data`]: the data and configuration formats (JSON,
+/// YAML, TOML…), counted apart from the code and out of its totals.
+pub const PROTOCOL_VERSION: u32 = 38;
 
 /// A hash of this crate's source as a token stream — comments and whitespace
 /// removed — computed at build time (see `build.rs`). Carried in `Hello` /

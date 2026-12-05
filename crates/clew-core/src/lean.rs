@@ -997,9 +997,11 @@ pub use crate::spawn::RunEnd;
 /// The calls of a Lean file's functions and theorems, read from its text
 /// for the project's call graph: each name a declaration's body uses,
 /// under the innermost declaration around it — a `where` helper's under
-/// the helper. A qualified name (`Voice.toModel`) is the namespace's;
-/// one on a value (`xs.map`) and one the declaration binds (`fun x`,
-/// `(n : Nat)`, `intro h`) are none.
+/// the helper. A qualified name (`Voice.toModel`) is the namespace's, and
+/// so is one on a parameter of a type the signature declares (`o.price`
+/// with `(o : Order)` is `Order.price o`); one on any other value
+/// (`xs.map`) and one the declaration binds (`fun x`, `(n : Nat)`, `intro
+/// h`) are none.
 pub(crate) fn calls(
     source: &str,
     symbols: &[crate::outline::Located],
@@ -1020,6 +1022,7 @@ pub(crate) fn calls(
         let (start, end) = l.declaration;
         let from = l.signature_end.clamp(start, end);
         let bound = bound_names(&code[start..from], &code[from..end]);
+        let typed = typed_binders(&code[start..from]);
         for (at, word) in crate::maps::lean::idents(&code[from..end]) {
             let at = from + at;
             // The innermost declaration around it says whose call it is.
@@ -1059,12 +1062,51 @@ pub(crate) fn calls(
                     push(word, None);
                     push(name, Some(Receiver::Type(namespace.to_string())));
                 }
-                // On a value: its type's, which the text does not say.
-                Some(_) => {}
+                // On a value: its type's — which the signature says of a
+                // parameter (`(o : Order)`), and nothing says of another.
+                Some(_) => {
+                    let mut parts = word.split('.');
+                    if let (Some(value), Some(name)) = (parts.next(), parts.next())
+                        && let Some(ty) = typed.get(value)
+                        && !name.is_empty()
+                    {
+                        push(&format!("{ty}.{name}"), None);
+                        push(name, Some(Receiver::Type(ty.to_string())));
+                    }
+                }
             }
         }
     }
     out
+}
+
+/// The type each parameter of a Lean signature is declared as, where it is
+/// a named one: `o` is `Order` in `(o : Order)`, `a` and `b` in `{a b :
+/// Shop.Order}`; `(xs : List Order)` is a `List`.
+fn typed_binders(signature: &str) -> std::collections::HashMap<&str, &str> {
+    use crate::maps::lean::idents;
+    let mut typed = std::collections::HashMap::new();
+    for (at, _) in idents(signature) {
+        if !signature[..at].trim_end().ends_with(['(', '{', '[', '⦃']) {
+            continue;
+        }
+        let rest = &signature[at..];
+        let close = rest.find([')', '}', ']', '⦄']).unwrap_or(rest.len());
+        let Some(colon) = rest[..close].find(':') else {
+            continue;
+        };
+        let Some(&(_, ty)) = idents(&rest[colon + 1..close]).first() else {
+            continue;
+        };
+        if ty.starts_with(|c: char| c.is_uppercase()) {
+            typed.extend(
+                idents(&rest[..colon])
+                    .into_iter()
+                    .map(|(_, name)| (name, ty)),
+            );
+        }
+    }
+    typed
 }
 
 /// The names a Lean declaration binds: its parameters, in its signature
@@ -1352,8 +1394,12 @@ mod tests {
         assert!(!got.iter().any(|c| c.0 == "quad" && c.3 == 5), "{got:?}");
         assert!(got.contains(&("t", "Voice.toModel", false, 10)), "{got:?}");
         assert!(got.contains(&("t", "toModel", true, 10)), "{got:?}");
-        // Bound, on a value, in a comment, or one letter: none.
-        for name in ["n", "xs", "hx", "length", "xs.length", "h"] {
+        // On a parameter of a declared type: the type's (`List.length xs`).
+        assert!(got.contains(&("t", "List.length", false, 8)), "{got:?}");
+        assert!(got.contains(&("t", "length", true, 8)), "{got:?}");
+        // Bound, on a value of no declared type (`hx.succ` would be), in a
+        // comment, or one letter: none.
+        for name in ["n", "xs", "hx", "xs.length", "h"] {
             assert!(!got.iter().any(|c| c.1 == name), "{name}: {got:?}");
         }
         assert_eq!(got.iter().filter(|c| c.1 == "double").count(), 2, "{got:?}");

@@ -110,6 +110,9 @@ pub enum Message {
     /// The weak spots page. Handled in `app::weakspots`
     /// (`App::update_weak`).
     Weak(WeakMsg),
+    /// The architecture page. Handled in `app::archpage`
+    /// (`App::update_arch`).
+    Arch(ArchMsg),
     /// Plugins: running their commands, the pages they show, installing
     /// them, their tools in agent turns. Handled in `app::plugins`
     /// (`App::update_plugins`).
@@ -1003,8 +1006,12 @@ pub enum ImportNote {
 #[derive(Debug, Clone)]
 pub enum GraphMsg {
     /// A node of the map was clicked: what it is, and how to open it — or
-    /// a click off them put the one picked down.
+    /// a click off them put the one picked down. The map stays where it
+    /// is: the node is under the pointer.
     Picked(Option<crate::app::model::GraphPick>),
+    /// A node picked from a row of the picked node's panel: it is picked,
+    /// and the camera goes to it — it may be off the screen.
+    GoTo(crate::app::model::GraphPick),
     /// Put the map's camera back where it starts: zoom, pan and turn.
     FitView,
     /// What the map's search field says now: the camera goes to the best
@@ -1221,6 +1228,13 @@ pub enum ContentMsg {
     },
     /// A markdown link in an explanation was clicked.
     OpenLink(String),
+    /// Copy these words: a code block's, in a document.
+    Copy(String),
+    /// A document's picture on the web came, or did not.
+    WebPicture {
+        url: String,
+        picture: crate::app::webpics::WebPicture,
+    },
 }
 
 /// The overview and stats homes.
@@ -1231,39 +1245,22 @@ pub enum OverviewMsg {
     /// Generate (or regenerate) the architecture overview: all of it, in
     /// the language it was last written in.
     Generate,
-    /// Open or close the menu of what to regenerate.
+    /// Open or close the regenerate menu.
     RegenMenu(bool),
-    /// Tick or untick one of the parts the menu regenerates.
-    RegenPart(crate::app::state::RegenPart, bool),
     /// Choose the language the menu writes in, by its English name.
     RegenLanguage(String),
-    /// Regenerate what the menu has ticked, in the language it has chosen.
+    /// Regenerate the overview, in the language the menu has chosen.
     Regenerate,
     /// Show the code-statistics "home" in the main area (computes if stale).
     ShowStats,
     /// Recompute the code statistics regardless of freshness (the Refresh button).
     RefreshStats,
+    /// List the languages folded into the statistics' "N more" row one by
+    /// one, or fold them again.
+    ToggleAllLanguages,
     /// Put the overview or the statistics away: the code they covered is
     /// shown again.
     Close,
-    /// Zoom the architecture diagram to `zoom`, keeping the point `about`
-    /// on its frame where it is (`None`: its middle).
-    ArchZoom {
-        zoom: f32,
-        about: Option<iced::Point>,
-    },
-    /// Zoom the architecture diagram by `factor` (the wheel, with Ctrl or
-    /// ⌘ held), about the point `about` on its frame.
-    ArchZoomBy {
-        factor: f32,
-        about: Option<iced::Point>,
-    },
-    /// Walk one of the overview's walkthroughs, by its scope: opened at its
-    /// first stop in the Walkthroughs tab.
-    StartWalk(String),
-    /// Open a stop of one of the overview's walkthroughs where it is, by
-    /// the walkthrough's scope and the stop's index.
-    OpenStop { scope: String, stop: usize },
     /// A stats computation finished for the project its stamp names — or
     /// failed, which is not an empty report (see `on_stats_done`).
     StatsDone {
@@ -2095,6 +2092,9 @@ pub enum DebugMsg {
     /// or program (a C test with no CTest build, a Kotlin file `kotlinc`
     /// runs): it is run instead, without one, and said so.
     NoDebuggerThere { stamp: Stamp, run: u64 },
+    /// This computer has no debugger for the program a plain Run starts:
+    /// it is run by itself, and is running — no adapter comes to say so.
+    RunsAlone { stamp: Stamp, run: u64 },
     /// The debug adapter this run needs must be installed first: raises the
     /// consent modal (nothing is installed without the user's approval).
     NeedsInstall {
@@ -2659,6 +2659,7 @@ impl Message {
             Message::Plugin(m) => m.origin(),
             Message::Proof(m) => m.origin(),
             Message::Weak(m) => m.origin(),
+            Message::Arch(m) => m.origin(),
             Message::Picker(_) => None,
             Message::Tick
             | Message::Noop
@@ -2971,6 +2972,7 @@ impl GraphMsg {
             | GraphMsg::ToggleSpin
             | GraphMsg::ToggleHeat
             | GraphMsg::Picked(..)
+            | GraphMsg::GoTo(..)
             | GraphMsg::FitView
             | GraphMsg::Search(_)
             | GraphMsg::SearchStep(_)
@@ -3009,7 +3011,7 @@ impl ContentMsg {
     pub fn origin(&self) -> Option<Origin<'_>> {
         match self {
             ContentMsg::SvgsGenerated { stamp, .. } => Some(Origin::Stamped(stamp)),
-            ContentMsg::OpenLink(..) => None,
+            ContentMsg::OpenLink(..) | ContentMsg::Copy(_) | ContentMsg::WebPicture { .. } => None,
         }
     }
 }
@@ -3025,16 +3027,12 @@ impl OverviewMsg {
             OverviewMsg::Show
             | OverviewMsg::Generate
             | OverviewMsg::RegenMenu(_)
-            | OverviewMsg::RegenPart(..)
             | OverviewMsg::RegenLanguage(_)
             | OverviewMsg::Regenerate
             | OverviewMsg::ShowStats
             | OverviewMsg::RefreshStats
-            | OverviewMsg::Close
-            | OverviewMsg::ArchZoom { .. }
-            | OverviewMsg::ArchZoomBy { .. }
-            | OverviewMsg::StartWalk(_)
-            | OverviewMsg::OpenStop { .. } => None,
+            | OverviewMsg::ToggleAllLanguages
+            | OverviewMsg::Close => None,
         }
     }
 }
@@ -3258,6 +3256,7 @@ impl DebugMsg {
             | DebugMsg::Failed { run, .. }
             | DebugMsg::ChildFailed { run, .. }
             | DebugMsg::NoDebuggerThere { run, .. }
+            | DebugMsg::RunsAlone { run, .. }
             | DebugMsg::NeedsInstall { run, .. } => Some(*run),
             _ => None,
         }
@@ -3301,6 +3300,7 @@ impl DebugMsg {
             | DebugMsg::Failed { stamp, .. }
             | DebugMsg::ChildFailed { stamp, .. }
             | DebugMsg::NoDebuggerThere { stamp, .. }
+            | DebugMsg::RunsAlone { stamp, .. }
             | DebugMsg::NeedsInstall { stamp, .. } => Some(Origin::Stamped(stamp)),
             DebugMsg::Start
             | DebugMsg::Run
@@ -3714,6 +3714,72 @@ impl WeakMsg {
     }
 }
 
+/// The architecture page: the project's levels, from the whole of it in.
+#[derive(Debug, Clone)]
+pub enum ArchMsg {
+    /// Show the page, at the level it was at.
+    Show,
+    /// Put the page away.
+    Close,
+    /// Go back out to the level `0` steps in (0: the whole project).
+    Up(usize),
+    /// Go into box `0` of the level shown.
+    Enter(usize),
+    /// The pointer is on box `0` of the level shown: the side panel says
+    /// what it is. `None`: a click on nothing, which lets it go.
+    Point(Option<usize>),
+    /// Open box `0`'s code.
+    Open(usize),
+    /// Walk through box `0`: its walkthrough, written where there is none.
+    Walk(usize),
+    /// Zoom the diagram to `zoom`, keeping the point `about` on its frame
+    /// where it is (`None`: its middle).
+    Zoom {
+        zoom: f32,
+        about: Option<iced::Point>,
+    },
+    /// Zoom the diagram by `factor` (the wheel, with Ctrl or ⌘ held),
+    /// about the point `about` on its frame.
+    ZoomBy {
+        factor: f32,
+        about: Option<iced::Point>,
+    },
+    /// Fold, or unfold, the side panel's "How It Works".
+    FoldHow,
+    /// Have the model write how the level shown works.
+    Write,
+    /// The model wrote how the level `key` works, from a prompt hashed
+    /// `hash` — or failed to.
+    Written {
+        stamp: Stamp,
+        /// The request this answers (`ArchPage::seq`).
+        seq: u64,
+        key: String,
+        hash: incremental::Version,
+        result: Result<String, String>,
+    },
+}
+
+impl ArchMsg {
+    /// Where the message comes from, for `dispatch`'s ownership check.
+    pub fn origin(&self) -> Option<Origin<'_>> {
+        match self {
+            ArchMsg::Written { stamp, .. } => Some(Origin::Stamped(stamp)),
+            ArchMsg::Show
+            | ArchMsg::Close
+            | ArchMsg::Up(_)
+            | ArchMsg::Enter(_)
+            | ArchMsg::Point(_)
+            | ArchMsg::Open(_)
+            | ArchMsg::Walk(_)
+            | ArchMsg::Zoom { .. }
+            | ArchMsg::ZoomBy { .. }
+            | ArchMsg::FoldHow
+            | ArchMsg::Write => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ProofMsg {
     /// Step Through Proof from the code's context menu.
@@ -3779,7 +3845,7 @@ impl ProofMsg {
 
 #[derive(Debug, Clone)]
 pub enum FakeMsg {
-    /// Fake Run… (or, `debug`, Fake Debug…) from the code's context menu.
+    /// Fake Run (or, `debug`, Fake Debug) from the code's context menu.
     FromMenu { debug: bool },
     /// Fake Run (or, `debug`, Fake Debug) on the definition the caret is in
     /// (the shortcut, the palette, the strip's Run menu).

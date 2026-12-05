@@ -205,7 +205,7 @@ pub(crate) mod refine_work {
 /// Every callable definition among `index` — each file's symbol-index entries,
 /// in index order — in a language the pass covers (`covers`): the node set a
 /// refine pass maps its answers onto. Walks the whole index, so the window
-/// runs it only for the "Refine with LSP" button, and an incremental pass
+/// runs it only for a full pass, and an incremental pass
 /// runs it on the blocking pool ([`RefinePass::plan`]).
 pub(crate) fn refine_defs<'a>(
     index: impl IntoIterator<Item = &'a [SymbolEntry]>,
@@ -244,9 +244,9 @@ pub(crate) const PANICKING_QUERY_FILE: &str = "querying_this_panics.rs";
 /// what it queries, and what their answers patch.
 #[derive(Debug)]
 pub(crate) enum RefinePass {
-    /// The "Refine with LSP" button: every function listed here — the window
-    /// lists them to say how many it refines — is queried for its callers,
-    /// and the answers make up the whole edge set.
+    /// What the Call Graph starts when it is opened: every function listed
+    /// here — the window lists them to say how many it checks — is queried
+    /// for its callers, and the answers make up the whole edge set.
     Full(Vec<projectcalls::Def>),
     /// The files changed since the refined graph was computed, refined into
     /// it — once per watcher batch while the refine owns the graph, so the
@@ -782,7 +782,7 @@ async fn refine_pass(
         }
     })
     .await
-    .map_err(|_| tr!("building the refined call graph failed unexpectedly").to_string())
+    .map_err(|_| tr!("building the checked call graph failed unexpectedly").to_string())
 }
 
 /// How one function's query went, in the refine pass ([`refine_pass`]).
@@ -932,9 +932,12 @@ mod refine_tests {
 /// System prompt for the explain pass.
 pub(crate) const EXPLAIN_SYSTEM: &str = concat!(
     "You are an expert code explainer. You are given a \
-function, file, or folder, plus concise summaries of what it depends on. Reply \
-with a plain-prose explanation of what it does and why it exists — 2 to 4 \
-sentences, no preamble, no bullet points, no restating the code.",
+function, type, file, or folder, plus concise summaries of what it depends on. \
+Reply with a plain-prose explanation of what it does and why it exists — 2 to 4 \
+sentences, no preamble, no bullet points, no restating the code. Where the \
+request asks for a `CALLS:`, an `IMPORTS:` or a `USES:` line after the \
+explanation, add it and the numbered reasons it describes, one to a line: they \
+are apart from the explanation and its sentences.",
     clew_core::untrusted_text_rule!()
 );
 
@@ -1318,8 +1321,87 @@ pub(crate) fn gather_explain_inputs(
     root: PathBuf,
     recorded: &explain::Cache,
 ) -> Result<explain::Inputs, ExplainFailure> {
+    // What each file imports is resolved as the Import Graph resolves it,
+    // from the project as it is on disk: the pass and the count of what it
+    // has left agree on every prompt, whatever the window has built so far.
+    let resolver = imports::Resolver::new(&root, &files);
     let sources = read_explain_sources(files, &root)?;
-    Ok(gather_explain_inputs_from(sources, root, recorded))
+    Ok(gather_explain_inputs_with(
+        sources, root, recorded, &resolver,
+    ))
+}
+
+/// The project files (and package nodes) each analyzed file imports with a
+/// statement of its own, as `resolver` resolves them — the Import Graph's
+/// resolution, over the same imports and Rust items — each with the
+/// statements that bring it in, as the code wrote them.
+fn explain_imports(
+    analyzed: &[(PathBuf, String, outline::Analysis)],
+    resolver: &imports::Resolver,
+) -> HashMap<PathBuf, Vec<explain::FileImport>> {
+    /// Most statements quoted for one imported file.
+    const WRITTEN_MOST: usize = 6;
+    let mut batch = imports::ImportBatch::default();
+    for (path, _, analysis) in analyzed {
+        let symbols: Vec<index::SymbolEntry> = analysis
+            .symbols
+            .iter()
+            .map(|item| index::SymbolEntry {
+                name: item.symbol.name.clone(),
+                kind: item.symbol.kind.clone(),
+                rel: String::new(),
+                abs: path.clone(),
+                line: item.symbol.line,
+                is_test: false,
+                entry: None,
+                owner: None,
+            })
+            .collect();
+        batch.set(
+            path.clone(),
+            imports::FileImports {
+                raw: analysis.imports.clone(),
+                items: imports::rust_item_keys(path, &symbols),
+            },
+        );
+    }
+    let mut graph = imports::ImportGraph::default();
+    graph.apply(&batch, resolver, highlight::detect);
+    analyzed
+        .iter()
+        .filter_map(|(path, _, analysis)| {
+            let imported: Vec<explain::FileImport> = graph
+                .imports_written(path)
+                .into_iter()
+                .map(|(target, edges)| {
+                    let mut written: Vec<String> = Vec::new();
+                    for edge in edges {
+                        let statement = analysis
+                            .imports
+                            .iter()
+                            .find(|raw| raw.line == edge.line && raw.module == edge.specifier)
+                            .map_or_else(
+                                || edge.specifier.clone(),
+                                |raw| clew_core::imports::statement_of(raw, analysis.lang),
+                            );
+                        if !written.contains(&statement) {
+                            written.push(statement);
+                        }
+                    }
+                    let more = written.len().saturating_sub(WRITTEN_MOST);
+                    written.truncate(WRITTEN_MOST);
+                    if more > 0 {
+                        written.push("…".to_string());
+                    }
+                    explain::FileImport {
+                        file: target.to_path_buf(),
+                        written: written.join(", "),
+                    }
+                })
+                .collect();
+            (!imported.is_empty()).then(|| (path.clone(), imported))
+        })
+        .collect()
 }
 
 /// The lines of a located definition, when it has a body: `(first, end)` as
@@ -1335,25 +1417,284 @@ fn body_span(item: &outline::Located, line_count: usize) -> Option<(usize, usize
     (end > start).then_some((start, end))
 }
 
+/// [`gather_explain_inputs_with`], for a test that has only sources: what
+/// each file imports resolved from the project's files alone.
+#[cfg(test)]
+pub(crate) fn gather_explain_inputs_from(
+    sources: ExplainSources,
+    root: PathBuf,
+    recorded: &explain::Cache,
+) -> explain::Inputs {
+    // No more is known of the project than its files: no manifest, no
+    // path mapping.
+    let mut files: Vec<PathBuf> = sources
+        .listed
+        .iter()
+        .chain(sources.read.keys())
+        .chain(&sources.unread)
+        .cloned()
+        .collect();
+    files.sort();
+    files.dedup();
+    let resolver = imports::Resolver::with_meta(&root, &files, None, None);
+    gather_explain_inputs_with(sources, root, recorded, &resolver)
+}
+
+/// `each` of `items` on a few threads, the results in the items' order.
+/// For what is read off one file alone, over a project's files: the
+/// threads take the next file as they come free, since one file can be a
+/// hundred times another's size.
+fn on_threads<T: Sync, R: Send>(items: &[T], each: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let workers = std::thread::available_parallelism()
+        .map_or(2, |n| n.get())
+        .clamp(1, 8)
+        .min(items.len());
+    if workers <= 1 {
+        return items.iter().map(each).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(i) else { break };
+                        mine.push((i, each(item)));
+                    }
+                    mine
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            // A panic in `each` is the caller's, as it would be in a loop.
+            .flat_map(|h| {
+                h.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    });
+    done.sort_unstable_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, result)| result).collect()
+}
+
+/// Longest doc comment quoted over a type's declaration in its prompt, in
+/// chars: what it says of the type, not a manual for it.
+const TYPE_DOC_CHARS: usize = 600;
+
+/// The project's types as Explain All explains them: each as the Type
+/// Graph has it — the API index of the files read (`apidoc::build_file`),
+/// resolved by `typegraph::TypeGraph` — with its doc comment, its
+/// declaration and its members' declarations for a text, and the types it
+/// uses, each with the members that name it. Built from the files' own
+/// text, whatever the window has indexed: the pass and the count of what
+/// it has left agree on every prompt. Without the Rust structure index:
+/// a trait a type implements is in its `impl`, not its declaration, and
+/// is no use of it either way.
+///
+/// The text is what a type is explained from, hashed into the basis its
+/// summary keeps (`explain::Basis`): a change to how it is rendered reads
+/// as every type's code changing, and must bump `explain::BASIS_RECIPE`
+/// and move `explain::TYPE_RECIPE` to it.
+///
+/// A file that declares a type is read once more for its API items, which
+/// are not what its outline keeps: on a few threads ([`on_threads`]), as
+/// the server builds its index — one after another they took as long as
+/// everything else a pass gathers.
+///
+/// With each type the arrows of the project's graphs (`maps`) that start
+/// at it ([`type_links`]): what it derives, implements, extends.
+pub(crate) fn explain_types(
+    analyzed: &[(PathBuf, String, outline::Analysis)],
+    root: &Path,
+    maps: &[clew_protocol::ProjectMap],
+) -> Vec<explain::TypeInput> {
+    use crate::typegraph::{Relation, TYPE_KINDS, TypeGraph};
+    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // A file that declares no type neither uses one nor is used as one.
+    let declaring: Vec<(String, &str, &'static str)> = analyzed
+        .iter()
+        .filter(|(_, _, analysis)| {
+            analysis
+                .symbols
+                .iter()
+                .any(|item| TYPE_KINDS.contains(&item.symbol.kind.as_str()))
+        })
+        .filter_map(|(path, text, analysis)| {
+            let rel = path.strip_prefix(root).ok()?;
+            Some((
+                rel.to_string_lossy().replace('\\', "/"),
+                text.as_str(),
+                analysis.lang.key(),
+            ))
+        })
+        .collect();
+    let items = on_threads(&declaring, |(_, text, lang)| {
+        clew_core::apidoc::build_file(text, lang)
+    });
+    let files: Vec<clew_protocol::DocFile> = declaring
+        .iter()
+        .zip(items)
+        .map(|((rel, _, _), items)| clew_protocol::DocFile {
+            rel: rel.clone(),
+            doc: String::new(),
+            items,
+        })
+        .collect();
+    let graph = TypeGraph::build(root, &files, &Default::default());
+    let mut links = type_links(root, &graph, maps);
+    graph
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(id, node)| {
+            let mut text = String::new();
+            let doc: String = node.doc.trim().chars().take(TYPE_DOC_CHARS).collect();
+            if !doc.is_empty() {
+                text.push_str(&doc);
+                text.push('\n');
+            }
+            text.push_str(&one_line(&node.signature));
+            for member in &node.members {
+                text.push_str("\n  ");
+                text.push_str(&one_line(&member.signature));
+            }
+            let mut uses: Vec<explain::TypeUse> = graph
+                .leads_to(id)
+                .filter(|related| related.relation == Relation::Uses)
+                .map(|related| {
+                    let other = &graph.nodes[related.other];
+                    explain::TypeUse {
+                        key: (other.file.clone(), other.name.clone(), other.ordinal),
+                        kind: other.kind.clone(),
+                        through: related
+                            .through
+                            .iter()
+                            .filter_map(|&m| node.members.get(m as usize))
+                            .map(|member| member.said())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    }
+                })
+                .collect();
+            uses.sort();
+            explain::TypeInput {
+                file: node.file.clone(),
+                name: node.name.clone(),
+                ordinal: node.ordinal,
+                kind: node.kind.clone(),
+                text,
+                uses,
+                links: links.remove(&id).unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+/// The files an Explain All pass read, as the project's graphs are built
+/// from them (`clew_core::maps`): held to what the Project Graphs hold a
+/// file to (`clew_core::maps::build`), so a type's arrows are asked about
+/// under the names its graph shows them by. Each keeps the tree it is
+/// parsed to — the one its outline is taken from too
+/// ([`gather_explain_inputs_with`]).
+fn explain_corpus(
+    root: &Path,
+    sources: &[(PathBuf, String, &'static str)],
+) -> clew_core::maps::Corpus {
+    let rels: Vec<(String, &str, &str)> = sources
+        .iter()
+        .filter_map(|(path, text, lang)| {
+            let rel = path.strip_prefix(root).ok()?;
+            Some((
+                rel.to_string_lossy().replace('\\', "/"),
+                *lang,
+                text.as_str(),
+            ))
+        })
+        .collect();
+    clew_core::maps::Corpus::of_read(
+        rels.iter()
+            .map(|(rel, lang, text)| (rel.as_str(), *lang, *text)),
+    )
+}
+
+/// The arrows of the project's graphs that start at each type of `graph`,
+/// by the type: an arrow is a type's where the node it starts at stands
+/// where the type is declared, under its name (as a graph's panel finds
+/// what its node is, `ui::graph`'s `map_explained`). Each once, in
+/// canonical order — they are numbered in the type's prompt.
+fn type_links(
+    root: &Path,
+    graph: &crate::typegraph::TypeGraph,
+    maps: &[clew_protocol::ProjectMap],
+) -> HashMap<usize, Vec<explain::MapLink>> {
+    let mut links: HashMap<usize, Vec<explain::MapLink>> = HashMap::new();
+    for map in maps {
+        // The type each node is, found once a node, not once an arrow.
+        let owners: Vec<Option<usize>> = map
+            .nodes
+            .iter()
+            .map(|n| {
+                if n.file.is_empty() {
+                    return None;
+                }
+                graph
+                    .at(&root.join(&n.file), n.line, &n.label)
+                    .filter(|&id| n.label.contains(graph.nodes[id].name.as_str()))
+            })
+            .collect();
+        for e in &map.edges {
+            let (Some(from), Some(to)) = (map.nodes.get(e.from), map.nodes.get(e.to)) else {
+                continue;
+            };
+            let Some(owner) = owners[e.from].filter(|_| e.from != e.to) else {
+                continue;
+            };
+            links.entry(owner).or_default().push(explain::MapLink {
+                key: explain::link_key(&map.id, &from.label, &e.label, &to.label),
+                word: e.label.clone(),
+                to: to.label.clone(),
+                kind: to.kind.clone(),
+                file: match to.file.is_empty() {
+                    true => PathBuf::new(),
+                    false => root.join(&to.file),
+                },
+            });
+        }
+    }
+    for of_a_type in links.values_mut() {
+        of_a_type.sort();
+        of_a_type.dedup_by(|a, b| a.key == b.key);
+    }
+    links
+}
+
 /// [`gather_explain_inputs`] over already-read contents — the pure half,
 /// shared with the remote pass (whose sources arrive over the protocol; the
-/// map's paths are identities, never read from this machine's disk).
+/// map's paths are identities, never read from this machine's disk) — what
+/// each file imports resolved by `resolver` ([`explain_imports`]).
 ///
 /// Everything it builds lands in a prompt, whose hash is the cache key, so it
 /// works in one canonical order: the map's iteration order changes from one
 /// map to the next, and following it re-billed every folder and every
 /// cross-file caller on every pass. Each file is parsed ONCE; its outline,
-/// imports and call sites all come from that tree.
+/// imports and call sites all come from that tree, and so does what the
+/// project's graphs say of it ([`explain_corpus`]) — its types' API items
+/// are read apart, [`explain_types`].
 ///
 /// A file that could not be read stays in its folder and is named unread
 /// (`explain::Inputs::unread`), and what `recorded` — the cache the pass
 /// starts from — holds for it stands in for its functions in the call graph
 /// ([`unread_stand_ins`]). A file that cannot be explained is no code of the
 /// pass: it is only named (`explain::Inputs::unexplainable`).
-pub(crate) fn gather_explain_inputs_from(
+pub(crate) fn gather_explain_inputs_with(
     sources: ExplainSources,
     root: PathBuf,
     recorded: &explain::Cache,
+    resolver: &imports::Resolver,
 ) -> explain::Inputs {
     use std::collections::BTreeSet;
 
@@ -1369,6 +1710,15 @@ pub(crate) fn gather_explain_inputs_from(
         .map(|(path, (text, lang))| (path, text, lang))
         .collect();
     sources.sort_by(|a, b| a.0.cmp(&b.0));
+    // The project's graphs, for the arrows that start at each type
+    // ([`type_links`]), read off the same trees as the outlines: a file
+    // the graphs read is parsed once for both.
+    let corpus = explain_corpus(&root, &sources);
+    let graphed: HashMap<&str, &clew_core::maps::Source> = corpus
+        .files
+        .iter()
+        .map(|source| (source.rel.as_str(), source))
+        .collect();
     let analyzed: Vec<(PathBuf, String, outline::Analysis)> = sources
         .into_iter()
         .filter_map(|(path, text, lang)| {
@@ -1377,10 +1727,22 @@ pub(crate) fn gather_explain_inputs_from(
             if !highlight::is_code(lang) {
                 return None;
             }
-            let analysis = outline::analyze(&text, lang)?;
+            let rel = path
+                .strip_prefix(&root)
+                .ok()
+                .map(|rel| rel.to_string_lossy().replace('\\', "/"));
+            let analysis = match rel.as_deref().and_then(|rel| graphed.get(rel)) {
+                Some(source) => {
+                    let (lang, code, tree) = source.code()?;
+                    outline::analyze_parsed(&tree, code, lang)
+                }
+                // One no graph reads (a bundle, a file over their size).
+                None => outline::analyze(&text, lang)?,
+            };
             Some((path, text, analysis))
         })
         .collect();
+    let maps = clew_core::maps::build_from(&corpus);
 
     // Call graph for callee edges (tree-sitter; same-file + unique-name scope),
     // built from the call sites already read off each file's tree.
@@ -1406,6 +1768,8 @@ pub(crate) fn gather_explain_inputs_from(
             .with_context(analysis.context.clone()),
         );
     }
+    let mut imported = explain_imports(&analyzed, resolver);
+    let types = explain_types(&analyzed, &root, &maps);
     let (stand_in_defs, stand_in_calls) = unread_stand_ins(&unread, recorded);
     all_defs.extend(stand_in_defs);
     file_calls.extend(stand_in_calls);
@@ -1494,6 +1858,13 @@ pub(crate) fn gather_explain_inputs_from(
         let imports: Vec<String> = analysis
             .imports
             .iter()
+            // (What a Kotlin or Scala file declares is no statement of its
+            // own, nor is a module Erlang or Elixir code names: the
+            // resolver's.)
+            .filter(|r| {
+                !r.module.starts_with(clew_core::imports::JVM_DECLARES)
+                    && !r.module.starts_with(clew_core::imports::MENTION)
+            })
             .map(|r| clew_core::imports::statement_of(r, analysis.lang))
             .collect();
         let mut structure = String::new();
@@ -1516,6 +1887,7 @@ pub(crate) fn gather_explain_inputs_from(
             // Persisted in the file's summary (`explain::Basis`), like the
             // bodies above: the text as read, and nothing a build derives.
             source_hash: incremental::content_hash(content.as_bytes()),
+            imports: imported.remove(f).unwrap_or_default(),
         });
         register(f);
     }
@@ -1545,6 +1917,7 @@ pub(crate) fn gather_explain_inputs_from(
         functions,
         files: file_inputs,
         folders,
+        types,
         unread,
         unexplainable,
         listings,
@@ -3279,6 +3652,20 @@ impl CallModel {
     }
 }
 
+/// The most tokens an explanation is given to be said in: two to four
+/// sentences.
+const EXPLAIN_TOKENS: u32 = 400;
+/// What each reason for a call a prompt asks for adds to that: a clause,
+/// and its line's number.
+const EXPLAIN_TOKENS_PER_CALL: u32 = 30;
+
+/// The most tokens `job`'s answer may take: its explanation, and a reason
+/// for each call its prompt asks one for. At the explanation's own room a
+/// function that calls twenty was cut off inside its reasons.
+fn explain_reply_tokens(job: &explain::Job) -> u32 {
+    EXPLAIN_TOKENS + EXPLAIN_TOKENS_PER_CALL * job.callees.len() as u32
+}
+
 /// Make one explain call — once. llm's send resends a request that never
 /// reached the provider and one the provider asked to have sent again,
 /// after the wait it asked for (`send_with_retry`); a call that failed in a
@@ -3287,7 +3674,7 @@ impl CallModel {
 /// by a later pass (`explain::Tally::retry`).
 async fn explain_one<C, F>(complete: C, model: &CallModel, job: &explain::Job) -> CallOutcome
 where
-    C: Fn(String) -> F,
+    C: Fn(String, u32) -> F,
     F: std::future::Future<Output = Result<String, CallError>>,
 {
     // Refused for its size earlier this session: it would be refused again.
@@ -3297,7 +3684,7 @@ where
             detail: tr!("rejected as too long earlier in this session").into(),
         });
     }
-    let error = match complete(job.prompt.clone()).await {
+    let error = match complete(job.prompt.clone(), explain_reply_tokens(job)).await {
         Ok(summary) => return Ok(summary),
         Err(error) => error,
     };
@@ -3376,7 +3763,7 @@ pub(crate) async fn explain_pass<C, F>(
     complete: C,
 ) -> ExplainOutcome
 where
-    C: Fn(String) -> F + Clone,
+    C: Fn(String, u32) -> F + Clone,
     F: std::future::Future<Output = Result<String, CallError>>,
 {
     use iced::futures::{SinkExt, StreamExt};
@@ -3630,12 +4017,18 @@ pub(crate) async fn explain_stream(
     use iced::futures::SinkExt;
 
     let model = CallModel::of(&cfg);
-    let complete = move |prompt: String| {
+    let complete = move |prompt: String, room: u32| {
         let ai = ai.clone();
         let cfg = cfg.clone();
         async move {
-            ai.complete_typed(cfg, crate::app::usage::EXPLAIN, EXPLAIN_SYSTEM, prompt, 400)
-                .await
+            ai.complete_typed(
+                cfg,
+                crate::app::usage::EXPLAIN,
+                EXPLAIN_SYSTEM,
+                prompt,
+                room,
+            )
+            .await
         }
     };
     let outcome = match gathered {
@@ -4177,6 +4570,32 @@ mod tests {
         assert_eq!(short("main::$_0::operator()() const"), "operator()");
     }
 
+    /// An answer has room for its explanation, and for a reason for each
+    /// call its prompt asks one for: none more where it asks for none.
+    #[test]
+    fn an_explanation_has_room_for_its_reasons() {
+        use super::{
+            EXPLAIN_SYSTEM, EXPLAIN_TOKENS, EXPLAIN_TOKENS_PER_CALL, explain_reply_tokens,
+        };
+        use crate::explain;
+        use std::path::PathBuf;
+        let job = |callees: usize| explain::Job {
+            group: 0,
+            prompt: String::new(),
+            hash: 0,
+            inputs: 0,
+            callees: (0..callees)
+                .map(|i| (PathBuf::from("/p/a.rs"), format!("f{i}"), 0))
+                .collect(),
+        };
+        assert_eq!(explain_reply_tokens(&job(0)), EXPLAIN_TOKENS);
+        assert_eq!(
+            explain_reply_tokens(&job(40)),
+            EXPLAIN_TOKENS + 40 * EXPLAIN_TOKENS_PER_CALL
+        );
+        assert!(EXPLAIN_SYSTEM.contains("`CALLS:`"));
+    }
+
     use super::*;
     use crate::app::tests::test_dir;
 
@@ -4473,6 +4892,7 @@ mod tests {
                 ordinal: helper.2,
             },
             explain::Cached {
+                calls: Vec::new(),
                 summary: "returns one".into(),
                 prompt_hash: 1,
                 detail: None,
@@ -4605,7 +5025,7 @@ mod pass_tests {
     ) -> (ExplainOutcome, usize) {
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = calls.clone();
-        let complete = move |prompt: String| {
+        let complete = move |prompt: String, _room: u32| {
             counter.fetch_add(1, Ordering::SeqCst);
             let reply = reply.clone();
             async move { reply(&prompt) }

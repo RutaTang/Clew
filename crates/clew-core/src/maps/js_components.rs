@@ -758,7 +758,7 @@ pub(super) fn map(corpus: &Corpus) -> Option<ProjectMap> {
 /// that tell it from the others: `Card · web` and `Card · admin` for
 /// `apps/web/src/components/card.tsx` and `apps/admin/src/components/card.tsx`,
 /// `Page · posts` and `Page · users`.
-pub(super) fn labels(found: &[(&str, &str)]) -> Vec<String> {
+pub(in crate::maps) fn labels(found: &[(&str, &str)]) -> Vec<String> {
     let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, (name, _)) in found.iter().enumerate() {
         groups.entry(name).or_default().push(i);

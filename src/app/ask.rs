@@ -694,7 +694,9 @@ impl App {
         // would flood the context with loosely-related neighbours.
         {
             let node_file = |n: &explain::Node| match n {
-                explain::Node::Function { file, .. } => file.clone(),
+                explain::Node::Function { file, .. } | explain::Node::Type { file, .. } => {
+                    file.clone()
+                }
                 explain::Node::File(p) | explain::Node::Folder(p) => p.clone(),
             };
             let mut have: HashSet<PathBuf> = sources.iter().map(|(n, _)| node_file(n)).collect();
@@ -1776,7 +1778,9 @@ impl App {
                     rel: self.rel_of(p),
                     summary: summary_of(node),
                 }),
-                explain::Node::Folder(_) => None,
+                // A type's summary is the Type Graph's: nothing retrieves
+                // one as a source.
+                explain::Node::Folder(_) | explain::Node::Type { .. } => None,
             })
             .collect()
     }

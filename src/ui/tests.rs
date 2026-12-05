@@ -207,6 +207,7 @@ fn panels_coming_and_going_never_reset_the_code_scroll() {
         app.proj.explain.cache.insert(
             crate::explain::Node::File(abs),
             crate::explain::Cached {
+                calls: Vec::new(),
                 summary: "Reads lines. More detail here.".into(),
                 prompt_hash: crate::incremental::content_hash(b"test"),
                 detail: None,
@@ -1422,15 +1423,15 @@ fn indexing_and_explain_progress_say_what_is_happening_once() {
     };
     let mut app = reader_app();
     app.proj.indexing = true;
-    assert!(imports_say(&app, "Indexing the project…"));
-    assert!(!imports_say(&app, "No imports found"));
+    assert!(imports_say(&app, "Indexing The Project…"));
+    assert!(!imports_say(&app, "No Imports Found"));
     app.proj.indexing = false;
     // The index is in; the import job that resolves it has not landed.
     app.proj.import_work.running = true;
-    assert!(imports_say(&app, "Resolving imports…"));
-    assert!(!imports_say(&app, "No imports found"));
+    assert!(imports_say(&app, "Resolving Imports…"));
+    assert!(!imports_say(&app, "No Imports Found"));
     app.proj.import_work.running = false;
-    assert!(imports_say(&app, "No imports found in this project."));
+    assert!(imports_say(&app, "No Imports Found"));
 
     // A refresh chip would show here (a key, something explained) — but not
     // while the pass it would start is running.
@@ -1438,6 +1439,7 @@ fn indexing_and_explain_progress_say_what_is_happening_once() {
     app.proj.explain.cache.insert(
         crate::explain::Node::File(PathBuf::from("/nonexistent/clew-ui-test/src/lib.rs")),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "s".into(),
             prompt_hash: 1,
             detail: None,
@@ -1458,7 +1460,7 @@ fn indexing_and_explain_progress_say_what_is_happening_once() {
         );
         // A click asks first: the Explain sheet, with what it would cost,
         // not a pass of every function not yet explained.
-        let sent = click(sim_of(&app), "↻ No changes to explain");
+        let sent = click(sim_of(&app), "No changes to explain");
         assert!(
             sent.iter().any(|m| matches!(
                 m,
@@ -1513,13 +1515,13 @@ fn an_empty_call_graph_says_what_is_happening() {
     };
     let mut app = reader_app();
     app.proj.indexing = true;
-    assert!(calls_say(&app, "Indexing the project…"));
-    assert!(!calls_say(&app, "No functions found"));
+    assert!(calls_say(&app, "Indexing The Project…"));
+    assert!(!calls_say(&app, "No Functions Found"));
     app.proj.project_calls.building = true;
-    assert!(calls_say(&app, "Building call graph…"));
+    assert!(calls_say(&app, "Building The Call Graph…"));
     app.proj.project_calls.building = false;
     app.proj.indexing = false;
-    assert!(calls_say(&app, "No functions found in this project."));
+    assert!(calls_say(&app, "No Functions Found"));
 }
 
 /// A17 / E2-9: the tutorial's spotlight regions start under what is DRAWN
@@ -1766,13 +1768,11 @@ fn the_files_view_marks_what_changed() {
         (u.center_y() - new.center_y()).abs() < 2.0,
         "on new.rs's row"
     );
-    let src = row_of(&mut sim, "src");
-    let dot = text_at(&mut sim, |t| t == "●", 0).expect("the folder holding them");
-    assert!((dot.center_y() - src.center_y()).abs() < 2.0);
-    assert!(
-        text_at(&mut sim, |t| t == "●", 1).is_none(),
-        "the top holds no change"
-    );
+    // The folder holding them is marked by a drawn dot, which says how
+    // many it holds in its tip: what it counts is asked of the tree.
+    let tree = &app.proj.project.as_ref().unwrap().tree;
+    let (_, src) = &tree.dirs[0];
+    assert_eq!(super::sidebar::changed_inside(&app, "src", src), 2);
 }
 
 /// The Files view's tree takes the keyboard as a field does: a press on it
@@ -3667,14 +3667,14 @@ fn an_empty_file_says_so_and_offers_nothing_to_explain() {
         }
         n
     };
-    assert_eq!(count(&app, "This file is empty"), 0);
+    assert_eq!(count(&app, "This File Is Empty"), 0);
     // The file's card, with its Explain (the header's is its glyph).
     assert_eq!(count(&app, "file"), 1, "a file's card");
     assert_eq!(count(&app, "Explain"), 1);
     if let Some(v) = app.proj.panes[0].as_mut() {
         v.source = std::sync::Arc::new(String::new());
     }
-    assert_eq!(count(&app, "This file is empty"), 1);
+    assert_eq!(count(&app, "This File Is Empty"), 1);
     assert_eq!(count(&app, "file"), 0, "no card");
     assert_eq!(count(&app, "Explain"), 0, "the card's gone");
 }
@@ -3896,22 +3896,39 @@ fn finder_rows_stay_aligned_with_their_results() {
     );
 }
 
-/// The overview opens on the project's architecture, under a heading as
-/// its written sections' are — no ⓘ beside it — and, once written, its
-/// sections in order: what it does, why it exists (and where that was
-/// read), how it works (and its main flow), and its walkthroughs, each
-/// with the button that walks it.
+/// An overview not written yet says so as every empty page does, with the
+/// way to write it: the page under its header was blank.
 #[test]
-fn the_overview_opens_on_the_architecture() {
+fn an_overview_not_written_says_so_and_writes_it() {
     let mut app = overview_app();
     app.proj.overview.content = None;
     let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "Architecture"));
+    assert!(shows(&mut sim, "No Overview Yet"));
+    drop(sim);
+    let sent = click(sim_of(&app), "Generate overview");
     assert!(
-        !shows(&mut sim, "Each box is"),
-        "no explanation behind an ⓘ"
+        sent.iter()
+            .any(|m| matches!(m, Message::Overview(crate::OverviewMsg::Generate))),
+        "{sent:?}"
     );
-    assert!(!shows(&mut sim, "What it does"), "nothing written yet");
+    // Being written: that, not the button.
+    app.proj.overview.generating = true;
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "Generating Overview…"));
+    assert!(!shows(&mut sim, "No Overview Yet"));
+}
+
+/// The overview is its prose — the architecture has a page of its own —
+/// and, once written, its sections in order: what it does, why it exists
+/// (and where that was read), how it works (and its main flow). Its
+/// walkthroughs are the Walkthroughs tab's, not repeated on the page.
+#[test]
+fn the_overview_says_its_sections_in_order() {
+    let mut app = overview_app();
+    app.proj.overview.content = None;
+    let mut sim = sim_of(&app);
+    assert!(!shows(&mut sim, "What It Does"), "nothing written yet");
+    assert!(!shows(&mut sim, "100%"), "no diagram on the overview");
     drop(sim);
     let step = |symbol: &str, file: &str| crate::walkthrough::Step {
         title: format!("{symbol} runs."),
@@ -3963,35 +3980,152 @@ fn the_overview_opens_on_the_architecture() {
             .unwrap_or_else(|| panic!("{words:?} is not on screen"))
             .y
     };
-    let order: Vec<f32> = [
-        "Architecture",
-        "What it does",
-        "Why it exists",
-        "How it works",
-        "Walkthroughs",
-    ]
-    .iter()
-    .map(|h| y_of(h))
-    .collect();
+    let order: Vec<f32> = ["What It Does", "Why It Exists", "How It Works"]
+        .iter()
+        .map(|h| y_of(h))
+        .collect();
     assert!(order.windows(2).all(|w| w[0] < w[1]), "in order: {order:?}");
     assert!(shows(&mut sim, "README.md"), "where the why was read");
-    assert!(shows(&mut sim, "serve  →  route"), "the main flow");
-    // Its title plain: no line of its kind or count, no badge.
-    assert!(shows(&mut sim, "A request"));
-    assert!(!shows(&mut sim, "Main walkthrough · 3 stops"));
-    assert!(shows(
-        &mut sim,
-        "One request, both ways it can be answered."
-    ));
-    drop(sim);
-    let sent = click(sim_of(&app), "Walk through");
+    assert!(shows(&mut sim, "Main Flow"), "the main flow, named");
+    assert!(shows(&mut sim, "route"), "its names");
+    assert!(!shows(&mut sim, "Walkthroughs"), "no walkthroughs section");
+    assert!(!shows(&mut sim, "A request"));
+    assert!(!shows(&mut sim, "Walk through"));
+}
+
+/// The overview's lines run the page's width, as its header does, on the
+/// page's left edge under its headings: in a wide window its main flow,
+/// longer than a README's line, is one line.
+#[test]
+fn the_overviews_lines_run_the_pages_width() {
+    let mut app = overview_app();
+    let names = [
+        "Server::try_serve",
+        "Acceptor::accept",
+        "Service::handle",
+        "Router::detect",
+        "Handler::handle",
+        "Writer::write",
+        "Response::into_hyper",
+        "Response::finish",
+        "Server::shutdown",
+    ];
+    app.proj.overview.content = Some(std::sync::Arc::new(crate::overview::Overview {
+        what: "A thing.".into(),
+        how: "It serves.".into(),
+        flow: names.iter().map(|n| n.to_string()).collect(),
+        ..Default::default()
+    }));
+    let size = Size::new(2400.0, 900.0);
+    app.window_width = size.width;
+    app.window_height = size.height;
+    let mut sim = sim_sized(&app, size);
+    let mut at = |words: &str| {
+        let w = words.to_string();
+        text_at(&mut sim, move |t| t == w, 0)
+            .unwrap_or_else(|| panic!("{words:?} is not on screen"))
+    };
+    let heading = at("How It Works");
+    let label = at("Main Flow");
+    let first = at(names[0]);
+    let last = at(names[names.len() - 1]);
     assert!(
-        sent.iter().any(|m| matches!(
-            m,
-            Message::Overview(crate::OverviewMsg::StartWalk(scope)) if scope == crate::overview::MAIN_SCOPE
-        )),
-        "{sent:?}"
+        last.x + last.width > heading.x + super::document::MEASURE,
+        "{last:?} held to a README's {} from {heading:?}",
+        super::document::MEASURE
     );
+    assert!(
+        (last.y - first.y).abs() < 4.0,
+        "one line: {first:?} {last:?}"
+    );
+    assert!(
+        label.x - heading.x < 16.0,
+        "under its heading, on the page's edge: {label:?} {heading:?}"
+    );
+}
+
+/// The main flow says what it is, and each name the symbol index finds
+/// defined in one place opens it there — found once the index is built,
+/// if the overview was read before it; a name it does not find is not a
+/// link.
+#[test]
+fn the_main_flow_opens_where_its_names_are_defined() {
+    let mut app = overview_app();
+    app.proj.overview.content = Some(std::sync::Arc::new(crate::overview::Overview {
+        what: "A thing.".into(),
+        how: "It serves.".into(),
+        flow: vec!["Server::serve".into(), "route".into()],
+        ..Default::default()
+    }));
+    let links = |app: &App| -> Vec<(String, Message)> {
+        super::heard::gather_of(|| super::overview_home(app))
+            .into_iter()
+            .filter(|t| t.title == "Server::serve" || t.title == "route")
+            .map(|t| (t.title, t.message))
+            .collect()
+    };
+    app.sync_overview_flow();
+    assert!(links(&app).is_empty(), "nothing indexed, nothing linked");
+
+    let main = PathBuf::from("/nonexistent/clew-ui-test/app/main.rs");
+    let symbol = |name: &str, owner: Option<&str>, line: usize| crate::index::SymbolEntry {
+        owner: owner.map(str::to_string),
+        name: name.into(),
+        kind: "function".into(),
+        rel: "app/main.rs".into(),
+        abs: main.clone(),
+        line,
+        is_test: false,
+        entry: None,
+    };
+    app.proj.symbol_index_by_file.insert(
+        main.clone(),
+        Arc::new(vec![symbol("serve", Some("Server"), 12)]),
+    );
+    app.proj.symbol_index_rev += 1;
+    app.sync_overview_flow();
+    let links = links(&app);
+    assert!(
+        matches!(
+            links.as_slice(),
+            [(name, Message::Editor(EditorMsg::OpenRel { rel, line: Some(12) }))]
+                if name == "Server::serve" && rel == "app/main.rs"
+        ),
+        "{links:?}"
+    );
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "Main Flow"));
+    assert!(
+        shows(&mut sim, "route"),
+        "a name not found, said all the same"
+    );
+}
+
+/// A list in the overview's prose is set as a README's: each marker on its
+/// item's first line, in the prose's own leading, the items a step apart;
+/// a nested list's marker a ring.
+#[test]
+fn the_overviews_lists_are_set_as_a_readmes() {
+    let mut app = overview_app();
+    let _ = app.install_overview(crate::overview::Overview {
+        what: "A thing.".into(),
+        how: "It serves.\n\n- `Handler`: one trait.\n- `Depot`: a store.\n  - nested".into(),
+        ..Default::default()
+    });
+    let mut sim = sim_of(&app);
+    let dot = |sim: &mut Sim<'_>, nth| text_at(sim, |t| t == "•", nth).expect("a dot");
+    let (first, second) = (dot(&mut sim, 0), dot(&mut sim, 1));
+    let line = super::explain_view::answer_line_px();
+    assert!(
+        (first.height - line).abs() < 0.5,
+        "the dot in the prose's leading, {line}: {first:?}"
+    );
+    assert!(
+        (second.y - first.y - (line + super::document::LIST_SPACING)).abs() < 0.5,
+        "a line and a step apart: {first:?} {second:?}"
+    );
+    let ring = text_at(&mut sim, |t| t == "◦", 0).expect("a nested list's ring");
+    assert!(ring.x > second.x + 8.0, "nested, further in: {ring:?}");
 }
 
 /// The overview of a small project: `app` over `core`, each opening its
@@ -4032,113 +4166,6 @@ fn overview_app() -> App {
     app
 }
 
-/// The architecture says how far it is zoomed, over its end; beside it,
-/// out and in step through the zooms, the zoom itself goes back to the
-/// diagram's own size and the last fits all of it in — each faint and
-/// doing nothing where it would change nothing. Over the overview, the
-/// zoom keys zoom the diagram, not the code's letters.
-#[test]
-fn the_architecture_zooms_from_its_buttons_and_the_zoom_keys() {
-    let mut app = overview_app();
-    // What a click `dx` from the zoom's middle asks the diagram's zoom to be.
-    let zoomed_to = |app: &App, dx: f32| -> Option<f32> {
-        let mut sim = sim_of(app);
-        let percent = text_at(
-            &mut sim,
-            |t| t.ends_with('%') && t.starts_with(|c: char| c.is_ascii_digit()),
-            0,
-        )
-        .expect("the zoom over the diagram");
-        sim.point_at(Point::new(percent.center_x() + dx, percent.center_y()));
-        let _ = sim.simulate(iced_test::simulator::click());
-        sent_by(sim).into_iter().find_map(|m| match m {
-            Message::Overview(crate::OverviewMsg::ArchZoom { zoom, about: None }) => Some(zoom),
-            _ => None,
-        })
-    };
-    // The buttons: out, the zoom, in, fit — 24 wide, 2 apart, the zoom 48.
-    let (out, in_, fit) = (-38.0, 38.0, 64.0);
-    assert!(shows(&mut sim_of(&app), "100%"));
-    assert_eq!(zoomed_to(&app, in_), Some(1.1));
-    assert_eq!(zoomed_to(&app, out), Some(0.9));
-    assert_eq!(zoomed_to(&app, 0.0), None, "at its own size already");
-    assert_eq!(zoomed_to(&app, fit), None, "shown whole already");
-    app.proj.overview.arch_zoom.zoom = 2.0;
-    assert!(shows(&mut sim_of(&app), "200%"));
-    assert_eq!(zoomed_to(&app, 0.0), Some(1.0));
-    assert_eq!(
-        zoomed_to(&app, fit),
-        Some(1.0),
-        "no larger than its own size"
-    );
-    app.proj.overview.arch_zoom.zoom = crate::ui::ARCH_MAX_ZOOM;
-    assert_eq!(zoomed_to(&app, in_), None, "zoomed in all the way");
-    // The keys, over the overview: the diagram's zoom.
-    let font = app.font_size;
-    app.proj.overview.arch_zoom.zoom = 1.0;
-    let _ = app.run_command_action(crate::keymap::Action::ZoomIn);
-    assert_eq!(app.proj.overview.arch_zoom.zoom, 1.1);
-    let _ = app.run_command_action(crate::keymap::Action::ZoomOut);
-    let _ = app.run_command_action(crate::keymap::Action::ZoomOut);
-    assert_eq!(app.proj.overview.arch_zoom.zoom, 0.9);
-    let _ = app.run_command_action(crate::keymap::Action::ZoomReset);
-    assert_eq!(app.proj.overview.arch_zoom.zoom, 1.0);
-    assert_eq!(app.font_size, font, "the code's letters are as they were");
-    // The overview put away: the code's letters again.
-    app.proj.overview.showing = false;
-    let _ = app.run_command_action(crate::keymap::Action::ZoomIn);
-    assert_eq!(app.proj.overview.arch_zoom.zoom, 1.0);
-    assert!(app.font_size > font);
-}
-
-/// A click on a card of the architecture opens where it starts — on its
-/// release, so a press that becomes a drag opens nothing.
-#[test]
-fn a_click_on_an_architecture_card_opens_it() {
-    let app = overview_app();
-    let mut sim = sim_of(&app);
-    let title = text_at(&mut sim, |t| t == "Architecture", 0).expect("the title");
-    let card = text_at(&mut sim, |t| t == "app", 0);
-    assert!(
-        card.is_none(),
-        "the diagram's words are drawn, not laid out"
-    );
-    // The first card: past the rows' names, under the legend, in the
-    // diagram's room inside its frame.
-    let percent = text_at(&mut sim, |t| t == "100%", 0).expect("the zoom");
-    let at = Point::new(
-        title.x + 1.0 + 14.0 + 130.0 + 40.0,
-        percent.y + percent.height + 8.0 + 1.0 + 14.0 + 26.0 + 30.0,
-    );
-    let mut sim = sim_of(&app);
-    sim.point_at(at);
-    let _ = sim.simulate([
-        Event::Mouse(iced::mouse::Event::CursorMoved { position: at }),
-        Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
-    ]);
-    let pressed: Vec<Message> = sent_by(sim);
-    assert!(
-        !pressed
-            .iter()
-            .any(|m| matches!(m, Message::Editor(EditorMsg::OpenRel { .. }))),
-        "not on the press"
-    );
-    let mut sim = sim_of(&app);
-    sim.point_at(at);
-    let _ = sim.simulate([
-        Event::Mouse(iced::mouse::Event::CursorMoved { position: at }),
-        Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
-        Event::Mouse(iced::mouse::Event::ButtonReleased(
-            iced::mouse::Button::Left,
-        )),
-    ]);
-    let opened = sent_by(sim).into_iter().find_map(|m| match m {
-        Message::Editor(EditorMsg::OpenRel { rel, .. }) => Some(rel),
-        _ => None,
-    });
-    assert_eq!(opened.as_deref(), Some("app/main.rs"));
-}
-
 /// E2-12: the chrome geometry the tutorial's spotlight places its holes with
 /// is checked against the DRAWN chrome — a click at each computed strip
 /// tool's centre reaches that tool's own action, one at the chat field's
@@ -4159,9 +4186,12 @@ fn the_chrome_geometry_matches_what_is_drawn() {
         end_line: 1,
     }];
     let app = app;
-    let expected: [(StripTool, Sends); 15] = [
+    let expected: [(StripTool, Sends); 16] = [
         (StripTool::Overview, |m| {
             matches!(m, Message::Overview(crate::OverviewMsg::Show))
+        }),
+        (StripTool::Architecture, |m| {
+            matches!(m, Message::Arch(crate::ArchMsg::Show))
         }),
         (StripTool::Stats, |m| {
             matches!(m, Message::Overview(crate::OverviewMsg::ShowStats))
@@ -4333,6 +4363,7 @@ fn the_spotlight_frames_the_regions_the_view_draws() {
     app.proj.explain.cache.insert(
         crate::explain::Node::File(abs),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "Spotlight heading. More here.".into(),
             prompt_hash: crate::incremental::content_hash(b"test"),
             detail: None,
@@ -4341,7 +4372,7 @@ fn the_spotlight_frames_the_regions_the_view_draws() {
     );
     // Nothing explained under the caret: the margin says how to get a note.
     app.proj.explain.view = None;
-    let margin_hint = |t: &str| t.contains("Move the cursor into a function");
+    let margin_hint = |t: &str| t.contains("Move The Cursor Into A Function");
     let mut sim = sim_of(&app);
     let hint = text_at(&mut sim, margin_hint, 0).expect("the margin is drawn");
     let margin = region_rect(&app, Anchor::RightTop).expect("a margin hole");
@@ -4392,7 +4423,7 @@ fn the_spotlight_frames_the_regions_the_view_draws() {
         hide(&mut hidden);
         let mut sim = sim_of(&hidden);
         assert!(
-            !shows(&mut sim, "Move the cursor into a function"),
+            !shows(&mut sim, "Move The Cursor Into A Function"),
             "{why}: the view hides the panel"
         );
         assert!(
@@ -5018,6 +5049,14 @@ fn the_weak_spots_page_lists_each_spot_with_why() {
         "no paragraph saying what the page is"
     );
     drop(sim);
+    // A list cut at the most the page shows says it is the worst of more,
+    // not all there are.
+    app.proj.weak.more = true;
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "The 3 weakest spots in 12 files checked"));
+    assert!(!shows(&mut sim, "3 spots in 12 files checked"));
+    drop(sim);
+    app.proj.weak.more = false;
     let sent = click(sim_of(&app), "load");
     assert!(
         sent.iter()
@@ -5105,7 +5144,7 @@ fn the_notes_count_and_circles_sit_on_their_lines() {
         end_line: 4,
     }];
     let view = || sim_elem(super::sidebar::notes_tab(&app));
-    let label = text_at(&mut view(), |t| t == "In this file", 0).expect("the section");
+    let label = text_at(&mut view(), |t| t == "IN THIS FILE", 0).expect("the section");
     let count = text_at(&mut view(), |t| t == "0/1 understood", 0).expect("its count");
     assert!(
         (label.center_y() - count.center_y()).abs() < 1.0,
@@ -5244,15 +5283,19 @@ fn the_sidebar_views_start_on_its_lines() {
         })
         .expect("a field")
     };
-    for (view, x) in [
-        ("search", first_field_x(super::sidebar::search_tab(&app))),
-        ("meaning", first_field_x(super::semantic_tab(&app))),
-    ] {
-        assert!(
-            (x - super::sidebar::SIDE_PAD).abs() < 0.5,
-            "{view}'s field at {x}"
-        );
-    }
+    // Each field is a well at the line for boxes, as the Files filter's
+    // is, its words set in from it by the well's own padding: the same in
+    // every view.
+    let search = first_field_x(super::sidebar::search_tab(&app));
+    let meaning = first_field_x(super::semantic_tab(&app));
+    assert!(
+        (search - meaning).abs() < 0.5,
+        "search's at {search}, meaning's at {meaning}"
+    );
+    assert!(
+        search > super::sidebar::SIDE_PAD && search < super::sidebar::SIDE_PAD + 16.0,
+        "search's words at {search}, in a well at the line"
+    );
 }
 
 /// A run's tab holds its ×: pressed just past the ×, it is still the tab —
@@ -5351,7 +5394,7 @@ fn the_panel_has_a_tab_for_each_run() {
     let mut app = reader_app();
     app.show_bottom = true;
     assert!(shows(&mut sim_of(&app), "Nothing is running"));
-    let sent = click(sim_of(&app), "Start Debugging");
+    let sent = click(sim_of(&app), "Debug");
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::Debug(DebugMsg::Start))),
@@ -5418,12 +5461,12 @@ fn the_panel_has_a_tab_for_each_run() {
 fn behind_the_first_open_sheet_the_files_view_says_it_is_opening() {
     let mut app = blank_app();
     let mut sim = sim_elem(super::sidebar::files_tab(&app));
-    assert!(shows(&mut sim, "No folder open"));
+    assert!(shows(&mut sim, "No Folder Open"));
     drop(sim);
     app.pending_consent = Some(std::path::PathBuf::from("/somewhere/teashop"));
     let mut sim = sim_elem(super::sidebar::files_tab(&app));
     assert!(shows(&mut sim, "Opening teashop…"));
-    assert!(!shows(&mut sim, "No folder open"));
+    assert!(!shows(&mut sim, "No Folder Open"));
 }
 
 /// L15: a hover peek near the code's foot opens above the point, not over
@@ -5623,28 +5666,29 @@ fn the_walkthrough_player_stops_at_its_ends_and_closes() {
         scope: "t".into(),
         steps: (1..=n).map(step).collect(),
     };
-    let sent = |app: &App, n: usize, label: &str| {
+    // Its ‹, › and × are drawn icons named by their tips: what it offers is
+    // read off the controls it draws (one at an end offers nothing).
+    let offers = |app: &App, n: usize| {
         let tour = tour(n);
-        click(
-            sim_elem(super::sidebar::walk_narration(app, &tour, 320.0, 240.0)),
-            label,
-        )
+        let (targets, _) = crate::ui::heard::gather_all_of(|| {
+            super::sidebar::walk_narration(app, &tour, 320.0, 240.0)
+        });
+        targets.into_iter().map(|t| t.message).collect::<Vec<_>>()
     };
     let stepped = |m: &Message, by: i32| matches!(m, Message::Walk(WalkMsg::Step(d)) if *d == by);
     app.proj.walk.step = 0;
-    assert!(!sent(&app, 1, "‹").iter().any(|m| stepped(m, -1)));
-    assert!(!sent(&app, 1, "›").iter().any(|m| stepped(m, 1)));
-    assert!(sent(&app, 2, "›").iter().any(|m| stepped(m, 1)));
+    assert!(!offers(&app, 1).iter().any(|m| stepped(m, -1)));
+    assert!(!offers(&app, 1).iter().any(|m| stepped(m, 1)));
+    assert!(offers(&app, 2).iter().any(|m| stepped(m, 1)));
     app.proj.walk.step = 1;
-    assert!(sent(&app, 2, "‹").iter().any(|m| stepped(m, -1)));
-    assert!(!sent(&app, 2, "›").iter().any(|m| stepped(m, 1)));
-    let tour = tour(1);
-    let closed = click_right_of(
-        || sim_elem(super::sidebar::walk_narration(&app, &tour, 320.0, 240.0)),
-        "›",
-        |m| matches!(m, Message::Walk(WalkMsg::Back)),
+    assert!(offers(&app, 2).iter().any(|m| stepped(m, -1)));
+    assert!(!offers(&app, 2).iter().any(|m| stepped(m, 1)));
+    assert!(
+        offers(&app, 1)
+            .iter()
+            .any(|m| matches!(m, Message::Walk(WalkMsg::Back))),
+        "the × puts the tour away"
     );
-    assert!(!closed.is_empty(), "the × after › puts the tour away");
 }
 
 /// L12: with no condition typed, the dialog's button says what it does —
@@ -5692,7 +5736,7 @@ fn a_dimmed_fake_run_says_why_where_the_pointer_rests() {
         let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
             position: at,
         })]);
-        (shows(&mut sim, "Fake Run…"), shows(&mut sim, why))
+        (shows(&mut sim, "Fake Run"), shows(&mut sim, why))
     };
     assert_eq!(
         hovered(&app, off),
@@ -5807,7 +5851,7 @@ fn the_app_menu_draws_off_what_needs_a_project_or_a_file() {
     for action in [Action::ZoomIn, Action::CommandPalette, Action::Tutorial] {
         assert!(super::menu_action_able(&app, action), "{action:?}");
     }
-    let sent = click(sim_elem(super::app_menu(&app)), "Start Debugging");
+    let sent = click(sim_elem(super::app_menu(&app)), "Debug");
     assert!(sent.is_empty(), "{sent:?}");
     // M3: the strip's (and the ⋯ menu's) Explain All with it — it stood
     // lit, and pressed, did nothing.
@@ -5839,7 +5883,7 @@ fn the_app_menu_draws_off_what_needs_a_project_or_a_file() {
     };
     assert!(rested_on(
         super::app_menu(&app),
-        "Start Debugging",
+        "Debug",
         "Open a folder first"
     ));
     let mut app = reader_app();
@@ -5862,11 +5906,11 @@ fn the_app_menu_draws_off_what_needs_a_project_or_a_file() {
     app.proj.panes[0].as_mut().unwrap().caret = Some((9, 0));
     let why = "Put the cursor in a function, class or struct to fake-run it";
     assert_eq!(super::menu_action_why(&app, Action::FakeRun), Some(why));
-    assert!(rested_on(super::app_menu(&app), "Fake Run…", why));
-    assert!(rested_on(super::run_menu(&app), "Fake Run…", why));
+    assert!(rested_on(super::app_menu(&app), "Fake Run", why));
+    assert!(rested_on(super::run_menu(&app), "Fake Run", why));
     // In a function: no words, in either.
     app.proj.panes[0].as_mut().unwrap().caret = Some((3, 2));
-    assert!(!rested_on(super::run_menu(&app), "Fake Run…", why));
+    assert!(!rested_on(super::run_menu(&app), "Fake Run", why));
 }
 
 /// In a window too short for the four ways to run, they fold into the bug,
@@ -5904,10 +5948,10 @@ fn in_a_short_window_the_bug_opens_a_menu_of_the_four_runs() {
     );
     let mut sim = sim_sized(&app, short);
     for (label, action) in [
-        ("Run Without Debugging", Action::Run),
-        ("Start Debugging", Action::StartDebug),
-        ("Fake Run…", Action::FakeRun),
-        ("Fake Debug…", Action::FakeDebug),
+        ("Run", Action::Run),
+        ("Debug", Action::StartDebug),
+        ("Fake Run", Action::FakeRun),
+        ("Fake Debug", Action::FakeDebug),
     ] {
         let wanted = label.to_string();
         let row = text_at(&mut sim, move |t| t == wanted, 0)
@@ -5922,7 +5966,7 @@ fn in_a_short_window_the_bug_opens_a_menu_of_the_four_runs() {
         );
     }
     drop(sim);
-    let sent = click(sim_sized(&app, short), "Run Without Debugging");
+    let sent = click(sim_sized(&app, short), "Run");
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::Debug(DebugMsg::Run))),
@@ -5933,7 +5977,7 @@ fn in_a_short_window_the_bug_opens_a_menu_of_the_four_runs() {
     }
     assert!(!app.show_run_menu, "picked, it goes");
     let _ = app.update(Message::Window(WindowMsg::ToggleRunMenu));
-    let sent = click(sim_sized(&app, short), "Fake Debug…");
+    let sent = click(sim_sized(&app, short), "Fake Debug");
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::Fake(crate::FakeMsg::AtCaret { debug: true }))),
@@ -7050,6 +7094,7 @@ fn the_setup_sheet_says_what_each_choice_takes() {
                 builds: true,
             }],
             calls: Some(3617),
+            left: None,
         }),
     });
     fn sheet<'a>(
@@ -7158,6 +7203,7 @@ fn the_setup_sheets_apply_answers_no_question() {
             builds: false,
         }],
         calls: Some(40),
+        left: None,
     });
     assert_eq!(apply(&app), [(None, false)]);
     // Explain All on a folder with no code: held, saying so — not that
@@ -7169,6 +7215,7 @@ fn the_setup_sheets_apply_answers_no_question() {
     explain.census = Some(Census {
         servers: Vec::new(),
         calls: Some(0),
+        left: None,
     });
     let mut no_code = reader_app();
     no_code.setup = Some(explain);
@@ -7184,6 +7231,7 @@ fn the_setup_sheets_apply_answers_no_question() {
     app.setup.as_mut().unwrap().census = Some(Census {
         servers: Vec::new(),
         calls: Some(40),
+        left: None,
     });
     assert_eq!(
         apply(&app),
@@ -7267,6 +7315,7 @@ fn the_setup_sheet_holds_still_while_it_looks() {
             builds: false,
         }],
         calls: Some(40),
+        left: None,
     });
     let mut sim = sim_elem(sheet(&app, &root));
     assert!(shows(&mut sim, "rust-analyzer: download"));
@@ -7296,6 +7345,7 @@ fn the_setup_sheet_holds_still_while_it_looks() {
             },
         ],
         calls: Some(40),
+        left: None,
     };
     let one = app.setup.as_mut().unwrap().census.replace(two);
     let lines = {
@@ -7325,6 +7375,7 @@ fn the_setup_sheet_holds_still_while_it_looks() {
     app.setup.as_mut().unwrap().census = Some(Census {
         servers: Vec::new(),
         calls: Some(40),
+        left: None,
     });
     app.setup.as_mut().unwrap().servers = false;
     let mut sim = sim_elem(sheet(&app, &root));
@@ -9594,7 +9645,7 @@ fn a_cut_variable_is_whole_in_its_tip() {
     session.scopes = vec![crate::app::model::DebugScope {
         name: "Locals".into(),
         vars: vec![crate::dap::Variable {
-            name: "subtotal".into(),
+            name: "total".into(),
             value: value.into(),
             type_name: None,
             variables_reference: 0,
@@ -9617,7 +9668,7 @@ fn a_cut_variable_is_whole_in_its_tip() {
         position: at,
     })]);
     assert!(
-        shows(&mut sim, &format!("subtotal = {value}")),
+        shows(&mut sim, &format!("total = {value}")),
         "cut, and whole nowhere"
     );
 }
@@ -9709,18 +9760,20 @@ fn call_item(name: &str) -> crate::lsp::client::CallItem {
     }
 }
 
-/// The empty call-hierarchy view says how to fill it: the tab alone gave no
-/// way in, the menu item that does lives on the code's right-click menu.
+/// The empty call-hierarchy view says there is none yet, in its title
+/// alone: no sentence under it, as under no empty view's title.
 #[test]
-fn the_empty_call_hierarchy_says_how_to_fill_it() {
+fn the_empty_call_hierarchy_says_so_in_its_title_alone() {
     let app = reader_app();
     assert!(app.proj.call_graph.is_none());
     let mut sim = sim_elem(super::calls_tab(&app));
-    assert!(shows(&mut sim, "choose Call Hierarchy"));
-    // Value flow says how to fill it too.
+    assert!(shows(&mut sim, "No Call Hierarchy Yet"));
+    assert!(text_at(&mut sim, |t| t.contains("Right-click"), 0).is_none());
+    // Value flow likewise.
     assert!(app.proj.flow.is_none());
     let mut sim = sim_elem(super::panels::flow_tab(&app));
-    assert!(shows(&mut sim, "choose Trace Value"));
+    assert!(shows(&mut sim, "No Value Trace Yet"));
+    assert!(text_at(&mut sim, |t| t.contains("Right-click"), 0).is_none());
 }
 
 /// A language server's list in the Search sidebar is a list of its own:
@@ -10473,6 +10526,7 @@ fn the_explain_children_follow_the_cache_generation() {
     let mut app = reader_app();
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let cached = |s: &str| crate::explain::Cached {
+        calls: Vec::new(),
         summary: s.into(),
         prompt_hash: crate::incremental::content_hash(s.as_bytes()),
         detail: None,
@@ -10514,6 +10568,7 @@ fn an_unchecked_summary_is_marked_where_it_is_shown() {
     let mut app = reader_app();
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let unchecked = crate::explain::Cached {
+        calls: Vec::new(),
         summary: "Kept from before. More.".into(),
         prompt_hash: 1,
         detail: None,
@@ -10551,6 +10606,7 @@ fn the_file_banner_shows_the_note_from_any_page_of_the_margin() {
     app.explain_cache_mut().insert(
         explain_file(&root, "src/lib.rs"),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "Reads every line. More.".into(),
             prompt_hash: 1,
             detail: None,
@@ -10597,6 +10653,7 @@ fn an_unchecked_summary_is_marked_in_the_outline_and_the_call_flow() {
         ordinal: 0,
     };
     let unchecked = crate::explain::Cached {
+        calls: Vec::new(),
         summary: "Kept from before. More.".into(),
         prompt_hash: 1,
         detail: None,
@@ -10791,6 +10848,8 @@ fn the_maps_header_says_its_views_in_words() {
     let header = |app: &App| {
         super::graph::graph_modal_frame(
             "Call Graph",
+            None,
+            None,
             true,
             false,
             app.graph_3d,
@@ -10798,7 +10857,7 @@ fn the_maps_header_says_its_views_in_words() {
             false,
             None,
             None,
-            None,
+            super::PickShown::Row(None),
             WINDOW,
             iced::widget::space().into(),
         )
@@ -10843,7 +10902,7 @@ fn the_margin_history_lists_the_files_commits() {
 
     app.proj.margin_history = Some((abs.clone(), Some(Ok(vec![]))));
     let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "No commit has touched this file yet."));
+    assert!(shows(&mut sim, "No Commit Has Touched This File Yet"));
     drop(sim);
 
     let commit = |sha: &str, subject: &str| crate::git::HistCommit {
@@ -11655,24 +11714,22 @@ fn a_project_graphs_words_are_translated() {
     });
 }
 
-/// The Maps overlay's list: the map's counts and its line on how to read
-/// it, its nodes by kind with their detail and their arrows, each opening
-/// where it is defined; nothing yet says so, a failed read says why; the
-/// picker names each map with its size; a node defined nowhere opens
-/// nothing from the graph.
+/// The Maps overlay's list: the map's counts, and no line on how to read
+/// it; its nodes by kind, a row each, with how each is linked at its
+/// row's end and nothing under it; nothing yet says so, a failed read
+/// says why; the picker names each map; a node defined nowhere is picked
+/// from the graph, and opens nothing.
 #[test]
 fn the_maps_overlay_lists_a_maps_nodes_by_kind() {
     let mut app = reader_app();
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let mut sim = sim_elem(super::project_maps_body(&app));
-    assert!(shows(&mut sim, "No graphs for this project."));
+    assert!(shows(&mut sim, "No Graphs For This Project"));
     drop(sim);
     app.proj.maps_error = Some("the host refused".into());
     let mut sim = sim_elem(super::project_maps_body(&app));
-    assert!(shows(
-        &mut sim,
-        "Couldn't read the project's graphs: the host refused"
-    ));
+    assert!(shows(&mut sim, "Couldn't Read The Project's Graphs"));
+    assert!(shows(&mut sim, "the host refused"));
     drop(sim);
     app.proj.maps_error = None;
     let node =
@@ -11714,20 +11771,44 @@ fn the_maps_overlay_lists_a_maps_nodes_by_kind() {
             edges: Vec::new(),
         },
     ]);
+    // How many nodes and arrows, the chips beside the title say: which
+    // graph it is, the picker beside them does.
+    let maps = crate::Overlay::ProjectMaps;
+    assert_eq!(
+        super::listed(&app, maps),
+        Some(vec!["2 nodes".to_string(), "1 arrow".to_string()])
+    );
     let mut sim = sim_elem(super::project_maps_body(&app));
-    assert!(shows(&mut sim, "Database schema, 2 nodes, 1 arrow"));
-    // Said as a sentence, its first letter a capital (L15): the
-    // extractors write it lower case.
-    assert!(shows(&mut sim, "An arrow is a foreign key"));
+    assert!(!shows(&mut sim, "Database schema, 2 nodes, 1 arrow"));
+    // Its line on how to read it is not over the list, in either case.
+    assert!(
+        text_at(
+            &mut sim,
+            |t| t.to_lowercase().contains("an arrow is a foreign key"),
+            0
+        )
+        .is_none(),
+        "a sentence over the list"
+    );
     assert!(shows(&mut sim, "TABLE"));
     assert!(shows(&mut sim, "db/schema.sql:7"));
-    assert!(shows(&mut sim, "user_id int → users"));
-    // What the arrow says, then where it goes (L4).
+    // A row a node: its detail was a block of lines under it, a page of
+    // them for a graph of any size. It is in the node's panel on the map.
+    assert!(
+        text_at(&mut sim, |t| t.contains("id int"), 0).is_none(),
+        "a node's detail under its row"
+    );
+    // At its row's end what the arrow says, then where it goes (L4); and
+    // of the table it leads to, how many lead to it.
     assert!(shows(&mut sim, "user_id → users"));
+    assert!(shows(&mut sim, "linked from 1"));
     drop(sim);
     app.proj.maps_selected = Some("routes".into());
+    assert_eq!(
+        super::listed(&app, maps),
+        Some(vec!["1 node".to_string(), "0 arrows".to_string()])
+    );
     let mut sim = sim_elem(super::project_maps_body(&app));
-    assert!(shows(&mut sim, "Routes, 1 node, 0 arrows"));
     assert!(shows(&mut sim, "GET /users"));
     drop(sim);
     assert!(super::map_picker(&app).is_some());
@@ -11789,6 +11870,12 @@ fn the_maps_overlay_lists_a_maps_nodes_by_kind() {
     let canvas =
         super::GraphCanvas::new(&layout, 1, crate::Overlay::ProjectMaps, true, true, false);
     assert!(canvas.open_message(0).is_none());
+    // It is picked all the same: what it is linked with is what there is
+    // to read of it.
+    assert!(matches!(
+        canvas.pick_message(0),
+        Some(Message::Graph(GraphMsg::Picked(Some(pick)))) if pick.open.is_none()
+    ));
 }
 
 /// The type map's list: the counts, the most referenced types, the base
@@ -11801,7 +11888,7 @@ fn the_type_map_lists_the_most_referenced_and_base_types() {
     // An index built, and no types in it.
     app.proj.docs.generation = 1;
     let mut sim = sim_elem(super::project_types_body(&app));
-    assert!(shows(&mut sim, "No types found in this project."));
+    assert!(shows(&mut sim, "No Types Found"));
     drop(sim);
     let item = |name: &str, kind: &str, line: usize, signature: &str, refs: &[&str]| {
         clew_protocol::DocItem {
@@ -11841,15 +11928,27 @@ fn the_type_map_lists_the_most_referenced_and_base_types() {
     app.proj.type_graph = std::sync::Arc::new(crate::typegraph::TypeGraph::build(
         &root, &files, &structure,
     ));
+    // How many of each: the chips beside the title, not a line of the
+    // list.
+    let types = crate::Overlay::ProjectTypes;
+    assert_eq!(
+        super::listed(&app, types).expect("types listed"),
+        ["4 types", "4 relations", "1 inheritance link"]
+    );
     let mut sim = sim_elem(super::project_types_body(&app));
-    assert!(shows(&mut sim, "4 types, 4 relations, 1 inheritance link"));
-    assert!(shows(&mut sim, "MOST REFERENCED (USED BY THE MOST TYPES)"));
+    assert!(!shows(&mut sim, "4 types, 4 relations, 1 inheritance link"));
+    // Each ranking headed in plain words, as the Import Graph's are: a
+    // heading said its ranking twice, once in brackets.
+    assert!(shows(&mut sim, "MOST USED"));
     assert!(shows(&mut sim, "Customer"));
-    assert!(shows(&mut sim, "2 ←"), "Customer is named twice");
-    assert!(shows(&mut sim, "BASE TYPES (MOST SUBTYPES)"));
+    // In words, as its panel heads them: "2 ←" and "→ 2" were arrows to
+    // a number.
+    assert!(shows(&mut sim, "used by 2"), "Customer is named twice");
+    assert!(shows(&mut sim, "BASE TYPES"));
     assert!(shows(&mut sim, "1 subtype"));
-    assert!(shows(&mut sim, "MOST DEPENDENCIES (USES THE MOST TYPES)"));
-    assert!(shows(&mut sim, "→ 2"), "Order names two");
+    assert!(shows(&mut sim, "USES THE MOST"));
+    assert!(!shows(&mut sim, "("), "no heading in brackets");
+    assert!(shows(&mut sim, "uses 2"), "Order names two");
     drop(sim);
     // None inherits: the count says none — in French too, where nought takes
     // the singular.
@@ -11861,12 +11960,10 @@ fn the_type_map_lists_the_most_referenced_and_base_types() {
             &Default::default(),
         )),
     );
-    let mut sim = sim_elem(super::project_types_body(&app));
-    assert!(shows(&mut sim, ", 0 inheritance links"));
-    drop(sim);
+    let links = |app: &App| super::listed(app, types).expect("types listed").pop();
+    assert_eq!(links(&app).as_deref(), Some("0 inheritance links"));
     crate::i18n::with_lang(crate::i18n::Lang::Fr, || {
-        let mut sim = sim_elem(super::project_types_body(&app));
-        assert!(shows(&mut sim, ", 0 lien d’héritage"));
+        assert_eq!(links(&app).as_deref(), Some("0 lien d’héritage"));
     });
     app.proj.type_graph = structured;
     // A node of the type map opens its definition at its line.
@@ -12338,7 +12435,6 @@ fn the_call_graphs_title_keeps_one_room_beside_it() {
     assert_eq!(super::graph::graph_extra_w(&app, calls), idle, "refining");
     app.proj.project_calls.refine_progress = None;
     app.proj.project_calls.precise = true;
-    assert!(app.precise_label().is_some());
     assert_eq!(super::graph::graph_extra_w(&app, calls), idle, "refined");
 }
 
@@ -12493,7 +12589,7 @@ fn the_flow_tab_lists_occurrences_under_their_roles() {
     let mut app = reader_app();
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let mut sim = sim_elem(super::flow_tab(&app));
-    assert!(shows(&mut sim, "No value trace yet"));
+    assert!(shows(&mut sim, "No Value Trace Yet"));
     drop(sim);
     let node = |role: Role, detail: &str, line: usize, text: &str| FlowNode {
         symbol: "total".into(),
@@ -12761,9 +12857,13 @@ fn rows_send_the_identity_of_what_they_show() {
     app.show_left_sidebar = true;
     let mut sim = sim_of(&app);
     let row = text_at(&mut sim, |t| t == "fn b()", 0).expect("the bookmark rows are on screen");
-    // The ✕ is the row's last control, at the sidebar's right edge (an SVG
-    // glyph, so it is found by position rather than by text).
-    let close = Point::new(app.sidebar_width - 14.0, row.center_y());
+    // The ✕ is the row's last control, in from the sidebar's right edge as
+    // its rows are (an SVG glyph, so it is found by position rather than
+    // by text).
+    let close = Point::new(
+        app.sidebar_width - super::sidebar::SIDE_PAD - super::chrome::REMOVE_SIDE / 2.0,
+        row.center_y(),
+    );
     sim.point_at(close);
     let _ = sim.simulate(iced_test::simulator::click());
     let sent: Vec<Message> = sent_by(sim).into_iter().collect();
@@ -12782,7 +12882,7 @@ fn rows_send_the_identity_of_what_they_show() {
     };
     app.proj.ask_pins = vec![pin.clone()];
     app.ask_view = crate::AskView::Compact;
-    let sent = click(sim_of(&app), "📎 src/lib.rs:4");
+    let sent = click(sim_of(&app), "src/lib.rs:4");
     assert!(
         matches!(sent.as_slice(), [Message::Ask(AskMsg::PinGoto(k))] if *k == pin.key()),
         "{sent:?}"
@@ -13160,7 +13260,8 @@ fn a_notebook_shows_its_cells_and_folds_its_outputs() {
         let mut sim = sim_of(&app);
         assert!(shows(&mut sim, "2 cells, 1 with output, python"));
         assert!(shows(&mut sim, "In [3]"), "the code cell's execution badge");
-        assert!(shows(&mut sim, "▸ output (1)"), "outputs start folded");
+        // Folded: its chevron is drawn, its words are the count alone.
+        assert!(shows(&mut sim, "output (1)"), "outputs start folded");
         assert!(shows(&mut sim, "Expand all outputs"));
     }
     // The markdown cell is prose (iced's markdown widget, whose text the
@@ -13181,7 +13282,7 @@ fn a_notebook_shows_its_cells_and_folds_its_outputs() {
         let _ = app.update(msg);
     }
     let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "▾ output (1)"), "the output unfolded");
+    assert!(shows(&mut sim, "output (1)"), "the output unfolded");
     assert!(shows(&mut sim, "Collapse all outputs"));
 }
 
@@ -13314,6 +13415,7 @@ fn the_glossary_page_lists_terms_by_kind() {
     app.explain_cache_mut().insert(
         crate::explain::Node::File(root.join("src/net.rs")),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "Talks to the server.".into(),
             prompt_hash: 1,
             detail: None,
@@ -13323,6 +13425,7 @@ fn the_glossary_page_lists_terms_by_kind() {
     app.explain_cache_mut().insert(
         crate::explain::Node::Folder(root.join("src/wire")),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "The wire format.".into(),
             prompt_hash: 1,
             detail: None,
@@ -13405,7 +13508,7 @@ fn the_glossary_page_lists_terms_by_kind() {
     app.proj.docs.generation += 1;
     app.explain_cache_mut().clear();
     let _ = app.update(Message::Glossary(GlossaryMsg::Open));
-    assert!(on_page(&app, "No terms found"));
+    assert!(on_page(&app, "No Terms Found"));
     assert!(!on_page(&app, "Rebuild"));
     let sent = click(sim_of(&app), "Scan again");
     assert!(
@@ -13444,6 +13547,7 @@ fn a_long_glossary_section_does_not_hide_the_next() {
     app.explain_cache_mut().insert(
         crate::explain::Node::File(root.join("src/net.rs")),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "Talks to the server.".into(),
             prompt_hash: 1,
             detail: None,
@@ -14300,6 +14404,7 @@ fn a_margin_note_sits_level_with_its_function() {
             ordinal: 0,
         },
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "Makes the point at zero.".into(),
             prompt_hash: crate::incremental::content_hash(b"t"),
             detail: None,
@@ -14402,6 +14507,7 @@ fn a_plain_note_ends_in_an_ellipsis_and_keeps_its_head_whole() {
             ordinal: 0,
         },
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: summary.trim().to_string(),
             prompt_hash: crate::incremental::content_hash(b"t"),
             detail: None,
@@ -14607,6 +14713,7 @@ fn a_diff_in_the_codes_place_leaves_the_margin_its_raised_note_alone() {
     app.proj.explain.cache.insert(
         node("other"),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "Does the other thing.".into(),
             prompt_hash: crate::incremental::content_hash(b"t"),
             detail: None,
@@ -14705,6 +14812,7 @@ fn the_explanation_in_blocks_has_the_margin_to_be_read_in() {
     app.proj.explain.cache.insert(
         node.clone(),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "Makes the point at zero.".into(),
             prompt_hash: crate::incremental::content_hash(b"t"),
             detail: Some(
@@ -14768,6 +14876,7 @@ fn the_raised_card_holds_a_long_explanation_whole() {
         app.proj.explain.cache.insert(
             node.clone(),
             crate::explain::Cached {
+                calls: Vec::new(),
                 summary: summary.into(),
                 prompt_hash: crate::incremental::content_hash(b"t"),
                 detail: None,
@@ -14940,10 +15049,16 @@ fn the_files_filter_lights_its_edge_while_it_has_the_keyboard() {
 #[test]
 fn a_commit_day_reads_as_month_and_day() {
     let now = 1_793_793_600; // 2026-11-04T12:00Z
-    assert_eq!(super::short_date(now, now), "Nov 4");
-    assert_eq!(super::short_date(1_767_225_600, now), "Jan 1"); // 2026-01-01
-    assert_eq!(super::short_date(1_709_251_199, now), "Feb 29, 2024");
-    assert_eq!(super::short_date(946_598_400, now), "Dec 31, 1999");
+    assert_eq!(super::short_date(now, now), "Nov\u{a0}4");
+    assert_eq!(super::short_date(1_767_225_600, now), "Jan\u{a0}1"); // 2026-01-01
+    assert_eq!(
+        super::short_date(1_709_251_199, now),
+        "Feb\u{a0}29,\u{a0}2024"
+    );
+    assert_eq!(
+        super::short_date(946_598_400, now),
+        "Dec\u{a0}31,\u{a0}1999"
+    );
 }
 
 /// The note on what the caret is in says when its function last changed,
@@ -14993,7 +15108,7 @@ fn the_raised_note_says_when_its_function_changed() {
             blame(946_598_400, false),
         ],
     );
-    assert!(shows(&mut sim_of(&app), "Feb 29, 2024"));
+    assert!(shows(&mut sim_of(&app), "Feb\u{a0}29,\u{a0}2024"));
     // A line of it edited since: its commits still date it — "Uncommitted"
     // read as if it were new.
     set(
@@ -15006,7 +15121,7 @@ fn the_raised_note_says_when_its_function_changed() {
             blame(946_598_400, false),
         ],
     );
-    assert!(shows(&mut sim_of(&app), "Feb 29, 2024"));
+    assert!(shows(&mut sim_of(&app), "Feb\u{a0}29,\u{a0}2024"));
     // None of it committed yet: said so.
     set(
         &mut app,
@@ -15156,7 +15271,7 @@ fn the_right_panels_empty_sections_are_centered_notes() {
     let mut sim = sim_of(&app);
     let hint = text_at(
         &mut sim,
-        |t| t.contains("Move the cursor into a function"),
+        |t| t.contains("Move The Cursor Into A Function"),
         0,
     )
     .expect("the explain hint");
@@ -15887,7 +16002,7 @@ fn the_tour_sheet_says_what_it_waits_for_on_its_steps() {
         )
     };
     app.llm_available = false;
-    assert!(says(&app, "Add an API Key…"));
+    assert!(says(&app, "Add an API key…"));
     assert!(!says(&app, "The tour needs"));
     app.llm_available = true;
     app.model_check.result = ConnectionTest::Untried;
@@ -16733,6 +16848,7 @@ fn blocks_are_the_view_menus_not_the_notes() {
     app.proj.explain.cache.insert(
         node.clone(),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "Makes the point at zero.".into(),
             prompt_hash: crate::incremental::content_hash(b"t"),
             detail: Some("**Block 1.** Builds the point.".into()),
@@ -17067,6 +17183,7 @@ fn what_is_missing_to_make_embeddings_is_shown() {
     app.explain_cache_mut().insert(
         explain_file(&root, "src/lib.rs"),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "Sums the cart.".into(),
             prompt_hash: 1,
             detail: None,
@@ -17119,12 +17236,16 @@ fn what_is_missing_to_make_embeddings_is_shown() {
 }
 
 /// The Stats page reads cleanly: the project's files counted beside its
-/// code files (the status bar counts the first); a language past the
-/// colours' series greyed as the rest, not a colour another one has; a
-/// sliver of a share as under a tenth, not 0.00%; a long language name cut,
-/// not wrapped; and room under the last row clear of the Ask pill.
+/// code files (the status bar counts the first); the languages past the
+/// colours' series one grey row of their sums, as their stretch of the bar
+/// is, listed when it is opened; a sliver of a share as under a tenth, not
+/// 0.00%; a long language name cut, not wrapped; and room under the last
+/// row clear of the Ask pill.
 #[test]
 fn the_stats_page_reads_cleanly() {
+    // Measured in the app's own fonts: in another's, narrower, the long
+    // name fitted, and this passed only after a test that loaded them.
+    crate::fonts::load();
     let mut app = reader_app();
     let files: Vec<crate::fs_scan::FileEntry> = (0..120)
         .map(|i| crate::fs_scan::FileEntry {
@@ -17180,19 +17301,41 @@ fn the_stats_page_reads_cleanly() {
     app.proj.stats.showing = true;
     app.ask_view = crate::AskView::Hidden;
     listening(&mut app);
-    let view = || iced_test::Simulator::with_size(Default::default(), size, super::pane_area(&app));
-    let mut sim = view();
+    fn view_of(app: &crate::App, size: Size) -> Sim<'_> {
+        iced_test::Simulator::with_size(Default::default(), size, super::pane_area(app))
+    }
+    let mut sim = view_of(&app, size);
     assert!(shows(&mut sim, "120"), "the project's files");
     assert!(shows(&mut sim, "87"), "its code files");
+    // Lang7, Lang8 and the long one: folded, until opened.
+    assert!(shows(&mut sim, "3 more"));
+    assert!(!shows(&mut sim, "Visual Basic"), "folded");
+    drop(sim);
+    let sent = click(view_of(&app, size), "3 more");
+    assert!(
+        sent.iter()
+            .any(|m| matches!(m, Message::Overview(crate::OverviewMsg::ToggleAllLanguages))),
+        "{sent:?}"
+    );
+    for m in sent {
+        let _ = app.update(m);
+    }
+    let mut sim = view_of(&app, size);
     assert!(!shows(&mut sim, "0.00%"));
     assert!(shows(&mut sim, "<0.1%"), "a sliver said as one");
+    assert!(shows(&mut sim, "Visual Basic"), "listed once opened");
+    drop(sim);
+    // On a page too narrow for it, the long name is cut, on its one line.
+    let mut sim = view_of(&app, Size::new(560.0, 600.0));
     let long = text_at(&mut sim, |t| t.starts_with("Visual Basic"), 0).expect("the long name");
     let short = text_at(&mut sim, |t| t == "Lang0", 0).expect("a short one");
     assert!(long.height <= short.height + 0.5, "on one line: {long:?}");
     assert!(shows(&mut sim, "…"), "cut, and said so");
     drop(sim);
+    // Folded again, the largest files start on the page before any scroll.
+    app.proj.stats.all_langs = false;
     // Scrolled to its end: the last row stands clear of the pill's place.
-    let mut sim = view();
+    let mut sim = view_of(&app, size);
     sim.point_at(Point::new(size.width / 2.0, size.height / 2.0));
     let _ = sim.simulate([Event::Mouse(mouse::Event::WheelScrolled {
         delta: mouse::ScrollDelta::Pixels {
@@ -17208,7 +17351,7 @@ fn the_stats_page_reads_cleanly() {
     );
     drop(sim);
     // At rest too: a row on its way to the end was under it.
-    let mut sim = view();
+    let mut sim = view_of(&app, size);
     let lowest = (0..30)
         .filter_map(|i| {
             let name = format!("src/file{i:02}.rs");
@@ -17221,6 +17364,236 @@ fn the_stats_page_reads_cleanly() {
     assert!(
         lowest <= pill_top,
         "a row at {lowest} under the pill from {pill_top}"
+    );
+}
+
+/// The Statistics page sets data and configuration apart from the code,
+/// under their own heading and out of the shares; says the files it left
+/// out; marks each of the largest files with its language's square, not a
+/// column saying the language down every row; and its tables, one under
+/// another, span the page at any width: names from its left edge, each
+/// column's entries from its heading's left edge, the data's columns and
+/// the largest files' lines under the languages'.
+#[test]
+fn the_stats_page_sets_data_apart_and_spans_its_width() {
+    crate::fonts::load();
+    let mut app = reader_app();
+    let lang = |name: &str, code: usize| crate::stats::LangStat {
+        name: name.into(),
+        files: 1,
+        code,
+        comments: 0,
+        blanks: 0,
+    };
+    app.proj.stats.report = Some(crate::stats::StatsReport {
+        totals: clew_protocol::Totals {
+            files: 2,
+            code: 1000,
+            ..Default::default()
+        },
+        langs: vec![lang("Rust", 900), lang("Python", 100)],
+        data: vec![lang("JSON", 5000)],
+        top_files: vec![clew_protocol::FileStat {
+            rel: "src/main.rs".into(),
+            lang: "Rust".into(),
+            code: 900,
+            lines: 950,
+        }],
+        skipped: 2,
+    });
+    app.proj.stats.showing = true;
+    fn view_of(app: &crate::App, size: Size) -> Sim<'_> {
+        iced_test::Simulator::with_size(Default::default(), size, super::pane_area(app))
+    }
+    let count = |sim: &mut Sim<'_>, words: &str| {
+        let mut n = 0;
+        while text_at(sim, |t| t == words, n).is_some() {
+            n += 1;
+        }
+        n
+    };
+    let mut sim = view_of(&app, Size::new(1800.0, 800.0));
+    assert!(shows(&mut sim, "Data and Config"));
+    assert!(shows(&mut sim, "JSON"));
+    assert!(shows(
+        &mut sim,
+        "2 files were too large or unreadable to count"
+    ));
+    assert!(shows(&mut sim, "Languages"));
+    // Shares of the code alone: Rust's and Python's, JSON's lines in none.
+    assert!(shows(&mut sim, "90.0%") && shows(&mut sim, "10.0%"));
+    let mut shares = 0;
+    while text_at(&mut sim, |t| t.ends_with('%'), shares).is_some() {
+        shares += 1;
+    }
+    assert_eq!(shares, 2, "a share for each language, none for JSON");
+    // Rust named once, in its row: not again beside its largest file.
+    assert_eq!(count(&mut sim, "Rust"), 1);
+    drop(sim);
+    for width in [1800.0, 1100.0, 560.0] {
+        let mut sim = view_of(&app, Size::new(width, 800.0));
+        let at = |sim: &mut Sim<'_>, words: &str, nth: usize| {
+            text_at(sim, |t| t == words, nth).unwrap_or_else(|| panic!("{words} at {width}"))
+        };
+        let title = at(&mut sim, "Code Statistics", 0);
+        let by_lang = at(&mut sim, "By Language", 0);
+        let largest = at(&mut sim, "Largest Files", 0);
+        assert!(
+            largest.y > by_lang.y && (largest.x - by_lang.x).abs() < 0.5,
+            "one under the other at {width}: {by_lang:?} {largest:?}"
+        );
+        // The last column starts in the page's last quarter and ends
+        // within it: as far from its right edge as its title is from its
+        // left, or further.
+        let edge = width - title.x;
+        let right = |r: Rectangle| r.x + r.width;
+        let share = at(&mut sim, "Percentage", 0);
+        let lines = at(&mut sim, "Lines", 0);
+        assert!(
+            share.x > title.x + 0.75 * (edge - title.x) && right(share) <= edge + 0.5,
+            "the last column by the page's right edge {edge} at {width}: {share:?}"
+        );
+        // A column's entries start where its heading does, a count as a
+        // name: none stands at its column's right.
+        // ("Code" names a headline number first, then each table's column.)
+        for (head, nth, entry) in [
+            ("Percentage", 0, "90.0%"),
+            ("Percentage", 0, "10.0%"),
+            ("Code", 1, "900"),
+            ("Code", 2, "5,000"),
+            ("Lines", 0, "950"),
+        ] {
+            let (head_at, entry_at) = (at(&mut sim, head, nth), at(&mut sim, entry, 0));
+            assert!(
+                (head_at.x - entry_at.x).abs() < 0.5,
+                "{entry} under the start of {head} at {width}: {head_at:?} {entry_at:?}"
+            );
+        }
+        // The largest files' lines under the tables' last column.
+        assert!(
+            (lines.x - share.x).abs() < 0.5,
+            "one column at {width}: {share:?} {lines:?}"
+        );
+        // Names from its left edge, past their squares' room.
+        let rust = at(&mut sim, "Rust", 0);
+        let file = at(&mut sim, "src/main.rs", 0);
+        assert!(
+            (rust.x - file.x).abs() < 0.5 && rust.x > title.x && rust.x < title.x + 24.0,
+            "names on one edge at {width}: {rust:?} {file:?} {title:?}"
+        );
+        // The data's counts under the languages'.
+        let code_heads = (at(&mut sim, "Code", 1), at(&mut sim, "Code", 2));
+        assert!(
+            (code_heads.0.x - code_heads.1.x).abs() < 0.5,
+            "one column at {width}: {code_heads:?}"
+        );
+    }
+}
+
+/// On a page too narrow for its tables' columns at their ease — the
+/// smallest window's — the Statistics page keeps every column on it, in
+/// its order and clear of the next: the counts' parts give their room back and the gaps close, so the
+/// last heading is whole before the page's edge (it was cut there, and a
+/// right-set share lost its "%"). The headline numbers that do not fit go
+/// under the first: the languages' count ran off the page.
+#[test]
+fn the_stats_page_keeps_its_columns_on_a_narrow_page() {
+    crate::fonts::load();
+    let mut app = reader_app();
+    let lang = |name: &str, counts: [usize; 4]| crate::stats::LangStat {
+        name: name.into(),
+        files: counts[0],
+        code: counts[1],
+        comments: counts[2],
+        blanks: counts[3],
+    };
+    app.proj.stats.report = Some(crate::stats::StatsReport {
+        totals: clew_protocol::Totals {
+            files: 554,
+            code: 493_104,
+            comments: 27_708,
+            ..Default::default()
+        },
+        langs: vec![
+            lang("Rust", [486, 480_737, 25_868, 23_916]),
+            lang("WebGPU Shader Language", [11, 519, 19, 107]),
+        ],
+        data: vec![lang("JSON", [15, 100_545, 0, 0])],
+        top_files: vec![clew_protocol::FileStat {
+            rel: "crates/clew-core/src/projectcalls.rs".into(),
+            lang: "Rust".into(),
+            code: 30_000,
+            lines: 32_489,
+        }],
+        skipped: 0,
+    });
+    app.proj.stats.showing = true;
+    fn view_of(app: &crate::App, width: f32) -> Sim<'_> {
+        iced_test::Simulator::with_size(
+            Default::default(),
+            Size::new(width, 800.0),
+            super::pane_area(app),
+        )
+    }
+    // The last heading as wide as it is with all the room it wants.
+    let whole = text_at(&mut view_of(&app, 1400.0), |t| t == "Percentage", 0)
+        .expect("the heading on a wide page")
+        .width;
+    // The page's width in the smallest window the app opens (760 wide),
+    // beside the sidebar.
+    let width = 452.0;
+    let mut sim = view_of(&app, width);
+    let mut at = |words: &str, nth: usize| {
+        text_at(&mut sim, |t| t == words, nth).unwrap_or_else(|| panic!("{words} #{nth}"))
+    };
+    let right = |r: Rectangle| r.x + r.width;
+    let title = at("Code Statistics", 0);
+    let edge = width - title.x + 0.5;
+    // The columns' names in their order, each clear of the next, the last
+    // whole on the page. ("Files", "Code" and "Comments" name a headline
+    // number first.)
+    let heads = [
+        at("Language", 0),
+        at("Files", 1),
+        at("Code", 1),
+        at("Comments", 1),
+        at("Blanks", 0),
+        at("Percentage", 0),
+    ];
+    for pair in heads.windows(2) {
+        assert!(right(pair[0]) < pair[1].x, "one after another: {pair:?}");
+    }
+    assert!(right(heads[5]) <= edge, "{:?} within {edge}", heads[5]);
+    assert!(
+        heads[5].width >= whole - 0.5,
+        "whole, {whole} wide: {:?}",
+        heads[5]
+    );
+    // Their longest entries too.
+    let entries = [
+        at("486", 0),
+        at("480,737", 0),
+        at("25,868", 0),
+        at("23,916", 0),
+        at("97.5%", 0),
+    ];
+    for pair in entries.windows(2) {
+        assert!(right(pair[0]) < pair[1].x, "one after another: {pair:?}");
+    }
+    assert!(right(entries[4]) <= edge, "{:?} within {edge}", entries[4]);
+    for (head, entry) in heads[1..].iter().zip(entries) {
+        assert!((head.x - entry.x).abs() < 0.5, "{entry:?} under {head:?}");
+    }
+    let (lines, most) = (at("Lines", 0), at("32,489", 0));
+    assert!(
+        (lines.x - most.x).abs() < 0.5 && right(most) <= edge,
+        "{lines:?} {most:?} within {edge}"
+    );
+    // The headline numbers: the last under the first, on the page.
+    let (first, last) = (at("Files", 0), at("Languages", 0));
+    assert!(
+        last.y > first.y && right(last) <= edge,
+        "wrapped onto the page: {first:?} {last:?}"
     );
 }
 
@@ -17615,6 +17988,7 @@ fn an_unexplained_note_offers_explain_all() {
     app.proj.explain.cache.insert(
         node.clone(),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "The file's note.".into(),
             prompt_hash: 1,
             detail: None,
@@ -17630,12 +18004,12 @@ fn an_unexplained_note_offers_explain_all() {
 }
 
 /// The Overview is written, and its architecture read again, from one icon
-/// beside its close button, which opens a menu of what to regenerate and the
-/// language to write it in. No card where its words will be: a boxed note
-/// with a sparkle under the diagram read as an ad.
+/// beside its close button, which opens a menu of the language to write it
+/// in and the button that does — no parts to tick: it writes all of it. No
+/// card where its words will be: a boxed note with a sparkle under the
+/// diagram read as an ad.
 #[test]
 fn the_overview_regenerates_from_its_menu() {
-    use crate::app::state::RegenPart;
     let mut app = reader_app();
     app.llm_available = false;
     // Nothing written: no card under the diagram; the icon opens the menu.
@@ -17653,31 +18027,16 @@ fn the_overview_regenerates_from_its_menu() {
             .any(|m| matches!(m, Message::Overview(crate::OverviewMsg::RegenMenu(true)))),
         "{sent:?}"
     );
-    // Open: each part, ticked; the language; the button.
+    // Open: the language and the button, and no parts to tick.
     app.proj.overview.regen.open = true;
     let mut sim = sim_elem(super::overview_home(&app));
-    for part in [
-        "Architecture",
-        "Summary",
-        "Walkthroughs",
-        "Language",
-        "English",
-        "Regenerate",
-    ] {
+    for part in ["Language", "English", "Regenerate"] {
         assert!(shows(&mut sim, part), "{part} is not in the menu");
     }
+    for part in ["Summary", "Walkthroughs"] {
+        assert!(!shows(&mut sim, part), "{part} is ticked in the menu");
+    }
     drop(sim);
-    let sent = click(sim_elem(super::overview_home(&app)), "Summary");
-    assert!(
-        matches!(
-            sent.as_slice(),
-            [Message::Overview(crate::OverviewMsg::RegenPart(
-                RegenPart::Summary,
-                false
-            ))]
-        ),
-        "{sent:?}"
-    );
     let sent = click(sim_elem(super::overview_home(&app)), "Regenerate");
     assert!(
         matches!(
@@ -17686,23 +18045,13 @@ fn the_overview_regenerates_from_its_menu() {
         ),
         "{sent:?}"
     );
-    // Nothing ticked, nothing to do.
-    for part in [
-        RegenPart::Architecture,
-        RegenPart::Summary,
-        RegenPart::Walkthroughs,
-    ] {
-        app.proj.overview.regen.set(part, false);
-    }
-    let sent = click(sim_elem(super::overview_home(&app)), "Regenerate");
-    assert!(sent.is_empty(), "{sent:?}");
     // Writing it: a plain line where it will be, the menu shut.
     app.proj.overview.generating = true;
     let mut sim = sim_elem(super::overview_home(&app));
     assert!(shows(&mut sim, "Overview"));
-    assert!(shows(&mut sim, "Generating overview…"));
+    assert!(shows(&mut sim, "Generating Overview…"));
     assert!(
-        !shows(&mut sim, "Walkthroughs"),
+        !shows(&mut sim, "Language"),
         "the menu is shut while it writes"
     );
     drop(sim);
@@ -17724,8 +18073,8 @@ fn the_overview_regenerates_from_its_menu() {
         ..Default::default()
     }));
     let mut sim = sim_elem(super::overview_home(&app));
-    assert!(shows(&mut sim, "What it does"));
-    assert!(!shows(&mut sim, "Why it exists"));
+    assert!(shows(&mut sim, "What It Does"));
+    assert!(!shows(&mut sim, "Why It Exists"));
     assert!(!shows(&mut sim, "Generating overview"));
     drop(sim);
     let sent = click_right_of(
@@ -17738,20 +18087,135 @@ fn the_overview_regenerates_from_its_menu() {
 
 /// An empty type map says why: an API index never built — and, without
 /// Clew's server, that it cannot be — is no project without types. It
-/// said "No types found" of a project of a thousand.
+/// said "No types found" of a project of a thousand. Its map says what its
+/// list does: it said "Nothing to show." over an index its server never
+/// built.
 #[test]
 fn an_empty_type_map_says_why() {
     let mut app = reader_app();
+    app.proj.overlay = Some(crate::Overlay::ProjectTypes);
     assert_eq!(app.proj.docs.generation, 0);
-    {
-        let mut sim = sim_elem(super::project_types_body(&app));
-        assert!(shows(&mut sim, "isn't running"));
-        assert!(!shows(&mut sim, "No types found"));
-    }
+    // What the list says, and what the map does.
+    let says = |app: &App, words: &str| {
+        let listed = shows(&mut sim_elem(super::project_types_body(app)), words);
+        let mapped = shows(&mut sim_elem(super::graph_map_view(app)), words);
+        assert_eq!(listed, mapped, "the list and the map differ on {words:?}");
+        listed
+    };
+    assert!(says(&app, "The Server Isn't Running"));
+    assert!(!says(&app, "No Types Found"));
+    assert!(!says(&app, "Nothing To Show"));
+    // Asked for, and not here yet.
+    app.proj.link.pending_docs = Some(7);
+    assert!(says(&app, "Building The API Index…"));
+    app.proj.link.pending_docs = None;
     // Built, and empty: then there are none.
     app.proj.docs.generation = 1;
-    let mut sim = sim_elem(super::project_types_body(&app));
-    assert!(shows(&mut sim, "No types found in this project."));
+    assert!(says(&app, "No Types Found"));
+    assert!(!says(&app, "The Server Isn't Running"));
+}
+
+/// A graph page with nothing to draw or list says so in the middle of the
+/// page, under the page's icon, in a title's capitals and with no full
+/// stop: a line of dim words stood in its top left corner, a sentence. Its
+/// map and its list alike, and a search that finds nothing.
+#[test]
+fn a_graph_page_with_nothing_says_so_in_its_middle() {
+    use crate::Overlay;
+    crate::fonts::load();
+    let page = Size::new(1000.0, 600.0);
+    // The one text of the page, where it is.
+    let middle_of = |elem: Element<'_, Message>, title: &str| {
+        crate::app::tests::isolated_data_dir();
+        let mut sim = iced_test::Simulator::with_size(Default::default(), page, elem);
+        let wanted = title.to_string();
+        let at = text_at(&mut sim, move |t| t == wanted, 0)
+            .unwrap_or_else(|| panic!("{title:?} is not said"));
+        assert!(
+            (at.center_x() - page.width / 2.0).abs() < 1.0,
+            "{title:?} is at {at:?}, not across the middle"
+        );
+        // Its icon over it, the two about the page's middle.
+        assert!(
+            at.y > page.height / 2.0 && at.y < page.height / 2.0 + 40.0,
+            "{title:?} is at {at:?}, not down the middle"
+        );
+    };
+    let mut app = reader_app();
+    app.proj.docs.generation = 1;
+    for (overlay, title) in [
+        (Overlay::ProjectImports, "No Imports Found"),
+        (Overlay::ProjectCalls, "No Functions Found"),
+        (Overlay::ProjectTypes, "No Types Found"),
+        (Overlay::ProjectMaps, "No Graphs For This Project"),
+    ] {
+        app.proj.overlay = Some(overlay);
+        middle_of(super::graph_map_view(&app), title);
+        middle_of(
+            match overlay {
+                Overlay::ProjectImports => super::project_imports_body(&app),
+                Overlay::ProjectCalls => super::project_calls_body(&app),
+                Overlay::ProjectTypes => super::project_types_body(&app),
+                Overlay::ProjectMaps => super::project_maps_body(&app),
+            },
+            title,
+        );
+        // No sentence of it: each word a capital, and no full stop.
+        assert!(
+            title
+                .split(' ')
+                .all(|word| word.starts_with(char::is_uppercase))
+                && !title.ends_with('.')
+        );
+    }
+}
+
+/// The Type Graph has no button to build its index by: it is asked for
+/// unasked (`App::feed_type_graph`). A server up and not heard from yet is
+/// about to be asked; one that refused is said to have, in its own words —
+/// and one that is not there, why, where the window knows.
+#[test]
+fn a_type_graph_with_no_index_has_nothing_to_press() {
+    let mut app = reader_app();
+    app.proj.overlay = Some(crate::Overlay::ProjectTypes);
+    let views: [fn(&App) -> Element<'_, Message>; 2] =
+        [super::project_types_body, super::graph_map_view];
+    let says = |app: &App, words: &str| {
+        let said: Vec<bool> = views
+            .iter()
+            .map(|view| shows(&mut sim_elem(view(app)), words))
+            .collect();
+        assert_eq!(said[0], said[1], "the list and the map differ on {words:?}");
+        said[0]
+    };
+    let nothing_to_press = |app: &App| {
+        for view in views {
+            let (targets, _) = super::heard::gather_all_of(|| view(app));
+            assert!(
+                targets.is_empty(),
+                "{:?}",
+                targets.iter().map(|t| &t.shown).collect::<Vec<_>>()
+            );
+        }
+    };
+    // No server, and why: its words, not a sentence on what it is for.
+    app.handshake_failure = Some("clew-server uses protocol v37".into());
+    assert!(says(&app, "The Server Isn't Running"));
+    assert!(says(&app, "clew-server uses protocol v37"));
+    nothing_to_press(&app);
+    app.handshake_failure = None;
+    // Its link up, the handshake not yet answered: asked when it is.
+    let (tx, _far) = tokio::sync::mpsc::channel(8);
+    app.server = crate::app::server::ServerLink::connected(tx);
+    assert!(app.server.is_up() && !app.server.ready);
+    assert!(says(&app, "Building The API Index…"));
+    // Asked, and refused.
+    app.server.ready = true;
+    app.proj.docs.failed = Some("failed: the disk is full".into());
+    assert!(says(&app, "Couldn't Build The API Index"));
+    assert!(says(&app, "failed: the disk is full"));
+    assert!(!says(&app, "Build the API index"));
+    nothing_to_press(&app);
 }
 
 /// The Ask card's header has one way to put it away — Close, to the pill —
@@ -17890,6 +18354,8 @@ fn the_heat_toggle_keeps_its_width() {
     let heat_at = |on: bool| {
         let frame = super::graph_modal_frame(
             "Import Graph",
+            None,
+            None,
             true,
             false,
             false,
@@ -17897,7 +18363,7 @@ fn the_heat_toggle_keeps_its_width() {
             on,
             None,
             None,
-            None,
+            super::PickShown::Row(None),
             WINDOW,
             space().into(),
         );
@@ -17907,9 +18373,78 @@ fn the_heat_toggle_keeps_its_width() {
     assert_eq!(heat_at(false), heat_at(true));
 }
 
+/// A panel's scrollbar is inside its frame: what scrolls starts under the
+/// curve of the corner at the panel's top, and ends over the one at its
+/// end where no foot does. As tall as the panel and flush with its edge,
+/// the bar lay over the hairline and stood out of the rounded corner.
+#[test]
+fn a_panels_scroll_is_inside_its_rounded_frame() {
+    use iced_test::selector::Candidate;
+    const H: f32 = 400.0;
+    let scroll_of = |foot: bool| {
+        let frame = super::archpage::panel_frame(
+            iced::widget::text("said"),
+            foot.then(|| iced::widget::text("foot").into()),
+            false,
+        )
+        .width(300)
+        .height(H);
+        let mut sim = sim_elem(frame.into());
+        sim.find(|c: Candidate<'_>| match c {
+            Candidate::Scrollable { bounds, .. } => Some(bounds),
+            _ => None,
+        })
+        .expect("what scrolls")
+    };
+    // Clear of the curve: 3 from the edge, a corner of this radius has
+    // turned by this much.
+    let r = crate::theme::SHEET_RADIUS;
+    let curve = r - (r * r - (r - 3.0) * (r - 3.0)).sqrt();
+    let alone = scroll_of(false);
+    assert!(alone.y > curve, "{alone:?}");
+    assert!(alone.y + alone.height < H - curve, "{alone:?}");
+    // A foot is its end: the foot's own room is over the corner.
+    let footed = scroll_of(true);
+    assert!(footed.y > curve, "{footed:?}");
+    assert!(footed.y + footed.height < alone.y + alone.height);
+}
+
+/// What stands beside a graph's title has a line of its own where the
+/// title's has no room for it — over a list, whose counts are said
+/// nowhere else. Over a map it is left out: its line would be the map's.
+#[test]
+fn a_lists_counts_go_under_its_title_where_they_do_not_fit() {
+    let counts_at = |graph: bool, width: f32| {
+        let frame = super::graph_modal_frame(
+            "Import Graph",
+            None,
+            Some((iced::widget::text("31 files").into(), width)),
+            graph,
+            false,
+            false,
+            false,
+            false,
+            None,
+            None,
+            super::PickShown::Row(None),
+            WINDOW,
+            space().into(),
+        );
+        let mut sim = sim_elem(frame);
+        let title = text_at(&mut sim, |t| t == "Import Graph", 0).expect("the title");
+        text_at(&mut sim, |t| t == "31 files", 0).map(|at| (at.y - title.y, at.x - title.x))
+    };
+    let (down, right) = counts_at(false, 60.0).expect("beside the title");
+    assert!(down.abs() < 12.0 && right > 60.0, "{down} {right}");
+    let (down, right) = counts_at(false, 4000.0).expect("under the title");
+    assert!(down > 20.0 && right.abs() < 1.0, "{down} {right}");
+    assert!(counts_at(true, 60.0).is_some());
+    assert!(counts_at(true, 4000.0).is_none());
+}
+
 /// Settings, opened from a project's sheet — the first open's, or one
 /// asked from the menu — comes up over it, and closes back to it: under
-/// the sheet, "Add an API Key…" seemed to do nothing.
+/// the sheet, "Add an API key…" seemed to do nothing.
 #[test]
 fn settings_opened_from_the_projects_sheet_is_over_it() {
     use crate::app::setup::{ProjectSetup, SetupMode};
@@ -17972,6 +18507,7 @@ fn the_set_up_sheet_says_why_apply_waits() {
     let census = |servers: Vec<SetupServer>| Census {
         servers,
         calls: Some(12),
+        left: None,
     };
     let setup = |servers: bool, explain: bool, census: Census| ProjectSetup {
         mode: SetupMode::Manage,
@@ -18036,6 +18572,7 @@ fn explain_with_nothing_to_explain_says_so_once() {
         census: Some(Census {
             servers: Vec::new(),
             calls: Some(0),
+            left: None,
         }),
     });
     // A project with code, all of it explained.
@@ -18053,25 +18590,21 @@ fn explain_with_nothing_to_explain_says_so_once() {
     assert_eq!(count(&app, "left to explain"), 0);
     assert_eq!(count(&app, "There is no code here to explain."), 1);
     let mut sim = sim_elem(super::sidebar::files_tab(&app));
-    assert!(shows(&mut sim, "Nothing here to read"));
-    assert!(
-        !shows(&mut sim, "This folder has no files Clew can read."),
-        "said twice, beside the pane that says it"
-    );
+    assert!(shows(&mut sim, "Nothing Here To Read"));
     drop(sim);
     // M3: nor does the overview offer an Explain All with nothing for it,
     // nor the pane send the reader to a tree with nothing in it.
     app.proj.code_languages.clear();
     let mut sim = sim_elem(super::docs_stats::overview_home(&app));
-    assert!(shows(&mut sim, "There is no code here for an overview."));
+    assert!(shows(&mut sim, "No Code Here"));
     assert!(!shows(&mut sim, "Explain All…"), "a dead end offered");
     drop(sim);
     // The pane, with the setup sheet put aside: it stands over the window.
     let sheet = app.setup.take();
     app.proj.panes[0] = None;
     let mut sim = sim_of(&app);
-    assert!(!shows(&mut sim, "Pick a file from the tree."));
-    assert!(shows(&mut sim, "Nothing here to read"));
+    assert!(!shows(&mut sim, "No File Open"));
+    assert!(shows(&mut sim, "Nothing Here To Read"));
     drop(sim);
     let sent = click(sim_of(&app), "Open Folder…");
     assert!(
@@ -18139,17 +18672,15 @@ fn explain_on_an_empty_file_says_it_is_empty() {
 
 /// M4: a note written on a bookmark is among the reader's notes: it was in
 /// Bookmarks alone, and "Your notes" said there were none. Its row opens
-/// its line; with neither kind, the empty view says where notes come from.
+/// its line; with neither kind, the empty view says there are none, in its
+/// title alone.
 #[test]
 fn a_bookmarks_note_is_among_your_notes() {
     let mut app = reader_app();
     app.proj.panes[0] = None;
     let mut sim = sim_elem(super::sidebar::notes_tab(&app));
-    assert!(shows(&mut sim, "No notes of your own yet"));
-    assert!(shows(
-        &mut sim,
-        "A note you write on a symbol or a bookmark is listed here."
-    ));
+    assert!(shows(&mut sim, "No Notes Of Your Own Yet"));
+    assert!(!shows(&mut sim, "listed here"), "a sentence under it");
     drop(sim);
     app.proj.bookmarks = vec![
         crate::bookmarks::Bookmark {
@@ -18166,8 +18697,8 @@ fn a_bookmarks_note_is_among_your_notes() {
         },
     ];
     let mut sim = sim_elem(super::sidebar::notes_tab(&app));
-    assert!(!shows(&mut sim, "No notes of your own yet"));
-    assert!(shows(&mut sim, "On bookmarks"));
+    assert!(!shows(&mut sim, "No Notes Of Your Own Yet"));
+    assert!(shows(&mut sim, "ON BOOKMARKS"));
     assert!(shows(&mut sim, "Sum of all lines before any discount"));
     assert!(!shows(&mut sim, "src/lib.rs:9"), "a bookmark with no note");
     drop(sim);
@@ -18189,7 +18720,7 @@ fn a_bookmarks_note_is_among_your_notes() {
 #[test]
 fn the_setup_sheet_links_to_where_a_key_is_added() {
     let root = std::path::Path::new("/nonexistent/clew-sheet");
-    let sent = click(sim_elem(open_sheet(root, true)), "Add an API Key…");
+    let sent = click(sim_elem(open_sheet(root, true)), "Add an API key…");
     assert!(
         sent.iter().any(|m| matches!(
             m,
@@ -18457,9 +18988,11 @@ fn the_set_up_sheet_has_its_close() {
     ));
 }
 
-/// With no embedding model, Find by meaning says why it stays empty and
-/// where one is set up: a search showed nothing, its reason flashed in the
-/// status bar, and the link beside Build index was Explain All.
+/// With no embedding model, Find by meaning says so in its title and where
+/// one is set up: a search showed nothing, its reason flashed in the status
+/// bar, and the link beside Build index was Explain All. Under the title
+/// goes only what in particular is missing, never a sentence that says the
+/// title again.
 #[test]
 fn find_by_meaning_with_no_model_says_where_to_set_one_up() {
     let mut app = reader_app();
@@ -18467,13 +19000,21 @@ fn find_by_meaning_with_no_model_says_where_to_set_one_up() {
     app.embed_missing = "Configure an embedding endpoint in Settings".into();
     let mut sim = sim_elem(super::semantic_tab(&app));
     assert!(
-        shows(
-            &mut sim,
-            "Find by meaning needs an embedding model, on this computer or from a service."
-        ),
-        "why, in the panel, in one sentence"
+        shows(&mut sim, "No Embedding Model Yet"),
+        "why, in the panel"
+    );
+    assert!(
+        !shows(&mut sim, "Configure an embedding endpoint in Settings"),
+        "the title said again under it"
     );
     assert!(!shows(&mut sim, "Build index"), "nothing greyed to press");
+    drop(sim);
+    // A model chosen and not here yet is more than the title says.
+    app.embed_missing = "EmbeddingGemma is not downloaded".into();
+    let mut sim = sim_elem(super::semantic_tab(&app));
+    assert!(shows(&mut sim, "No Embedding Model Yet"));
+    assert!(shows(&mut sim, "EmbeddingGemma is not downloaded"));
+    drop(sim);
     let sent = click(
         sim_elem(super::semantic_tab(&app)),
         "Set Up Find by Meaning…",
@@ -18509,6 +19050,7 @@ fn build_index_waits_for_notes_and_offers_explain_all() {
     app.proj.explain.cache.insert(
         node,
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "A note.".into(),
             prompt_hash: 1,
             detail: None,
@@ -18558,8 +19100,15 @@ fn a_graph_dialog_keeps_list_and_close_in_french_at_1100() {
         );
         (placed(&mut sim, list), placed(&mut sim, heat).1)
     };
-    for (lang, list, heat) in [(Lang::Fr, "Liste", "Activité"), (Lang::En, "List", "Heat")] {
-        let size = Size::new(1100.0, 700.0);
+    // At 1100 px both fit on the title's line; at 900 the French do with
+    // the search field squeezed; at 760 they do not.
+    for (lang, list, heat, width) in [
+        (Lang::Fr, "Liste", "Activité", 760.0),
+        (Lang::Fr, "Liste", "Activité", 900.0),
+        (Lang::Fr, "Liste", "Activité", 1100.0),
+        (Lang::En, "List", "Heat", 1100.0),
+    ] {
+        let size = Size::new(width, 700.0);
         app.window_width = size.width;
         app.window_height = size.height;
         let ((list_laid, list_at), heat_at) = with_lang(lang, || header_at(&app, size, list, heat));
@@ -18575,10 +19124,15 @@ fn a_graph_dialog_keeps_list_and_close_in_french_at_1100() {
             "{lang:?}: Close past the edge: {list_at:?}"
         );
         assert!(heat_at.width > 0.0, "{lang:?}: the map's controls dropped");
-        if lang == Lang::Fr {
+        if width < 800.0 {
             assert!(
                 heat_at.y > list_at.y + 10.0,
                 "on its own line: {heat_at:?} {list_at:?}"
+            );
+        } else {
+            assert!(
+                (heat_at.y - list_at.y).abs() < 10.0,
+                "{lang:?} at {width}: a second line: {heat_at:?} {list_at:?}"
             );
         }
     }
@@ -18594,7 +19148,8 @@ fn a_graph_dialog_keeps_list_and_close_in_french_at_1100() {
 }
 
 /// A map opened with no project says why it is empty, not "Nothing to
-/// show." (a project with nothing in it), and has nothing to refine.
+/// show." (a project with nothing in it), and nothing of how its calls
+/// are known.
 #[test]
 fn a_map_with_no_project_says_why() {
     let mut app = blank_app();
@@ -18604,18 +19159,9 @@ fn a_map_with_no_project_says_why() {
     let calls = crate::Overlay::ProjectCalls;
     assert!(shows(
         &mut sim_elem(super::project_graph_modal(&app, calls)),
-        "Open a project to see its graph"
+        "Open A Project To See Its Graph"
     ));
-    let sent = click(
-        sim_elem(super::project_graph_modal(&app, calls)),
-        "Check calls with the language server",
-    );
-    assert!(
-        !sent
-            .iter()
-            .any(|m| matches!(m, Message::Graph(GraphMsg::RefineProjectCalls))),
-        "{sent:?}"
-    );
+    assert!(super::calls_drawn(&app).is_none());
 }
 
 /// The version is the app's name as written everywhere else: "Clew 0.2.1",
@@ -18841,39 +19387,250 @@ fn the_question_field_wraps_and_enter_asks() {
     );
 }
 
-/// The node picked on a map is said over it — its name, its place — with an
-/// Open beside it; and the map is as large as the window allows, not 760
-/// wide in any window.
+/// The map is the same map whether a node is picked or not, in a window
+/// with room for the panel or without: its camera, its turn and where its
+/// nodes have settled are kept. With the panel beside it in a row, the map
+/// was one widget alone and another inside the row — and began again at
+/// every click that picked a node, and every one that put it down.
 #[test]
-fn a_picked_node_is_said_over_the_map_which_fills_the_window() {
+fn the_map_is_kept_as_its_panel_comes_and_goes() {
+    use iced::advanced::widget::Tree;
+    crate::fonts::load();
     let mut app = reader_app();
+    app.graph_mode = true;
+    app.proj.overlay = Some(crate::Overlay::ProjectImports);
+    app.proj.graph_layout_for = Some(crate::Overlay::ProjectImports);
+    let file = PathBuf::from("/nonexistent/clew-ui-test/src/app/mod.rs");
+    let main = PathBuf::from("/nonexistent/clew-ui-test/src/main.rs");
+    let node = |label: &str, file: &PathBuf, x: f32| crate::graphlayout::LNode {
+        label: label.into(),
+        file: file.clone(),
+        line: 1,
+        x,
+        y: 0.5,
+        weight: 1.0,
+        cyclic: false,
+        depth: 0.5,
+    };
+    app.proj.graph_layout = Some(crate::graphlayout::Layout {
+        nodes: vec![node("app/mod.rs", &file, 0.3), node("main.rs", &main, 0.7)],
+        edges: vec![(1, 0)],
+        total: 2,
+        origin: Vec::new(),
+    });
+    let pick = crate::app::model::GraphPick {
+        node: 0,
+        label: "app/mod.rs".into(),
+        file: file.clone(),
+        open: Some(Box::new(Message::Graph(GraphMsg::OverlayOpenImports(
+            file.clone(),
+        )))),
+    };
+    app.window_width = 1600.0;
+    app.window_height = 1000.0;
+    fn dialog(app: &App) -> Element<'_, Message> {
+        crate::ui::project_graph_modal(app, crate::Overlay::ProjectImports)
+    }
+    let mut tree = Tree::new(dialog(&app));
+    let turn = 1.234;
+    assert_eq!(super::graph::map_turns(&mut tree, Some(turn)), [turn]);
+    let mut kept = |app: &App, what: &str| {
+        tree.diff(dialog(app));
+        assert_eq!(
+            super::graph::map_turns(&mut tree, None),
+            [turn],
+            "the map began again {what}"
+        );
+    };
+    app.proj.graph_pick = Some(pick.clone());
+    kept(&app, "as its panel came");
+    app.proj.graph_pick = None;
+    kept(&app, "as its panel went");
+    // A window too small for the panel: the row over the map.
+    app.window_width = 900.0;
+    kept(&app, "as the window lost the room for a panel");
+    app.proj.graph_pick = Some(pick);
+    kept(&app, "as its row named a node");
+    app.window_width = 1600.0;
+    kept(&app, "as the window had the room again");
+}
+
+/// Alt+drag moves the 3D map in its dialog: the modifier keys reach the
+/// map through the dialog's layers, and the drag through what stands over
+/// the map — its panel's layer, empty with no node picked.
+#[test]
+fn alt_drag_moves_the_3d_map_in_its_dialog() {
+    use iced::advanced::widget::Tree;
+    use iced::advanced::{Layout, Shell, layout};
+    crate::fonts::load();
+    let mut app = reader_app();
+    app.graph_mode = true;
+    app.graph_3d = true;
+    app.proj.overlay = Some(crate::Overlay::ProjectImports);
+    app.proj.graph_layout_for = Some(crate::Overlay::ProjectImports);
+    let node = |label: &str, x: f32| crate::graphlayout::LNode {
+        label: label.into(),
+        file: PathBuf::from(format!("/nonexistent/clew-ui-test/src/{label}")),
+        line: 1,
+        x,
+        y: 0.5,
+        weight: 1.0,
+        cyclic: false,
+        depth: 0.5,
+    };
+    app.proj.graph_layout = Some(crate::graphlayout::Layout {
+        nodes: vec![node("app/mod.rs", 0.3), node("main.rs", 0.7)],
+        edges: vec![(1, 0)],
+        total: 2,
+        origin: Vec::new(),
+    });
     let size = Size::new(1600.0, 1000.0);
     app.window_width = size.width;
     app.window_height = size.height;
+    let renderer = renderer();
+    let mut dialog = crate::ui::project_graph_modal(&app, crate::Overlay::ProjectImports);
+    let mut tree = Tree::new(&dialog);
+    let laid =
+        dialog
+            .as_widget_mut()
+            .layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, size));
+    // In the middle of the dialog, which the map fills under its header.
+    let from = Point::new(size.width / 2.0, size.height / 2.0 + 60.0);
+    let to = Point::new(from.x + 40.0, from.y - 25.0);
+    let drag = [
+        (
+            Event::Keyboard(keyboard::Event::ModifiersChanged(keyboard::Modifiers::ALT)),
+            from,
+        ),
+        (
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            from,
+        ),
+        (Event::Mouse(mouse::Event::CursorMoved { position: to }), to),
+        (
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            to,
+        ),
+    ];
+    let mut sent: Vec<Message> = Vec::new();
+    for (event, at) in drag {
+        let mut shell = Shell::new(&mut sent);
+        dialog.as_widget_mut().update(
+            &mut tree,
+            &event,
+            Layout::new(&laid),
+            mouse::Cursor::Available(at),
+            &renderer,
+            &mut clipboard::Null,
+            &mut shell,
+            &Rectangle::with_size(size),
+        );
+    }
+    assert_eq!(
+        super::graph::map_moves(&tree),
+        [Vector::new(40.0, -25.0)],
+        "the map did not move with the hand"
+    );
+    assert!(sent.is_empty(), "moving the map said {sent:?}");
+}
+
+/// The node picked on a map is said beside it, in a panel — its name, its
+/// place, what it is linked with, and the way into its code — and the
+/// dialog is as large as the window allows, not 760 wide in any window. In
+/// a window too small for the map and a panel, it is said in a row over
+/// the map: its name, its place, Open.
+#[test]
+fn a_picked_node_is_said_beside_the_map_which_fills_the_window() {
+    crate::fonts::load();
+    let mut app = reader_app();
     app.graph_mode = true;
     app.proj.overlay = Some(crate::Overlay::ProjectImports);
+    app.proj.graph_layout_for = Some(crate::Overlay::ProjectImports);
     let file = PathBuf::from("/nonexistent/clew-ui-test/src/app/mod.rs");
+    let node = |label: &str, file: &PathBuf, x: f32| crate::graphlayout::LNode {
+        label: label.into(),
+        file: file.clone(),
+        line: 1,
+        x,
+        y: 0.5,
+        weight: 1.0,
+        cyclic: false,
+        depth: 0.5,
+    };
+    let main = PathBuf::from("/nonexistent/clew-ui-test/src/main.rs");
+    app.proj.graph_layout = Some(crate::graphlayout::Layout {
+        nodes: vec![node("app/mod.rs", &file, 0.3), node("main.rs", &main, 0.7)],
+        // `main.rs` imports `app/mod.rs`.
+        edges: vec![(1, 0)],
+        total: 2,
+        origin: Vec::new(),
+    });
     app.proj.graph_pick = Some(crate::app::model::GraphPick {
         node: 0,
         label: "app/mod.rs".into(),
         file: file.clone(),
-        open: Box::new(Message::Graph(GraphMsg::OverlayOpenImports(file.clone()))),
+        open: Some(Box::new(Message::Graph(GraphMsg::OverlayOpenImports(
+            file.clone(),
+        )))),
     });
+    let opens = |sent: &[Message]| {
+        sent.iter()
+            .any(|m| matches!(m, Message::Graph(GraphMsg::OverlayOpenImports(f)) if *f == file))
+    };
+    let size = Size::new(1600.0, 1000.0);
+    app.window_width = size.width;
+    app.window_height = size.height;
+    {
+        let view = || sim_sized(&app, size);
+        assert!(shows(&mut view(), "app/mod.rs"));
+        // Its folder: its name is the node's own.
+        assert!(shows(&mut view(), "src/app"), "its place");
+        assert!(!shows(&mut view(), "src/app/mod.rs"), "its name twice");
+        assert!(shows(&mut view(), "IMPORTED BY"), "what imports it");
+        assert!(shows(&mut view(), "main.rs"));
+        assert!(!shows(&mut view(), "IMPORTS"), "it imports nothing");
+        let open = text_at(&mut view(), |t| t == "Open code", 0).expect("Open code");
+        assert!(
+            open.x + open.width > size.width / 2.0 + 760.0 / 2.0,
+            "the dialog is no wider than before: Open code ends at {}",
+            open.x + open.width
+        );
+        let sent = click(view(), "Open code");
+        assert!(opens(&sent), "{sent:?}");
+        // The file that imports it is picked from its row, and the
+        // camera sent to it.
+        let sent = click(view(), "main.rs");
+        assert!(
+            sent.iter().any(|m| matches!(
+                m,
+                Message::Graph(GraphMsg::GoTo(p)) if p.label == "main.rs"
+            )),
+            "{sent:?}"
+        );
+    }
+    // What Explain All wrote of the file is under its name.
+    let about = "The app's state, and how a message changes it.";
+    assert!(!shows(&mut sim_sized(&app, size), about));
+    app.explain_cache_mut().insert(
+        crate::explain::Node::File(file.clone()),
+        crate::explain::Cached {
+            calls: Vec::new(),
+            summary: about.into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    assert!(shows(&mut sim_sized(&app, size), about));
+    let size = Size::new(900.0, 700.0);
+    app.window_width = size.width;
+    app.window_height = size.height;
     let view = || sim_sized(&app, size);
     assert!(shows(&mut view(), "app/mod.rs"));
-    assert!(shows(&mut view(), "src/app/mod.rs"), "its place");
-    let open = text_at(&mut view(), |t| t == "Open", 0).expect("Open");
-    assert!(
-        open.x + open.width > size.width / 2.0 + 760.0 / 2.0,
-        "the map is no wider than before: Open ends at {}",
-        open.x + open.width
-    );
+    assert!(shows(&mut view(), "src/app"), "its place");
+    assert!(!shows(&mut view(), "IMPORTED BY"), "no panel");
     let sent = click(view(), "Open");
-    assert!(
-        sent.iter()
-            .any(|m| matches!(m, Message::Graph(GraphMsg::OverlayOpenImports(f)) if *f == file)),
-        "{sent:?}"
-    );
+    assert!(opens(&sent), "{sent:?}");
 }
 
 /// L9: what a language's server says in the status bar opens the page that
@@ -19122,22 +19879,22 @@ fn an_empty_docs_view_offers_to_look_again() {
     assert!(!app.docs_loading(), "precondition");
     {
         let mut sim = sim_elem(super::docs_stats::docs_tab(&app));
-        assert!(shows(&mut sim, "No documentation"));
+        assert!(shows(&mut sim, "No Documentation"));
         assert!(!shows(&mut sim, "Rebuild"));
     }
     assert!(matches!(
         click(sim_elem(super::docs_stats::docs_tab(&app)), "Scan again").as_slice(),
         [Message::Docs(DocsMsg::Refresh)]
     ));
-    // A build that came back empty says so, not "No documentation" again.
+    // A build that came back empty says so, not "No Documentation" again.
     app.proj.docs.generation = 1;
     let mut sim = sim_elem(super::docs_stats::docs_tab(&app));
-    assert!(shows(&mut sim, "Nothing documented"));
+    assert!(shows(&mut sim, "Nothing Documented"));
     assert!(shows(&mut sim, "Scan again"));
 }
 
 /// M10 (round 6): working without clew-server, the Docs view and the
-/// Glossary said "No documentation" / "No terms yet" on a documented project
+/// Glossary said "No Documentation" / "No Terms Yet" on a documented project
 /// and offered a Look again that did nothing. They say what they need and
 /// why it is missing.
 #[test]
@@ -19150,13 +19907,13 @@ fn docs_without_their_server_say_what_they_need() {
     app.handshake_failure = Some(why.into());
     {
         let mut sim = sim_elem(super::docs_stats::docs_tab(&app));
-        assert!(shows(&mut sim, "API docs need clew-server"));
+        assert!(shows(&mut sim, "API Docs Need clew-server"));
         assert!(shows(&mut sim, why));
         assert!(!shows(&mut sim, "Scan again"));
     }
     let _ = app.update(Message::Glossary(GlossaryMsg::Open));
     let on_page = |app: &App, shown: &str| sim_of(app).find(shown).is_ok();
-    assert!(on_page(&app, "The glossary needs clew-server"));
+    assert!(on_page(&app, "The Glossary Needs clew-server"));
     assert!(on_page(&app, why));
     assert!(!on_page(&app, "Scan again"));
 }
@@ -19236,7 +19993,7 @@ fn the_headers_folder_is_cut_with_an_ellipsis_not_clipped() {
 fn the_welcome_screen_offers_recent_folders() {
     let mut app = blank_app();
     assert!(
-        !shows(&mut sim_of(&app), "Recent"),
+        !shows(&mut sim_of(&app), "RECENT"),
         "none yet: nothing said"
     );
     let dir = crate::app::tests::test_dir("ui-recent-folder");
@@ -19244,7 +20001,7 @@ fn the_welcome_screen_offers_recent_folders() {
     std::fs::create_dir_all(&shop).unwrap();
     app.recent_folders = vec![shop.clone()];
     let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "Recent"));
+    assert!(shows(&mut sim, "RECENT"));
     assert!(shows(&mut sim, "teashop"));
     drop(sim);
     let sent = click(sim_of(&app), "teashop");
@@ -19291,7 +20048,7 @@ fn the_welcome_screen_offers_recent_folders() {
     );
     let _ = app.update(Message::Project(ProjectMsg::ForgetRecent(shop2)));
     assert!(app.recent_folders.is_empty());
-    assert!(!shows(&mut sim_of(&app), "Recent"));
+    assert!(!shows(&mut sim_of(&app), "RECENT"));
 }
 
 /// M1: with a folder open, the folders opened before are still a click
@@ -19352,7 +20109,7 @@ fn recent_folders_and_close_folder_are_in_the_app_menu() {
     assert!(app.proj.project.is_none());
     assert_eq!(app.status, "Folder closed");
     let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "Recent"));
+    assert!(shows(&mut sim, "RECENT"));
     assert!(shows(&mut sim, "teashop"));
     drop(sim);
     // With no folder open, there is none to close.
@@ -19393,6 +20150,7 @@ fn a_files_card_offers_no_calls() {
     app.proj.explain.cache.insert(
         crate::explain::Node::File(abs.clone()),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "What the whole file is for.".into(),
             prompt_hash: crate::incremental::content_hash(b"test"),
             detail: None,
@@ -19553,7 +20311,7 @@ fn a_rust_outline_heads_each_impl_blocks_items() {
     // new, impl Display, then fmt.
     let v = app.active_viewer().unwrap();
     let y = app.outline_offset(v, "fmt", 0).expect("fmt in the outline");
-    assert!((y - 4.0 * 27.0).abs() < 0.5, "{y}");
+    assert!((y - 4.0 * 28.0).abs() < 0.5, "{y}");
 }
 
 /// A setting whose value is words — the interpreter in use — has them on
@@ -19679,13 +20437,21 @@ fn a_root_files_import_row_names_no_folder() {
         fan_in: 1,
         fan_out: 2,
     };
-    let mut sim = sim_elem(super::graph::import_file_row(&app, &row("main.py")));
+    let said = || "imported by 1".to_string();
+    let mut sim = sim_elem(super::graph::import_file_row(&app, &row("main.py"), said()));
     assert!(shows(&mut sim, "main.py"));
+    // Its count in words, at its end: "←1 →2" left the reader to guess
+    // which way each arrow pointed.
+    assert!(shows(&mut sim, "imported by 1"));
     assert!(
         text_at(&mut sim, |t| t.trim() == ".", 0).is_none(),
         "no folder for a root file"
     );
-    let mut sim = sim_elem(super::graph::import_file_row(&app, &row("shop/cart.py")));
+    let mut sim = sim_elem(super::graph::import_file_row(
+        &app,
+        &row("shop/cart.py"),
+        said(),
+    ));
     assert!(shows(&mut sim, "shop"), "a nested file's folder is named");
 }
 
@@ -19751,12 +20517,7 @@ fn the_app_menu_keeps_its_tools_apart_and_shows_it_scrolls() {
     assert!(view < tools && tools < go, "{view} {tools} {go}");
     // Rows named nowhere else on screen (the file's header has its own
     // Time Travel).
-    for tool in [
-        "Call Graph",
-        "Project Graphs",
-        "Explain All…",
-        "Start Debugging",
-    ] {
+    for tool in ["Call Graph", "Project Graphs", "Explain All…", "Debug"] {
         let at = y(&mut sim, tool);
         assert!(tools < at && at < go, "{tool} is not under Tools");
     }
@@ -21922,7 +22683,7 @@ fn history_page(app: &App, result: Result<clew_protocol::LogPage, String>) -> Me
 
 /// The History view reads what it shows whenever it shows and has not
 /// asked — after a new project, or a tutorial's sample put away, it stayed
-/// on "Reading the history…": nothing read it again.
+/// on "Reading The History…": nothing read it again.
 #[test]
 fn the_history_view_reads_again_once_it_has_not_asked() {
     let mut app = history_shown(reader_app());
@@ -22445,10 +23206,11 @@ fn a_right_click_on_a_tree_row_opens_its_menu_at_the_pointer() {
         assert!(shows(&mut sim, label), "{label} is in the menu");
     }
     // It opens where the pointer was: its first row just below and right
-    // of it.
+    // of it, its words at every menu's inset (the panel's, the row's, the
+    // mark's room: 40).
     let open = text_at(&mut sim, |t| t == "Open", 0).unwrap();
     assert!(
-        open.x > at.x && open.x < at.x + 40.0 && open.y > at.y && open.y < at.y + 40.0,
+        open.x > at.x && open.x <= at.x + 40.5 && open.y > at.y && open.y < at.y + 40.0,
         "{open:?} vs {at:?}"
     );
     let sent = click_nth(sim_sized(&app, size), "Copy Relative Path", 0);
@@ -23042,6 +23804,7 @@ fn a_raised_cards_wrapped_rows_add_to_its_height() {
     app.proj.explain.cache.insert(
         node.clone(),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "Zero.".into(),
             prompt_hash: crate::incremental::content_hash(b"t"),
             detail: None,
@@ -23889,4 +24652,214 @@ fn a_run_that_reads_input_has_an_input_line() {
     );
     app.debug.session.as_mut().unwrap().status = crate::DebugStatus::Terminated;
     assert!(field(&app).is_none(), "an ended program reads nothing");
+}
+
+/// The top of nano-vectordb-rs's README, as it is written: badges, a
+/// title centred in HTML, and code.
+const README: &str = "\
+[![Crates.io](https://img.shields.io/crates/v/nano-vectordb-rs?style=flat-square)](https://crates.io/crates/nano-vectordb-rs)
+[![Docs.rs](https://img.shields.io/badge/docs.rs-latest-blue?style=flat-square)](https://docs.rs/nano-vectordb-rs)
+<div align=\"center\">
+  <h1>nano-vectordb-rs</h1>
+  <p><strong>A simple, easy-to-hack vector database in rust</strong></p>
+</div>
+
+
+## Installation
+
+```bash
+cargo install nano-vectordb-rs
+```
+";
+
+/// A README reads as GitHub shows it: its badges are chips named by their
+/// words that open where they link; a code block has a copy button, named
+/// as every icon is, that copies its code. (Its title, centred in HTML,
+/// is `editor::mddoc`'s to read.)
+#[test]
+fn a_readme_reads_as_github_shows_it() {
+    let app = reader_app();
+    let doc = crate::editor::mddoc::parse(README, "README.md");
+    let view = || sim_elem(super::document::document(&app, &doc));
+    let mut sim = view();
+    for words in ["Crates.io", "Docs.rs"] {
+        assert!(shows(&mut sim, words), "{words:?} is not on the page");
+    }
+    drop(sim);
+    let sent = click(view(), "Docs.rs");
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Message::Content(ContentMsg::OpenLink(url))] if url == "https://docs.rs/nano-vectordb-rs"
+        ),
+        "{sent:?}"
+    );
+    let offered = super::heard::gather_of(|| super::document::document(&app, &doc));
+    let copies: Vec<&Message> = offered
+        .iter()
+        .filter(|t| t.title == "Copy")
+        .map(|t| &t.message)
+        .collect();
+    assert!(
+        matches!(
+            copies.as_slice(),
+            [Message::Content(ContentMsg::Copy(code))] if code == "cargo install nano-vectordb-rs"
+        ),
+        "{copies:?}"
+    );
+}
+
+/// A badge downloaded is drawn in its chip's place, and still opens where
+/// it links, named by its words.
+#[test]
+fn a_downloaded_badge_takes_its_chips_place() {
+    use crate::app::webpics::WebPicture;
+    let mut app = reader_app();
+    let doc = crate::editor::mddoc::parse(README, "README.md");
+    let badge = "https://img.shields.io/badge/docs.rs-latest-blue?style=flat-square";
+    assert!(doc.web.iter().any(|u| u == badge), "{:?}", doc.web);
+    let drawn = b"<svg xmlns='http://www.w3.org/2000/svg' width='88' height='20'>\
+                  <rect width='88' height='20' fill='#07c'/></svg>";
+    app.web_pictures.insert(
+        badge.to_string(),
+        WebPicture::Svg(iced::widget::svg::Handle::from_memory(drawn.to_vec())),
+    );
+    let mut sim = sim_elem(super::document::document(&app, &doc));
+    assert!(!shows(&mut sim, "Docs.rs"), "the chip is still drawn");
+    assert!(
+        shows(&mut sim, "Crates.io"),
+        "a badge not yet downloaded lost its chip"
+    );
+    drop(sim);
+    let offered = super::heard::gather_of(|| super::document::document(&app, &doc));
+    assert!(
+        offered.iter().any(|t| t.title == "Docs.rs"
+            && matches!(&t.message, Message::Content(ContentMsg::OpenLink(url))
+                if url == "https://docs.rs/nano-vectordb-rs")),
+        "{:?}",
+        offered.iter().map(|t| &t.title).collect::<Vec<_>>()
+    );
+}
+
+/// The Code Statistics page of a small project — three languages, a
+/// dozen files — drawn to a PNG in `STATS_SHOT`. Not a test of anything:
+/// a way to look at the page. Without it, it passes.
+#[test]
+#[ignore = "needs STATS_SHOT"]
+fn probe_the_statistics_page() {
+    let Some(shots) = std::env::var_os("STATS_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: STATS_SHOT is not set");
+        return;
+    };
+    let mut app = blank_app();
+    let lang = |name: &str, files, code, comments, blanks| clew_protocol::LangStat {
+        name: name.into(),
+        files,
+        code,
+        comments,
+        blanks,
+    };
+    let langs = vec![
+        lang("Rust", 6, 1163, 81, 195),
+        lang("YAML", 4, 189, 0, 32),
+        lang("TOML", 2, 41, 0, 4),
+    ];
+    let files = [
+        ("src/lib.rs", "Rust", 477),
+        ("src/storage.rs", "Rust", 278),
+        ("src/query.rs", "Rust", 224),
+        ("src/vector.rs", "Rust", 198),
+        ("tests/integration.rs", "Rust", 144),
+        ("examples/quickstart.rs", "Rust", 118),
+        (".github/workflows/code_checks.yml", "YAML", 102),
+        (".github/workflows/release.yml", "YAML", 52),
+        (".github/workflows/coverage.yml", "YAML", 48),
+        ("Cargo.toml", "TOML", 39),
+        (".github/dependabot.yml", "YAML", 19),
+        ("rustfmt.toml", "TOML", 6),
+    ];
+    let top_files = files
+        .iter()
+        .map(|(rel, lang, lines)| clew_protocol::FileStat {
+            rel: (*rel).into(),
+            lang: (*lang).into(),
+            code: *lines,
+            lines: *lines,
+        })
+        .collect();
+    let totals = clew_protocol::Totals {
+        files: 12,
+        code: langs.iter().map(|l| l.code).sum(),
+        comments: 81,
+        blanks: 231,
+    };
+    app.proj.stats.report = Some(crate::stats::StatsReport {
+        totals,
+        langs,
+        top_files,
+        ..Default::default()
+    });
+    app.proj.stats.showing = true;
+    crate::fonts::load();
+    let theme = app.theme();
+    let mut sim = iced_test::Simulator::with_size(
+        iced::Settings {
+            default_font: crate::fonts::UI,
+            ..Default::default()
+        },
+        Size::new(1100.0, 1100.0),
+        Element::<'_, Message>::from(
+            container(super::stats_home(&app)).style(crate::theme::editor),
+        ),
+    );
+    let shot = sim.snapshot(&theme).expect("a snapshot");
+    std::fs::create_dir_all(&shots).unwrap();
+    for old in std::fs::read_dir(&shots).unwrap().flatten() {
+        if old.file_name().to_string_lossy().starts_with("stats") {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    assert!(shot.matches_image(shots.join("stats")).expect("saved"));
+}
+
+/// The markdown file `README_PROBE` names, drawn as the reader draws it,
+/// to a PNG in `README_SHOT`. Not a test of anything: a way to look at
+/// the page. Without them, it passes.
+#[test]
+#[ignore = "needs README_PROBE and README_SHOT"]
+fn probe_a_readme() {
+    // The file's own folder is the project's, its pictures drawn.
+    let (Some(file), Some(shots)) = (
+        std::env::var_os("README_PROBE").map(PathBuf::from),
+        std::env::var_os("README_SHOT").map(PathBuf::from),
+    ) else {
+        eprintln!("skipped: README_PROBE or README_SHOT is not set");
+        return;
+    };
+    let source = std::fs::read_to_string(&file).unwrap();
+    let mut app = reader_app();
+    if let Some(project) = app.proj.project.as_mut() {
+        project.root = file.parent().unwrap().to_path_buf();
+    }
+    let doc = crate::editor::mddoc::parse(&source, "README.md");
+    crate::fonts::load();
+    let theme = app.theme();
+    let mut sim = iced_test::Simulator::with_size(
+        iced::Settings {
+            default_font: crate::fonts::UI,
+            ..Default::default()
+        },
+        Size::new(1100.0, 2600.0),
+        Element::<'_, Message>::from(
+            container(super::document::document(&app, &doc)).style(crate::theme::editor),
+        ),
+    );
+    let shot = sim.snapshot(&theme).expect("a snapshot");
+    std::fs::create_dir_all(&shots).unwrap();
+    for old in std::fs::read_dir(&shots).unwrap().flatten() {
+        if old.file_name().to_string_lossy().starts_with("readme") {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    assert!(shot.matches_image(shots.join("readme")).expect("saved"));
 }

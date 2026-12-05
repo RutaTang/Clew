@@ -114,6 +114,7 @@ impl App {
         } else {
             String::new()
         };
+        let resolving = self.resolver_inputs();
         let stream = iced::stream::channel(256, move |output| {
             let gather_root = root.clone();
             let fetch_ai = ai.clone();
@@ -142,8 +143,21 @@ impl App {
                     let prev: explain::Cache = (*prev).clone();
                     let inputs = match fetched {
                         Some(mut sources) => {
+                            // A remote project's imports resolve by what
+                            // its host sent, as its Import Graph's do.
+                            let resolver = match &resolving {
+                                Some(inputs) => inputs.build(),
+                                None => {
+                                    imports::Resolver::with_meta(&gather_root, &listed, None, None)
+                                }
+                            };
                             sources.listed = listed;
-                            Ok(gather_explain_inputs_from(sources, gather_root, &prev))
+                            Ok(gather_explain_inputs_with(
+                                sources,
+                                gather_root,
+                                &prev,
+                                &resolver,
+                            ))
                         }
                         None => gather_explain_inputs(listed, gather_root, &prev),
                     };
@@ -642,12 +656,19 @@ impl App {
         let overview_due = if self.proj.overview.content.is_some() {
             self.overview_inputs_changed()
         } else {
-            // Asked for before there was anything to write it from, and
-            // the pass asked for to get there.
-            self.proj.overview.after_explain && !automatic && !self.proj.explain.cache.is_empty()
+            // None written yet: a pass someone started writes it — the
+            // project explained is what it is written from, and the
+            // Overview was left empty after Explain All. Not after an
+            // automatic one, which writes nothing nobody asked for.
+            !automatic && !self.proj.explain.cache.is_empty() && !self.proj.overview.generating
         };
         if downstream && overview_due {
             tasks.push(Task::done(Message::Overview(OverviewMsg::Generate)));
+        }
+        // The architecture page open on a level nothing is written of: it
+        // has what it is written from now.
+        if downstream {
+            tasks.push(self.auto_write_arch_level());
         }
         // A refresh waiting is not run over a failure either: what it would
         // explain waits in `changed_sources` for the next change or pass.
@@ -1291,10 +1312,11 @@ fn refused_note(why: explain::Refusal, file: &str) -> String {
 }
 
 /// A node as the status line names it: a function with its brackets, a
-/// file or folder by its own name.
+/// type by its name, a file or folder by its own.
 fn node_said(node: &explain::Node) -> String {
     match node {
         explain::Node::Function { name, .. } => format!("{name}()"),
+        explain::Node::Type { name, .. } => name.clone(),
         explain::Node::File(path) | explain::Node::Folder(path) => path.file_name().map_or_else(
             || path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),

@@ -133,12 +133,14 @@ fn cell_view<'a>(
                     .color(theme::dim())
                     .into(),
             );
-            parts.push(explain_view::code_block(&cell.lines));
+            // At the editor's size, as the code it is.
+            parts.push(explain_view::code_block_at(&cell.lines, app.font_size));
         }
         _ => {
-            // Markdown (and raw) cells render as a document.
+            // Markdown (and raw) cells render as a document, in a markdown
+            // file's type.
             parts.push(
-                Column::with_children(explain_view::render_prepared(app, &cell.segs))
+                Column::with_children(explain_view::render_document(app, &cell.segs))
                     .spacing(6)
                     .width(Fill)
                     .into(),
@@ -148,20 +150,30 @@ fn cell_view<'a>(
     if !cell.outputs.is_empty() {
         let expanded = v.nb_expanded.contains(&index);
         let count = tr!("output ({n})", n = cell.outputs.len());
-        let label = if expanded {
-            format!("▾ {count}")
+        // Its chevron the one every disclosure has, at the size the debug
+        // panel's beside the same small words: a "▸" in the text's font
+        // was a second way of drawing it.
+        let chevron = if expanded {
+            Glyph::ChevronDown
         } else {
-            format!("▸ {count}")
+            Glyph::ChevronRight
         };
         parts.push(
-            button(text(label).size(ts::SMALL).color(theme::fg_muted()))
-                .style(theme::toolbar_button)
-                .padding([1, 6])
-                .on_press(Message::Editor(EditorMsg::NbToggleOutputs {
-                    pane,
-                    cell: index,
-                }))
-                .into(),
+            button(
+                row![
+                    glyph::icon(chevron, theme::fg_muted(), 10.0),
+                    text(count).size(ts::SMALL).color(theme::fg_muted()),
+                ]
+                .spacing(4)
+                .align_y(iced::Center),
+            )
+            .style(theme::toolbar_button)
+            .padding([1, 6])
+            .on_press(Message::Editor(EditorMsg::NbToggleOutputs {
+                pane,
+                cell: index,
+            }))
+            .into(),
         );
         if expanded {
             for o in &cell.outputs {

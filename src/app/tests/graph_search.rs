@@ -29,6 +29,7 @@ fn map_over(mut app: App, labels: &[&str]) -> App {
             .collect(),
         edges: (1..labels.len()).map(|i| (i - 1, i)).collect(),
         total: labels.len(),
+        origin: Vec::new(),
     });
     app
 }
@@ -129,12 +130,53 @@ fn the_maps_header_says_which_match_it_is_on() {
     let _ = app.update(Message::Graph(GraphMsg::Search("pricing".into())));
     let _ = app.update(Message::Graph(GraphMsg::SearchStep(true)));
     {
-        let mut sim = iced_test::simulator(crate::ui::graph_search_field(&app));
+        let mut sim = iced_test::simulator(crate::ui::graph_search_field(&app).0);
         assert!(sim.find("2 of 2").is_ok());
     }
+    // Nothing found is said as shortly, in the field: "No matches" in a
+    // place of its own held the steps off the field.
     let _ = app.update(Message::Graph(GraphMsg::Search("zzz".into())));
-    let mut sim = iced_test::simulator(crate::ui::graph_search_field(&app));
-    assert!(sim.find("No matches").is_ok());
+    let mut sim = iced_test::simulator(crate::ui::graph_search_field(&app).0);
+    assert!(sim.find("0 of 0").is_ok());
+}
+
+/// The way to the match before and the one after is in the search's
+/// field, after its count, once something is typed: after the field they
+/// were two marks adrift in the header, dim until then. With nothing typed
+/// the field holds neither.
+#[test]
+fn the_steps_are_in_the_search_field() {
+    crate::fonts::load();
+    let mut app = map_with(&["src/pricing.py", "tests/test_pricing.py", "c.py"]);
+    // The field alone, as wide as the header gives it: what a click across
+    // it sends is sent from inside it.
+    let size = iced::Size::new(296.0, 30.0);
+    let steps = |app: &App| -> Vec<bool> {
+        let mut steps: Vec<bool> = Vec::new();
+        for x in (1..size.width as u32).step_by(2) {
+            let mut sim = iced_test::Simulator::with_size(
+                Default::default(),
+                size,
+                crate::ui::graph_search_field(app).0,
+            );
+            sim.point_at(iced::Point::new(x as f32, size.height / 2.0));
+            let _ = sim.simulate(iced_test::simulator::click());
+            for m in sim.into_messages() {
+                if let Message::Graph(GraphMsg::SearchStep(forward)) = m
+                    && steps.last() != Some(&forward)
+                {
+                    steps.push(forward);
+                }
+            }
+        }
+        steps
+    };
+    assert!(steps(&app).is_empty(), "nothing typed, nothing to step");
+    let _ = app.update(Message::Graph(GraphMsg::Search("pricing".into())));
+    assert_eq!(steps(&app), [false, true], "the one before, then after");
+    // Over a list its rows are what it found: no steps.
+    app.graph_mode = false;
+    assert!(steps(&app).is_empty(), "a list has no steps");
 }
 
 /// Find, over a map, finds in the map: it does not open the find bar of
@@ -152,35 +194,4 @@ fn find_over_a_map_finds_in_the_map() {
     let task = app.run_command_action(crate::keymap::Action::FindInFile);
     assert!(task.is_some());
     assert!(!app.proj.find.open, "the find bar under the map opened");
-}
-
-/// The Call Graph draws files: a function's name found nothing there, while
-/// its List showed the function. A function found goes to its file.
-#[test]
-fn the_call_graph_finds_a_function_in_its_file() {
-    use crate::graph::projectcalls::{Def, ProjectCallGraph};
-    let mut app = map_with(&["bytes.rs", "lib.rs", "ser.rs"]);
-    let def = |name: &str, file: &str| Def {
-        name: name.into(),
-        kind: "function".into(),
-        file: PathBuf::from(format!("/p/{file}")),
-        line: 3,
-    };
-    app.proj.project_calls.graph = std::sync::Arc::new(ProjectCallGraph::from_callable_defs(
-        vec![
-            def("deserialize", "ser.rs"),
-            def("serialize", "ser.rs"),
-            def("read_bytes", "bytes.rs"),
-        ],
-        std::collections::HashSet::new(),
-    ));
-    let _ = app.update(Message::Graph(GraphMsg::Search("deser".into())));
-    assert_eq!(app.graph_matches(), vec![2]);
-    assert_eq!(picked(&app).as_deref(), Some("ser.rs"));
-    // A file's own name still comes first.
-    let _ = app.update(Message::Graph(GraphMsg::Search("bytes".into())));
-    assert_eq!(app.graph_matches(), vec![0]);
-    // Nothing of either: nothing.
-    let _ = app.update(Message::Graph(GraphMsg::Search("zzz".into())));
-    assert!(app.graph_matches().is_empty());
 }

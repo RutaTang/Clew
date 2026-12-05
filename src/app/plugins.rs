@@ -1414,7 +1414,7 @@ impl App {
         // new copy never built the graph it shows.
         let relayout = match open && Some(shown(self)) != before {
             true => {
-                self.proj.graph_pick = None;
+                self.drop_graph_pick();
                 self.refresh_graph_layout()
             }
             false => Task::none(),
@@ -2532,6 +2532,7 @@ impl App {
         self.proj.overview.showing = false;
         self.proj.stats.showing = false;
         self.proj.weak.showing = false;
+        self.proj.arch.showing = false;
         self.proj.glossary.showing = false;
         self.proj.docs.page = None;
         self.proj.plugin_page = Some(page);

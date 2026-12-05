@@ -37,56 +37,35 @@ const CLOCK: f32 = 13.0;
 pub(crate) fn history_tab(app: &App) -> Element<'_, Message> {
     let h = &app.proj.git_log;
     if app.proj.project.is_none() {
-        return empty_state(
-            Glyph::Branch,
-            tr!("No project open"),
-            tr!("Open a project to read its history."),
-            None,
-        );
+        return empty_state(Glyph::Branch, tr!("No Project Open"), "", None);
     }
     // The rows a voice counts down: "open the second".
     super::heard::list();
     let header = header(app, h);
     let body: Element<'_, Message> = if h.commits.is_empty() {
-        let (title, said): (&str, String) = match &h.error {
-            Some(e) if e.contains("not a git repository") => (
-                tr!("Not a git repository"),
-                tr!("This project isn't tracked in git.").into(),
-            ),
-            Some(e) => (tr!("Could not read the history"), e.clone()),
-            None if h.loading || !h.asked => (tr!("Reading the history…"), String::new()),
-            None if !h.query.trim().is_empty() || h.path.is_some() => (
-                tr!("No commit matches"),
-                // In the switch's own words, and not when it is already on.
-                if h.all {
-                    tr!("Try other words.").into()
-                } else {
-                    tr!("Try other words, or All branches.").into()
-                },
-            ),
-            None => (
-                tr!("No commits yet"),
-                tr!("Commits show here once there are some.").into(),
-            ),
+        let (mark, title, said): (Glyph, &str, String) = match &h.error {
+            Some(e) if e.contains("not a git repository") => {
+                (Glyph::Branch, tr!("Not A Git Repository"), String::new())
+            }
+            // Under a title, only why something failed: git's own words.
+            Some(e) => (Glyph::Branch, tr!("Could Not Read The History"), e.clone()),
+            None if h.loading || !h.asked => {
+                (Glyph::Branch, tr!("Reading The History…"), String::new())
+            }
+            None if !h.query.trim().is_empty() || h.path.is_some() => {
+                (Glyph::Search, tr!("No Commit Matches"), String::new())
+            }
+            None => (Glyph::Branch, tr!("No Commits Yet"), String::new()),
         };
         // A commit the filter names by its id, found: that is the match —
         // "No commit matches" under it contradicted it.
         let found_by_id = matches!(&h.by_id, Some((_, Ok(Some(_)))));
+        // The empty state every view has, as "No project open" above: a
+        // grey title and line in the corner read as a second style.
         let note: Element<'_, Message> = if found_by_id && h.error.is_none() {
             space().height(0).into()
         } else {
-            container(
-                column![
-                    text(title).size(ts::BODY).color(theme::fg_muted()),
-                    text(said)
-                        .size(ts::SMALL)
-                        .color(theme::dim())
-                        .wrapping(Wrapping::WordOrGlyph),
-                ]
-                .spacing(4),
-            )
-            .padding([12, 12])
-            .into()
+            empty_state(mark, title, &said, None)
         };
         column![changes_rows(app, h, ONE_LANE_W), by_id_row(app, h), note]
             .spacing(2)
@@ -137,10 +116,13 @@ fn header<'a>(app: &'a App, h: &'a HistoryView) -> Element<'a, Message> {
         Some(Message::History(HistoryMsg::Refresh)),
         h.loading,
     );
+    // Laid out as the Search view's head is, and the API docs' after it:
+    // the field with what acts on it beside it, centred on it, 6 apart;
+    // the switch across the view 6 under them; nothing over the field.
     let field = row![container(field).width(Fill), refresh]
-        .spacing(4)
+        .spacing(HEAD_GAP)
         .align_y(iced::Center);
-    let mut head = column![field, scope].spacing(6);
+    let mut head = column![field, scope].spacing(HEAD_GAP);
     // The path the log is narrowed to, under the switch: a chip that says
     // so and lets the whole project back.
     if let Some(path) = &h.path {
@@ -152,18 +134,22 @@ fn header<'a>(app: &'a App, h: &'a HistoryView) -> Element<'a, Message> {
                         .color(theme::fg_muted())
                         .wrapping(Wrapping::WordOrGlyph)
                         .width(Fill),
-                    button(glyph::icon(Glyph::Close, theme::dim(), 11.0))
-                        .style(theme::icon_button(false))
-                        .padding(2)
-                        .on_press(super::heard::said(
-                            tr!("Whole project"),
-                            Message::History(HistoryMsg::WholeProject),
-                        )),
+                    // The × a chip is taken off by, named for what it
+                    // brings back.
+                    super::chrome::remove_button(
+                        tr!("Whole project"),
+                        Message::History(HistoryMsg::WholeProject),
+                    ),
                 ]
                 .spacing(4)
                 .align_y(iced::Center),
             )
-            .padding([2, 6])
+            .padding(Padding {
+                top: 2.0,
+                right: 2.0,
+                bottom: 2.0,
+                left: 6.0,
+            })
             .style(theme::chip),
         );
     }
@@ -176,6 +162,10 @@ fn header<'a>(app: &'a App, h: &'a HistoryView) -> Element<'a, Message> {
     })
     .into()
 }
+
+/// The gap between the parts of the view's head, across and down: the
+/// Search view's (`sidebar::search_tab`).
+const HEAD_GAP: f32 = 6.0;
 
 /// The commits, a lane graph beside them, an opened one's detail under it,
 /// and the next page as the list nears its end.
@@ -292,7 +282,7 @@ fn commit_row<'a>(
             left -= width_of(&more, ts::CAPTION, crate::fonts::UI) + 10.0 + GAP;
             first = first.push(
                 container(text(more).size(ts::CAPTION).color(theme::dim()))
-                    .padding([1, 5])
+                    .padding(theme::chip_pad(5.0))
                     .style(theme::chip),
             );
             break;
@@ -400,7 +390,10 @@ fn ref_badge(kind: RefKind, name: String) -> Element<'static, Message> {
             .color(color)
             .wrapping(Wrapping::None),
     );
-    container(line).padding([1, 5]).style(theme::chip).into()
+    container(line)
+        .padding(theme::chip_pad(5.0))
+        .style(theme::chip)
+        .into()
 }
 
 /// How wide [`ref_badge`] draws `name`: its padding, a tag's mark.
@@ -780,19 +773,13 @@ fn changes_rows<'a>(app: &'a App, h: &'a HistoryView, lanes_w: f32) -> Element<'
             super::heard::said(rel, Message::History(HistoryMsg::OpenChanged(rel.clone())))
         }));
         col = col.push(if binary {
-            let bubble = container(
-                text(tr!("Binary file. Clew shows only text files."))
-                    .size(ts::SMALL)
-                    .color(theme::fg()),
-            )
-            .padding([4, 8])
-            .max_width(super::TIP_MAX_W)
-            .style(theme::modal_panel);
-            Element::from(super::tip::tip(
+            // Why it opens nothing, in the tooltip every control's is
+            // drawn in.
+            super::toolbar::tip_wrapped(
                 row,
-                bubble,
+                tr!("Binary file. Clew shows only text files.").to_string(),
                 iced::widget::tooltip::Position::Bottom,
-            ))
+            )
         } else {
             row.into()
         });
@@ -931,19 +918,12 @@ fn canvas_of<'a>(g: &GraphRow, commit: bool, width: f32, height: Length) -> Elem
     .into()
 }
 
-/// A lane's colour.
+/// A lane's colour: the charts' series, each ink once, in the theme's own
+/// palette — two lanes of six were fixed colours the theme never chose,
+/// the same in light and dark.
 fn lane_color(i: usize) -> iced::Color {
-    const MORE: [iced::Color; 2] = [
-        iced::Color::from_rgb(0.72, 0.48, 0.92),
-        iced::Color::from_rgb(0.28, 0.74, 0.74),
-    ];
-    match i % 6 {
-        0 => theme::accent(),
-        1 => theme::success(),
-        2 => theme::warning(),
-        3 => theme::info(),
-        n => MORE[n - 4],
-    }
+    let inks = theme::series_distinct();
+    inks[i % inks.len()]
 }
 
 struct Lanes {

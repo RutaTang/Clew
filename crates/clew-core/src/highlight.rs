@@ -551,11 +551,16 @@ impl Lang {
                 DART_TEST_TAGS,
                 DART_CONSTRUCTOR_TAGS,
             ],
-            Lang::C => &[tree_sitter_c::TAGS_QUERY, C_MACRO_FUNCTION_TAGS],
+            Lang::C => &[
+                tree_sitter_c::TAGS_QUERY,
+                C_MACRO_FUNCTION_TAGS,
+                C_TYPE_TAGS,
+            ],
             Lang::Cpp => &[
                 tree_sitter_cpp::TAGS_QUERY,
                 CPP_EXTRA_TAGS,
                 C_MACRO_FUNCTION_TAGS,
+                C_TYPE_TAGS,
             ],
             Lang::Java => &[tree_sitter_java::TAGS_QUERY, JAVA_EXTRA_TAGS],
             Lang::Sql => &[SQL_TAGS],
@@ -574,8 +579,9 @@ impl Lang {
             Lang::Kotlin => &[KOTLIN_TAGS],
             Lang::Scala => &[SCALA_TAGS],
             Lang::Elixir => &[ELIXIR_TAGS],
+            Lang::Bash => &[BASH_TAGS],
             // A component file's outline is its script's ([`script_view`]).
-            Lang::Bash | Lang::Yaml | Lang::Toml | Lang::Vue | Lang::Svelte | Lang::Astro => &[],
+            Lang::Yaml | Lang::Toml | Lang::Vue | Lang::Svelte | Lang::Astro => &[],
         }
     }
 
@@ -898,8 +904,11 @@ const RUBY_TEST_TAGS: &str = r#"
 /// A Dart constructor written with no body — `CounterCubit() : super(0);`,
 /// `const BlocProvider({…});`, `factory Cart.empty() = _EmptyCart;` — which
 /// the grammar's outline leaves out: what `CounterCubit()` calls. So is an
-/// operator (`bool operator ==(Object other)`), named by its operator.
+/// operator (`bool operator ==(Object other)`), named by its operator, and
+/// an extension type (`extension type OrderId(int value)`), a type as a
+/// class is.
 const DART_CONSTRUCTOR_TAGS: &str = r#"
+(extension_type_declaration name: (identifier) @name) @definition.class
 (declaration (constructor_signature name: (identifier) @name)) @definition.method
 (declaration (constant_constructor_signature (identifier) @name)) @definition.method
 (declaration (factory_constructor_signature (identifier) @name)) @definition.method
@@ -920,7 +929,8 @@ const DART_TEST_TAGS: &str = r#"
   (#eq? @_fn "group")) @definition.suite
 "#;
 
-/// The Elixir outline: modules and protocols, functions (each clause —
+/// The Elixir outline: modules and protocols, a protocol's implementations
+/// (`defimpl Priced, for: Order`, by the protocol's name), functions (each clause —
 /// merged, see `outline::merge_clauses` — a guarded one and a zero-arity
 /// one without parentheses too), macros and `@type`s; and ExUnit's tests
 /// (`test "adds" do`, a property's) and `describe` groups. Every definition
@@ -931,6 +941,10 @@ const ELIXIR_TAGS: &str = r#"
   target: (identifier) @_kw
   (arguments (alias) @name)
   (#any-of? @_kw "defmodule" "defprotocol")) @definition.module
+(call
+  target: (identifier) @_kw
+  (arguments . (alias) @name)
+  (#eq? @_kw "defimpl")) @definition.impl
 (call
   target: (identifier) @_kw
   (arguments
@@ -1143,6 +1157,12 @@ const HASKELL_TAGS: &str = r#"
 (apply
   function: (apply function: (variable) @_fn argument: (literal (string) @name))
   (#any-of? @_fn "describe" "context" "testGroup")) @definition.suite
+"#;
+
+/// The shell outline: a script's functions, in either spelling (`total_of()
+/// { … }`, `function total_of { … }`).
+const BASH_TAGS: &str = r#"
+(function_definition name: (word) @name) @definition.function
 "#;
 
 /// The Zig outline: containers bound to a name (structs, enums, unions,
@@ -1561,6 +1581,20 @@ const C_MACRO_FUNCTION_TAGS: &str = r#"
   declarator: (parenthesized_declarator (identifier) @name)) @definition.function
 "#;
 
+/// Added to the C and C++ grammars' own tags queries, which have a union
+/// only where a variable of it is declared (`union Value v;` — no
+/// definition, see `outline::names_a_c_type_again`) and no typedef of a
+/// function pointer, the type a callback is declared with (`typedef int
+/// (*order_cb)(const Order *order);`): a union with a body is a type as a
+/// struct with one is, and the callback's typedef one as any typedef.
+const C_TYPE_TAGS: &str = r#"
+(union_specifier name: (type_identifier) @name body: (_)) @definition.class
+(type_definition
+  declarator: (function_declarator
+    declarator: (parenthesized_declarator
+      (pointer_declarator declarator: (type_identifier) @name)))) @definition.type
+"#;
+
 /// Added to tree-sitter-cpp's own tags query, whose member defined outside
 /// its class is only `Class::name` with a plain class name: a class
 /// template's (`template <typename T> int Box<T>::size() const`) and one
@@ -1598,9 +1632,16 @@ const CPP_EXTRA_TAGS: &str = r#"
 
 /// Added to tree-sitter-java's own tags query, which has no constructors: the
 /// calls a constructor makes had no function to belong to, and `new Foo()` had
-/// nothing to resolve to.
+/// nothing to resolve to. Nor has it a record, an enum or an annotation
+/// type: none was a type of the project — on no map, in no outline — and
+/// the methods of one were listed as its file's own.
 const JAVA_EXTRA_TAGS: &str = r#"
 (constructor_declaration name: (identifier) @name) @definition.method
+(compact_constructor_declaration name: (identifier) @name) @definition.method
+(record_declaration name: (identifier) @name) @definition.class
+(enum_declaration name: (identifier) @name) @definition.enum
+(enum_constant name: (identifier) @name) @definition.constant
+(annotation_type_declaration name: (identifier) @name) @definition.interface
 "#;
 
 /// Source-oriented tags query for Rust. The crate's bundled query lumps every

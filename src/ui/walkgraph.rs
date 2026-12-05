@@ -4,8 +4,7 @@
 //! from where it leaves to where it joins again, as a history's branches
 //! are drawn (`walkthrough::lanes`). A solid line where a stop calls the
 //! next, a dotted one where the next is read on to. A row is pressed to
-//! open its stop: on the overview, its code; in the Walkthroughs tab, the
-//! stop itself, walked to.
+//! walk to its stop, in the Walkthroughs tab where it is drawn.
 
 use iced::widget::canvas::{self, Frame, LineDash, Path as Shape, Stroke, Text};
 use iced::{Color, Point, Rectangle, Size};
@@ -13,73 +12,31 @@ use iced::{Color, Point, Rectangle, Size};
 use super::*;
 use crate::walkthrough::{self, Walkthrough};
 
-/// How the rows are drawn: the overview's — each stop's name, its file and
-/// what happens there — or the Walkthroughs tab's, a line each.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Rows {
-    Full,
-    Compact,
-}
+/// A stop's row: a line of its words.
+const ROW_H: f32 = 28.0;
+/// Where the dot is down a row.
+const DOT_Y: f32 = 14.0;
+const LANE_W: f32 = 13.0;
+/// How far in the first lane is.
+const FIRST_LANE: f32 = 22.0;
 
-impl Rows {
-    fn height(self) -> f32 {
-        match self {
-            Rows::Full => 60.0,
-            Rows::Compact => 28.0,
-        }
-    }
-
-    /// Where the dot is down a row.
-    fn dot_y(self) -> f32 {
-        match self {
-            Rows::Full => 12.0,
-            Rows::Compact => 14.0,
-        }
-    }
-
-    fn lane_w(self) -> f32 {
-        match self {
-            Rows::Full => 18.0,
-            Rows::Compact => 13.0,
-        }
-    }
-
-    /// How far in the first lane is.
-    fn first_lane(self) -> f32 {
-        match self {
-            Rows::Full => 8.0,
-            Rows::Compact => 22.0,
-        }
-    }
-}
-
-/// The graph of `tour`, its rows drawn as `rows` say; `current`, the stop
-/// being walked (the Walkthroughs tab's).
+/// The graph of `tour`; `current`, the stop being walked.
 pub(crate) struct WalkGraph<'a> {
     pub tour: &'a Walkthrough,
-    pub rows: Rows,
     pub current: Option<usize>,
 }
 
-/// How tall the graph of `tour` is, its rows drawn as `rows` say.
-pub(crate) fn height(tour: &Walkthrough, rows: Rows) -> f32 {
-    tour.steps.len() as f32 * rows.height()
+/// How tall the graph of `tour` is.
+pub(crate) fn height(tour: &Walkthrough) -> f32 {
+    tour.steps.len() as f32 * ROW_H
 }
 
 /// The graph of `tour`, as wide as it is given.
-pub(crate) fn walk_graph<'a>(
-    tour: &'a Walkthrough,
-    rows: Rows,
-    current: Option<usize>,
-) -> Element<'a, Message> {
-    super::layered::Layered::new(WalkGraph {
-        tour,
-        rows,
-        current,
-    })
-    .width(Fill)
-    .height(iced::Length::Fixed(height(tour, rows)))
-    .into()
+pub(crate) fn walk_graph(tour: &Walkthrough, current: Option<usize>) -> Element<'_, Message> {
+    super::layered::Layered::new(WalkGraph { tour, current })
+        .width(Fill)
+        .height(iced::Length::Fixed(height(tour)))
+        .into()
 }
 
 #[derive(Debug, Default)]
@@ -89,21 +46,20 @@ pub(crate) struct WalkGraphState {
 
 impl WalkGraph<'_> {
     fn lane_x(&self, lane: usize) -> f32 {
-        self.rows.first_lane() + lane as f32 * self.rows.lane_w()
+        FIRST_LANE + lane as f32 * LANE_W
     }
 
     fn row_at(&self, at: Point) -> Option<usize> {
-        let i = (at.y / self.rows.height()).floor();
+        let i = (at.y / ROW_H).floor();
         (i >= 0.0 && (i as usize) < self.tour.steps.len()).then_some(i as usize)
     }
 
-    /// What pressing row `i` says.
+    /// What pressing row `i` says: walk to its stop.
     fn pick(&self, i: usize) -> Message {
-        let scope = self.tour.scope.clone();
-        match self.rows {
-            Rows::Full => Message::Overview(OverviewMsg::OpenStop { scope, stop: i }),
-            Rows::Compact => Message::Walk(WalkMsg::Goto { scope, step: i }),
-        }
+        Message::Walk(WalkMsg::Goto {
+            scope: self.tour.scope.clone(),
+            step: i,
+        })
     }
 }
 
@@ -184,13 +140,8 @@ impl canvas::Program<Message> for WalkGraph<'_> {
         let n = tour.steps.len();
         let ways = walkthrough::edges(tour);
         let lanes = walkthrough::lanes(n, &ways);
-        let row_h = self.rows.height();
-        let dot = |i: usize| {
-            Point::new(
-                self.lane_x(lanes.stop[i]),
-                i as f32 * row_h + self.rows.dot_y(),
-            )
-        };
+        let row_h = ROW_H;
+        let dot = |i: usize| Point::new(self.lane_x(lanes.stop[i]), i as f32 * row_h + DOT_Y);
         let text_x = self.lane_x(lanes.count.saturating_sub(1)) + 14.0;
         let width = bounds.width;
         // Under the rows: the one pointed at, and the stop being walked.
@@ -251,7 +202,7 @@ impl canvas::Program<Message> for WalkGraph<'_> {
         // The stops: the first filled, the one being walked in the accent.
         for i in 0..n {
             let at = dot(i);
-            let circle = Shape::circle(at, if self.rows == Rows::Full { 4.5 } else { 3.5 });
+            let circle = Shape::circle(at, 3.5);
             let (fill, ring) = if self.current == Some(i) {
                 (theme::accent(), theme::accent())
             } else if i == 0 {
@@ -262,10 +213,9 @@ impl canvas::Program<Message> for WalkGraph<'_> {
             frame.fill(&circle, fill);
             frame.stroke(&circle, Stroke::default().with_width(1.5).with_color(ring));
         }
-        // The words: each stop's name, file and what happens there — a
-        // way's condition beside the stop it leads to.
+        // The words: what happens at each stop — a way's condition beside
+        // the stop it leads to, when it fits whole.
         let room = (width - text_x - 8.0).max(0.0);
-        let code = crate::fonts::CODE;
         let ui = crate::fonts::UI;
         for (i, step) in tour.steps.iter().enumerate() {
             let top = i as f32 * row_h;
@@ -276,81 +226,32 @@ impl canvas::Program<Message> for WalkGraph<'_> {
                     _ => None,
                 }
             };
-            match self.rows {
-                Rows::Full => {
-                    let name = step.symbol.clone().unwrap_or_else(|| step.title.clone());
-                    let name = fit(&name, 13.0, code, room * 0.6);
-                    let name_w = super::steady::width_of(&name, 13.0, code);
-                    let y = top + self.rows.dot_y();
-                    say(
-                        &mut frame,
-                        name,
-                        Point::new(text_x, y),
-                        13.0,
-                        code,
-                        theme::accent(),
-                    );
-                    if let Some(when) = when {
-                        let w = fit(when, 11.5, ui, room - name_w - 14.0);
-                        say(
-                            &mut frame,
-                            w,
-                            Point::new(text_x + name_w + 12.0, y),
-                            11.5,
-                            ui,
-                            theme::dim(),
-                        );
-                    }
-                    let place = match step.line {
-                        Some(line) => format!("{}:{line}", step.file),
-                        None => step.file.clone(),
-                    };
-                    say(
-                        &mut frame,
-                        fit(&place, 11.0, code, room),
-                        Point::new(text_x, top + 29.0),
-                        11.0,
-                        code,
-                        theme::dim(),
-                    );
-                    say(
-                        &mut frame,
-                        fit(&step.title, 12.5, ui, room),
-                        Point::new(text_x, top + 46.0),
-                        12.5,
-                        ui,
-                        theme::fg_muted(),
-                    );
-                }
-                Rows::Compact => {
-                    let shown = if self.current == Some(i) {
-                        theme::fg()
+            let shown = if self.current == Some(i) {
+                theme::fg()
+            } else {
+                theme::fg_muted()
+            };
+            // A way's condition beside it only whole: cut, it says
+            // nothing (the stop before it lists the ways on).
+            let words = match when {
+                Some(when) => {
+                    let both = format!("{} ({when})", step.title);
+                    if super::steady::width_of(&both, ts::BODY, ui) <= room {
+                        both
                     } else {
-                        theme::fg_muted()
-                    };
-                    // A way's condition beside it only whole: cut, it says
-                    // nothing (the stop before it lists the ways on).
-                    let words = match when {
-                        Some(when) => {
-                            let both = format!("{} ({when})", step.title);
-                            if super::steady::width_of(&both, 12.5, ui) <= room {
-                                both
-                            } else {
-                                step.title.clone()
-                            }
-                        }
-                        None => step.title.clone(),
-                    };
-                    say(
-                        &mut frame,
-                        fit(&words, 12.5, ui, room),
-                        Point::new(text_x, top + row_h / 2.0),
-                        12.5,
-                        ui,
-                        shown,
-                    );
+                        step.title.clone()
+                    }
                 }
-            }
+                None => step.title.clone(),
+            };
+            say(
+                &mut frame,
+                fit(&words, ts::BODY, ui, room),
+                Point::new(text_x, top + row_h / 2.0),
+                ts::BODY,
+                ui,
+                shown,
+            );
         }
         vec![frame.into_geometry()]
     }

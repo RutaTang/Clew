@@ -21,6 +21,10 @@ pub(crate) const PICK_W: f32 = 220.0;
 /// A radio's mark, and the dot in it once chosen.
 const RADIO: f32 = 16.0;
 const RADIO_DOT: f32 = 8.0;
+/// A tick box's side, and the room between it and its label: one size
+/// wherever there is one (it was 14, 15 and 16 px, 6 to 10 from its words).
+pub(crate) const CHECK: f32 = 15.0;
+pub(crate) const CHECK_GAP: f32 = 8.0;
 /// The switch: its track, and the knob in it.
 pub(crate) const SWITCH_W: f32 = 26.0;
 pub(crate) const SWITCH_H: f32 = 16.0;
@@ -97,7 +101,10 @@ pub(crate) fn group_with<'a>(
         if let Some(about) = about {
             top = top.push(note(about));
         }
-        col = col.push(container(top).padding([0.0, 2.0]));
+        // On the card's own left edge, as the page's notes are: set in by
+        // 2, a group's title and caption stood a hair right of the intro
+        // and footer lines between the cards.
+        col = col.push(top);
     } else if let Some(about) = about {
         col = col.push(note(about));
     }
@@ -118,13 +125,23 @@ pub(crate) fn group_with<'a>(
     col.into()
 }
 
-/// A hairline across a card, between two of its rows.
+/// A hairline across a card, between two of its rows. In dark, a wash of
+/// the text over the card, as a tooltip's edge is: the page's hairline,
+/// tuned for the page, was all but the card's own grey on it and the rows
+/// ran together. In light the hairline reads, and stays.
 fn rule<'a>() -> Element<'a, Message> {
     container(space().width(Fill).height(1))
         .width(Fill)
         .height(1)
         .style(|_: &iced::Theme| container::Style {
-            background: Some(theme::hairline().into()),
+            background: Some(
+                if theme::is_light() {
+                    theme::hairline()
+                } else {
+                    theme::wash(0.08)
+                }
+                .into(),
+            ),
             ..Default::default()
         })
         .into()
@@ -235,7 +252,9 @@ pub(crate) fn item_saying<'a>(
 
 /// A row whose control wants the width (a typed field, a list of chips):
 /// `label` in a column of its own ([`LABEL_W`]), the control taking the
-/// rest, their first lines level.
+/// rest, their first lines level. A control of its own width (a picker, a
+/// button) ends at the card's right edge, as every row's control does
+/// ([`at_end`]); a typed field fills the column.
 pub(crate) fn field<'a>(
     name: impl Into<String>,
     about: Option<String>,
@@ -250,11 +269,23 @@ pub(crate) fn field<'a>(
                 top: VALUE_TOP,
                 ..Padding::ZERO
             }),
-        container(control).width(Fill),
+        at_end(control),
     ]
     .spacing(12)
     .padding([ROW_PAD_Y - 2.0, ROW_PAD_X])
     .into()
+}
+
+/// `control` in the rest of a [`field`]'s row, at its right end: a picker
+/// or a button there ends at the card's edge, as Appearance's pickers and
+/// Test connection do; a typed field, as wide as the column, fills it. Set
+/// at the column's start, Provider's picker and the Rust target's sat under
+/// the labels' end, a card's width from the pickers on the next page.
+pub(crate) fn at_end<'a>(control: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(control)
+        .width(Fill)
+        .align_x(iced::alignment::Horizontal::Right)
+        .into()
 }
 
 /// [`field`] whose typed value is wrong: `problem` said under its name in
@@ -274,7 +305,7 @@ pub(crate) fn field_wrong<'a>(
                 top: VALUE_TOP,
                 ..Padding::ZERO
             }),
-        container(control).width(Fill),
+        at_end(control),
     ]
     .spacing(12)
     .padding([ROW_PAD_Y - 2.0, ROW_PAD_X])
@@ -289,10 +320,12 @@ pub(crate) fn field_text<'a>(
     about: Option<String>,
     words: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
+    // Words read from the column's start, not set at its end as a
+    // control is ([`at_end`]).
     field(
         name,
         about,
-        container(words.into()).padding(Padding {
+        container(words.into()).width(Fill).padding(Padding {
             top: VALUE_TOP,
             ..Padding::ZERO
         }),
@@ -314,10 +347,11 @@ pub(crate) fn field_chips<'a>(
     about: Option<String>,
     chips: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
+    // From the column's start, as words are ([`field_text`]).
     field(
         name,
         about,
-        container(chips.into()).padding(Padding {
+        container(chips.into()).width(Fill).padding(Padding {
             top: VALUE_TOP - CHIP_PAD_Y,
             ..Padding::ZERO
         }),
@@ -458,6 +492,27 @@ pub(crate) fn action<'a>(label: &str, msg: Option<Message>) -> Press<'a> {
         .on_press_maybe(msg)
 }
 
+/// [`action`] beside a typed field (Use, Browse…): as tall as the field
+/// ([`field_h`]), its words centred in it. At its own height it stood
+/// short of the field beside it, and in the Connect form at its top.
+pub(crate) fn field_action<'a>(label: &str, msg: Option<Message>) -> Press<'a> {
+    let msg = msg.map(|m| super::heard::said(label, m));
+    button(container(text(label.to_string()).size(ts::BODY)).center_y(Fill))
+        .style(theme::secondary_button)
+        .padding([0, 12])
+        .height(Length::Fixed(field_h()))
+        .on_press_maybe(msg)
+}
+
+/// How tall a typed field of a row is ([`input`], and the Connect form's,
+/// set alike): its line at the inputs' size and its padding.
+pub(crate) fn field_h() -> f32 {
+    text::LineHeight::default().to_absolute(ts::BASE.into()).0 + 2.0 * FIELD_PAD_Y
+}
+
+/// Room above and below what is typed in a row's field ([`input`]).
+const FIELD_PAD_Y: f32 = 6.0;
+
 /// [`action`] done to `item`, one of several rows that each have it:
 /// heard and jumped to as "Remove: TODO count", not as one of several
 /// buttons all called "Remove".
@@ -500,7 +555,7 @@ pub(crate) fn input<'a>(placeholder: &str, value: &str) -> iced::widget::TextInp
     text_input(placeholder, value)
         .style(theme::input)
         .size(ts::BASE)
-        .padding([6, 9])
+        .padding([FIELD_PAD_Y, 9.0])
         .width(Fill)
 }
 
@@ -565,8 +620,9 @@ pub(crate) fn path<'a>(s: impl Into<String>) -> iced::widget::Text<'a> {
         .wrapping(Wrapping::Glyph)
 }
 
-/// Height of one side of a [`segmented_across`].
-const ACROSS_SIDE_H: f32 = 24.0;
+/// Height of one side of a [`segmented_across`]; the whole is its trough's
+/// 2 taller a side.
+pub(crate) const ACROSS_SIDE_H: f32 = 24.0;
 
 /// A choice of views or ways a list reads (callers or callees, this branch
 /// or every branch): a segmented control across its row, as the sidebar's
@@ -600,6 +656,43 @@ pub(crate) fn segmented_across<'a>(
             .width(Fill)
             .height(Length::Fixed(ACROSS_SIDE_H))
             .on_press_maybe(press)
+            .into()
+        }))
+        .spacing(2),
+    )
+    .padding(2)
+    .width(Fill)
+    .style(theme::trough)
+    .into()
+}
+
+/// [`segmented_across`] of a choice that cannot be made now — a map that
+/// lies flat has no 3D to switch to: in its place, each side faded as any
+/// control that can do nothing is (`toolbar::DISABLED_OPACITY`), the one in
+/// effect still raised, and none pressed. Gone, what stood beside it moved.
+pub(crate) fn segmented_across_off<'a>(
+    sides: impl IntoIterator<Item = (String, bool)>,
+) -> Element<'a, Message> {
+    container(
+        Row::with_children(sides.into_iter().map(|(label, chosen)| {
+            button(
+                container(
+                    text(label)
+                        .size(ts::SMALL)
+                        .font(if chosen {
+                            crate::fonts::UI_MEDIUM
+                        } else {
+                            crate::fonts::UI
+                        })
+                        .wrapping(Wrapping::None),
+                )
+                .center_x(Fill)
+                .center_y(Fill),
+            )
+            .style(theme::segment_off(chosen, super::toolbar::DISABLED_OPACITY))
+            .padding([0, 4])
+            .width(Fill)
+            .height(Length::Fixed(ACROSS_SIDE_H))
             .into()
         }))
         .spacing(2),

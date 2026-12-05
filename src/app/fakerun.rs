@@ -218,7 +218,7 @@ impl App {
         operation::focus(field_id(0))
     }
 
-    /// Fake Run… or Fake Debug… from the context menu: the definition it
+    /// Fake Run or Fake Debug from the context menu: the definition it
     /// was opened on.
     fn on_fake_from_menu(&mut self, debug: bool) -> Task<Message> {
         let Some(menu) = self.proj.context_menu.take() else {

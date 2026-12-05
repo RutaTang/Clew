@@ -492,7 +492,7 @@ impl App {
             async move {
                 tokio::task::spawn_blocking(move || {
                     let placed = crate::app::tour_sample::place(&data.join("tour"))?;
-                    let census = crate::app::setup::census(&placed.root, None, &look);
+                    let census = crate::app::setup::census(&placed.root, None, &look, None);
                     Ok((placed, census))
                 })
                 .await

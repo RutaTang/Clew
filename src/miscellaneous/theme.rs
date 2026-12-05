@@ -2425,6 +2425,29 @@ pub fn segment(chosen: bool) -> impl Fn(&Theme, button::Status) -> button::Style
     }
 }
 
+/// [`segment`] of a control that can do nothing now: its chip and its
+/// label faded to `opacity`, the same under the pointer — which of its
+/// choices is in effect is still said.
+pub fn segment_off(chosen: bool, opacity: f32) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, _status| {
+        let at_rest = segment(chosen)(theme, button::Status::Active);
+        let fade = |color: Color| with_alpha(color, color.a * opacity);
+        button::Style {
+            background: at_rest.background.map(|ground| match ground {
+                iced::Background::Color(color) => fade(color).into(),
+                other => other,
+            }),
+            text_color: fade(at_rest.text_color),
+            border: Border {
+                color: fade(at_rest.border.color),
+                ..at_rest.border
+            },
+            shadow: iced::Shadow::default(),
+            ..at_rest
+        }
+    }
+}
+
 /// A borderless icon button of the chrome (the top bar, the tool strip):
 /// washed under the pointer ([`hover_wash`]); `on` keeps it lit (a menu it
 /// opened is showing, a panel it toggles is shown), a shade more under the
@@ -2525,6 +2548,20 @@ pub fn keycap(_theme: &Theme) -> container::Style {
             radius: 5.0.into(),
         },
         ..container::Style::default()
+    }
+}
+
+/// The padding of a [`chip`] round a caption, `x` at its sides: a point
+/// more above its words than below. The face sets a line's capitals a
+/// point above the middle of the line — padded alike, a chip had two
+/// points over "6 files" and four under it, and its words rode high in
+/// the pill.
+pub fn chip_pad(x: f32) -> iced::Padding {
+    iced::Padding {
+        top: 2.0,
+        right: x,
+        bottom: 1.0,
+        left: x,
     }
 }
 
