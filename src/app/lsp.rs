@@ -478,8 +478,12 @@ impl App {
                 args: None,
             },
         );
-        // Out of the slot it waited in, so the choice starts it afresh.
-        self.proj.link.lsp.remove(language);
+        // Out of the slot it waited in, so the choice starts it afresh —
+        // and with what it had opened forgotten: where the server was
+        // running already (the reader's own program, found on the PATH and
+        // now chosen), the one started in its place was sent none of the
+        // files open, each still counted as opened.
+        self.reset_lsp(language);
         let chosen = self.choose(next);
         Task::batch([chosen, self.ensure_lsp(language)])
     }
@@ -987,7 +991,11 @@ impl App {
             true => &mut self.proj.link.lsp_opened_also,
             false => &mut self.proj.link.lsp_opened,
         };
-        opened.retain(|p| highlight::detect(p) != Some(base));
+        // By the server that reads them: a `.tsx` or `.js` file is
+        // TypeScript's, a `.scss` one CSS's. Matched by its own language,
+        // such a file stayed "opened", and the server started in the old
+        // one's place was never sent it.
+        opened.retain(|p| highlight::detect(p).map(lsp::registry::slot_language) != Some(base));
         self.next_lsp_gen(language);
         self.proj.link.seen_diag_version.remove(language);
         self.proj.link.seen_inlay_epoch.remove(language);

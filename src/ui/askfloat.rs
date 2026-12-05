@@ -820,8 +820,12 @@ const SESSIONS_MENU_W: f32 = 320.0;
 const SESSIONS_MENU_MAX_H: f32 = 340.0;
 /// Room a session's name has in the menu: its width less its padding, a
 /// row's padding, dot and the gap after it, and the × that forgets it.
-pub(crate) const SESSIONS_MENU_NAME_W: f32 =
-    SESSIONS_MENU_W - 2.0 * 5.0 - 2.0 * 9.0 - (6.0 + 9.0) - (2.0 + 24.0);
+pub(crate) const SESSIONS_MENU_NAME_W: f32 = SESSIONS_MENU_W
+    - 2.0 * 5.0
+    - 2.0 * 9.0
+    - (6.0 + 9.0)
+    - (2.0 + 24.0)
+    - super::chrome::BAR_GUTTER;
 
 /// The menu of Ask's sessions, under the card's title: a new session, then
 /// this project's sessions, newest first — when each was last asked in and
@@ -940,7 +944,9 @@ fn sessions_menu(app: &App) -> Element<'_, Message> {
             query = app.ask_sessions_query.trim()
         ))
     } else {
-        scrollable(list)
+        // The bar's lane right of the rows, as a menu's is: over them, it
+        // lay on the × that forgets a session.
+        scrollable(list.padding(iced::padding::right(super::chrome::BAR_GUTTER)))
             .direction(thin_scroll())
             .style(theme::overlay_scrollbar)
             .into()

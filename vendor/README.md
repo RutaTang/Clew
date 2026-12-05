@@ -90,6 +90,24 @@ release ships no license file; its manifest declares MIT, and `LICENSE` is
 iced's. When iced lets an application choose how wgpu presents, ask for it
 there and delete this copy and the patch entry.
 
+## iced_widget 0.14.2
+
+iced 0.14's widgets. A scrollable's scroller was its share of the bar long
+and never less than 2 px (`Scrollbars::new` in `src/scrollable.rs`): in a
+list a hundred times its room — the Glossary of a large project, a long
+file's outline — it was a dot, hard to see and harder to take hold of. The
+patch keeps it at least 24 px long, or half its bar where the bar is
+shorter than twice that (`scroller_length`), and places it by how far of
+the way the list is scrolled (`scroller_offset`), so that it still ends
+where its bar does when the list is at its end; a scroller longer than
+that is where and as long as it was. Dragging needs no change: iced
+reads the place dragged to off the scroller's own bounds. The UI test
+`a_long_lists_scroller_keeps_a_length` keeps it. The release's `assets/`
+are left out, nothing in `src/` reading them. The release ships no
+license file; its manifest declares MIT, and `LICENSE` is iced's. When
+iced lets an application set a scroller's least length, set it there and
+delete this copy and the patch entry.
+
 ## iced_winit 0.14.1
 
 iced 0.14's windowing. winit makes a transparent window on Windows with

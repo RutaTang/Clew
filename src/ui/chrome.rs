@@ -4,12 +4,16 @@
 use super::*;
 // Explicit macro imports shadow the glob from `super`, disambiguating
 // iced's column!/row! from the prelude macros of the same name.
-use iced::widget::{column, row};
+use iced::widget::column;
 
 /// Thickness of every scrollbar (always paired with `theme::overlay_scrollbar`).
 pub(crate) const SCROLLBAR_W: f32 = 6.0;
 /// Thickness of the horizontal bar under code blocks and notebook outputs.
 pub(crate) const SCROLLBAR_W_THIN: f32 = 4.0;
+/// The room what scrolls keeps at its bar's side, where its words or its
+/// controls would otherwise run to that edge: the bar's own, and a little
+/// clear of it. A row's band may run under the bar; what it says may not.
+pub(crate) const BAR_GUTTER: f32 = SCROLLBAR_W + 4.0;
 
 /// Space kept between a centered modal and the window edges.
 pub(crate) const MODAL_MARGIN: f32 = 40.0;
@@ -19,6 +23,19 @@ pub(crate) const MODAL_PAD: f32 = 20.0;
 pub(crate) const PROMPT_PAD: f32 = 16.0;
 /// Inner padding of a confirmation panel (consent prompts, release notes).
 pub(crate) const CONFIRM_PAD: f32 = 22.0;
+/// The room between two fields of a sheet: under one field's box, over
+/// the next one's label.
+pub(crate) const SHEET_FIELD_GAP: f32 = 10.0;
+/// The height of the line over a sheet's field, whatever is on it: a name
+/// alone, or a name and an ⓘ, which is taller.
+pub(crate) const SHEET_LABEL_H: f32 = 18.0;
+/// The room between that line and its field.
+pub(crate) const SHEET_LABEL_GAP: f32 = 4.0;
+/// The room over a sheet's foot — its row of buttons — under the last of
+/// its fields: as far as each field's box is under the one before it, so
+/// the last field has as much under it as over it. At the fields' own
+/// gap the buttons stood closer under it than the field over it did.
+pub(crate) const SHEET_FOOT_GAP: f32 = SHEET_FIELD_GAP + SHEET_LABEL_H + SHEET_LABEL_GAP;
 /// Top offset of the prompts that sit near the top of the window.
 pub(crate) const PROMPT_TOP: f32 = 120.0;
 /// Top offset of the "why is this here?" popup.
@@ -174,8 +191,8 @@ pub(crate) struct Prompt<'a> {
     pub(crate) submit: Message,
     pub(crate) submit_label: &'a str,
     pub(crate) cancel: Message,
-    /// A way to take away what the dialog edits, at its left: a
-    /// breakpoint's Remove.
+    /// A way to take away what the dialog edits, at its foot's left
+    /// ([`sheet_remove`]): a breakpoint's Remove.
     pub(crate) remove: Option<(&'a str, Message)>,
     /// Submit needs something typed: an empty field's Enter and its
     /// submit button do nothing (a plugin's command that asks for text).
@@ -216,14 +233,11 @@ pub(crate) fn prompt_modal(p: Prompt<'_>) -> Element<'_, Message> {
                 name,
             ))
             .push(
-                row![]
-                    .extend(p.remove.map(|(label, msg)| {
-                        button(text(label).size(ts::BODY).color(theme::danger()))
-                            .style(theme::toolbar_button)
-                            .padding([4, 12])
-                            .on_press(super::heard::said(label, msg))
-                            .into()
-                    }))
+                Row::new()
+                    .push(
+                        p.remove
+                            .map(|(label, msg)| sheet_remove(label, msg, ts::BODY, [4, 12])),
+                    )
                     .push(space().width(Fill))
                     .push(
                         button(text(tr!("Cancel")).size(ts::BODY))
@@ -375,6 +389,27 @@ pub(crate) const CLOSE_SIDE: f32 = 28.0;
 /// language servers): quiet until the pointer is over it, named in its tip.
 pub(crate) fn close_button<'a>(msg: Message) -> Element<'a, Message> {
     close_button_saying(msg, tr!("Close"))
+}
+
+/// A sheet's Remove, taking away what the sheet is of (a run
+/// configuration, a breakpoint): at the left of its foot, apart from Cancel
+/// and the sheet's own button, and drawn as Remove is in every list of
+/// Settings — the fields' rounded well with its word, in the words' own
+/// colour, its edge on the fields' edge. At `size` and with `padding`, as
+/// the buttons beside it are. In red and with no shape of its own it read
+/// as something gone wrong, not as something to press; as a bin beside the
+/// title, as nothing the sheet's foot would not say better.
+pub(crate) fn sheet_remove<'a>(
+    label: &'a str,
+    msg: Message,
+    size: f32,
+    padding: [u16; 2],
+) -> Element<'a, Message> {
+    button(text(label).size(size))
+        .style(theme::secondary_button)
+        .padding(padding)
+        .on_press(super::heard::said(label, msg))
+        .into()
 }
 
 /// A [`close_button`] whose tip says what closing does, where that is more

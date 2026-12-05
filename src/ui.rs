@@ -36,6 +36,7 @@ pub(crate) mod picker;
 mod right_press;
 pub(crate) use right_press::{MenuBackdrop, RightPress};
 mod ring;
+pub(crate) mod terminal;
 mod tree_keys;
 pub(crate) use anchored::*;
 mod chrome;
@@ -48,6 +49,7 @@ pub(crate) use dialogs::*;
 mod fakerun;
 pub(crate) mod jump;
 mod press;
+mod runconfig;
 pub(crate) use press::{Press, button};
 mod proof;
 mod weakspots;
@@ -72,6 +74,10 @@ mod reader_scroll;
 pub(crate) use reader_scroll::*;
 mod docs_stats;
 mod document;
+mod glossary;
+pub(crate) use glossary::glossary_home;
+#[cfg(test)]
+pub(crate) use glossary::time_to_set as glossary_time_to_set;
 mod file_icon;
 pub(crate) use docs_stats::*;
 mod panels;
@@ -291,6 +297,12 @@ pub fn finder_input_id() -> iced::widget::Id {
     iced::widget::Id::new("finder-input")
 }
 
+/// The Glossary page's list, found again where it was left and begun at
+/// its top by a search.
+pub fn glossary_scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("glossary-list")
+}
+
 /// The Files view's tree, scrolled to the file being read.
 pub fn files_tree_id() -> iced::widget::Id {
     iced::widget::Id::new("files-tree")
@@ -377,6 +389,17 @@ pub fn note_input_id() -> iced::widget::Id {
     iced::widget::Id::new("bookmark-note-input")
 }
 
+/// A field of the sheet setting what a run is given.
+pub fn run_edit_input_id(field: crate::app::runchoice::RunField) -> iced::widget::Id {
+    use crate::app::runchoice::RunField;
+    iced::widget::Id::new(match field {
+        RunField::Name => "run-edit-name",
+        RunField::Args => "run-edit-args",
+        RunField::Cwd => "run-edit-cwd",
+        RunField::Env => "run-edit-env",
+    })
+}
+
 /// The panel of whichever modal is open (every modal is built by
 /// [`modal`]), so Tab can keep focus inside it.
 pub fn modal_scope_id() -> iced::widget::Id {
@@ -399,7 +422,7 @@ pub(crate) enum ActiveOverlay<'a> {
     /// Asked before it is done: a web address a plugin's page links to, a
     /// Remove in Settings → Plugins (over Settings).
     PluginConfirm(&'a crate::app::plugins::Confirm),
-    /// "Set up project…", or Explain All asking first (a first open's
+    /// "Set Up Project", or Explain All asking first (a first open's
     /// sheet is `Consent`).
     Setup(&'a crate::app::setup::ProjectSetup),
     UpdateNotes,
@@ -419,6 +442,10 @@ pub(crate) enum ActiveOverlay<'a> {
     ToolsMenu,
     /// The strip's Run menu (Run, Debug, Fake Run, Fake Debug).
     RunMenu,
+    /// What there is to run, from Run or Debug.
+    RunChooser(&'a crate::app::runchoice::RunChooser),
+    /// The sheet setting what a run is given.
+    RunConfig(&'a crate::app::runchoice::RunEdit),
     TargetMenu,
     AppMenu,
     ViewMenu,
@@ -474,6 +501,8 @@ pub(crate) fn active_overlay(app: &App) -> Option<ActiveOverlay<'_>> {
         O::TourPrep(prep)
     } else if let Some(edit) = &app.proj.bp_cond_edit {
         O::BpCondition(edit)
+    } else if let Some(edit) = &app.proj.run_edit {
+        O::RunConfig(edit)
     } else if let Some(sheet) = &app.proj.fake.sheet {
         O::FakeRun(sheet)
     } else if let Some(prompt) = &app.plugins.prompt {
@@ -490,6 +519,8 @@ pub(crate) fn active_overlay(app: &App) -> Option<ActiveOverlay<'_>> {
         O::ToolsMenu
     } else if app.show_run_menu && !runs_on_strip(app) {
         O::RunMenu
+    } else if let Some(chooser) = &app.proj.run_chooser {
+        O::RunChooser(chooser)
     } else if app.show_target_menu {
         O::TargetMenu
     } else if app.show_app_menu {
@@ -605,6 +636,7 @@ impl<'a> ActiveOverlay<'a> {
             Self::Insight(_) => "insight",
             Self::ToolsMenu => "tools-menu",
             Self::RunMenu => "run-menu",
+            Self::RunChooser(_) => "run-chooser",
             Self::TargetMenu => "target-menu",
             Self::AppMenu => "app-menu",
             Self::ViewMenu => "view-menu",
@@ -614,6 +646,7 @@ impl<'a> ActiveOverlay<'a> {
             Self::TreeMenu(_) => "tree-menu",
             Self::BpCondition(_)
             | Self::FakeRun(_)
+            | Self::RunConfig(_)
             | Self::PluginPrompt(_)
             | Self::BookmarkNote(_)
             | Self::ReadingNote(_)
@@ -634,6 +667,7 @@ impl<'a> ActiveOverlay<'a> {
             Self::Graph(overlay) => format!("graph:{overlay:?}"),
             Self::BpCondition(_) => "bp-condition".into(),
             Self::FakeRun(_) => "fake-run".into(),
+            Self::RunConfig(_) => "run-config".into(),
             Self::BookmarkNote(_) => "bookmark-note".into(),
             Self::ReadingNote(_) => "reading-note".into(),
             Self::Finder => "finder".into(),
@@ -667,7 +701,7 @@ impl<'a> ActiveOverlay<'a> {
                         .setup_counted_at
                         .is_some_and(|at| at.elapsed() >= crate::app::setup::SHEET_READ)
             }
-            Self::FakeRun(_) => true,
+            Self::FakeRun(_) | Self::RunConfig(_) => true,
             _ => false,
         }
     }
@@ -679,6 +713,7 @@ impl<'a> ActiveOverlay<'a> {
             self,
             Self::ToolsMenu
                 | Self::RunMenu
+                | Self::RunChooser(_)
                 | Self::TargetMenu
                 | Self::AppMenu
                 | Self::ViewMenu
@@ -728,6 +763,8 @@ impl<'a> ActiveOverlay<'a> {
             Self::Insight(insight) => insight_modal(app, insight),
             Self::ToolsMenu => tools_menu(app),
             Self::RunMenu => toolbar::run_menu(app),
+            Self::RunChooser(chooser) => toolbar::run_chooser(app, chooser),
+            Self::RunConfig(edit) => runconfig::run_config_sheet(edit),
             Self::TargetMenu => target_menu(app),
             Self::AppMenu => app_menu(app),
             Self::ViewMenu => view_menu(app),
@@ -786,6 +823,8 @@ impl<'a> ActiveOverlay<'a> {
             Self::Insight(_) => Message::Hover(HoverMsg::InsightClose),
             Self::ToolsMenu => Message::Window(WindowMsg::ToggleToolsMenu),
             Self::RunMenu => Message::Window(WindowMsg::ToggleRunMenu),
+            Self::RunChooser(_) => Message::Debug(DebugMsg::ChooserClose),
+            Self::RunConfig(_) => Message::Debug(DebugMsg::ConfigCancel),
             Self::TargetMenu => Message::Window(WindowMsg::ToggleTargetMenu),
             Self::AppMenu => Message::Window(WindowMsg::ToggleAppMenu),
             Self::ViewMenu => Message::Window(WindowMsg::ToggleViewMenu),

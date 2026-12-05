@@ -2231,6 +2231,49 @@ pub(crate) fn cargo_binary(root: &Path) -> Option<Option<String>> {
     Some(None)
 }
 
+/// [`launch_example`], where the file read or the project's manifest says
+/// what its program would be: `None` for a file that is no program (SQL,
+/// a stylesheet with no dev server, data) in a project whose manifest names
+/// none either — it was told to name `main.py`, a program it has not got.
+pub(crate) fn launch_example_for(root: &Path, lang: Option<&str>) -> Option<String> {
+    let runs = |lang: &str| {
+        matches!(
+            lang,
+            "rust"
+                | "python"
+                | "c"
+                | "cpp"
+                | "zig"
+                | "go"
+                | "javascript"
+                | "typescript"
+                | "tsx"
+                | "ruby"
+                | "php"
+        )
+    };
+    let manifest = [
+        "Cargo.toml",
+        "go.mod",
+        "build.zig",
+        "package.json",
+        "CMakeLists.txt",
+        "Gemfile",
+        "composer.json",
+        "pyproject.toml",
+        "requirements.txt",
+        "setup.py",
+    ]
+    .iter()
+    .any(|name| root.join(name).is_file());
+    match lang {
+        Some(lang) if !runs(lang) && !manifest => None,
+        // Its project's program, not its own.
+        Some(lang) if !runs(lang) => Some(launch_example(root, None)),
+        lang => Some(launch_example(root, lang)),
+    }
+}
+
 /// A `launch.json` for a program in `lang` (a language key, as a pane has),
 /// for the project at `root`: what Debug suggests writing when there is
 /// none. It suggested a Python script whatever the project was written in.
@@ -2316,7 +2359,18 @@ pub(crate) fn dev_server_url(root: &Path) -> Option<String> {
 /// Read `.clew/launch.json`, resolving relative paths against the project root.
 /// A missing/invalid file yields a helpful message. `file` is the file
 /// being read, for the `${file}` a launch file may name.
+#[cfg(test)]
 pub(crate) fn read_launch_config(root: &Path, file: Option<&Path>) -> Result<LaunchConfig, String> {
+    read_launch_config_at(root, file, None)
+}
+
+/// [`read_launch_config`], the configuration run being the `pick`th of
+/// those that launch a program — a row of Run's menu — where one is picked.
+pub(crate) fn read_launch_config_at(
+    root: &Path,
+    file: Option<&Path>,
+    pick: Option<usize>,
+) -> Result<LaunchConfig, String> {
     let text = launch_file_path(root)
         .and_then(|path| clew_core::statefile::read_capped(&path, 1024 * 1024))
         .ok_or_else(|| {
@@ -2327,7 +2381,66 @@ pub(crate) fn read_launch_config(root: &Path, file: Option<&Path>) -> Result<Lau
             )
         })?;
     // VS Code's is JSON with comments and trailing commas.
-    parse_launch_config(root, &clew_core::imports::strip_jsonc(&text), file, true)
+    parse_launch_config_at(
+        root,
+        &clew_core::imports::strip_jsonc(&text),
+        file,
+        true,
+        pick,
+    )
+}
+
+/// The configurations of the project's launch file that launch a program,
+/// each by its name — or, with none, by what it runs — and which of them
+/// Run runs with nothing chosen ([`chosen_configuration`]). A file that is
+/// one configuration is that one. `None` with no launch file, or one that
+/// cannot be read: running it says why.
+pub(crate) fn launch_names(root: &Path, file: Option<&Path>) -> Option<(Vec<String>, usize)> {
+    let path = launch_file_path(root)?;
+    let text = clew_core::statefile::read_capped(&path, 1024 * 1024)?;
+    let mut v: serde_json::Value =
+        serde_json::from_str(&clew_core::imports::strip_jsonc(&text)).ok()?;
+    substitute_all(&mut v, &|name| launch_var(name, root, file, true));
+    let name_of = |c: &serde_json::Value, i: usize| -> String {
+        let named = c
+            .get("name")
+            .and_then(|n| n.as_str())
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string);
+        let runs = || {
+            ["program", "module", "url", "file"]
+                .iter()
+                .find_map(|k| c.get(*k).and_then(|p| p.as_str()))
+                .map(|p| p.rsplit(['/', '\\']).next().unwrap_or(p).to_string())
+                .filter(|p| !p.is_empty())
+        };
+        named
+            .or_else(runs)
+            .unwrap_or_else(|| tr!("Configuration {n}", n = i + 1))
+    };
+    match v.get("configurations").and_then(|c| c.as_array()) {
+        Some(list) => {
+            let names: Vec<String> = launching(list)
+                .enumerate()
+                .map(|(i, c)| name_of(c, i))
+                .collect();
+            let chosen = chosen_index(list, root, file)?;
+            Some((names, chosen))
+        }
+        None => v.is_object().then(|| (vec![name_of(&v, 0)], 0)),
+    }
+}
+
+/// The configurations of a launch file's list that launch a program: not
+/// those that attach to one running.
+fn launching(list: &[serde_json::Value]) -> impl Iterator<Item = &serde_json::Value> {
+    list.iter().filter(|c| {
+        c.is_object()
+            && c.get("request")
+                .and_then(|r| r.as_str())
+                .is_none_or(|r| r == "launch")
+    })
 }
 
 /// The project's launch file: Clew's own (`.clew/launch.json`), else the
@@ -2351,12 +2464,12 @@ fn chosen_configuration<'a>(
     root: &Path,
     file: Option<&Path>,
 ) -> Option<&'a serde_json::Value> {
-    let launches = list.iter().filter(|c| {
-        c.is_object()
-            && c.get("request")
-                .and_then(|r| r.as_str())
-                .is_none_or(|r| r == "launch")
-    });
+    launching(list).nth(chosen_index(list, root, file)?)
+}
+
+/// [`chosen_configuration`], by its place among those that launch.
+fn chosen_index(list: &[serde_json::Value], root: &Path, file: Option<&Path>) -> Option<usize> {
+    let launches = launching(list);
     let file_lang = file.and_then(|f| {
         let page = f
             .extension()
@@ -2383,7 +2496,7 @@ fn chosen_configuration<'a>(
             // Python's ran a page's script.
             (runs_file && in_lang, in_lang, std::cmp::Reverse(*i))
         })
-        .map(|(_, c)| c)
+        .map(|(i, _)| i)
 }
 
 /// What a launch file asks of a Python run beyond its program and its
@@ -2641,6 +2754,19 @@ pub(crate) fn parse_launch_config(
     file: Option<&Path>,
     local: bool,
 ) -> Result<LaunchConfig, String> {
+    parse_launch_config_at(root, text, file, local, None)
+}
+
+/// [`parse_launch_config`], the configuration run being the `pick`th of
+/// those that launch a program, where one is picked — a row of Run's menu
+/// — and not the one chosen for the file being read.
+pub(crate) fn parse_launch_config_at(
+    root: &Path,
+    text: &str,
+    file: Option<&Path>,
+    local: bool,
+    pick: Option<usize>,
+) -> Result<LaunchConfig, String> {
     let mut v: serde_json::Value =
         serde_json::from_str(text).map_err(|e| format!("launch.json: {e}"))?;
     substitute_all(&mut v, &|name| launch_var(name, root, file, local));
@@ -2648,11 +2774,14 @@ pub(crate) fn parse_launch_config(
     // said, where there is a choice.
     let mut said = Vec::new();
     if let Some(list) = v.get("configurations").and_then(|c| c.as_array()) {
-        let chosen = chosen_configuration(list, root, file)
-            .cloned()
-            .ok_or_else(|| {
-                tr!("launch.json has no configuration that launches a program.").to_string()
-            })?;
+        let chosen = match pick {
+            Some(pick) => launching(list).nth(pick),
+            None => chosen_configuration(list, root, file),
+        }
+        .cloned()
+        .ok_or_else(|| {
+            tr!("launch.json has no configuration that launches a program.").to_string()
+        })?;
         let launches = list
             .iter()
             .filter(|c| c.get("request").and_then(|r| r.as_str()) != Some("attach"))
@@ -3531,6 +3660,43 @@ impl PassFailures {
     }
 }
 
+/// The word to a running pass that it is to stop ([`explain_pass`]): it
+/// makes no more calls, cancels those in flight, and hands over what it
+/// has paid for so far, as a pass that stopped on its own does. Aborted
+/// instead, it took every summary it had paid for with it — nine hundred
+/// of a thousand calls, billed again by the next pass.
+#[derive(Debug, Clone, Default)]
+pub struct StopPass(std::sync::Arc<StopWord>);
+
+#[derive(Debug, Default)]
+struct StopWord {
+    asked: std::sync::atomic::AtomicBool,
+    told: tokio::sync::Notify,
+}
+
+impl StopPass {
+    /// Tell the pass to stop.
+    pub fn stop(&self) {
+        self.0
+            .asked
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        // Wakes the pass where it waits, or is kept for when it next does.
+        self.0.told.notify_one();
+    }
+
+    /// Whether it has been told to.
+    pub fn asked(&self) -> bool {
+        self.0.asked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Returns once it has been told to.
+    async fn told(&self) {
+        while !self.asked() {
+            self.0.told.notified().await;
+        }
+    }
+}
+
 /// Prompts a model has refused for their size this session, by (model
 /// identity, prompt hash). Without this, a prompt over a small local model's
 /// window was sent again on every pass, and an auto-refresh runs a pass
@@ -3760,6 +3926,8 @@ pub(crate) async fn explain_pass<C, F>(
     // The model the calls go to: what a failure names, and what keys the
     // too-large memory.
     model: CallModel,
+    // The word to stop, from whoever started the pass.
+    stop: StopPass,
     complete: C,
 ) -> ExplainOutcome
 where
@@ -3826,6 +3994,11 @@ where
     const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
     loop {
+        // Told to stop between levels: nothing more is rendered or asked.
+        if stop.asked() {
+            failures.stopped.get_or_insert(ExplainFailure::Cancelled);
+            break;
+        }
         // Render the next level's prompts off the async runtime.
         let level = {
             let pass = pass.clone();
@@ -3871,7 +4044,22 @@ where
                 }
             }))
             .buffer_unordered(EXPLAIN_CONCURRENCY);
-            while let Some((job, outcome)) = calls.next().await {
+            loop {
+                // Told to stop: no call is waited for (none is begun, the
+                // word looked for first) — those in flight are cancelled
+                // with `calls` — and the pass ends as one that stopped does,
+                // handing over what it has paid for.
+                let next = tokio::select! {
+                    biased;
+                    () = stop.told() => {
+                        failures.stopped.get_or_insert(ExplainFailure::Cancelled);
+                        break;
+                    }
+                    next = calls.next() => next,
+                };
+                let Some((job, outcome)) = next else {
+                    break;
+                };
                 // A provider that cannot be reached fails every call the
                 // same way: the pass stops, saying so, instead of making
                 // each of them fail in turn (`Unanswered`).
@@ -3948,7 +4136,12 @@ where
                 break;
             }
             if let Some(at) = last_failed {
-                tokio::time::sleep(RESEND_DELAY.saturating_sub(at.elapsed())).await;
+                // (Told to stop meanwhile: the round below hands them back.)
+                tokio::select! {
+                    biased;
+                    () = stop.told() => {}
+                    () = tokio::time::sleep(RESEND_DELAY.saturating_sub(at.elapsed())) => {}
+                }
             }
             round = again.into_iter().map(|(job, _)| job).collect();
             resend = false;
@@ -4013,6 +4206,7 @@ pub(crate) async fn explain_stream(
     ai: AiClient,
     stamp: Stamp,
     generation: u64,
+    stop: StopPass,
 ) {
     use iced::futures::SinkExt;
 
@@ -4042,6 +4236,7 @@ pub(crate) async fn explain_stream(
                 stamp.clone(),
                 generation,
                 model,
+                stop,
                 complete,
             )
             .await
@@ -5047,9 +5242,107 @@ mod pass_tests {
                 name: model.to_string(),
                 key: model.to_string(),
             },
+            StopPass::default(),
             complete,
         ));
         (outcome, calls.load(Ordering::SeqCst))
+    }
+
+    /// A pass told to stop makes no more calls, cancels the one in flight,
+    /// and hands over what it has paid for — as a pass that stopped short
+    /// does, for its caller to adopt. Aborted, as the reader's Cancel used
+    /// to stop it, every summary it had paid for went with it, under a ×
+    /// that says they are kept.
+    #[test]
+    fn a_pass_told_to_stop_hands_over_what_it_paid_for() {
+        let files = [("src/lib.rs", LIB), ("src/helper.rs", HELPER)];
+        let stop = StopPass::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (counter, told) = (calls.clone(), stop.clone());
+        // The first call is answered; the second is in flight, unanswered,
+        // when the word to stop comes.
+        let complete = move |prompt: String, _room: u32| {
+            let first = counter.fetch_add(1, Ordering::SeqCst) == 0;
+            let told = told.clone();
+            async move {
+                if first {
+                    return echo(&prompt);
+                }
+                told.stop();
+                std::future::pending::<Result<String, CallError>>().await
+            }
+        };
+        let (mut tx, _rx) = iced::futures::channel::mpsc::channel(4096);
+        let outcome = block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                explain_pass(
+                    &mut tx,
+                    project(&files),
+                    explain::Cache::new(),
+                    explain::Reuse::SamePrompt,
+                    HashSet::new(),
+                    Stamp {
+                        root: None,
+                        epoch: 0,
+                        conn: None,
+                    },
+                    1,
+                    CallModel {
+                        name: "m-stop".into(),
+                        key: "m-stop".into(),
+                    },
+                    stop,
+                    complete,
+                ),
+            )
+            .await
+            .expect("the pass went on waiting for a call")
+        });
+        assert_eq!(outcome.failures.stopped, Some(ExplainFailure::Cancelled));
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "calls made after the word");
+        assert_eq!(
+            outcome.failures.failed, 0,
+            "the call in flight is no failure"
+        );
+        assert_eq!(outcome.written.len(), 1, "{:?}", outcome.written.keys());
+        let paid_for = outcome.written.keys().next().unwrap();
+        assert!(
+            outcome.cache[paid_for].summary.starts_with("sum:"),
+            "what it paid for is handed over"
+        );
+
+        // Told before it starts: nothing is asked at all.
+        let stop = StopPass::default();
+        stop.stop();
+        let (mut tx, _rx) = iced::futures::channel::mpsc::channel(4096);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = asked.clone();
+        let outcome = block_on(explain_pass(
+            &mut tx,
+            project(&files),
+            explain::Cache::new(),
+            explain::Reuse::SamePrompt,
+            HashSet::new(),
+            Stamp {
+                root: None,
+                epoch: 0,
+                conn: None,
+            },
+            1,
+            CallModel {
+                name: "m-stop".into(),
+                key: "m-stop".into(),
+            },
+            stop,
+            move |prompt: String, _room: u32| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                async move { echo(&prompt) }
+            },
+        ));
+        assert_eq!(outcome.failures.stopped, Some(ExplainFailure::Cancelled));
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        assert!(outcome.written.is_empty());
     }
 
     fn echo(prompt: &str) -> Result<String, CallError> {

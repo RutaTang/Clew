@@ -29,13 +29,121 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{Mutex, oneshot, watch};
 
-use crate::dapout::{Out, forward};
+use crate::dapout::Out;
 
 /// GHCi's prompt while the adapter drives it: what ends each reply. A line
 /// of its own: a program that set its output line-buffered (hspec does)
 /// left a prompt with no newline unwritten, in GHCi's buffer, until the
 /// next command — and the adapter waited for it for ever.
 const PROMPT: &str = "<<clew-ghci-ready>>\n";
+
+/// What ends GHCi's words on its error stream for one evaluation: a line
+/// the adapter has it write there once the expression is answered.
+const ERRORS_END: &str = "<<clew-ghci-said>>";
+
+/// How long GHCi's error stream has to bring that line.
+const ERRORS_GRACE: Duration = Duration::from_secs(2);
+
+/// GHCi's error stream. It is the program's own — what it writes there is
+/// its output, forwarded as it comes — and where GHCi answers an
+/// expression it cannot evaluate. While one is being evaluated, what comes
+/// is kept for the evaluation instead: "Not in scope: ‘total’", GHCi's
+/// answer to a watch, stood in the program's output at every stop, in
+/// pieces, and the watch showed nothing.
+#[derive(Default)]
+struct Errors {
+    held: std::sync::Mutex<Option<String>>,
+    came: tokio::sync::Notify,
+}
+
+impl Errors {
+    /// Keep what comes from now on.
+    fn hold(&self) {
+        *lock(&self.held) = Some(String::new());
+    }
+
+    /// What came since [`Self::hold`], up to the line that ends it — `None`
+    /// where that line did not come in time, and nothing can be told apart
+    /// from the program's own. Nothing is kept after this.
+    async fn take(&self) -> Option<String> {
+        let ended = |held: &Option<String>| {
+            held.as_deref()
+                .and_then(|kept| kept.find(ERRORS_END).map(|at| kept[..at].to_string()))
+        };
+        let wait = async {
+            loop {
+                let came = self.came.notified();
+                if let Some(said) = ended(&lock(&self.held)) {
+                    return said;
+                }
+                came.await;
+            }
+        };
+        let said = tokio::time::timeout(ERRORS_GRACE, wait).await.ok();
+        *lock(&self.held) = None;
+        said
+    }
+}
+
+/// Forward GHCi's error stream as the program's, but for what [`Errors`]
+/// holds.
+async fn forward_errors(
+    mut stream: Box<dyn AsyncRead + Unpin + Send>,
+    out: Out,
+    errors: Arc<Errors>,
+) {
+    let mut buf = [0u8; 4096];
+    let mut text = clew_core::dapwire::Utf8Carry::default();
+    loop {
+        let n = match stream.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        let Some(whole) = text.push(&buf[..n]) else {
+            continue;
+        };
+        let kept = match lock(&errors.held).as_mut() {
+            Some(held) => {
+                held.push_str(&whole);
+                true
+            }
+            None => false,
+        };
+        match kept {
+            true => errors.came.notify_waiters(),
+            false => out.output("stderr", whole).await,
+        }
+    }
+    if let Some(rest) = text.finish() {
+        out.output("stderr", rest).await;
+    }
+}
+
+/// A lock a panic elsewhere has not made unusable.
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// GHCi's answer on its error stream as one line to show: without where
+/// in the typed line it is (`<interactive>:1:1: error:`).
+fn error_said(said: &str) -> String {
+    said.lines()
+        .map(|line| {
+            let line = line.trim();
+            match line.strip_prefix("<interactive>:") {
+                Some(rest) => rest
+                    .split_once("error:")
+                    .map_or(rest, |(_, after)| after)
+                    .trim(),
+                None => line,
+            }
+        })
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 /// How long GHCi has to start and load the program.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(300);
@@ -74,6 +182,7 @@ where
         stop: Arc::new(Mutex::new(None)),
         args: Vec::new(),
         cwd: PathBuf::new(),
+        errors: Arc::default(),
     };
     let mut input = BufReader::new(input);
     while let Ok(Some(message)) = read_message(&mut input).await {
@@ -125,6 +234,8 @@ struct Adapter {
     args: Vec<String>,
     /// GHCi's working directory: what the paths it names are relative to.
     cwd: PathBuf,
+    /// GHCi's error stream, kept for an evaluation while one runs.
+    errors: Arc<Errors>,
 }
 
 impl Adapter {
@@ -241,7 +352,11 @@ impl Adapter {
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         if let Some(stderr) = child.stderr.take() {
-            tokio::spawn(forward(Box::new(stderr), "stderr", self.out.clone()));
+            tokio::spawn(forward_errors(
+                Box::new(stderr),
+                self.out.clone(),
+                self.errors.clone(),
+            ));
         }
         let (exit_tx, exited) = watch::channel(None);
         let (kill, killed) = oneshot::channel::<()>();
@@ -547,11 +662,21 @@ impl Adapter {
             true => format!(":print {expression}"),
             false => expression.clone(),
         };
-        let reply = session
-            .lock()
-            .await
-            .command(&command, COMMAND_TIMEOUT)
-            .await?;
+        // What GHCi says of the expression on its error stream is the
+        // evaluation's, not the program's: kept, up to a line GHCi is had
+        // to write there once it has answered.
+        let (reply, said) = {
+            let mut ghci = session.lock().await;
+            self.errors.hold();
+            let reply = ghci.command(&command, COMMAND_TIMEOUT).await;
+            let end = ["System.IO.hPutStrLn System.IO.stderr \"", ERRORS_END, "\""].concat();
+            let ended = ghci.command(&end, COMMAND_TIMEOUT).await;
+            let said = self.errors.take().await;
+            (reply.and_then(|reply| ended.map(|_| reply))?, said)
+        };
+        if let Some(said) = said.as_deref().map(error_said).filter(|s| !s.is_empty()) {
+            return Err(said);
+        }
         let text = strip_location(&reply);
         if text.contains("error:") {
             return Err(text);
@@ -973,6 +1098,79 @@ mod tests {
     }
     use crate::dapout::testing::Client;
 
+    /// What GHCi answers an expression with on its error stream is said in
+    /// a line, without the place in the line typed.
+    #[test]
+    fn ghcis_errors_are_said_in_a_line() {
+        assert_eq!(
+            error_said("\n<interactive>:1:1: error: Not in scope: ‘total’\n"),
+            "Not in scope: ‘total’"
+        );
+        assert_eq!(
+            error_said(
+                "\n<interactive>:5:12: error:\n    parse error (possibly incorrect indentation or mismatched brackets)\n"
+            ),
+            "parse error (possibly incorrect indentation or mismatched brackets)"
+        );
+        assert_eq!(
+            error_said("<interactive>:1:1: error: [GHC-88464]\n    Variable not in scope: nope\n"),
+            "[GHC-88464] Variable not in scope: nope"
+        );
+        assert_eq!(error_said("\n"), "");
+    }
+
+    /// Kept while an expression is evaluated, GHCi's error stream is the
+    /// evaluation's up to the line that ends it; any other time, and once
+    /// that line has not come, it is the program's.
+    #[tokio::test]
+    async fn an_evaluations_errors_are_kept_from_the_programs_output() {
+        let (mut client, _input, output) = Client::pipes();
+        let out = Out::new(output);
+        let errors: Arc<Errors> = Arc::default();
+        let (mut ghci, stream) = tokio::io::duplex(1024);
+        tokio::spawn(forward_errors(Box::new(stream), out, errors.clone()));
+        // Everything forwarded so far, the error stream's with it.
+        fn forwarded(client: &Client) -> String {
+            client
+                .seen
+                .iter()
+                .filter(|m| m["event"] == "output")
+                .filter_map(|m| m["body"]["output"].as_str())
+                .collect()
+        }
+        ghci.write_all(b"warming up\n").await.unwrap();
+        for _ in 0..25 {
+            if forwarded(&client).contains("warming up") {
+                break;
+            }
+            client.gather(Duration::from_millis(200)).await;
+        }
+        assert!(forwarded(&client).contains("warming up"));
+        errors.hold();
+        ghci.write_all("\n<interactive>:1:1: error: Not in ".as_bytes())
+            .await
+            .unwrap();
+        ghci.write_all(format!("scope: x\n{ERRORS_END}\n").as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(
+            errors.take().await.as_deref().map(error_said).as_deref(),
+            Some("Not in scope: x")
+        );
+        ghci.write_all(b"after\n").await.unwrap();
+        for _ in 0..25 {
+            if forwarded(&client).contains("after") {
+                break;
+            }
+            client.gather(Duration::from_millis(200)).await;
+        }
+        let said = forwarded(&client);
+        assert!(
+            said.contains("after") && !said.contains("Not in scope"),
+            "{said}"
+        );
+    }
+
     #[test]
     fn ghcis_replies_are_read() {
         let reply = "total Stopped in Main.total.s, app/Main.hs:7:11-16\n_result :: Int = _\nxs :: [Int] = [2,3]\n[app/Main.hs:7:11-16] ";
@@ -1126,6 +1324,23 @@ mod tests {
                     )
                     .await;
                 assert_eq!(sum["result"], "102");
+                // A name that is not there, and a line that does not
+                // parse: said in the evaluation's answer.
+                for (expression, why) in [("nowhere", "ot in scope"), ("length [1,", "parse error")]
+                {
+                    let seq = client
+                        .send(
+                            "evaluate",
+                            json!({ "expression": expression, "frameId": 1 }),
+                        )
+                        .await;
+                    let refused = client.answer(seq).await;
+                    assert_eq!(refused["success"], false, "{expression}: {refused}");
+                    assert!(
+                        refused["message"].as_str().unwrap().contains(why),
+                        "{expression}: {refused}"
+                    );
+                }
                 saw_xs = true;
                 // Out of `total`: somewhere not within it.
                 client.request("stepOut", json!({ "threadId": 1 })).await;
@@ -1151,6 +1366,12 @@ mod tests {
         assert!(stepped_out, "stepped out of total");
         assert!(
             client.output().contains("total 10 [\"a b\",\"c\"]"),
+            "{}",
+            client.output()
+        );
+        // And not in the program's output.
+        assert!(
+            !client.output().contains("in scope") && !client.output().contains("parse error"),
             "{}",
             client.output()
         );

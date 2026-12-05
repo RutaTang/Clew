@@ -6,17 +6,33 @@ use super::*;
 // iced's column!/row! from the prelude macros of the same name.
 use iced::widget::{column, row};
 
+/// The room round a column of the debug panel, but at its right: what it
+/// scrolls runs to its edge, the bar there, and keeps the bar's room clear
+/// of its rows ([`super::chrome::BAR_GUTTER`]). Inside the same room at
+/// both sides, the bar lay over the ends of the lines.
+const DEBUG_COL_PAD: Padding = Padding {
+    top: 4.0,
+    right: 0.0,
+    bottom: 4.0,
+    left: 6.0,
+};
+
 /// One scrollable column of the debug panel (call stack / variables / output).
 pub(crate) fn debug_col(rows: Vec<Element<'_, Message>>) -> Element<'_, Message> {
     container(
-        scrollable(Column::with_children(rows).spacing(1).width(Fill))
-            .direction(thin_scroll())
-            .style(theme::overlay_scrollbar)
-            .height(Fill),
+        scrollable(
+            Column::with_children(rows)
+                .spacing(1)
+                .width(Fill)
+                .padding(iced::padding::right(super::chrome::BAR_GUTTER)),
+        )
+        .direction(thin_scroll())
+        .style(theme::overlay_scrollbar)
+        .height(Fill),
     )
     .width(Fill)
     .height(Fill)
-    .padding([4, 6])
+    .padding(DEBUG_COL_PAD)
     .into()
 }
 
@@ -102,29 +118,52 @@ pub(crate) fn step_control<'a>(
 
 fn output_col(rows: Vec<Element<'_, Message>>) -> Element<'_, Message> {
     container(
-        scrollable(Column::with_children(rows).spacing(1).width(Fill))
-            .direction(thin_scroll())
-            .anchor_bottom()
-            .style(theme::cue_scrollbar)
-            .height(Fill),
+        scrollable(
+            Column::with_children(rows)
+                .spacing(1)
+                .width(Fill)
+                .padding(iced::padding::right(super::chrome::BAR_GUTTER)),
+        )
+        .direction(thin_scroll())
+        .anchor_bottom()
+        .style(theme::cue_scrollbar)
+        .height(Fill),
     )
     .width(Fill)
     .height(Fill)
-    .padding([4, 6])
+    .padding(DEBUG_COL_PAD)
     .into()
 }
+
+/// Room right of the panel's ×, at its head's right end. The status bar's
+/// toggle stands under that × ([`super::statusbar`]).
+pub(crate) const HEAD_PAD_RIGHT: f32 = 6.0;
 
 /// The collapsible bottom panel: a tab for every run — of the program (Run,
 /// Debug) and worked out by the model (Fake Run, Fake Debug) — open at
 /// once, in the order they were opened, the one on screen drawn below its
 /// tab. (Ask floats over the code instead: `ui::askfloat`.)
 pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
-    use crate::app::state::RunTab;
+    use crate::app::state::{PanelKind, RunTab};
+    let kind = app.panel_kind_shown();
     let faces = app.run_tab_faces();
     let shown = app.shown_run_tab();
     // A proof being stepped through shows while no run has a tab.
     let proof = faces.is_empty() && app.proj.proof.is_some();
-    let head: Element<'_, Message> = if faces.is_empty() {
+    // The runs with none to show have a title where their tabs would be.
+    let titled = kind == PanelKind::Runs && faces.is_empty();
+    let head: Element<'_, Message> = if kind == PanelKind::Terminals {
+        let terminals = &app.proj.terminals;
+        let shown = terminals.shown().map(|t| t.tab);
+        tab_strip(
+            terminals
+                .open
+                .iter()
+                .zip(terminals.labels())
+                .map(|(t, label)| terminal_tab(t, label, shown == Some(t.tab)))
+                .collect(),
+        )
+    } else if titled {
         container(
             row![
                 // At the run tabs' size: the title a tab would be.
@@ -150,22 +189,14 @@ pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
             .zip(labels)
             .map(|(face, label)| run_tab(face, label, shown == Some(face.tab)))
             .collect::<Vec<_>>();
-        scrollable(row(tabs).spacing(4).align_y(iced::Center))
-            .direction(iced::widget::scrollable::Direction::Horizontal(
-                iced::widget::scrollable::Scrollbar::new()
-                    .width(3)
-                    .scroller_width(3),
-            ))
-            .style(theme::overlay_scrollbar)
-            .width(Fill)
-            .into()
+        tab_strip(tabs)
     };
     // The × every panel is put away by (`chrome::close_button`): a chevron
-    // of its own, a third of its size, read as some other control. Named
-    // where the pointer rests with the way back — hidden, the panel left
-    // nothing on screen to bring it back by — and without the helper's
-    // "Esc", which does not hide it.
-    let collapse = super::toolbar::tip_at(
+    // of its own, a third of its size, read as some other control. With no
+    // words where the pointer rests: a × says what it does, and "Hide the
+    // panel. Run or Debug shows it again." came up over the run's tabs at
+    // every pass of the pointer. Voice and the command bar know it by name.
+    let collapse: Element<'_, Message> =
         button(container(glyph::icon(Glyph::Close, theme::fg_muted(), 14.0)).center(Fill))
             .style(theme::icon_button(false))
             .width(super::chrome::CLOSE_SIDE)
@@ -174,29 +205,58 @@ pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
             .on_press(super::heard::said(
                 tr!("Hide panel"),
                 Message::Window(WindowMsg::CollapseBottom),
-            )),
-        tr!("Hide the panel. Run or Debug shows it again."),
-        None,
-        tooltip::Position::Left,
-    );
-    let mut top = row![].spacing(2).align_y(iced::Center);
-    top = if faces.is_empty() {
-        top.push(head).push(space().width(Fill))
-    } else {
-        top.push(head)
-    };
-    let tabs = top.push(collapse).padding(Padding {
-        top: 2.0,
-        right: 6.0,
-        bottom: 2.0,
+            ))
+            .into();
+    // The head's controls in the room it keeps over and under them; its
+    // tabs, beside them, take its whole height ([`tab_strip`]).
+    let mut controls = row![].spacing(2).align_y(iced::Center);
+    // Another terminal, where the terminals are: at the strip's end, its
+    // place the same however many tabs there are.
+    if kind == PanelKind::Terminals {
+        let said = tr!("New Terminal");
+        controls = controls.push(super::toolbar::tip_at(
+            button(container(glyph::icon(Glyph::Plus, theme::fg_muted(), 14.0)).center(Fill))
+                .style(theme::icon_button(false))
+                .width(super::chrome::CLOSE_SIDE)
+                .height(super::chrome::CLOSE_SIDE)
+                .padding(0)
+                .on_press(super::heard::said(
+                    said,
+                    Message::Terminal(crate::TerminalMsg::New),
+                )),
+            said,
+            None,
+            tooltip::Position::Top,
+        ));
+    }
+    let controls = controls
+        .push(space().width(HEAD_KINDS_GAP))
+        .push(panel_kinds(app, kind))
+        .push(space().width(HEAD_KINDS_GAP))
+        .push(collapse)
+        .padding(Padding {
+            top: HEAD_PAD_Y,
+            right: HEAD_PAD_RIGHT,
+            bottom: HEAD_PAD_Y,
+            left: 0.0,
+        });
+    let mut tabs = row![container(head).padding(Padding {
         left: 6.0,
-    });
+        ..Padding::ZERO
+    })]
+    .spacing(2)
+    .align_y(iced::Center);
+    if titled {
+        tabs = tabs.push(space().width(Fill));
+    }
+    let tabs = tabs.push(controls);
 
-    let content: Element<'_, Message> = match shown {
-        Some(RunTab::Real(_)) => debug_panel(app),
-        Some(RunTab::Fake(_)) => fake_panel(app),
-        None if proof => super::proof::proof_panel(app),
-        None => nothing_running(),
+    let content: Element<'_, Message> = match (kind, shown) {
+        (PanelKind::Terminals, _) => super::terminal::view(app),
+        (_, Some(RunTab::Real(_))) => debug_panel(app),
+        (_, Some(RunTab::Fake(_))) => fake_panel(app),
+        (_, None) if proof => super::proof::proof_panel(app),
+        (_, None) => nothing_running(app),
     };
 
     container(column![tabs, hairline(), content].height(Fill))
@@ -205,61 +265,169 @@ pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
         .into()
 }
 
+/// Room either side of the panel's picker of kinds, in its head: more than
+/// between the tabs, which it is not one of.
+const HEAD_KINDS_GAP: f32 = 4.0;
+
+/// The panel's two kinds, picked between left of its ×: its runs, and its
+/// terminals — each with tabs of its own, so that a shell's tab does not
+/// stand among the runs'. The margin's picker, in the panel's head. With
+/// nowhere for a shell to start, Terminal stays, faded, and says why.
+fn panel_kinds(app: &App, kind: crate::app::state::PanelKind) -> Element<'_, Message> {
+    use super::sheet::GlyphSegment;
+    use crate::app::state::PanelKind;
+    let why = app.terminal_why_not();
+    let pick = |kind| Message::Window(WindowMsg::ShowPanel(kind));
+    super::sheet::glyph_trough(
+        [
+            GlyphSegment {
+                glyph: Glyph::Debug,
+                label: tr!("Run and Debug"),
+                keys: None,
+                why: None,
+                chosen: kind == PanelKind::Runs,
+                press: Some(pick(PanelKind::Runs)),
+            },
+            GlyphSegment {
+                glyph: Glyph::Prompt,
+                label: tr!("Terminal"),
+                // Its key, while it can be pressed: one that would do
+                // nothing is not offered.
+                keys: why
+                    .is_none()
+                    .then(|| app.keymap.chord(crate::keymap::Action::Terminal).caps()),
+                why,
+                chosen: kind == PanelKind::Terminals,
+                press: why.is_none().then(|| pick(PanelKind::Terminals)),
+            },
+        ],
+        tooltip::Position::Top,
+    )
+}
+
+/// The room the panel's head keeps over and under its controls, and how
+/// tall that makes it.
+const HEAD_PAD_Y: f32 = 2.0;
+const HEAD_H: f32 = super::chrome::CLOSE_SIDE + 2.0 * HEAD_PAD_Y;
+
+/// A category's tabs in the panel's head, scrolled sideways where there
+/// are more than fit: the strip as tall as the head, its tabs in the
+/// middle of it, so that its bar runs along the head's foot, clear of
+/// them. As tall as its tabs, the strip had its bar across the foot of
+/// their names.
+fn tab_strip<'a>(tabs: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+    scrollable(row(tabs).spacing(4).height(Fill).align_y(iced::Center))
+        .direction(iced::widget::scrollable::Direction::Horizontal(
+            iced::widget::scrollable::Scrollbar::new()
+                .width(3)
+                .scroller_width(3),
+        ))
+        .style(theme::overlay_scrollbar)
+        .width(Fill)
+        .height(Length::Fixed(HEAD_H))
+        .into()
+}
+
+/// A terminal's tab: the prompt, its name, and the × that closes it, as a
+/// run's tab is made. Where its shell gave it a title, that is said where
+/// the pointer rests.
+fn terminal_tab<'a>(
+    terminal: &crate::app::terminal::Terminal,
+    label: String,
+    shown: bool,
+) -> Element<'a, Message> {
+    let color = if shown {
+        theme::fg()
+    } else {
+        theme::fg_muted()
+    };
+    // One whose connection failed is marked as a run that failed is, and
+    // says so where the pointer rests.
+    let (mark, tip) = if terminal.lost {
+        (
+            Some(theme::danger()),
+            Some(format!("{label} ({})", tr!("failed"))),
+        )
+    } else {
+        (None, terminal.title.clone())
+    };
+    panel_tab(
+        tab_icon(Glyph::Prompt, color, mark),
+        label,
+        tip,
+        shown,
+        Message::Terminal(crate::TerminalMsg::Show(terminal.tab)),
+        Message::Terminal(crate::TerminalMsg::Close(terminal.tab)),
+    )
+}
+
 /// The four ways to run, as the strip has them: what the empty panel offers.
 /// Set as every empty view is (`sidebar::empty_state`) — its mark, its
 /// title, its way on under them — with the four ways where that has its
 /// one: a title alone, in no mark, read as a second style.
-fn nothing_running<'a>() -> Element<'a, Message> {
+fn nothing_running(app: &App) -> Element<'_, Message> {
+    use super::toolbar::{StripTool, strip_tool_able, strip_tool_why};
     // What the model works out (Fake Run, Fake Debug) marked as every AI
-    // command is: its own glyph, in the accent.
-    let start = |g: Glyph, ai: bool, label: &'static str, msg: Message| {
-        let tint = if ai {
+    // command is: its own glyph, in the accent. One that can do nothing
+    // now stays, faded, and says why where the pointer rests, as its
+    // button on the strip does: the strip's toggle shows this panel with
+    // no folder open too, and all four looked ready there.
+    let start = |g: Glyph, tool: StripTool, label: &'static str, msg: Message| {
+        let tint = if matches!(tool, StripTool::FakeRun | StripTool::FakeDebug) {
             theme::accent()
         } else {
             theme::fg_muted()
         };
-        button(
-            row![
-                glyph::icon(g, tint, 13.0),
-                text(label).size(ts::BODY).wrapping(Wrapping::None),
-            ]
-            .spacing(6)
-            .align_y(iced::Center),
+        let able = strip_tool_able(app, tool);
+        let mark = if able {
+            glyph::icon(g, tint, 13.0)
+        } else {
+            glyph::icon_faded(g, tint, 13.0, super::toolbar::DISABLED_OPACITY)
+        };
+        let way: Element<'_, Message> = button(
+            row![mark, text(label).size(ts::BODY).wrapping(Wrapping::None),]
+                .spacing(6)
+                .align_y(iced::Center),
         )
         .style(theme::toolbar_button)
         .padding([4, 10])
-        .on_press(super::heard::said(label, msg))
+        .on_press_maybe(able.then(|| super::heard::said(label, msg)))
+        .into();
+        match strip_tool_why(app, tool) {
+            Some(why) => super::toolbar::tip_at(way, why, None, tooltip::Position::Top),
+            None => way,
+        }
     };
     center(
         column![
             glyph::icon(Glyph::Debug, theme::empty_state_icon(), 42.0),
             space().height(6),
-            text(tr!("Nothing is running"))
+            text(tr!("Nothing Is Running"))
                 .size(ts::EMPHASIS)
                 .color(theme::fg()),
             space().height(10),
             row![
                 start(
                     Glyph::Play,
-                    false,
+                    StripTool::Run,
                     tr!("Run"),
                     Message::Debug(DebugMsg::Run)
                 ),
                 start(
                     Glyph::FakeRun,
-                    true,
+                    StripTool::FakeRun,
                     tr!("Fake Run"),
                     Message::Fake(crate::FakeMsg::AtCaret { debug: false })
                 ),
                 start(
                     Glyph::Debug,
-                    false,
+                    StripTool::Debug,
                     tr!("Debug"),
                     Message::Debug(DebugMsg::Start)
                 ),
                 start(
                     Glyph::FakeDebug,
-                    true,
+                    StripTool::FakeDebug,
                     tr!("Fake Debug"),
                     Message::Fake(crate::FakeMsg::AtCaret { debug: true })
                 ),
@@ -344,11 +512,28 @@ fn run_tab<'a>(
         TabState::Done => (None, tr!("ended")),
         TabState::Failed => (Some(theme::danger()), tr!("failed")),
     };
+    let icon = tab_icon(g, color, mark);
+    // Said with its kind — "Run main.py", "Debug main.py": a run and a debug
+    // of one program read the same, "main.py", told apart only by an icon.
+    let said = run_tab_said(face, &label);
+    let tip = format!("{said} ({state})");
+    panel_tab(
+        icon,
+        said,
+        Some(tip),
+        shown,
+        Message::Debug(DebugMsg::ShowTab(face.tab)),
+        Message::Debug(DebugMsg::CloseTab(face.tab)),
+    )
+}
+
+/// A tab's icon, with how what it stands for is doing as a `mark` on its
+/// lower corner, ringed in the panel's ground so that it reads apart from
+/// the icon it sits on: no room of its own, so the tab neither grows nor
+/// leaves a gap as the mark comes and goes.
+fn tab_icon<'a>(g: Glyph, color: iced::Color, mark: Option<iced::Color>) -> Element<'a, Message> {
     let icon = container(glyph::icon(g, color, TAB_ICON)).center(TAB_ICON_BOX);
-    // On the icon's lower corner, ringed in the panel's ground so that it
-    // reads apart from the icon it sits on: no room of its own, so the
-    // tab neither grows nor leaves a gap as the run starts and ends.
-    let icon: Element<'a, Message> = match mark {
+    match mark {
         Some(c) => stack![
             icon,
             container(container(space().width(TAB_MARK).height(TAB_MARK)).style(
@@ -369,10 +554,26 @@ fn run_tab<'a>(
         ]
         .into(),
         None => icon.into(),
+    }
+}
+
+/// One tab of the panel's head: `icon`, what it is `said` to be, and a ×
+/// that closes it — the three in one tab, of a run and of a terminal
+/// alike. `tip`: what it says where the pointer rests, where that is more
+/// than its name.
+fn panel_tab<'a>(
+    icon: Element<'a, Message>,
+    said: String,
+    tip: Option<String>,
+    shown: bool,
+    show: Message,
+    close: Message,
+) -> Element<'a, Message> {
+    let color = if shown {
+        theme::fg()
+    } else {
+        theme::fg_muted()
     };
-    // Said with its kind — "Run main.py", "Debug main.py": a run and a debug
-    // of one program read the same, "main.py", told apart only by an icon.
-    let said = run_tab_said(face, &label);
     let close_said = tr!("Close {name}", name = said.clone());
     // Inside the tab, at its end, as a tab's × is; its own press, washed a
     // shade more than the tab under the pointer.
@@ -380,10 +581,7 @@ fn run_tab<'a>(
         button(glyph::icon(Glyph::Close, theme::fg_muted(), 10.0))
             .style(theme::icon_button(false))
             .padding(3)
-            .on_press(super::heard::said(
-                &close_said,
-                Message::Debug(DebugMsg::CloseTab(face.tab)),
-            )),
+            .on_press(super::heard::said(&close_said, close)),
         close_said.clone(),
         None,
         tooltip::Position::Top,
@@ -409,12 +607,11 @@ fn run_tab<'a>(
         bottom: 2.0,
         left: 7.0,
     })
-    .on_press(super::heard::said(
-        &said,
-        Message::Debug(DebugMsg::ShowTab(face.tab)),
-    ));
-    let tip = format!("{said} ({state})");
-    super::toolbar::tip_at(pick, tip, None, tooltip::Position::Top)
+    .on_press(super::heard::said(&said, show));
+    match tip {
+        Some(tip) => super::toolbar::tip_at(pick, tip, None, tooltip::Position::Top),
+        None => pick.into(),
+    }
 }
 
 /// The bottom debugger panel: status + step controls, and four columns —
@@ -510,8 +707,25 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
             None,
         )
     };
+    // What this run was given, where it is set: its row's settings, at
+    // the row's end as in Run's menu. A run with none of its own to set (a
+    // test, a remote project's) keeps the control, off.
+    let ran_row = app.ran_row();
+    let settings_name = match &ran_row {
+        Some((target, _)) => super::toolbar::run_settings_name(target),
+        None => tr!("Edit configuration"),
+    };
+    let settings = step_control(
+        Glyph::Settings,
+        settings_name,
+        None,
+        Message::Debug(DebugMsg::ConfigureRan),
+        ran_row
+            .is_none()
+            .then_some(tr!("This run has no configuration of its own")),
+    );
     let controls = if output_only {
-        row![stop]
+        row![stop, settings]
     } else {
         row![
             step(Glyph::Continue, tr!("Continue"), "F5", DebugCmd::Continue),
@@ -519,6 +733,7 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
             step(Glyph::StepInto, tr!("Step into"), "F11", DebugCmd::StepIn),
             step(Glyph::StepOut, tr!("Step out"), "⇧F11", DebugCmd::StepOut),
             stop,
+            settings,
         ]
     }
     .spacing(CONTROL_GAP)
@@ -539,7 +754,7 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
     // this run" with it — whenever the Ask card was open at a laptop's
     // width.
     let w = |s: &str, size: f32| super::steady::width_of(s, size, crate::fonts::UI);
-    let controls_w = step_controls_w(if output_only { 1 } else { 5 });
+    let controls_w = step_controls_w(if output_only { 2 } else { 6 });
     // Every gap of its row counted (the note's slot, empty, keeps its two),
     // and the hover switch where it is shown: two gaps short and without
     // it, the header stayed on one row where it cut Walk this run.
@@ -692,7 +907,14 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
         })
         .into()
     } else {
-        container(row![said, rule, controls].spacing(10).align_y(iced::Center))
+        // The rule only where the run says something beside its controls
+        // (the trace, Walk this run): before a plain run's one control, at
+        // the far end of an empty row, it was a stray line.
+        let mut line = row![said].spacing(10).align_y(iced::Center);
+        if !plain {
+            line = line.push(rule);
+        }
+        container(line.push(controls))
             .padding(Padding {
                 right: reach,
                 ..Padding::ZERO
@@ -1668,11 +1890,19 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
                 .into()
         }
     });
-    let conversation = scrollable(Column::with_children(convo).spacing(14).width(Fill))
-        .id(ask_scroll_id())
-        .direction(thin_scroll())
-        .style(theme::overlay_scrollbar)
-        .height(if fit { Length::Shrink } else { Fill });
+    // To the card's own edge, its bar there, the card's room between the
+    // bar and what is said: in line with the answers' end, the bar lay
+    // over the last letters of their lines.
+    let conversation = scrollable(
+        Column::with_children(convo)
+            .spacing(14)
+            .width(Fill)
+            .padding(iced::padding::right(ASK_CARD_PAD)),
+    )
+    .id(ask_scroll_id())
+    .direction(thin_scroll())
+    .style(theme::overlay_scrollbar)
+    .height(if fit { Length::Shrink } else { Fill });
     // Fitted, the conversation is as tall as it is, up to what leaves the
     // composer its room: laid out before it, it would otherwise take all of
     // the card's height and push the input out of it.
@@ -2099,12 +2329,17 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
         // are empty places most of the time, and would each add a gap.
         // The conversation from [`CONVO_REACH`] inside the card's 16, for
         // what reaches out into it; the rest set in by as much.
-        column![header]
+        column![container(header).padding(iced::padding::right(ASK_CARD_PAD))]
             .push(conversation)
-            .push(container(pinned).padding(iced::padding::left(CONVO_REACH)))
+            .push(container(pinned).padding(Padding {
+                left: CONVO_REACH,
+                right: ASK_CARD_PAD,
+                ..Padding::ZERO
+            }))
             .padding(Padding {
-                left: 16.0 - CONVO_REACH,
-                ..Padding::new(16.0)
+                left: ASK_CARD_PAD - CONVO_REACH,
+                right: 0.0,
+                ..Padding::new(ASK_CARD_PAD)
             })
             .height(height),
         hairline(),
@@ -2119,6 +2354,8 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
 /// padding: its own padding either side, so that its words line up with
 /// the text over it.
 const CONVO_REACH: f32 = 8.0;
+/// The room the Ask card keeps round its conversation.
+const ASK_CARD_PAD: f32 = 16.0;
 
 /// Side of the composer's round buttons (the microphone, send).
 pub(crate) const ROUND_BUTTON: f32 = 30.0;
@@ -3481,6 +3718,13 @@ const ADAPTER_NAMES: &[&str] = &[
 ];
 
 fn adapter_name(name: &str) -> String {
+    // One name for one thing, whichever debugger says it: rdbg's "Local
+    // variables" and Node's "Local" beside debugpy's and lldb's "Locals".
+    let name = match name {
+        "Local" | "Local variables" => "Locals",
+        "Global" | "Global variables" => "Globals",
+        other => other,
+    };
     match ADAPTER_NAMES.iter().find(|&&known| known == name) {
         Some(&known) => crate::i18n::lookup(known).to_string(),
         None => name.to_string(),

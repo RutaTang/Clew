@@ -543,14 +543,26 @@ pub(crate) fn code_block_at<'a>(
                 .into()
         })
         .collect();
+    // Its room under the code inside what scrolls, so the bar runs along
+    // the block's foot, clear of its last line: round what scrolls, the
+    // bar lay across that line.
     container(
-        scrollable(Column::with_children(rows).spacing(1))
-            .direction(sideways_scroll())
-            .style(theme::overlay_scrollbar)
-            .width(Fill),
+        scrollable(
+            Column::with_children(rows)
+                .spacing(1)
+                .padding(iced::padding::bottom(8.0)),
+        )
+        .direction(sideways_scroll())
+        .style(theme::overlay_scrollbar)
+        .width(Fill),
     )
     .width(Fill)
-    .padding([8, 10])
+    .padding(Padding {
+        top: 8.0,
+        right: 10.0,
+        bottom: 0.0,
+        left: 10.0,
+    })
     .style(theme::editor)
     .into()
 }
@@ -1103,16 +1115,24 @@ pub(crate) fn explain_content(app: &App) -> Element<'_, Message> {
             .into()
         });
     }
-    // Not explained yet: what explains it, where the note says so — its
-    // "…" says it asks first, and what it will cost.
-    if !app.proj.explain.running && !app.proj.explain.cache.contains_key(node) {
-        actions.push(
-            ai_act(
-                tr!("Explain All…"),
-                super::toolbar::explain_all_message(app),
-            )
-            .into(),
-        );
+    // Not explained yet: what explains it, where the note says so (it asks
+    // first, and says what it will cost).
+    // While a pass runs it is what explains it: the action stays, faded.
+    // Re-explain stood in its place, live, and pressed said "Nothing to
+    // re-explain yet. Run Explain All…" over an Explain All running.
+    if !app.proj.explain.cache.contains_key(node) {
+        actions.push(if app.proj.explain.running {
+            button(super::toolbar::ai_words(
+                tr!("Explain All"),
+                ts::SMALL,
+                theme::dim(),
+            ))
+            .style(theme::toolbar_button)
+            .padding([2, 8])
+            .into()
+        } else {
+            ai_act(tr!("Explain All"), super::toolbar::explain_all_message(app)).into()
+        });
     } else if app.llm_available {
         actions.push(super::toolbar::chrome_tip(
             ai_act(
@@ -1503,12 +1523,19 @@ pub(crate) fn lsp_command_modal(
         );
         blocks.push(
             container(
+                // The app's own bar, shown at rest where there is more to
+                // read, its room kept clear of the options.
                 scrollable(
-                    text(options)
-                        .size(ts::BODY)
-                        .color(theme::warn())
-                        .font(crate::fonts::CODE),
+                    container(
+                        text(options)
+                            .size(ts::BODY)
+                            .color(theme::warn())
+                            .font(crate::fonts::CODE),
+                    )
+                    .padding(iced::padding::right(super::chrome::BAR_GUTTER)),
                 )
+                .direction(thin_scroll())
+                .style(theme::cue_scrollbar)
                 .height(Length::Fixed(160.0)),
             )
             .padding(8)

@@ -207,6 +207,15 @@ pub struct DebugState {
     /// what its end is said as ("Test adds passed"). `None` for a run of
     /// the launch file's program or a script as it is.
     pub plan: Option<crate::app::runplan::RunPlan>,
+    /// What the run was asked for from Run's menu, or by Run with nothing
+    /// chosen: its row and what the reader gave it — what Run Again asks
+    /// for again, and what its header's settings are of. `None` for a run
+    /// asked for another way (a test, a margin ▶).
+    pub ran: Option<crate::app::runchoice::Asked>,
+    /// What is being asked for while a run starts ([`App::run_choice`]):
+    /// read as it starts, and kept as its [`Self::ran`]. Not a run's own:
+    /// it stays as the run on screen is put aside for the new one.
+    pub asking: Option<crate::app::runchoice::Asked>,
     /// The test Run Test or Debug Test was asked for (its 1-based line, and
     /// whether to run it without the debugger) while the project's
     /// dependencies were being installed: asked for again once they are.
@@ -327,6 +336,16 @@ impl RunTab {
     }
 }
 
+/// What the bottom panel holds, and shows one of at a time: its runs (of
+/// the program, and worked out by the model), or its terminals. Each has
+/// tabs of its own; the head's selector picks between the two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PanelKind {
+    #[default]
+    Runs,
+    Terminals,
+}
+
 /// A run of the program in a tab not on screen: all [`DebugState`] and the
 /// [`App`] hold of the one on screen that is a run's own — its session,
 /// its children, its trace, its run and stop counters and the token that
@@ -342,6 +361,7 @@ pub struct ParkedDebug {
     pub session: Option<DebugSession>,
     pub no_debug: bool,
     pub plan: Option<crate::app::runplan::RunPlan>,
+    pub ran: Option<crate::app::runchoice::Asked>,
     pub trace: Vec<TraceStop>,
     pub trace_cut: bool,
     pub trace_program: Option<String>,
@@ -978,9 +998,16 @@ pub struct ExplainState {
     /// Whether this session already said the stored cache is over its size
     /// cap (said once, not on every save).
     pub cap_reported: bool,
-    /// Abort handle for the running explain pass, so a long project pass can be
-    /// cancelled (the bottom-up pass over a big repo is thousands of LLM calls).
+    /// Abort handle for the running explain pass: what stops it with its
+    /// project (`App::drop_project_work`), taking what it holds with it.
     pub abort: Option<iced::task::Handle>,
+    /// The word to the running pass that it is to stop, handing over what
+    /// it has paid for: what the reader's Cancel sends
+    /// (`App::on_cancel_explain`).
+    pub stop: Option<crate::app::tasks::StopPass>,
+    /// The reader stopped the pass whose end is still to come: said as
+    /// that when it does, not as a failure, and nothing is built on it.
+    pub cancel_asked: bool,
     /// The file/folder whose explanation overlay is open (Cmd+click a tree node).
     pub view: Option<explain::Node>,
     /// The open explanation's content, prepared as ordered segments (markdown
@@ -1593,6 +1620,13 @@ pub struct App {
     pub pending_consent: Option<PathBuf>,
     /// The setup sheet on screen, if any (see `crate::app::setup`).
     pub setup: Option<crate::app::setup::ProjectSetup>,
+    /// A sheet asked for over the open project, waiting off screen for its
+    /// look at the project ([`crate::app::setup::SHEET_HOLD`]): on screen,
+    /// as `setup`, once the look is in or the wait is up.
+    pub setup_held: Option<crate::app::setup::ProjectSetup>,
+    /// Which asking for the sheet is the latest: the wait of an earlier one,
+    /// run out, puts nothing on screen.
+    pub setup_seq: u64,
     /// When the sheet's estimate came in (`setup`'s census): Enter presses
     /// its Explain only once it has stood a moment to be read
     /// ([`crate::app::setup::SHEET_READ`]).
@@ -1652,6 +1686,10 @@ pub struct App {
     /// in [`Self::debug`], the fake one the one in `proj.fake`: shown, a
     /// tab's run is swapped in.
     pub run_shown: Option<RunTab>,
+    /// Which of the bottom panel's two kinds was picked last. What is
+    /// drawn is [`App::panel_kind_shown`]: the terminals only while one is
+    /// open.
+    pub panel_kind: PanelKind,
     /// Persisted Imports/Importers direction preference across focus changes.
     pub import_dir: imports::Dir,
     /// Writes the reading trail off the UI thread, one write at a time (see
@@ -2760,6 +2798,14 @@ pub struct ProjectSession {
     /// Anchored to a file of this project, so it goes with it (the
     /// breakpoints themselves persist, in `DebugState`).
     pub bp_cond_edit: Option<(PathBuf, usize, String)>,
+    /// What the reader set for this project's runs: what a row of Run's
+    /// menu is given, and the configurations added beside one
+    /// ([`crate::app::runchoice`]). Kept with the project, read as it opens.
+    pub run_kept: Vec<crate::app::runchoice::Kept>,
+    /// Run's menu, or Debug's, while it is up: what there is to run.
+    pub run_chooser: Option<crate::app::runchoice::RunChooser>,
+    /// The sheet setting what a row of it is given, while it is open.
+    pub run_edit: Option<crate::app::runchoice::RunEdit>,
     // -- Navigation --------------------------------------------------------------
     pub finder: Finder,
     pub search: SearchState,
@@ -2823,6 +2869,9 @@ pub struct ProjectSession {
     pub fake: crate::app::fakerun::FakeRun,
     /// A Lean proof being stepped through (`app::proof`).
     pub proof: Option<crate::app::proof::ProofWalk>,
+    /// The bottom panel's terminals (`app::terminal`): their shells go
+    /// with the project.
+    pub terminals: crate::app::terminal::Terminals,
     /// The Lean goals at the cursor, the margin's Goals tab
     /// (`app::proof`).
     pub lean_goals: Option<crate::app::proof::LeanGoals>,
@@ -3196,6 +3245,9 @@ impl Default for ProjectSession {
             reading_note_edit: Default::default(),
             reading_target: inactive::Target::host(),
             bp_cond_edit: Default::default(),
+            run_kept: Vec::new(),
+            run_chooser: None,
+            run_edit: None,
             finder: Default::default(),
             search: Default::default(),
             search_seq: Default::default(),
@@ -3218,6 +3270,7 @@ impl Default for ProjectSession {
             walk: Default::default(),
             fake: Default::default(),
             proof: None,
+            terminals: Default::default(),
             lean_goals: None,
             mathlib: Default::default(),
             mathlib_root: None,

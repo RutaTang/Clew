@@ -249,7 +249,7 @@ pub(crate) enum Waiting {
 
 impl Waiting {
     /// What it is called, in the reader's language — less a menu title's
-    /// "…", which said in a sentence read "Didn't run Explain All…".
+    /// "…", which said in a sentence read "Didn't run Go to Line…".
     pub(crate) fn said(&self) -> &str {
         match self {
             Waiting::Command(title) => crate::i18n::lookup(title).trim_end_matches('…'),

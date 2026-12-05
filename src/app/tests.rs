@@ -25,11 +25,14 @@ mod palette;
 mod projectmap;
 mod proof;
 mod remote_state_refresh;
+mod rundebug;
+mod runmenu;
 mod runplan;
 mod screen_tour;
 mod semantic_space;
 mod setup;
 mod speech;
+mod terminal;
 mod tour;
 mod typemap;
 mod voice;
@@ -1762,6 +1765,88 @@ fn cancel_explain_stops_and_clears_progress() {
     assert!(!app.proj.explain.running);
     assert_eq!(app.proj.explain.progress, None);
     assert!(app.status.contains("cancelled"), "status: {}", app.status);
+}
+
+/// The reader's Cancel keeps what the pass has paid for, as its × says:
+/// the pass is told to stop, not aborted, and what it hands over when it
+/// ends is adopted — said as cancelled, not as a failure to try again, and
+/// with nothing started after it (a refresh that waited for the pass ran a
+/// paid one of its own on the next tick). Aborted, nine hundred summaries
+/// of a thousand went with it, billed again by the next pass.
+#[test]
+fn cancelling_a_pass_keeps_what_it_paid_for() {
+    let (mut app, root, _provider) = explained_project("cancel-keeps");
+    let before: explain::Cache = (*app.proj.explain.cache).clone();
+    let _pass = app.update(Message::Explain(ExplainMsg::Project));
+    assert!(app.proj.explain.running);
+    let generation = app.proj.explain.generation;
+    let stop = app.proj.explain.stop.clone().expect("a pass to tell");
+    app.proj.refresh_pending = true;
+    let _ = app.update(Message::Explain(ExplainMsg::Cancel));
+    assert!(stop.asked(), "the pass was not told to stop");
+    assert!(!app.proj.explain.running && app.proj.explain.progress.is_none());
+    assert_eq!(app.status, "Explain cancelled");
+    assert!(!app.proj.refresh_pending, "a refresh starts in its place");
+    assert_eq!(
+        app.proj.explain.generation, generation,
+        "its end would be dropped"
+    );
+    // Progress still on its way shows nothing.
+    let _ = app.update(Message::Explain(ExplainMsg::Progress {
+        stamp: app.stamp(),
+        generation,
+        done: 1,
+        total: 9,
+        failed: 0,
+    }));
+    assert!(app.proj.explain.progress.is_none());
+
+    // Its end: what it reached before the word, and that it was stopped.
+    let fresh = fn_node(&root, "src/a.rs", "fresh");
+    let mut reached = explain::Cache::new();
+    reached.insert(
+        fresh.clone(),
+        explain::Cached {
+            calls: Vec::new(),
+            summary: "paid for".into(),
+            prompt_hash: 7,
+            detail: None,
+            basis: None,
+        },
+    );
+    let done = Message::Explain(ExplainMsg::Done {
+        stamp: app.stamp(),
+        generation,
+        cache: reached,
+        failures: PassFailures {
+            stopped: Some(ExplainFailure::Cancelled),
+            ..PassFailures::default()
+        },
+        tally: Box::default(),
+        written: [(fresh.clone(), None)].into_iter().collect(),
+    });
+    let after = run_task(app.update(done));
+    assert_eq!(
+        app.proj
+            .explain
+            .cache
+            .get(&fresh)
+            .map(|c| c.summary.as_str()),
+        Some("paid for")
+    );
+    assert_eq!(
+        app.proj.explain.cache.len(),
+        before.len() + 1,
+        "and nothing it had is lost"
+    );
+    assert_eq!(app.status, "Explain cancelled", "said as a failure");
+    assert!(
+        !after.iter().any(|m| matches!(
+            m,
+            Message::Overview(_) | Message::Semantic(_) | Message::Explain(ExplainMsg::Refresh)
+        )),
+        "something was built on a pass the reader stopped: {after:?}"
+    );
 }
 
 #[test]
@@ -23630,7 +23715,6 @@ fn every_tools_menu_row_dismisses_the_menu() {
             ToolsRow::SetUp => vec![Message::Project(ProjectMsg::SetupShow(
                 crate::app::setup::SetupMode::Manage,
             ))],
-            ToolsRow::Glossary => vec![Message::Glossary(GlossaryMsg::Open)],
         }
     };
     for row in TOOLS_MENU_ROWS {
@@ -25249,6 +25333,16 @@ fn stamped_samples(app: &App, stamp: &Stamp) -> Vec<Message> {
             key: String::new(),
             hash: incremental::content_hash(b""),
             result: Err(String::new()),
+        }),
+        Message::Terminal(crate::TerminalMsg::Told {
+            stamp: s(),
+            tab: 1,
+            told: crate::backend::terminal::Told::Changed,
+        }),
+        Message::Terminal(crate::TerminalMsg::Remote {
+            stamp: s(),
+            program: String::new(),
+            args: Vec::new(),
         }),
     ]
 }
@@ -28243,6 +28337,7 @@ fn a_pass_whose_calls_were_cancelled_says_so() {
                     name: "m-cancelled".into(),
                     key: "m-cancelled".into(),
                 },
+                crate::app::tasks::StopPass::default(),
                 complete,
             ));
     assert_eq!(
@@ -32856,9 +32951,13 @@ fn every_overlay_over_a_time_travel_session_holds_its_chords() {
             O::PluginInstall(..) => "plugin install",
             O::PluginPrompt(_) => "plugin prompt",
             O::PluginConfirm(_) => "plugin confirm",
+            O::RunChooser(_) => "run chooser",
+            O::RunConfig(_) => "run configuration",
         }
     }
     fn clear(app: &mut App) {
+        app.proj.run_chooser = None;
+        app.proj.run_edit = None;
         app.plugins.install = Default::default();
         app.plugins.prompt = None;
         app.plugins.confirm = None;
@@ -32975,6 +33074,23 @@ fn every_overlay_over_a_time_travel_session_holds_its_chords() {
         }),
         Box::new(|a| a.show_tools_menu = true),
         Box::new(|a| a.show_run_menu = true),
+        Box::new(|a| {
+            a.proj.run_chooser = Some(crate::app::runchoice::RunChooser {
+                debug: false,
+                rows: Vec::new(),
+            })
+        }),
+        Box::new(|a| {
+            a.proj.run_edit = Some(crate::app::runchoice::RunEdit {
+                target: crate::app::runchoice::RunTarget::File {
+                    rel: "src/lib.rs".into(),
+                },
+                of: crate::app::runchoice::EditOf::Own,
+                label: "lib.rs".into(),
+                name: String::new(),
+                given: Default::default(),
+            })
+        }),
         Box::new(|a| a.show_target_menu = true),
         Box::new(|a| a.show_app_menu = true),
         Box::new(|a| a.show_view_menu = true),
@@ -33050,7 +33166,7 @@ fn every_overlay_over_a_time_travel_session_holds_its_chords() {
     distinct.dedup();
     assert_eq!(
         (raised.len(), distinct.len()),
-        (26, 26),
+        (28, 28),
         "every overlay but the hover peek is raised, once: {raised:?}"
     );
 
@@ -36673,8 +36789,8 @@ fn the_glossary_page_opens_from_the_menu_and_leaves_for_the_code() {
     assert!(app.proj.glossary.showing);
     assert!(!app.proj.overview.showing && !app.proj.stats.showing);
     assert!(app.proj.docs.page.is_none());
-    let _ = app.update(Message::Glossary(GlossaryMsg::FilterChanged("cli".into())));
-    assert_eq!(app.proj.glossary.filter, "cli");
+    let _ = app.update(Message::Glossary(GlossaryMsg::Searched("cli".into())));
+    assert_eq!(app.proj.glossary.query, "cli");
 
     // The other pages replace it; a file opened from it leaves it.
     let _ = app.update(Message::Overview(OverviewMsg::ShowStats));
@@ -38740,7 +38856,7 @@ fn a_peek_waits_longer_the_first_time_than_reading_along() {
 
 /// Run from a library's file runs what `cargo run` would: the package's
 /// only binary, wherever Cargo finds it, or its `default-run`; with
-/// several and none named, it says which there are and how to pick.
+/// several and none named, it asks which: its menu of them.
 #[test]
 fn run_from_a_library_runs_what_cargo_run_would() {
     let mut app = scanned_app("run-library-program");
@@ -38752,11 +38868,14 @@ fn run_from_a_library_runs_what_cargo_run_would() {
     let _ = app.update(Message::Debug(DebugMsg::Start));
     assert_eq!(app.status, "Building tool with Cargo…");
     std::fs::write(root.join("src/bin/serve.rs"), "fn main() {}\n").unwrap();
+    let runs = app.run_tabs().len();
     let _ = app.update(Message::Debug(DebugMsg::Start));
-    assert_eq!(
-        app.status,
-        "This package has several programs: serve and tool. Open the one you want and Run it, or name it as default-run in Cargo.toml."
-    );
+    assert_eq!(app.run_tabs().len(), runs, "asked first: nothing started");
+    let chooser = app.proj.run_chooser.take().expect("asked which");
+    assert!(chooser.debug, "Debug's menu");
+    let mut programs: Vec<&str> = chooser.rows.iter().map(|r| r.label.as_str()).collect();
+    programs.sort_unstable();
+    assert_eq!(programs, ["serve", "tool"]);
     std::fs::write(
         root.join("Cargo.toml"),
         "[package]\nname = \"x\"\ndefault-run = \"serve\"\n",
@@ -38926,22 +39045,25 @@ fn the_tour_gives_the_readers_place_back() {
     assert_eq!(app.active_viewer().unwrap().rel, "src/lib.rs");
 }
 
-/// The tour points at one row of the ⋯ menu — the glossary, the tool
-/// there for reading a project — and stays short: a chapter is a few
-/// steps, not a step for every row and button.
+/// The tour points at the glossary once, where it is on the strip — with
+/// the project's other pages, under its weak spots — and stays short: a
+/// chapter is a few steps, not a step for every row and button.
 #[test]
-fn the_tour_points_at_the_glossarys_row_and_stays_short() {
+fn the_tour_points_at_the_glossary_on_the_strip_and_stays_short() {
     use crate::app::tutorial::{Anchor, Chapter, steps};
+    use crate::ui::StripTool;
     let app = scanned_app("tour-menu-groups");
     let all = steps(&app);
-    let menu: Vec<(usize, usize)> = all
+    let glossary = all
         .iter()
-        .filter_map(|s| match s.anchor {
-            Anchor::ToolbarMenu { first, count } => Some((first, count)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(menu, [(crate::ui::ToolsRow::Glossary.index(), 1)]);
+        .filter(|s| s.anchor == Anchor::Strip(StripTool::Glossary))
+        .count();
+    assert_eq!(glossary, 1);
+    let at = |tool| crate::ui::STRIP_TOP.iter().position(|t| *t == tool);
+    assert_eq!(
+        at(StripTool::Glossary),
+        at(StripTool::WeakSpots).map(|i| i + 1)
+    );
     assert!(all.len() <= 28, "{} steps", all.len());
     // Chapters in order, each once: never back to one left behind.
     let mut seen: Vec<Chapter> = Vec::new();

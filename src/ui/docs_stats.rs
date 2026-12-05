@@ -232,7 +232,7 @@ pub(crate) fn kind_badge(kind: &str) -> &str {
 /// Why this window cannot build the project's docs, when it cannot: it is
 /// working without its clew-server (the binary is missing, or the link gave
 /// up), which is what reads the project for doc comments.
-fn docs_unbuildable(app: &App) -> Option<&str> {
+pub(crate) fn docs_unbuildable(app: &App) -> Option<&str> {
     app.handshake_failure.as_deref()
 }
 
@@ -628,30 +628,22 @@ pub(crate) fn docs_page<'a>(page: &'a crate::DocPage) -> Element<'a, Message> {
     // scrolled to.
     let body = crate::ui::fresh::fresh_for(
         &(&page.rel, top_line),
-        scrollable(
+        // In line with the header over it, on the page's edges; its bar
+        // at the page's own, the margin clear of the words.
+        page_scroll(on_page_edge(
             Column::with_children(blocks)
                 .spacing(4)
                 .width(Fill)
-                // In line with the header over it, inside the page's own
-                // room; the scrollbar's room kept at the right.
                 .padding(Padding {
-                    right: super::chrome::SCROLLBAR_W + 4.0,
                     bottom: 24.0,
                     ..Padding::ZERO
                 }),
-        )
-        .direction(thin_scroll())
-        .style(theme::overlay_scrollbar)
-        .height(Fill),
+        )),
     );
 
     // In the room every other page has round it: at 10 and 16 the doc
     // page's header and text sat nearer the sheet's edges than any other's.
-    container(column![header, body].spacing(14))
-        .width(Fill)
-        .height(Fill)
-        .padding([20, 28])
-        .into()
+    page_frame(column![on_page_edge(header), body].spacing(14))
 }
 
 /// The Overview "home": the architecture diagram and, under it, the written
@@ -683,33 +675,24 @@ pub(crate) fn overview_home(app: &App) -> Element<'_, Message> {
     // The architecture has a page of its own (`super::archpage`): the
     // overview is its prose, across the page's width as its header is —
     // held to a README's width, a wide pane was half empty. Scrolled from
-    // anywhere on the page, its bar at the page's edge, its room kept
-    // there: in a narrow pane the prose ran under the bar. While it is not
+    // anywhere on the page, its bar at the page's own edge, the margin
+    // between it and the prose: in line with the prose's end, it stood 4
+    // from the words. While it is not
     // written, the page says so under its header as every page does:
     // centred while there is nothing (no code, being written), or why it
     // could not be.
     let body: Element<'_, Message> = match app.proj.overview.content.as_deref() {
-        Some(overview) => scrollable(
-            container(
-                Column::with_children(overview_written(app, overview))
-                    .spacing(10)
-                    .width(Fill),
-            )
-            .width(Fill)
-            .padding(Padding {
-                right: super::chrome::SCROLLBAR_W + 4.0,
-                ..Padding::ZERO
-            }),
-        )
-        .direction(thin_scroll())
-        .style(theme::overlay_scrollbar)
-        .height(Fill)
+        Some(overview) => page_scroll(on_page_edge(
+            Column::with_children(overview_written(app, overview))
+                .spacing(10)
+                .width(Fill),
+        ))
         .into(),
         // No code: nothing to explain — Explain All here said there was
         // nothing for it to do — and a page as every empty one is, with the
         // way to a folder with some: a small dim line at the page's top
         // was easy to miss.
-        None if app.no_code() => super::sidebar::empty_state(
+        None if app.no_code() => on_page_edge(super::sidebar::empty_state(
             Glyph::Folder,
             tr!("No Code Here"),
             "",
@@ -717,15 +700,11 @@ pub(crate) fn overview_home(app: &App) -> Element<'_, Message> {
                 tr!("Open Folder…"),
                 Message::Project(ProjectMsg::OpenFolderPressed),
             )),
-        ),
-        None => overview_status(app),
+        )),
+        None => on_page_edge(overview_status(app)),
     };
 
-    container(column![header, body].spacing(14))
-        .width(Fill)
-        .height(Fill)
-        .padding([20, 28])
-        .into()
+    page_frame(column![on_page_edge(header), body].spacing(14))
 }
 
 /// How wide the regenerate menu is.
@@ -869,9 +848,10 @@ fn overview_written<'a>(
 /// Where the written overview is while it is not on the page: being
 /// written, centred as every page's wait is; or why it could not be, in
 /// the colour failures are said in, a line under the header as on every
-/// page; or not written yet, as every empty page is, with the way to write
-/// it — an Explain All first where nothing is explained. A page with
-/// nothing under its header read as one that failed to draw.
+/// page; or not written yet, as every empty page is: its mark and its
+/// title, no button under them — the icon at the header's right writes it,
+/// and a second way to, in the page's middle, said the same thing twice. A
+/// page with nothing under its header read as one that failed to draw.
 fn overview_status(app: &App) -> Element<'_, Message> {
     let overview = &app.proj.overview;
     if overview.generating {
@@ -882,15 +862,7 @@ fn overview_status(app: &App) -> Element<'_, Message> {
             error = reason
         ))
     } else {
-        super::sidebar::empty_state(
-            Glyph::Layout,
-            tr!("No Overview Yet"),
-            "",
-            Some((
-                tr!("Generate overview"),
-                Message::Overview(OverviewMsg::Generate),
-            )),
-        )
+        super::sidebar::empty_state(Glyph::Layout, tr!("No Overview Yet"), "", None)
     }
 }
 
@@ -1023,64 +995,64 @@ const COL_GAP_TIGHT: f32 = 8.0;
 /// table — at three x's under headings at a fourth.
 pub(crate) const PAGE_ROW_INSET: f32 = 8.0;
 
-/// A page over the code that lists rows (Code Statistics, the Glossary,
-/// Weak Spots, a plugin's page): `content` in the room every page keeps
-/// round it, less at its left the room its rows' bands hang into
-/// ([`PAGE_ROW_INSET`]). What is not a row is set on the page's edge by
-/// [`on_page_edge`]; its title and × are where every page has them.
-pub(crate) fn page_with_rows<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+/// The room a page over the code keeps at each side of what it shows.
+pub(crate) const PAGE_MARGIN: f32 = 28.0;
+
+/// A page over the code (the Overview, an API doc's, Code Statistics, the
+/// Glossary, Weak Spots, a plugin's page): `content` in the room every page
+/// keeps over and under it, from where a row's band starts at its left
+/// ([`PAGE_ROW_INSET`] out in the margin) to the page's own right edge.
+/// What it shows is set on the page's edges by [`on_page_edge`] — its
+/// title and × where every page has them — and its rows by [`page_rows`].
+/// What scrolls ([`page_scroll`]) runs to the page's own edge: its bar is
+/// where the code's is, the page's margin between it and the words. Kept
+/// inside the margins, the bar stood 2 from the words that end a row, 4
+/// from prose, and over a button that ended a row.
+pub(crate) fn page_frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     container(content)
         .width(Fill)
         .height(Fill)
         .padding(Padding {
             top: 20.0,
-            right: 28.0,
+            right: 0.0,
             bottom: 20.0,
-            left: 28.0 - PAGE_ROW_INSET,
+            left: PAGE_MARGIN - PAGE_ROW_INSET,
         })
         .into()
 }
 
-/// `content` on the left edge of a page laid out by [`page_with_rows`],
-/// where its rows' words are.
+/// `content` on the edges of a [`page_frame`]: from where its rows' words
+/// start to where they end, under the title and the ×.
 pub(crate) fn on_page_edge<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     container(content)
         .padding(Padding {
             left: PAGE_ROW_INSET,
+            right: PAGE_MARGIN,
             ..Padding::ZERO
         })
         .into()
 }
 
-/// [`page_with_rows`] for a page whose rows end in words at the page's
-/// right edge — a table's last column, under the header's × — so their
-/// bands hang into the right margin as far as into the left. What is not
-/// a row is set on both edges by [`on_page_edges`].
-pub(crate) fn page_with_table_rows<'a>(
+/// Rows of a [`page_frame`]: their bands hang into its right margin as
+/// far as into its left ([`PAGE_ROW_INSET`]), their words on its edges.
+pub(crate) fn page_rows<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(content)
+        .padding(Padding {
+            right: PAGE_MARGIN - PAGE_ROW_INSET,
+            ..Padding::ZERO
+        })
+        .into()
+}
+
+/// What scrolls on a [`page_frame`], to the page's own right edge: its
+/// bar there, as the code's is.
+pub(crate) fn page_scroll<'a>(
     content: impl Into<Element<'a, Message>>,
-) -> Element<'a, Message> {
-    container(content)
-        .width(Fill)
+) -> iced::widget::Scrollable<'a, Message> {
+    scrollable(content)
+        .direction(thin_scroll())
+        .style(theme::overlay_scrollbar)
         .height(Fill)
-        .padding(Padding {
-            top: 20.0,
-            right: 28.0 - PAGE_ROW_INSET,
-            bottom: 20.0,
-            left: 28.0 - PAGE_ROW_INSET,
-        })
-        .into()
-}
-
-/// `content` on both edges of a page laid out by [`page_with_table_rows`]:
-/// from where its rows' words start to where they end.
-pub(crate) fn on_page_edges<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    container(content)
-        .padding(Padding {
-            left: PAGE_ROW_INSET,
-            right: PAGE_ROW_INSET,
-            ..Padding::ZERO
-        })
-        .into()
 }
 
 /// A small filled square used as a color key next to a language row.
@@ -1449,7 +1421,7 @@ pub(crate) fn stats_home<'a>(app: &'a App) -> Element<'a, Message> {
     ]
     .align_y(iced::Center);
     let page = |body: Element<'a, Message>| -> Element<'a, Message> {
-        page_with_table_rows(column![on_page_edges(header), body].spacing(14))
+        page_frame(column![on_page_edge(header), body].spacing(14))
     };
 
     // Nothing to show yet: computing, or a project with no counted code —
@@ -1463,10 +1435,16 @@ pub(crate) fn stats_home<'a>(app: &'a App) -> Element<'a, Message> {
     };
     // Its tables span the page, whatever its width: their columns are set
     // from the room it has.
-    page(iced::widget::responsive(move |room| stats_body(app, report, room.width)).into())
+    page(
+        iced::widget::responsive(move |room| {
+            stats_body(app, report, room.width - (PAGE_MARGIN - PAGE_ROW_INSET))
+        })
+        .into(),
+    )
 }
 
-/// What the statistics page shows under its header, `width` wide.
+/// What the statistics page shows under its header, its rows `width`
+/// wide.
 fn stats_body<'a>(
     app: &'a App,
     report: &'a crate::stats::StatsReport,
@@ -1662,213 +1640,22 @@ fn stats_body<'a>(
     // rest is on its edges. Side by side, at the width of their entries,
     // they were three blocks with nothing lined up between them.
     let section = |words: &'a str| on_page_edge(super::archview::page_section(words));
-    let mut body = Column::new()
-        .spacing(8)
-        .width(Fill)
-        .push(on_page_edges(top));
+    let mut body = Column::new().spacing(8).width(Fill).push(on_page_edge(top));
     if !lang_rows.is_empty() {
         body = body
             .push(section(tr!("By Language")))
-            .push(lang_table(lang_head, lang_rows, &cols, true));
+            .push(page_rows(lang_table(lang_head, lang_rows, &cols, true)));
     }
     if !data_rows.is_empty() {
         body = body
             .push(section(tr!("Data and Config")))
-            .push(lang_table(data_head, data_rows, &cols, false));
+            .push(page_rows(lang_table(data_head, data_rows, &cols, false)));
     }
     if !largest.is_empty() {
-        body = body.push(section(tr!("Largest Files"))).push(files);
+        body = body
+            .push(section(tr!("Largest Files")))
+            .push(page_rows(files));
     }
 
-    scrollable(body)
-        .direction(thin_scroll())
-        .style(theme::overlay_scrollbar)
-        .height(Fill)
-        .into()
-}
-
-/// Most rows a glossary section draws; past that it asks for a filter
-/// rather than laying out thousands of rows per repaint. Per section, so a
-/// project with many types still shows its modules and acronyms.
-pub(crate) const GLOSSARY_ROWS_SHOWN: usize = 200;
-
-/// The Glossary page: the project's terms, in sections by kind, each a
-/// button to its definition; a filter on top (`app::glossary`).
-pub(crate) fn glossary_home(app: &App) -> Element<'_, Message> {
-    super::heard::list();
-    use crate::app::glossary::TermKind;
-    let glossary = app.glossary();
-    let header = row![
-        text(tr!("Glossary")).size(ts::HEADING).color(theme::fg()),
-        space().width(Fill),
-        super::chrome::close_button(Message::Glossary(GlossaryMsg::Close)),
-    ]
-    .align_y(iced::Center);
-
-    if glossary.is_empty() {
-        let (title, subtitle, action) = if app.docs_loading() {
-            (tr!("Building The Glossary…"), "", None)
-        } else if let Some(why) = docs_unbuildable(app) {
-            (tr!("The Glossary Needs clew-server"), why, None)
-        } else if app.proj.docs.generation > 0 {
-            (
-                tr!("No Terms Found"),
-                "",
-                Some((tr!("Scan again"), Message::Docs(DocsMsg::Refresh))),
-            )
-        } else {
-            (
-                tr!("No Terms Yet"),
-                "",
-                Some((tr!("Scan again"), Message::Docs(DocsMsg::Refresh))),
-            )
-        };
-        return page_with_rows(
-            column![
-                on_page_edge(header),
-                on_page_edge(empty_state(Glyph::Book, title, subtitle, action))
-            ]
-            .spacing(14),
-        );
-    }
-
-    // The filter every long list has (the Docs', Settings → Shortcuts'):
-    // its mark, the field, and a × — or Escape — that empties it.
-    let filter = super::sidebar::filter_box(
-        tr!("Filter terms"),
-        &app.proj.glossary.filter,
-        None,
-        |v| Message::Glossary(GlossaryMsg::FilterChanged(v)),
-        None,
-        Message::Glossary(GlossaryMsg::FilterChanged(String::new())),
-        None,
-    );
-    let query = app.proj.glossary.filter.trim().to_lowercase();
-    let matching: Vec<&crate::app::glossary::Term> = glossary.matching(&query).collect();
-    // While a filter narrows the list, how many of the terms it kept;
-    // nothing, and no room for it, while none does: an empty line in its
-    // place set the first heading 12 further down than the Stats page's.
-    let count = (!query.is_empty()).then(|| {
-        text(trn!(
-            "{shown} of 1 term",
-            "{shown} of {n} terms",
-            glossary.len(),
-            shown = matching.len()
-        ))
-        .size(ts::CAPTION)
-        .color(theme::dim())
-    });
-
-    let mut items: Vec<Element<'_, Message>> = Vec::new();
-    if matching.is_empty() {
-        items.push(on_page_edge(
-            text(tr!(
-                "No term matches “{filter}”",
-                filter = app.proj.glossary.filter.trim()
-            ))
-            .size(ts::BASE)
-            .color(theme::dim()),
-        ));
-    }
-    for kind in [TermKind::Type, TermKind::Module, TermKind::Acronym] {
-        let mut rows: Vec<Element<'_, Message>> = Vec::new();
-        let of_kind: Vec<&&crate::app::glossary::Term> =
-            matching.iter().filter(|t| t.kind == kind).collect();
-        for term in of_kind.iter().take(GLOSSARY_ROWS_SHOWN) {
-            // A folder is no file to open: its explanation, which is where
-            // its definition comes from, is shown instead.
-            let open = match (&app.proj.project, term.is_folder()) {
-                (Some(project), true) => Message::Explain(ExplainMsg::Show(
-                    crate::explain::Node::Folder(project.root.join(&term.rel)),
-                )),
-                _ => Message::Editor(EditorMsg::OpenRel {
-                    rel: term.rel.clone(),
-                    line: Some(term.line),
-                }),
-            };
-            // Its name's band hangs into the page's margin, its words on
-            // the page's edge as every page's rows' are (`PAGE_ROW_INSET`);
-            // its kind in the kind's colour, as the API docs draw it.
-            let head = row![
-                button(text(term.name.clone()).size(ts::BASE).color(theme::fg()))
-                    .style(theme::toolbar_button)
-                    .padding([2.0, PAGE_ROW_INSET])
-                    .on_press(super::heard::row(|| term.name.clone(), open)),
-                text(term.shown_badge().to_string())
-                    .size(ts::SMALL)
-                    .color(theme::kind_color(&term.badge))
-                    .font(crate::fonts::CODE),
-                space().width(Fill),
-                text(term.location())
-                    .size(ts::CAPTION)
-                    .color(theme::dim())
-                    .wrapping(Wrapping::None),
-            ]
-            .spacing(8)
-            .align_y(iced::Center);
-            rows.push(
-                column![
-                    head,
-                    container(
-                        text(term.definition.clone())
-                            .size(ts::BODY)
-                            .color(theme::fg_muted())
-                    )
-                    .padding(Padding {
-                        top: 0.0,
-                        right: 0.0,
-                        bottom: 0.0,
-                        left: PAGE_ROW_INSET,
-                    }),
-                ]
-                .spacing(2)
-                .into(),
-            );
-        }
-        if rows.is_empty() {
-            continue;
-        }
-        if of_kind.len() > GLOSSARY_ROWS_SHOWN {
-            rows.push(on_page_edge(
-                text(trn!(
-                    "1 more. Narrow the filter to see it.",
-                    "{n} more. Narrow the filter to see them.",
-                    of_kind.len() - GLOSSARY_ROWS_SHOWN
-                ))
-                .size(ts::CAPTION)
-                .color(theme::dim()),
-            ));
-        }
-        items.push(on_page_edge(super::archview::page_section(kind.heading())));
-        items.push(Column::with_children(rows).spacing(8).into());
-    }
-
-    // One column, as wide as the page, header, filter and list alike: held
-    // to a column, a wide window's page was bands of nothing round it. The
-    // filter and its count one part of it, so the count coming and going
-    // moves nothing after it out of its place in the page.
-    page_with_rows(
-        column![
-            on_page_edge(header),
-            on_page_edge(column![filter].push(count).spacing(10)),
-            // The scrollbar's room kept at the right: the locations end
-            // there, and it was drawn over their last digits.
-            // Its kinds under headings as the Overview's sections are, set
-            // as its are.
-            scrollable(
-                Column::with_children(items)
-                    .spacing(10)
-                    .width(Fill)
-                    .padding(Padding {
-                        right: SCROLLBAR_W + 4.0,
-                        ..Padding::ZERO
-                    })
-            )
-            .direction(thin_scroll())
-            .style(theme::overlay_scrollbar)
-            .height(Fill),
-        ]
-        .spacing(10)
-        .width(Fill),
-    )
+    page_scroll(body).into()
 }

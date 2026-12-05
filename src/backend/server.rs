@@ -585,6 +585,59 @@ impl Ssh {
         cmd.args(&self.prefix).args(&self.target).arg(remote);
         cmd
     }
+
+    /// `ssh -t … <target> <remote>` for a terminal in `root`: what
+    /// [`Ssh::command`] runs a step with — the shared login and the known
+    /// hosts — a terminal asked of the host where a step asks for none,
+    /// and the user's own shell there as the remote command
+    /// ([`terminal_command`]). The program, then its arguments.
+    fn terminal(&self, root: &str) -> (String, Vec<String>) {
+        let mut args: Vec<String> = self
+            .prefix
+            .iter()
+            .map(|word| match word.as_str() {
+                "-T" => "-t".to_string(),
+                _ => word.clone(),
+            })
+            .collect();
+        args.extend(self.target.iter().cloned());
+        args.push(terminal_command(root));
+        (self.program.to_string_lossy().into_owned(), args)
+    }
+}
+
+/// What a terminal in a remote folder runs: `ssh` to the folder's host, as
+/// every `ssh` of its connection is run. It rides the connection's one
+/// login, so it asks for no password again; where there is none to ride it
+/// logs in on its own, and asks in the terminal. The user's own shell is
+/// started there, in `root`.
+pub(crate) async fn terminal_shell(
+    label: String,
+    args: Vec<String>,
+    root: String,
+) -> (String, Vec<String>) {
+    let launcher = Launcher::system();
+    let ssh = Ssh::for_target(&label, &args, &launcher.ssh, launcher.control_args()).await;
+    ssh.terminal(&root)
+}
+
+/// What starts a terminal's shell on the host, under `sh`: the folder gone
+/// to — `$1`, written as `printf` reads it ([`terminal_command`]) — then the
+/// user's own shell in `sh`'s place, as a login starts it. A folder that is
+/// gone is said by `cd`, and the shell starts where the login left it.
+const TERMINAL_SCRIPT: &str =
+    "d=$(printf \"$1x\"); cd -- \"${d%x}\"; exec \"${SHELL:-/bin/sh}\" -l";
+
+/// The remote command for a terminal in `root`: [`TERMINAL_SCRIPT`], and the
+/// folder as its one argument, every byte of it in octal (`\057`) for the
+/// script's `printf` to turn back. A folder's name is its owner's to choose
+/// and the login shell that reads this command may be any: between quotes,
+/// a backslash before a digit is read alike by all of them, where a `'`, a
+/// `!` or two backslashes in the name itself are not.
+fn terminal_command(root: &str) -> String {
+    let folder: String = root.bytes().map(|b| format!("\\{b:03o}")).collect();
+    let script = clew_rules::shell::sh_c(TERMINAL_SCRIPT.as_bytes()).unwrap_or_default();
+    format!("{} sh '{folder}'", String::from_utf8_lossy(&script))
 }
 
 /// `ssh -G <options> <target>`: what the user's ssh configuration makes of
@@ -2197,6 +2250,181 @@ exit 3
 
     fn layout() -> RemoteLayout {
         remote_layout().unwrap()
+    }
+
+    /// A terminal's `ssh` is a step's with a terminal asked for: the shared
+    /// login and the known hosts before the target, and the shell's command
+    /// after it, as one word.
+    #[test]
+    fn a_terminals_ssh_is_the_connections_with_a_terminal_asked_for() {
+        let mut ssh = fake(PathBuf::from("/usr/bin/ssh"));
+        ssh.prefix = ["-T", "-o", "ControlMaster=auto", "-o", "CheckHostIP=no"]
+            .map(String::from)
+            .to_vec();
+        let (program, args) = ssh.terminal("/srv/tea shop");
+        assert_eq!(program, "/usr/bin/ssh");
+        let mut want = ["-t", "-o", "ControlMaster=auto", "-o", "CheckHostIP=no"]
+            .map(String::from)
+            .to_vec();
+        want.extend(port_2222_args());
+        want.push(terminal_command("/srv/tea shop"));
+        assert_eq!(args, want);
+    }
+
+    /// A terminal's remote command holds only what every login shell reads
+    /// alike: the script, by the rules every remote script keeps, and the
+    /// folder as backslashes and octal digits between quotes.
+    #[test]
+    fn a_terminals_remote_command_reads_alike_under_any_login_shell() {
+        assert!(!TERMINAL_SCRIPT.contains('\n'));
+        assert!(!TERMINAL_SCRIPT.contains("\\\\"));
+        assert!(!TERMINAL_SCRIPT.contains('!'));
+        let script = sh_c(TERMINAL_SCRIPT).expect("no quote in it");
+        let command = terminal_command("/srv/it's a \\ ! $(x) \n folder");
+        let (ran, folder) = command.rsplit_once(" sh ").expect("the folder after it");
+        assert_eq!(ran, script);
+        let inner = folder
+            .strip_prefix('\'')
+            .and_then(|f| f.strip_suffix('\''))
+            .expect("between quotes");
+        assert!(
+            inner.as_bytes().chunks(4).all(|c| c.len() == 4
+                && c[0] == b'\\'
+                && c[1..].iter().all(|d| (b'0'..=b'7').contains(d))),
+            "{inner}"
+        );
+    }
+
+    /// Read by the shells of this machine as a host's login shell reads it,
+    /// the command starts the user's own shell in the folder named, whatever
+    /// is in its name.
+    #[cfg(unix)]
+    #[test]
+    fn a_terminals_remote_command_starts_the_shell_in_the_folder_whatever_its_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = crate::app::tests::test_dir("terminal-remote-command");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let base = base.canonicalize().unwrap();
+        let folder = base.join("it's a \\ \"folder\"; !! $(touch no) %s é\n");
+        std::fs::create_dir_all(&folder).unwrap();
+        // The user's shell there: it says where it was started, and how.
+        let shell = base.join("shell");
+        std::fs::write(&shell, "#!/bin/sh\nprintf '%s|%s' \"$PWD\" \"$*\"\n").unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        clew_core::testutil::settle_new_executable(&shell);
+        let command = terminal_command(&folder.to_string_lossy());
+        let mut read_by = 0;
+        for login in [
+            "/bin/sh",
+            "/bin/dash",
+            "/bin/bash",
+            "/bin/zsh",
+            "/bin/ksh",
+            "/bin/csh",
+            "/bin/tcsh",
+            "/usr/bin/fish",
+            "/usr/local/bin/fish",
+            "/opt/homebrew/bin/fish",
+        ] {
+            if !Path::new(login).exists() {
+                continue;
+            }
+            // As sshd runs a command: the login shell, given it whole. With
+            // a home of its own, so that no profile of the developer's has
+            // a say.
+            let out = std::process::Command::new(login)
+                .arg("-c")
+                .arg(&command)
+                .env("SHELL", &shell)
+                .env("HOME", &base)
+                .current_dir(&base)
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                format!("{}|-l", folder.display()),
+                "{login}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            read_by += 1;
+        }
+        assert!(read_by > 0, "no shell on this machine");
+        assert!(!base.join("no").exists(), "the name was run");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A terminal's `ssh`, run in a pseudo-terminal as the panel runs it.
+    /// With a stand-in for `ssh` that does with the command what a host's
+    /// sshd does — hands it to the login shell, `SHELL` set — the user's
+    /// shell is started in the folder, on a terminal, and reads what is
+    /// typed.
+    #[cfg(unix)]
+    #[test]
+    fn a_terminals_ssh_in_a_pseudo_terminal_is_a_shell_in_the_folder() {
+        use crate::backend::terminal::{Session, Size, Start};
+        use std::os::unix::fs::PermissionsExt;
+        let base = crate::app::tests::test_dir("terminal-remote-session");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let base = base.canonicalize().unwrap();
+        let folder = base.join("tea shop");
+        std::fs::create_dir_all(&folder).unwrap();
+        let script = |name: &str, body: String| {
+            let path = base.join(name);
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            clew_core::testutil::settle_new_executable(&path);
+            path
+        };
+        let shell = script(
+            "shell",
+            "#!/bin/sh\n[ -t 0 ] && tty=yes\nprintf 'at:%s tty:%s how:%s\\n' \"$PWD\" \"$tty\" \"$*\"\n\
+             read line\nprintf 'got:%s\\n' \"$line\"\n"
+                .to_string(),
+        );
+        let ssh = script(
+            "ssh",
+            format!(
+                "#!/bin/sh\n[ $# -gt 0 ] || exit 0\nfor last; do :; done\n\
+                 SHELL='{}' exec /bin/sh -c \"$last\"\n",
+                shell.display()
+            ),
+        );
+        let (program, args) = fake(ssh).terminal(&folder.to_string_lossy());
+        assert_eq!(args.first().map(String::as_str), Some("-t"));
+        let (session, _told) = Session::start(
+            Start {
+                program: Some((program, args)),
+                cwd: None,
+            },
+            Size::START,
+        )
+        .expect("a pseudo-terminal");
+        let wait_for = |what: &str, met: &dyn Fn(&str) -> bool| {
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let text = session.text().replace('\n', "");
+                if met(&text) {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < until,
+                    "waited ten seconds for {what}: {text}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let at = format!("at:{} tty:yes how:-l", folder.display());
+        wait_for("its shell, in the folder", &|text| text.contains(&at));
+        session.write(&b"hello\r"[..]);
+        wait_for("what was typed, read", &|text| text.contains("got:hello"));
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !session.ended() {
+            assert!(std::time::Instant::now() < until, "its end");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// First contact: probe, detect, stream the verified bytes, re-probe. Every

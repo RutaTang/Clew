@@ -116,7 +116,7 @@ fn asking_opens_the_card_and_debug_keeps_the_bottom_panel() {
         .map(|c| c.title)
         .collect();
     assert!(
-        titles.iter().any(|t| t == "View: Hide Debug Panel"),
+        titles.iter().any(|t| t == "View: Hide Bottom Panel"),
         "{titles:?}"
     );
     let _ = app.update(Message::Window(WindowMsg::CollapseBottom));
@@ -125,7 +125,7 @@ fn asking_opens_the_card_and_debug_keeps_the_bottom_panel() {
         .into_iter()
         .map(|c| c.title)
         .collect();
-    assert!(titles.iter().any(|t| t == "View: Show Debug Panel"));
+    assert!(titles.iter().any(|t| t == "View: Show Bottom Panel"));
 }
 
 /// The card stands in the window's bottom-right corner wherever the caret

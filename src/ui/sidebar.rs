@@ -1057,7 +1057,7 @@ pub(crate) fn walk_narration<'a>(
         &(&wt.title, &wt.scope, cur),
         scrollable(container(body).padding(Padding {
             top: 0.0,
-            right: 8.0,
+            right: super::chrome::BAR_GUTTER,
             bottom: 8.0,
             left: 8.0,
         }))
@@ -3227,18 +3227,24 @@ pub(crate) fn semantic_tab(app: &App) -> Element<'_, Message> {
     // Explain All) — so the hint only reports state, never asks for a manual step.
     // (No model and no index is said below, in a sentence and a button.)
     let info: Element<'_, Message> = if n == 0 && app.proj.explain.cache.is_empty() {
-        // The step that gets there, as a link.
+        // The step that gets there, as a link — faded while it is being
+        // taken: nothing is explained until the first pass ends, and the
+        // link, live all through it, asked what a second one would cost.
+        let running = app.proj.explain.running;
         button(super::toolbar::ai_words(
-            tr!("Explain All…"),
+            tr!("Explain All"),
             ts::SMALL,
-            theme::accent(),
+            if running {
+                theme::dim()
+            } else {
+                theme::accent()
+            },
         ))
         .style(theme::icon_button(false))
         .padding([2, 6])
-        .on_press(super::heard::said(
-            tr!("Explain All…"),
-            super::toolbar::explain_all_message(app),
-        ))
+        .on_press_maybe((!running).then(|| {
+            super::heard::said(tr!("Explain All"), super::toolbar::explain_all_message(app))
+        }))
         .into()
     } else {
         text(if n > 0 {
@@ -3381,17 +3387,25 @@ pub(crate) fn semantic_tab(app: &App) -> Element<'_, Message> {
     }
 
     container(
+        // What is found scrolls to the sidebar's own edge, its bar where
+        // every view's is; inside the view's room, the bar lay on the
+        // end of each row.
         column![
-            input,
-            scrollable(Column::with_children(rows).spacing(4).width(Fill))
-                .direction(thin_scroll())
-                .style(theme::overlay_scrollbar)
-                .height(Fill),
+            container(input).padding(iced::padding::right(SIDE_PAD)),
+            scrollable(
+                Column::with_children(rows)
+                    .spacing(4)
+                    .width(Fill)
+                    .padding(iced::padding::right(SIDE_PAD))
+            )
+            .direction(thin_scroll())
+            .style(theme::overlay_scrollbar)
+            .height(Fill),
         ]
         .spacing(8)
         .padding(Padding {
             top: 0.0,
-            right: SIDE_PAD,
+            right: 0.0,
             bottom: 8.0,
             left: SIDE_PAD,
         }),
@@ -3547,6 +3561,55 @@ pub(crate) fn filter_box<'a>(
     escaped: Message,
     down: Option<Message>,
 ) -> Element<'a, Message> {
+    marked_box(
+        (Glyph::Filter, tr!("Clear filter")),
+        placeholder,
+        value,
+        id,
+        on_input,
+        on_submit,
+        escaped,
+        down,
+    )
+}
+
+/// [`filter_box`] for a search — a list where something is looked up, what
+/// is found set best first, not one read through and narrowed (the
+/// Glossary's): Search's mark before it, and its × clears a search.
+pub(crate) fn search_box<'a>(
+    placeholder: &'a str,
+    value: &'a str,
+    id: Option<iced::widget::Id>,
+    on_input: fn(String) -> Message,
+    on_submit: Option<Message>,
+    escaped: Message,
+    down: Option<Message>,
+) -> Element<'a, Message> {
+    marked_box(
+        (Glyph::Search, tr!("Clear search")),
+        placeholder,
+        value,
+        id,
+        on_input,
+        on_submit,
+        escaped,
+        down,
+    )
+}
+
+/// A [`filter_box`] or a [`search_box`]: the field under its mark, its ×
+/// saying what it clears.
+#[allow(clippy::too_many_arguments)]
+fn marked_box<'a>(
+    (mark, clears): (Glyph, &'a str),
+    placeholder: &'a str,
+    value: &'a str,
+    id: Option<iced::widget::Id>,
+    on_input: fn(String) -> Message,
+    on_submit: Option<Message>,
+    escaped: Message,
+    down: Option<Message>,
+) -> Element<'a, Message> {
     let mut input = text_input(placeholder, value)
         .on_input(on_input)
         .style(theme::bare_input);
@@ -3557,7 +3620,7 @@ pub(crate) fn filter_box<'a>(
         input = input.on_submit(submit);
     }
     let mut field = row![
-        glyph::icon(Glyph::Filter, theme::dim(), 13.0),
+        glyph::icon(mark, theme::dim(), 13.0),
         super::jump::field_named(
             ts::field_in(input, FILTER_H - 2.0, ts::INTER, FIELD_SIZE),
             placeholder,
@@ -3568,7 +3631,7 @@ pub(crate) fn filter_box<'a>(
     .align_y(iced::Center);
     if !value.is_empty() {
         field = field.push(super::chrome::remove_button(
-            tr!("Clear filter"),
+            clears,
             on_input(String::new()),
         ));
     }

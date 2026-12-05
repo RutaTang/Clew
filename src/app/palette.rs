@@ -1473,8 +1473,8 @@ impl App {
             add(
                 toggle(
                     self.show_bottom,
-                    tr_noop!("View: Hide Debug Panel"),
-                    tr_noop!("View: Show Debug Panel"),
+                    tr_noop!("View: Hide Bottom Panel"),
+                    tr_noop!("View: Show Bottom Panel"),
                 ),
                 None,
                 send(Message::Window(if self.show_bottom {
@@ -1483,6 +1483,14 @@ impl App {
                     WindowMsg::ShowDebugPanel
                 })),
             );
+            // Another terminal, where one can open.
+            if self.terminal_why_not().is_none() {
+                add(
+                    tr_noop!("Terminal: New Terminal").into(),
+                    None,
+                    send(Message::Terminal(crate::TerminalMsg::New)),
+                );
+            }
             // The ⋯ menu's view toggles.
             for (shown, hide, show, message) in [
                 (

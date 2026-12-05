@@ -33,6 +33,52 @@ pub fn tokio_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
     command
 }
 
+/// What tells a tool that the reader of its output shows colours, as a
+/// terminal does. Its output piped to Clew, each takes it for a file and
+/// writes plain words — Cargo's green `Finished`, a test's `ok`, pytest's
+/// and Node's reds and greens all came out black — where a run's output
+/// draws the colours a terminal would (`notebook::ansi_spans`).
+/// `CLICOLOR_FORCE` is the convention clang, CMake, Zig and others follow;
+/// `FORCE_COLOR`, Node's and its runners', Python's own from 3.13, and
+/// most libraries'; `PY_COLORS`, pytest's; Cargo has its own. Sixteen
+/// colours (`FORCE_COLOR=1`): what the output draws. And a `TERM`, where
+/// Clew was started with none (from the Finder, the Dock): a Rust test
+/// binary told `--color always` still writes its `ok` plain without a
+/// terminal's name to look its colours up by.
+const COLOUR_ENV: &[(&str, &str)] = &[
+    ("CLICOLOR_FORCE", "1"),
+    ("FORCE_COLOR", "1"),
+    ("PY_COLORS", "1"),
+    ("CARGO_TERM_COLOR", "always"),
+    ("TERM", "xterm"),
+];
+
+/// Whether the tools Clew runs for the reader are asked for their colours:
+/// not where the reader's own environment says none (`NO_COLOR`).
+pub fn colours_wanted() -> bool {
+    std::env::var_os("NO_COLOR").is_none_or(|no| no.is_empty())
+}
+
+/// The variables that ask a run for its colours ([`COLOUR_ENV`]): none
+/// where none are wanted ([`colours_wanted`]), and not one the reader's
+/// environment already sets, which keeps its value.
+pub fn colour_env() -> Vec<(String, String)> {
+    if !colours_wanted() {
+        return Vec::new();
+    }
+    COLOUR_ENV
+        .iter()
+        .filter(|(name, _)| std::env::var_os(name).is_none())
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect()
+}
+
+/// [`colour_env`], set on `command` — before the run's own variables are,
+/// so that those win.
+pub fn in_colour(command: &mut std::process::Command) {
+    command.envs(colour_env());
+}
+
 /// How a program run to its end ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunEnd {
@@ -198,6 +244,66 @@ mod tests {
         .unwrap();
         assert_eq!(end, super::RunEnd::Exited(0));
         assert_eq!(said, ["ran there"]);
+    }
+
+    /// A run is asked for its colours, as a terminal asks: by the
+    /// variables tools read for it — except one the reader's environment
+    /// sets already, and none at all where it says `NO_COLOR`.
+    #[test]
+    fn a_run_is_asked_for_its_colours() {
+        let names = |env: Vec<(String, String)>| -> Vec<String> {
+            env.into_iter().map(|(name, _)| name).collect()
+        };
+        {
+            let _env = crate::testutil::EnvVars::new()
+                .remove("NO_COLOR")
+                .remove("CLICOLOR_FORCE")
+                .remove("FORCE_COLOR")
+                .remove("PY_COLORS")
+                .remove("CARGO_TERM_COLOR")
+                .remove("TERM");
+            assert!(super::colours_wanted());
+            assert_eq!(
+                super::colour_env(),
+                [
+                    ("CLICOLOR_FORCE", "1"),
+                    ("FORCE_COLOR", "1"),
+                    ("PY_COLORS", "1"),
+                    ("CARGO_TERM_COLOR", "always"),
+                    ("TERM", "xterm"),
+                ]
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+            );
+            let mut command = super::command("tool");
+            command.env("FORCE_COLOR", "3");
+            super::in_colour(&mut command);
+            command.env("PY_COLORS", "0");
+            let set = |name: &str| {
+                command
+                    .get_envs()
+                    .find(|(key, _)| *key == name)
+                    .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+            };
+            assert_eq!(set("CARGO_TERM_COLOR").as_deref(), Some("always"));
+            assert_eq!(
+                set("PY_COLORS").as_deref(),
+                Some("0"),
+                "the run's own, set after"
+            );
+        }
+        {
+            // The reader's own choice of a variable stands.
+            let _env = crate::testutil::EnvVars::new()
+                .remove("NO_COLOR")
+                .set("FORCE_COLOR", "3");
+            assert!(!names(super::colour_env()).contains(&"FORCE_COLOR".to_string()));
+        }
+        let _none = crate::testutil::EnvVars::new().set("NO_COLOR", "1");
+        assert!(!super::colours_wanted());
+        assert!(super::colour_env().is_empty());
+        // Set to nothing, it says nothing.
+        let _empty = crate::testutil::EnvVars::new().set("NO_COLOR", "");
+        assert!(super::colours_wanted());
     }
 
     #[tokio::test]

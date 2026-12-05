@@ -46,6 +46,7 @@ impl App {
     /// native dialog over the other.
     pub(crate) fn ask_update_consent(&mut self) -> Option<Task<Message>> {
         let settled = self.setup.is_none()
+            && self.setup_held.is_none()
             && self.pending_consent.is_none()
             && self.pending_open.is_none()
             && !self.scanning;

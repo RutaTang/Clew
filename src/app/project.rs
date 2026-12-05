@@ -481,6 +481,7 @@ impl App {
         // The breakpoints set in this project before, by this window or the
         // last run of clew.
         self.restore_breakpoints();
+        self.restore_run_kept();
         // The server cleared its per-project LSP approvals on OpenProject;
         // push this project's recorded ones so its spawn paths (SpawnLsp, the
         // Ask agent) honor them.
@@ -627,6 +628,11 @@ impl App {
         // debug run of the next — a remote project with the same paths as a
         // local one drew, and sent its debugger, the local one's.
         self.debug.breakpoints.clear();
+        // What was set for its runs goes with it too, and the menu and the
+        // sheet open on them.
+        self.proj.run_kept.clear();
+        self.proj.run_chooser = None;
+        self.proj.run_edit = None;
         // A plugin command run on it, and one asking what to run with (at
         // one of its lines, perhaps): the run's end is dropped by its
         // stamp, and left set, "still running" refused every command after.
@@ -637,7 +643,7 @@ impl App {
         if let Some(stop) = self.plugins.stop.take() {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        // So does the sheet asking about it ("Set Up Project…", Explain All
+        // So does the sheet asking about it ("Set Up Project", Explain All
         // asking first): left up, its Apply acted on whatever project was
         // open by then, at a cost the user had not seen. A first open's sheet
         // asks about the folder it names, not this project, and stays.
@@ -648,6 +654,8 @@ impl App {
         {
             self.setup = None;
         }
+        // Nor one still waiting for its look at the project left.
+        self.setup_held = None;
         // The two note editors carry a project-RELATIVE anchor plus a draft
         // (which is why neither may outlive its project: Save re-resolves the
         // root when it runs); what the user typed into them is lost with the
@@ -763,6 +771,9 @@ impl App {
         // teardown the Stop button performs, rather than a copy of it that
         // reads the same: the copy was where the breakpoint-verdict reset would
         // have gone missing.
+        // Its terminals go with the project's own state: the panel is back
+        // on its runs.
+        self.panel_kind = Default::default();
         Task::batch([stop_ask, self.stop_every_debug_run()])
     }
 
@@ -1418,6 +1429,14 @@ impl App {
                 {
                     return open_settings;
                 }
+                // A pass running already: nothing to ask the cost of. Its
+                // sheet came up over the first pass — from Find by Meaning's
+                // link, from the Overview's Generate — counted the whole
+                // project again, and its Explain, pressed, started nothing.
+                if mode == crate::app::setup::SetupMode::Explain && self.proj.explain.running {
+                    self.status = tr!("Explain All is already running").into();
+                    return Task::none();
+                }
                 match self.proj.project.as_ref() {
                     Some(p) => {
                         let root = p.root.clone();
@@ -1426,7 +1445,17 @@ impl App {
                     None => Task::none(),
                 }
             }
-            ProjectMsg::SetupCounted { root, census } => self.on_setup_counted(root, census),
+            ProjectMsg::SetupCounted { seq, root, census } => {
+                if seq == self.setup_seq {
+                    self.on_setup_counted(root, census)
+                } else {
+                    Task::none()
+                }
+            }
+            ProjectMsg::SetupReveal(seq) => {
+                self.on_setup_reveal(seq);
+                Task::none()
+            }
             ProjectMsg::SetupServers(on) => {
                 if let Some(setup) = self.setup.as_mut() {
                     setup.servers = on;
@@ -1466,6 +1495,8 @@ impl App {
                 {
                     self.setup = None;
                 }
+                // Nor does one asked for a moment before come up after.
+                self.setup_held = None;
                 Task::none()
             }
             ProjectMsg::ScanDone { result, report, .. } => {

@@ -1410,18 +1410,36 @@ pub fn debug_main(
     said: &mut dyn FnMut(&str),
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<DebugTest, String> {
+    debug_main_given(root, file, lang, search, &[], None, said, cancel)
+}
+
+/// [`debug_main`], the program given `given` and run in `given_cwd`, as
+/// [`main_command_given`] gives a run them: a program built and debugged
+/// by itself (C, C++, C#, Zig) takes both as they are.
+#[allow(clippy::too_many_arguments)]
+pub fn debug_main_given(
+    root: &Path,
+    file: &Path,
+    lang: &str,
+    search: &OsStr,
+    given: &[String],
+    given_cwd: Option<&Path>,
+    said: &mut dyn FnMut(&str),
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<DebugTest, String> {
+    let own = |dir: PathBuf| given_cwd.map_or(dir, Path::to_path_buf);
     if matches!(lang, "c" | "cpp") {
         let (program, cwd) = build_c_program(root, file, lang, search, said, cancel)?;
         return Ok(DebugTest {
             adapter: "native",
             program,
-            args: Vec::new(),
-            cwd,
+            args: given.to_vec(),
+            cwd: own(cwd),
             launch: serde_json::Map::new(),
             start: DebugStart::Program,
         });
     }
-    let run = main_command(root, file, lang, search)?;
+    let run = main_command_given(root, file, lang, search, given, given_cwd)?;
     let name = file.to_string_lossy().into_owned();
     let jvm = |program: PathBuf, args: Vec<String>, cwd: PathBuf| {
         let mut command = vec![serde_json::Value::from(
@@ -1494,7 +1512,12 @@ pub fn debug_main(
                     args.insert(0, "--no-server".into());
                     env = Some(mill_jvm_opts(&run.cwd, &agent, port)?);
                 }
-                _ => args.extend(["--java-opt".to_string(), agent]),
+                // scala-cli's own option: before the `--` its program's
+                // arguments follow.
+                _ => {
+                    let at = args.iter().position(|a| a == "--").unwrap_or(args.len());
+                    args.splice(at..at, ["--java-opt".to_string(), agent]);
+                }
             }
             let mut debug = jvm(run.program, args, run.cwd);
             debug.launch.insert("port".into(), port.into());
@@ -1538,8 +1561,8 @@ pub fn debug_main(
             Ok(DebugTest {
                 adapter: "csharp",
                 program: assembly,
-                args: Vec::new(),
-                cwd: dir,
+                args: given.to_vec(),
+                cwd: own(dir),
                 launch: serde_json::Map::new(),
                 start: DebugStart::Program,
             })
@@ -1551,8 +1574,8 @@ pub fn debug_main(
             Ok(DebugTest {
                 adapter: "native",
                 program: file.to_path_buf(),
-                args: Vec::new(),
-                cwd: dir,
+                args: given.to_vec(),
+                cwd: own(dir),
                 launch: serde_json::Map::new(),
                 start: DebugStart::Program,
             })
@@ -1560,7 +1583,20 @@ pub fn debug_main(
         "elixir" => {
             let project = above(root, file, &["mix.exs"]);
             let path = elixir_string(&name);
-            let start = "Mix.Task.rerun(\"app.start\")\n";
+            // Its arguments, where `System.argv/0` reads them: the
+            // interpreter is given a piece of code, not a command line.
+            let argv = match given.is_empty() {
+                true => String::new(),
+                false => format!(
+                    "System.argv([{}])\n",
+                    given
+                        .iter()
+                        .map(|a| elixir_string(a))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
+            let start = format!("{argv}Mix.Task.rerun(\"app.start\")\n");
             let code = match (&project, name.ends_with(".exs")) {
                 (Some(_), true) => format!("{start}Code.require_file({path})\n0"),
                 (Some(dir), false) => {
@@ -1573,7 +1609,7 @@ pub fn debug_main(
                     };
                     format!("{start}{held}0")
                 }
-                (None, _) => format!("Code.require_file({path})\n0"),
+                (None, _) => format!("{argv}Code.require_file({path})\n0"),
             };
             let mut launch = serde_json::Map::new();
             launch.insert("language".into(), "elixir".into());
@@ -2099,9 +2135,13 @@ pub fn test_end(lang: &str, said: &str) -> Option<i64> {
 }
 
 /// The languages whose programs [`main_command`] runs: Kotlin's, Scala's
-/// and Elixir's, which no debugger of Clew's runs.
+/// and Elixir's, which no debugger of Clew's runs — and a shell script,
+/// which has none.
 pub fn handles_main(lang: &str) -> bool {
-    matches!(lang, "kotlin" | "scala" | "elixir" | "csharp" | "zig")
+    matches!(
+        lang,
+        "kotlin" | "scala" | "elixir" | "csharp" | "zig" | "bash"
+    )
 }
 
 /// The languages whose programs [`debug_main`] debugs with no launch file:
@@ -2259,8 +2299,19 @@ fn build_c_program(
         stem
     });
     let mut cmd = crate::spawn::command(&compiler);
-    cmd.args(["-g", "-O0"])
-        .arg(file)
+    cmd.args(["-g", "-O0"]);
+    if lang != "c"
+        && let Some(standard) = cpp_standard(&compiler)
+    {
+        cmd.arg(standard);
+    }
+    // Its errors in their colours, as in a terminal: clang reads no
+    // variable for it (Apple's, not `CLICOLOR_FORCE`), only this flag,
+    // which GCC takes too.
+    if crate::spawn::colours_wanted() {
+        cmd.arg("-fdiagnostics-color=always");
+    }
+    cmd.arg(file)
         .arg("-o")
         .arg(&program)
         .current_dir(file.parent().unwrap_or(root));
@@ -2277,21 +2328,45 @@ fn build_c_program(
     Ok((program, file.parent().unwrap_or(root).to_path_buf()))
 }
 
+/// The C++ standard a file built alone is compiled to: the newest of
+/// C++20 and C++17 its compiler takes (asked to read nothing with each).
+/// Left to the compiler's own, Apple's clang read the file as C++98 —
+/// `auto`, a range `for` and a braced `std::vector` did not compile —
+/// where GCC and LLVM's clang read C++17, and a file written to C++20
+/// built on neither. `None` for a compiler that takes neither: its own
+/// standard then.
+fn cpp_standard(compiler: &Path) -> Option<&'static str> {
+    ["-std=gnu++20", "-std=gnu++17"]
+        .into_iter()
+        .find(|standard| {
+            crate::spawn::command(compiler)
+                .args([standard, "-x", "c++", "-fsyntax-only", "-"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|end| end.success())
+        })
+}
+
 /// One step of a build, run to its end, each line it writes handed to
 /// `said` as it comes: whether it succeeded, and its lines (what it names
 /// it built). Stopped, a step says so.
 fn build_step(
-    cmd: std::process::Command,
+    mut cmd: std::process::Command,
     said: &mut dyn FnMut(&str),
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<(bool, Vec<String>), String> {
     let name = cmd.get_program().to_string_lossy().into_owned();
+    // A compiler's errors in its colours, as a terminal shows them: said
+    // so; read here (what the step names it built) as plain words.
+    crate::spawn::in_colour(&mut cmd);
     let mut lines = Vec::new();
     let end = crate::spawn::run_streaming(
         cmd,
         |line, _| {
             said(line);
-            lines.push(line.to_string());
+            lines.push(crate::notebook::strip_ansi(line));
         },
         cancel,
     )
@@ -2398,6 +2473,53 @@ pub fn main_command(
     lang: &str,
     search: &OsStr,
 ) -> Result<JsCommand, String> {
+    main_command_given(root, file, lang, search, &[], None)
+}
+
+/// `args` as one command line, as Gradle's `--args` and sbt's `runMain`
+/// split one: a word with a blank, a quote or a backslash in it — or
+/// nothing in it — in double quotes.
+fn command_line(args: &[String]) -> String {
+    let word = |a: &String| {
+        let bare = !a.is_empty()
+            && !a
+                .chars()
+                .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\'));
+        match bare {
+            true => a.clone(),
+            false => format!("\"{}\"", a.replace('\\', "\\\\").replace('"', "\\\"")),
+        }
+    };
+    args.iter().map(word).collect::<Vec<_>>().join(" ")
+}
+
+/// [`main_command`], the program given `given` — each tool taking a
+/// program's arguments its own way: after the file, for one run from its
+/// source; after `--`, for scala-cli, `zig`, `dotnet run` and a Mix
+/// project's own program; in `--args`, for Gradle's `run`; in sbt's own
+/// command — and run in `cwd` where it is the file itself that is run. A
+/// program its build tool runs (Gradle, sbt, Mill, Mix, `dotnet run`, `zig
+/// build run`) runs in its project's folder, whatever folder is given: the
+/// tool finds its build there.
+pub fn main_command_given(
+    root: &Path,
+    file: &Path,
+    lang: &str,
+    search: &OsStr,
+    given: &[String],
+    cwd: Option<&Path>,
+) -> Result<JsCommand, String> {
+    // The folder a file run by itself runs in.
+    let own = |dir: &Path| cwd.unwrap_or(dir).to_path_buf();
+    // The program's arguments after the tool's own, past `sep` where the
+    // tool would take them for its own.
+    let after = |mut args: Vec<String>, sep: Option<&str>| {
+        if !given.is_empty() {
+            args.extend(sep.map(str::to_string));
+            args.extend(given.iter().cloned());
+        }
+        args
+    };
     let tool = |name: &str| {
         crate::lsp::store::find_in_unresolved(search, name)
             .ok_or_else(|| format!("{other} wasn't found here.", other = name))
@@ -2412,7 +2534,11 @@ pub fn main_command(
     match lang {
         "kotlin" if name.ends_with(".kts") => {
             let dir = file.parent().unwrap_or(root);
-            Ok(command(tool("kotlinc")?, vec!["-script".into(), name], dir))
+            Ok(command(
+                tool("kotlinc")?,
+                after(vec!["-script".into(), name], None),
+                &own(dir),
+            ))
         }
         "kotlin" => {
             let dir = above(
@@ -2427,15 +2553,15 @@ pub fn main_command(
             )
             .ok_or_else(|| no_program("build.gradle.kts", file))?;
             let gradle = wrapper(root, &dir, "gradlew").map_or_else(|| tool("gradle"), Ok)?;
-            Ok(command(
-                gradle,
-                vec![
-                    "-p".into(),
-                    dir.to_string_lossy().into_owned(),
-                    "run".into(),
-                ],
-                &dir,
-            ))
+            let mut args = vec![
+                "-p".into(),
+                dir.to_string_lossy().into_owned(),
+                "run".into(),
+            ];
+            if !given.is_empty() {
+                args.push(format!("--args={}", command_line(given)));
+            }
+            Ok(command(gradle, args, &dir))
         }
         "scala" => {
             if let Some(dir) = above(root, file, &["build.sbt"]) {
@@ -2443,10 +2569,13 @@ pub fn main_command(
                 // which, of a build with more than one, and has no one to
                 // answer.
                 let source = crate::statefile::read_capped(file, 4 << 20).unwrap_or_default();
-                let run = match scala_main_class(&source) {
+                let mut run = match scala_main_class(&source) {
                     Some(class) => format!("runMain {class}"),
                     None => "run".into(),
                 };
+                if !given.is_empty() {
+                    run = format!("{run} {}", command_line(given));
+                }
                 return Ok(command(tool("sbt")?, vec![run], &dir));
             }
             // A Mill module's program: `mill foo.runMain shop.Main`, the
@@ -2459,23 +2588,31 @@ pub fn main_command(
                 if args.len() == 1 {
                     args = vec![format!("{module}.run")];
                 }
-                return Ok(command(tool("mill")?, args, &dir));
+                return Ok(command(tool("mill")?, after(args, None), &dir));
             }
             let dir = file.parent().unwrap_or(root);
             let cli = tool("scala-cli").or_else(|_| tool("scala"))?;
-            Ok(command(cli, vec!["run".into(), name], dir))
+            Ok(command(
+                cli,
+                after(vec!["run".into(), name], Some("--")),
+                &own(dir),
+            ))
         }
         "elixir" => match above(root, file, &["mix.exs"]) {
             Some(project) => {
+                // A script's arguments follow it; the project's own
+                // program takes them past `--`.
                 let mut args = vec!["run".to_string()];
-                if name.ends_with(".exs") {
+                let script = name.ends_with(".exs");
+                if script {
                     args.push(rel_slash(&project, file));
                 }
+                let args = after(args, (!script).then_some("--"));
                 Ok(command(tool("mix")?, args, &project))
             }
             None => {
                 let dir = file.parent().unwrap_or(root);
-                Ok(command(tool("elixir")?, vec![name], dir))
+                Ok(command(tool("elixir")?, after(vec![name], None), &own(dir)))
             }
         },
         // The project's program, as `dotnet run` runs it.
@@ -2488,11 +2625,14 @@ pub fn main_command(
             let dir = project.parent().unwrap_or(root).to_path_buf();
             Ok(command(
                 tool("dotnet")?,
-                vec![
-                    "run".into(),
-                    "--project".into(),
-                    project.to_string_lossy().into_owned(),
-                ],
+                after(
+                    vec![
+                        "run".into(),
+                        "--project".into(),
+                        project.to_string_lossy().into_owned(),
+                    ],
+                    Some("--"),
+                ),
                 &dir,
             ))
         }
@@ -2501,17 +2641,68 @@ pub fn main_command(
         "zig" => match above(root, file, &["build.zig"]) {
             Some(dir) => Ok(command(
                 tool("zig")?,
-                vec!["build".into(), "run".into()],
+                after(vec!["build".into(), "run".into()], Some("--")),
                 &dir,
             )),
             None if !has_zig_main(file) => Err(no_main(file)),
             None => {
                 let dir = file.parent().unwrap_or(root);
-                Ok(command(tool("zig")?, vec!["run".into(), name], dir))
+                Ok(command(
+                    tool("zig")?,
+                    after(vec!["run".into(), name], Some("--")),
+                    &own(dir),
+                ))
             }
         },
+        // A shell script, by the shell its first line names, from the
+        // project's folder, where a script's own paths most often start.
+        "bash" => {
+            let (shell, mut words) = script_shell(file);
+            let named = Path::new(&shell);
+            let shell = match named.is_absolute() && named.is_file() {
+                true => named.to_path_buf(),
+                false => tool(
+                    &named
+                        .file_name()
+                        .map_or_else(|| shell.clone(), |n| n.to_string_lossy().into_owned()),
+                )?,
+            };
+            words.push(name);
+            Ok(command(shell, after(words, None), &own(root)))
+        }
         _ => Err(format!("{rel} has no program to run", rel = lang)),
     }
+}
+
+/// The shell a script is run by, and what it is given before the script:
+/// its `#!` line's (`#!/usr/bin/env bash` is `bash`, `#!/bin/sh -e` is
+/// `/bin/sh` with `-e`), else its name's (`.zsh`, `.bash`), else `sh`.
+fn script_shell(file: &Path) -> (String, Vec<String>) {
+    let first = crate::statefile::read_capped(file, 4 << 20)
+        .and_then(|text| text.lines().next().map(str::to_string))
+        .unwrap_or_default();
+    if let Some(line) = first.strip_prefix("#!") {
+        let mut words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+        // `env`, and what it is to find: the shell itself (`-S` only lets
+        // it take arguments).
+        if words
+            .first()
+            .is_some_and(|w| Path::new(w).file_name().is_some_and(|n| n == "env"))
+        {
+            words.remove(0);
+            words.retain(|w| w != "-S");
+        }
+        if !words.is_empty() {
+            let shell = words.remove(0);
+            return (shell, words);
+        }
+    }
+    let by_name = match file.extension().and_then(OsStr::to_str) {
+        Some("zsh") => "zsh",
+        Some("bash") => "bash",
+        _ => "sh",
+    };
+    (by_name.to_string(), Vec::new())
 }
 
 /// Whether a Zig file has a `main` to run.
@@ -3180,6 +3371,57 @@ mod tests {
         );
         let loose = write("loose/hello.exs", "IO.puts(1)\n");
         assert_eq!(main("elixir", &loose).program, bin.join("elixir"));
+
+        // What the reader gives a program goes where its tool takes a
+        // program's arguments: in Gradle's `--args`, in sbt's own command,
+        // after a script's file, past `--` for a Mix project's program. A
+        // folder given is where a file run by itself runs; one its build
+        // tool runs stays in its project.
+        let given = vec!["--since".to_string(), "last year".into()];
+        let there = root.join("data");
+        let with = |lang: &str, file: &Path| {
+            main_command_given(&root, file, lang, search, &given, Some(&there)).unwrap()
+        };
+        let c = with("kotlin", &app);
+        assert_eq!(c.args.last().unwrap(), "--args=--since \"last year\"");
+        assert_eq!(c.cwd, main("kotlin", &app).cwd, "Gradle's project");
+        let c = with("kotlin", &script);
+        assert_eq!(c.args[0], "-script");
+        assert_eq!(c.args[2..], ["--since", "last year"]);
+        assert_eq!(c.cwd, there);
+        let c = with("scala", &scala);
+        assert_eq!(c.args, ["run --since \"last year\""]);
+        assert_eq!(c.cwd, root.join("sc"), "sbt's build");
+        let c = with("elixir", &seed);
+        assert_eq!(c.args, ["run", "priv/seed.exs", "--since", "last year"]);
+        assert_eq!(c.cwd, root.join("ex"), "the Mix project");
+        let module = write("ex/lib/cart.ex", "defmodule Cart do\nend\n");
+        let c = with("elixir", &module);
+        assert_eq!(c.args, ["run", "--", "--since", "last year"]);
+        let c = with("elixir", &loose);
+        assert_eq!(c.args[1..], ["--since", "last year"]);
+        assert_eq!(c.cwd, there);
+        // Given nothing: as it runs by itself, no `--` nor `--args` left.
+        let none = |lang: &str, file: &Path| {
+            main_command_given(&root, file, lang, search, &[], None).unwrap()
+        };
+        assert_eq!(none("elixir", &module).args, ["run"]);
+        assert_eq!(none("kotlin", &app).args, main("kotlin", &app).args);
+    }
+
+    /// A program's arguments as the one command line Gradle's `--args` and
+    /// sbt's `runMain` split again: a word with a blank, a quote or a
+    /// backslash in it, or nothing in it, in double quotes.
+    #[test]
+    fn arguments_are_written_as_one_command_line() {
+        let line =
+            |args: &[&str]| command_line(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        assert_eq!(line(&["--port", "8080"]), "--port 8080");
+        assert_eq!(
+            line(&["two words", "", "it's", r#"say "hi""#, r"a\b"]),
+            r#""two words" "" "it's" "say \"hi\"" "a\\b""#
+        );
+        assert_eq!(line(&[]), "");
     }
 
     /// Each language's program start, marked on its own line, beside the
@@ -3746,6 +3988,120 @@ mod tests {
         );
     }
 
+    /// A shell script runs by the shell its first line names, else its
+    /// name's, from the project's folder; it has no debugger.
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_script_runs_by_its_own_shell() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = crate::testutil::TempDir::new("langtests-shell");
+        let root = tmp.path().to_path_buf();
+        let bin = root.join("bin");
+        std::fs::create_dir_all(root.join("scripts")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["sh", "bash", "zsh"] {
+            let path = bin.join(name);
+            std::fs::write(&path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let run = |name: &str, text: &str| {
+            let file = root.join("scripts").join(name);
+            std::fs::write(&file, text).unwrap();
+            assert!(handles_main("bash") && main_debugger(&root, &file, "bash").is_none());
+            let cmd = main_command(&root, &file, "bash", bin.as_os_str()).unwrap();
+            assert_eq!(cmd.cwd, root);
+            assert_eq!(cmd.args.last(), Some(&file.to_string_lossy().into_owned()));
+            (cmd.program, cmd.args[..cmd.args.len() - 1].to_vec())
+        };
+        assert_eq!(
+            run("build.sh", "#!/usr/bin/env bash\necho hi\n"),
+            (bin.join("bash"), vec![])
+        );
+        assert_eq!(
+            run("strict.sh", "#!/usr/bin/env -S bash -eu\n"),
+            (bin.join("bash"), vec!["-eu".to_string()])
+        );
+        // A shell named by a path that is not here: found by its name.
+        assert_eq!(
+            run("far.sh", "#!/opt/nowhere/bin/zsh -f\n"),
+            (bin.join("zsh"), vec!["-f".to_string()])
+        );
+        // One that is here, as named.
+        assert_eq!(run("near.sh", "#!/bin/sh\n").0, PathBuf::from("/bin/sh"));
+        assert_eq!(run("plain.sh", "echo hi\n"), (bin.join("sh"), vec![]));
+        assert_eq!(run("plain.zsh", "echo hi\n"), (bin.join("zsh"), vec![]));
+        assert_eq!(run("plain.bash", "echo hi\n"), (bin.join("bash"), vec![]));
+        // What it is given follows the script, after what its first line
+        // gives the shell; a folder given is where it runs.
+        let file = root.join("scripts/strict.sh");
+        let given = vec!["--since".to_string(), "last year".into()];
+        let there = root.join("data");
+        let cmd = main_command_given(&root, &file, "bash", bin.as_os_str(), &given, Some(&there))
+            .unwrap();
+        assert_eq!(
+            cmd.args,
+            [
+                "-eu",
+                file.to_string_lossy().as_ref(),
+                "--since",
+                "last year"
+            ]
+        );
+        assert_eq!(cmd.cwd, there);
+    }
+
+    /// A C++ file built alone is compiled to the newest standard its
+    /// compiler takes, a C file to the compiler's own: Apple's clang read
+    /// C++ as C++98 by itself, and a file with `auto` in it did not build.
+    #[cfg(unix)]
+    #[test]
+    fn a_cpp_file_built_alone_is_compiled_to_a_recent_standard() {
+        use std::os::unix::fs::PermissionsExt;
+        let _data = crate::testutil::DataDir::new("langtests-cpp-std-data");
+        let tmp = crate::testutil::TempDir::new("langtests-cpp-std");
+        let root = tmp.path().to_path_buf();
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // A compiler that has no C++20: it writes down what it is asked
+        // to build with, and makes the program.
+        let script = |takes: &str| {
+            format!(
+                "#!/bin/sh\nout=\nfor a in \"$@\"; do\n  case \"$a\" in {takes}) exit 1;; esac\n  \
+                 [ \"$prev\" = -o ] && out=$a\n  prev=$a\ndone\n\
+                 [ -n \"$out\" ] && echo \"$@\" > \"$0.asked\" && : > \"$out\"\nexit 0\n"
+            )
+        };
+        for (name, takes) in [("c++", "-std=gnu++20"), ("cc", "-std=none")] {
+            let path = bin.join(name);
+            std::fs::write(&path, script(takes)).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let asked = |lang: &str, name: &str, compiler: &str| {
+            let file = root.join(name);
+            std::fs::write(&file, "int main() { return 0; }\n").unwrap();
+            build_c_program(
+                &root,
+                &file,
+                lang,
+                bin.as_os_str(),
+                &mut |_| {},
+                &Default::default(),
+            )
+            .unwrap_or_else(|e| panic!("{lang}: {e}"));
+            std::fs::read_to_string(bin.join(format!("{compiler}.asked"))).unwrap()
+        };
+        let cpp = asked("cpp", "shop.cpp", "c++");
+        assert!(cpp.starts_with("-g -O0 -std=gnu++17 "), "{cpp}");
+        // Asked for its errors in colour, where colours are wanted.
+        assert_eq!(
+            cpp.contains(" -fdiagnostics-color=always "),
+            crate::spawn::colours_wanted(),
+            "{cpp}"
+        );
+        let c = asked("c", "shop.c", "cc");
+        assert!(c.starts_with("-g -O0 ") && !c.contains("-std="), "{c}");
+    }
+
     /// Each program debugged runs as Run runs it, under its language's
     /// debugger: Gradle's `run` with Clew's init script, a Kotlin script's
     /// kotlinc with the agent in `JAVA_OPTS`, sbt with the agent on its JVM,
@@ -3931,6 +4287,24 @@ mod tests {
             main_command(&root, &built, "zig", search).unwrap().args,
             ["build", "run"]
         );
+        // What these are given: past `--`, where `dotnet run` and `zig`
+        // would take it for their own; a folder, for the Zig file run by
+        // itself alone.
+        let given = vec!["--since".to_string(), "2024".into()];
+        let there = root.join("data");
+        let with = |lang: &str, file: &Path| {
+            main_command_given(&root, file, lang, search, &given, Some(&there)).unwrap()
+        };
+        let c = with("csharp", &program);
+        assert_eq!(c.args[c.args.len() - 3..], ["--", "--since", "2024"]);
+        assert_eq!(c.cwd, root.join("cs/App"), "the project's folder");
+        let c = with("zig", &zig);
+        assert_eq!(c.args[0], "run");
+        assert_eq!(c.args[2..], ["--", "--since", "2024"]);
+        assert_eq!(c.cwd, there);
+        let c = with("zig", &built);
+        assert_eq!(c.args, ["build", "run", "--", "--since", "2024"]);
+        assert_eq!(c.cwd, root.join("zb"), "where its build.zig is");
         // C and C++: a CMake target's source, a file alone with a main;
         // a make project's is a launch file's to name.
         write(

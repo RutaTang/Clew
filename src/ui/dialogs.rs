@@ -168,10 +168,14 @@ pub(crate) fn why_modal<'a>(app: &'a App, bw: &'a crate::BlameWhy) -> Element<'a
     };
     col = col
         .push(
-            scrollable(container(body).width(Fill))
-                .direction(thin_scroll())
-                .style(theme::overlay_scrollbar)
-                .height(Length::Shrink),
+            scrollable(
+                container(body)
+                    .width(Fill)
+                    .padding(iced::padding::right(super::chrome::BAR_GUTTER)),
+            )
+            .direction(thin_scroll())
+            .style(theme::overlay_scrollbar)
+            .height(Length::Shrink),
         )
         .push(
             row![space().width(Fill)]
@@ -261,10 +265,14 @@ pub(crate) fn insight_modal<'a>(app: &'a App, insight: &'a crate::Insight) -> El
         )
         .push(hairline())
         .push(
-            scrollable(container(body).width(Fill))
-                .direction(thin_scroll())
-                .style(theme::overlay_scrollbar)
-                .height(Length::Shrink),
+            scrollable(
+                container(body)
+                    .width(Fill)
+                    .padding(iced::padding::right(super::chrome::BAR_GUTTER)),
+            )
+            .direction(thin_scroll())
+            .style(theme::overlay_scrollbar)
+            .height(Length::Shrink),
         )
         .push(buttons);
     let panel = container(col)

@@ -1294,6 +1294,23 @@ pub fn run_main(
     lake: &Path,
     project: &Path,
     file: &Path,
+    said: impl FnMut(&str, bool),
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<RunEnd, String> {
+    let given = crate::tasks::Given::default();
+    run_main_given(lake, project, file, &given, said, cancel)
+}
+
+/// [`run_main`], the `main` given what the reader gives it: its arguments
+/// after the file, variables of its own, and the folder it runs in. Lake
+/// itself is started in its project either way — its toolchain is that
+/// folder's — and Lean in the folder given by a shell between the two;
+/// with no `sh` to do it (Windows), the `main` runs in its project.
+pub fn run_main_given(
+    lake: &Path,
+    project: &Path,
+    file: &Path,
+    given: &crate::tasks::Given<'_>,
     mut said: impl FnMut(&str, bool),
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<RunEnd, String> {
@@ -1315,11 +1332,20 @@ pub fn run_main(
         }
     }
     let mut command = crate::spawn::command(lake);
+    match given.cwd.filter(|_| cfg!(unix)) {
+        Some(cwd) => command
+            .args(["env", "/bin/sh", "-c", r#"cd "$0" && exec lean --run "$@""#])
+            .arg(cwd)
+            .arg(file),
+        None => command.args(["env", "lean", "--run"]).arg(file),
+    };
     command
-        .args(["env", "lean", "--run"])
-        .arg(file)
+        .args(given.args)
         .current_dir(project)
         .env("PATH", crate::linerpc::child_path());
+    for (name, value) in given.env {
+        command.env(name, value);
+    }
     // Lean runs under Lake: stopping one stops both.
     crate::spawn::run_streaming(command, said, cancel)
 }
@@ -1666,6 +1692,72 @@ mod tests {
         eprintln!("{said:#?}");
         assert_eq!(end, RunEnd::Exited(0), "{said:?}");
         assert!(said.iter().any(|l| l == "two is 2"), "{said:?}");
+    }
+
+    /// What the reader gives a `main` reaches it: its arguments after the
+    /// file, its variables, and the folder it runs in — by a shell between
+    /// Lake and Lean, Lake itself still started in its project, whose
+    /// toolchain it runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_main_is_given_its_arguments_its_folder_and_its_variables() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::AtomicBool;
+        let dir = crate::testutil::TempDir::new("lean-run-given");
+        let project = dir.path().join("proj");
+        let there = project.join("data");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&there).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let tool = |path: &Path, text: &str| {
+            std::fs::write(path, text).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // Lake's `env`: what follows it, run with Lake's Lean on the PATH.
+        let lake = dir.path().join("lake");
+        tool(
+            &lake,
+            &format!(
+                "#!/bin/sh\necho \"lake in: $(basename \"$PWD\")\"\nshift\nPATH=\"{}:$PATH\" exec \"$@\"\n",
+                bin.display()
+            ),
+        );
+        tool(
+            &bin.join("lean"),
+            "#!/bin/sh\necho \"lean: $*\"\necho \"in: $(basename \"$PWD\")\"\necho \"PORT: $PORT\"\n",
+        );
+        let file = project.join("Main.lean");
+        std::fs::write(&file, "def main (_ : List String) : IO Unit := pure ()\n").unwrap();
+        let args = vec!["--since".to_string(), "last year".into()];
+        let env = vec![("PORT".to_string(), "9".to_string())];
+        let run = |cwd: Option<&Path>| {
+            let mut said = Vec::new();
+            let given = crate::tasks::Given {
+                args: &args,
+                cwd,
+                env: &env,
+            };
+            let end = run_main_given(
+                &lake,
+                &project,
+                &file,
+                &given,
+                |line, _| said.push(line.to_string()),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            assert_eq!(end, RunEnd::Exited(0), "{said:?}");
+            said
+        };
+        let ran = format!("lean: --run {} --since last year", file.display());
+        let said = run(None);
+        for line in [ran.as_str(), "lake in: proj", "in: proj", "PORT: 9"] {
+            assert!(said.iter().any(|l| l == line), "{line} in {said:?}");
+        }
+        let said = run(Some(&there));
+        for line in [ran.as_str(), "lake in: proj", "in: data", "PORT: 9"] {
+            assert!(said.iter().any(|l| l == line), "{line} in {said:?}");
+        }
     }
 
     /// A Lean file's `main` runs through `lake env lean --run`, in its

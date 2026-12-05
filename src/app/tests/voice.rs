@@ -3148,6 +3148,7 @@ fn a_button_said_before_it_can_be_pressed_says_why() {
         servers: Vec::new(),
         calls: Some(40),
         left: None,
+        nodes: 0,
     });
     held(
         &mut app,

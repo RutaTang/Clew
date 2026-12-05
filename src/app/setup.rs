@@ -1,5 +1,5 @@
 //! Setting a project up: what its first open asks — where clew keeps its
-//! data, its language servers, explaining it — and what "Set up project…"
+//! data, its language servers, explaining it — and what "Set Up Project"
 //! and Explain All ask again (see [`ProjectSetup`]).
 //!
 //! The free, local work (the scan, the symbol index, the graphs) starts on
@@ -26,7 +26,7 @@ pub enum SetupMode {
     /// A first open: where clew keeps its data, then what to set up. Not
     /// answering it opens nothing.
     Open,
-    /// "Set up project…": what to set up now.
+    /// "Set Up Project": what to set up now.
     Manage,
     /// Explain All, asked first: what it costs.
     Explain,
@@ -79,6 +79,12 @@ impl SetupServer {
     pub fn asks(&self) -> bool {
         self.fetch != Fetch::Nothing || self.builds
     }
+
+    /// Whether the sheet can set it up: not one whose toolchain is not
+    /// installed ([`Fetch::Missing`]), listed to say how to get it.
+    pub fn settable(&self) -> bool {
+        !matches!(self.fetch, Fetch::Missing(_))
+    }
 }
 
 /// How long the sheet's estimate stands before Enter presses its Explain:
@@ -86,6 +92,14 @@ impl SetupServer {
 /// bar — started a paid pass whose cost was never on screen to be read.
 /// A press of the button itself is not held back.
 pub const SHEET_READ: std::time::Duration = std::time::Duration::from_millis(700);
+
+/// How long a sheet asked for over the open project waits, off screen, for
+/// its look at the project: most looks are in well within it, and the
+/// sheet opens saying what it found. Put up at once, it said "Counting…"
+/// for an instant and then set its figures in that line's place — a flash
+/// at every open. Past this it opens on the look still under way, its
+/// figures' places standing.
+pub const SHEET_HOLD: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// What a look at the project found.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -100,6 +114,10 @@ pub struct Census {
     /// where there was something explained to count over. `None` where
     /// there was not, and `calls` is an estimate of all the code.
     pub left: Option<usize>,
+    /// About how many files and folders an Explain All writes a summary
+    /// of: what the Overview written after it reads, and so what that one
+    /// call is sized by ([`crate::app::usage::overview_estimate`]).
+    pub nodes: usize,
 }
 
 /// The sheet on screen: what it is for, for which project, what is ticked,
@@ -146,13 +164,30 @@ const SAMPLE_MAX_BYTES: u64 = 512 * 1024;
 /// each type, each file with something to explain and each folder holding
 /// one (the pass's own units), read from an even sample of the code files
 /// and scaled to all of them.
+#[cfg(test)]
 pub(crate) fn estimate_calls(files: &[fs_scan::FileEntry]) -> usize {
+    estimate_units(files).calls
+}
+
+/// What a look at a project's files counts of an Explain All of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Units {
+    /// The pass's own AI calls ([`estimate_calls`]).
+    pub calls: usize,
+    /// Of what they explain, the files and the folders: the summaries the
+    /// Overview is written from.
+    pub nodes: usize,
+}
+
+/// [`estimate_calls`], and with it how many of those calls are a file's or
+/// a folder's.
+pub(crate) fn estimate_units(files: &[fs_scan::FileEntry]) -> Units {
     let code: Vec<(&fs_scan::FileEntry, &'static str)> = files
         .iter()
         .filter_map(|f| highlight::detect(&f.abs).map(|lang| (f, lang)))
         .collect();
     if code.is_empty() {
-        return 0;
+        return Units::default();
     }
     let step = code.len().div_ceil(SAMPLE_FILES);
     let (mut read, mut units, mut with_content) = (0usize, 0usize, 0usize);
@@ -190,7 +225,10 @@ pub(crate) fn estimate_calls(files: &[fs_scan::FileEntry]) -> usize {
     // call a file, as a guess — 0 says there is no code at all, and the
     // sheet said so of a folder holding a 9 MB `sqlite3.c`.
     if read == 0 {
-        return code.len();
+        return Units {
+            calls: code.len(),
+            nodes: code.len(),
+        };
     }
     let scale = code.len() as f64 / read as f64;
     // Folders are not sampled away: every folder holding a sampled file
@@ -199,7 +237,20 @@ pub(crate) fn estimate_calls(files: &[fs_scan::FileEntry]) -> usize {
     let folders = (folders.len() as f64 * scale.sqrt()).round() as usize;
     // At least one where there is code: scripts with no functions in them
     // are code too.
-    (((units + with_content) as f64 * scale).round() as usize + folders).max(1)
+    Units {
+        calls: (((units + with_content) as f64 * scale).round() as usize + folders).max(1),
+        nodes: (with_content as f64 * scale).round() as usize + folders,
+    }
+}
+
+/// The AI calls an Explain All making `calls` of its own makes in all: its
+/// own, and the one the Overview is written with once it is done
+/// (`on_explain_done`). That one stood in no figure the sheet asked by,
+/// and on a small project it is the largest of them: after "5 AI calls,
+/// 8.6k tokens" a sixth read and wrote 11k more. None where the pass has
+/// none of its own: nothing is started.
+pub(crate) fn calls_in_all(calls: usize) -> usize {
+    if calls == 0 { 0 } else { calls + 1 }
 }
 
 /// Whether there is code among `files`: any file of a language Clew reads
@@ -404,9 +455,11 @@ pub(crate) fn census(
     explained: Option<&explain::Cache>,
 ) -> Census {
     let files = files.unwrap_or_else(|| Arc::new(fs_scan::scan(root.to_path_buf()).files));
+    let units = estimate_units(&files);
     Census {
         servers: look.servers_for(root, &setup_languages(&files)),
-        calls: Some(estimate_calls(&files)),
+        calls: Some(units.calls),
+        nodes: units.nodes,
         left: explained
             .filter(|cache| !cache.is_empty())
             .and_then(|cache| explain_calls_left(root, &files, cache)),
@@ -489,27 +542,24 @@ pub(crate) fn about(n: usize) -> String {
     crate::i18n::number(rounded as u64)
 }
 
-/// What explaining costs, as the sheet says it: `calls` from the look at
-/// the project (`None` while it looks, `Some(None)` where it cannot be
-/// told), and whether the search index is built after.
-pub(crate) fn explain_line(llm: bool, calls: Option<Option<usize>>, index: bool) -> String {
+/// What explaining costs, as the sheet says it where it has no estimate:
+/// `calls` from the look at the project (`None` while it looks,
+/// `Some(None)` where it cannot be told). That the search index is built
+/// after was said with it: how the app works, not what the reader chooses.
+pub(crate) fn explain_line(llm: bool, calls: Option<Option<usize>>) -> String {
     match calls {
         _ if !llm => tr!("Needs an API key in Settings.").into(),
         None => tr!("Counting…").into(),
         Some(Some(0)) => tr!("Nothing left to explain.").into(),
-        Some(Some(n)) if index => trn!(
-            "About {count} AI call. Also builds the semantic index.",
-            "About {count} AI calls. Also builds the semantic index.",
-            n,
-            count = about(n)
-        ),
-        Some(Some(n)) => trn!(
-            "About {count} AI call.",
-            "About {count} AI calls.",
-            n,
-            count = about(n)
-        ),
-        Some(None) if index => tr!("Paid AI calls. Also builds the semantic index.").into(),
+        Some(Some(n)) => {
+            let n = calls_in_all(n);
+            trn!(
+                "About {count} AI call.",
+                "About {count} AI calls.",
+                n,
+                count = about(n)
+            )
+        }
         Some(None) => tr!("Paid AI calls.").into(),
     }
 }
@@ -519,7 +569,7 @@ impl App {
     /// look at it that fills it in.
     pub(crate) fn show_setup(&mut self, mode: SetupMode, root: PathBuf) -> Task<Message> {
         let remote = self.connection.is_remote();
-        self.setup = Some(ProjectSetup {
+        let sheet = ProjectSetup {
             mode,
             root: root.clone(),
             // Servers are ticked: they cost nothing but the download, and
@@ -535,7 +585,19 @@ impl App {
             // its servers run there and ask there, as they need.
             census: remote.then(Census::default),
             no_code: false,
-        });
+        };
+        // Over the open project, the sheet waits for its look before it is
+        // on screen ([`SHEET_HOLD`]). Not a first open's, which is what
+        // opening the folder shows and whose look lists a folder not read
+        // yet; nor a remote project's, which has no look to wait for.
+        let held = mode != SetupMode::Open && !remote;
+        self.setup_seq += 1;
+        if held {
+            self.setup_held = Some(sheet);
+        } else {
+            self.setup_held = None;
+            self.setup = Some(sheet);
+        }
         self.setup_counted_at = remote.then(std::time::Instant::now);
         if remote {
             return Task::none();
@@ -557,7 +619,8 @@ impl App {
             .as_ref()
             .filter(|p| p.root == root)
             .map(|_| self.proj.explain.cache.clone());
-        Task::perform(
+        let seq = self.setup_seq;
+        let look = Task::perform(
             async move {
                 let looked = root.clone();
                 let census = tokio::task::spawn_blocking(move || {
@@ -567,8 +630,25 @@ impl App {
                 .unwrap_or_default();
                 (root, census)
             },
-            |(root, census)| Message::Project(ProjectMsg::SetupCounted { root, census }),
-        )
+            move |(root, census)| Message::Project(ProjectMsg::SetupCounted { seq, root, census }),
+        );
+        if !held {
+            return look;
+        }
+        Task::batch([
+            look,
+            Task::perform(async { tokio::time::sleep(SHEET_HOLD).await }, move |()| {
+                Message::Project(ProjectMsg::SetupReveal(seq))
+            }),
+        ])
+    }
+
+    /// A sheet has waited for its look as long as it does: on screen
+    /// without it, if it is still the one asked for last.
+    pub(crate) fn on_setup_reveal(&mut self, seq: u64) {
+        if seq == self.setup_seq && self.setup_held.is_some() {
+            self.setup = self.setup_held.take();
+        }
     }
 
     /// The look at the project is in: what is explained already comes off
@@ -586,16 +666,40 @@ impl App {
             Some(left) => Some(left),
             None => census.calls.map(|c| c.saturating_sub(explained)),
         };
+        // What the status bar offers to set up is looked at afresh with the
+        // sheet's own look at the open project: left as an earlier look had
+        // it, the bar went on offering a server another window had put in
+        // place since, over a sheet that said "Ready". (A look of its own,
+        // by its own number: this one may be older than one an install's
+        // end began.)
+        let bar = if self.proj.project.as_ref().is_some_and(|p| p.root == root) {
+            self.look_for_missing_setup()
+        } else {
+            Task::none()
+        };
+        // The sheet that waited for this look goes on screen with it.
+        if self.setup_held.as_ref().is_some_and(|s| s.root == root) {
+            self.setup = self.setup_held.take();
+        }
         if let Some(setup) = self.setup.as_mut().filter(|s| s.root == root) {
             setup.no_code = no_code;
-            // Nothing to set up for the servers: nothing ticked for them.
-            if census.servers.is_empty() {
+            // Nothing the sheet can set up for the servers — none listed,
+            // or only ones whose toolchain is not installed: nothing ticked
+            // for them. Ticked over those, Apply was lit and did nothing.
+            if !census.servers.iter().any(SetupServer::settable) {
                 setup.servers = false;
+            }
+            // Nothing left to explain: its tick, made while the look was on
+            // its way, comes off with the choice — left on under a tick that
+            // could no longer be changed, it started a pass of nothing.
+            // (Explain All's own sheet has no tick: it is what it asks.)
+            if census.calls == Some(0) && setup.mode != SetupMode::Explain {
+                setup.explain = false;
             }
             setup.census = Some(census);
             self.setup_counted_at = Some(std::time::Instant::now());
         }
-        Task::none()
+        bar
     }
 
     /// The servers the sheet lists, when its servers are ticked.
@@ -666,10 +770,22 @@ impl App {
         }
         // Explain All's sheet sets up only the explaining it asks about: the
         // servers left for later stay so.
+        // Nor are the servers asked for where their tick is off: Apply for
+        // the explaining alone undid "Open without setup", and every server
+        // left for later asked as its next file opened.
         let mut tasks = Vec::new();
-        if setup.mode != SetupMode::Explain {
+        if setup.mode != SetupMode::Explain && setup.servers {
             let servers = Self::ticked_servers(&setup);
+            // What is fetched now, for the status bar to say it is on its
+            // way; and a look afresh once it is asked for, so what the bar
+            // offers is what is still missing.
+            self.proj.setting_up = servers
+                .iter()
+                .filter(|s| s.fetch.fetches())
+                .map(|s| s.language.clone())
+                .collect();
             tasks.push(self.set_up_servers(&setup.root, &servers));
+            tasks.push(self.look_for_missing_setup());
         }
         if setup.explain {
             tasks.push(self.on_explain_project(false));
@@ -879,7 +995,7 @@ impl App {
     /// at once then. The sheet's tick was the consent the download would
     /// otherwise ask for. A language whose server is in hand, on its way,
     /// running or asked about is left alone; one whose download was declined
-    /// or failed is fetched: "Set Up Project…" is where it is asked for again.
+    /// or failed is fetched: "Set Up Project" is where it is asked for again.
     /// Set `language`'s server up as a look at the project found it: the
     /// program on this computer chosen for it, or Clew's copy fetched.
     fn set_up_server(&mut self, language: &str, fetch: &Fetch) -> Task<Message> {
@@ -956,7 +1072,14 @@ impl App {
                     .panes
                     .iter()
                     .flatten()
-                    .any(|v| highlight::detect(&v.abs) == Some(language.as_str()));
+                    // By the server that reads it: a `.tsx` or `.js` file is
+                    // TypeScript's, a `.scss` one CSS's — matched by its own
+                    // language, the server fetched for the file open was
+                    // "installed" and never started.
+                    .any(|v| {
+                        highlight::detect(&v.abs).map(lsp::registry::slot_language)
+                            == Some(language.as_str())
+                    });
                 let start = if wanted {
                     self.start_lsp_with(&language, exe)
                 } else {
@@ -1013,6 +1136,11 @@ mod tests {
         // Three functions, a type, two files, two folders.
         assert_eq!(estimate_calls(&files), 3 + 1 + 2 + 2);
         assert_eq!(estimate_calls(&[]), 0);
+        // Of them the files and the folders, which the Overview reads; and
+        // its own call with the pass's, where the pass has any.
+        assert_eq!(estimate_units(&files).nodes, 2 + 2);
+        assert_eq!(estimate_units(&[]), Units::default());
+        assert_eq!((calls_in_all(0), calls_in_all(8)), (0, 9));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1125,20 +1253,20 @@ mod tests {
             );
         });
         assert_eq!(
-            explain_line(true, Some(Some(3617)), true),
-            "About 3,600 AI calls. Also builds the semantic index."
+            explain_line(true, Some(Some(3617))),
+            "About 3,600 AI calls."
         );
+        // The pass's own calls and the Overview's, written when it is done.
+        assert_eq!(explain_line(true, Some(Some(12))), "About 13 AI calls.");
+        assert_eq!(explain_line(true, Some(Some(1))), "About 2 AI calls.");
+        assert_eq!(explain_line(true, None), "Counting…");
+        assert_eq!(explain_line(true, Some(None)), "Paid AI calls.");
         assert_eq!(
-            explain_line(true, Some(Some(12)), false),
-            "About 12 AI calls."
-        );
-        assert_eq!(explain_line(true, None, true), "Counting…");
-        assert_eq!(
-            explain_line(false, Some(Some(5)), true),
+            explain_line(false, Some(Some(5))),
             "Needs an API key in Settings."
         );
         assert_eq!(
-            explain_line(true, Some(Some(0)), true),
+            explain_line(true, Some(Some(0))),
             "Nothing left to explain."
         );
     }

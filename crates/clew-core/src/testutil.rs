@@ -378,13 +378,21 @@ pub fn write_script(path: &Path, body: &str) {
 /// it says it is ready (vectors of 3), then runs `body` for each request
 /// line in `$line`, its number in `$n`. `vectors` answers it with one vector
 /// a text.
+///
+/// It does not depend on the `PATH` it starts with: another test may have
+/// that at a folder of its own just then. The texts are counted by the shell
+/// alone (a count from a `grep` that was not found came out empty, and
+/// answered one vector for any number of texts), and the system's own
+/// folders are searched last, for a `body` that sleeps.
 #[cfg(unix)]
 pub fn fake_embedder(path: &Path, body: &str) {
     let script = format!(
         "[ \"$1\" = embed ] || exit 9\n\
+         PATH=\"$PATH:/usr/bin:/bin\"\n\
          vectors() {{\n\
-           count=$(printf '%s' \"$line\" | grep -o '\",\"' | wc -l)\n\
-           count=$((count + 1)); data=''; i=0\n\
+           rest=$line; count=1\n\
+           while [ \"${{rest#*\\\",\\\"}}\" != \"$rest\" ]; do rest=${{rest#*\\\",\\\"}}; count=$((count + 1)); done\n\
+           data=''; i=0\n\
            while [ $i -lt $count ]; do data=\"${{data}}AACAPwAAAAAAAAAA\"; i=$((i + 1)); done\n\
            echo \"{{\\\"vectors\\\":{{\\\"id\\\":$n,\\\"dims\\\":3,\\\"data\\\":\\\"$data\\\"}}}}\"\n\
          }}\n\

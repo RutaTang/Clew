@@ -532,6 +532,7 @@ impl App {
         if self.show_app_menu && crate::ui::closes_app_menu(&message) {
             self.show_app_menu = false;
         }
+        self.settle_terminal_keys();
         match message {
             Message::Server(message) => self.update_server(message),
             Message::Connect(message) => self.update_connect(message),
@@ -570,6 +571,7 @@ impl App {
             Message::Proof(message) => self.update_proof(message),
             Message::Weak(message) => self.update_weak(message),
             Message::Arch(message) => self.update_arch(message),
+            Message::Terminal(message) => self.update_terminal(message),
             Message::Picker(message) => self.update_picker(message),
             Message::Tick => self.on_tick(),
             Message::Noop => Task::none(),

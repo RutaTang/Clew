@@ -75,6 +75,10 @@ unicode-segmentation = "1.13"
 
 # Column width of wide (CJK / emoji) glyphs, for sizing the diff view's rows.
 unicode-width = "0.2"
+# The bottom panel's terminals: the terminal emulator (the screen's grid, the
+# escape codes, the scrollback) and the pseudo-terminal a shell runs in, on
+# every platform. Alacritty's own, as a library (`backend::terminal`).
+alacritty_terminal = "0.26.0"
 
 # Native AppKit access (macOS only), all of it under src/macos/: the menu bar,
 # the frameless look of clew's titled windows (hidden title bar, rounded
@@ -159,5 +163,8 @@ iced_wgpu = { path = "vendor/iced_wgpu" }
 # iced 0.14's windowing, which makes a transparent window on Windows without
 # a redirection surface (vendor/README.md).
 iced_winit = { path = "vendor/iced_winit" }
+# iced 0.14's widgets, whose scrollbar keeps a scroller long enough to see and
+# to take hold of in a list many times its room (vendor/README.md).
+iced_widget = { path = "vendor/iced_widget" }
 # The Lean 4 grammar, loadable by clew's tree-sitter (vendor/README.md).
 tree-sitter-lean4 = { path = "vendor/tree-sitter-lean4" }

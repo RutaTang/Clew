@@ -97,6 +97,9 @@ impl App {
         // What waited in a pass this session waits no more (`explain::Pass`).
         let waited = self.proj.explain.waited.clone();
         let ai = self.ai_client();
+        let stop = crate::app::tasks::StopPass::default();
+        self.proj.explain.stop = Some(stop.clone());
+        self.proj.explain.cancel_asked = false;
         self.proj.explain.generation += 1;
         let generation = self.proj.explain.generation;
         let stamp = self.stamp();
@@ -169,7 +172,10 @@ impl App {
                         tr!("while reading the project").into(),
                     ))
                 });
-                explain_stream(output, gathered, reuse, waited, cfg, ai, stamp, generation).await;
+                explain_stream(
+                    output, gathered, reuse, waited, cfg, ai, stamp, generation, stop,
+                )
+                .await;
             }
         });
         // Abortable so a long project pass (thousands of LLM calls on a big repo)
@@ -183,27 +189,50 @@ impl App {
         task
     }
 
-    /// Cancel the running explain pass (abort remaining calls, keep + save work).
+    /// Cancel the running explain pass: it makes no more calls, and what it
+    /// has paid for so far is kept and saved.
     pub(crate) fn on_cancel_explain(&mut self) -> Task<Message> {
-        // Stop the in-flight pass: abort the task (halts further LLM calls) and
-        // bump the generation so any already-queued progress messages are
-        // ignored. Cached explanations so far are kept.
-        if let Some(handle) = self.proj.explain.abort.take() {
-            handle.abort();
+        match self
+            .proj
+            .explain
+            .stop
+            .take()
+            .filter(|_| self.proj.explain.running)
+        {
+            // The pass is told to stop (`StopPass`): it cancels its calls
+            // in flight and ends as a pass that stopped short does, with
+            // what it reached — adopted when its end lands
+            // (`on_explain_done`, by this same generation). Aborted, the
+            // summaries it had paid for went with it, under a × that says
+            // they are kept.
+            Some(stop) => {
+                stop.stop();
+                self.proj.explain.cancel_asked = true;
+            }
+            // No pass to tell: nothing running, or one begun before it
+            // could be told. Abort what there is, and take nothing of it.
+            None => {
+                if let Some(handle) = self.proj.explain.abort.take() {
+                    handle.abort();
+                }
+                self.proj.explain.generation += 1;
+            }
         }
-        self.proj.explain.generation += 1;
         self.proj.explain.running = false;
         self.proj.explain.progress = None;
         self.return_pass_sources();
         self.proj.explain.pass_automatic = false;
         self.proj.explain.pass_target = None;
+        // Stopped, and nothing starts in its place: a refresh that waited
+        // for the pass began a paid one of its own on the next tick.
+        self.proj.refresh_pending = false;
         self.status = tr!("Explain cancelled").into();
-        // Nothing the pass paid for reaches this window (its progress carries
-        // no summaries), so this saves only what this window changed before —
-        // merged into what is on disk, never written over it: the derived
-        // store is shared by every window and every clew process on the
-        // project, and cancelling here used to replace fifty summaries
-        // another window had just paid for with this window's copy.
+        // What this window changed before the pass, saved now — merged into
+        // what is on disk, never written over it: the derived store is
+        // shared by every window and every clew process on the project, and
+        // cancelling here used to replace fifty summaries another window
+        // had just paid for with this window's copy. What the pass itself
+        // paid for is saved when its end lands.
         self.persist_explain()
     }
 
@@ -415,6 +444,12 @@ impl App {
         self.proj.explain.running = false;
         self.proj.explain.progress = None;
         self.proj.explain.abort = None;
+        self.proj.explain.stop = None;
+        // Stopped by the reader (`on_cancel_explain`): what it paid for is
+        // taken as from any pass that stopped short; it is said as
+        // cancelled, not as a failure to read and try again, and nothing
+        // is built on it.
+        let cancelled = std::mem::take(&mut self.proj.explain.cancel_asked);
         self.proj.explain.failed = failures.failed;
         let automatic = std::mem::take(&mut self.proj.explain.pass_automatic);
         let reexplained = self.proj.explain.pass_target.take();
@@ -568,7 +603,9 @@ impl App {
         let status = pass_said(&said);
         // A pass that fell short stands on the status line until it is
         // read, with a way to try it again: the same pass, asked for again.
-        if failures.stopped.is_some() || failures.failed > 0 {
+        if cancelled && failures.stopped == Some(ExplainFailure::Cancelled) {
+            self.status = tr!("Explain cancelled").into();
+        } else if failures.stopped.is_some() || failures.failed > 0 {
             // A re-explain is asked for again from its note, which may no
             // longer be the one shown: no way back to it from here.
             //
@@ -642,7 +679,7 @@ impl App {
         // function too long for the model — held the index back for good.
         let fell_short = failures.stopped.is_some()
             || (failures.failed > 0 && failures.calls.iter().any(ExplainFailure::may_pass_later));
-        let downstream = (!automatic || tally.regenerated > 0) && !fell_short;
+        let downstream = (!automatic || tally.regenerated > 0) && !fell_short && !cancelled;
         // The search index follows what was asked for: built after a pass
         // someone started (the cost they agreed to says so), kept fresh
         // after an automatic one — never built the first time by one.
@@ -672,7 +709,7 @@ impl App {
         }
         // A refresh waiting is not run over a failure either: what it would
         // explain waits in `changed_sources` for the next change or pass.
-        if fell_short {
+        if fell_short || cancelled {
             self.proj.refresh_pending = false;
         } else if self.proj.refresh_pending {
             tasks.push(self.request_auto_refresh());
@@ -1408,7 +1445,8 @@ impl App {
                 failed,
                 ..
             } => {
-                if generation == self.proj.explain.generation {
+                // (Not of a pass told to stop, its end still to come.)
+                if generation == self.proj.explain.generation && self.proj.explain.running {
                     self.proj.explain.progress = Some((done, total));
                     self.proj.explain.failed = failed;
                 }

@@ -109,6 +109,30 @@ impl Camera {
             &mut iced::advanced::clipboard::Null,
             &mut Vec::new(),
         );
+        // Where every scrollable stands, beside the shot, for a look at
+        // what its bar would be drawn over.
+        let mut scrolls = Scrolls::default();
+        ui.operate(&renderer, &mut scrolls);
+        let lines: String = scrolls
+            .found
+            .iter()
+            .map(|(at, shown, holds)| {
+                format!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    at.x,
+                    at.y,
+                    at.width,
+                    at.height,
+                    shown.x,
+                    shown.y,
+                    shown.width,
+                    shown.height,
+                    holds.width,
+                    holds.height
+                )
+            })
+            .collect();
+        std::fs::write(self.dir.join(format!("{name}.scrolls.tsv")), lines).expect("saved");
         let base = theme.base();
         ui.draw(
             &mut renderer,
@@ -135,6 +159,68 @@ impl Camera {
             .expect("saved");
         eprintln!("shot {name}: {what}");
         self.taken.push((name, what.to_string()));
+    }
+}
+
+/// Every scrollable of a window: where it stands on screen, the part of
+/// that its parents show, and the size of what it holds.
+#[derive(Default)]
+struct Scrolls {
+    found: Vec<(iced::Rectangle, iced::Rectangle, iced::Size)>,
+    /// How far each scrollable the walk is inside of has moved what it
+    /// holds, and the part of the window it shows that through.
+    inside: Vec<(iced::Vector, iced::Rectangle)>,
+    /// The scrollable just met, entered by the walk's next step.
+    met: Option<(iced::Vector, iced::Rectangle)>,
+}
+
+impl iced::advanced::widget::Operation<()> for Scrolls {
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<()>),
+    ) {
+        let entered = self.met.take();
+        if let Some(entered) = entered {
+            self.inside.push(entered);
+        }
+        operate(self);
+        if entered.is_some() {
+            self.inside.pop();
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        _id: Option<&iced::advanced::widget::Id>,
+        bounds: iced::Rectangle,
+        content_bounds: iced::Rectangle,
+        translation: iced::Vector,
+        _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        let moved = self
+            .inside
+            .iter()
+            .fold(iced::Vector::ZERO, |sum, (by, _)| sum + *by);
+        let at = iced::Rectangle {
+            x: bounds.x - moved.x,
+            y: bounds.y - moved.y,
+            ..bounds
+        };
+        let shown = self
+            .inside
+            .iter()
+            .try_fold(at, |shown, (_, through)| shown.intersection(through));
+        if let Some(shown) = shown {
+            self.found.push((at, shown, content_bounds.size()));
+        }
+        self.met = Some((
+            translation,
+            shown.unwrap_or(iced::Rectangle {
+                width: 0.0,
+                height: 0.0,
+                ..at
+            }),
+        ));
     }
 }
 
@@ -913,10 +999,10 @@ fn tour_the_app() {
     cam.shoot(
         &app,
         "setup-project-sheet",
-        "Set Up Project… (ProjectMsg::SetupShow(Manage)), after its look at the project (no server program on the PATH it searches)",
+        "Set Up Project (ProjectMsg::SetupShow(Manage)), after its look at the project (no server program on the PATH it searches)",
     );
     send(&mut app, Message::Project(ProjectMsg::SetupClose));
-    // Explain All… with no key: what it sends instead is Settings, at the
+    // Explain All with no key: what it sends instead is Settings, at the
     // key (`SettingsMsg::NeedKey`), taken from its task.
     send_keeping(
         &mut app,
@@ -926,7 +1012,7 @@ fn tour_the_app() {
     cam.shoot(
         &app,
         "explain-all-needs-key",
-        "Explain All… with no key (ProjectMsg::SetupShow(Explain)): Settings at the key it needs (SettingsMsg::NeedKey)",
+        "Explain All with no key (ProjectMsg::SetupShow(Explain)): Settings at the key it needs (SettingsMsg::NeedKey)",
     );
     send(&mut app, Message::Settings(SettingsMsg::Close));
     app.status.clear();

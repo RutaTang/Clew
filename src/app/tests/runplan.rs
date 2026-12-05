@@ -1638,6 +1638,128 @@ fn a_run_with_no_debugger_to_be_found_runs_its_program_by_itself() {
     assert!(app.debug.not_run.contains(&app.debug.tab));
 }
 
+/// A plain Run of a Ruby program needs no debugger: with a Ruby and no
+/// debug gem, `ruby` runs it. "Debug failed: rdbg not found — install
+/// Ruby's debugger: gem install debug" was what Run said of a program
+/// nobody asked to debug. Debug, which cannot do without rdbg, still says
+/// what to install; and a Run that cannot start says it is the run that
+/// failed, and that Ruby is what is missing.
+#[cfg(unix)]
+#[test]
+fn a_ruby_programs_run_needs_no_debugger() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut app = scanned_app("run-ruby-alone");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    write(&root, "main.rb", "puts 'hi'\n");
+    // A Ruby that says what it was given, and no rdbg beside it.
+    write(&root, ".bin/ruby", "#!/bin/sh\necho \"ruby ran $1\"\n");
+    std::fs::set_permissions(
+        root.join(".bin/ruby"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    open_synchronously(&mut app, "main.rb", None);
+    let output = |app: &App| -> String {
+        let session = app.debug.session.as_ref().expect("its tab");
+        session.output.iter().map(|(_, t)| t.as_str()).collect()
+    };
+    {
+        let _only_ruby = EnvVars::new().set("PATH", root.join(".bin"));
+        let task = app.update(Message::Debug(DebugMsg::Run));
+        let said = run_task(task);
+        assert!(
+            !said
+                .iter()
+                .any(|m| matches!(m, Message::Debug(DebugMsg::Failed { .. }))),
+            "failed for want of a debugger"
+        );
+        for message in said {
+            let _ = app.update(message);
+        }
+        let ran = output(&app);
+        assert!(
+            ran.starts_with("ruby ran ") && ran.trim_end().ends_with("main.rb"),
+            "{ran}"
+        );
+        assert_eq!(app.debug.session.as_ref().unwrap().exit_code, Some(0));
+        assert!(!app.debug.not_run.contains(&app.debug.tab));
+
+        // Debug cannot do without rdbg: what to install is said.
+        let task = app.update(Message::Debug(DebugMsg::Start));
+        for message in run_task(task) {
+            let _ = app.update(message);
+        }
+        assert!(
+            output(&app).contains("gem install debug"),
+            "{}",
+            output(&app)
+        );
+        assert!(app.status.starts_with("Debug failed: "), "{}", app.status);
+    }
+
+    // No Ruby at all: the run failed, not a debug nobody asked for, and
+    // for want of Ruby, not of its debugger.
+    let none = root.join(".none");
+    std::fs::create_dir_all(&none).unwrap();
+    let _no_ruby = EnvVars::new().set("PATH", &none);
+    let task = app.update(Message::Debug(DebugMsg::Run));
+    for message in run_task(task) {
+        let _ = app.update(message);
+    }
+    assert_eq!(app.status, "Run failed: ruby not found — install Ruby");
+}
+
+/// A shell script runs by its own shell, with no launch file; and a file
+/// with nothing to run says so. Run on either said "Create
+/// .clew/launch.json with {"type": "python", "program": "main.py"}", of a
+/// project with no Python in it.
+#[cfg(unix)]
+#[test]
+fn a_shell_script_runs_and_a_file_with_nothing_to_run_says_so() {
+    let mut app = scanned_app("run-shell-script");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    write(
+        &root,
+        "hello.sh",
+        "#!/bin/sh\necho \"hi from $(basename \"$0\")\"\n",
+    );
+    write(
+        &root,
+        "schema.sql",
+        "create table items (id integer primary key);\n",
+    );
+    scan_synchronously(&mut app, root.clone());
+    open_synchronously(&mut app, "hello.sh", None);
+    let task = app.update(Message::Debug(DebugMsg::Run));
+    for message in run_task(task) {
+        let _ = app.update(message);
+    }
+    let session = app.debug.session.as_ref().expect("its tab");
+    let output: String = session.output.iter().map(|(_, t)| t.as_str()).collect();
+    assert_eq!(output, "hi from hello.sh\n");
+    assert_eq!(session.exit_code, Some(0));
+
+    // Debug runs it too, a shell script having no debugger, and says so:
+    // while it runs, and once it has ended — "This program runs without
+    // the debugger: Running hello.sh…" was said of a script long over.
+    let task = app.update(Message::Debug(DebugMsg::Start));
+    assert_eq!(
+        app.status,
+        "This program runs without the debugger: Running hello.sh…"
+    );
+    for message in run_task(task) {
+        let _ = app.update(message);
+    }
+    assert_eq!(app.debug.session.as_ref().unwrap().exit_code, Some(0));
+    assert_eq!(app.status, "This program ran without the debugger.");
+
+    open_synchronously(&mut app, "schema.sql", None);
+    let _ = app.update(Message::Debug(DebugMsg::Run));
+    assert_eq!(app.status, "schema.sql has nothing to run.");
+    let _ = app.update(Message::Debug(DebugMsg::Start));
+    assert_eq!(app.status, "schema.sql has nothing to run.");
+}
+
 /// The run panel in the states a run that did not start leaves it in, and
 /// beside them one that ran — drawn as the app draws it, to PNGs in
 /// `RUN_SHOT`. Not a test of anything: a way to look at the panel.

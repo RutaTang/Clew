@@ -73,6 +73,8 @@ impl App {
             pending_open_line: None,
             pending_consent: None,
             setup: None,
+            setup_held: None,
+            setup_seq: 0,
             setup_counted_at: None,
             pending_setup: None,
             trust: clew_core::trust::Trust::load(),
@@ -88,6 +90,7 @@ impl App {
             debug_off_screen: false,
             run_tab_last: 0,
             run_shown: None,
+            panel_kind: Default::default(),
             import_dir: imports::Dir::Imports,
             trail_writer: TrailWriter::default(),
             connection: Self::startup_connection(),
@@ -478,6 +481,7 @@ impl App {
         self.show_app_menu = false;
         self.show_view_menu = false;
         self.show_views_menu = false;
+        self.proj.run_chooser = None;
     }
 
     pub(crate) fn on_sidebar_tab_picked(&mut self, tab: SidebarTab) -> Task<Message> {
@@ -980,10 +984,8 @@ impl App {
                 self.clamp_panel_sizes();
                 Task::none()
             }
-            WindowMsg::ShowDebugPanel => {
-                self.show_bottom = true;
-                Task::none()
-            }
+            WindowMsg::ShowDebugPanel => self.show_panel(self.panel_kind),
+            WindowMsg::ShowPanel(kind) => self.show_panel(kind),
             WindowMsg::CollapseBottom => {
                 self.show_bottom = false;
                 Task::none()

@@ -58,6 +58,7 @@ impl ParkedDebug {
             session: None,
             no_debug: false,
             plan: None,
+            ran: None,
             trace: Vec::new(),
             trace_cut: false,
             trace_program: None,
@@ -101,6 +102,7 @@ impl App {
         swap(&mut self.debug.session, &mut p.session);
         swap(&mut self.debug.no_debug, &mut p.no_debug);
         swap(&mut self.debug.plan, &mut p.plan);
+        swap(&mut self.debug.ran, &mut p.ran);
         swap(&mut self.debug.trace, &mut p.trace);
         swap(&mut self.debug.trace_cut, &mut p.trace_cut);
         swap(&mut self.debug.trace_program, &mut p.trace_program);
@@ -288,11 +290,11 @@ impl App {
         let mut p = self.proj.fake.parked.remove(i);
         self.swap_fake(&mut p);
         let status = self.status.clone();
-        let bottom = self.show_bottom;
+        let (bottom, kind) = (self.show_bottom, self.panel_kind);
         self.debug_off_screen = true;
         let task = handle(self);
         self.debug_off_screen = false;
-        self.show_bottom = bottom;
+        (self.show_bottom, self.panel_kind) = (bottom, kind);
         let name = self.proj.fake.sim.as_ref().map(|s| s.target.name.clone());
         let failed = self.proj.fake.failed.is_some();
         self.status = status;
@@ -452,7 +454,7 @@ impl App {
             return Task::none();
         }
         self.run_shown = Some(tab);
-        self.show_bottom = true;
+        self.show_runs_panel();
         match tab {
             RunTab::Real(id) => {
                 if self.debug.tab != id && !self.unpark_debug(id) {
@@ -561,9 +563,16 @@ impl App {
             // the margin have their room back — it stayed, saying "Nothing
             // is running" over the four ways to run, once Close was pressed
             // on the one run there was. A proof being walked is what the
-            // panel shows then, and stays.
+            // panel shows then, and stays; so does a terminal, while the
+            // panel was on its runs.
             None => {
-                self.show_bottom = self.proj.proof.is_some();
+                if self.proj.proof.is_none() && !self.proj.terminals.open.is_empty() {
+                    if !self.runs_hidden() {
+                        self.panel_kind = crate::app::state::PanelKind::Terminals;
+                    }
+                } else {
+                    self.show_bottom = self.proj.proof.is_some();
+                }
                 ended
             }
         }

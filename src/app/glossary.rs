@@ -134,8 +134,8 @@ pub(crate) struct Glossary {
     /// Name → index into `terms` for the names defined exactly once; a name
     /// two declarations share is ambiguous and is not looked up.
     unique: HashMap<String, usize>,
-    /// Per term, its name and definition lowercased — what the filter
-    /// matches against, built once rather than per repaint.
+    /// Per term, its name and definition lowercased, a line break between
+    /// them — what a search reads, built once rather than per repaint.
     keys: Vec<String>,
 }
 
@@ -262,14 +262,42 @@ impl Glossary {
         &self.terms
     }
 
-    /// The terms whose name or definition contains `query` (already trimmed
-    /// and lowercased; empty matches all), in listing order.
-    pub(crate) fn matching<'a>(&'a self, query: &'a str) -> impl Iterator<Item = &'a Term> + 'a {
-        self.terms
+    /// The terms a search for `query` finds (already trimmed and
+    /// lowercased; empty finds every term), by their place in
+    /// [`Glossary::terms`], best first, as a graph's list ranks what its
+    /// search finds: a term whose name is the query, then one whose name
+    /// starts with it, then one whose name holds it, then one whose
+    /// definition does; among each, in listing order. A module is named by
+    /// its last part too: `net::client` is found as `client` is. In
+    /// listing order alone, a search for `term` began with a type whose
+    /// definition said "intermediate", the type `Term` far under it.
+    pub(crate) fn found(&self, query: &str) -> Vec<usize> {
+        if query.is_empty() {
+            return (0..self.terms.len()).collect();
+        }
+        let mut found: Vec<(u8, usize)> = self
+            .keys
             .iter()
-            .zip(&self.keys)
-            .filter(move |(_, key)| query.is_empty() || key.contains(query))
-            .map(|(t, _)| t)
+            .enumerate()
+            .filter_map(|(at, key)| {
+                let (name, definition) = key.split_once('\n').unwrap_or((key, ""));
+                let last = name.rsplit([':', '/', '.']).next().unwrap_or(name);
+                let rank = if name == query || last == query {
+                    0
+                } else if name.starts_with(query) || last.starts_with(query) {
+                    1
+                } else if name.contains(query) {
+                    2
+                } else if definition.contains(query) {
+                    3
+                } else {
+                    return None;
+                };
+                Some((rank, at))
+            })
+            .collect();
+        found.sort_unstable();
+        found.into_iter().map(|(_, at)| at).collect()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -501,7 +529,18 @@ pub(crate) fn definition_of(doc: &str) -> Option<String> {
     let n = first.chars().count();
     Some(if n > MAX_DEFINITION_CHARS {
         let cut: String = first.chars().take(MAX_DEFINITION_CHARS - 1).collect();
-        format!("{}…", cut.trim_end())
+        // At the end of a word, where its last half has one: cut where the
+        // count fell, "and, thro…" read as a word of the author's.
+        let whole = first
+            .chars()
+            .take(MAX_DEFINITION_CHARS)
+            .collect::<String>()
+            .rfind(char::is_whitespace)
+            .filter(|&at| at >= cut.len() / 2)
+            .map_or(cut.as_str(), |at| &cut[..at]);
+        // Nor on a mark that only led to what was cut.
+        let whole = whole.trim_end_matches(|c: char| c.is_whitespace() || ",;:—–-(".contains(c));
+        format!("{whole}…")
     } else {
         first.to_string()
     })
@@ -542,7 +581,7 @@ fn first_sentence(s: &str) -> String {
 }
 
 /// Drops inline markdown: `code` ticks, `**` / `_` emphasis, `[text](url)`
-/// links to their text, and a trailing `:` a doc starts a list with.
+/// links to their text, and a trailing `:` or dash a doc starts a list with.
 fn strip_inline_markup(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -568,16 +607,23 @@ fn strip_inline_markup(s: &str) -> String {
     out.push_str(rest);
     let out: String = out.chars().filter(|c| !matches!(c, '`' | '*')).collect();
     let out = out.replace("\\_", "_");
-    out.trim().trim_end_matches(':').trim().to_string()
+    out.trim()
+        .trim_end_matches([':', '—', '–'])
+        .trim()
+        .to_string()
 }
 
 /// The Glossary page's state (per project).
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct GlossaryState {
     /// The page covers the code panes.
     pub showing: bool,
-    /// The page's filter box.
-    pub filter: String,
+    /// What its search box holds.
+    pub query: String,
+    /// How far its list is scrolled: which of its rows are in view, and so
+    /// built (`ui::glossary`), and where it is found again after a term's
+    /// row left the page for the code.
+    pub scroll: f32,
 }
 
 impl App {
@@ -615,14 +661,28 @@ impl App {
                 // on demand: bring it up to date for the page (single-flight,
                 // a no-op while it is fresh).
                 self.ensure_docs();
-                Task::none()
+                // Where it was left: a term's row leaves the page for its
+                // definition, and the way back began at the list's top.
+                operation::scroll_to(
+                    ui::glossary_scroll_id(),
+                    AbsoluteOffset {
+                        x: 0.0,
+                        y: self.proj.glossary.scroll,
+                    },
+                )
             }
             GlossaryMsg::Close => {
                 self.proj.glossary.showing = false;
                 Task::none()
             }
-            GlossaryMsg::FilterChanged(filter) => {
-                self.proj.glossary.filter = filter;
+            GlossaryMsg::Searched(query) => {
+                self.proj.glossary.query = query;
+                // What a search finds is read from its best: from the top.
+                self.proj.glossary.scroll = 0.0;
+                operation::scroll_to(ui::glossary_scroll_id(), AbsoluteOffset { x: 0.0, y: 0.0 })
+            }
+            GlossaryMsg::Scrolled(to) => {
+                self.proj.glossary.scroll = to;
                 Task::none()
             }
         }
@@ -686,6 +746,18 @@ mod glossary_tests {
         let d = definition_of(&long).unwrap();
         assert_eq!(d.chars().count(), MAX_DEFINITION_CHARS);
         assert!(d.ends_with('…'));
+        // Words are cut between them, not through one, and not on a mark
+        // that only led to what was cut.
+        let words = format!("{}thread, and through more of it", "word ".repeat(30));
+        assert!(words.chars().count() > MAX_DEFINITION_CHARS);
+        let d = definition_of(&words).unwrap();
+        assert!(d.ends_with("word thread…"), "{d}");
+        assert!(d.chars().count() <= MAX_DEFINITION_CHARS);
+        // A doc that leads into a list with a dash ends before the dash.
+        assert_eq!(
+            definition_of("Routes, as each framework declares them —\n\n- Flask"),
+            Some("Routes, as each framework declares them".into())
+        );
     }
 
     #[test]
@@ -883,10 +955,20 @@ mod glossary_tests {
         assert!(!g.lookup("RPC").unwrap().is_folder());
         assert!(g.lookup("undocumented").is_none());
         assert!(g.lookup("connect").is_none());
-        // The filter matches names and definitions, case-insensitively.
-        let hits: Vec<&str> = g.matching("server").map(|t| t.name.as_str()).collect();
-        assert_eq!(hits, vec!["Client", "net::client"]);
-        assert_eq!(g.matching("").count(), g.len());
+        // A search reads names and definitions, case aside.
+        let names = |query: &str| -> Vec<&str> {
+            g.found(query)
+                .into_iter()
+                .map(|at| g.terms()[at].name.as_str())
+                .collect()
+        };
+        assert_eq!(names("server"), vec!["Client", "net::client"]);
+        assert_eq!(g.found("").len(), g.len());
+        // A name that is what was asked for comes first — a module's last
+        // part is its name — then one that starts with it, then one that
+        // holds it, then what only a definition says.
+        assert_eq!(names("client"), vec!["Client", "Client", "net::client"]);
+        assert_eq!(names("net")[..2], ["src/net", "net::client"]);
         // The build is deterministic whatever order the cache iterates in.
         assert_eq!(Glossary::build(&files, &cache, Some(&root)), g);
         // Without a root the cache contributes nothing; the docs still do.

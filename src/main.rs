@@ -57,8 +57,8 @@ pub use app::message::{
     ArchMsg, AskMsg, CallsMsg, ConnectMsg, ContentMsg, DebugMsg, DocsMsg, EditorMsg, ExplainMsg,
     ExportMsg, FakeMsg, FlowMsg, GlossaryMsg, GraphMsg, HistoryMsg, HoverMsg, IntegrationsMsg,
     LangField, LanguagesMsg, LspMsg, Message, NavMsg, OverviewMsg, ProjectMsg, ProofMsg,
-    ReadingMsg, SemanticMsg, ServerMsg, SettingsMsg, SimCmd, TimeTravelMsg, TutorialMsg,
-    UpdaterMsg, UsageMsg, WalkMsg, WatchMsg, WeakMsg, WindowMsg,
+    ReadingMsg, SemanticMsg, ServerMsg, SettingsMsg, SimCmd, TerminalMsg, TimeTravelMsg,
+    TutorialMsg, UpdaterMsg, UsageMsg, WalkMsg, WatchMsg, WeakMsg, WindowMsg,
 };
 pub(crate) use app::message::{Handoff, Origin, Stamp};
 pub(crate) use app::model::*;
@@ -166,8 +166,9 @@ pub(crate) fn window_settings_for(through_visual: bool) -> iced::window::Setting
     iced::window::Settings {
         size: Size::new(1280.0, 860.0),
         // Below this the chrome no longer fits: the toolbar's two clusters
-        // collide and the modals lose their margins.
-        min_size: Some(Size::new(760.0, 520.0)),
+        // collide, the modals lose their margins, and the strip's tools
+        // run into its foot.
+        min_size: Some(Size::new(760.0, 552.0)),
         position: iced::window::Position::Centered,
         // macOS keeps decorations on (a standard, tile-manageable window) and
         // hides the chrome in AppKit; elsewhere, borderless is the frameless look.

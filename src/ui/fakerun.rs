@@ -23,67 +23,145 @@ const FIELD_INPUT: [fn(String) -> Message; 8] = [
     |v| Message::Fake(FakeMsg::Field(7, v)),
 ];
 
-/// A field's label and the hint in it when it is empty.
-pub(crate) fn field_words(field: &Field) -> (String, String) {
-    match field {
-        // Its type, and that it may be put in words: the type alone
-        // ("Order") did not say whether to type a value or describe one.
-        // A default is what an empty field leaves it, said so: "ALL — a
-        // value, or say it in words" read the default as the type.
-        Field::Param {
-            name,
-            hint,
-            default,
-        } => (
+/// What a field of the sheet says: the label over it, the hint in it
+/// while it is empty, and what it takes — and what leaving it empty does —
+/// behind the ⓘ at the end of its label's line.
+pub(crate) struct FieldWords {
+    pub(crate) label: String,
+    pub(crate) hint: String,
+    pub(crate) info: String,
+}
+
+/// [`FieldWords`] for `field`. As few of them on the sheet as say what the
+/// field is: a parameter's hint is its default and no more, and a sentence
+/// on what a field takes is behind its ⓘ — as hints and as lines under the
+/// fields, the sheet was more of Clew's words than of the reader's.
+pub(crate) fn field_words(field: &Field) -> FieldWords {
+    let (label, hint, info) = match field {
+        // A parameter's type is not in its hint: it stands after its name
+        // ([`fake_sheet`]), where the first letter typed does not take it
+        // away. Its default is what an empty field leaves it, so it is
+        // what the empty field shows.
+        Field::Param { name, default, .. } if default.is_empty() => (
             name.clone(),
-            match (hint.is_empty(), default.is_empty()) {
-                (true, true) => tr!("a value, or describe it in words").to_string(),
-                (false, true) => tr!("{type} (a value, or describe it in words)", type = hint),
-                (true, false) => tr!(
-                    "leave empty for {default}, or give a value",
-                    default = default
-                ),
-                (false, false) => tr!(
-                    "{type} (leave empty for {default}, or give a value)",
-                    type = hint,
-                    default = default
-                ),
-            },
+            String::new(),
+            tr!(
+                "A value, or a description in words. If you leave this empty, Clew assumes a typical {name} and shows it in the run.",
+                name = name
+            ),
         ),
-        Field::Inputs => (tr!("Inputs").to_string(), tr!("e.g. 2, 3").to_string()),
+        Field::Param { name, default, .. } => (
+            name.clone(),
+            default.clone(),
+            tr!(
+                "A value, or a description in words. If you leave this empty, it keeps its default, {default}.",
+                default = default
+            ),
+        ),
+        Field::Inputs => (
+            tr!("Inputs").to_string(),
+            tr!("e.g. 2, 3").to_string(),
+            tr!(
+                "What it is called with: values, or a description in words. If you leave this empty, Clew assumes typical inputs and shows them in the run."
+            )
+            .to_string(),
+        ),
         Field::Construct => (
             tr!("Create it with").to_string(),
             tr!("e.g. Cart(items=[])").to_string(),
+            tr!(
+                "How it is made: a call, or a description in words. If you leave this empty, Clew makes a typical one and shows it in the run."
+            )
+            .to_string(),
         ),
         Field::Calls => (
             tr!("Then call").to_string(),
             tr!("e.g. add(\"tea\", 2); total()").to_string(),
+            tr!(
+                "What is called on it, in order. If you leave this empty, Clew picks typical calls and shows them in the run."
+            )
+            .to_string(),
         ),
-        // That it may be left empty, said by its label, as every optional
-        // field's is: its hint gives an example, no more.
+        // A name over it, as every other field has: "Anything else it
+        // depends on (optional)" was a sentence. "Extra" says it may be
+        // left out; plain "Context" is a kind of store's name in the
+        // catalogs, kept in English there.
         Field::Context => (
-            tr!("Anything else it depends on (optional)").to_string(),
-            tr!("e.g. a file's contents, what a service returns, the time").to_string(),
+            tr!("Extra Context").to_string(),
+            String::new(),
+            tr!(
+                "Anything else it depends on: a file's contents, what a service returns, the time. If you leave this empty, Clew assumes what is typical and shows it in the run."
+            )
+            .to_string(),
         ),
-    }
+    };
+    FieldWords { label, hint, info }
 }
 
+/// A sheet's button's padding, as the Setup and tour sheets set theirs.
+const SHEET_BUTTON_PAD: [u16; 2] = [6, 16];
+/// The most room a parameter's type takes after its name, a longer one cut
+/// with an ellipsis: the ⓘ at the line's end keeps its place.
+const TYPE_W: f32 = 320.0;
+/// The room kept for the link after the reason a suggestion failed, which
+/// would else take the whole line and leave the link none.
+const FIX_ROOM: f32 = 110.0;
+
 /// The inputs sheet: a field per parameter (or how a type is made and
-/// used), what else the code depends on, and Run.
+/// used), what else the code depends on, and Run. Everything in it starts
+/// on the fields' left edge and ends on their right one.
 pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
     let run = Message::Fake(FakeMsg::Run);
     let cancel = Message::Fake(FakeMsg::CloseSheet);
+    let inner = super::chrome::DIALOG_W - 2.0 * super::chrome::CONFIRM_PAD;
     let mut fields: Vec<Element<'a, Message>> = Vec::new();
     for (i, (field, value)) in sheet.fields.iter().zip(&sheet.values).enumerate() {
-        let (label, hint) = field_words(field);
+        let FieldWords { label, hint, info } = field_words(field);
         let named = label.clone();
         // Over its field, as every stacked label is: small and muted, the
-        // field what is read. A parameter by its name, in the code's face.
-        let label = text(label).size(ts::SMALL).color(theme::fg_muted());
-        let label = match field {
-            Field::Param { .. } => label.font(crate::fonts::CODE),
-            _ => label,
-        };
+        // field what is read. A parameter by its name in the code's face,
+        // its type after it, dimmer: there while the field is typed in —
+        // as the field's hint it went with the first letter.
+        let mut over = Row::new()
+            .spacing(8)
+            .height(super::chrome::SHEET_LABEL_H)
+            .align_y(iced::Center);
+        match field {
+            Field::Param { hint: of, .. } => {
+                over = over.push(
+                    text(label)
+                        .size(ts::SMALL)
+                        .font(crate::fonts::CODE)
+                        .color(theme::fg_muted())
+                        .wrapping(Wrapping::None),
+                );
+                if !of.is_empty() {
+                    over = over.push(
+                        text(super::archview::fit(
+                            of,
+                            ts::SMALL,
+                            crate::fonts::CODE,
+                            TYPE_W,
+                        ))
+                        .size(ts::SMALL)
+                        .font(crate::fonts::CODE)
+                        .color(theme::dim())
+                        .wrapping(Wrapping::None),
+                    );
+                }
+            }
+            _ => over = over.push(text(label).size(ts::SMALL).color(theme::fg_muted())),
+        }
+        // What the field takes, and what leaving it empty does, behind an
+        // ⓘ, as Settings says what a field is for — every field's, at the
+        // end of its label's line, in a box as wide as the title's ×, so
+        // each stands under it. As a line under a field it was read once
+        // and then in the way, and went with the first letter typed, the
+        // sheet moving under the pointer; after the name, each stood where
+        // its own name ended, no two under one another.
+        over = over
+            .push(space().width(Fill))
+            .push(container(super::toolbar::info_tip(info)).center_x(super::chrome::CLOSE_SIDE));
         let mut input = text_input(&hint, value)
             .style(theme::input)
             .id(field_id(i))
@@ -100,31 +178,18 @@ pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
         if matches!(field, Field::Param { .. }) {
             input = input.font(crate::fonts::CODE);
         }
-        // A parameter left empty, with no default, is made up: said under
-        // it — the run started with nothing said of an input not given.
-        let assumed: Element<'a, Message> = match field {
-            Field::Param { name, default, .. } if default.is_empty() && value.trim().is_empty() => {
-                text(tr!(
-                    "If you leave this empty, Clew assumes a typical {name} and shows it in the run.",
-                    name = name
-                ))
-                .size(ts::CAPTION)
-                .color(theme::dim())
-                .wrapping(Wrapping::WordOrGlyph)
-                .into()
-            }
-            _ => space().height(0).into(),
-        };
         let input = super::jump::field_named(input, &named);
-        fields.push(column![label, input, assumed].spacing(4).into());
+        fields.push(
+            column![over, input]
+                .spacing(super::chrome::SHEET_LABEL_GAP)
+                .into(),
+        );
     }
     // With no inputs to give it — no parameters, no list of inputs — what
-    // is suggested is what it depends on: "Suggest inputs" offered what it
-    // could not have.
-    let has_inputs = sheet
-        .fields
-        .iter()
-        .any(|f| matches!(f, Field::Param { .. } | Field::Inputs));
+    // is suggested is its context, named as the field it fills is:
+    // "Suggest inputs" offered what it could not have. How a type is made
+    // and what is called on it are its inputs, and are suggested too.
+    let has_inputs = sheet.fields.iter().any(|f| !matches!(f, Field::Context));
     let (suggest_name, suggest_tip) = if has_inputs {
         (
             tr!("Suggest inputs"),
@@ -132,8 +197,8 @@ pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
         )
     } else {
         (
-            tr!("Suggest what it depends on"),
-            tr!("Suggest what it depends on with AI (one AI call)"),
+            tr!("Suggest context"),
+            tr!("Suggest context with AI (one AI call)"),
         )
     };
     let suggest_label = if sheet.suggesting.is_some() {
@@ -143,8 +208,11 @@ pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
     };
     // Both ask the AI: marked so, each with what it costs where the
     // pointer rests. Every button of the sheet at the size and height the
-    // other sheets' are (Setup's, the tour's): a prompt's smaller ones sat
-    // in a sheet built as a prompt.
+    // other sheets' are (Setup's, the tour's). Suggest at the left of the
+    // foot as a sheet's Remove is (`chrome::sheet_remove`): the fields'
+    // bordered well, its edge on their edge. As bare words with a button's
+    // padding and no shape, it began a step in from everything over it and
+    // read as shifted right.
     let suggest = super::toolbar::tip_at(
         button(super::toolbar::ai_words(
             suggest_label,
@@ -155,7 +223,7 @@ pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
                 theme::fg()
             },
         ))
-        .style(theme::toolbar_button)
+        .style(theme::secondary_button)
         .padding(SHEET_BUTTON_PAD)
         .on_press_maybe(
             sheet
@@ -178,9 +246,12 @@ pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
     // Fake Debug steps through what Fake Run lands at the end of: the
     // sheet says which it is, and its button does that.
     let (heading, go) = if sheet.debug {
-        (tr!("Fake debug"), tr!("Debug"))
+        (
+            tr!("Fake Debug {name}", name = sheet.target.name),
+            tr!("Debug"),
+        )
     } else {
-        (tr!("Fake run"), tr!("Run"))
+        (tr!("Fake Run {name}", name = sheet.target.name), tr!("Run"))
     };
     let run_b = super::toolbar::tip_at(
         button(super::toolbar::ai_words(go, ts::BASE, theme::on_accent()))
@@ -197,62 +268,87 @@ pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
         None,
         iced::widget::tooltip::Position::Top,
     );
-    // Its title as every sheet's is, its × at the end of it: what it runs
-    // named in the code's face, in the title's colour — in the accent, a
-    // name that leads nowhere read as a link.
-    let title = row![
-        text(heading).size(ts::TITLE).color(theme::fg()),
-        text(sheet.target.name.clone())
-            .size(ts::TITLE)
-            .font(crate::fonts::CODE)
-            .color(theme::fg())
-            .wrapping(Wrapping::None),
-        space().width(Fill),
-        super::chrome::close_button(cancel.clone()),
-    ]
-    .spacing(8)
-    .align_y(iced::Center);
-    // Why no inputs came, with the way to the setting it points at;
-    // Suggest inputs, beside it, asks again.
-    let failed: Element<'_, Message> = match &sheet.suggest_failed {
-        Some(why) => row![
-            text(tr!(
-                "No inputs suggested: {why}",
-                why = crate::app::tasks::ai_reason(why)
-            ))
-            .size(ts::SMALL)
-            .color(theme::danger())
-            .wrapping(Wrapping::WordOrGlyph)
+    // Its title one phrase, in one face, its × at the end of it, as a run
+    // configuration's is: "Fake run" and then the name in the code's face
+    // were two sizes of letter on one line, and a long name ran on past
+    // the sheet's edge, the × with it. Cut with an ellipsis at the room
+    // the × leaves.
+    const TITLE_GAP: f32 = 8.0;
+    let title_w = inner - super::chrome::CLOSE_SIDE - TITLE_GAP - 2.0;
+    let title = Row::new()
+        .push(
+            container(
+                text(super::archview::fit(
+                    &heading,
+                    ts::TITLE,
+                    crate::fonts::UI,
+                    title_w,
+                ))
+                .size(ts::TITLE)
+                .color(theme::fg())
+                .wrapping(Wrapping::None),
+            )
             .width(Fill),
-        ]
-        .extend(crate::app::tasks::setting_to_fix(why).map(super::panes::settings_fix_button))
-        .spacing(8)
-        .align_y(iced::Center)
-        .into(),
-        None => space().height(0).into(),
-    };
+        )
+        .push(super::chrome::close_button(cancel.clone()))
+        .spacing(TITLE_GAP)
+        .align_y(iced::Center);
+    // Why no inputs came, and the way to the setting it points at right
+    // after it: at the line's far end, the link's own padding set its word
+    // a step in from the fields' edge. Suggest inputs, under it, asks
+    // again.
+    let failed = sheet.suggest_failed.as_ref().map(|why| {
+        let fix = crate::app::tasks::setting_to_fix(why).map(super::panes::settings_fix_button);
+        let room = if fix.is_some() {
+            inner - FIX_ROOM
+        } else {
+            inner
+        };
+        let line: Element<'_, Message> = Row::new()
+            .push(
+                container(
+                    text(tr!(
+                        "No inputs suggested: {why}",
+                        why = crate::app::tasks::ai_reason(why)
+                    ))
+                    .size(ts::SMALL)
+                    .color(theme::danger())
+                    .wrapping(Wrapping::WordOrGlyph),
+                )
+                .max_width(room),
+            )
+            .push(fix)
+            .spacing(2)
+            .align_y(iced::Center)
+            .into();
+        line
+    });
     // Framed and placed as the other sheets are: centred, at their width
     // and padding. Pinned near the top in a prompt's frame, it was a
     // narrower sheet of its own.
+    let filled = Column::new()
+        .push(title)
+        .push(Column::with_children(fields).spacing(super::chrome::SHEET_FIELD_GAP))
+        .push(failed)
+        .spacing(14);
+    let foot = Row::new()
+        .push(suggest)
+        .push(space().width(Fill))
+        .push(cancel_b)
+        .push(run_b)
+        .spacing(10)
+        .align_y(iced::Center);
     let panel = container(
-        column![
-            title,
-            Column::with_children(fields).spacing(10),
-            failed,
-            row![suggest, space().width(Fill), cancel_b, run_b]
-                .spacing(10)
-                .align_y(iced::Center),
-        ]
-        .spacing(14),
+        Column::new()
+            .push(filled)
+            .push(foot)
+            .spacing(super::chrome::SHEET_FOOT_GAP),
     )
     .width(super::chrome::DIALOG_W)
     .padding(super::chrome::CONFIRM_PAD)
     .style(theme::modal_panel);
     modal(panel, Placement::Center, Backdrop::Dim(Some(cancel)))
 }
-
-/// A sheet's button's padding, as the Setup and tour sheets set theirs.
-const SHEET_BUTTON_PAD: [u16; 2] = [6, 16];
 
 /// A header's control in words: what it says, what it does, and whether it
 /// can now. At the small size the debug header's Walk this run is set in,

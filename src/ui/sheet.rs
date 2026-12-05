@@ -474,40 +474,80 @@ pub(crate) fn margin_tabs(app: &App) -> Element<'_, Message> {
     .chain(goals)
     .collect();
     let shown = app.margin_tab_shown();
-    let tab = |(glyph, label, why, this): (Glyph, &'static str, &'static str, MarginTab)| -> Element<'_, Message> {
-        let chosen = shown == this;
-        let tint = if chosen {
-            theme::fg()
-        } else {
-            theme::fg_muted()
-        };
-        let face = button(
-            container(glyph::icon(glyph, tint, FILE_TOOL_GLYPH))
-                .height(Length::Fixed(HEADER_CONTROL_H - 2.0 * MARGIN_TABS_TROUGH_PAD))
-                .align_y(iced::Center),
-        )
-        .style(theme::segment(chosen))
-        .padding([0.0, FILE_TOOL_PAD_X])
-        .on_press(super::heard::said(
-            label,
-            Message::Window(WindowMsg::MarginTabPicked(this)),
-        ));
-        // Its name and what it shows, as the tools beside it say theirs.
-        super::toolbar::tip_at_why(face, label, None, Some(why), tooltip::Position::Bottom)
-    };
-    // In a trough, as the sidebar's views are: the chosen tab's raised face
-    // alone was white on the light header's white, and read as no tab
-    // chosen. The trough as tall as the tools beside it, so their glyphs
-    // stay on one line.
-    let tabs = container(
-        iced::widget::Row::with_children(tabs.into_iter().map(tab)).spacing(TOOLS_SPACING),
-    )
-    .padding(MARGIN_TABS_TROUGH_PAD)
-    .style(theme::trough);
+    let tabs = glyph_trough(
+        tabs.into_iter()
+            .map(|(glyph, label, why, this)| GlyphSegment {
+                glyph,
+                label,
+                keys: None,
+                why: Some(why),
+                chosen: shown == this,
+                press: Some(Message::Window(WindowMsg::MarginTabPicked(this))),
+            }),
+        tooltip::Position::Bottom,
+    );
     row![tabs, space().width(Fill), margin_toggle(app)]
         .spacing(TOOLS_SPACING)
         .align_y(iced::Center)
         .into()
+}
+
+/// One choice of a [`glyph_trough`]: its glyph, its name, the keys that
+/// pick it where it has some, and under the name what it shows — or,
+/// where `press` is `None`, why it cannot be picked now.
+pub(crate) struct GlyphSegment<'a> {
+    pub glyph: Glyph,
+    pub label: &'a str,
+    pub keys: Option<String>,
+    pub why: Option<&'a str>,
+    pub chosen: bool,
+    pub press: Option<Message>,
+}
+
+/// A few views picked between by their glyphs: the margin's, and the
+/// bottom panel's two kinds. Each says its name and what it shows where
+/// the pointer rests, as the tools beside it say theirs. In a trough, as
+/// the sidebar's views are: the chosen one's raised face alone was white
+/// on the light header's white, and read as none chosen. The trough as
+/// tall as the tools beside it, so their glyphs stay on one line. One
+/// that can do nothing now stays, faded, and says why.
+pub(crate) fn glyph_trough<'a>(
+    segments: impl IntoIterator<Item = GlyphSegment<'a>>,
+    tips: tooltip::Position,
+) -> Element<'a, Message> {
+    let segment = |s: GlyphSegment<'a>| -> Element<'a, Message> {
+        let tint = if s.chosen {
+            theme::fg()
+        } else {
+            theme::fg_muted()
+        };
+        let off = super::toolbar::DISABLED_OPACITY;
+        let mark = match s.press {
+            Some(_) => glyph::icon(s.glyph, tint, FILE_TOOL_GLYPH),
+            None => glyph::icon_faded(s.glyph, tint, FILE_TOOL_GLYPH, off),
+        };
+        let face = button(
+            container(mark)
+                .height(Length::Fixed(
+                    HEADER_CONTROL_H - 2.0 * MARGIN_TABS_TROUGH_PAD,
+                ))
+                .align_y(iced::Center),
+        )
+        .padding([0.0, FILE_TOOL_PAD_X]);
+        let face = match s.press {
+            Some(press) => face
+                .style(theme::segment(s.chosen))
+                .on_press(super::heard::said(s.label, press)),
+            None => face.style(theme::segment_off(s.chosen, off)),
+        };
+        super::toolbar::tip_at_why(face, s.label, s.keys, s.why, tips)
+    };
+    container(
+        iced::widget::Row::with_children(segments.into_iter().map(segment)).spacing(TOOLS_SPACING),
+    )
+    .padding(MARGIN_TABS_TROUGH_PAD)
+    .style(theme::trough)
+    .into()
 }
 
 /// How far the margin's tabs stand in their trough, as the sidebar's views

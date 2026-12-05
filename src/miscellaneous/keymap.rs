@@ -72,6 +72,9 @@ pub enum Action {
     RunTest,
     /// Debug the one test the cursor is in.
     DebugTest,
+    /// The bottom panel's terminal: shown and given the keyboard (one is
+    /// opened where there is none), and put away again from inside it.
+    Terminal,
     CallGraph,
     ImportGraph,
     TypeGraph,
@@ -98,7 +101,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 42] = [
+    pub const ALL: [Action; 43] = [
         Action::OpenFile,
         Action::OpenSymbol,
         Action::ProjectSearch,
@@ -121,6 +124,7 @@ impl Action {
         Action::StartDebug,
         Action::RunTest,
         Action::DebugTest,
+        Action::Terminal,
         Action::CallGraph,
         Action::ImportGraph,
         Action::TypeGraph,
@@ -165,6 +169,7 @@ impl Action {
             Action::StartDebug => "start_debug",
             Action::RunTest => "run_test",
             Action::DebugTest => "debug_test",
+            Action::Terminal => "terminal",
             Action::CallGraph => "call_graph",
             Action::TypeGraph => "type_graph",
             Action::ProjectMaps => "project_maps",
@@ -221,6 +226,7 @@ impl Action {
             Action::StartDebug => tr!("Debug"),
             Action::RunTest => tr!("Run test"),
             Action::DebugTest => tr!("Debug test"),
+            Action::Terminal => tr!("Terminal"),
             Action::CallGraph => tr!("Call graph"),
             Action::ImportGraph => tr!("Import graph"),
             Action::TypeGraph => tr!("Type graph"),
@@ -278,13 +284,14 @@ impl Action {
             Action::StartDebug => at(MenuSection::Tools, tr_noop!("Debug")),
             Action::RunTest => at(MenuSection::Tools, tr_noop!("Run Test")),
             Action::DebugTest => at(MenuSection::Tools, tr_noop!("Debug Test")),
+            Action::Terminal => at(MenuSection::View, tr_noop!("Terminal")),
             Action::CallGraph => at(MenuSection::Tools, tr_noop!("Call Graph")),
             Action::ImportGraph => at(MenuSection::Tools, tr_noop!("Import Graph")),
             Action::TypeGraph => at(MenuSection::Tools, tr_noop!("Type Graph")),
             Action::ProjectMaps => at(MenuSection::Tools, tr_noop!("Project Graphs")),
             // It opens its cost sheet first: "…", as the Overview's button
             // has it.
-            Action::ExplainAll => at(MenuSection::Tools, tr_noop!("Explain All…")),
+            Action::ExplainAll => at(MenuSection::Tools, tr_noop!("Explain All")),
             Action::ToggleDiff => at(MenuSection::Tools, tr_noop!("Diff with Last Commit")),
             Action::TimeTravel => at(MenuSection::Tools, tr_noop!("Time Travel")),
             Action::Walkthrough => at(MenuSection::Tools, tr_noop!("Walkthroughs")),
@@ -298,7 +305,7 @@ impl Action {
             Action::Stats => at(MenuSection::Tools, tr_noop!("Code Statistics")),
             Action::WeakSpots => at(MenuSection::Tools, tr_noop!("Weak Spots")),
             Action::Glossary => at(MenuSection::Tools, tr_noop!("Glossary")),
-            Action::SetUpProject => at(MenuSection::Tools, tr_noop!("Set Up Project…")),
+            Action::SetUpProject => at(MenuSection::Tools, tr_noop!("Set Up Project")),
             Action::Tutorial => at(MenuSection::View, tr_noop!("Tutorial")),
         }
     }
@@ -346,6 +353,16 @@ impl Action {
             // left free).
             Action::RunTest => Chord::cmd('u'),
             Action::DebugTest => Chord::cmd_shift('k'),
+            // Ctrl+`, as the editors that have a terminal open theirs: on a
+            // Mac the Control key itself, ⌘` being the system's way round
+            // an app's windows.
+            Action::Terminal => Chord {
+                cmd: !MAC_KEYS,
+                ctrl: MAC_KEYS,
+                alt: false,
+                shift: false,
+                key: KeyRef::Char('`'),
+            },
             Action::Shortcuts => Chord::cmd('/'),
             Action::CommandPalette => Chord::cmd_shift('p'),
             Action::Jump => Chord::cmd('j'),

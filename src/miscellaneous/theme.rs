@@ -1544,17 +1544,28 @@ fn kind_ink(t: &TokenColors, kind: &str) -> Option<u32> {
     }
 }
 
-/// The 16-color ANSI palette for notebook output, tuned to read on the editor
-/// background of both light and dark themes (mid-luminance values; "black" is
-/// a visible gray).
+/// The 16-color ANSI palette of a run's and a notebook's output, one for
+/// each appearance: on a dark sheet, mid-luminance values ("black" a
+/// visible gray); on a light one, the same hues deep enough to read as
+/// text — the dark sheet's yellow and green, on white, were a wash, and
+/// its "white" was not there at all. A program's "white" and "bright
+/// white" are its plain and its emphasised words: gray and near black on
+/// a light sheet.
 pub fn ansi(idx: u8) -> Color {
-    const P: [u32; 16] = [
+    const DARK: [u32; 16] = [
         0x5c6370, // black → dim gray so it stays visible
         0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xabb2bf, // normal
         0x7f848e, // bright black
         0xef7783, 0xa9d47f, 0xf0ca85, 0x74bdf5, 0xd48ce8, 0x67c5d1, 0xcfd6e0, // bright
     ];
-    rgb(P[(idx as usize) % 16])
+    const LIGHT: [u32; 16] = [
+        0x4b5563, // black
+        0xc4262e, 0x1a7f37, 0x9a6700, 0x2b50c0, 0xa626a4, 0x0e7490, 0x6b7280, // normal
+        0x7f848e, // bright black
+        0xd52222, 0x218a3f, 0xb45309, 0x1f60f0, 0xb4246e, 0x0273ae, 0x374151, // bright
+    ];
+    let palette = if is_light() { &LIGHT } else { &DARK };
+    rgb(palette[(idx as usize) % 16])
 }
 
 /// A distinct base colour per graphed language, so a mixed-language project

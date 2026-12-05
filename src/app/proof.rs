@@ -276,7 +276,7 @@ impl App {
             at: 0,
             token,
         });
-        self.show_bottom = true;
+        self.show_runs_panel();
         self.status = tr!(
             "Asking the Lean server for each step of {name}…",
             name = name

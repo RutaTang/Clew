@@ -229,14 +229,25 @@ fn output_view(output: &crate::NbOutput) -> Element<'_, Message> {
                         .into()
                 })
                 .collect();
+            // Its room under the output inside what scrolls: the bar
+            // along the block's foot, not across its last line.
             container(
-                scrollable(Column::with_children(rows).spacing(1))
-                    .direction(sideways_scroll())
-                    .style(theme::overlay_scrollbar)
-                    .width(Fill),
+                scrollable(
+                    Column::with_children(rows)
+                        .spacing(1)
+                        .padding(iced::padding::bottom(6.0)),
+                )
+                .direction(sideways_scroll())
+                .style(theme::overlay_scrollbar)
+                .width(Fill),
             )
             .width(Fill)
-            .padding([6, 10])
+            .padding(Padding {
+                top: 6.0,
+                right: 10.0,
+                bottom: 0.0,
+                left: 10.0,
+            })
             .style(theme::editor)
             .into()
         }

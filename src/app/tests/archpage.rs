@@ -522,6 +522,182 @@ fn probe_the_statistics_of_a_project() {
     shoot_top_and_end(&app, &shots);
 }
 
+/// The Glossary page of the project `GLOSS_PROBE` names, its terms read
+/// from the project's own doc comments as the server reads them, drawn as
+/// the app draws it to PNGs in `GLOSS_SHOT`: at its top and its end, a row
+/// under the pointer, filtered (`GLOSS_FILTER`, else `e`), filtered to
+/// nothing, in the smallest window, and each state with no terms. Not a
+/// test of anything: a way to look at the page. Without them, it passes.
+#[test]
+#[ignore = "needs GLOSS_PROBE and GLOSS_SHOT"]
+fn probe_the_glossary() {
+    use crate::app::glossary::TermKind;
+    let (Some(root), Some(shots)) = (
+        std::env::var_os("GLOSS_PROBE").map(std::path::PathBuf::from),
+        std::env::var_os("GLOSS_SHOT").map(std::path::PathBuf::from),
+    ) else {
+        eprintln!("skipped: GLOSS_PROBE or GLOSS_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let mut app = blank_app();
+    scan_synchronously(&mut app, root.canonicalize().unwrap());
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let files = app.proj.project.as_ref().unwrap().files.clone();
+    app.proj.derived_dir = None;
+    probe_light();
+    let size = probe_size();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    let _ = app.apply_docs(super::screen_tour::api_docs(&root, &files));
+    app.proj.docs.rev = app.proj.registry.revision();
+    let _ = app.update(Message::Glossary(GlossaryMsg::Open));
+    let glossary = app.glossary();
+    let of = |kind: TermKind| glossary.terms().iter().filter(|t| t.kind == kind).count();
+    eprintln!(
+        "{} terms: {} types, {} modules, {} acronyms",
+        glossary.len(),
+        of(TermKind::Type),
+        of(TermKind::Module),
+        of(TermKind::Acronym)
+    );
+    let capped = glossary
+        .terms()
+        .iter()
+        .filter(|t| t.definition.ends_with('…'))
+        .count();
+    let shared = glossary
+        .terms()
+        .iter()
+        .filter(|t| glossary.lookup(&t.name).is_none())
+        .count();
+    eprintln!("{capped} definitions cut short, {shared} terms share a name");
+    let vendored = glossary
+        .terms()
+        .iter()
+        .filter(|t| clew_core::weakspots::is_vendored_path(&t.rel))
+        .count();
+    let tests = glossary
+        .terms()
+        .iter()
+        .filter(|t| clew_core::weakspots::is_test_path(&t.rel))
+        .count();
+    eprintln!("{vendored} terms from vendored code, {tests} from tests");
+    for t in glossary
+        .terms()
+        .iter()
+        .filter(|t| clew_core::weakspots::is_test_path(&t.rel))
+        .take(25)
+    {
+        eprintln!("  test {} [{}] {}", t.name, t.badge, t.location());
+    }
+    for t in glossary.terms().iter().take(40) {
+        eprintln!(
+            "  {} [{}] {} = {}",
+            t.name,
+            t.badge,
+            t.location(),
+            t.definition
+        );
+    }
+    for t in glossary
+        .terms()
+        .iter()
+        .filter(|t| t.kind == TermKind::Acronym)
+    {
+        eprintln!("  acronym {} = {} ({})", t.name, t.definition, t.location());
+    }
+    // The page as the app draws it where its list is scrolled to: the
+    // list told of the scroll, as the app's is, then scrolled there.
+    let shoot = |app: &App, name: &str, size: iced::Size, at: Option<iced::Point>| {
+        crate::fonts::load();
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            crate::ui::view(app),
+        );
+        if app.proj.glossary.scroll > 0.0 {
+            sim.point_at(iced::Point::new(size.width / 2.0, size.height / 2.0));
+            let _ = sim.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+                delta: iced::mouse::ScrollDelta::Pixels {
+                    x: 0.0,
+                    y: -app.proj.glossary.scroll,
+                },
+            })]);
+        }
+        if let Some(at) = at {
+            sim.point_at(at);
+            let _ = sim.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                position: at,
+            })]);
+        }
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old.file_name().to_string_lossy().starts_with(name) {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    // Its list set whole: the first time, each word measured; then at
+    // other widths, as a window dragged wider asks at each step.
+    crate::fonts::load();
+    for width in [1100.0, 1000.0, 700.0, 420.0] {
+        eprintln!(
+            "the list set at {width} took {:?}",
+            crate::ui::glossary_time_to_set(&app, width)
+        );
+    }
+    let started = std::time::Instant::now();
+    shoot(&app, "1-top", size, None);
+    eprintln!("the first view took {:?}", started.elapsed());
+    // Part of the way down, and at its end.
+    app.proj.glossary.scroll = 40_000.0;
+    let started = std::time::Instant::now();
+    shoot(&app, "2-middle", size, None);
+    eprintln!("a view scrolled took {:?}", started.elapsed());
+    app.proj.glossary.scroll = 1.0e9;
+    shoot(&app, "2-end", size, None);
+    app.proj.glossary.scroll = 0.0;
+    // The pointer on a term's row, past its name, some way down the page.
+    let on_a_row = iced::Point::new(size.width * 0.6, size.height * 0.4);
+    shoot(&app, "3-pointed", size, Some(on_a_row));
+    app.proj.glossary.query = std::env::var("GLOSS_FILTER").unwrap_or_else(|_| "e".into());
+    shoot(&app, "4-filtered", size, None);
+    app.proj.glossary.query = "zzqqx".into();
+    shoot(&app, "5-no-match", size, None);
+    app.proj.glossary.query.clear();
+    // The smallest window the app allows.
+    let least = crate::window_settings().min_size.expect("a least size");
+    app.window_width = least.width;
+    app.window_height = least.height;
+    shoot(&app, "6-least", least, None);
+    app.proj.glossary.scroll = 1.0e9;
+    shoot(&app, "6-least-end", least, None);
+    app.proj.glossary.scroll = 0.0;
+    app.show_left_sidebar = true;
+    shoot(&app, "7-least-sidebar", least, None);
+    app.show_left_sidebar = false;
+    app.window_width = size.width;
+    app.window_height = size.height;
+    // With no terms: none found, being built, and with no server to build.
+    let _ = app.apply_docs(Vec::new());
+    shoot(&app, "8-none-found", size, None);
+    app.proj.link.pending_docs = Some(1);
+    shoot(&app, "9-building", size, None);
+    app.proj.link.pending_docs = None;
+    app.handshake_failure = Some(
+        "clew-server uses protocol v37, but this Clew uses v38. Update the server (rebuild it \
+         if it is local, or reconnect to redeploy it if it is remote)."
+            .into(),
+    );
+    shoot(&app, "10-no-server", size, None);
+}
+
 /// The architecture page of the project `ARCH_WRITTEN` names, with what
 /// the model wrote of it as Clew keeps it — the `overview.json` and
 /// `architecture.json` in the folder `ARCH_STORE` (a copy: the page may

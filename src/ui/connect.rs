@@ -1005,7 +1005,13 @@ fn server_log(app: &App) -> Element<'_, Message> {
                         .wrapping(Wrapping::None)
                         .into()
                 }))
-                .spacing(1),
+                .spacing(1)
+                // The bars' room past the longest line and under the last.
+                .padding(Padding {
+                    right: super::chrome::BAR_GUTTER,
+                    bottom: super::chrome::BAR_GUTTER,
+                    ..Padding::ZERO
+                }),
             )
             .direction(both_scroll())
             .style(theme::overlay_scrollbar)

@@ -497,6 +497,30 @@ fn typical_call(purpose: &str) -> (u64, u64, u64) {
     }
 }
 
+/// The Overview's prompt less its structure (its instructions, the README's
+/// opening, the entry points, the key types), what each explained file or
+/// folder adds to it (a line of its path and its summary), and its answer,
+/// whose length its format sets more than the project does. Read off
+/// ledgers beside their projects: 4.8k tokens in and 6.8k out for one of
+/// 11 files and folders, 118k in for one of 500.
+const OVERVIEW_PROMPT: u64 = 2_400;
+const OVERVIEW_A_NODE: u64 = 220;
+const OVERVIEW_ANSWER: u64 = 6_500;
+
+/// What writing the Overview of a project of `nodes` explained files and
+/// folders is likely to use, at `model`'s price. Sized by the project and
+/// not drawn from the ledger: an Explain call is of one function wherever
+/// it is, and the Overview's reads every summary of its project — the last
+/// one written, of another project, says nothing of this one's.
+pub(crate) fn overview_estimate(nodes: u64, model: &str) -> Estimate {
+    let input = OVERVIEW_PROMPT + nodes * OVERVIEW_A_NODE;
+    Estimate {
+        tokens: input + OVERVIEW_ANSWER,
+        cost: price_of(model).map(|p| p.cost(input, 0, 0, OVERVIEW_ANSWER)),
+        from_history: false,
+    }
+}
+
 /// What some calls are likely to use.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Estimate {
@@ -508,37 +532,38 @@ pub(crate) struct Estimate {
 }
 
 impl Estimate {
-    /// `calls` of them, in one sentence of one weight: "About 44 AI calls
-    /// using 75k tokens ($0.03)." The count stood bold over a dim line of the
-    /// tokens and money — the figure that matters most said least.
-    pub(crate) fn said(&self, calls: usize) -> String {
+    /// This and `other` together: priced only where both are.
+    pub(crate) fn with(self, other: Estimate) -> Estimate {
+        Estimate {
+            tokens: self.tokens + other.tokens,
+            cost: self.cost.zip(other.cost).map(|(a, b)| a + b),
+            from_history: self.from_history,
+        }
+    }
+
+    /// `calls` of them as three figures on a line, under the tick that
+    /// spends them: "About 44 AI calls, 75k tokens, $0.03". A sentence of
+    /// it, and a second on what else explaining builds, was more than the
+    /// sheet's reader chooses by.
+    pub(crate) fn figures(&self, calls: usize) -> String {
         let count = crate::app::setup::about(calls);
         let tokens = tokens(self.tokens);
         match self.cost {
             Some(cost) => trn!(
-                "About {count} AI call using {tokens} tokens ({cost}).",
-                "About {count} AI calls using {tokens} tokens ({cost}).",
+                "About {count} AI call, {tokens} tokens, {cost}",
+                "About {count} AI calls, {tokens} tokens, {cost}",
                 calls,
                 count = count,
                 tokens = tokens,
                 cost = money(cost)
             ),
             None => trn!(
-                "About {count} AI call using {tokens} tokens.",
-                "About {count} AI calls using {tokens} tokens.",
+                "About {count} AI call, {tokens} tokens",
+                "About {count} AI calls, {tokens} tokens",
                 calls,
                 count = count,
                 tokens = tokens
             ),
-        }
-    }
-
-    /// Where the figures come from, and what they are worth.
-    pub(crate) fn basis(&self) -> String {
-        if self.from_history {
-            tr!("Estimated from your recent explanations.").to_string()
-        } else {
-            tr!("Estimated from a typical explanation.").to_string()
         }
     }
 }
@@ -963,13 +988,20 @@ impl App {
         Task::batch([ledger, balance])
     }
 
-    /// What `calls` more Explain calls are likely to cost, said.
-    pub(crate) fn explain_estimate(&self, calls: usize) -> Option<Estimate> {
+    /// What an Explain All making `calls` calls of its own is likely to
+    /// cost, said: theirs, and the Overview's, written once they are done
+    /// from the `nodes` files and folders they explain — one call more
+    /// than `calls` ([`crate::app::setup::calls_in_all`]).
+    pub(crate) fn explain_estimate(&self, calls: usize, nodes: usize) -> Option<Estimate> {
         if calls == 0 || !self.llm_available {
             return None;
         }
         let entries = self.usage.entries.as_deref().unwrap_or(&[]);
-        Some(estimate(entries, EXPLAIN, calls as u64, &self.usage.model))
+        let model = &self.usage.model;
+        Some(
+            estimate(entries, EXPLAIN, calls as u64, model)
+                .with(overview_estimate(nodes as u64, model)),
+        )
     }
 
     /// What the Ask answer on `stream` used, and what it cost, said — once
@@ -1203,6 +1235,23 @@ mod tests {
         assert_eq!(utc.today.calls, 2, "by UTC both were the 11th");
     }
 
+    /// The Overview's call is sized by its project — a line more of prompt
+    /// for each file and folder explained — and priced with the pass it
+    /// follows; with a model that has no price, neither is.
+    #[test]
+    fn the_overviews_call_is_sized_by_its_project() {
+        let small = overview_estimate(11, "gpt-4o-mini");
+        let large = overview_estimate(500, "gpt-4o-mini");
+        assert_eq!(small.tokens, 2_400 + 11 * 220 + 6_500);
+        assert_eq!(large.tokens - small.tokens, 489 * 220);
+        assert!(large.cost.unwrap() > small.cost.unwrap());
+        let pass = estimate(&[], EXPLAIN, 5, "gpt-4o-mini");
+        let both = pass.with(small);
+        assert_eq!(both.tokens, pass.tokens + small.tokens);
+        assert!((both.cost.unwrap() - pass.cost.unwrap() - small.cost.unwrap()).abs() < 1e-12);
+        assert_eq!(pass.with(overview_estimate(11, "mystery")).cost, None);
+    }
+
     /// An estimate draws on what such calls have used lately, or on a
     /// typical one until there are enough; a model with no price is said in
     /// tokens alone.
@@ -1219,13 +1268,13 @@ mod tests {
         assert!(drawn.from_history && !typical.from_history);
         assert_eq!(estimate(&lately, EXPLAIN, 1, "mystery").cost, None);
         assert_eq!(
-            estimate(&lately, EXPLAIN, 1, "mystery").said(1),
-            "About 1 AI call using 1.1k tokens."
+            estimate(&lately, EXPLAIN, 1, "mystery").figures(1),
+            "About 1 AI call, 1.1k tokens"
         );
         assert_eq!(
-            drawn.said(10),
+            drawn.figures(10),
             format!(
-                "About 10 AI calls using 11k tokens ({}).",
+                "About 10 AI calls, 11k tokens, {}",
                 money(drawn.cost.unwrap())
             )
         );

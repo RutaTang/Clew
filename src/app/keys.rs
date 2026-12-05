@@ -443,6 +443,12 @@ impl App {
         if let Some(action) = self.rebinding {
             return self.capture_rebind(action, &key, modifiers);
         }
+        // A terminal has the keyboard: its Escape is its shell's — vim's, a
+        // prompt's — though it reaches here too (`shell::forward_key`), and
+        // so, off macOS, are its Ctrl chords, the window's ⌘ there.
+        if self.terminal_has_keys() && ui::terminal::keeps(&key, modifiers) {
+            return Task::none();
+        }
         // A modifier pressed on its own is no key of its own: the Shift
         // before `R` in `zR` ended the `z` it was typed after.
         if matches!(
@@ -913,6 +919,13 @@ impl App {
             DebugTest => self.update(Message::Debug(DebugMsg::RunTest {
                 line: None,
                 no_debug: false,
+            })),
+            // From inside it, put away; from anywhere else, shown and
+            // given the keys.
+            Terminal => self.update(Message::Window(if self.terminal_has_keys() {
+                WindowMsg::CollapseBottom
+            } else {
+                WindowMsg::ShowPanel(crate::app::state::PanelKind::Terminals)
             })),
             WeakSpots => self.update(Message::Weak(WeakMsg::Show)),
             Architecture => self.update(Message::Arch(ArchMsg::Show)),

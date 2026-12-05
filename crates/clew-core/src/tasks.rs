@@ -26,15 +26,70 @@ pub fn run(
     said: &mut dyn FnMut(&str, bool),
     cancel: &AtomicBool,
 ) -> Result<RunEnd, String> {
+    run_given(root, task, choices, &Given::default(), said, cancel)
+}
+
+/// What the reader gives a program beyond what its project runs it with:
+/// arguments after its own, the folder it runs in, variables set for it.
+/// For a project on this computer only, where the reader's own shell could
+/// run the same: a task asked of a host ([`clew_protocol::Request::RunTask`])
+/// names no command line, and takes none of these.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Given<'a> {
+    pub args: &'a [String],
+    pub cwd: Option<&'a Path>,
+    pub env: &'a [(String, String)],
+}
+
+impl Given<'_> {
+    /// `command` with these variables, each over one of its name. Its
+    /// arguments and its folder are placed by what builds the command:
+    /// each tool takes a program's its own way.
+    fn env_onto(&self, mut command: crate::jsrun::JsCommand) -> crate::jsrun::JsCommand {
+        for (name, value) in self.env {
+            command.env.retain(|(n, _)| n != name);
+            command.env.push((name.clone(), value.clone()));
+        }
+        command
+    }
+}
+
+/// [`run`], the program it runs given what the reader set for it
+/// ([`Given`]): a JavaScript or TypeScript program's, and one of any
+/// language its project runs ([`crate::langtests::main_command_given`]). A
+/// test, a script of a package and a Lean or Rust task run as their
+/// project runs them, with nothing added.
+pub fn run_given(
+    root: &Path,
+    task: &ProjectTask,
+    choices: &LanguageChoices,
+    given: &Given<'_>,
+    said: &mut dyn FnMut(&str, bool),
+    cancel: &AtomicBool,
+) -> Result<RunEnd, String> {
     let search = crate::linerpc::search_path().unwrap_or_default();
-    run_with(root, task, choices, said, cancel, &search)
+    run_task(root, task, choices, given, said, cancel, &search)
 }
 
 /// [`run`], Lean's `lake` looked for on `search`.
+#[cfg(test)]
 fn run_with(
     root: &Path,
     task: &ProjectTask,
     choices: &LanguageChoices,
+    said: &mut dyn FnMut(&str, bool),
+    cancel: &AtomicBool,
+    search: &std::ffi::OsStr,
+) -> Result<RunEnd, String> {
+    run_task(root, task, choices, &Given::default(), said, cancel, search)
+}
+
+/// [`run_given`], Lean's `lake` looked for on `search`.
+fn run_task(
+    root: &Path,
+    task: &ProjectTask,
+    choices: &LanguageChoices,
+    given: &Given<'_>,
     said: &mut dyn FnMut(&str, bool),
     cancel: &AtomicBool,
     search: &std::ffi::OsStr,
@@ -87,8 +142,9 @@ fn run_with(
         }
         ProjectTask::JsMain { .. } => {
             let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-            let command = crate::jsrun::main_command(&root, &file, search)?;
-            crate::jsrun::run(&command, said, cancel)
+            let mut command = crate::jsrun::main_command_in(&root, &file, search, given.cwd)?;
+            command.args.extend(given.args.iter().cloned());
+            crate::jsrun::run(&given.env_onto(command), said, cancel)
         }
         ProjectTask::Test { line, .. } => {
             let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
@@ -120,8 +176,8 @@ fn run_with(
                         ));
                     }
                     let mut built = |line: &str| said(line, false);
-                    let debug = match crate::langtests::debug_main(
-                        &root, &file, lang, search, &mut built, cancel,
+                    let debug = match crate::langtests::debug_main_given(
+                        &root, &file, lang, search, given.args, given.cwd, &mut built, cancel,
                     ) {
                         Err(_) if cancel.load(std::sync::atomic::Ordering::SeqCst) => {
                             return Ok(RunEnd::Stopped);
@@ -135,9 +191,11 @@ fn run_with(
                         env: Vec::new(),
                     }
                 }
-                _ => crate::langtests::main_command(&root, &file, lang, search)?,
+                _ => crate::langtests::main_command_given(
+                    &root, &file, lang, search, given.args, given.cwd,
+                )?,
             };
-            crate::jsrun::run(&command, said, cancel)
+            crate::jsrun::run(&given.env_onto(command), said, cancel)
         }
         ProjectTask::PackageScript { script, .. } => {
             let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
@@ -410,7 +468,7 @@ fn tests_built(
     let package = target.package_dir().to_path_buf();
     let list = cargorun::list_tests(&built.executable, &package, &built.env)
         .ok_or_else(|| format!("Built the tests of {name}, but couldn't list them."))?;
-    let args = match &runs {
+    let mut args = match &runs {
         CargoTests::One(path) => cargorun::one_test_args(&list, path)
             .ok_or_else(|| format!("When built, there is no test named {name}."))?,
         CargoTests::Under(under) => {
@@ -421,6 +479,7 @@ fn tests_built(
             cargorun::group_args(&list, under, &selected)
         }
     };
+    args.extend(cargorun::test_colour_args());
     Ok(Some(Built {
         program: built.executable,
         args,
@@ -458,6 +517,8 @@ fn run_built(
     cancel: &AtomicBool,
 ) -> Result<RunEnd, String> {
     let mut command = crate::spawn::command(&built.program);
+    // Its colours, as in a terminal; Cargo's variables for it after.
+    crate::spawn::in_colour(&mut command);
     command
         .args(&built.args)
         .current_dir(&built.cwd)

@@ -18,6 +18,12 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!(
         "Node.js loads an import only by its file's full name, so it cannot load {import}: add tsx to the project ({add}), then debug again."
     ),
+    tr_noop!(
+        "Node.js {major}.{minor} cannot run TypeScript by itself (22.6 and later can): update Node.js or add tsx to the project ({add}), then run again."
+    ),
+    tr_noop!(
+        "Node.js {major}.{minor} cannot run TypeScript by itself (22.6 and later can): update Node.js or add tsx to the project ({add}), then debug again."
+    ),
     tr_noop!("The package has no script named {script}."),
     tr_noop!(
         "{runner} is not installed in this project: install its dependencies ({install}), then run again."

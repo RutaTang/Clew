@@ -17,7 +17,7 @@ use clew_plugin::runtime::{Block, Level, Location, View};
 use crate::app::plugins::{Confirm, Installed, PendingInstall, PluginMsg, PluginPage, Prompt};
 use clew_plugin::store::Origin;
 
-use super::docs_stats::on_page_edge;
+use super::docs_stats::{on_page_edge, page_frame, page_rows, page_scroll};
 
 /// The prompt's field, focused as it opens.
 pub(crate) fn plugin_prompt_id() -> iced::widget::Id {
@@ -215,7 +215,7 @@ pub(crate) fn plugin_page<'a>(
                 .width(Fill)
                 .style(theme::chip),
             ),
-            Block::Items(items) => {
+            Block::Items(items) => page_rows(
                 Column::with_children(items.iter().enumerate().map(|(i, item)| {
                     page_row(
                         item.title.clone(),
@@ -227,22 +227,22 @@ pub(crate) fn plugin_page<'a>(
                         open(i),
                     )
                 }))
-                .spacing(1)
-                .into()
-            }
-            Block::Tree(rows) => Column::with_children(rows.iter().enumerate().map(|(i, r)| {
-                page_row(
-                    r.title.clone(),
-                    r.detail.clone(),
-                    r.tag.clone(),
-                    r.at.as_ref(),
-                    theme::fg(),
-                    r.depth as f32 * 18.0,
-                    open(i),
-                )
-            }))
-            .spacing(1)
-            .into(),
+                .spacing(1),
+            ),
+            Block::Tree(rows) => page_rows(
+                Column::with_children(rows.iter().enumerate().map(|(i, r)| {
+                    page_row(
+                        r.title.clone(),
+                        r.detail.clone(),
+                        r.tag.clone(),
+                        r.at.as_ref(),
+                        theme::fg(),
+                        r.depth as f32 * 18.0,
+                        open(i),
+                    )
+                }))
+                .spacing(1),
+            ),
             Block::Table(table) => {
                 let head = Row::with_children(table.columns.iter().map(|c| {
                     text(c.clone())
@@ -279,7 +279,7 @@ pub(crate) fn plugin_page<'a>(
                             None => body.into(),
                         }
                     });
-                column![head].extend(rows).spacing(1).into()
+                page_rows(column![head].extend(rows).spacing(1))
             }
             Block::Facts(facts) => on_page_edge(
                 Column::with_children(facts.iter().map(|f| {
@@ -334,14 +334,10 @@ pub(crate) fn plugin_page<'a>(
             None,
         ))
     } else {
-        scrollable(Column::with_children(blocks).spacing(14).width(Fill))
-            .direction(thin_scroll())
-            .style(theme::overlay_scrollbar)
-            .height(Fill)
-            .into()
+        page_scroll(Column::with_children(blocks).spacing(14).width(Fill)).into()
     };
-    // Its rows' bands out in the page's margin, as every page's rows are.
-    super::docs_stats::page_with_rows(column![on_page_edge(header), body].spacing(14))
+    // Its rows' bands out in the page's margins, as every page's rows are.
+    page_frame(column![on_page_edge(header), body].spacing(14))
 }
 
 /// Where a plugin waiting to be installed came from, as the card says it.

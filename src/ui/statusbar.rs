@@ -120,6 +120,21 @@ fn system_name(target: &crate::inactive::Target) -> Option<&'static str> {
     })
 }
 
+/// The mark of a target's system, before its name in the picker and in the
+/// picker's menu: the apple for Apple's two, the penguin, the four panes,
+/// the robot, a globe for the browser; a bare screen for a system with no
+/// mark of its own.
+pub(crate) fn target_glyph(target: &crate::inactive::Target) -> Glyph {
+    match target.os.as_str() {
+        "macos" | "ios" => Glyph::Apple,
+        "linux" => Glyph::Penguin,
+        "windows" => Glyph::Panes,
+        "android" => Glyph::Android,
+        _ if target.family == "wasm" => Glyph::Remote,
+        _ => Glyph::Machine,
+    }
+}
+
 /// A reading target as its picker lists it: its label, the machine's own
 /// in the reader's language, its system named as the status bar names it
 /// ("Host (macOS)"): clew-core's label said the system's id, "Host
@@ -558,60 +573,24 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
     }
     // For a file whose dimming depends on the platform (Rust's `#[cfg]`, Go's
     // build constraints, C's `#if`, …), a small target control: read another
-    // platform's branches as the live ones. A plain button + our own
-    // dropdown, so the label and chevron sit tight together — placed last so
-    // the popup anchored to the bottom-right lines up under it.
+    // platform's branches as the live ones. Placed last of what is said of
+    // the file, so the popup anchored to the bottom-right lines up under it.
     if app
         .active_viewer()
         .and_then(|v| v.lang_key)
         .is_some_and(crate::inactive::reads_target)
     {
-        // The design's button: 22 high, 6 either side of what it says.
-        let picker = button(
-            row![
-                ts::set_in(
-                    text(tr!(
-                        "Built for {target}",
-                        target = target_name(&app.proj.reading_target)
-                    ))
-                    .font(crate::fonts::in_control(crate::fonts::UI_MEDIUM))
-                    .color(theme::fg()),
-                    PICKER_H,
-                    ts::INTER,
-                    ts::SMALL,
-                ),
-                glyph::icon(Glyph::ChevronDown, theme::dim(), 11.0),
-            ]
-            .spacing(5)
-            .align_y(iced::Center),
-        )
-        .style(theme::icon_button(app.show_target_menu))
-        .padding([0, 6])
-        .on_press(super::heard::said_with(
-            || {
-                tr!(
-                    "Built for {target}",
-                    target = target_name(&app.proj.reading_target)
-                )
-            },
-            Message::Window(WindowMsg::ToggleTargetMenu),
-        ));
-        // "Reading for Linux" said nothing of what it changes: named by
-        // what the code is read as, and what that does said where the
-        // pointer rests.
-        bar = bar.push(super::toolbar::tip_at(
-            picker,
-            tr!("Code built only for other platforms is dimmed"),
-            None,
-            tooltip::Position::Top,
-        ));
+        bar = bar.push(platform_picker(app));
     }
 
-    // The design's 20 px in from the left and 14 from the right, less the
-    // padding of the buttons at either end.
+    // Last, at the bar's right end, whatever the file: the panel's toggle.
+    bar = bar.push(panel_toggle(app));
+
+    // The design's 20 px in from the left, less the padding of the button
+    // at that end; at the right, the toggle under the panel's own ×.
     container(bar.spacing(STATUS_GAP).padding(Padding {
         top: 0.0,
-        right: 8.0,
+        right: BAR_PAD_RIGHT,
         bottom: 0.0,
         left: 12.0,
     }))
@@ -622,6 +601,139 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
     .into()
 }
 
+/// The bar's glyphs beside its words: the branch's, the platform's.
+const STATUS_GLYPH: f32 = 11.0;
+
+/// Which platform the open file's branches are read as built for, and the
+/// button that opens the list of them. A plain button and our own dropdown,
+/// so its words and chevron sit tight together. The design's button: 22
+/// high, 6 either side of what it holds. First its system's mark, as the
+/// branch has its own: a system is known by it before its name is read.
+/// Its words in the bar's own grey and weight, as where the code is read
+/// from is said at the bar's other end: in the medium face and the text's
+/// colour they stood out of a bar of quiet words.
+pub(crate) fn platform_picker(app: &App) -> Element<'_, Message> {
+    let picker = button(
+        row![
+            glyph::icon(
+                target_glyph(&app.proj.reading_target),
+                theme::dim(),
+                STATUS_GLYPH
+            ),
+            ts::set_in(
+                text(tr!(
+                    "Built for {target}",
+                    target = target_name(&app.proj.reading_target)
+                ))
+                .font(crate::fonts::in_control(crate::fonts::UI))
+                .color(theme::fg_muted()),
+                PICKER_H,
+                ts::INTER,
+                ts::SMALL,
+            ),
+            glyph::icon(Glyph::ChevronDown, theme::dim(), STATUS_GLYPH),
+        ]
+        .spacing(5)
+        .align_y(iced::Center),
+    )
+    .style(theme::icon_button(app.show_target_menu))
+    .padding([0, 6])
+    .on_press(super::heard::said_with(
+        || {
+            tr!(
+                "Built for {target}",
+                target = target_name(&app.proj.reading_target)
+            )
+        },
+        Message::Window(WindowMsg::ToggleTargetMenu),
+    ));
+    // "Reading for Linux" said nothing of what it changes: named by what
+    // the code is read as, and what that does said where the pointer rests.
+    super::toolbar::tip_at(
+        picker,
+        tr!("Code built only for other platforms is dimmed"),
+        None,
+        tooltip::Position::Top,
+    )
+}
+
+/// The glyph of the panel's toggle: a header's panel toggle's size (the
+/// margin's, the sidebar's).
+const PANEL_TOGGLE_GLYPH: f32 = 14.0;
+/// Room either side of it in its button: the platform picker's.
+const PANEL_TOGGLE_PAD_X: f32 = 6.0;
+const PANEL_TOGGLE_W: f32 = 2.0 * PANEL_TOGGLE_PAD_X + PANEL_TOGGLE_GLYPH;
+
+/// Whether the panel's toggle can do anything: a folder is open, or the
+/// panel is up and can be put away. With neither there is nothing to run
+/// and nothing run to read.
+pub(crate) fn panel_toggle_able(app: &App) -> bool {
+    app.proj.project.is_some() || app.show_bottom
+}
+
+/// The panel under the code, shown and put away: the bar's last word, on
+/// the edge the panel rises from, under the panel's own ×, there in every
+/// state of the window. At the bar's left end, before where the code is
+/// read from, and in the corner under the tool strip, it was called
+/// weird. Here it and the corner it leaves empty take a hundred points of
+/// the bar: in a window 1280 wide, a long failure is cut a little sooner.
+/// One glyph, shown or hidden, as the sidebar's and the margin's toggles
+/// are: the grey of the bar's words, the text's own while the panel
+/// shows. In a lit well it was a box in a box, crowding the bar, and with
+/// its band filled in it was another icon. The panel came back only by
+/// running something again; on the tool strip its toggle stood among what
+/// opens a page, and read as none of them.
+fn panel_toggle(app: &App) -> Element<'_, Message> {
+    let shown = app.show_bottom;
+    let (said, message) = if shown {
+        (tr!("Hide the bottom panel"), WindowMsg::CollapseBottom)
+    } else {
+        (tr!("Show the bottom panel"), WindowMsg::ShowDebugPanel)
+    };
+    let able = panel_toggle_able(app);
+    let tint = if shown {
+        theme::fg()
+    } else {
+        theme::fg_muted()
+    };
+    let mark = if able {
+        glyph::icon(Glyph::PanelBottom, tint, PANEL_TOGGLE_GLYPH)
+    } else {
+        glyph::icon_faded(
+            Glyph::PanelBottom,
+            tint,
+            PANEL_TOGGLE_GLYPH,
+            super::toolbar::DISABLED_OPACITY,
+        )
+    };
+    let face = button(
+        container(mark)
+            .height(Length::Fixed(PICKER_H))
+            .align_y(iced::Center),
+    )
+    .style(theme::icon_button(false))
+    .padding([0.0, PANEL_TOGGLE_PAD_X])
+    .on_press_maybe(able.then(|| super::heard::said(said, Message::Window(message))));
+    super::toolbar::tip_at_why(
+        face,
+        said,
+        None,
+        (!able).then_some(tr!("Open a folder first")),
+        tooltip::Position::Top,
+    )
+}
+
+/// Where the panel's toggle is drawn, in window coordinates.
+#[cfg(test)]
+pub(crate) fn panel_toggle_rect(app: &App) -> iced::Rectangle {
+    iced::Rectangle {
+        x: app.window_width - BAR_PAD_RIGHT - PANEL_TOGGLE_W,
+        y: app.window_height - (STATUSBAR_H + PICKER_H) / 2.0,
+        width: PANEL_TOGGLE_W,
+        height: PICKER_H,
+    }
+}
+
 /// The status bar's offer to set the project's language servers up, in one
 /// click, while any it needs still takes something (`App::missing_setup`):
 /// a download, an install, or leave to build the project. What the click
@@ -629,6 +741,19 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
 /// way, it says so instead.
 /// The height of what the status bar says: one line of its words.
 const STATUS_LINE_H: f32 = 20.0;
+/// Room right of the bar's last button, the panel's toggle: its glyph
+/// stands under the panel's own ×, at the sheet's right end, and the
+/// corner under the tool strip is left empty. In that corner, on the
+/// strip's column or 5 off it, it read as one more of the strip's tools.
+const BAR_PAD_RIGHT: f32 = super::toolbar::STRIP_W
+    + super::sheet::SHEET_GAP
+    + 1.0
+    + super::panels::HEAD_PAD_RIGHT
+    + (super::chrome::CLOSE_SIDE - PANEL_TOGGLE_W) / 2.0;
+
+/// How far the platform picker's right edge is from the window's: where
+/// its menu's right edge stands, over it.
+pub(crate) const TARGET_PICKER_RIGHT: f32 = BAR_PAD_RIGHT + PANEL_TOGGLE_W + STATUS_GAP;
 /// The least room what Clew says is given beside the chips: below it, the
 /// chips are said short, and with less still, it is not said.
 const SAID_MIN_W: f32 = 120.0;
@@ -1033,7 +1158,7 @@ fn session_chip(app: &App) -> Option<(Element<'_, Message>, f32)> {
     .padding([2, 8])
     .on_press(super::heard::said(
         &said,
-        Message::Window(WindowMsg::ShowDebugPanel),
+        Message::Window(WindowMsg::ShowPanel(crate::app::state::PanelKind::Runs)),
     ));
     Some((
         super::toolbar::tip_at(

@@ -4,9 +4,12 @@
 use iced::widget::{Row, column, container, row, scrollable, space, text};
 
 use super::button;
-use iced::{Element, Fill, Length};
+use iced::{Element, Fill, Length, Padding};
 
-use super::{Backdrop, CONFIRM_PAD, DIALOG_W, NOTES_MAX_W, Placement, human_size, modal, slot, ts};
+use super::{
+    Backdrop, CONFIRM_PAD, DIALOG_W, NOTES_MAX_W, Placement, human_size, modal, slot, thin_scroll,
+    ts,
+};
 use crate::{App, Message, UpdatePhase, theme, tr};
 use crate::{ContentMsg, UpdaterMsg};
 
@@ -154,10 +157,20 @@ pub(crate) fn update_notes_modal(app: &App) -> Element<'_, Message> {
         iced::widget::markdown::view(&update.notes, theme::markdown_settings())
             .map(|url| Message::Content(ContentMsg::OpenLink(url.to_string())))
     };
-    let notes = scrollable(container(notes).padding([0, 6]).max_width(NOTES_MAX_W))
-        .width(Fill)
-        .height(Fill)
-        .style(theme::overlay_scrollbar);
+    // The app's own bar, its room kept clear of the notes.
+    let notes = scrollable(
+        container(notes)
+            .padding(Padding {
+                left: 6.0,
+                right: super::chrome::BAR_GUTTER,
+                ..Padding::ZERO
+            })
+            .max_width(NOTES_MAX_W),
+    )
+    .width(Fill)
+    .height(Fill)
+    .direction(thin_scroll())
+    .style(theme::overlay_scrollbar);
 
     // While downloading / installing the button is disabled (no `on_press`).
     let busy = matches!(

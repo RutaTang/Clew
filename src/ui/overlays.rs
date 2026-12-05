@@ -50,14 +50,23 @@ pub(crate) fn hover_tooltip<'a>(
     }
 
     let panel = container(
-        scrollable(Column::with_children(parts).spacing(8))
-            .direction(thin_scroll())
-            .style(theme::overlay_scrollbar)
-            .height(iced::Length::Shrink),
+        scrollable(
+            Column::with_children(parts)
+                .spacing(8)
+                .padding(iced::padding::right(super::chrome::BAR_GUTTER)),
+        )
+        .direction(thin_scroll())
+        .style(theme::overlay_scrollbar)
+        .height(iced::Length::Shrink),
     )
     .max_width(PEEK_MAX_W)
     .max_height(PEEK_MAX_H)
-    .padding(8)
+    // What scrolls to just inside the card's right edge, the bar there:
+    // its room is kept by what scrolls.
+    .padding(Padding {
+        right: 2.0,
+        ..Padding::new(8.0)
+    })
     .style(theme::modal_panel);
 
     // Pin the peek while the cursor is inside it, so it can be moved into,

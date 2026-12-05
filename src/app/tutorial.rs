@@ -14,7 +14,7 @@
 use crate::app::prelude::*;
 use crate::app::setup::Census;
 use crate::app::tour_sample::Placed;
-use crate::ui::{StripTool, ToolsRow};
+use crate::ui::StripTool;
 use crate::*;
 
 /// Whether `message` is one a ⋯-menu row emits — picking any row dismisses
@@ -32,15 +32,6 @@ pub(crate) fn closes_tools_menu(message: &Message) -> bool {
             | Message::Window(WindowMsg::OpenShortcuts)
             | Message::Glossary(GlossaryMsg::Open)
     )
-}
-
-/// The spotlight anchor for one row of the ⋯ menu.
-/// The ⋯ menu's rows from `first` to `last`, as one place to point at.
-fn menu_rows(first: ToolsRow, last: ToolsRow) -> Anchor {
-    Anchor::ToolbarMenu {
-        first: first.index(),
-        count: last.index() + 1 - first.index(),
-    }
 }
 
 /// Which region of clew's fixed layout a step highlights, so the callout can be
@@ -61,9 +52,6 @@ pub enum Anchor {
     /// The strip's four ways to run (Run, Fake Run, Debug, Fake Debug) —
     /// or the bug they fold into where the strip is short.
     RunTools,
-    /// A row (or a run of `count` rows) in the opened ⋯ menu, by index from the
-    /// top. Steps using this open the menu so its items are visible.
-    ToolbarMenu { first: usize, count: usize },
     /// The file tools at the top of the sheet (Explain, Skim, Diff, Time
     /// Travel, View).
     FileTools,
@@ -207,6 +195,12 @@ pub(crate) fn steps(app: &App) -> Vec<TutStep> {
         .demo(Message::Overview(OverviewMsg::Show)),
         TutStep::new(
             C::BigPicture,
+            tr!("Its own words"),
+            tr!("The glossary explains the project's own terms, such as SKU, member and tin, from how its code uses them."),
+            Anchor::Strip(StripTool::Glossary),
+        ),
+        TutStep::new(
+            C::BigPicture,
             tr!("The call graph"),
             tr!("Every function's calls across the project, as one graph you can move around."),
             Anchor::Strip(StripTool::CallGraph),
@@ -238,12 +232,6 @@ pub(crate) fn steps(app: &App) -> Vec<TutStep> {
         )
         .demo(Message::Window(WindowMsg::ShowDebugPanel)),
         // -- Ask ------------------------------------------------------------
-        TutStep::new(
-            C::Ask,
-            tr!("Its own words"),
-            tr!("The glossary explains the project's own terms, such as SKU, member and tin, from how its code uses them."),
-            menu_rows(ToolsRow::Glossary, ToolsRow::Glossary),
-        ),
         TutStep::new(
             C::Ask,
             tr!("Ask Clew"),
@@ -697,16 +685,13 @@ impl App {
         } else {
             AskView::Hidden
         };
-        // The ⋯-menu steps open the menu so their spotlight has the real
+        // A step on the ⋯ opens its menu so the spotlight has the real
         // items to point at, and the View menu's step that menu; every other
         // step keeps them closed.
         self.close_menus();
         // (Not where its rows are on the strip: there they are pointed at.)
-        self.show_tools_menu = !crate::ui::tools_on_strip(self)
-            && matches!(
-                anchor,
-                Anchor::Strip(StripTool::More) | Anchor::ToolbarMenu { .. }
-            );
+        self.show_tools_menu =
+            !crate::ui::tools_on_strip(self) && matches!(anchor, Anchor::Strip(StripTool::More));
         self.show_view_menu = matches!(anchor, Anchor::ViewMenu);
 
         let mut tasks = Vec::new();

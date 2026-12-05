@@ -599,7 +599,8 @@ pub(crate) fn time_travel_story<'a>(
     let body = scrollable(
         Column::with_children(render_prepared(app, story))
             .spacing(8)
-            .width(Fill),
+            .width(Fill)
+            .padding(iced::padding::right(super::chrome::BAR_GUTTER)),
     )
     .direction(thin_scroll())
     .style(theme::overlay_scrollbar)
@@ -810,11 +811,16 @@ pub(crate) fn diff_view<'a>(
         // the file it was asked for — so the reader's scroll counts here as
         // in the code this stands in for.
         reader_scroll(
-            scrollable(Column::with_children(rows).padding([4, 0]))
-                .direction(both_scroll())
-                .style(theme::overlay_scrollbar)
-                .width(Fill)
-                .height(Fill),
+            // The bar's room under the last line, as over the first.
+            scrollable(Column::with_children(rows).padding(Padding {
+                top: 4.0,
+                bottom: super::chrome::BAR_GUTTER,
+                ..Padding::ZERO
+            }))
+            .direction(both_scroll())
+            .style(theme::overlay_scrollbar)
+            .width(Fill)
+            .height(Fill),
             reader_scroll_report(app, pane, &d.abs),
         )
     });
@@ -1286,6 +1292,7 @@ pub(crate) fn markdown_pane<'a>(
         scrollable(super::document::document(app, doc))
             .width(Fill)
             .height(Fill)
+            .direction(thin_scroll())
             .style(theme::overlay_scrollbar),
         reader_scroll_report(app, pane, &v.abs),
     ))

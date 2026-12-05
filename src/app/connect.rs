@@ -263,6 +263,7 @@ impl App {
         // there: its downloads, and a paid Explain All pass.
         self.pending_consent = None;
         self.setup = None;
+        self.setup_held = None;
         self.pending_setup = None;
         self.pending_open = None;
         self.pending_open_line = None;

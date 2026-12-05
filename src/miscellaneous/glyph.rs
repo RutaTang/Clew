@@ -70,6 +70,19 @@ pub enum Glyph {
     ChevronLeft,
     PanelLeft,
     PanelRight,
+    /// The panel under the code: runs and the debugger.
+    PanelBottom,
+    // The systems code is built for: the status bar's platform picker
+    /// An apple, bitten: macOS and iOS.
+    Apple,
+    /// A penguin: Linux.
+    Penguin,
+    /// Four panes: Windows.
+    Panes,
+    /// A robot's head under its two antennae: Android.
+    Android,
+    /// A screen on its stand: a system with no mark of its own.
+    Machine,
     // Small UI actions / indicators
     Edit,
     Close,
@@ -347,15 +360,15 @@ fn body(g: Glyph) -> &'static str {
              <path d='M20 0.6C20.39 3.03 20.97 3.61 23.4 4C20.97 4.39 20.39 4.97 20 7.4C19.61 4.97 19.03 4.39 16.6 4C19.03 3.61 19.61 3.03 20 0.6Z' fill='STROKE' stroke-width='1'/>"
         }
         // Ask's bubble, and the spark Explain and the fake runs carry: what
-        // spends an AI call bears it. The bubble drawn smaller, its lines
-        // as thick as the rest, and centred where the strip's other glyphs
-        // are, the spark on its corner: with the two centred together, the
-        // bubble the eye reads stood left of the gear under it.
+        // spends an AI call bears it. The bubble as large as the strip's
+        // boxes and centred where they are, its outline left open at the
+        // corner the spark stands in, as Explain All's first line stops
+        // short of it: drawn smaller to keep the corner whole, the bubble
+        // stood a size under the gear below it; and with a whole bubble
+        // and the spark centred together, it stood left of that gear.
         AskAi => {
-            "<path transform='translate(3.12 3.12) scale(0.74)' stroke-width='2.7' \
-             d='M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'/>\
-             <path transform='translate(20.5 3.95) scale(0.9) translate(-18 -6)' stroke-width='1.3' \
-             d='M18 2.5C18.4 5 19 5.6 21.5 6C19 6.4 18.4 7 18 9.5C17.6 7 17 6.4 14.5 6C17 5.6 17.6 5 18 2.5Z' fill='STROKE'/>"
+            "<path d='M12 3H5a2 2 0 0 0-2 2v16l4-4h12a2 2 0 0 0 2-2v-3'/>\
+             <path d='M18 2.5C18.4 5 19 5.6 21.5 6C19 6.4 18.4 7 18 9.5C17.6 7 17 6.4 14.5 6C17 5.6 17.6 5 18 2.5Z' fill='STROKE' stroke-width='1.2'/>"
         }
         Compass => "<circle cx='12' cy='12' r='8'/><path d='M12 6 L14.2 12 L12 18 L9.8 12 Z'/>",
         // Folded together: the bodies skimmed over.
@@ -389,6 +402,47 @@ fn body(g: Glyph) -> &'static str {
         ArrowRight => "<path d='M13 5.5 L19.5 12 L13 18.5'/><path d='M19 12 H4.5'/>",
         PanelLeft => "<rect width='18' height='18' x='3' y='3' rx='2'/><path d='M9 3v18'/>",
         PanelRight => "<rect width='18' height='18' x='3' y='3' rx='2'/><path d='M15 3v18'/>",
+        PanelBottom => "<rect width='18' height='18' x='3' y='3' rx='2'/><path d='M3 15h18'/>",
+        // The systems' marks, each drawn in this family's line so that they
+        // sit among the bar's other glyphs: a system is known by its mark
+        // before its name is read.
+        Apple => {
+            "<path d='M12 7.6C10.9 6.7 9.6 6.2 8.3 6.2C5.7 6.2 4 8.4 4 11.3C4 15.3 6.6 21 9.2 21\
+             C10.3 21 11 20.3 12 20.3C13 20.3 13.7 21 14.8 21C16.6 21 18.4 18.4 19.4 15.6\
+             C17.9 14.9 17 13.5 17 12C17 10.6 17.7 9.4 18.9 8.6C18 7.1 16.8 6.2 15.7 6.2\
+             C14.4 6.2 13.1 6.7 12 7.6Z'/>\
+             <path d='M12.2 4.4C12.4 3 13.4 2 14.9 1.8'/>"
+        }
+        // Its two sides, its feet under them, its beak and its eyes: the
+        // outline alone read as a pear.
+        Penguin => {
+            "<path d='M12 2.5C9.8 2.5 8.5 4.2 8.5 6.4C8.5 8.6 7.6 9.9 6.5 11.6C5.4 13.3 4.5 15 4.5 16.8\
+             C4.5 18.2 5.2 19.2 6.3 19.8'/>\
+             <path d='M12 2.5C14.2 2.5 15.5 4.2 15.5 6.4C15.5 8.6 16.4 9.9 17.5 11.6C18.6 13.3 19.5 15 19.5 16.8\
+             C19.5 18.2 18.8 19.2 17.7 19.8'/>\
+             <path d='M4.8 21.5H10.4L9.3 19.4'/><path d='M19.2 21.5H13.6L14.7 19.4'/>\
+             <path d='M10.4 7.6C10.9 7 11.4 6.8 12 6.8C12.6 6.8 13.1 7 13.6 7.6C13.1 8.5 12.6 8.9 12 8.9\
+             C11.4 8.9 10.9 8.5 10.4 7.6Z' fill='STROKE' stroke-width='0.6'/>\
+             <circle cx='10.6' cy='5.2' r='0.55' fill='STROKE' stroke='none'/>\
+             <circle cx='13.4' cy='5.2' r='0.55' fill='STROKE' stroke='none'/>"
+        }
+        // Filled, as the mark is: four panes in outline read as a grid of
+        // apps, and a frame with a cross as a table.
+        Panes => {
+            "<rect x='3.5' y='3.5' width='7.5' height='7.5' rx='0.8' fill='STROKE' stroke='none'/>\
+             <rect x='13' y='3.5' width='7.5' height='7.5' rx='0.8' fill='STROKE' stroke='none'/>\
+             <rect x='3.5' y='13' width='7.5' height='7.5' rx='0.8' fill='STROKE' stroke='none'/>\
+             <rect x='13' y='13' width='7.5' height='7.5' rx='0.8' fill='STROKE' stroke='none'/>"
+        }
+        Android => {
+            "<path d='M2.5 19a9.5 9.5 0 0 1 19 0z'/>\
+             <path d='M6.4 5l2.5 4.4'/><path d='M17.6 5l-2.5 4.4'/>\
+             <circle cx='8' cy='14.6' r='1.1' fill='STROKE' stroke='none'/>\
+             <circle cx='16' cy='14.6' r='1.1' fill='STROKE' stroke='none'/>"
+        }
+        Machine => {
+            "<rect x='3' y='4' width='18' height='12' rx='2'/><path d='M8 20h8'/><path d='M12 16v4'/>"
+        }
         Edit => "<path d='M15.5 5 L19 8.5 L8.5 19 L4.5 20 L5.5 16 Z'/><path d='M13.5 7 L17 10.5'/>",
         Close => "<path d='M6 6 L18 18'/><path d='M18 6 L6 18'/>",
         ChevronDown => "<path d='m6 9 6 6 6-6'/>",
@@ -439,18 +493,24 @@ fn body(g: Glyph) -> &'static str {
             "<path d='M19.5 13.5 A7 7 0 0 0 5.5 13.5'/><path d='M2.5 10.5 L5.5 13.5 L8.5 10.5'/>\
              <circle cx='12.5' cy='19' r='2' fill='STROKE' stroke='none'/>"
         }
-        // Refresh's first arrow alone: once round, back to the start.
+        // Refresh's first arrow alone: once round, back to the start. At
+        // four fifths of the grid's 18, its line as heavy as the others':
+        // a whole circle drawn 18 across stood half again as large as the
+        // Stop it takes the place of (12) and the steps beside it (14).
         Restart => {
-            "<path d='M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8'/><path d='M3 3v5h5'/>"
+            "<g transform='translate(12 12) scale(0.8) translate(-12 -12)' stroke-width='2.375'>\
+             <path d='M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8'/><path d='M3 3v5h5'/></g>"
         }
         Book => "<path d='M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20'/>",
         Prompt => "<path d='m5 7 5 5-5 5'/><path d='M12.5 17H19'/>",
-        // The book with an A on its cover, at 85% of Book: drawn the
-        // grid's full 20 high, and dense with its letter, it stood larger
-        // than the strip's tools round it, which are 18.
+        // The book with an A on its cover, 18 high as the strip's tools
+        // round it are, and Book's own 16 wide. The grid's full 20 high,
+        // and dense with its letter, it stood larger than they; all of it
+        // at 85%, a book under 14 wide, smaller than the page, the bars
+        // and the triangle over it.
         Dictionary => {
-            "<path d='M5.2 18.375V5.625A2.125 2.125 0 0 1 7.325 3.5H18.8V20.5H7.325a2.125 2.125 0 0 1 0-4.25H18.8'/>\
-             <path d='M10.725 12.85l2.295-5.95 2.295 5.95'/><path d='M11.575 10.81h2.89'/>"
+            "<path d='M4 18.75V5.25A2.25 2.25 0 0 1 6.25 3H20V21H6.25a2.25 2.25 0 0 1 0-4.5H20'/>\
+             <path d='M9.9 13l2.6-6.6 2.6 6.6'/><path d='M10.85 10.6h3.3'/>"
         }
         Recenter => {
             "<circle cx='12' cy='12' r='7'/><path d='M12 2v4'/><path d='M12 18v4'/>\

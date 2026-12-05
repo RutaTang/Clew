@@ -113,6 +113,9 @@ pub enum Message {
     /// The architecture page. Handled in `app::archpage`
     /// (`App::update_arch`).
     Arch(ArchMsg),
+    /// The bottom panel's terminals. Handled in `app::terminal`
+    /// (`App::update_terminal`).
+    Terminal(TerminalMsg),
     /// Plugins: running their commands, the pages they show, installing
     /// them, their tools in agent turns. Handled in `app::plugins`
     /// (`App::update_plugins`).
@@ -289,11 +292,19 @@ pub enum ProjectMsg {
     /// Show the setup sheet over the open project: what to set up, or
     /// Explain All asking first.
     SetupShow(crate::app::setup::SetupMode),
-    /// The look at the project the sheet is for is in.
+    /// The look at the project the sheet is for is in: the look begun for
+    /// the sheet asked for last (`seq`) — one begun for a sheet since put
+    /// away is not this sheet's, and filled it, and put it on screen, with
+    /// what was counted before.
     SetupCounted {
+        seq: u64,
         root: PathBuf,
         census: crate::app::setup::Census,
     },
+    /// A sheet has waited for its look as long as it does
+    /// ([`crate::app::setup::SHEET_HOLD`]): on screen without it, if it is
+    /// still the one asked for last (its number).
+    SetupReveal(u64),
     /// The sheet's language-servers tick.
     SetupServers(bool),
     /// The sheet's explain tick.
@@ -1886,6 +1897,38 @@ pub enum DebugMsg {
     /// Run the program the same way, without the debugger: the adapter is
     /// told `noDebug`, and no breakpoint is set in it.
     Run,
+    /// The strip's Run (or, `debug`, its Debug) pressed: with more than
+    /// one thing to run, the menu to pick from; else it runs, as
+    /// [`Self::Run`] and [`Self::Start`] do.
+    Choose { debug: bool },
+    /// Put Run's menu away.
+    ChooserClose,
+    /// Run a row of the menu: its target, the configuration beside it or
+    /// its own (`config` none), with the debugger or without.
+    RunChoice {
+        target: crate::app::runchoice::RunTarget,
+        config: Option<u64>,
+        no_debug: bool,
+    },
+    /// A row's gear: the sheet setting what it is given — or, for a launch
+    /// file's configuration or a package's script, the file it is set in.
+    Configure {
+        target: crate::app::runchoice::RunTarget,
+        config: Option<u64>,
+    },
+    /// The run header's gear: the settings of the row the run on screen
+    /// was started from.
+    ConfigureRan,
+    /// The menu's +: a configuration to add beside the file being read's.
+    ConfigNew,
+    /// A field of the settings sheet typed in.
+    ConfigField(crate::app::runchoice::RunField, String),
+    /// Keep what the settings sheet holds, and close it.
+    ConfigSave,
+    /// Close the settings sheet, keeping nothing of it.
+    ConfigCancel,
+    /// Remove the configuration the settings sheet is open on, and close it.
+    ConfigRemove,
     /// Run (`no_debug`) or debug the one test at a 1-based line of the
     /// active file — the code menu's line — or, `None`, at the cursor: Run
     /// Test, Debug Test.
@@ -2490,8 +2533,11 @@ pub enum WindowMsg {
     ResizeSidebar(f32),
     ResizeRight(f32),
     ResizeBottom(f32),
-    /// Open the bottom panel: the debugger's.
+    /// Open the bottom panel, on what it showed last.
     ShowDebugPanel,
+    /// Show the bottom panel's runs, or its terminals (one is opened where
+    /// there is none).
+    ShowPanel(crate::app::state::PanelKind),
     /// Collapse the bottom panel.
     CollapseBottom,
     /// Show / hide the toolbar's "More" overflow menu.
@@ -2660,6 +2706,7 @@ impl Message {
             Message::Proof(m) => m.origin(),
             Message::Weak(m) => m.origin(),
             Message::Arch(m) => m.origin(),
+            Message::Terminal(m) => m.origin(),
             Message::Picker(_) => None,
             Message::Tick
             | Message::Noop
@@ -2735,6 +2782,7 @@ impl ProjectMsg {
             | ProjectMsg::ConsentDenied(..)
             | ProjectMsg::SetupShow(..)
             | ProjectMsg::SetupCounted { .. }
+            | ProjectMsg::SetupReveal(..)
             | ProjectMsg::SetupServers(..)
             | ProjectMsg::SetupExplain(..)
             | ProjectMsg::SetupApply
@@ -3304,6 +3352,16 @@ impl DebugMsg {
             | DebugMsg::NeedsInstall { stamp, .. } => Some(Origin::Stamped(stamp)),
             DebugMsg::Start
             | DebugMsg::Run
+            | DebugMsg::Choose { .. }
+            | DebugMsg::ChooserClose
+            | DebugMsg::RunChoice { .. }
+            | DebugMsg::Configure { .. }
+            | DebugMsg::ConfigureRan
+            | DebugMsg::ConfigNew
+            | DebugMsg::ConfigField(..)
+            | DebugMsg::ConfigSave
+            | DebugMsg::ConfigCancel
+            | DebugMsg::ConfigRemove
             | DebugMsg::RunTest { .. }
             | DebugMsg::RunMain { .. }
             | DebugMsg::RunLake(..)
@@ -3369,8 +3427,10 @@ pub enum GlossaryMsg {
     Open,
     /// Leave the page for the code.
     Close,
-    /// The page's filter box changed.
-    FilterChanged(String),
+    /// What the page's search box holds changed.
+    Searched(String),
+    /// Its list was scrolled, to this far under its top.
+    Scrolled(f32),
 }
 
 impl GlossaryMsg {
@@ -3378,7 +3438,10 @@ impl GlossaryMsg {
     /// new variant cannot compile until it is classified here.
     pub fn origin(&self) -> Option<Origin<'_>> {
         match self {
-            GlossaryMsg::Open | GlossaryMsg::Close | GlossaryMsg::FilterChanged(..) => None,
+            GlossaryMsg::Open
+            | GlossaryMsg::Close
+            | GlossaryMsg::Searched(..)
+            | GlossaryMsg::Scrolled(..) => None,
         }
     }
 }
@@ -3546,6 +3609,7 @@ impl WindowMsg {
             | WindowMsg::ResizeRight(..)
             | WindowMsg::ResizeBottom(..)
             | WindowMsg::ShowDebugPanel
+            | WindowMsg::ShowPanel(..)
             | WindowMsg::CollapseBottom
             | WindowMsg::ToggleToolsMenu
             | WindowMsg::ToggleRunMenu
@@ -3776,6 +3840,57 @@ impl ArchMsg {
             | ArchMsg::ZoomBy { .. }
             | ArchMsg::FoldHow
             | ArchMsg::Write => None,
+        }
+    }
+}
+
+/// The bottom panel's terminals: a shell in a tab, in the open folder.
+#[derive(Debug, Clone)]
+pub enum TerminalMsg {
+    /// Open another, in a tab of its own.
+    New,
+    /// Show terminal `0`.
+    Show(u64),
+    /// Close terminal `0`: its shell is told to go.
+    Close(u64),
+    /// What terminal `tab`'s session tells the window.
+    Told {
+        stamp: Stamp,
+        tab: u64,
+        told: crate::backend::terminal::Told,
+    },
+    /// What was typed or pasted into terminal `tab`, or what its mouse
+    /// reports: the bytes its shell reads.
+    Typed { tab: u64, bytes: Vec<u8> },
+    /// Terminal `tab`'s view holds this many cells now.
+    Sized {
+        tab: u64,
+        size: crate::backend::terminal::Size,
+    },
+    /// The terminal on screen has the keyboard now, or no longer.
+    Keys(bool),
+    /// How a terminal reaches the open folder's host is known
+    /// (`server::terminal_shell`): it is started.
+    Remote {
+        stamp: Stamp,
+        program: String,
+        args: Vec<String>,
+    },
+}
+
+impl TerminalMsg {
+    /// Where the message comes from, for `dispatch`'s ownership check.
+    pub fn origin(&self) -> Option<Origin<'_>> {
+        match self {
+            TerminalMsg::Told { stamp, .. } | TerminalMsg::Remote { stamp, .. } => {
+                Some(Origin::Stamped(stamp))
+            }
+            TerminalMsg::New
+            | TerminalMsg::Show(_)
+            | TerminalMsg::Close(_)
+            | TerminalMsg::Typed { .. }
+            | TerminalMsg::Sized { .. }
+            | TerminalMsg::Keys(_) => None,
         }
     }
 }

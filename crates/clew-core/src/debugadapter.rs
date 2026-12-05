@@ -351,9 +351,15 @@ pub fn resolve(
             Ok(Resolution::Ready(dart_spec(command, program, args, cwd)))
         }
         "go" => {
-            let command = store::find_on_path_unresolved("dlv").ok_or(
-                "dlv not found — run: go install github.com/go-delve/delve/cmd/dlv@latest",
-            )?;
+            // Without Go itself, the way to delve (`go install`) is no way.
+            let command = store::find_on_path_unresolved("dlv").ok_or_else(|| {
+                match store::find_on_path_unresolved("go") {
+                    Some(_) => {
+                        "dlv not found — run: go install github.com/go-delve/delve/cmd/dlv@latest"
+                    }
+                    None => "go not found — install Go",
+                }
+            })?;
             let tags = choices.go.as_ref().and_then(langenv::go_tags_flag);
             Ok(Resolution::Ready(go_spec(
                 command,
@@ -388,8 +394,25 @@ pub fn resolve(
                         }
                         false => crate::jsrun::NodeLoader::Plain,
                     };
+                    // Its types stripped by a Node that can, asked as that
+                    // Node needs — or said why not, before the debugger is
+                    // fetched for a program it could not start.
+                    let strip = match loader {
+                        crate::jsrun::NodeLoader::StripTypes => {
+                            Some(crate::jsrun::strip_types_args(
+                                &node,
+                                root,
+                                &script,
+                                crate::jsrun::Then::Debug,
+                            )?)
+                        }
+                        _ => None,
+                    };
                     let mut resolution = node_with(node, program, args, cwd);
                     if let Resolution::Ready(spec) = &mut resolution {
+                        if let Some(strip) = strip {
+                            spec.launch["runtimeArgs"] = json!(strip);
+                        }
                         if let crate::jsrun::NodeLoader::Tsx(tsx) = loader {
                             // tsx starts Node with its loader, js-debug
                             // attaching to it, as VS Code's guide sets it up.
@@ -420,8 +443,12 @@ pub fn resolve(
                 .filter(|rdbg| rdbg.is_absolute() && rdbg.is_file());
             let command = match beside_chosen {
                 Some(rdbg) => rdbg,
-                None => store::find_on_path_unresolved("rdbg")
-                    .ok_or("rdbg not found — install Ruby's debugger: gem install debug")?,
+                None => store::find_on_path_unresolved("rdbg").ok_or_else(|| {
+                    match store::find_on_path_unresolved("ruby") {
+                        Some(_) => "rdbg not found — install Ruby's debugger: gem install debug",
+                        None => "ruby not found — install Ruby",
+                    }
+                })?,
             };
             Ok(Resolution::Ready(ruby_spec(command, program, args, cwd)))
         }
@@ -536,6 +563,46 @@ pub fn resolve(
         }
         other => Err(format!("no debug adapter for {other}")),
     }
+}
+
+/// What a plain Run of `program` comes to where `lang`'s debugger is not to
+/// be had ([`resolve`] said so): its language's own tool running it, as a
+/// terminal would — `go run`, with the build tags chosen for the project;
+/// `ruby`, the one chosen for it or the PATH's. A Go program nobody asked to
+/// debug was refused for want of delve ("dlv not found — run: go install
+/// …"), a Ruby one for want of the debug gem. `None` where that tool is not
+/// here either, and for a language whose programs only its adapter starts.
+/// Blocking, as [`resolve`] is.
+pub fn run_alone(
+    lang: &str,
+    program: &str,
+    args: &[String],
+    choices: &clew_protocol::LanguageChoices,
+) -> Option<(PathBuf, Vec<String>)> {
+    let (tool, mut words) = match lang {
+        "go" => {
+            let mut words = vec!["run".to_string()];
+            words.extend(choices.go.as_ref().and_then(langenv::go_tags_flag));
+            // A folder of the project's is a package by its path, not by
+            // its name (`go run cmd/shop` looks for a module of that name).
+            let relative = Path::new(program).is_relative() && !program.starts_with('.');
+            words.push(match relative {
+                true => format!("./{program}"),
+                false => program.to_string(),
+            });
+            (store::find_on_path_unresolved("go")?, words)
+        }
+        "ruby" => {
+            let beside_chosen = chosen_sdk(choices, "ruby")
+                .and_then(|chosen| Path::new(chosen.trim()).parent().map(|d| d.join("ruby")))
+                .filter(|ruby| ruby.is_absolute() && ruby.is_file());
+            let ruby = beside_chosen.or_else(|| store::find_on_path_unresolved("ruby"))?;
+            (ruby, vec![program.to_string()])
+        }
+        _ => return None,
+    };
+    words.extend(args.iter().cloned());
+    Some((tool, words))
 }
 
 /// Most bytes of a script read for its inline metadata.
@@ -4477,6 +4544,74 @@ mod tests {
         );
     }
 
+    /// A plain Run where the debugger is not to be had is the language's
+    /// own tool running the program: `go run`, with the build tags chosen
+    /// for the project and a folder of the project's by its path; `ruby`,
+    /// the chosen one's or the PATH's. Nothing where that tool is missing
+    /// too, nor for a language whose programs only its adapter starts.
+    #[test]
+    #[cfg(unix)]
+    fn a_plain_run_is_the_languages_own_tool() {
+        let dir = TempDir::new("debug-run-alone");
+        let bin = dir.join("bin");
+        let go = script(&bin.join("go"), "#!/bin/sh\n");
+        let ruby = script(&bin.join("ruby"), "#!/bin/sh\n");
+        let chosen_bin = dir.join("rubies/3.3.0/bin");
+        script(&chosen_bin.join("ruby-lsp"), "#!/bin/sh\n");
+        let chosen_ruby = script(&chosen_bin.join("ruby"), "#!/bin/sh\n");
+        let _env = EnvVars::new().set("PATH", bin.as_os_str());
+        let none = clew_protocol::LanguageChoices::default();
+        let words = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+
+        assert_eq!(
+            run_alone("go", "cmd/shop", &["a".into()], &none),
+            Some((go.clone(), words(&["run", "./cmd/shop", "a"])))
+        );
+        assert_eq!(
+            run_alone("go", ".", &[], &none),
+            Some((go.clone(), words(&["run", "."])))
+        );
+        let tagged = clew_protocol::LanguageChoices {
+            go: Some(clew_protocol::GoChoices {
+                tags: vec!["e2e".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            run_alone("go", "/p/main.go", &[], &tagged),
+            Some((go, words(&["run", "-tags=e2e", "/p/main.go"])))
+        );
+
+        assert_eq!(
+            run_alone("ruby", "app.rb", &["a".into()], &none),
+            Some((ruby, words(&["app.rb", "a"])))
+        );
+        let chosen = clew_protocol::LanguageChoices {
+            servers: Some(
+                [(
+                    "ruby".to_string(),
+                    clew_protocol::ServerChoice {
+                        command: chosen_bin.join("ruby-lsp").to_string_lossy().into_owned(),
+                        args: None,
+                    },
+                )]
+                .into(),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            run_alone("ruby", "app.rb", &[], &chosen),
+            Some((chosen_ruby, words(&["app.rb"]))),
+            "the chosen Ruby's own"
+        );
+
+        assert_eq!(run_alone("python", "main.py", &[], &none), None);
+        let _none = EnvVars::new().set("PATH", dir.join("empty").as_os_str());
+        assert_eq!(run_alone("go", ".", &[], &none), None);
+        assert_eq!(run_alone("ruby", "app.rb", &[], &none), None);
+    }
+
     /// A Ruby program runs under `rdbg`, which serves DAP on a port it picks
     /// and names on stderr: the `rdbg` beside the Ruby LSP the user chose,
     /// else the PATH's. A C# assembly is debugged by netcoredbg over stdio.
@@ -4490,6 +4625,11 @@ mod tests {
         let chosen_bin = dir.join("rubies/3.3.0/bin");
         script(&chosen_bin.join("ruby-lsp"), "#!/bin/sh\n");
         let beside = script(&chosen_bin.join("rdbg"), "#!/bin/sh\n");
+        // Written before the PATH is changed, as every script here is: one
+        // is run once as it is written, and for that long every other
+        // test's own scripts would find no `sleep` and no `grep`.
+        let ruby_alone = dir.join("ruby-alone");
+        script(&ruby_alone.join("ruby"), "#!/bin/sh\n");
         let _env = EnvVars::new().set("PATH", path_bin.as_os_str());
         let ruby_lsp = |command: &Path| clew_protocol::LanguageChoices {
             servers: Some(
@@ -4551,10 +4691,17 @@ mod tests {
             resolve_stdio("csharp", "App.dll", &[], &dir, &Default::default(), None).unwrap();
         assert_eq!(remote.args, ["--interpreter=vscode"]);
 
-        let _none = EnvVars::new().set("PATH", dir.join("empty").as_os_str());
+        // A Ruby with no debug gem is told how to get it; with no Ruby at
+        // all, Ruby is what is missing ("gem install debug" was said to a
+        // machine with no gem to run).
+        let _ruby = EnvVars::new().set("PATH", ruby_alone.as_os_str());
         let err =
             resolve("ruby", "app.rb", &[], &dir, &dir, &Default::default(), None).unwrap_err();
         assert!(err.contains("gem install debug"), "{err}");
+        let _none = EnvVars::new().set("PATH", dir.join("empty").as_os_str());
+        let err =
+            resolve("ruby", "app.rb", &[], &dir, &dir, &Default::default(), None).unwrap_err();
+        assert_eq!(err, "ruby not found — install Ruby");
         let err = resolve(
             "csharp",
             "App.dll",

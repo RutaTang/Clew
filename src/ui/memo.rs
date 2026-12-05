@@ -107,6 +107,12 @@ pub struct ViewMemo {
     /// The project glossary, keyed on the docs generation and the explain
     /// cache sequence it was built from (`App::glossary`).
     pub(crate) glossary: Memo<(u64, u64), crate::app::glossary::Glossary>,
+    /// What the Glossary page's search finds, best first
+    /// (`Glossary::found`). Keyed as `glossary` is, and by the query.
+    pub(crate) glossary_found: Memo<(u64, u64, String), Vec<usize>>,
+    /// The Glossary page's list as it is set at one width
+    /// (`ui::glossary`). Keyed as `glossary_found` is, and by the width.
+    pub(crate) glossary_list: Memo<(u64, u64, String, u32), super::glossary::GlossaryList>,
     /// The open Rust file's `impl` blocks, which head its outline's items
     /// (`App::outline_groups`), keyed by the file and the very text they
     /// were read from — held, so a new text is never taken for it.

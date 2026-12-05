@@ -4,5 +4,6 @@ pub mod connect;
 pub mod langenv;
 pub mod server;
 pub mod sources;
+pub mod terminal;
 pub mod updater;
 pub mod watch;

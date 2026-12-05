@@ -10,7 +10,7 @@ use clew_core::weakspots::{Reason, Risk};
 
 use crate::WeakMsg;
 
-use super::docs_stats::{PAGE_ROW_INSET, on_page_edge, page_with_rows};
+use super::docs_stats::{PAGE_MARGIN, PAGE_ROW_INSET, on_page_edge, page_frame, page_scroll};
 
 /// A reason, in the reader's words: `212 lines`, `5 levels of nesting`,
 /// `3 unwraps`, `changed in 24 commits`.
@@ -119,13 +119,13 @@ pub(crate) fn weak_home(app: &App) -> Element<'_, Message> {
             // edge, it would be a part, a gap kept under the header.
             (None, false) => space().height(0).into(),
         };
-        return page_with_rows(column![on_page_edge(header), body].spacing(14));
+        return page_frame(column![on_page_edge(header), body].spacing(14));
     };
     if spots.is_empty() {
         // An empty result as every view's is: its sign and its title,
         // centred — a dim sentence at the page's top read as a page still
         // loading.
-        return page_with_rows(
+        return page_frame(
             column![
                 on_page_edge(header),
                 on_page_edge(super::sidebar::empty_state(
@@ -216,14 +216,19 @@ pub(crate) fn weak_home(app: &App) -> Element<'_, Message> {
         )
     };
     let count = text(count).size(ts::SMALL).color(theme::dim());
-    page_with_rows(
+    page_frame(
         column![
             on_page_edge(header),
             on_page_edge(count),
-            scrollable(Column::with_children(rows).spacing(2).width(Fill))
-                .direction(thin_scroll())
-                .style(theme::overlay_scrollbar)
-                .height(Fill),
+            // Each row to the page's right edge, its Ask why ending
+            // under the ×; the bar past them, at the page's own edge: in
+            // line with the rows' ends, it was drawn over the button.
+            page_scroll(
+                container(Column::with_children(rows).spacing(2).width(Fill)).padding(Padding {
+                    right: PAGE_MARGIN,
+                    ..Padding::ZERO
+                }),
+            ),
         ]
         .spacing(12),
     )

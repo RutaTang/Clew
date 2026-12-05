@@ -3896,22 +3896,21 @@ fn finder_rows_stay_aligned_with_their_results() {
     );
 }
 
-/// An overview not written yet says so as every empty page does, with the
-/// way to write it: the page under its header was blank.
+/// An overview not written yet says so as every empty page does — the
+/// page under its header was blank — with no button under that: the icon
+/// at the header's right writes it.
 #[test]
-fn an_overview_not_written_says_so_and_writes_it() {
+fn an_overview_not_written_says_so() {
     let mut app = overview_app();
     app.proj.overview.content = None;
     let mut sim = sim_of(&app);
     assert!(shows(&mut sim, "No Overview Yet"));
-    drop(sim);
-    let sent = click(sim_of(&app), "Generate overview");
     assert!(
-        sent.iter()
-            .any(|m| matches!(m, Message::Overview(crate::OverviewMsg::Generate))),
-        "{sent:?}"
+        !shows(&mut sim, "Generate overview"),
+        "a second way to write it, under the header's"
     );
-    // Being written: that, not the button.
+    drop(sim);
+    // Being written: that.
     app.proj.overview.generating = true;
     let mut sim = sim_of(&app);
     assert!(shows(&mut sim, "Generating Overview…"));
@@ -4200,13 +4199,13 @@ fn the_chrome_geometry_matches_what_is_drawn() {
             matches!(m, Message::Weak(crate::WeakMsg::Show))
         }),
         (StripTool::Run, |m| {
-            matches!(m, Message::Debug(DebugMsg::Run))
+            matches!(m, Message::Debug(DebugMsg::Choose { debug: false }))
         }),
         (StripTool::FakeRun, |m| {
             matches!(m, Message::Fake(crate::FakeMsg::AtCaret { debug: false }))
         }),
         (StripTool::Debug, |m| {
-            matches!(m, Message::Debug(DebugMsg::Start))
+            matches!(m, Message::Debug(DebugMsg::Choose { debug: true }))
         }),
         (StripTool::FakeDebug, |m| {
             matches!(m, Message::Fake(crate::FakeMsg::AtCaret { debug: true }))
@@ -4282,10 +4281,6 @@ fn the_chrome_geometry_matches_what_is_drawn() {
                         [Message::Tutorial(crate::TutorialMsg::Start)]
                     )
                 }
-                super::ToolsRow::Glossary => matches!(
-                    sent.as_slice(),
-                    [Message::Glossary(crate::GlossaryMsg::Open)]
-                ),
                 // The rest: something, and only one thing, is pressed.
                 _ => sent.len() <= 1,
             };
@@ -4314,8 +4309,8 @@ fn the_chrome_geometry_matches_what_is_drawn() {
     app.window_height = TOOLS_IN_MENU_H;
     assert!(!super::tools_on_strip(&app));
     for (row, label) in [
-        (super::ToolsRow::ExplainAll, "Explain All…"),
-        (super::ToolsRow::SetUp, "Set Up Project…"),
+        (super::ToolsRow::ExplainAll, "Explain All"),
+        (super::ToolsRow::SetUp, "Set Up Project"),
         (super::ToolsRow::Tutorial, "Tutorial"),
     ] {
         let rect = super::tools_menu_rows_rect(&app, row.index(), 1);
@@ -4697,7 +4692,7 @@ type Sim<'a> = iced_test::Simulator<'a, Message, iced::Theme, iced::Renderer>;
 /// The whole window, at the app's test size.
 /// A window short enough that the ⋯ menu's tools are in its menu, not laid
 /// on the strip ([`super::tools_on_strip`]): there is a ⋯ to open it from.
-const TOOLS_IN_MENU_H: f32 = 520.0;
+const TOOLS_IN_MENU_H: f32 = 552.0;
 
 /// `app`'s ⋯ menu open — in a window short enough to have one.
 fn open_tools_menu(app: &mut App) {
@@ -5385,6 +5380,160 @@ fn a_run_tab_holds_its_close_button() {
     assert!(text_at(&mut sim, |t| t == "Debug main.py (ended)", 0).is_some());
 }
 
+/// The panel under the code is shown and put away from the status bar's
+/// right end, where it stays as the panel comes and goes, saying which it
+/// will do where the pointer rests: the panel came back only by running
+/// something again. The strip has no such tool. With no folder open it is
+/// there, faded, and says why; the panel up all the same, it puts it away,
+/// and the four ways to run in the empty panel are faded as on the strip.
+#[test]
+fn the_status_bar_shows_and_hides_the_panel_under_the_code() {
+    use crate::ui::StripTool;
+    let mut app = reader_app();
+    app.show_bottom = false;
+    let rect = |app: &App| super::statusbar::panel_toggle_rect(app);
+    let at = rect(&app).center();
+    assert!(
+        at.y > WINDOW.height - super::STATUSBAR_H,
+        "in the status bar"
+    );
+    // The bar's last word, after what it says of the file: under the
+    // panel's own ×, clear of the tool strip's column.
+    let built =
+        text_at(&mut sim_of(&app), |t| t.starts_with("Built for"), 0).expect("the platform picker");
+    assert!(at.x > built.x + built.width, "after it: {at:?} {built:?}");
+    let strip = super::strip_tool_center(&app, StripTool::Settings).x;
+    assert!(
+        at.x < strip - super::ICON_BTN,
+        "clear of the strip's column"
+    );
+    app.show_bottom = true;
+    let close = Point::new(
+        at.x,
+        WINDOW.height - super::STATUSBAR_H - app.bottom_shown_height()
+            + 2.0
+            + super::chrome::CLOSE_SIDE / 2.0,
+    );
+    assert!(
+        press_at(&app, close)
+            .iter()
+            .any(|m| matches!(m, Message::Window(WindowMsg::CollapseBottom))),
+        "the panel's × is over it"
+    );
+    app.show_bottom = false;
+    // What the bubble over it says, the pointer resting on it.
+    let says = |app: &App, said: &str| {
+        super::tip::warm_now();
+        let mut sim = sim_of(app);
+        sim.point_at(at);
+        let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: at,
+        })]);
+        shows(&mut sim, said)
+    };
+    assert!(says(&app, "Show the bottom panel"));
+    let sent = press_at(&app, at);
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Message::Window(WindowMsg::ShowDebugPanel)]
+        ),
+        "{sent:?}"
+    );
+    for message in sent {
+        let _ = app.update(message);
+    }
+    assert!(app.show_bottom);
+    assert!(shows(&mut sim_of(&app), "Nothing Is Running"));
+    assert_eq!(rect(&app).center(), at, "where it was pressed");
+    assert!(says(&app, "Hide the bottom panel"));
+    let sent = press_at(&app, at);
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Message::Window(WindowMsg::CollapseBottom)]
+        ),
+        "{sent:?}"
+    );
+    for message in sent {
+        let _ = app.update(message);
+    }
+    assert!(!app.show_bottom);
+    assert!(!shows(&mut sim_of(&app), "Nothing Is Running"));
+    // What the bar says before it does not move it.
+    app.proj.panes[0].as_mut().unwrap().caret = Some((120, 7));
+    assert_eq!(rect(&app).center(), at);
+    assert!(
+        press_at(&app, at)
+            .iter()
+            .any(|m| matches!(m, Message::Window(WindowMsg::ShowDebugPanel))),
+        "still under the pointer"
+    );
+
+    // No folder open: nothing to run, nothing run to read.
+    let mut none = blank_app();
+    none.window_width = WINDOW.width;
+    none.window_height = WINDOW.height;
+    assert!(!super::statusbar::panel_toggle_able(&none));
+    assert!(press_at(&none, at).is_empty(), "pressed with no folder");
+    assert!(says(&none, "Open a folder first"));
+    // The panel up all the same: it can be put away.
+    none.show_bottom = true;
+    assert!(super::statusbar::panel_toggle_able(&none));
+    assert!(
+        press_at(&none, at)
+            .iter()
+            .any(|m| matches!(m, Message::Window(WindowMsg::CollapseBottom)))
+    );
+    assert!(!super::strip_tool_able(&none, StripTool::Run));
+    assert!(shows(&mut sim_of(&none), "Nothing Is Running"));
+    // The ways to run are there and do nothing; each says why.
+    for way in ["Run", "Fake Run", "Debug", "Fake Debug"] {
+        assert!(click(sim_of(&none), way).is_empty(), "{way} pressed");
+        let mut sim = sim_of(&none);
+        let on = text_at(&mut sim, |t| t == way, 0).expect(way).center();
+        super::tip::warm_now();
+        let mut sim = sim_of(&none);
+        sim.point_at(on);
+        let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: on,
+        })]);
+        assert!(shows(&mut sim, "Open a folder first"), "{way} says why");
+    }
+    // A folder open and nothing a fake run could run: its two ways faded,
+    // Run and Debug ready.
+    app.show_bottom = true;
+    assert!(click(sim_of(&app), "Fake Run").is_empty());
+    assert!(click(sim_of(&app), "Fake Debug").is_empty());
+    assert!(
+        click(sim_of(&app), "Run")
+            .iter()
+            .any(|m| matches!(m, Message::Debug(DebugMsg::Run)))
+    );
+    // With a function under the cursor, all four are.
+    let viewer = app.proj.panes[0].as_mut().unwrap();
+    viewer.symbols = vec![crate::outline::Symbol {
+        name: "line_3".into(),
+        kind: "function".into(),
+        line: 4,
+        end_line: 4,
+    }];
+    viewer.caret = Some((3, 2));
+    for tool in [
+        StripTool::Run,
+        StripTool::FakeRun,
+        StripTool::Debug,
+        StripTool::FakeDebug,
+    ] {
+        assert!(super::strip_tool_able(&app, tool), "{tool:?}");
+    }
+    assert!(
+        click(sim_of(&app), "Fake Run")
+            .iter()
+            .any(|m| matches!(m, Message::Fake(crate::FakeMsg::AtCaret { debug: false })))
+    );
+}
+
 /// The bottom panel has a tab for each run, named by what it runs — the
 /// second of two Debugs of one program numbered — each pressed to show it
 /// and closed by its ×; with none, it offers the four ways to run.
@@ -5393,7 +5542,7 @@ fn the_panel_has_a_tab_for_each_run() {
     use crate::app::state::RunTab;
     let mut app = reader_app();
     app.show_bottom = true;
-    assert!(shows(&mut sim_of(&app), "Nothing is running"));
+    assert!(shows(&mut sim_of(&app), "Nothing Is Running"));
     let sent = click(sim_of(&app), "Debug");
     assert!(
         sent.iter()
@@ -5713,11 +5862,12 @@ fn an_empty_condition_says_it_sets_a_plain_breakpoint() {
     assert_eq!(at("i == 3"), (false, true));
 }
 
-/// M9: Fake Run and Fake Debug, dimmed with no file open, say why where
-/// the pointer rests — named only, clicked, they did nothing and said
-/// nothing; only the shortcut explained.
+/// Fake Run and Fake Debug, faded while the cursor is in nothing they
+/// could run, are named only where the pointer rests: the sentence on
+/// where to put the cursor is gone. With no file open they say what the
+/// tools beside them say.
 #[test]
-fn a_dimmed_fake_run_says_why_where_the_pointer_rests() {
+fn a_faded_fake_run_is_named_only_where_the_pointer_rests() {
     use crate::ui::StripTool;
     let mut app = reader_app();
     app.proj.panes[0].as_mut().unwrap().symbols = vec![crate::outline::Symbol {
@@ -5726,41 +5876,63 @@ fn a_dimmed_fake_run_says_why_where_the_pointer_rests() {
         line: 4,
         end_line: 4,
     }];
-    let why = "Open a file and put the cursor in a function, class or struct to fake-run it";
-    let off = "Put the cursor in a function, class or struct to fake-run it";
-    let hovered = |app: &App, why: &str| {
-        let at = super::strip_tool_center(app, StripTool::FakeRun);
+    let cursor = |of: &str| format!("Put the cursor in a function, class or struct to {of} it");
+    // What the bubble over a tool of the strip says: its name, and
+    // whether each of `said` is in it.
+    let hovered = |app: &App, tool: StripTool, name: &str, said: [&str; 2]| {
+        let at = super::strip_tool_center(app, tool);
         super::tip::warm_now();
         let mut sim = sim_of(app);
         sim.point_at(at);
         let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
             position: at,
         })]);
-        (shows(&mut sim, "Fake Run"), shows(&mut sim, why))
+        (
+            shows(&mut sim, name),
+            said.map(|said| shows(&mut sim, said)),
+        )
     };
-    assert_eq!(
-        hovered(&app, off),
-        (true, false),
-        "a function in view: named only"
-    );
+    let run = cursor("fake-run");
+    let debug = cursor("fake-debug");
     assert!(super::strip_tool_able(&app, StripTool::FakeRun));
-    // M18: the cursor off any function — it looked ready, and pressed,
-    // only then said to put the cursor in one.
+    // M18: the cursor off any function — faded, where it looked ready.
     app.proj.panes[0].as_mut().unwrap().caret = Some((9, 0));
-    assert!(!super::strip_tool_able(&app, StripTool::FakeRun));
-    assert!(!super::strip_tool_able(&app, StripTool::FakeDebug));
-    assert_eq!(
-        hovered(&app, off),
-        (true, true),
-        "the cursor off a function: and why"
-    );
+    for (tool, name, cursor) in [
+        (StripTool::FakeRun, "Fake Run", &run),
+        (StripTool::FakeDebug, "Fake Debug", &debug),
+    ] {
+        assert!(!super::strip_tool_able(&app, tool));
+        assert_eq!(super::strip_tool_why(&app, tool), None);
+        assert_eq!(
+            hovered(&app, tool, name, [cursor, "Open a file first"]),
+            (true, [false, false]),
+            "the cursor off a function: named only"
+        );
+    }
     app.proj.panes[0].as_mut().unwrap().caret = Some((3, 2));
     assert!(super::strip_tool_able(&app, StripTool::FakeRun), "in one");
     for pane in app.proj.panes.iter_mut() {
         *pane = None;
     }
     assert!(app.active_viewer().is_none(), "precondition");
-    assert_eq!(hovered(&app, why), (true, true), "no file open: and why");
+    assert_eq!(
+        hovered(
+            &app,
+            StripTool::FakeRun,
+            "Fake Run",
+            [&run, "Open a file first"]
+        ),
+        (true, [false, true]),
+        "no file open: as a menu's rows that need one say"
+    );
+    let blank = blank_app();
+    for tool in [StripTool::FakeRun, StripTool::FakeDebug, StripTool::Run] {
+        assert_eq!(
+            super::strip_tool_why(&blank, tool),
+            Some("Open a folder first"),
+            "no folder open: as the tools beside it"
+        );
+    }
 }
 
 /// M4: the code menu says "Edit Condition…" on a line whose breakpoint has
@@ -5809,6 +5981,16 @@ fn a_breakpoints_condition_dialog_edits_and_removes_it() {
     menu(&mut app);
     assert!(shows(&mut sim_of(&app), "Edit Condition…"));
     let _ = app.update(Message::Debug(DebugMsg::ConditionalBreakpointFromMenu));
+    // At the left of its foot, apart from Cancel and Set.
+    let mut sim = sim_of(&app);
+    let remove = text_at(&mut sim, |t| t == "Remove breakpoint", 0).expect("its Remove");
+    let cancel = text_at(&mut sim, |t| t == "Cancel", 0).expect("Cancel");
+    assert!(remove.x + remove.width < cancel.x, "left of Cancel");
+    assert!(
+        (remove.center().y - cancel.center().y).abs() < 2.0,
+        "on its row"
+    );
+    drop(sim);
     let sent = click(sim_of(&app), "Remove breakpoint");
     assert!(
         sent.iter()
@@ -5835,7 +6017,10 @@ fn a_breakpoints_condition_dialog_edits_and_removes_it() {
 #[test]
 fn the_app_menu_draws_off_what_needs_a_project_or_a_file() {
     use crate::keymap::Action;
-    let app = blank_app();
+    // The menu whole: in a window tall enough for every row of it, however
+    // many it comes to hold.
+    let mut app = blank_app();
+    app.window_height = 3000.0;
     assert!(app.proj.project.is_none(), "precondition");
     for action in [
         Action::StartDebug,
@@ -5851,7 +6036,7 @@ fn the_app_menu_draws_off_what_needs_a_project_or_a_file() {
     for action in [Action::ZoomIn, Action::CommandPalette, Action::Tutorial] {
         assert!(super::menu_action_able(&app, action), "{action:?}");
     }
-    let sent = click(sim_elem(super::app_menu(&app)), "Debug");
+    let sent = click(sim_tall(super::app_menu(&app)), "Debug");
     assert!(sent.is_empty(), "{sent:?}");
     // M3: the strip's (and the ⋯ menu's) Explain All with it — it stood
     // lit, and pressed, did nothing.
@@ -5871,7 +6056,7 @@ fn the_app_menu_draws_off_what_needs_a_project_or_a_file() {
     );
     let rested_on = |menu: Element<'_, Message>, row: &str, why: &str| {
         super::tip::warm_now();
-        let mut sim = sim_elem(menu);
+        let mut sim = sim_tall(menu);
         let at = text_at(&mut sim, |t| t == row, 0)
             .expect("the row")
             .center();
@@ -5887,6 +6072,7 @@ fn the_app_menu_draws_off_what_needs_a_project_or_a_file() {
         "Open a folder first"
     ));
     let mut app = reader_app();
+    app.window_height = 3000.0;
     for action in [
         Action::StartDebug,
         Action::FindInFile,
@@ -5895,8 +6081,8 @@ fn the_app_menu_draws_off_what_needs_a_project_or_a_file() {
         assert!(super::menu_action_able(&app, action), "{action:?}");
         assert_eq!(super::menu_action_why(&app, action), None);
     }
-    // The cursor off any function: Fake Run greyed in both menus, saying
-    // what it waits for — the strip alone said it.
+    // The cursor off any function: Fake Run greyed in both menus, and
+    // named only, as on the strip.
     app.proj.panes[0].as_mut().unwrap().symbols = vec![crate::outline::Symbol {
         name: "line_3".into(),
         kind: "function".into(),
@@ -5905,12 +6091,24 @@ fn the_app_menu_draws_off_what_needs_a_project_or_a_file() {
     }];
     app.proj.panes[0].as_mut().unwrap().caret = Some((9, 0));
     let why = "Put the cursor in a function, class or struct to fake-run it";
-    assert_eq!(super::menu_action_why(&app, Action::FakeRun), Some(why));
-    assert!(rested_on(super::app_menu(&app), "Fake Run", why));
-    assert!(rested_on(super::run_menu(&app), "Fake Run", why));
-    // In a function: no words, in either.
-    app.proj.panes[0].as_mut().unwrap().caret = Some((3, 2));
+    for action in [Action::FakeRun, Action::FakeDebug] {
+        assert!(!super::menu_action_able(&app, action), "{action:?}");
+        assert_eq!(super::menu_action_why(&app, action), None);
+    }
+    assert!(!rested_on(super::app_menu(&app), "Fake Run", why));
     assert!(!rested_on(super::run_menu(&app), "Fake Run", why));
+    // No file open: what the rows that need one say.
+    for pane in app.proj.panes.iter_mut() {
+        *pane = None;
+    }
+    assert_eq!(
+        super::menu_action_why(&app, Action::FakeRun),
+        super::menu_action_why(&app, Action::FindInFile)
+    );
+    assert_eq!(
+        super::menu_action_why(&app, Action::FakeRun),
+        Some("Open a file first")
+    );
 }
 
 /// In a window too short for the four ways to run, they fold into the bug,
@@ -5922,9 +6120,11 @@ fn the_app_menu_draws_off_what_needs_a_project_or_a_file() {
 fn in_a_short_window_the_bug_opens_a_menu_of_the_four_runs() {
     use crate::keymap::Action;
     use crate::ui::StripTool;
+    // Too short for the four on the strip, tall enough for their menu to
+    // hang from the bug.
     let short = Size {
         width: 1280.0,
-        height: 540.0,
+        height: 580.0,
     };
     let mut app = reader_app();
     // A function in view, for the fake runs to work out.
@@ -5969,7 +6169,7 @@ fn in_a_short_window_the_bug_opens_a_menu_of_the_four_runs() {
     let sent = click(sim_sized(&app, short), "Run");
     assert!(
         sent.iter()
-            .any(|m| matches!(m, Message::Debug(DebugMsg::Run))),
+            .any(|m| matches!(m, Message::Debug(DebugMsg::Choose { debug: false }))),
         "{sent:?}"
     );
     for m in sent {
@@ -6054,7 +6254,7 @@ fn the_four_ways_to_run_are_buttons_on_the_strip() {
 
 /// Every tool on the strip — and every row of the ⋯ menu, laid on the strip
 /// where there is room, and of the Run menu — has a shortcut, and its tip
-/// says it: Overview, Stats and the menu's Glossary, Set Up Project… and
+/// says it: Overview, Stats and the menu's Glossary, Set Up Project and
 /// Tutorial had none. The ⋯ and the bug, menus, are the ones without. No
 /// two share a chord, and none is one the menu bar keeps.
 #[test]
@@ -6102,7 +6302,7 @@ fn every_tool_on_the_strip_has_a_shortcut() {
 }
 
 /// The tour goes over the strip once, from its top down — the overview,
-/// the graphs, running, the glossary in the ⋯ menu, Ask at its foot — and
+/// the glossary, the graphs, running, Ask at its foot — and
 /// the sidebar in at most two runs: it pointed at the strip, went to the
 /// sidebar and the code, and came back to the strip, and again.
 #[test]
@@ -6125,7 +6325,6 @@ fn the_tour_goes_down_the_strip_once_and_round_the_window_in_order() {
             let at = match s.anchor {
                 Anchor::Strip(t) => pos(t),
                 Anchor::RunTools => pos(StripTool::Run),
-                Anchor::ToolbarMenu { .. } => pos(StripTool::More),
                 Anchor::AskCorner => super::STRIP_TOP.len(),
                 _ => return None,
             };
@@ -6180,6 +6379,7 @@ fn the_tutorial_points_at_each_tool_and_leaves_no_field_holding_its_keys() {
         let reads = matches!(
             tool,
             StripTool::Overview
+                | StripTool::Glossary
                 | StripTool::ProjectMaps
                 | StripTool::CallGraph
                 | StripTool::TypeMap
@@ -7070,8 +7270,9 @@ fn a_held_open_says_why_it_waits() {
 }
 
 /// The setup sheet says, in a line each, where clew keeps its data, what
-/// its servers take and what explaining costs; its ticks and buttons send
-/// what they say.
+/// its servers take and what explaining costs — and no more than that: not
+/// where the figures come from, nor what else explaining builds. Its ticks
+/// and buttons send what they say.
 #[test]
 fn the_setup_sheet_says_what_each_choice_takes() {
     use crate::app::setup::{Census, Fetch, ProjectSetup, SetupMode, SetupServer};
@@ -7095,6 +7296,7 @@ fn the_setup_sheet_says_what_each_choice_takes() {
             }],
             calls: Some(3617),
             left: None,
+            nodes: 0,
         }),
     });
     fn sheet<'a>(
@@ -7111,19 +7313,20 @@ fn the_setup_sheet_says_what_each_choice_takes() {
         "Language servers",
         "rust-analyzer: download, builds the project (runs its code)",
         "Explain the project",
-        "Also builds the semantic index.",
         "Open without setup",
     ] {
         assert!(shows(&mut sim, said), "{said:?}");
     }
+    assert!(!shows(&mut sim, "semantic index"), "the app on itself");
     // The data folder by its name, in the folder the sheet is named for:
     // its whole path, which wrapped mid-name, only where the pointer asks.
     assert!(!shows(&mut sim, "/nonexistent/iced/.clew"));
-    // And what those calls are likely to cost, with their count, in one
-    // sentence of one weight.
-    let estimate = app.explain_estimate(3617).expect("an estimate");
-    let said = estimate.said(3617);
-    assert!(said.starts_with("About 3,600 AI calls using "), "{said:?}");
+    // And what those calls are likely to cost, with their count: three
+    // figures on one line.
+    let estimate = app.explain_estimate(3617, 0).expect("an estimate");
+    let said = estimate.figures(3618);
+    assert!(said.starts_with("About 3,600 AI calls, "), "{said:?}");
+    assert!(!said.ends_with('.'), "figures, not a sentence: {said:?}");
     assert!(shows(&mut sim, &said), "{said:?}");
     assert!(matches!(
         click(sim_elem(sheet(&app, &root)), "Language servers").as_slice(),
@@ -7145,17 +7348,18 @@ fn the_setup_sheet_says_what_each_choice_takes() {
     assert!(shows(&mut sim, "Explain iced?"));
     assert!(!shows(&mut sim, "Language servers"));
     // Asking first: the calls, their tokens and their money as three
-    // figures of one weight, and where they come from.
+    // figures of one weight, each over its name — and nothing under them.
     for said in [
         "3,600".to_string(),
-        "AI calls".to_string(),
+        "AI Calls".to_string(),
         crate::app::usage::tokens(estimate.tokens),
         "Tokens".to_string(),
-        "Estimated cost".to_string(),
-        estimate.basis(),
-        "Also builds the semantic index.".to_string(),
+        "Estimated Cost".to_string(),
     ] {
         assert!(shows(&mut sim, &said), "{said:?}");
+    }
+    for gone in ["Estimated from", "semantic index", "prices"] {
+        assert!(!shows(&mut sim, gone), "{gone:?}");
     }
     assert!(matches!(
         click(sim_elem(sheet(&app, &root)), "Explain").as_slice(),
@@ -7204,6 +7408,7 @@ fn the_setup_sheets_apply_answers_no_question() {
         }],
         calls: Some(40),
         left: None,
+        nodes: 0,
     });
     assert_eq!(apply(&app), [(None, false)]);
     // Explain All on a folder with no code: held, saying so — not that
@@ -7216,6 +7421,7 @@ fn the_setup_sheets_apply_answers_no_question() {
         servers: Vec::new(),
         calls: Some(0),
         left: None,
+        nodes: 0,
     });
     let mut no_code = reader_app();
     no_code.setup = Some(explain);
@@ -7232,11 +7438,159 @@ fn the_setup_sheets_apply_answers_no_question() {
         servers: Vec::new(),
         calls: Some(40),
         left: None,
+        nodes: 0,
     });
     assert_eq!(
         apply(&app),
         [(Some("The language servers are already set up."), false)]
     );
+}
+
+/// Explain All's sheet stands still while a count that runs long is on its
+/// way: its three figures' places are there from the first frame, each
+/// over its label, and the count fills them in — a line saying "Counting…"
+/// stood there, and the figures took its place all at once. Whatever the
+/// count finds, the sheet keeps its size; and with nothing to explain, its
+/// Cancel — nothing to cancel — is Close.
+#[test]
+fn explain_alls_sheet_stands_still_while_it_counts() {
+    use crate::app::setup::{Census, ProjectSetup, SetupMode};
+    let mut app = reader_app();
+    app.llm_available = true;
+    let root = PathBuf::from("/nonexistent/iced");
+    app.setup = Some(ProjectSetup {
+        mode: SetupMode::Explain,
+        root: root.clone(),
+        servers: false,
+        servers_declined: false,
+        explain: true,
+        no_code: false,
+        census: None,
+    });
+    fn sheet<'a>(
+        app: &'a crate::app::state::App,
+        root: &'a std::path::Path,
+    ) -> Element<'a, Message> {
+        super::setup::setup_sheet(app, root, app.setup.as_ref(), true)
+    }
+    let at = |app: &crate::app::state::App, what: &str| {
+        let mut sim = sim_elem(sheet(app, &root));
+        text_at(&mut sim, |t| t == what, 0)
+    };
+    let stands = ["AI Calls", "Tokens", "Estimated Cost", "Cancel", "Explain"];
+    let counting: Vec<_> = stands
+        .iter()
+        .map(|what| at(&app, what).unwrap_or_else(|| panic!("no {what} while it counts")))
+        .collect();
+    let mut sim = sim_elem(sheet(&app, &root));
+    assert!(!shows(&mut sim, "Counting"), "the app on itself");
+    drop(sim);
+    assert!(
+        click(sim_elem(sheet(&app, &root)), "Explain").is_empty(),
+        "Explain waits for the count"
+    );
+
+    // The count in: its figures, where their places stood.
+    let counted = |calls: usize| Census {
+        servers: Vec::new(),
+        calls: Some(calls),
+        left: None,
+        nodes: 0,
+    };
+    app.setup.as_mut().unwrap().census = Some(counted(40));
+    let landed: Vec<_> = stands.iter().map(|what| at(&app, what)).collect();
+    assert_eq!(
+        landed,
+        counting.iter().copied().map(Some).collect::<Vec<_>>(),
+        "the count landing moved the sheet"
+    );
+    assert!(matches!(
+        click(sim_elem(sheet(&app, &root)), "Explain").as_slice(),
+        [Message::Project(ProjectMsg::SetupApply)]
+    ));
+
+    // Nothing left: said in the figures' room, the buttons where they were.
+    app.setup.as_mut().unwrap().census = Some(counted(0));
+    let mut sim = sim_elem(sheet(&app, &root));
+    assert!(shows(&mut sim, "Nothing left to explain"));
+    assert!(!shows(&mut sim, "AI Calls"));
+    assert!(
+        text_at(&mut sim, |t| t == "Cancel", 0).is_none(),
+        "Cancel, with nothing to cancel"
+    );
+    drop(sim);
+    assert_eq!(
+        at(&app, "Explain"),
+        Some(counting[4]),
+        "the sheet closed up under the pointer"
+    );
+    let close = at(&app, "Close").expect("Close");
+    assert_eq!(close.y, counting[3].y);
+    assert!(click(sim_elem(sheet(&app, &root)), "Explain").is_empty());
+}
+
+/// Servers whose toolchain is not installed are listed with how to get it
+/// and nothing to tick: ticked over those alone, Apply was lit, and pressed,
+/// set nothing up. With one Clew can set up beside them, the row is ticked
+/// and Apply sets that one up.
+#[test]
+fn a_missing_toolchain_is_said_and_not_ticked() {
+    use crate::app::setup::{Census, Fetch, ProjectSetup, SetupMode, SetupServer};
+    let mut app = reader_app();
+    app.llm_available = false;
+    let root = PathBuf::from("/nonexistent/proofs");
+    let lean = SetupServer {
+        language: "lean".into(),
+        name: "lean".into(),
+        fetch: Fetch::Missing("Install Lean with elan."),
+        builds: false,
+    };
+    app.setup = Some(ProjectSetup {
+        mode: SetupMode::Manage,
+        root: root.clone(),
+        servers: false,
+        servers_declined: false,
+        explain: false,
+        no_code: false,
+        census: Some(Census {
+            servers: vec![lean.clone()],
+            calls: Some(10),
+            left: None,
+            nodes: 0,
+        }),
+    });
+    fn sheet<'a>(
+        app: &'a crate::app::state::App,
+        root: &'a std::path::Path,
+    ) -> Element<'a, Message> {
+        super::setup::setup_sheet(app, root, app.setup.as_ref(), true)
+    }
+    let row = |app: &crate::app::state::App| {
+        super::setup::servers_row(app.setup.as_ref(), false)
+            .map(|(on, changeable, _)| (on, changeable))
+    };
+    assert_eq!(row(&app), Some((false, false)));
+    let mut sim = sim_elem(sheet(&app, &root));
+    assert!(shows(&mut sim, "lean: not installed"));
+    assert!(text_at(&mut sim, |t| t == "Close", 0).is_some());
+    drop(sim);
+    assert!(click(sim_elem(sheet(&app, &root)), "Language servers").is_empty());
+    assert!(click(sim_elem(sheet(&app, &root)), "Apply").is_empty());
+
+    // One Clew can set up, beside it.
+    let setup = app.setup.as_mut().unwrap();
+    setup.servers = true;
+    setup.census.as_mut().unwrap().servers.push(SetupServer {
+        language: "rust".into(),
+        name: "rust-analyzer".into(),
+        fetch: Fetch::Download,
+        builds: false,
+    });
+    assert_eq!(row(&app), Some((true, true)));
+    assert!(matches!(
+        click(sim_elem(sheet(&app, &root)), "Apply").as_slice(),
+        [Message::Project(ProjectMsg::SetupApply)]
+    ));
 }
 
 /// The first-open sheet holds still while it looks at the project: the
@@ -7275,7 +7629,7 @@ fn the_setup_sheet_holds_still_while_it_looks() {
     assert!(!shows(&mut sim, "Not now"));
     drop(sim);
     let row = |app: &crate::app::state::App| {
-        super::setup::servers_row(app.setup.as_ref(), SetupMode::Open, false)
+        super::setup::servers_row(app.setup.as_ref(), false)
             .map(|(on, changeable, _)| (on, changeable))
     };
     assert_eq!(row(&app), Some((true, false)), "ticked as it will be");
@@ -7316,6 +7670,7 @@ fn the_setup_sheet_holds_still_while_it_looks() {
         }],
         calls: Some(40),
         left: None,
+        nodes: 0,
     });
     let mut sim = sim_elem(sheet(&app, &root));
     assert!(shows(&mut sim, "rust-analyzer: download"));
@@ -7346,6 +7701,7 @@ fn the_setup_sheet_holds_still_while_it_looks() {
         ],
         calls: Some(40),
         left: None,
+        nodes: 0,
     };
     let one = app.setup.as_mut().unwrap().census.replace(two);
     let lines = {
@@ -7376,20 +7732,18 @@ fn the_setup_sheet_holds_still_while_it_looks() {
         servers: Vec::new(),
         calls: Some(40),
         left: None,
+        nodes: 0,
     });
     app.setup.as_mut().unwrap().servers = false;
     let mut sim = sim_elem(sheet(&app, &root));
     assert!(shows(&mut sim, "Language servers"));
-    assert!(shows(&mut sim, "Ready."));
+    assert!(shows(&mut sim, "Ready"));
     drop(sim);
     assert_eq!(open_at(&app), looking, "the row left from under Open");
     assert_eq!(row(&app), Some((true, false)), "done, not declined");
     // On another machine the look has nothing to say from the first frame:
     // no row, which is no change.
-    assert_eq!(
-        super::setup::servers_row(app.setup.as_ref(), SetupMode::Open, true),
-        None
-    );
+    assert_eq!(super::setup::servers_row(app.setup.as_ref(), true), None);
 
     // The ×: closes without opening, and says so.
     let title = {
@@ -13452,6 +13806,23 @@ fn the_glossary_page_lists_terms_by_kind() {
     ] {
         assert!(on_page(&app, shown), "{shown:?} is not on the page");
     }
+    // The acronyms first — the few terms no declaration lists — then the
+    // types, then the modules.
+    {
+        let mut sim = sim_of(&app);
+        let y = |sim: &mut iced_test::Simulator<'_, Message>, heading: &str| {
+            text_at(sim, |t| t == heading, 0).expect("a heading").y
+        };
+        let (acronyms, types, modules) = (
+            y(&mut sim, "Acronyms"),
+            y(&mut sim, "Types"),
+            y(&mut sim, "Modules"),
+        );
+        assert!(
+            acronyms < types && types < modules,
+            "Acronyms {acronyms}, Types {types}, Modules {modules}"
+        );
+    }
     // A term is a button to its definition.
     let sent = click(sim_of(&app), "Client");
     assert!(
@@ -13461,6 +13832,37 @@ fn the_glossary_page_lists_terms_by_kind() {
         ),
         "{sent:?}"
     );
+    // The whole row is that button, its definition and its place as its
+    // name: only the name pressed, and lit under the pointer, the rest of
+    // the row was prose that did nothing.
+    for part in ["A connection to one server", "src/net.rs:4"] {
+        let sent = click(sim_of(&app), part);
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [Message::Editor(EditorMsg::OpenRel { rel, line: Some(4) })] if rel == "src/net.rs"
+            ),
+            "{part}: {sent:?}"
+        );
+    }
+    // Its band reaches as far past its words at the right as at the left,
+    // from one margin of the page to the other.
+    {
+        let width = 1000.0;
+        let mut sim = iced_test::Simulator::with_size(
+            Default::default(),
+            Size::new(width, 700.0),
+            super::glossary_home(&app),
+        );
+        let name = text_at(&mut sim, |t| t == "Client", 0).expect("the name");
+        let place = text_at(&mut sim, |t| t == "src/net.rs:4", 0).expect("its place");
+        let left = name.x;
+        let right = width - (place.x + place.width);
+        assert!(
+            (left - right).abs() < 0.5 && (left - 28.0).abs() < 0.5,
+            "its words {left} from the left and {right} from the right"
+        );
+    }
     // A folder is shown, with its explanation, not opened as a file.
     let sent = click(sim_of(&app), "src/wire");
     assert!(
@@ -13472,19 +13874,14 @@ fn the_glossary_page_lists_terms_by_kind() {
         "{sent:?}"
     );
     // The filter narrows the list, by name or definition.
-    let _ = app.update(Message::Glossary(GlossaryMsg::FilterChanged(
-        "procedure".into(),
-    )));
+    let _ = app.update(Message::Glossary(GlossaryMsg::Searched("procedure".into())));
     assert!(on_page(&app, "RPC"));
     assert!(!on_page(&app, "Client"), "Client survived the filter");
     assert!(!on_page(&app, "Types"), "an empty section kept its heading");
-    let _ = app.update(Message::Glossary(GlossaryMsg::FilterChanged(
+    let _ = app.update(Message::Glossary(GlossaryMsg::Searched(
         "nothing-like-this".into(),
     )));
-    assert!(on_page(
-        &app,
-        "No term matches \u{201c}nothing-like-this\u{201d}"
-    ));
+    assert!(on_page(&app, "No Term Matches"));
     // Its × leaves the page.
     let sent = click_right_of(
         || sim_of(&app),
@@ -13518,14 +13915,106 @@ fn the_glossary_page_lists_terms_by_kind() {
     );
 }
 
-/// The glossary caps each section on its own: a project with more types than
-/// the page draws still shows its modules, and the long section says how
-/// many it left out.
+/// The Glossary page drawn over itself, on the one tree the app keeps
+/// between repaints, as what its list sets changes: a search that narrows
+/// it, another, none, a scroll, a search that finds nothing. Each other
+/// test builds the page anew, and so missed it: the list told its rows
+/// apart by a key, which iced's keyed column takes on trust — a heading
+/// was laid out over a row's state where rows had left, and the app fell
+/// over at a letter typed in its search (2026-12-05).
 #[test]
-fn a_long_glossary_section_does_not_hide_the_next() {
+fn the_glossary_page_is_redrawn_over_itself_as_its_list_changes() {
+    use iced_test::runtime::user_interface::{Cache, UserInterface};
     let mut app = reader_app();
     let root = app.proj.project.as_ref().unwrap().root.clone();
-    let many = super::GLOSSARY_ROWS_SHOWN + 5;
+    let mut items: Vec<clew_protocol::DocItem> = (0..300)
+        .map(|i| clew_protocol::DocItem {
+            name: format!("Type{i:03}"),
+            kind: "struct".into(),
+            signature: String::new(),
+            doc: "A type of the server's.".into(),
+            line: i + 1,
+            public: true,
+            children: Vec::new(),
+            refs: Vec::new(),
+        })
+        .collect();
+    items.push(clew_protocol::DocItem {
+        name: "frame".into(),
+        kind: "function".into(),
+        signature: String::new(),
+        doc: "Frames a Remote Procedure Call (RPC) for the wire.".into(),
+        line: 900,
+        public: true,
+        children: Vec::new(),
+        refs: Vec::new(),
+    });
+    app.proj.docs.files = vec![clew_protocol::DocFile {
+        doc: String::new(),
+        rel: "src/types.rs".into(),
+        items,
+    }];
+    app.proj.docs.generation += 1;
+    app.explain_cache_mut().insert(
+        crate::explain::Node::File(root.join("src/net.rs")),
+        crate::explain::Cached {
+            calls: Vec::new(),
+            summary: "Talks to the server.".into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    let _ = app.update(Message::Glossary(GlossaryMsg::Open));
+    let mut renderer = iced_test::futures::futures::executor::block_on(
+        <iced::Renderer as iced::advanced::renderer::Headless>::new(
+            crate::fonts::UI,
+            iced::Pixels(13.0),
+            None,
+        ),
+    )
+    .expect("a headless renderer");
+    let size = Size::new(1000.0, 700.0);
+    let searched = |q: &str| Message::Glossary(GlossaryMsg::Searched(q.into()));
+    let scrolled = |to: f32| Message::Glossary(GlossaryMsg::Scrolled(to));
+    let steps = [
+        searched("t"),
+        searched("ty"),
+        searched("type29"),
+        searched("rpc"),
+        searched("server"),
+        searched("nothing-like-this"),
+        searched("net"),
+        searched(""),
+        scrolled(300.0),
+        scrolled(5_000.0),
+        scrolled(1.0e9),
+        searched("type1"),
+        scrolled(2_000.0),
+        searched(""),
+        scrolled(0.0),
+    ];
+    let mut cache = Cache::default();
+    let mut redraw = |app: &App, cache: Cache| {
+        UserInterface::build(super::glossary_home(app), size, cache, &mut renderer).into_cache()
+    };
+    cache = redraw(&app, cache);
+    for step in steps {
+        let _ = app.update(step);
+        cache = redraw(&app, cache);
+    }
+    let _ = cache;
+}
+
+/// The glossary lists every term, however many, and builds only the rows
+/// in view: a project with five hundred types shows its last, and its
+/// modules after them, where the list is scrolled to them. It drew the
+/// first 200 of a kind and said to narrow the rest down.
+#[test]
+fn a_long_glossary_lists_every_term_and_builds_the_rows_in_view() {
+    let mut app = reader_app();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let many = 500;
     let items: Vec<clew_protocol::DocItem> = (0..many)
         .map(|i| clew_protocol::DocItem {
             name: format!("Type{i:03}"),
@@ -13555,19 +14044,70 @@ fn a_long_glossary_section_does_not_hide_the_next() {
         },
     );
     let _ = app.update(Message::Glossary(GlossaryMsg::Open));
-    // Tall enough that the whole list is on screen.
-    let mut sim = iced_test::Simulator::with_size(
-        Default::default(),
-        Size::new(1000.0, 40_000.0),
-        super::glossary_home(&app),
-    );
-    assert!(shows(&mut sim, "5 more. Narrow the filter to see them."));
-    assert!(
-        shows(&mut sim, "Modules"),
-        "the modules after a capped section"
-    );
-    assert!(shows(&mut sim, "Talks to the server"));
-    drop(sim);
+    // The page with its list scrolled to where the app was told it is, as
+    // the app's own list is.
+    fn page(app: &App, tall: f32) -> iced_test::Simulator<'_, Message> {
+        let mut sim = iced_test::Simulator::with_size(
+            Default::default(),
+            Size::new(1000.0, tall),
+            super::glossary_home(app),
+        );
+        if app.proj.glossary.scroll > 0.0 {
+            sim.point_at(iced::Point::new(500.0, tall / 2.0));
+            let _ = sim.simulate([Event::Mouse(iced::mouse::Event::WheelScrolled {
+                delta: iced::mouse::ScrollDelta::Pixels {
+                    x: 0.0,
+                    y: -app.proj.glossary.scroll,
+                },
+            })]);
+        }
+        sim
+    }
+    // Tall enough that the whole list is in view: all of it is there.
+    {
+        let mut sim = page(&app, 40_000.0);
+        for shown in ["Type000", "Type499", "Modules", "Talks to the server"] {
+            assert!(shows(&mut sim, shown), "{shown} of the whole list");
+        }
+    }
+    // In a window, what is in view and near it, not the rest.
+    {
+        let mut sim = page(&app, 700.0);
+        assert!(shows(&mut sim, "Type000"));
+        assert!(
+            !shows(&mut sim, "Type499"),
+            "a row far under the view was built"
+        );
+        assert!(!shows(&mut sim, "Modules"));
+    }
+    // Scrolled far down, the rows there — a row is 52 tall — and no longer
+    // the first; at its end, the modules after the last type.
+    let _ = app.update(Message::Glossary(GlossaryMsg::Scrolled(400.0 * 52.0)));
+    {
+        let mut sim = page(&app, 700.0);
+        assert!(shows(&mut sim, "Type400"));
+        assert!(
+            !shows(&mut sim, "Type000"),
+            "a row far over the view was built"
+        );
+    }
+    let _ = app.update(Message::Glossary(GlossaryMsg::Scrolled(1.0e9)));
+    {
+        let mut sim = page(&app, 700.0);
+        for shown in ["Type499", "Modules", "Talks to the server"] {
+            assert!(shows(&mut sim, shown), "{shown} at the list's end");
+        }
+    }
+    // A search begins at its top again: what it finds is read from its best.
+    let _ = app.update(Message::Glossary(GlossaryMsg::Searched("type4".into())));
+    assert_eq!(app.proj.glossary.scroll, 0.0);
+    {
+        let mut sim = page(&app, 700.0);
+        assert!(shows(&mut sim, "100 of 501 terms"));
+        assert!(shows(&mut sim, "Type400"));
+        assert!(!shows(&mut sim, "Type399"));
+    }
+    let _ = app.update(Message::Glossary(GlossaryMsg::Searched(String::new())));
     // On a wide page the glossary is as wide as the page: held to a
     // column, its sides were bands of nothing.
     let wide = 1600.0;
@@ -13982,7 +14522,7 @@ fn explain_all_without_a_key_opens_settings_where_the_key_goes() {
     let mut app = reader_app();
     app.llm_available = false;
     open_tools_menu(&mut app);
-    let sent = click(sim_of(&app), "Explain All…");
+    let sent = click(sim_of(&app), "Explain All");
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::Settings(crate::SettingsMsg::NeedKey))),
@@ -14271,6 +14811,65 @@ fn the_target_picker_shows_for_languages_the_platform_dims() {
         let mut sim = sim_elem(super::statusbar::statusbar(&app));
         assert_eq!(sim.find(label.as_str()).is_ok(), shown, "{lang}");
     }
+}
+
+/// The platform picker leads with its system's mark — the apple, the
+/// penguin, the four panes — and says which in the bar's own weight: a
+/// system is known by its mark before its name is read, and the words in
+/// the medium face stood out of a bar of quiet ones. Every system the
+/// picker lists has a mark of its own; one it does not know, a bare
+/// screen.
+#[test]
+fn the_platform_picker_leads_with_its_systems_mark() {
+    use crate::glyph::Glyph;
+    use crate::inactive::Target;
+    crate::fonts::load();
+    let mark = |os: &str, family: &str| {
+        super::statusbar::target_glyph(&Target {
+            label: "x".into(),
+            os: os.into(),
+            arch: "x86_64".into(),
+            family: family.into(),
+            env: None,
+        })
+    };
+    assert_eq!(mark("macos", "unix"), Glyph::Apple);
+    assert_eq!(mark("ios", "unix"), Glyph::Apple);
+    assert_eq!(mark("linux", "unix"), Glyph::Penguin);
+    assert_eq!(mark("windows", "windows"), Glyph::Panes);
+    assert_eq!(mark("android", "unix"), Glyph::Android);
+    assert_eq!(mark("unknown", "wasm"), Glyph::Remote);
+    assert_eq!(mark("freebsd", "unix"), Glyph::Machine);
+    for target in Target::presets() {
+        assert_ne!(
+            super::statusbar::target_glyph(&target),
+            Glyph::Machine,
+            "{}",
+            target.label
+        );
+    }
+
+    // In the picker: its padding, the mark, a gap, then the words, as wide
+    // as the regular face sets them.
+    let mut app = reader_app();
+    app.proj.panes[0].as_mut().unwrap().lang_key = Some("rust");
+    let label = format!(
+        "Built for {}",
+        super::statusbar::target_name(&app.proj.reading_target)
+    );
+    let mut sim = sim_elem(super::statusbar::platform_picker(&app));
+    let words = text_at(&mut sim, |t| t == label, 0).expect("the picker's words");
+    assert_eq!(words.x, 6.0 + 11.0 + 5.0, "after its mark");
+    let wide =
+        |font| super::steady::width_of(&label, super::ts::SMALL, crate::fonts::in_control(font));
+    // (A measured width is rounded up to a whole point.)
+    let (regular, medium) = (wide(crate::fonts::UI), wide(crate::fonts::UI_MEDIUM));
+    assert!(regular < medium, "{regular} {medium}");
+    assert!(
+        words.width <= regular && regular - words.width < 1.0,
+        "in the regular face: {} {regular}",
+        words.width
+    );
 }
 
 /// A file whose language has its own action gets it in the context menu,
@@ -15932,14 +16531,16 @@ fn the_wake_phrase_is_offered_in_voice_settings() {
     let _ = std::fs::remove_dir_all(store.dir());
 }
 
-/// The tour's sheet says a language model is "All set" only once it has
-/// answered: a key alone is checked first, with one tiny call; a provider
-/// that could not be reached is said as such. With a key and nothing
-/// reachable it said "All set", and the tour then set up 45 calls that
-/// failed.
+/// The tour's sheet ticks a language model only once it has answered: a
+/// key alone is checked first, with one tiny call; a provider that could
+/// not be reached is said as such. With a key and nothing reachable it was
+/// said all set, and the tour then set up 45 calls that failed. And it
+/// says no more than that: a step is its name and its buttons, with no
+/// sentence on what it is for, nor that it is "All set."
 #[test]
-fn the_tour_sheet_says_all_set_only_of_a_model_that_answered() {
+fn the_tour_sheet_ticks_only_a_model_that_answered() {
     use crate::app::state::ConnectionTest;
+    use crate::app::tutorial::Need;
     let mut app = reader_app();
     app.llm_available = true;
     let prep = crate::app::tutorial::TourPrep::default();
@@ -15949,41 +16550,62 @@ fn the_tour_sheet_says_all_set_only_of_a_model_that_answered() {
             words,
         )
     };
+    // Where Test connection is, down the sheet: what is said of the step
+    // must not move it under the pointer that pressed it.
+    let test_at = |app: &App| {
+        let mut sim = sim_elem(super::tutorial::tour_prep_sheet(app, &prep));
+        text_at(&mut sim, |t| t == "Test connection", 0).expect("Test connection")
+    };
     app.model_check.result = ConnectionTest::Untried;
-    assert!(says(&app, "Key added."));
+    assert!(says(&app, "Before the Tour"));
+    for gone in ["Key added", "All set", "The tour runs", "Search code by"] {
+        assert!(!says(&app, gone), "{gone:?}");
+    }
     assert!(says(&app, "Test connection"));
-    assert!(!says(&app, "All set."));
     // Not ticked, so the step to do — and Start waits for it.
-    assert_eq!(prep.current(&app), Some(crate::app::tutorial::Need::Model));
+    assert_eq!(prep.current(&app), Some(Need::Model));
     assert!(!prep.ready(&app));
+    let untried = test_at(&app);
+    // Being asked: said beside its name, the button where it was.
+    app.model_check.result = ConnectionTest::Testing(1);
+    assert!(says(&app, "Checking…"));
+    assert_eq!(test_at(&app), untried, "the check moved its own button");
     app.model_check.result =
         ConnectionTest::Failed(crate::app::state::TestFailure::Said("Couldn't reach 127.0.0.1:9 (nothing answered at that address). Check the base URL and your network.".into()));
     assert!(says(&app, "Couldn't reach 127.0.0.1:9"));
-    assert!(!says(&app, "All set."));
-    assert_eq!(prep.current(&app), Some(crate::app::tutorial::Need::Model));
+    assert_eq!(prep.current(&app), Some(Need::Model));
     // Said as a failure, in its colour: it stood in the grey of the help.
-    assert!(super::tutorial::step_failed(
-        &app,
-        &prep,
-        crate::app::tutorial::Need::Model
-    ));
+    assert!(super::tutorial::step_failed(&app, &prep, Need::Model));
     app.model_check.result = ConnectionTest::Answered("m".into());
-    assert!(says(&app, "All set."));
     assert!(!says(&app, "Test connection"));
-    assert!(!super::tutorial::step_failed(
-        &app,
-        &prep,
-        crate::app::tutorial::Need::Model
-    ));
-    assert_ne!(prep.current(&app), Some(crate::app::tutorial::Need::Model));
+    assert!(!says(&app, "All set"));
+    assert!(!super::tutorial::step_failed(&app, &prep, Need::Model));
+    assert_ne!(prep.current(&app), Some(Need::Model));
     // Settings, opened from the sheet's next step, tests its own form: the
-    // sheet's check stands. It went back to "Check that it answers".
+    // sheet's check stands. It went back to asking for one.
     let _ = app.update(Message::Tutorial(crate::TutorialMsg::SetUp(
         crate::SettingsPage::Embeddings,
     )));
-    assert!(says(&app, "All set."));
+    assert_ne!(prep.current(&app), Some(Need::Model));
     let _ = app.update(Message::Settings(crate::SettingsMsg::TestConnection));
-    assert!(says(&app, "All set."));
+    assert_ne!(prep.current(&app), Some(Need::Model));
+    assert!(!says(&app, "Test connection"));
+
+    // Find by meaning: the reader's to leave out, said so while it is still
+    // to choose, and that it was once it is.
+    assert!(says(&app, "Optional") && says(&app, "Skip"));
+    let skipped = crate::app::tutorial::TourPrep {
+        skip_embeddings: true,
+        ..Default::default()
+    };
+    let mut sim = sim_elem(super::tutorial::tour_prep_sheet(&app, &skipped));
+    assert!(shows(&mut sim, "Skipped"));
+    assert!(!shows(&mut sim, "Optional") && !shows(&mut sim, "without results"));
+    drop(sim);
+    app.embed_available = true;
+    assert!(!says(&app, "Optional") && !says(&app, "Skipped"));
+    // Tea Shop: what it is, beside its name.
+    assert!(says(&app, "Sample project"));
 }
 
 /// What the tour still waits for is said by its steps, the next one lit —
@@ -16010,7 +16632,7 @@ fn the_tour_sheet_says_what_it_waits_for_on_its_steps() {
     assert!(!says(&app, "The tour starts once"));
     app.model_check.result = ConnectionTest::Answered("m".into());
     assert!(!prep.ready(&app), "Tea Shop is not ready in a reader's app");
-    assert!(says(&app, "Getting Tea Shop ready…"));
+    assert!(says(&app, "Getting ready…"));
     assert!(!says(&app, "The tour starts once"));
     // Tea Shop could not be written: said on its step, with Try again.
     let prep = crate::app::tutorial::TourPrep {
@@ -16054,7 +16676,17 @@ fn the_jump_hint_is_said_whole_beside_a_failure() {
     let hint = "Type the code shown on a control to click it. Press Esc to stop.";
     app.jump = Some(String::new());
     app.status = hint.into();
-    let mut sim = sim_elem(super::statusbar::statusbar(&app));
+    // The bar in the app's own faces, 1140 wide: with the panel's toggle at
+    // its right end, the hint, the controls and what failed need that much
+    // (narrower, what failed is cut, whole where the pointer rests). In
+    // whatever face the suite had loaded so far, the bar measured its
+    // words one way run alone and another run with the rest.
+    crate::fonts::load();
+    let mut sim = iced_test::Simulator::with_size(
+        Default::default(),
+        Size::new(1140.0, 768.0),
+        super::statusbar::statusbar(&app),
+    );
     assert!(
         text_at(&mut sim, |t| t == hint, 0).is_some(),
         "the hint, whole"
@@ -16159,7 +16791,9 @@ fn a_failures_controls_stay_put_on_the_status_line() {
 
 /// A failure with nothing said beside it is said whole where the window has
 /// the room, at the widths a window is used at: the room kept for what
-/// might be said next cut it to what failed, beside nothing.
+/// might be said next cut it to what failed, beside nothing. (From 1320:
+/// the panel's toggle at the bar's right end, and the corner it leaves
+/// empty under the tool strip, take the room this one had at 1280.)
 #[test]
 fn a_failure_alone_is_said_whole() {
     let mut app = reader_app();
@@ -16169,7 +16803,7 @@ fn a_failure_alone_is_said_whole() {
         Some(Message::Explain(crate::ExplainMsg::Refresh)),
         crate::app::state::FailureOf::Explain,
     );
-    for width in [1280.0, 1440.0] {
+    for width in [1320.0, 1440.0] {
         let mut sim = sim_sized(&app, Size::new(width, 800.0));
         assert!(
             text_at(&mut sim, |t| t == failed, 0).is_some(),
@@ -16282,8 +16916,10 @@ fn what_failed_is_said_whole_before_the_setup_offer() {
     }
     // With nothing said beside it, it is said whole where there is the room:
     // kept empty for what might be said, it was "Oldest TODO did not
-    // finish: it crashed: inde…" beside nothing.
-    for width in [1280.0, 1440.0] {
+    // finish: it crashed: inde…" beside nothing. (From 1380: the bar's
+    // right end has the panel's toggle, and at 1280 this failure, the
+    // offer and a server's refusal at the right no longer all fit.)
+    for width in [1380.0, 1440.0] {
         let mut sim = sim_sized(&app, Size::new(width, 800.0));
         assert!(
             text_at(&mut sim, |t| t == failed, 0).is_some(),
@@ -17094,6 +17730,158 @@ fn a_diff_tints_its_rows_across_the_pane() {
     assert!(tinted < 120, "the whole column is tinted: {tinted}");
 }
 
+/// Ask's bubble is as large as the strip's other glyphs, and stands where
+/// they do: drawn at three quarters to keep its corner clear of the spark,
+/// it read a size under the gear below it. Its ink, the spark's included,
+/// fills the box Layout's does.
+#[test]
+fn asks_glyph_is_as_large_as_the_strips_others() {
+    use crate::glyph::{self, Glyph};
+    use iced::advanced::renderer::Headless as _;
+    const SIDE: u32 = 96;
+    // The box a glyph's ink fills, drawn `SIDE` across: left, top, right,
+    // bottom.
+    let ink = |glyph: Glyph| -> (u32, u32, u32, u32) {
+        let size = Size::new(SIDE as f32, SIDE as f32);
+        let drawn: Element<'_, Message> = glyph::icon(glyph, iced::Color::WHITE, SIDE as f32);
+        let mut renderer = renderer();
+        let mut ui = UserInterface::build(drawn, size, Cache::default(), &mut renderer);
+        let _ = ui.update(
+            &[Event::Window(window::Event::RedrawRequested(
+                std::time::Instant::now(),
+            ))],
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut Vec::new(),
+        );
+        ui.draw(
+            &mut renderer,
+            &crate::theme::app_theme(),
+            &iced::advanced::renderer::Style {
+                text_color: iced::Color::BLACK,
+            },
+            mouse::Cursor::Unavailable,
+        );
+        let rgba = renderer.screenshot(Size::new(SIDE, SIDE), 1.0, iced::Color::TRANSPARENT);
+        let lit = |x: u32, y: u32| rgba[((y * SIDE + x) * 4 + 3) as usize] > 128;
+        let across: Vec<u32> = (0..SIDE)
+            .filter(|&x| (0..SIDE).any(|y| lit(x, y)))
+            .collect();
+        let down: Vec<u32> = (0..SIDE)
+            .filter(|&y| (0..SIDE).any(|x| lit(x, y)))
+            .collect();
+        assert!(!across.is_empty(), "{glyph:?} is not drawn");
+        (
+            across[0],
+            down[0],
+            *across.last().unwrap(),
+            *down.last().unwrap(),
+        )
+    };
+    let near = |a: u32, b: u32| a.abs_diff(b) <= 2;
+    let ask = ink(Glyph::AskAi);
+    let layout = ink(Glyph::Layout);
+    assert!(
+        near(ask.0, layout.0)
+            && near(ask.1, layout.1)
+            && near(ask.2, layout.2)
+            && near(ask.3, layout.3),
+        "Ask's ink {ask:?}, Layout's {layout:?}"
+    );
+}
+
+/// A list many times its room keeps a scroller long enough to see and to
+/// take hold of, one that still ends where its bar does when the list is
+/// at its end (the patched `iced_widget`, `vendor/README.md`): at its share
+/// of the bar, the scroller of a large project's Glossary — 168 of its
+/// rooms long — was a dot 4 px tall. A list a few rooms long keeps a
+/// scroller its share of the bar long.
+#[test]
+fn a_long_lists_scroller_keeps_a_length() {
+    use iced::advanced::renderer::Headless as _;
+    use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, scroll_to};
+    const ROOM: f32 = 200.0;
+    let size = Size::new(60.0, ROOM);
+    // The scroller of a list holding `holds`, gone `gone` down it: where
+    // down its bar it starts, and how long it is.
+    let scroller = |holds: f32, gone: f32| -> (f32, f32) {
+        let id = Id::new("a-long-list");
+        let list: Element<'_, Message> = scrollable(space().width(20).height(holds))
+            .id(id.clone())
+            .direction(super::thin_scroll())
+            .style(|theme: &iced::Theme, status| {
+                let mut style = scrollable::default(theme, status);
+                style.vertical_rail.background = None;
+                style.vertical_rail.scroller.background = iced::Color::WHITE.into();
+                style
+            })
+            .width(iced::Fill)
+            .height(iced::Fill)
+            .into();
+        let mut renderer = renderer();
+        let mut ui = UserInterface::build(list, size, Cache::default(), &mut renderer);
+        let mut scroll = scroll_to::<()>(
+            id,
+            AbsoluteOffset {
+                x: Some(0.0),
+                y: Some(gone),
+            },
+        );
+        ui.operate(&renderer, &mut scroll);
+        let _ = ui.update(
+            &[Event::Window(window::Event::RedrawRequested(
+                std::time::Instant::now(),
+            ))],
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut Vec::new(),
+        );
+        ui.draw(
+            &mut renderer,
+            &crate::theme::app_theme(),
+            &iced::advanced::renderer::Style {
+                text_color: iced::Color::BLACK,
+            },
+            mouse::Cursor::Unavailable,
+        );
+        let (w, h) = (size.width as u32, size.height as u32);
+        let rgba = renderer.screenshot(Size::new(w, h), 1.0, iced::Color::TRANSPARENT);
+        // Down the middle of the bar, at the list's right edge.
+        let x = w - (super::chrome::SCROLLBAR_W / 2.0) as u32;
+        let lit: Vec<u32> = (0..h)
+            .filter(|&y| rgba[((y * w + x) * 4 + 3) as usize] > 128)
+            .collect();
+        assert!(!lit.is_empty(), "no scroller is drawn");
+        (lit[0] as f32, lit.len() as f32)
+    };
+    let near = |a: f32, b: f32| (a - b).abs() <= 1.0;
+
+    // Two hundred rooms long: its share of the bar is a pixel.
+    let holds = ROOM * 200.0;
+    let (top, long) = scroller(holds, 0.0);
+    assert!(near(top, 0.0), "at the list's top: {top}");
+    assert!(near(long, 24.0), "{long} long");
+    let (top, long) = scroller(holds, holds - ROOM);
+    assert!(near(top + long, ROOM), "at its end: {top} + {long}");
+    let (top, long) = scroller(holds, (holds - ROOM) / 2.0);
+    assert!(
+        near(top + long / 2.0, ROOM / 2.0),
+        "halfway: {top} + {long}"
+    );
+
+    // Four rooms long: a quarter of the bar, as it was.
+    let holds = ROOM * 4.0;
+    let (top, long) = scroller(holds, 0.0);
+    assert!(near(top, 0.0) && near(long, ROOM / 4.0), "{top}, {long}");
+    let (top, long) = scroller(holds, holds - ROOM);
+    assert!(
+        near(top, ROOM * 0.75) && near(long, ROOM / 4.0),
+        "{top}, {long}"
+    );
+}
+
 /// Rounded, the window's corners are clear and what is inside them is not
 /// — whatever is over the window: every layer reaching a corner (the
 /// chrome, the status bar, a dialog's veil, the tutorial's) rounds its
@@ -17861,10 +18649,10 @@ fn the_status_bars_chips_are_pressed_by_voice() {
     ));
     let _ = app.update(chip.message.clone());
     assert!(
-        app.setup
+        app.setup_held
             .as_ref()
             .is_some_and(|s| s.mode == crate::app::setup::SetupMode::Manage),
-        "the setup sheet, asking"
+        "the setup sheet, asking once it has looked"
     );
     assert!(app.proj.setting_up.is_empty(), "nothing set up yet");
 }
@@ -17891,7 +18679,7 @@ fn the_tools_menu_fits_a_short_window() {
             "the last row runs past the foot at {height}: {last:?}"
         );
         assert!(
-            text_at(&mut sim, |t| t == "Explain All…", 0).is_some(),
+            text_at(&mut sim, |t| t == "Explain All", 0).is_some(),
             "and the first is there too"
         );
         sim.point_at(last.center());
@@ -17905,7 +18693,7 @@ fn the_tools_menu_fits_a_short_window() {
     }
     // Shorter than the menu: its rows scroll in what there is.
     let mut app = reader_app();
-    app.window_height = 240.0;
+    app.window_height = 200.0;
     assert!(super::tools_menu_h() > super::tools_menu_room(&app));
 }
 
@@ -18486,10 +19274,13 @@ fn settings_opened_from_the_projects_sheet_is_over_it() {
     ));
 }
 
-/// "Set up" says why its Apply waits beside it: greyed with nothing said
-/// when nothing ticked would do anything, it read as broken.
+/// "Set Up" with nothing to apply fades its Apply and says nothing beside
+/// it: "The language servers are already set up." stood there under
+/// "Ready", and "Tick what you want to set up." under an empty tick — the
+/// sheet's own ticks said again, as a sentence. (Why it waits is still told
+/// to what is said for it: `the_setup_sheets_apply_answers_no_question`.)
 #[test]
-fn the_set_up_sheet_says_why_apply_waits() {
+fn the_set_up_sheet_says_nothing_beside_a_faded_apply() {
     use crate::app::setup::{Census, ProjectSetup, SetupMode, SetupServer};
     let mut app = reader_app();
     let root = PathBuf::from("/nonexistent/teashop");
@@ -18504,10 +19295,22 @@ fn the_set_up_sheet_says_why_apply_waits() {
             words,
         )
     };
+    let apply = |app: &App| {
+        click(
+            sim_elem(super::setup::setup_sheet(
+                app,
+                &root,
+                app.setup.as_ref(),
+                true,
+            )),
+            "Apply",
+        )
+    };
     let census = |servers: Vec<SetupServer>| Census {
         servers,
         calls: Some(12),
         left: None,
+        nodes: 0,
     };
     let setup = |servers: bool, explain: bool, census: Census| ProjectSetup {
         mode: SetupMode::Manage,
@@ -18518,12 +19321,15 @@ fn the_set_up_sheet_says_why_apply_waits() {
         no_code: false,
         census: Some(census),
     };
-    // Every server set up, Explain not ticked: nothing to apply, and why.
+    // Every server set up, Explain not ticked: nothing to apply.
     app.setup = Some(setup(true, false, census(Vec::new())));
-    assert!(says(&app, "The language servers are already set up."));
+    assert!(says(&app, "Set Up teashop"), "its title, as a title");
+    assert!(says(&app, "Ready"));
+    assert!(!says(&app, "already set up"));
+    assert!(apply(&app).is_empty(), "a faded Apply applied");
     // Nothing it could do: the sheet only closes — no "Cancel" of nothing.
     assert!(says(&app, "Close") && !says(&app, "Cancel"));
-    // A server to set up, but unticked: tick it.
+    // A server to set up, but unticked.
     let pyright = SetupServer {
         language: "python".into(),
         name: "pyright".into(),
@@ -18531,14 +19337,60 @@ fn the_set_up_sheet_says_why_apply_waits() {
         builds: false,
     };
     app.setup = Some(setup(false, false, census(vec![pyright.clone()])));
-    assert!(says(&app, "Tick what you want to set up."));
+    assert!(!says(&app, "Tick what you want"));
+    assert!(apply(&app).is_empty(), "a faded Apply applied");
     assert!(says(&app, "Cancel"), "a tick undone is a choice cancelled");
-    // Something to do: nothing said.
+    // Something to do: applied.
     app.setup = Some(setup(true, false, census(vec![pyright])));
-    assert!(!says(&app, "Nothing to apply"));
+    assert!(matches!(
+        apply(&app).as_slice(),
+        [Message::Project(ProjectMsg::SetupApply)]
+    ));
 }
 
-/// L10: Explain on a folder with nothing left to explain says it once —
+/// Explain All and Set Up Project are named without a menu title's "…",
+/// on the strip where the pointer rests and in every menu: "Explain All"
+/// in a tip read as words cut short, and the two are named one way
+/// wherever they are named.
+#[test]
+fn explain_all_and_set_up_project_are_named_without_dots() {
+    let app = reader_app();
+    assert!(super::tools_on_strip(&app), "precondition");
+    for (row, action, name) in [
+        (
+            super::ToolsRow::ExplainAll,
+            crate::keymap::Action::ExplainAll,
+            "Explain All",
+        ),
+        (
+            super::ToolsRow::SetUp,
+            crate::keymap::Action::SetUpProject,
+            "Set Up Project",
+        ),
+    ] {
+        let at = super::strip_slot_center(&app, super::StripSlot::Row(row)).expect("on the strip");
+        super::tip::warm_now();
+        let mut sim = sim_of(&app);
+        sim.point_at(at);
+        let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: at,
+        })]);
+        assert!(
+            text_at(&mut sim, |t| t == name, 0).is_some(),
+            "{name} is not named"
+        );
+        assert!(
+            text_at(&mut sim, |t| t.starts_with(name) && t.ends_with('…'), 0).is_none(),
+            "{name} keeps its dots"
+        );
+        // The ⋯ menu's row, and the command as the menus, the command bar
+        // and the shortcuts list name it.
+        assert_eq!(super::tools_row_label(row), name);
+        assert_eq!(super::tools_row(&app, row).1, name);
+        assert_eq!(action.menu().title, name);
+    }
+}
+
 /// "Nothing left to explain." stood a line above "Nothing is left to
 /// explain." — and on a folder with no code at all, that there is none:
 /// "nothing left" read as if all of it had been explained. Its tree says
@@ -18573,6 +19425,7 @@ fn explain_with_nothing_to_explain_says_so_once() {
             servers: Vec::new(),
             calls: Some(0),
             left: None,
+            nodes: 0,
         }),
     });
     // A project with code, all of it explained.
@@ -18597,7 +19450,7 @@ fn explain_with_nothing_to_explain_says_so_once() {
     app.proj.code_languages.clear();
     let mut sim = sim_elem(super::docs_stats::overview_home(&app));
     assert!(shows(&mut sim, "No Code Here"));
-    assert!(!shows(&mut sim, "Explain All…"), "a dead end offered");
+    assert!(!shows(&mut sim, "Explain All"), "a dead end offered");
     drop(sim);
     // The pane, with the setup sheet put aside: it stands over the window.
     let sheet = app.setup.take();
@@ -18615,7 +19468,7 @@ fn explain_with_nothing_to_explain_says_so_once() {
     app.setup = sheet;
     // A first open's sheet is about its own folder, whatever is open (or
     // nothing): it said "Nothing left to explain." of a folder with no
-    // code opened from the welcome screen — and "Ready." of its servers.
+    // code opened from the welcome screen — and "Ready" of its servers.
     app.proj.project = None;
     let setup = app.setup.as_mut().unwrap();
     setup.mode = SetupMode::Open;
@@ -18623,7 +19476,7 @@ fn explain_with_nothing_to_explain_says_so_once() {
     assert_eq!(count(&app, "There is no code here to explain."), 1);
     assert_eq!(count(&app, "left to explain"), 0);
     assert_eq!(count(&app, "No code here for them to read."), 1);
-    assert_eq!(count(&app, "Ready."), 0, "servers said ready for no code");
+    assert_eq!(count(&app, "Ready"), 0, "servers said ready for no code");
     // Nothing to set up: Open alone — beside it, Open without setup did
     // the same.
     assert_eq!(
@@ -18716,10 +19569,15 @@ fn a_bookmarks_note_is_among_your_notes() {
 }
 
 /// The setup sheet with no AI key offers where one is added, a click away:
-/// it said "Needs an API key in Settings." and left the reader to find it.
+/// it said "Needs an API key in Settings." and left the reader to find it
+/// — and then said both, the sentence over the button that says the same.
 #[test]
 fn the_setup_sheet_links_to_where_a_key_is_added() {
     let root = std::path::Path::new("/nonexistent/clew-sheet");
+    assert!(!shows(
+        &mut sim_elem(open_sheet(root, true)),
+        "Needs an API key"
+    ));
     let sent = click(sim_elem(open_sheet(root, true)), "Add an API key…");
     assert!(
         sent.iter().any(|m| matches!(
@@ -18977,6 +19835,8 @@ fn the_set_up_sheet_has_its_close() {
     let _ = app.update(Message::Project(ProjectMsg::SetupShow(
         crate::app::setup::SetupMode::Manage,
     )));
+    // On screen once its look at the project is in, or has run long.
+    let _ = app.update(Message::Project(ProjectMsg::SetupReveal(app.setup_seq)));
     assert!(app.setup.is_some());
     let close = crate::ui::heard::gather(&app)
         .into_iter()
@@ -19040,7 +19900,7 @@ fn build_index_waits_for_notes_and_offers_explain_all() {
     let builds = |m: &Message| matches!(m, Message::Semantic(crate::SemanticMsg::BuildIndex));
     let sent = click(sim_elem(super::semantic_tab(&app)), "Build index");
     assert!(!sent.iter().any(builds), "{sent:?}");
-    let sent = click(sim_elem(super::semantic_tab(&app)), "Explain All…");
+    let sent = click(sim_elem(super::semantic_tab(&app)), "Explain All");
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::Project(crate::ProjectMsg::SetupShow(_)))),
@@ -20517,7 +21377,7 @@ fn the_app_menu_keeps_its_tools_apart_and_shows_it_scrolls() {
     assert!(view < tools && tools < go, "{view} {tools} {go}");
     // Rows named nowhere else on screen (the file's header has its own
     // Time Travel).
-    for tool in ["Call Graph", "Project Graphs", "Explain All…", "Debug"] {
+    for tool in ["Call Graph", "Project Graphs", "Explain All", "Debug"] {
         let at = y(&mut sim, tool);
         assert!(tools < at && at < go, "{tool} is not under Tools");
     }
@@ -20940,7 +21800,9 @@ fn the_fake_debug_panel_shows_the_trace_and_steps_it() {
     assert_eq!(app.fake_line(&abs), Some(1));
 }
 
-/// The inputs sheet names the target and each parameter, and Run runs it.
+/// The inputs sheet names the target in its title and each parameter over
+/// its field, everything on the fields' left edge; what a field takes is
+/// behind its ⓘ; and Run runs it.
 #[test]
 fn the_fake_run_sheet_asks_for_each_parameter() {
     use crate::fakerun::{Field, Target};
@@ -20966,44 +21828,83 @@ fn the_fake_run_sheet_asks_for_each_parameter() {
         debug: false,
     });
     let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "Fake run"));
-    assert!(shows(&mut sim, "total"));
-    assert!(shows(&mut sim, "cart"));
-    assert!(shows(&mut sim, "rules"));
-    // Its type, and its default as what an empty field leaves it: "ALL —
-    // a value, or say it in words" read the default as the type (L1).
-    let fields = &app.proj.fake.sheet.as_ref().unwrap().fields;
-    let hint = |i: usize| super::fakerun::field_words(&fields[i]).1;
-    assert_eq!(hint(0), "Cart (a value, or describe it in words)");
-    assert_eq!(
-        hint(1),
-        "list[Discount] (leave empty for ALL, or give a value)"
-    );
-    assert_eq!(hint(2), "leave empty for None, or give a value");
-    // Neither a type nor a default: what may be given, said alone.
-    let bare = Field::Param {
-        name: "x".into(),
-        hint: String::new(),
-        default: String::new(),
+    // Its title one phrase: what it is, and of what.
+    assert!(shows(&mut sim, "Fake Run total"));
+    // A parameter by its name, its type after it: there while the field is
+    // typed in, where as the field's hint it went with the first letter.
+    let named = |sim: &mut Sim<'_>, said: &'static str| {
+        text_at(sim, move |t| t == said, 0).unwrap_or_else(|| panic!("no {said}"))
     };
-    assert_eq!(
-        super::fakerun::field_words(&bare).1,
-        "a value, or describe it in words"
+    let (cart, of) = (named(&mut sim, "cart"), named(&mut sim, "Cart"));
+    assert_eq!(cart.center().y.round(), of.center().y.round());
+    assert!(of.x > cart.x + cart.width, "{cart:?} {of:?}");
+    assert!(shows(&mut sim, "rules"));
+    assert!(shows(&mut sim, "list[Discount]"));
+    // The hint in an empty field is what leaving it empty leaves it: its
+    // default, or nothing. "ALL — a value, or say it in words" read the
+    // default as the type (L1); the type is over the field now.
+    let fields = &app.proj.fake.sheet.as_ref().unwrap().fields;
+    let words = |i: usize| super::fakerun::field_words(&fields[i]);
+    assert_eq!(words(0).hint, "");
+    assert_eq!(words(1).hint, "ALL");
+    assert_eq!(words(2).hint, "None");
+    assert_eq!(words(3).hint, "");
+    // What a field takes, and what leaving it empty does, is behind its ⓘ
+    // (L7: the run started with nothing said of an input not given).
+    let made_up = "If you leave this empty, Clew assumes a typical cart and shows it in the run.";
+    assert!(words(0).info.ends_with(made_up), "{}", words(0).info);
+    assert!(
+        words(1).info.ends_with("it keeps its default, ALL."),
+        "{}",
+        words(1).info
     );
-    assert!(shows(&mut sim, "Anything else it depends on"));
-    assert!(shows(&mut sim, "Suggest inputs"));
-    // L7: an empty parameter with no default says it is made up — the run
-    // started with nothing said of it; one with a default, or given, not.
-    assert!(shows(
-        &mut sim,
-        "If you leave this empty, Clew assumes a typical cart and shows it in the run."
-    ));
-    assert!(!shows(&mut sim, "a typical rules is assumed"));
+    assert!(words(3).info.starts_with("Anything else it depends on"));
+    // The sheet itself says a name over each field and no more.
+    assert_eq!(words(3).label, "Extra Context");
+    for unsaid in [
+        "If you leave this empty",
+        "Anything else it depends on",
+        "describe it in words",
+        "(optional)",
+    ] {
+        assert!(!shows(&mut sim, unsaid), "{unsaid}");
+    }
+    // Everything starts on the fields' left edge: the title, each label,
+    // and Suggest's well — as bare words with a button's padding it began
+    // a step in, and read as shifted right.
+    let title = text_at(&mut sim, |t| t.starts_with("Fake Run"), 0).unwrap();
+    let context = named(&mut sim, "Extra Context");
+    assert_eq!(title.x, cart.x);
+    assert_eq!(context.x, cart.x);
+    let suggest = named(&mut sim, "Suggest inputs");
+    let mark = (crate::ui::ts::BASE + 1.0).max(12.0) + 4.0;
+    assert_eq!(suggest.x - mark - 16.0, cart.x, "its well's edge");
     drop(sim);
+    // Every field's ⓘ at the end of its label's line, under the title's ×:
+    // what it says is shown where the pointer rests on it.
+    let rested = |app: &App, label: &'static str, says: &str| {
+        super::tip::warm_now();
+        let mut sim = sim_of(app);
+        let over = named(&mut sim, label);
+        let at = iced::Point::new(
+            (WINDOW.width + super::chrome::DIALOG_W) / 2.0
+                - super::chrome::CONFIRM_PAD
+                - super::chrome::CLOSE_SIDE / 2.0,
+            over.center().y,
+        );
+        sim.point_at(at);
+        let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: at,
+        })]);
+        shows(&mut sim, says)
+    };
+    assert!(rested(&app, "cart", made_up));
+    assert!(rested(&app, "rules", "it keeps its default, ALL."));
+    assert!(rested(&app, "note", "it keeps its default, None."));
+    assert!(rested(&app, "Extra Context", "Anything else it depends on"));
+    // Typed in, the field's ⓘ stays: nothing of the sheet moves.
     app.proj.fake.sheet.as_mut().unwrap().values[0] = "Cart(items=[])".into();
-    let mut sim = sim_of(&app);
-    assert!(!shows(&mut sim, "a typical cart is assumed"));
-    drop(sim);
+    assert!(rested(&app, "cart", made_up));
     let sim = sim_of(&app);
     let run = click(sim_of(&app), "Run");
     assert!(
@@ -21040,7 +21941,10 @@ fn the_shortcuts_are_in_the_app_menu_not_on_the_strip() {
     }
     app.show_tools_menu = false;
     app.show_app_menu = true;
-    let picked = click(sim_of(&app), "Keyboard Shortcuts…");
+    // The menu whole: its last rows are under the fold in a short window.
+    let tall = Size::new(WINDOW.width, 3000.0);
+    app.window_height = tall.height;
+    let picked = click(sim_sized(&app, tall), "Keyboard Shortcuts…");
     assert!(
         picked.iter().any(|m| matches!(
             m,
@@ -22497,25 +23401,32 @@ fn a_reported_call_is_kept_and_counted_to_its_answer() {
 }
 
 /// Explaining says what it is likely to cost before it is asked for: the
-/// count of calls, and under it their tokens and money.
+/// count of calls, their tokens and their money.
 #[test]
 fn explaining_says_what_it_will_likely_cost() {
     let mut app = reader_app();
     app.llm_available = true;
-    let estimate = app.explain_estimate(45).expect("an estimate");
-    let said = estimate.said(45);
+    let estimate = app.explain_estimate(45, 0).expect("an estimate");
+    let said = estimate.figures(crate::app::setup::calls_in_all(45));
     assert!(
-        said.starts_with("About 45 AI calls using ") && said.contains("tokens"),
+        said.starts_with("About 46 AI calls, ") && said.contains("tokens"),
         "{said:?}"
     );
     assert!(!estimate.from_history, "no explanations in the ledger yet");
+    // The Overview written once the pass is done is one of the calls, and
+    // its tokens are among the figure's: a typical call for each of the
+    // pass's own, and the Overview's prompt and answer — longer by a line
+    // for each file and folder the pass explains.
+    assert_eq!(estimate.tokens, 45 * (1_400 + 300) + 2_400 + 6_500);
+    let of_twelve = app.explain_estimate(45, 12).expect("an estimate");
+    assert_eq!(of_twelve.tokens - estimate.tokens, 12 * 220);
     assert_eq!(
-        app.explain_estimate(0),
+        app.explain_estimate(0, 12),
         None,
         "nothing to explain, nothing to say"
     );
     app.llm_available = false;
-    assert_eq!(app.explain_estimate(45), None, "no key, no estimate");
+    assert_eq!(app.explain_estimate(45, 0), None, "no key, no estimate");
 }
 
 /// "Check now" says what it is doing, on the page it was pressed on: its
@@ -24862,4 +25773,368 @@ fn probe_a_readme() {
         }
     }
     assert!(shot.matches_image(shots.join("readme")).expect("saved"));
+}
+
+/// Run's menu of what there is to run floats left of the strip, level
+/// with the button it opened from: its heading (Run, or Debug), then a row
+/// for each thing — its name, and what it is given — with a gear at its
+/// end. A row sends its run and its gear its settings (a launch
+/// configuration's and a script's: their files), the + beside the heading
+/// a new configuration; in Debug's, a row no debugger runs is drawn and
+/// not pressed, the menu staying up. The settings sheet says what it is of
+/// in its title, has a field for each thing given, and a name — and
+/// Remove, at the left of its foot — for a configuration alone.
+#[test]
+fn the_run_menu_draws_what_there_is_to_run() {
+    use crate::app::runchoice::{Choice, EditOf, Given, RunChooser, RunEdit, RunTarget};
+    use crate::ui::StripTool;
+    let mut app = reader_app();
+    let file = RunTarget::File {
+        rel: "src/lib.rs".into(),
+    };
+    let launch = RunTarget::Launch {
+        index: 0,
+        name: "Serve".into(),
+    };
+    let script = RunTarget::Script {
+        dir: String::new(),
+        script: "dev".into(),
+    };
+    let choice = |target: &RunTarget, config, label: &str, detail: &str, group, debugs| Choice {
+        target: target.clone(),
+        config,
+        label: label.into(),
+        detail: detail.into(),
+        group,
+        debugs,
+    };
+    let rows = vec![
+        choice(&launch, None, "Serve", "", 0, true),
+        choice(&file, None, "lib.rs", "--port 8080", 1, true),
+        choice(&file, Some(7), "fast", "lib.rs --fast", 1, true),
+        choice(&script, None, "npm run dev", "", 4, false),
+    ];
+    for debug in [false, true] {
+        app.proj.run_chooser = Some(RunChooser {
+            debug,
+            rows: rows.clone(),
+        });
+        let (heading, tool) = match debug {
+            true => ("Debug", StripTool::Debug),
+            false => ("Run", StripTool::Run),
+        };
+        let button = super::strip_tool_center(&app, tool);
+        let mut sim = sim_of(&app);
+        let head = text_at(&mut sim, move |t| t == heading, 0)
+            .unwrap_or_else(|| panic!("no {heading} heading"));
+        assert!(
+            head.x + head.width < button.x,
+            "{heading}: left of the strip"
+        );
+        assert!(
+            (head.center().y - button.y).abs() < super::ICON_BTN,
+            "{heading}: level with its button"
+        );
+        for said in [
+            "Serve",
+            "--port 8080",
+            "fast",
+            "lib.rs --fast",
+            "npm run dev",
+        ] {
+            assert!(shows(&mut sim, said), "{heading}'s menu lacks {said}");
+        }
+        drop(sim);
+        let sent = click(sim_of(&app), "fast");
+        assert!(
+            sent.iter().any(|m| matches!(m,
+                Message::Debug(DebugMsg::RunChoice { target, config: Some(7), no_debug })
+                    if *target == file && *no_debug != debug)),
+            "{heading}: {sent:?}"
+        );
+        let sent = click(sim_of(&app), "npm run dev");
+        let ran = sent.iter().any(|m| {
+            matches!(m,
+                Message::Debug(DebugMsg::RunChoice { target, config: None, no_debug: true })
+                    if *target == script)
+        });
+        assert_eq!(ran, !debug, "{heading}: {sent:?}");
+        if debug {
+            assert!(sent.is_empty(), "not pressed, and the menu stays: {sent:?}");
+        }
+        let offered = crate::ui::heard::gather_of(|| super::view(&app));
+        let sends = |title: &str| -> Vec<&Message> {
+            offered
+                .iter()
+                .filter(|t| t.title == title)
+                .map(|t| &t.message)
+                .collect()
+        };
+        assert!(matches!(
+            sends("New configuration").as_slice(),
+            [Message::Debug(DebugMsg::ConfigNew)]
+        ));
+        assert!(matches!(
+            sends("Open launch.json").as_slice(),
+            [Message::Debug(DebugMsg::Configure { target, config: None })] if *target == launch
+        ));
+        assert!(matches!(
+            sends("Open package.json").as_slice(),
+            [Message::Debug(DebugMsg::Configure { target, config: None })] if *target == script
+        ));
+        let gears = sends("Edit configuration");
+        assert!(
+            matches!(
+                gears.as_slice(),
+                [
+                    Message::Debug(DebugMsg::Configure { config: None, .. }),
+                    Message::Debug(DebugMsg::Configure {
+                        config: Some(7),
+                        ..
+                    })
+                ]
+            ),
+            "{gears:?}"
+        );
+    }
+
+    // Its settings.
+    app.proj.run_chooser = None;
+    let edit = |of: EditOf, name: &str| RunEdit {
+        target: file.clone(),
+        of,
+        label: "lib.rs".into(),
+        name: name.into(),
+        given: Given {
+            args: "--port 8080".into(),
+            cwd: "data".into(),
+            env: "PORT=9".into(),
+        },
+    };
+    // A sheet's button's words start this far in from its edge.
+    const SHEET_PAD_X: f32 = 16.0;
+    let has =
+        |app: &App, said: &'static str| text_at(&mut sim_of(app), move |t| t == said, 0).is_some();
+    for (of, name, title, named, removed) in [
+        (EditOf::Own, "", "Configuration for lib.rs", false, false),
+        (EditOf::New, "", "New Configuration for lib.rs", true, false),
+        (
+            EditOf::Config(7),
+            "fast",
+            "Configuration for lib.rs",
+            true,
+            true,
+        ),
+    ] {
+        app.proj.run_edit = Some(edit(of, name));
+        assert!(has(&app, title), "{of:?}: {title}");
+        for field in [
+            "Arguments",
+            "Working Folder",
+            "Environment",
+            "Cancel",
+            "Save",
+        ] {
+            assert!(has(&app, field), "{of:?}: {field}");
+        }
+        assert_eq!(has(&app, "Name"), named, "{of:?}: its name");
+        // Remove, for a configuration alone: on the foot's row, its left
+        // edge on the fields', apart from Cancel and Save at the right.
+        assert_eq!(has(&app, "Remove"), removed, "{of:?}: Remove");
+        if removed {
+            let mut sim = sim_of(&app);
+            let at = |sim: &mut Sim<'_>, said: &'static str| {
+                text_at(sim, move |t| t == said, 0).unwrap_or_else(|| panic!("no {said}"))
+            };
+            let (remove, cancel) = (at(&mut sim, "Remove"), at(&mut sim, "Cancel"));
+            let label = at(&mut sim, "Arguments");
+            assert!((remove.center().y - cancel.center().y).abs() < 2.0);
+            assert!(remove.x + remove.width < cancel.x - 100.0, "apart");
+            assert!(
+                (remove.x - SHEET_PAD_X - label.x).abs() < 1.0,
+                "its well starts where the fields do: {remove:?} {label:?}"
+            );
+            drop(sim);
+            let sent = click(sim_of(&app), "Remove");
+            assert!(
+                matches!(sent.as_slice(), [Message::Debug(DebugMsg::ConfigRemove)]),
+                "{sent:?}"
+            );
+        }
+        let sent = click(sim_of(&app), "Save");
+        assert!(
+            matches!(sent.as_slice(), [Message::Debug(DebugMsg::ConfigSave)]),
+            "{sent:?}"
+        );
+        let sent = click(sim_of(&app), "Cancel");
+        assert!(
+            matches!(sent.as_slice(), [Message::Debug(DebugMsg::ConfigCancel)]),
+            "{sent:?}"
+        );
+    }
+}
+
+/// What a control of the bottom panel said `said` sends when pressed.
+fn panel_said(app: &App, said: &str) -> Vec<Message> {
+    crate::ui::heard::gather_of(|| super::panels::bottom_panel(app))
+        .into_iter()
+        .filter(|t| t.title == said)
+        .map(|t| t.message)
+        .collect()
+}
+
+/// The bottom panel's head picks between its two kinds, left of its ×: its
+/// runs and its terminals, each with tabs of its own. The terminals have
+/// no empty state — picked with none open, one is opened — and a + for
+/// another only where they are shown.
+#[test]
+fn the_terminal_and_the_runs_are_picked_between_in_the_panels_head() {
+    use crate::app::state::PanelKind;
+    let mut app = reader_app();
+    app.show_bottom = true;
+    assert!(shows(&mut sim_of(&app), "Nothing Is Running"));
+    assert!(
+        panel_said(&app, "New Terminal").is_empty(),
+        "no + among the runs"
+    );
+    let pick = panel_said(&app, "Terminal");
+    assert!(
+        matches!(
+            pick.as_slice(),
+            [Message::Window(WindowMsg::ShowPanel(PanelKind::Terminals))]
+        ),
+        "{pick:?}"
+    );
+    for message in pick {
+        let _ = app.update(message);
+    }
+    // Its tab in the runs' title's place, and no empty state of its own.
+    {
+        let mut sim = sim_of(&app);
+        assert!(shows(&mut sim, "Terminal"));
+        assert!(!shows(&mut sim, "Nothing Is Running"));
+        assert!(!shows(&mut sim, "Run and Debug"));
+    }
+    let more = panel_said(&app, "New Terminal");
+    assert!(
+        matches!(
+            more.as_slice(),
+            [Message::Terminal(crate::TerminalMsg::New)]
+        ),
+        "{more:?}"
+    );
+    for message in more {
+        let _ = app.update(message);
+    }
+    assert!(shows(&mut sim_of(&app), "Terminal (2)"));
+    // Each tab shows its terminal and has a × that closes it.
+    assert!(matches!(
+        panel_said(&app, "Terminal").as_slice(),
+        [
+            Message::Terminal(crate::TerminalMsg::Show(1)),
+            Message::Window(WindowMsg::ShowPanel(PanelKind::Terminals))
+        ]
+    ));
+    assert!(matches!(
+        panel_said(&app, "Close Terminal (2)").as_slice(),
+        [Message::Terminal(crate::TerminalMsg::Close(2))]
+    ));
+    // Back on the runs: the terminals go on behind them.
+    let runs = panel_said(&app, "Run and Debug");
+    assert!(
+        matches!(
+            runs.as_slice(),
+            [Message::Window(WindowMsg::ShowPanel(PanelKind::Runs))]
+        ),
+        "{runs:?}"
+    );
+    for message in runs {
+        let _ = app.update(message);
+    }
+    assert!(shows(&mut sim_of(&app), "Nothing Is Running"));
+    assert_eq!(app.proj.terminals.open.len(), 2);
+}
+
+/// With no folder open a shell has nowhere to start: the panel's Terminal
+/// stays, and can be pressed for nothing.
+#[test]
+fn the_terminal_cannot_be_picked_with_no_folder_open() {
+    let mut app = blank_app();
+    app.window_width = WINDOW.width;
+    app.window_height = WINDOW.height;
+    app.show_bottom = true;
+    assert!(panel_said(&app, "Terminal").is_empty());
+    assert_eq!(panel_said(&app, "Run and Debug").len(), 1);
+    assert_eq!(
+        super::menu_action_why(&app, crate::keymap::Action::Terminal),
+        Some("Open a folder first")
+    );
+}
+
+/// In a folder on another machine the Terminal is picked as on this one;
+/// and a terminal there whose connection failed says so where the pointer
+/// rests on its tab.
+#[test]
+fn the_terminal_is_picked_in_a_remote_folder_and_a_lost_one_says_so() {
+    let mut app = reader_app();
+    app.connection = crate::connect::ConnTarget::Ssh {
+        label: "me@host".into(),
+        args: vec!["me@host".into()],
+    };
+    app.show_bottom = true;
+    assert_eq!(panel_said(&app, "Terminal").len(), 1);
+    assert!(super::menu_action_able(
+        &app,
+        crate::keymap::Action::Terminal
+    ));
+    let stamp = app.stamp();
+    let _ = app.update(Message::Terminal(crate::TerminalMsg::Remote {
+        stamp: stamp.clone(),
+        program: "/usr/bin/ssh".into(),
+        args: Vec::new(),
+    }));
+    let tip = |app: &App| {
+        super::tip::warm_now();
+        let mut sim = sim_of(app);
+        let at = text_at(&mut sim, |t| t == "Terminal", 0)
+            .expect("its tab")
+            .center();
+        sim.point_at(at);
+        let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: at,
+        })]);
+        shows(&mut sim, "Terminal (failed)")
+    };
+    assert!(!tip(&app));
+    let _ = app.update(Message::Terminal(crate::TerminalMsg::Told {
+        stamp,
+        tab: 1,
+        told: crate::backend::terminal::Told::Ended(Some(255)),
+    }));
+    assert!(tip(&app));
+}
+
+/// In the window, a press on the terminal and what is typed after it reach
+/// its shell: the panel's body is the terminal's view.
+#[test]
+fn the_terminal_in_the_panel_takes_what_is_typed() {
+    let mut app = reader_app();
+    let _ = app.update(Message::Terminal(crate::TerminalMsg::New));
+    let mut sim = sim_of(&app);
+    let inside = Point::new(
+        WINDOW.width / 2.0,
+        WINDOW.height - super::STATUSBAR_H - app.bottom_shown_height() / 2.0,
+    );
+    sim.point_at(inside);
+    let _ = sim.simulate(iced_test::simulator::click());
+    let _ = sim.typewrite("ls");
+    let typed: Vec<u8> = sent_by(sim)
+        .into_iter()
+        .filter_map(|m| match m {
+            Message::Terminal(crate::TerminalMsg::Typed { tab: 1, bytes }) => Some(bytes),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(typed, b"ls");
 }
