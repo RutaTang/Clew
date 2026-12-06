@@ -177,8 +177,8 @@ pub(crate) fn modal<'a>(
     }
 }
 
-/// The fields of a single-line prompt dialog (breakpoint condition, bookmark
-/// note, reading note): a title, one input, Cancel and a submit.
+/// The fields of a single-line prompt dialog (breakpoint condition, a
+/// line's note, a symbol's): a title, one input, Cancel and a submit.
 pub(crate) struct Prompt<'a> {
     pub(crate) title: String,
     /// What is asked, under the title: kept in sight while typing, which
@@ -307,7 +307,7 @@ pub(crate) const REMOVE_SIDE: f32 = 20.0;
 /// wherever it is (it was drawn at 10, 11, 12 and 15 px in three styles),
 /// named by `tip`, as a bare icon must be.
 pub(crate) fn remove_button<'a>(tip: &'a str, msg: Message) -> Element<'a, Message> {
-    row_icon(Glyph::Close, 11.0, None, tip, Some(msg))
+    row_icon(Glyph::Close, 11.0, tip, Some(msg))
 }
 
 /// Another action on one row (rename, edit, again): `glyph` in the same
@@ -318,37 +318,22 @@ pub(crate) fn row_action<'a>(
     tip: &'a str,
     msg: Option<Message>,
 ) -> Element<'a, Message> {
-    row_icon(glyph, 12.0, None, tip, msg)
-}
-
-/// A [`row_action`] whose icon says a state in its colour as well as its
-/// shape — a note's circle, ticked in the accent once it is understood; a
-/// pencil in the accent where there is a note — in the same square.
-pub(crate) fn row_toggle<'a>(
-    glyph: Glyph,
-    tint: iced::Color,
-    tip: &'a str,
-    msg: Message,
-) -> Element<'a, Message> {
-    row_icon(glyph, 12.0, Some(tint), tip, Some(msg))
+    row_icon(glyph, 12.0, tip, msg)
 }
 
 /// `glyph` at `size` in a [`REMOVE_SIDE`] square, quiet until pointed at,
 /// named by `tip`. (The × is drawn a size smaller: it fills its box more.)
-/// In `tint` where its colour says something; else muted, and with
-/// nothing to do, dimmed: an icon's colour is its own, and the button's
-/// disabled look never reached it (a walk's ‹ at its first step stood
-/// lit).
+/// Muted, and with nothing to do, dimmed: an icon's colour is its own, and
+/// the button's disabled look never reached it (a walk's ‹ at its first
+/// step stood lit).
 fn row_icon<'a>(
     glyph: Glyph,
     size: f32,
-    tint: Option<iced::Color>,
     tip: &'a str,
     msg: Option<Message>,
 ) -> Element<'a, Message> {
-    let tint = match tint {
-        Some(tint) => tint,
-        None if msg.is_some() => theme::fg_muted(),
+    let tint = match msg {
+        Some(_) => theme::fg_muted(),
         None => theme::dim(),
     };
     let msg = msg.map(|m| super::heard::said(tip, m));
@@ -389,6 +374,39 @@ pub(crate) const CLOSE_SIDE: f32 = 28.0;
 /// language servers): quiet until the pointer is over it, named in its tip.
 pub(crate) fn close_button<'a>(msg: Message) -> Element<'a, Message> {
     close_button_saying(msg, tr!("Close"))
+}
+
+/// A control in the bottom panel's head — a walkthrough's previous and
+/// next — in the square of its × and drawn as it is, named by `tip` over
+/// it, as the head's others are. With no message it stays, faded, and
+/// does nothing.
+pub(crate) fn panel_action<'a>(
+    glyph: Glyph,
+    tip: &'a str,
+    msg: Option<Message>,
+) -> Element<'a, Message> {
+    let icon = if msg.is_some() {
+        glyph::icon(glyph, theme::fg_muted(), 14.0)
+    } else {
+        glyph::icon_faded(
+            glyph,
+            theme::fg_muted(),
+            14.0,
+            super::toolbar::DISABLED_OPACITY,
+        )
+    };
+    let msg = msg.map(|m| super::heard::said(tip, m));
+    super::toolbar::tip_at(
+        button(container(icon).center(Fill))
+            .style(theme::icon_button(false))
+            .width(CLOSE_SIDE)
+            .height(CLOSE_SIDE)
+            .padding(0)
+            .on_press_maybe(msg),
+        tip,
+        None,
+        iced::widget::tooltip::Position::Top,
+    )
 }
 
 /// A sheet's Remove, taking away what the sheet is of (a run

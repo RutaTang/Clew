@@ -357,7 +357,7 @@ impl App {
     pub(crate) fn on_quit_cancelled(&mut self) {
         if self.update.phase == UpdatePhase::Installing {
             let kept = tr!(
-                "Clew stayed open, so the update isn't installed yet. Quit Clew within a minute to finish, or install it again later"
+                "Clew stayed open, so the update isn't installed. Quit Clew within a minute to finish, or install it again later"
             );
             self.update.phase = UpdatePhase::Failed(kept.into());
             self.update.progress = None;

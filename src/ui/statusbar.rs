@@ -1577,7 +1577,7 @@ pub(crate) fn refresh_chip(app: &App) -> Option<Element<'_, Message>> {
     } else {
         // What it knows: nothing changed since the explanations were
         // written. "Explanations up to date" read as all of the project
-        // explained, beside a card saying "Not explained yet."
+        // explained, beside a card saying "Not explained."
         (tr!("No changes to explain").to_string(), theme::dim(), true)
     };
     // Its words in a slot as wide as the widest of them: counting down, and
@@ -1623,7 +1623,7 @@ pub(crate) fn refresh_chip(app: &App) -> Option<Element<'_, Message>> {
         return Some(super::toolbar::tip_at(
             b,
             tr!(
-                "Explain what's new, changed or not yet explained. Shows the cost before anything runs."
+                "Explain what's new, changed or not explained. Shows the cost before anything runs."
             ),
             None,
             tooltip::Position::Top,

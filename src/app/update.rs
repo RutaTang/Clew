@@ -533,6 +533,7 @@ impl App {
             self.show_app_menu = false;
         }
         self.settle_terminal_keys();
+        self.settle_walk_panel();
         match message {
             Message::Server(message) => self.update_server(message),
             Message::Connect(message) => self.update_connect(message),
@@ -559,7 +560,6 @@ impl App {
             Message::Lsp(message) => self.update_lsp(message),
             Message::Docs(message) => self.update_docs(message),
             Message::Glossary(message) => self.update_glossary(message),
-            Message::Export(message) => self.update_export(message),
             Message::Settings(message) => self.update_settings(message),
             Message::Updater(message) => self.update_updater(message),
             Message::Usage(message) => self.update_usage(message),

@@ -1,4 +1,12 @@
-//! Per-project bookmarks.
+//! Per-project notes on lines.
+//!
+//! A note the reader wrote on a line of a file — where no symbol starts,
+//! whose note `session::notes` keeps and carries through edits. These were
+//! bookmarks: a line marked, with or without a note to say why. The Notes
+//! view lists both kinds as one thing, and a mark with nothing written is
+//! no longer made; the store, its file and its entries keep the name they
+//! had, so that what an earlier Clew wrote is read as it is and a remote
+//! host of either age serves it.
 //!
 //! Persisted with the project in `<root>/.clew/bookmarks.json`, so they can
 //! travel with it (the file is deliberately NOT in the `.gitignore` the state
@@ -234,18 +242,25 @@ pub fn merge_toggle(rel: &str, line: usize, preview: String) -> clew_protocol::S
     merge(rel, line, clew_protocol::StateEdit::Toggle(entry))
 }
 
-/// The remote twin of [`set_present`]'s add: the entry appended when it is
-/// absent, one there left as it is (its note too).
-pub fn merge_add(rel: &str, line: usize, preview: String) -> clew_protocol::StateMerge {
-    let entry = serde_json::json!({
-        "rel": rel, "line": line, "preview": preview, "note": serde_json::Value::Null,
-    });
+/// The remote twin of a note saved on `rel:line`: its words set on the
+/// entry there, or the entry put there with them — one merge, so a failure
+/// between two cannot leave a line marked with nothing written.
+pub fn merge_note_put(
+    rel: &str,
+    line: usize,
+    preview: String,
+    note: &str,
+) -> clew_protocol::StateMerge {
+    let mut fields = serde_json::Map::new();
+    fields.insert("note".into(), note.into());
     merge(
         rel,
         line,
         clew_protocol::StateEdit::Patch {
-            fields: serde_json::Map::new(),
-            insert: Some(entry),
+            fields,
+            insert: Some(serde_json::json!({
+                "rel": rel, "line": line, "preview": preview, "note": note,
+            })),
             empty_when: Vec::new(),
         },
     )
@@ -260,7 +275,9 @@ pub fn merge_remove(rel: &str, line: usize) -> clew_protocol::StateMerge {
 /// disk, leaving every other field (and every other entry) as the file has
 /// them. `insert: None` mirrors `set_note`'s no-op when the bookmark is gone —
 /// recreating it from a stale snapshot would resurrect a bookmark another
-/// client deleted.
+/// client deleted. (What a note's save sends is [`merge_note_put`]; this
+/// is the journal tests' patch of one field.)
+#[cfg(test)]
 pub fn merge_note(rel: &str, line: usize, note: Option<String>) -> clew_protocol::StateMerge {
     let note = note.filter(|s| !s.trim().is_empty());
     let mut fields = serde_json::Map::new();

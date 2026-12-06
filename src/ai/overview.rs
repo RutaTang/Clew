@@ -800,6 +800,7 @@ fn settle_walk(raw: RawWalk, checks: &Checks<'_>) -> Option<Walkthrough> {
         made: None,
         about: (!goal.is_empty()).then_some(goal),
         links,
+        walked: None,
     })
 }
 
@@ -1038,6 +1039,7 @@ mod tests {
             made: None,
             about: None,
             links: Vec::new(),
+            walked: None,
         };
         let about = |line: &str| About {
             name: "core".into(),
@@ -1142,6 +1144,7 @@ mod tests {
                 made: None,
                 about: None,
                 links: Vec::new(),
+                walked: None,
             }],
             ..Overview::default()
         };

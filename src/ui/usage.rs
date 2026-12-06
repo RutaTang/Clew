@@ -353,7 +353,7 @@ fn spent_group<'a>(s: &usage::Summary) -> Element<'a, Message> {
     // What a bar measures, said as its heading; when it runs, under it.
     let caption = |words: &str| text(words.to_string()).size(ts::SMALL).color(theme::dim());
     let bars: Element<'a, Message> = if none {
-        container(caption(tr!("No AI calls in these 30 days yet.")))
+        container(caption(tr!("No AI calls in these 30 days.")))
             .height(CHART_H)
             .width(Fill)
             .center_y(CHART_H)

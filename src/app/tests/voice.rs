@@ -2001,10 +2001,11 @@ fn every_command_runs_when_its_name_is_said() {
         ("full screen", "Window: Full Screen"),
         ("maximize", "Window: Toggle Maximize"),
         ("maximize the window", "Window: Toggle Maximize"),
-        // The sidebar's tabs, by their names: the reader's own notes, said
-        // as theirs, apart from the margin's.
-        ("my notes", "Sidebar: Your Notes"),
-        ("show my notes", "Sidebar: Your Notes"),
+        // The sidebar's tabs, by their names: the reader's notes, said as
+        // theirs or not.
+        ("my notes", "Sidebar: Notes"),
+        ("show my notes", "Sidebar: Notes"),
+        ("show my progress", "Sidebar: Progress"),
         // The caret's own command, of the same name, unless the sidebar is
         // said.
         ("call hierarchy", "Call Hierarchy"),
@@ -2531,7 +2532,7 @@ fn the_voice_key_says_which_model_is_missing() {
     assert!(!app.voice.is_listening());
     assert_eq!(
         app.status,
-        "Small isn't downloaded yet. Download it (190 MB) in Settings → Voice, or choose \
+        "Small isn't downloaded. Download it (190 MB) in Settings → Voice, or choose \
          one that is"
     );
     assert!(app.settings.open);
@@ -2644,7 +2645,7 @@ fn a_dialog_is_filled_and_answered_by_voice() {
     }];
     bookmarks::save(&root, &seed).unwrap();
     app.proj.bookmarks = bookmarks::load(&root);
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkNoteEdit(
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteEdit(
         "src/lib.rs".into(),
         3,
     )));
@@ -2652,9 +2653,7 @@ fn a_dialog_is_filled_and_answered_by_voice() {
     // question on top: it is the note's words.
     say_words(&mut app, &script, "run the tests");
     assert!(app.proj.note_edit.is_some(), "{}", app.status);
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkNoteInput(
-        String::new(),
-    )));
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteInput(String::new())));
     say_words(&mut app, &script, "Why this line matters.");
     say_words(&mut app, &script, "and what it returns");
     say_words(&mut app, &script, "Save");
@@ -2682,9 +2681,12 @@ fn a_rows_place_in_the_list_picks_it() {
     let _ = app.update(Message::Window(WindowMsg::SidebarTabPicked(
         SidebarTab::Files,
     )));
-    let _ = app.update(Message::Window(WindowMsg::FileFilterChanged("s".into())));
-    let listed: Vec<String> = crate::ui::filtered_files(app.proj.project.as_ref().unwrap(), "s")
-        .map(|f| f.rel.clone())
+    // What both files' paths hold and no folder's does: a folder's row
+    // opens no file.
+    let _ = app.update(Message::Window(WindowMsg::FileFilterChanged(".".into())));
+    let listed: Vec<String> = crate::ui::files_found(app.proj.project.as_ref().unwrap(), ".")
+        .into_iter()
+        .map(|f| f.rel.into_owned())
         .collect();
     assert!(listed.len() >= 2, "{listed:?}");
     say_words(&mut app, &script, "open the second one");
@@ -2724,7 +2726,7 @@ fn what_undoes_waits_for_a_yes() {
     bookmarks::save(&root, &seed).unwrap();
     app.proj.bookmarks = bookmarks::load(&root);
     let _ = app.update(Message::Window(WindowMsg::SidebarTabPicked(
-        SidebarTab::Marks,
+        SidebarTab::Notes,
     )));
     say_words(&mut app, &script, "remove src/lib.rs 3");
     assert!(
@@ -3086,7 +3088,7 @@ fn a_yes_for_a_question_not_drawn_is_held() {
     }];
     bookmarks::save(&root, &seed).unwrap();
     app.proj.bookmarks = bookmarks::load(&root);
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkNoteEdit(
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteEdit(
         "src/lib.rs".into(),
         3,
     )));

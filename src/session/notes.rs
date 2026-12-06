@@ -1,6 +1,11 @@
-//! Per-project reading notes and progress.
+//! Per-project reading notes on symbols, and reading progress.
 //!
-//! A reading note is anchored to a SYMBOL (file + symbol name), never a raw
+//! Two things the reader records about a symbol, kept in one entry: a note
+//! (the Notes view lists it, with the notes on lines `session::bookmarks`
+//! keeps) and whether it is ticked as understood (the Progress view counts
+//! it). Each is set and cleared on its own; an entry with neither is dropped.
+//!
+//! An entry is anchored to a SYMBOL (file + symbol name), never a raw
 //! line. That is what makes it survive edits and re-scans: the current line is
 //! resolved from the live symbol index at display time, so there is nothing to
 //! migrate on refresh, and a note whose symbol has vanished (renamed/deleted)
@@ -275,7 +280,10 @@ pub fn merge_text(rel: &str, symbol: &str, text: &str) -> clew_protocol::StateMe
     )
 }
 
-/// The remote twin of [`remove`].
+/// The remote twin of [`remove`]: the whole entry, its tick with its
+/// words. (The reader's Remove takes a note's words alone —
+/// [`merge_text`], emptied.)
+#[cfg(test)]
 pub fn merge_remove(rel: &str, symbol: &str) -> clew_protocol::StateMerge {
     merge(rel, symbol, clew_protocol::StateEdit::Remove)
 }
@@ -339,7 +347,8 @@ pub fn set_text(list: &mut Vec<Note>, rel: &str, symbol: &str, text: &str) {
     }
 }
 
-/// Remove the note for `(rel, symbol)`.
+/// Remove the entry for `(rel, symbol)`.
+#[cfg(test)]
 pub fn remove(list: &mut Vec<Note>, rel: &str, symbol: &str) {
     list.retain(|n| !(n.rel == rel && n.symbol == symbol));
 }
@@ -353,6 +362,18 @@ pub fn is_read_through(kind: &str) -> bool {
         kind,
         "field" | "constant" | "static" | "variant" | "variable"
     )
+}
+
+/// The symbol a reader on 1-based `line` is reading through: the innermost
+/// of `symbols` that is read through ([`is_read_through`]) and holds the
+/// line — the method, not its class; the class, between its methods.
+pub fn read_through_at(symbols: &[clew_protocol::Symbol], line: usize) -> Option<usize> {
+    symbols
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| is_read_through(&s.kind) && s.line <= line && line <= s.end_line)
+        .min_by_key(|(_, s)| s.end_line - s.line)
+        .map(|(index, _)| index)
 }
 
 /// `(understood, total)` symbol counts for one file, given its live symbol

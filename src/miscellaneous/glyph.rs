@@ -91,9 +91,9 @@ pub enum Glyph {
     CheckCircle,
     Circle,
     Search,
-    Bookmark,
-    /// A git tag on a commit: the Bookmark it wore read as "you
-    /// bookmarked this".
+    /// A list ticked off: the Progress view.
+    ListChecks,
+    /// A git tag on a commit.
     Tag,
     // Graph-map header
     List,
@@ -107,7 +107,6 @@ pub enum Glyph {
     Dictionary,
     /// A crosshair: put the view back where it starts.
     Recenter,
-    Export,
     // Voice and the Ask window
     Mic,
     /// A speaker, sounding: Clew speaking.
@@ -127,7 +126,7 @@ pub enum Glyph {
     Filter,
     /// Search the text of the files: lines of text under a lens.
     TextSearch,
-    /// Find by meaning: a lens inside a frame's four corners.
+    /// Semantic search: a lens inside a frame's four corners.
     FindMeaning,
     /// The reading trail: two stops joined by a winding path.
     Route,
@@ -453,7 +452,10 @@ fn body(g: Glyph) -> &'static str {
         Circle => "<circle cx='12' cy='12' r='8'/>",
         // The design's own magnifier.
         Search => "<circle cx='11' cy='11' r='8'/><path d='m21 21-4.3-4.3'/>",
-        Bookmark => "<path d='m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z'/>",
+        ListChecks => {
+            "<path d='m3 7 2 2 4-4'/><path d='m3 17 2 2 4-4'/>\
+             <path d='M13 6 H21'/><path d='M13 12 H21'/><path d='M13 18 H21'/>"
+        }
         Tag => {
             "<path d='M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z'/>\
              <circle cx='7.5' cy='7.5' r='1.2' fill='STROKE' stroke='none'/>"
@@ -515,10 +517,6 @@ fn body(g: Glyph) -> &'static str {
         Recenter => {
             "<circle cx='12' cy='12' r='7'/><path d='M12 2v4'/><path d='M12 18v4'/>\
              <path d='M2 12h4'/><path d='M18 12h4'/>"
-        }
-        Export => {
-            "<path d='M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8'/>\
-             <polyline points='16 6 12 2 8 6'/><line x1='12' x2='12' y1='2' y2='15'/>"
         }
         // A microphone on its stand.
         Mic => {

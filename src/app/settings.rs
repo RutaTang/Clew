@@ -249,6 +249,8 @@ impl App {
         // as the modal opened, which another window may have overtaken, while
         // this is what the config says one instant before we change it.
         let space_before = embed::stored_space();
+        // The index built again, where the save leaves one behind.
+        let mut rebuild = Task::none();
         let cfg = llm::Config::from_parts(
             self.settings.provider,
             self.settings.key.clone(),
@@ -301,7 +303,7 @@ impl App {
                 // unusable, and keeping them is worse than losing them: FIND
                 // would embed the query at the NEW endpoint and rank it against
                 // OLD-space vectors (cosine still answers confidently), and a
-                // "Build index" would REUSE them — the builder's gate is the
+                // a build would REUSE them — the builder's gate is the
                 // summary hash, which a config change does not move — and then
                 // save the mix stamped with the new space, at which point
                 // `load_for` trusts it forever. `load_for` applies this rule to
@@ -326,14 +328,23 @@ impl App {
                     self.proj.inflight.embed_build = None;
                     self.proj.building_embeddings = false;
                     self.proj.embed_build_pending = false;
+                    self.proj.embed_held = 0;
                 }
                 let dropped = stopped || space_changed && !self.proj.embed_index.entries.is_empty();
                 if space_changed {
                     self.retire_semantic_search();
-                    self.proj.semantic_results.clear();
+                    self.forget_semantic_results();
                 }
                 if dropped {
                     self.proj.embed_index = embed::Index::default();
+                }
+                // And built again in the space now chosen, unasked: the
+                // index this save cleared, or the one the view on screen is
+                // waiting for. (A save that left the space alone, with the
+                // view away, spends nothing.) Before the status below,
+                // which is the save's to say.
+                if dropped || self.semantic_view_showing() {
+                    rebuild = self.keep_embed_index();
                 }
                 // The fields kept, by the names their pages give them (the
                 // chat model's and the embeddings' API key are both "API
@@ -365,9 +376,15 @@ impl App {
                 if dropped {
                     self.status = crate::i18n::sentences(
                         &self.status,
-                        tr!(
-                            "The embedding settings changed, so the semantic index was cleared and needs to be rebuilt."
-                        ),
+                        if self.proj.building_embeddings {
+                            tr!(
+                                "The embedding settings changed, so the semantic index is being built again."
+                            )
+                        } else {
+                            tr!(
+                                "The embedding settings changed, so the semantic index was cleared."
+                            )
+                        },
                     );
                 }
                 // The server holds a copy for server-endpoint AI calls (Ask's
@@ -379,7 +396,7 @@ impl App {
                 self.settings.save_failed = true;
             }
         }
-        Task::none()
+        rebuild
     }
 
     /// Whether Settings shows the keyboard shortcuts: keys and menu chords
@@ -1084,7 +1101,7 @@ mod tests {
     /// Saving Settings is the one moment the embedding space can move under a
     /// session, and the vectors held in memory do not move with it. Keeping
     /// them is the silent failure: FIND embeds the query at the NEW endpoint
-    /// and ranks it against the OLD space's vectors, and "Build index" reuses
+    /// and ranks it against the OLD space's vectors, and a build reuses
     /// them (its gate is the summary hash, which a config change does not
     /// move) and then writes the mix stamped with the new space, at which
     /// point `embed::load_for` accepts the file for good.
@@ -1150,7 +1167,7 @@ mod tests {
             "results ranked in the old space stayed on screen"
         );
         assert!(
-            app.status.contains("needs to be rebuilt"),
+            app.status.contains("was cleared"),
             "the drop was not explained: {}",
             app.status
         );

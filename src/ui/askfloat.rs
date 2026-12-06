@@ -937,7 +937,7 @@ fn sessions_menu(app: &App) -> Element<'_, Message> {
             .into()
     };
     let body: Element<'_, Message> = if app.proj.ask_sessions.is_empty() {
-        note(tr!("No sessions yet. A session is saved once Clew has answered in it.").into())
+        note(tr!("No sessions. A session is saved once Clew has answered in it.").into())
     } else if found.is_empty() {
         note(tr!(
             "No sessions match “{query}”.",
@@ -951,13 +951,11 @@ fn sessions_menu(app: &App) -> Element<'_, Message> {
             .style(theme::overlay_scrollbar)
             .into()
     };
-    let heading = if app.ask_sessions_query.trim().is_empty() {
-        match &project {
-            Some(project) => tr!("Sessions in {project}", project = project),
-            None => tr!("Sessions in this project").to_string(),
-        }
-    } else {
-        trn!("1 session found", "{n} sessions found", found.len())
+    // What the list is of, searched or not: it turned into a count of what
+    // was found ("3 sessions found") as soon as a letter was typed.
+    let heading = match &project {
+        Some(project) => tr!("Sessions in {project}", project = project),
+        None => tr!("Sessions in this project").to_string(),
     };
     // Searching is worth it once there is more than one to look through —
     // and the field stays while what it holds still filters the menu, so

@@ -185,10 +185,10 @@ pub(crate) fn setup_sheet<'a>(
                 ]
                 .spacing(6)
                 .align_y(iced::Center),
-                // What of it git sees: its bookmarks and notes showed up
-                // among the reader's uncommitted changes with no word why.
+                // What of it git sees: its notes showed up among the
+                // reader's uncommitted changes with no word why.
                 text(tr!(
-                    "Its bookmarks, notes and project settings can be committed with the project. Your own reading state stays out of git."
+                    "Its notes and project settings can be committed with the project. Your own reading state stays out of git."
                 ))
                 .size(ts::SMALL)
                 .color(theme::dim())

@@ -92,14 +92,32 @@ pub(crate) fn weak_home(app: &App) -> Element<'_, Message> {
         Some(Message::Weak(WeakMsg::Refresh)),
         weak.building,
     );
-    let header = row![
-        text(tr!("Weak Spots")).size(ts::HEADING).color(theme::fg()),
-        space().width(Fill),
-        refresh,
-        space().width(8),
-        super::chrome::close_button(close()),
-    ]
-    .align_y(iced::Center);
+    // What was found, beside the title it counts and on its baseline, as
+    // a graph's counts are beside its own: a grey sentence stood on a line
+    // of its own under the header. A list cut at the most the page shows
+    // says it is the worst of more: "150 spots" read as all there were.
+    let counted = weak
+        .spots
+        .as_ref()
+        .filter(|spots| !spots.is_empty())
+        .map(|spots| {
+            let found = if weak.more {
+                tr!("{n} weakest spots", n = spots.len()).to_string()
+            } else {
+                trn!("1 spot", "{n} spots", spots.len())
+            };
+            counts_beside_title(vec![Count::of(found), Count::of(files_said(weak.files))])
+        });
+    let mut header =
+        row![text(tr!("Weak Spots")).size(ts::HEADING).color(theme::fg())].align_y(iced::Center);
+    if let Some(counted) = counted {
+        header = header.push(counted);
+    }
+    let header = header
+        .push(space().width(Fill))
+        .push(refresh)
+        .push(space().width(8))
+        .push(super::chrome::close_button(close()));
     // Nothing found yet: looked for, centred as every page's wait is; or
     // why it could not be, in the colour failures are said in — it was a
     // dim line either way, a failure read as a page still loading.
@@ -199,27 +217,9 @@ pub(crate) fn weak_home(app: &App) -> Element<'_, Message> {
             ));
         rows.push(row![open, ask].spacing(8).align_y(iced::Center).into());
     }
-    // A list cut at the most the page shows says it is the worst of more:
-    // "150 spots" read as all there were.
-    let count = if weak.more {
-        tr!(
-            "The {n} weakest spots in {files} files checked",
-            n = spots.len(),
-            files = weak.files
-        )
-    } else {
-        trn!(
-            "1 spot in {files} files checked",
-            "{n} spots in {files} files checked",
-            spots.len(),
-            files = weak.files
-        )
-    };
-    let count = text(count).size(ts::SMALL).color(theme::dim());
     page_frame(
         column![
             on_page_edge(header),
-            on_page_edge(count),
             // Each row to the page's right edge, its Ask why ending
             // under the ×; the bar past them, at the page's own edge: in
             // line with the rows' ends, it was drawn over the button.

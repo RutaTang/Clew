@@ -717,8 +717,13 @@ const PHRASES: &[(Kind, &str)] = &[
     (Kind::Breakpoint, tr_noop!("breakpoint on line {n}")),
     (Kind::Line, tr_noop!("go to line {n}")),
     (Kind::Line, tr_noop!("line {n}")),
+    // Semantic search, by its name and by the one it had.
+    (Kind::Meaning, tr_noop!("semantic search for {text}")),
     (Kind::Meaning, tr_noop!("search by meaning for {text}")),
     (Kind::Meaning, tr_noop!("find code that {text}")),
+    // The Files view's search, by its name and by the one it had.
+    (Kind::Filter, tr_noop!("search the files for {text}")),
+    (Kind::Filter, tr_noop!("search files for {text}")),
     (Kind::Filter, tr_noop!("filter the files by {text}")),
     (Kind::Filter, tr_noop!("filter files by {text}")),
     (Kind::Walk, tr_noop!("walk me through {text}")),
@@ -892,7 +897,7 @@ impl App {
                 )));
                 let run = self.update(Message::Semantic(SemanticMsg::Search));
                 did(
-                    tr!("Search by meaning for “{text}”", text = value),
+                    tr!("Semantic search for “{text}”", text = value),
                     Task::batch([shown, typed, run]),
                 )
             }
@@ -905,7 +910,7 @@ impl App {
                     value.to_string(),
                 )));
                 did(
-                    tr!("Files filtered by “{text}”", text = value),
+                    tr!("Files searched for “{text}”", text = value),
                     Task::batch([shown, typed]),
                 )
             }

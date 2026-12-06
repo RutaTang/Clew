@@ -86,10 +86,12 @@ fn another_windows_space_change_is_checked_when_the_query_returns() {
         finish_query(&mut app, seq, old_space);
         assert!(app.proj.semantic_results.is_empty());
         assert_eq!(app.proj.embed_index.space(), cfg.space());
-        assert!(
-            app.status.contains("Embedding settings changed"),
-            "{}",
-            app.status
+        // Asked again, in the space the settings name now: nothing is
+        // left for the reader to rebuild or to ask twice.
+        assert!(app.proj.searching_semantic, "{}", app.status);
+        assert_ne!(
+            app.proj.semantic_seq, seq,
+            "the old query was not asked again"
         );
     }
 }
@@ -146,5 +148,9 @@ fn building_an_index_retires_a_query_before_taking_its_vectors() {
     assert!(cancelled.load(std::sync::atomic::Ordering::Relaxed));
     finish_query(&mut app, seq, space);
     assert_eq!(app.status, "Building semantic index…");
-    assert!(!app.proj.searching_semantic);
+    // Its request given up, its late answer nobody's — and the query
+    // itself kept, to be asked of the index once it is built.
+    assert!(app.proj.semantic_results.is_empty());
+    assert!(app.proj.inflight.semantic_search.is_none());
+    assert!(app.proj.semantic_waiting && app.proj.searching_semantic);
 }

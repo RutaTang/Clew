@@ -1352,6 +1352,7 @@ fn explain_imports(
                 rel: String::new(),
                 abs: path.clone(),
                 line: item.symbol.line,
+                end_line: item.symbol.end_line,
                 is_test: false,
                 entry: None,
                 owner: None,
@@ -4564,7 +4565,7 @@ pub(crate) type Picked = Result<Option<PathBuf>, NoDialog>;
 
 /// No dialog could be shown: on Linux, without an xdg-desktop-portal or
 /// zenity to show one, rfd answers at once as if the reader had closed it,
-/// and Open Folder, Export or Browse… did nothing and said nothing.
+/// and Open Folder or Browse… did nothing and said nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct NoDialog;
 
@@ -4587,26 +4588,6 @@ pub(crate) fn pick_plugin_file(window: Option<iced::window::Id>) -> Task<Picked>
             .set_title(tr!("Install a plugin"))
             .add_filter(tr!("Clew plugin"), &["wasm"])
             .pick_file()
-    })
-}
-
-/// Native save dialog for a Markdown export (the ⋯ menu's Export row), in a
-/// sheet on `window`, proposing `file_name` in `folder`.
-pub(crate) fn save_markdown(
-    window: Option<iced::window::Id>,
-    file_name: String,
-    folder: Option<PathBuf>,
-) -> Task<Picked> {
-    picker(window, move |dialog| {
-        let dialog = dialog
-            .set_title(tr!("Export reading notes"))
-            .set_file_name(file_name)
-            .add_filter("Markdown", &["md"]);
-        match folder {
-            Some(folder) => dialog.set_directory(folder),
-            None => dialog,
-        }
-        .save_file()
     })
 }
 

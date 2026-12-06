@@ -45,7 +45,9 @@ pub enum Action {
     ProjectSearch,
     FindInFile,
     CopySelection,
-    ToggleBookmark,
+    /// The note at the caret's line, written or changed. (Its chord was
+    /// Toggle Bookmark's: a bookmark was a note with nothing written.)
+    AddNote,
     GotoLine,
     /// The code info of the word at the caret — its docs, its type, the
     /// diagnostic on it — as the pointer resting there shows it; pressed
@@ -107,7 +109,7 @@ impl Action {
         Action::ProjectSearch,
         Action::FindInFile,
         Action::CopySelection,
-        Action::ToggleBookmark,
+        Action::AddNote,
         Action::GotoLine,
         Action::ShowInfo,
         Action::ToggleSplit,
@@ -155,7 +157,7 @@ impl Action {
             Action::ProjectSearch => "project_search",
             Action::FindInFile => "find_in_file",
             Action::CopySelection => "copy_selection",
-            Action::ToggleBookmark => "toggle_bookmark",
+            Action::AddNote => "add_note",
             Action::GotoLine => "goto_line",
             Action::ShowInfo => "show_info",
             Action::ToggleSplit => "toggle_split",
@@ -197,6 +199,11 @@ impl Action {
     }
 
     pub fn from_id(s: &str) -> Option<Action> {
+        // A keymap written when a note on a line was a bookmark keeps its
+        // chord.
+        if s == "toggle_bookmark" {
+            return Some(Action::AddNote);
+        }
         Action::ALL.into_iter().find(|a| a.id() == s)
     }
 
@@ -209,7 +216,7 @@ impl Action {
             Action::ProjectSearch => tr!("Search text"),
             Action::FindInFile => tr!("Find in file"),
             Action::CopySelection => tr!("Copy"),
-            Action::ToggleBookmark => tr!("Toggle bookmark"),
+            Action::AddNote => tr!("Add note"),
             Action::GotoLine => tr!("Go to line"),
             Action::ShowInfo => tr!("Show info"),
             Action::ToggleSplit => tr!("Split view"),
@@ -271,7 +278,7 @@ impl Action {
             Action::OpenSymbol => at(MenuSection::Go, tr_noop!("Go to Symbol…")),
             Action::GotoLine => at(MenuSection::Go, tr_noop!("Go to Line…")),
             Action::ShowInfo => at(MenuSection::Go, tr_noop!("Show Info")),
-            Action::ToggleBookmark => at(MenuSection::Go, tr_noop!("Toggle Bookmark")),
+            Action::AddNote => at(MenuSection::Edit, tr_noop!("Add Note…")),
             Action::TraceValue => at(MenuSection::Go, tr_noop!("Trace Value")),
             // The four ways to run it, each by its plain name: "Run
             // Without Debugging" and "Start Debugging" said what the pair
@@ -317,7 +324,7 @@ impl Action {
             Action::ProjectSearch => Chord::cmd_shift('f'),
             Action::FindInFile => Chord::cmd('f'),
             Action::CopySelection => Chord::cmd('c'),
-            Action::ToggleBookmark => Chord::cmd('d'),
+            Action::AddNote => Chord::cmd('d'),
             Action::GotoLine => Chord::cmd('l'),
             // Info: the first letter free of the reading keys, as VS Code's
             // "show hover" (⌘K ⌘I) starts.
@@ -1278,7 +1285,7 @@ mod tests {
     /// One stays its own: the list's "Find in file", where the Edit menu
     /// has the platform's "Find…" (and voice says "find" to it). In a list
     /// with no menu round it, a bare "Find" would not say what is searched;
-    /// and "Find" is already the name of finding by meaning.
+    /// and "Find" is already the agent's name for a semantic search.
     #[test]
     fn the_shortcut_list_names_each_command_as_the_menu_does() {
         for lang in crate::i18n::Lang::ALL {

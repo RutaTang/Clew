@@ -99,15 +99,13 @@ fn the_palette_opens_ranks_runs_and_remembers() {
     typed(&mut app, ">");
     assert_eq!(titles(&app).first().map(String::as_str), Some("Call Graph"));
     // A click runs the row it is on, by its title.
-    let _ = app.update(Message::Nav(NavMsg::PaletteRun(
-        "Sidebar: Bookmarks".into(),
-    )));
-    assert_eq!(app.sidebar, SidebarTab::Marks);
+    let _ = app.update(Message::Nav(NavMsg::PaletteRun("Sidebar: Notes".into())));
+    assert_eq!(app.sidebar, SidebarTab::Notes);
     assert!(!app.proj.finder.open);
     open_commands(&mut app);
     assert_eq!(
         titles(&app)[..2],
-        ["Sidebar: Bookmarks".to_string(), "Call Graph".to_string()]
+        ["Sidebar: Notes".to_string(), "Call Graph".to_string()]
     );
 
     // Without the `>`, the bar matches the commands and then the files: a
@@ -266,6 +264,39 @@ fn every_command_title_is_unique() {
     for c in &commands {
         assert!(seen.insert(c.title.as_str()), "{} listed twice", c.title);
     }
+}
+
+/// The reading trail is emptied from the command bar — its view begins
+/// with its search, with no "Clear" over the list — while it has a stop.
+/// A model or a voice running it asks first: it cannot be undone.
+#[test]
+fn the_reading_trail_is_cleared_from_the_command_bar() {
+    let mut app = scanned_app("palette-trail");
+    let clear = |app: &App| {
+        app.palette_commands()
+            .into_iter()
+            .find(|c| c.title == "Clear Reading Trail")
+    };
+    app.proj.history.clear();
+    assert!(clear(&app).is_none(), "nothing to clear");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    app.proj.history.push(
+        crate::history::Loc {
+            path: root.join("src/lib.rs"),
+            line: Some(1),
+        },
+        None,
+    );
+    let command = clear(&app).expect("listed, with a stop in the trail");
+    assert!(command.asks_the_agent(), "a model asks first");
+    assert!(command.asks_when_said(), "said, it is asked back");
+    assert_eq!(
+        command.cost().1,
+        "This empties the reading trail, and it cannot be undone."
+    );
+    let _ = app.run_palette("Clear Reading Trail");
+    assert!(app.proj.history.current_loc().is_none(), "emptied");
+    assert!(clear(&app).is_none());
 }
 
 /// With nothing typed, the command bar suggests what to do where the caret
@@ -531,6 +562,7 @@ fn the_file_picker_keeps_its_symbols_for_a_question() {
             rel: "src/lib.rs".into(),
             abs: lib.clone(),
             line: 3,
+            end_line: 0,
             is_test: false,
             entry: None,
         }]),

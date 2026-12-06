@@ -208,11 +208,18 @@ fn folder_shown(app: &App, name: &str, folder: &str) -> String {
     if folder.is_empty() {
         return String::new();
     }
-    let markdown = app.active_viewer().is_some_and(|v| v.md.is_some());
-    let toggle = if markdown {
-        file_tool_w(tr!("Rendered"), false).max(file_tool_w(tr!("Source"), false)) + TITLE_SPACING
-    } else {
-        0.0
+    // What stands after the folder: a markdown file's choice of how it is
+    // read, or a notebook's, and after that the glyph that unfolds its
+    // outputs.
+    let wider = |a: &str, b: &str| file_tool_w(a, false).max(file_tool_w(b, false)) + TITLE_SPACING;
+    let toggle = match app.active_viewer() {
+        Some(v) if v.md.is_some() => wider(tr!("Rendered"), tr!("Source")),
+        Some(v) if v.notebook.is_some() => {
+            wider(tr!("Cells"), tr!("Script"))
+                + super::notebook::outputs_unfolded(v)
+                    .map_or(0.0, |_| file_tool_w("", true) + TITLE_SPACING)
+        }
+        _ => 0.0,
     };
     let room = header_right(app)
         - HEADER_PAD_RIGHT
@@ -649,6 +656,49 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
             false,
         ));
     }
+    // A notebook read as its cells: every cell's output unfolded or folded
+    // at once, beside the choice of how it is read — reading results and
+    // reading code are different modes, and neither should cost a click a
+    // cell. (A band under the header held it in words, after a count of
+    // the cells.) With no output to unfold it stays, faded.
+    if let Some((any, all)) = super::notebook::outputs_unfolded(v) {
+        let label = if all {
+            tr!("Collapse all outputs")
+        } else {
+            tr!("Expand all outputs")
+        };
+        title = title.push(if any {
+            file_tool(
+                Glyph::ExpandAll,
+                label,
+                None,
+                all,
+                None,
+                Message::Editor(EditorMsg::NbExpandAll {
+                    pane: app.proj.active,
+                    expand: !all,
+                }),
+                true,
+            )
+        } else {
+            let off = super::toolbar::DISABLED_OPACITY;
+            tip_at_why(
+                container(glyph::icon_faded(
+                    Glyph::ExpandAll,
+                    theme::fg_muted(),
+                    FILE_TOOL_GLYPH,
+                    off,
+                ))
+                .height(Length::Fixed(HEADER_CONTROL_H))
+                .align_y(iced::Center)
+                .padding([0.0, FILE_TOOL_PAD_X]),
+                label,
+                None,
+                None,
+                tooltip::Position::Bottom,
+            )
+        });
+    }
     let time_travel = time_travel_on_screen(app).is_some();
     let diffing = app.proj.diff.as_ref().is_some_and(|d| d.abs == v.abs);
     let rule =
@@ -690,7 +740,7 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
             Glyph::Sparkle,
             tr!("Explain"),
             Some(tr!(
-                "Explain this file with AI (an AI call for each part not yet explained)"
+                "Explain this file with AI (an AI call for each part not explained)"
             )),
             false,
             None,

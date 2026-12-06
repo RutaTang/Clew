@@ -99,9 +99,10 @@ pub(crate) fn hover_tooltip<'a>(
 }
 
 /// What gutter line `line` (0-based) of `pane` says, if anything: a
-/// breakpoint, with its condition or why it won't stop there, and a
-/// bookmark, with its note. The dot and the bar said neither; a condition
-/// was read only by opening its dialog again.
+/// breakpoint, with its condition or why it won't stop there, and the
+/// reader's note on the line, or on the symbol starting there. The dot and
+/// the ribbon said neither; a condition was read only by opening its dialog
+/// again.
 pub(crate) fn gutter_words(app: &App, pane: usize, line: usize) -> Option<String> {
     let v = app.proj.panes.get(pane).and_then(Option::as_ref)?;
     let mut said = Vec::new();
@@ -158,18 +159,12 @@ pub(crate) fn gutter_words(app: &App, pane: usize, line: usize) -> Option<String
             });
         }
     }
-    if let Some(bm) = app
-        .proj
-        .bookmarks
-        .iter()
-        .find(|b| b.rel == v.rel && b.line == line + 1)
+    // The reader's own words, as they wrote them. (A line an earlier Clew
+    // bookmarked with nothing written says nothing.)
+    if let Some((_, note)) = app.note_on_line(v, line + 1)
+        && !note.is_empty()
     {
-        said.push(
-            match bm.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-                Some(note) => tr!("Bookmark: {note}", note = note),
-                None => tr!("Bookmark").to_string(),
-            },
-        );
+        said.push(note.to_string());
     }
     (!said.is_empty()).then(|| said.join("\n"))
 }
@@ -336,7 +331,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
         })
         .collect();
     // In groups: going somewhere, understanding what is here, the
-    // plugins', marking the line, debugging.
+    // plugins', the reader's own marks, debugging.
     let mut groups = vec![
         navigate,
         vec![
@@ -375,40 +370,49 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
             },
         ],
         plugins,
-        // A bookmark on this line, and a note to come back to it by.
+        // The reader's own marks: a note on this line (on the symbol that
+        // starts here, which its note then follows), and the function,
+        // class or type the line is in ticked as understood — by its name,
+        // which says what a line inside a method of a class ticks.
         {
-            let marked = app
-                .proj
-                .panes
-                .get(menu.pane)
-                .and_then(Option::as_ref)
-                .is_some_and(|v| {
-                    app.proj
-                        .bookmarks
-                        .iter()
-                        .any(|b| b.rel == v.rel && b.line == menu.line + 1)
-                });
-            vec![
-                Row {
-                    keys: Some(
-                        app.keymap
-                            .chord(crate::keymap::Action::ToggleBookmark)
-                            .caps(),
-                    ),
-                    ..plain(
-                        tr!("Toggle Bookmark"),
-                        Message::Reading(ReadingMsg::BookmarkFromMenu { note: false }),
-                    )
-                },
-                plain(
-                    if marked {
-                        tr!("Edit Bookmark Note…")
+            let viewer = app.proj.panes.get(menu.pane).and_then(Option::as_ref);
+            let noted = viewer.is_some_and(|v| {
+                app.note_on_line(v, menu.line + 1)
+                    .is_some_and(|(_, note)| !note.is_empty())
+            });
+            let mut marks = vec![Row {
+                keys: Some(app.keymap.chord(crate::keymap::Action::AddNote).caps()),
+                ..plain(
+                    if noted {
+                        tr!("Edit Note…")
                     } else {
-                        tr!("Bookmark with Note…")
+                        tr!("Add Note…")
                     },
-                    Message::Reading(ReadingMsg::BookmarkFromMenu { note: true }),
-                ),
-            ]
+                    Message::Reading(ReadingMsg::NoteFromMenu),
+                )
+            }];
+            let reading = viewer.and_then(|v| {
+                let index = crate::notes::read_through_at(&v.symbols, menu.line + 1)?;
+                let key = crate::notes::note_keys(&v.symbols).swap_remove(index);
+                let understood =
+                    crate::notes::find(&app.proj.notes, &v.rel, &key).is_some_and(|n| n.understood);
+                Some((v.symbols[index].name.as_str(), understood))
+            });
+            if let Some((name, understood)) = reading {
+                marks.push(Row {
+                    label: if understood {
+                        tr!("Mark {name} Not Understood", name = name)
+                    } else {
+                        tr!("Mark {name} Understood", name = name)
+                    }
+                    .into(),
+                    msg: Message::Reading(ReadingMsg::UnderstoodFromMenu),
+                    keys: None,
+                    able: true,
+                    ai: None,
+                });
+            }
+            marks
         },
         {
             // What Run Test runs from the line, run or debugged, beside
@@ -489,7 +493,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
         },
         vec![
             // Its key, as Settings lists it: the menu showed Ctrl+D on
-            // Toggle Bookmark and nothing on this one. From a ▶, which is
+            // the row over it and nothing on this one. From a ▶, which is
             // drawn only where no breakpoint is, the one it stands in for.
             Row {
                 keys: keys("F9"),

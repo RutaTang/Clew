@@ -189,7 +189,7 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
     let unsaved = || {
         app.settings_drafts_changed().then(|| {
             form::item_info(
-                tr!("Not saved yet"),
+                tr!("Not saved"),
                 tr!("Saved when Settings closes."),
                 None,
                 form::action(
@@ -955,7 +955,7 @@ pub(crate) fn installed_servers(app: &App) -> Element<'_, Message> {
         tr!("Downloaded servers"),
         Some(tr!("Shared by all projects.").to_string()),
         rows.is_empty()
-            .then(|| tr!("No servers downloaded yet.").to_string()),
+            .then(|| tr!("No servers downloaded.").to_string()),
         None,
         rows,
     )
@@ -1793,7 +1793,7 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
                 ),
                 Some(Status::Connecting) => (tr!("Connecting…").to_string(), theme::dim()),
                 Some(Status::Failed(why)) => (crate::i18n::message(why), theme::danger()),
-                Some(Status::Idle) | None => (tr!("Not connected yet").to_string(), theme::dim()),
+                Some(Status::Idle) | None => (tr!("Not connected").to_string(), theme::dim()),
             };
             let name = server.name.clone();
             // Each policy said by what the list shows for it.
@@ -2099,7 +2099,7 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
         tr!("MCP servers"),
         servers
             .is_empty()
-            .then(|| tr!("No MCP servers yet. Add one to use its tools in Ask.").to_string()),
+            .then(|| tr!("No MCP servers. Add one to use its tools in Ask.").to_string()),
         None,
         servers,
     ));
@@ -2109,7 +2109,7 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
         tr!("ACP agents"),
         agents
             .is_empty()
-            .then(|| tr!("No agents yet. An agent can answer in Ask instead of Clew.").to_string()),
+            .then(|| tr!("No agents. An agent can answer in Ask instead of Clew.").to_string()),
         None,
         agents,
     ));
@@ -2165,9 +2165,6 @@ pub(crate) fn connect_modal<'a>(app: &'a App) -> Element<'a, Message> {
                 text(tr!("Connecting to {host}…", host = label))
                     .size(ts::BASE)
                     .color(theme::fg()),
-                text(tr!("Preparing the host…"))
-                    .size(ts::SMALL)
-                    .color(theme::dim()),
                 space().height(6),
                 button(text(tr!("Cancel")).size(ts::BODY))
                     .style(theme::toolbar_button)
@@ -2753,17 +2750,17 @@ pub(crate) fn remote_browser_view(browser: &crate::RemoteBrowser) -> Element<'_,
 
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
     if browser.entries.is_empty() {
-        let msg = if browser.loading {
-            tr!("Loading…")
+        // In the rows' place, at their size: the mark of work under way
+        // while the folder is read, and what an empty one is, fainter.
+        let said: Element<'_, Message> = if browser.loading {
+            super::meter::working_line((ts::BASE * 1.3).ceil())
         } else {
-            tr!("Empty folder.")
+            text(tr!("Empty folder."))
+                .size(ts::BASE)
+                .color(theme::dim())
+                .into()
         };
-        // In the rows' place, at their size: only fainter.
-        rows.push(
-            container(text(msg).size(ts::BASE).color(theme::dim()))
-                .padding([4, 8])
-                .into(),
-        );
+        rows.push(container(said).padding([4, 8]).into());
     }
     super::heard::list();
     for entry in &browser.entries {

@@ -55,10 +55,10 @@ mod app;
 mod shell;
 pub use app::message::{
     ArchMsg, AskMsg, CallsMsg, ConnectMsg, ContentMsg, DebugMsg, DocsMsg, EditorMsg, ExplainMsg,
-    ExportMsg, FakeMsg, FlowMsg, GlossaryMsg, GraphMsg, HistoryMsg, HoverMsg, IntegrationsMsg,
-    LangField, LanguagesMsg, LspMsg, Message, NavMsg, OverviewMsg, ProjectMsg, ProofMsg,
-    ReadingMsg, SemanticMsg, ServerMsg, SettingsMsg, SimCmd, TerminalMsg, TimeTravelMsg,
-    TutorialMsg, UpdaterMsg, UsageMsg, WalkMsg, WatchMsg, WeakMsg, WindowMsg,
+    FakeMsg, FlowMsg, GlossaryMsg, GraphMsg, HistoryMsg, HoverMsg, IntegrationsMsg, LangField,
+    LanguagesMsg, LspMsg, Message, NavMsg, OverviewMsg, ProjectMsg, ProofMsg, ReadingMsg,
+    SemanticMsg, ServerMsg, SettingsMsg, SimCmd, TerminalMsg, TimeTravelMsg, TutorialMsg,
+    UpdaterMsg, UsageMsg, WalkMsg, WatchMsg, WeakMsg, WindowMsg,
 };
 pub(crate) use app::message::{Handoff, Origin, Stamp};
 pub(crate) use app::model::*;
@@ -67,8 +67,8 @@ pub use app::state::{
     App, AvailableUpdate, CODE_SIZE_KEY, CheckOutcome, DEFAULT_FONT_SIZE, DebugState, DocsState,
     DocsView, EditIds, ExplainState, ImportWork, InFlight, LostEdits, MAX_FONT_SIZE, OverviewState,
     PaneOpen, PendingAnchor, PendingAsk, ProjectCallsState, ProjectLink, ProjectSession,
-    RemoteEdit, SettingsDraft, SettingsPage, StatsState, SupersededOpen, UpdatePhase, UpdateState,
-    WalkState, WalkUi,
+    ReadFilter, ReadLevel, RemoteEdit, SettingsDraft, SettingsPage, StatsState, SupersededOpen,
+    UpdatePhase, UpdateState, WalkState, WalkUi,
 };
 pub(crate) use app::tasks::*;
 pub use app::voice::VoiceMsg;

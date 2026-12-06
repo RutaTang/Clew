@@ -139,6 +139,7 @@ impl App {
                 handle: iced::widget::svg::Handle::from_memory(prepared.svg.into_bytes()),
                 width: prepared.width,
                 height: prepared.height,
+                full_width: prepared.full_width,
             },
         );
     }
@@ -418,30 +419,23 @@ impl App {
 
     /// Where function `name` (its `ordinal`th of the name) starts in `v`'s
     /// outline, estimated from its rows' lines as `ui::outline_content` lays
-    /// them out: a label line, a summary line when inline summaries are on
-    /// and the symbol has a real one, and a line for the reader's note; an
-    /// `impl` block's heading a label line.
+    /// them out: a label line, and a summary line when inline summaries are
+    /// on and the symbol has a real one; an `impl` block's heading a label
+    /// line.
     pub(crate) fn outline_offset(&self, v: &Viewer, name: &str, ordinal: u32) -> Option<f32> {
         let mut y = 0.0f32;
         let mut found = false;
-        // As the outline finds them: the first note on a name is its note.
-        let mut notes: std::collections::HashMap<&str, &crate::notes::Note> =
-            std::collections::HashMap::new();
-        for n in self.proj.notes.iter().filter(|n| n.rel == v.rel) {
-            notes.entry(n.symbol.as_str()).or_insert(n);
-        }
         // One pass for every symbol's same-name ordinal: `fn_ordinal` per
         // symbol inside this loop scanned the whole list per symbol —
         // quadratic, on every caret move.
         let ordinals = outline::fn_ordinals(&v.symbols);
-        let keys = crate::notes::note_keys(&v.symbols);
         let groups = self.outline_groups(v);
         for entry in outline_entries(&v.symbols, &groups) {
             let OutlineEntry::Symbol { index, .. } = entry else {
                 y += OUTLINE_LINE_H;
                 continue;
             };
-            let (s, symbol_ordinal, key) = (&v.symbols[index], ordinals[index], &keys[index]);
+            let (s, symbol_ordinal) = (&v.symbols[index], ordinals[index]);
             if matches!(s.kind.as_str(), "function" | "method")
                 && s.name == name
                 && symbol_ordinal == ordinal
@@ -465,9 +459,6 @@ impl App {
                     })
                     .is_some_and(|c| !explain::is_error_summary(&c.summary));
             if has_summary {
-                h += 14.0;
-            }
-            if notes.get(key.as_str()).is_some_and(|n| !n.text.is_empty()) {
                 h += 14.0;
             }
             y += h;

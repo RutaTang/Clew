@@ -999,6 +999,7 @@ fn project_symbols(
                 name: "main".into(),
                 kind: "function".into(),
                 line: 1,
+                end_line: 3,
                 is_test: false,
                 entry: Some("main".into()),
             }],

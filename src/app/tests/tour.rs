@@ -20,7 +20,7 @@ fn prepared(app: &mut App) -> crate::app::tour_sample::Placed {
 /// The tour is got ready one step at a time, the step to do lit: a
 /// language model first, which it does not start without — its button
 /// opens Settings where the key goes, the sheet waiting under it — then
-/// Find by meaning, which can be skipped. In a window with nothing open,
+/// Semantic search, which can be skipped. In a window with nothing open,
 /// it begins here: the sample opened without the question a first open
 /// asks (Clew wrote it), its explaining asked for with it.
 #[test]
@@ -65,7 +65,7 @@ fn the_tour_is_got_ready_a_step_at_a_time_and_waits_for_a_model() {
     // It answered: the next step, which can be skipped.
     app.model_check.result = crate::app::state::ConnectionTest::Answered("m".into());
     assert_eq!(prep(&app).current(&app), Some(Need::Embeddings));
-    assert!(prep(&app).ready(&app), "Find by meaning is not needed");
+    assert!(prep(&app).ready(&app), "Semantic search is not needed");
     let _ = app.update(Message::Tutorial(TutorialMsg::SkipEmbeddings));
     assert_eq!(prep(&app).current(&app), None);
 

@@ -682,7 +682,7 @@ impl App {
             let mut lost: Vec<&str> = left.remote_state_dirty.iter().map(String::as_str).collect();
             lost.sort_unstable();
             discarded.push(tr!(
-                "Changes not yet saved on the remote host were discarded: {files}",
+                "Changes not saved on the remote host were discarded: {files}",
                 files = lost.join(", ")
             ));
         }
@@ -979,6 +979,12 @@ impl App {
             && !self.proj.building_embeddings
         {
             self.proj.embed_index = state.embed;
+        }
+        // Semantic search on screen as the project opens: its index is
+        // brought up to date with the notes just read, as it is when the
+        // view is picked.
+        if self.semantic_view_showing() {
+            tasks.push(self.keep_embed_index());
         }
         if let Some(problem) = state.embed_problem {
             problems.push(problem);
@@ -1430,7 +1436,7 @@ impl App {
                     return open_settings;
                 }
                 // A pass running already: nothing to ask the cost of. Its
-                // sheet came up over the first pass — from Find by Meaning's
+                // sheet came up over the first pass — from Semantic Search's
                 // link, from the Overview's Generate — counted the whole
                 // project again, and its Explain, pressed, started nothing.
                 if mode == crate::app::setup::SetupMode::Explain && self.proj.explain.running {
@@ -1525,6 +1531,7 @@ impl App {
                 ..
             } => self.on_tree_updated(seq, result, report),
             ProjectMsg::ToggleDir(rel) => self.on_toggle_dir(rel),
+            ProjectMsg::FolderFound(rel) => self.on_folder_found(rel),
             ProjectMsg::TreeMenuFor { rel, dir } => {
                 self.proj.tree_menu_for = Some((rel, dir));
                 self.proj.tree_menu_keys = false;

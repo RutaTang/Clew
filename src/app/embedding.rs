@@ -243,13 +243,21 @@ impl App {
                         self.local_embedding.downloaded_at = Some(std::time::Instant::now());
                         self.status = if local::program().is_some() {
                             tr!(
-                                "{model} is ready. Find by meaning now runs on this computer.",
+                                "{model} is ready. Semantic search now runs on this computer.",
                                 model = MODEL.name
                             )
                         } else {
                             missing_here()
                         };
                         self.embed_model_changed();
+                        // The model here: the index it is for is built
+                        // with it, unasked, where one is in use. (Its own
+                        // status after the line above, which a build would
+                        // write over.)
+                        let said = self.status.clone();
+                        let build = self.keep_embed_index_in_use();
+                        self.status = said;
+                        return Task::batch([redraw_once_just_downloaded(), build]);
                     }
                     Err(e) => {
                         self.status = tr!(

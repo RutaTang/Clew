@@ -55,7 +55,7 @@ pub(crate) fn history_tab(app: &App) -> Element<'_, Message> {
             None if !h.query.trim().is_empty() || h.path.is_some() => {
                 (Glyph::Search, tr!("No Commit Matches"), String::new())
             }
-            None => (Glyph::Branch, tr!("No Commits Yet"), String::new()),
+            None => (Glyph::Branch, tr!("No Commits"), String::new()),
         };
         // A commit the filter names by its id, found: that is the match —
         // "No commit matches" under it contradicted it.
@@ -189,7 +189,7 @@ fn commit_list<'a>(app: &'a App, h: &'a HistoryView) -> Element<'a, Message> {
     for (c, g) in h.commits.iter().zip(&h.graph) {
         let open = h.open.as_deref() == Some(c.sha.as_str());
         rows.push(commit_row(c, g, lanes_w, room, open, now));
-        // Opened once it has been read: it opened on "Reading the commit…"
+        // Opened once it has been read: it opened on a line saying so
         // and then a moment later on the whole detail, everything below
         // moving twice. (A commit is read in well under a second.)
         if open && h.details.contains_key(c.sha.as_str()) {
@@ -219,10 +219,8 @@ fn commit_list<'a>(app: &'a App, h: &'a HistoryView) -> Element<'a, Message> {
             ))
     };
     let foot: Element<'a, Message> = if h.loading {
-        text(tr!("Reading more…"))
-            .size(ts::SMALL)
-            .color(theme::dim())
-            .into()
+        // Where More commits stands, and as tall as it.
+        super::meter::working_line((ts::SMALL * 1.3).ceil() + 6.0)
     } else if let Some(e) = &h.error {
         // Why the next page did not come — it was under "More commits",
         // and scrolling read no further — and the button to ask again.
@@ -433,7 +431,7 @@ fn commit_detail<'a>(
             .into()
     };
     let d = match h.details.get(sha) {
-        None => return note(tr!("Reading the commit…").into()),
+        None => return super::meter::working(),
         Some(Err(e)) => return note(e.clone()),
         Some(Ok(None)) => return note(tr!("This commit is not in the repository.").into()),
         Some(Ok(Some(d))) => d,
@@ -502,19 +500,29 @@ fn detail_of(d: &CommitDetail, room: f32, now: i64, cut_in_row: bool) -> Element
         .spacing(6)
         .align_y(iced::Center),
     );
-    let changed = if d.more_files > 0 {
-        tr!(
-            "{files}, and {more} more",
-            files = trn!("1 file changed", "{n} files changed", d.files.len()),
-            more = d.more_files
-        )
-    } else {
-        trn!("1 file changed", "{n} files changed", d.files.len())
-    };
-    col = col.push(text(changed).size(ts::SMALL).color(theme::fg_muted()));
+    // The files it changed, with no count over them ("3 files changed"
+    // headed what the rows under it already show); what a long list leaves
+    // out is said where it stops.
     let mut files = Column::new().spacing(0);
     for f in &d.files {
         files = files.push(file_row(&d.sha, f, room));
+    }
+    if d.more_files > 0 {
+        files = files.push(
+            container(
+                text(trn!("… and 1 more", "… and {n} more", d.more_files))
+                    .size(ts::SMALL)
+                    .color(theme::dim()),
+            )
+            // Under the files' names: past a row's padding, its status
+            // letter and the gap after it.
+            .padding(Padding {
+                top: 3.0,
+                right: 4.0,
+                bottom: 3.0,
+                left: 4.0 + 12.0 + 4.0,
+            }),
+        );
     }
     col.push(files).into()
 }

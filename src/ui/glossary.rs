@@ -317,7 +317,7 @@ pub(crate) fn glossary_home(app: &App) -> Element<'_, Message> {
             )
         } else {
             (
-                tr!("No Terms Yet"),
+                tr!("No Terms"),
                 "",
                 Some((tr!("Scan again"), Message::Docs(DocsMsg::Refresh))),
             )
@@ -346,19 +346,6 @@ pub(crate) fn glossary_home(app: &App) -> Element<'_, Message> {
         None,
     );
     let found = found_terms(app, &glossary);
-    // While a search is on, how many of the terms it found; nothing, and
-    // no room for it, while none is: an empty line in its place set the
-    // first heading 12 further down than the Stats page's.
-    let count = (!app.proj.glossary.query.trim().is_empty()).then(|| {
-        text(trn!(
-            "{shown} of 1 term",
-            "{shown} of {n} terms",
-            glossary.len(),
-            shown = found.len()
-        ))
-        .size(ts::CAPTION)
-        .color(theme::dim())
-    });
 
     // A search that finds nothing says so as every page says it has
     // nothing: in its middle, under a search's mark. A dim line in the
@@ -370,20 +357,17 @@ pub(crate) fn glossary_home(app: &App) -> Element<'_, Message> {
     };
 
     // One column, as wide as the page, header, search and list alike: held
-    // to a column, a wide window's page was bands of nothing round it. The
-    // search and its count one part of it, so the count coming and going
-    // moves nothing after it out of its place in the page. Its rows' bands
+    // to a column, a wide window's page was bands of nothing round it.
+    // Nothing between the search and the list: how many terms a search
+    // found stood there in small grey print ("3 of 12 terms"), a line that
+    // came with the first letter typed and moved the list. Its rows' bands
     // hang into the page's margins, their places ending on the page's edge
     // under the ×; the scrollbar at the page's own edge, the margin clear
     // of them — over the bands' ends, it stood 2 from a place's last digit.
     page_frame(
-        column![
-            on_page_edge(header),
-            on_page_edge(column![search].push(count).spacing(10)),
-            list,
-        ]
-        .spacing(10)
-        .width(Fill),
+        column![on_page_edge(header), on_page_edge(search), list,]
+            .spacing(10)
+            .width(Fill),
     )
 }
 

@@ -1285,6 +1285,342 @@ fn probe_the_panel_toggle() {
     }
 }
 
+/// The Files view's search: nothing typed, a name that is a folder's and
+/// in files' (`RD_FIND`, else "tests"), the keys resting on the folder
+/// found, the folder shown in the tree once picked, and a search that finds
+/// nothing. Over the file `RD_FILE` of the project `RD_ROOT`, each to a PNG
+/// in `RD_SHOT`.
+#[test]
+#[ignore = "needs RD_ROOT, RD_FILE and RD_SHOT"]
+fn probe_the_files_search() {
+    let (Some(root), Ok(file), Some(shots)) = (
+        std::env::var_os("RD_ROOT").map(PathBuf::from),
+        std::env::var("RD_FILE"),
+        std::env::var_os("RD_SHOT").map(PathBuf::from),
+    ) else {
+        eprintln!("skipped: RD_ROOT, RD_FILE or RD_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    super::archpage::probe_light();
+    let size = super::archpage::probe_size();
+    let mut app = blank_app();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    scan_synchronously(&mut app, root.canonicalize().unwrap());
+    open_synchronously(&mut app, &file, None);
+    super::archpage::probe_light();
+    while let Some((number, _)) = app.proj.pending_lsp_consent.on_screen() {
+        let _ = app.proj.pending_lsp_consent.answer(number);
+    }
+    app.show_left_sidebar = true;
+    app.sidebar = SidebarTab::Files;
+    let find = std::env::var("RD_FIND").unwrap_or_else(|_| "tests".into());
+    shoot(&app, &shots, "empty");
+    let _ = app.update(Message::Window(WindowMsg::FileFilterChanged(find.clone())));
+    shoot(&app, &shots, "found");
+    // The keys on the first row found.
+    let first = crate::ui::tree_rows(&app).first().cloned();
+    app.tree_focused = true;
+    app.tree_ring = true;
+    app.proj.tree_cursor = first.as_ref().map(|r| r.rel.clone());
+    shoot(&app, &shots, "found-keys");
+    // A folder found, picked: shown in the tree.
+    if let Some(dir) = crate::ui::tree_rows(&app).into_iter().find(|r| r.dir) {
+        let _ = app.update(Message::Project(ProjectMsg::FolderFound(dir.rel)));
+        app.tree_focused = true;
+        shoot(&app, &shots, "folder-shown");
+    }
+    app.tree_focused = false;
+    let _ = app.update(Message::Window(WindowMsg::FileFilterChanged("src".into())));
+    shoot(&app, &shots, "found-src");
+    let _ = app.update(Message::Window(WindowMsg::FileFilterChanged(
+        "nothing-like-this".into(),
+    )));
+    shoot(&app, &shots, "nothing");
+}
+
+/// The sidebar's two searches, in the states each can be in. Search:
+/// nothing typed (`text-empty`), one character (`text-one`), what was found
+/// (`text-found`), with its options on and its globs typed (`text-options`),
+/// nothing found (`text-none`), a pattern that cannot be read (`text-error`),
+/// a search under way (`text-running`), a language server's list in its
+/// place (`text-listing`). Semantic search: no model (`sem-unset`), nothing
+/// explained (`sem-no-notes`), no index yet (`sem-no-index`), its first
+/// build (`sem-first-build`), one that failed (`sem-build-failed`), an
+/// index (`sem-indexed`), built again (`sem-rebuilding`), what was found (`sem-found`), a search under way
+/// (`sem-searching`), the model gone with results kept (`sem-model-gone`).
+/// Over the file `RD_FILE` of the project `RD_ROOT`, each to a PNG in
+/// `RD_SHOT`.
+#[test]
+#[ignore = "needs RD_ROOT, RD_FILE and RD_SHOT"]
+fn probe_the_search_views() {
+    let (Some(root), Ok(file), Some(shots)) = (
+        std::env::var_os("RD_ROOT").map(PathBuf::from),
+        std::env::var("RD_FILE"),
+        std::env::var_os("RD_SHOT").map(PathBuf::from),
+    ) else {
+        eprintln!("skipped: RD_ROOT, RD_FILE or RD_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    super::archpage::probe_light();
+    let size = super::archpage::probe_size();
+    let mut app = blank_app();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    let root = root.canonicalize().unwrap();
+    scan_synchronously(&mut app, root.clone());
+    open_synchronously(&mut app, &file, None);
+    super::archpage::probe_light();
+    while let Some((number, _)) = app.proj.pending_lsp_consent.on_screen() {
+        let _ = app.proj.pending_lsp_consent.answer(number);
+    }
+    let mut running = Running::new();
+    fn settle(app: &mut App, running: &mut Running) {
+        while let Next::Said(message) = running.next(Duration::from_millis(900)) {
+            running.send(app, *message);
+        }
+    }
+    let find = std::env::var("RD_FIND").unwrap_or_else(|_| "cosine".into());
+    app.show_left_sidebar = true;
+    app.sidebar = SidebarTab::Search;
+    shoot(&app, &shots, "text-empty");
+    running.send(
+        &mut app,
+        Message::Nav(NavMsg::SearchQueryChanged("s".into())),
+    );
+    shoot(&app, &shots, "text-one");
+    running.send(
+        &mut app,
+        Message::Nav(NavMsg::SearchQueryChanged(find.clone())),
+    );
+    running.send(&mut app, Message::Nav(NavMsg::SearchSubmitted));
+    settle(&mut app, &mut running);
+    shoot(&app, &shots, "text-found");
+    running.send(
+        &mut app,
+        Message::Nav(NavMsg::SearchIncludeChanged("src/**".into())),
+    );
+    running.send(
+        &mut app,
+        Message::Nav(NavMsg::SearchExcludeChanged("*.md".into())),
+    );
+    running.send(
+        &mut app,
+        Message::Nav(NavMsg::SearchToggle(crate::SearchOpt::Case)),
+    );
+    running.send(
+        &mut app,
+        Message::Nav(NavMsg::SearchToggle(crate::SearchOpt::WholeWord)),
+    );
+    settle(&mut app, &mut running);
+    shoot(&app, &shots, "text-options");
+    running.send(
+        &mut app,
+        Message::Nav(NavMsg::SearchToggle(crate::SearchOpt::Case)),
+    );
+    running.send(
+        &mut app,
+        Message::Nav(NavMsg::SearchToggle(crate::SearchOpt::WholeWord)),
+    );
+    running.send(
+        &mut app,
+        Message::Nav(NavMsg::SearchIncludeChanged(String::new())),
+    );
+    running.send(
+        &mut app,
+        Message::Nav(NavMsg::SearchExcludeChanged(String::new())),
+    );
+    running.send(
+        &mut app,
+        Message::Nav(NavMsg::SearchQueryChanged("nothing-like-this".into())),
+    );
+    running.send(&mut app, Message::Nav(NavMsg::SearchSubmitted));
+    settle(&mut app, &mut running);
+    shoot(&app, &shots, "text-none");
+    running.send(
+        &mut app,
+        Message::Nav(NavMsg::SearchToggle(crate::SearchOpt::Regex)),
+    );
+    running.send(
+        &mut app,
+        Message::Nav(NavMsg::SearchQueryChanged("fn (".into())),
+    );
+    running.send(&mut app, Message::Nav(NavMsg::SearchSubmitted));
+    settle(&mut app, &mut running);
+    shoot(&app, &shots, "text-error");
+    running.send(
+        &mut app,
+        Message::Nav(NavMsg::SearchToggle(crate::SearchOpt::Regex)),
+    );
+    running.send(
+        &mut app,
+        Message::Nav(NavMsg::SearchQueryChanged(find.clone())),
+    );
+    running.send(&mut app, Message::Nav(NavMsg::SearchSubmitted));
+    shoot(&app, &shots, "text-running");
+    settle(&mut app, &mut running);
+    app.proj.search.listing = Some("References to “dot”".into());
+    shoot(&app, &shots, "text-listing");
+    app.proj.search.listing = None;
+    // A list longer than the view, the pointer over it: where its bar is.
+    running.send(
+        &mut app,
+        Message::Nav(NavMsg::SearchQueryChanged("fn".into())),
+    );
+    running.send(&mut app, Message::Nav(NavMsg::SearchSubmitted));
+    settle(&mut app, &mut running);
+    shoot_pointed(&app, &shots, "text-long", iced::Point::new(120.0, 400.0));
+
+    // Beside them, the heads they are laid out as.
+    app.sidebar = SidebarTab::History;
+    shoot(&app, &shots, "history");
+    app.sidebar = SidebarTab::Docs;
+    shoot(&app, &shots, "docs");
+    // Semantic search.
+    use crate::explain::Node;
+    app.sidebar = SidebarTab::Semantic;
+    app.embed_available = false;
+    shoot(&app, &shots, "sem-unset");
+    app.embed_available = true;
+    app.embed_missing.clear();
+    shoot(&app, &shots, "sem-no-notes");
+    app.proj.explain.running = true;
+    shoot(&app, &shots, "sem-no-notes-explaining");
+    app.proj.explain.running = false;
+    let files: Vec<PathBuf> = app
+        .proj
+        .project
+        .as_ref()
+        .unwrap()
+        .files
+        .iter()
+        .map(|f| f.abs.clone())
+        .collect();
+    for (n, abs) in files.iter().enumerate() {
+        app.proj.explain.cache.insert(
+            Node::File(abs.clone()),
+            explain::Cached {
+                calls: Vec::new(),
+                summary: [
+                    "Compares two vectors by the cosine of the angle between them, after normalising each.",
+                    "Reads the stored vectors from disk and checks their dimension.",
+                    "Short.",
+                ][n % 3]
+                    .into(),
+                prompt_hash: 1,
+                detail: None,
+                basis: None,
+            },
+        );
+    }
+    shoot(&app, &shots, "sem-no-index");
+    app.proj.building_embeddings = true;
+    shoot(&app, &shots, "sem-first-build");
+    // A search asked for meanwhile: it waits for the build.
+    app.proj.semantic_query = "how are two vectors compared".into();
+    app.proj.searching_semantic = true;
+    shoot(&app, &shots, "sem-first-build-asked");
+    app.proj.semantic_query.clear();
+    app.proj.searching_semantic = false;
+    app.proj.building_embeddings = false;
+    app.proj.embed_build_error = Some(
+        "the embedding endpoint at http://emb.test/v1 did not answer (connection refused)".into(),
+    );
+    shoot(&app, &shots, "sem-build-failed");
+    app.proj.embed_build_error = None;
+    app.proj.embed_index = crate::embed::Index {
+        model: "m".into(),
+        base_url: "http://emb.test/v1".into(),
+        entries: (0..48)
+            .map(|n| crate::embed::Entry {
+                node: Node::File(files[n % files.len()].clone()),
+                hash: n as u64,
+                vec: vec![1.0, 0.0],
+            })
+            .collect(),
+    };
+    shoot(&app, &shots, "sem-indexed");
+    // Built again: the build holds the index, and its count is still said.
+    let held = std::mem::take(&mut app.proj.embed_index);
+    app.proj.embed_held = held.entries.len();
+    app.proj.building_embeddings = true;
+    shoot(&app, &shots, "sem-rebuilding");
+    app.proj.building_embeddings = false;
+    app.proj.embed_held = 0;
+    app.proj.embed_index = held;
+    app.proj.semantic_query = "how are two vectors compared".into();
+    let mut found: Vec<(Node, f32)> = files
+        .iter()
+        .take(6)
+        .enumerate()
+        .map(|(n, abs)| (Node::File(abs.clone()), 0.91 - 0.07 * n as f32))
+        .collect();
+    found.insert(
+        1,
+        (
+            Node::Function {
+                file: files[0].clone(),
+                name: "a_function_with_a_rather_long_name_to_cut".into(),
+                ordinal: 0,
+            },
+            0.88,
+        ),
+    );
+    // A note longer than a row has lines for.
+    app.proj.explain.cache.insert(
+        found[2].0.clone(),
+        explain::Cached {
+            calls: Vec::new(),
+            summary: "Adds every line of the order up, takes the discount off, adds the tax the \
+                      buyer's country asks for, rounds to the cent and hands the total back with \
+                      the currency it is in, for the checkout page to show."
+                .into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    app.proj.semantic_results = found.clone();
+    app.proj.semantic_ran = Some(app.proj.semantic_query.clone());
+    shoot(&app, &shots, "sem-found");
+    shoot_pointed(
+        &app,
+        &shots,
+        "sem-found-pointed",
+        iced::Point::new(120.0, 260.0),
+    );
+    app.proj.searching_semantic = true;
+    shoot(&app, &shots, "sem-searching");
+    app.proj.searching_semantic = false;
+    // Built again over what was found: the build holds the index.
+    let held = std::mem::take(&mut app.proj.embed_index);
+    app.proj.embed_held = held.entries.len();
+    app.proj.building_embeddings = true;
+    shoot(&app, &shots, "sem-found-rebuilding");
+    app.proj.building_embeddings = false;
+    app.proj.embed_held = 0;
+    app.proj.embed_index = held;
+    // More than the view holds, the pointer over it: where its bar is.
+    app.proj.semantic_results = found.iter().cycle().take(18).cloned().collect();
+    shoot_pointed(&app, &shots, "sem-long", iced::Point::new(120.0, 400.0));
+    app.proj.semantic_results = found.clone();
+    app.embed_available = false;
+    app.embed_missing = "The embedding model is not on this computer".into();
+    shoot(&app, &shots, "sem-model-gone");
+    app.proj.semantic_results.clear();
+    shoot(&app, &shots, "sem-model-gone-empty");
+    app.embed_available = true;
+    app.embed_missing.clear();
+    shoot(&app, &shots, "sem-none");
+    app.proj.semantic_ran = None;
+    app.proj.semantic_error = Some(
+        "the embedding endpoint at http://emb.test/v1 did not answer (connection refused)".into(),
+    );
+    shoot(&app, &shots, "sem-failed");
+}
+
 /// The status bar's platform picker, read as built for each platform it
 /// lists in turn (`as-0`, `as-1`, …), then its menu open (`menu`). Over the
 /// file `RD_FILE` of the project `RD_ROOT`, each to a PNG in `RD_SHOT`.

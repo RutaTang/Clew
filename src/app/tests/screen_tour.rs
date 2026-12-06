@@ -621,13 +621,9 @@ fn tour_the_app() {
         (
             SidebarTab::Semantic,
             "sidebar-semantic",
-            "sidebar: Find by meaning (no embedding index built)",
+            "sidebar: Semantic search (no embedding index built)",
         ),
-        (
-            SidebarTab::Marks,
-            "sidebar-marks",
-            "sidebar: Bookmarks, none",
-        ),
+        (SidebarTab::Notes, "sidebar-notes", "sidebar: Notes, none"),
         (
             SidebarTab::Trail,
             "sidebar-trail",
@@ -653,7 +649,11 @@ fn tour_the_app() {
             "sidebar-walkthroughs",
             "sidebar: Walkthroughs, none written",
         ),
-        (SidebarTab::Notes, "sidebar-notes", "sidebar: Notes, none"),
+        (
+            SidebarTab::Progress,
+            "sidebar-progress",
+            "sidebar: Progress, the open file's outline and nothing ticked",
+        ),
         (
             SidebarTab::Docs,
             "sidebar-docs",

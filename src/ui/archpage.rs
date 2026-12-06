@@ -2868,13 +2868,13 @@ fn how_block<'a>(app: &'a App, level: &'a Level) -> Option<Element<'a, Message>>
         );
         // Never an empty section. What stands in for the words is set as
         // they are, only fainter, where they will be — as an unexplained
-        // card says "Not explained yet." in its explanation's own type, and
+        // card says "Not explained." in its explanation's own type, and
         // a field's placeholder is the size of what is typed in it. Why the
         // last try failed, under it.
         let body = if writing {
             writing_bars()
         } else {
-            column![inset(how_words(tr!("Not explained yet."), theme::dim()))]
+            column![inset(how_words(tr!("Not explained."), theme::dim()))]
                 .push(how_failed(app))
                 .spacing(6)
                 .into()

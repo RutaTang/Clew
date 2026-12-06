@@ -176,9 +176,9 @@ impl PaletteCommand {
 
     /// Whether running it costs something beyond what the window shows —
     /// a paid pass over the project, the program started, stepped or ended,
-    /// a breakpoint set in it, another project opened, a file written — so
-    /// that a command the agent runs asks the user first. Everything else
-    /// only changes what is on screen.
+    /// a breakpoint set in it, another project opened, a file written, the
+    /// reading trail emptied — so that a command the agent runs asks the
+    /// user first. Everything else only changes what is on screen.
     pub(crate) fn costly(&self) -> bool {
         use keymap::Action;
         match &self.action {
@@ -210,7 +210,7 @@ impl PaletteCommand {
                                 | ProjectMsg::CloseFolder
                         )
                         | Message::Connect(ConnectMsg::Open)
-                        | Message::Export(_)
+                        | Message::Reading(ReadingMsg::HistoryClear)
                 ),
             },
             PaletteAction::Goto(_) | PaletteAction::Insight => false,
@@ -381,7 +381,10 @@ impl PaletteCommand {
             Message::Connect(ConnectMsg::Open) => {
                 (Glyph::Remote, tr!("This connects to another computer."))
             }
-            Message::Export(_) => (Glyph::Export, tr!("This writes a file.")),
+            Message::Reading(ReadingMsg::HistoryClear) => (
+                Glyph::Route,
+                tr!("This empties the reading trail, and it cannot be undone."),
+            ),
             Message::Voice(VoiceMsg::PickModel(_)) => {
                 (Glyph::Mic, tr!("This can download a voice model."))
             }
@@ -1538,15 +1541,21 @@ impl App {
             ] {
                 add(toggle(shown, hide, show), None, send(message));
             }
-            // The tools that have no chord of their own.
-            for (title, message) in [
-                (
-                    tr_noop!("Skim (Fold Bodies)"),
-                    Message::Editor(EditorMsg::SkimFile),
-                ),
-                (tr_noop!("Export Notes…"), Message::Export(ExportMsg::Start)),
-            ] {
-                add(title.into(), None, send(message));
+            // The tool that has no chord of its own.
+            add(
+                tr_noop!("Skim (Fold Bodies)").into(),
+                None,
+                send(Message::Editor(EditorMsg::SkimFile)),
+            );
+            // The reading trail emptied, to begin one over: asked for here
+            // since its view begins with its search ("Clear" stood over the
+            // list, beside the view's name).
+            if self.proj.history.current_loc().is_some() {
+                add(
+                    tr_noop!("Clear Reading Trail").into(),
+                    None,
+                    send(Message::Reading(ReadingMsg::HistoryClear)),
+                );
             }
             // The note on the function the caret is in, block by block or
             // summed up.
@@ -1667,14 +1676,14 @@ fn sidebar_title(tab: SidebarTab) -> &'static str {
     match tab {
         SidebarTab::Files => tr_noop!("Sidebar: Files"),
         SidebarTab::Search => tr_noop!("Sidebar: Search Text"),
-        SidebarTab::Semantic => tr_noop!("Sidebar: Find by Meaning"),
-        SidebarTab::Marks => tr_noop!("Sidebar: Bookmarks"),
+        SidebarTab::Semantic => tr_noop!("Sidebar: Semantic Search"),
         SidebarTab::Trail => tr_noop!("Sidebar: Reading Trail"),
         SidebarTab::Calls => tr_noop!("Sidebar: Call Hierarchy"),
         SidebarTab::Flow => tr_noop!("Sidebar: Value Flow"),
         SidebarTab::Imports => tr_noop!("Sidebar: Imports"),
         SidebarTab::Walk => tr_noop!("Sidebar: Walkthroughs"),
-        SidebarTab::Notes => tr_noop!("Sidebar: Your Notes"),
+        SidebarTab::Notes => tr_noop!("Sidebar: Notes"),
+        SidebarTab::Progress => tr_noop!("Sidebar: Progress"),
         SidebarTab::Docs => tr_noop!("Sidebar: API Docs"),
         SidebarTab::History => tr_noop!("Sidebar: History"),
     }

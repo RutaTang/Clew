@@ -397,7 +397,18 @@ pub(crate) fn fake_panel(app: &App) -> Element<'_, Message> {
         .or(fake.sim.as_ref().map(|s| s.debug))
         .or(fake.last.as_ref().map(|s| s.debug))
         .unwrap_or(true);
-    let lead = |name: &str, status: String| {
+    // What is run and how it stands; with no `status`, being worked out —
+    // the mark of work under way where its state will be said ("working it
+    // out…" stood there).
+    let lead = |name: &str, status: Option<String>| {
+        let said: Element<'_, Message> = match status {
+            Some(status) => text(status)
+                .size(ts::SMALL)
+                .color(theme::dim())
+                .wrapping(Wrapping::None)
+                .into(),
+            None => super::meter::working(),
+        };
         row![
             text(if debug {
                 tr!("Fake debug")
@@ -412,10 +423,7 @@ pub(crate) fn fake_panel(app: &App) -> Element<'_, Message> {
                 .font(crate::fonts::CODE)
                 .color(theme::accent())
                 .wrapping(Wrapping::None),
-            text(status)
-                .size(ts::SMALL)
-                .color(theme::dim())
-                .wrapping(Wrapping::None),
+            said,
         ]
         .spacing(8)
         .align_y(iced::Center)
@@ -426,9 +434,7 @@ pub(crate) fn fake_panel(app: &App) -> Element<'_, Message> {
     let (header, body): (Element<'_, Message>, Element<'_, Message>) =
         if let Some(w) = fake.working.as_ref() {
             let header = row![
-                container(lead(&w.target.name, tr!("working it out…").to_string()))
-                    .width(Fill)
-                    .clip(true),
+                container(lead(&w.target.name, None)).width(Fill).clip(true),
                 super::panels::step_control(
                     Glyph::Stop,
                     tr!("Stop"),
@@ -453,7 +459,7 @@ pub(crate) fn fake_panel(app: &App) -> Element<'_, Message> {
         } else if let Some(why) = fake.failed.as_ref() {
             let name = fake.last.as_ref().map_or("", |s| s.target.name.as_str());
             let mut header = row![
-                container(lead(name, tr!("failed").to_string()))
+                container(lead(name, Some(tr!("failed").to_string())))
                     .width(Fill)
                     .clip(true),
                 // Its inputs first, to change or run as they were: asked,
@@ -522,7 +528,7 @@ pub(crate) fn fake_panel(app: &App) -> Element<'_, Message> {
             .spacing(4)
             .align_y(iced::Center);
             let header = row![
-                container(lead(&sim.target.name, status))
+                container(lead(&sim.target.name, Some(status)))
                     .width(Fill)
                     .clip(true),
                 controls,

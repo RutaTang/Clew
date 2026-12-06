@@ -182,7 +182,11 @@ pub use payload::*;
 ///
 /// v38: [`StatsReport::data`]: the data and configuration formats (JSON,
 /// YAML, TOML…), counted apart from the code and out of its totals.
-pub const PROTOCOL_VERSION: u32 = 38;
+///
+/// v39: [`IndexSymbol::end_line`]: the line an indexed symbol ends on, so
+/// what it holds — a class's methods, a module's items — is known for a file
+/// that is not open, as [`Symbol::end_line`] says it for one that is.
+pub const PROTOCOL_VERSION: u32 = 39;
 
 /// A hash of this crate's source as a token stream — comments and whitespace
 /// removed — computed at build time (see `build.rs`). Carried in `Hello` /
@@ -596,6 +600,8 @@ pub struct IndexSymbol {
     pub kind: String,
     /// 1-based first line.
     pub line: usize,
+    /// 1-based last line.
+    pub end_line: usize,
     pub is_test: bool,
     /// The entry-point kind, by its key (`main`, `route`, `command`,
     /// `handler`; see `clew_core::outline::EntryKind`), for a function

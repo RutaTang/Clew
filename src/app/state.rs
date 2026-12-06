@@ -336,14 +336,37 @@ impl RunTab {
     }
 }
 
+/// What a view of the reader's own record lists — the Notes view, the
+/// Progress view: the open file's, or the whole project's. Each has its
+/// own, switched at its head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReadLevel {
+    File,
+    Project,
+}
+
+/// Which of a Progress list's symbols show: all of them, those still to
+/// tick, or those ticked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReadFilter {
+    All,
+    ToDo,
+    Done,
+}
+
 /// What the bottom panel holds, and shows one of at a time: its runs (of
-/// the program, and worked out by the model), or its terminals. Each has
-/// tabs of its own; the head's selector picks between the two.
+/// the program, and worked out by the model), its terminals — each with
+/// tabs of its own — or the step of the walkthrough being walked, read
+/// under the code it is about. The head's selector picks between them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PanelKind {
     #[default]
     Runs,
     Terminals,
+    /// The open tour's step, as wide as the panel (`App::walk_in_panel`):
+    /// in the sidebar a figure is too small to read, and in a dialog over
+    /// the window the code the step is about could not be read beside it.
+    Walk,
 }
 
 /// A run of the program in a tab not on screen: all [`DebugState`] and the
@@ -799,9 +822,9 @@ pub struct WalkState {
     pub trail: Vec<usize>,
     /// Where the open step actually landed, when that is not where it meant to
     /// (its symbol is missing: shown at its own line, or at the top of the
-    /// file). Kept WITH the step and shown under it in the WALK panel: the
-    /// status line that used to carry it is overwritten by the very file load
-    /// the step starts.
+    /// file). Kept WITH the step and said on its file's name in the WALK
+    /// panel (`ui::sidebar::step_file`): the status line that used to carry
+    /// it is overwritten by the very file load the step starts.
     pub anchor_note: Option<String>,
     /// A step whose file was opened before that file's own symbols were known
     /// (the index had not reached it, or skipped it), to resolve again — and
@@ -833,6 +856,11 @@ pub struct WalkState {
     /// mermaid diagrams and math rendered as inline SVGs — same pipeline as the
     /// overview and explanations).
     pub prepared: Vec<PreparedSeg>,
+    /// What was walked of the open tour is not saved yet where the project
+    /// is remote: an earlier change to the library still waits for the
+    /// host, and this one is sent once the tour is stepped again or put
+    /// away (`App::keep_walk_record`).
+    pub record_waits: bool,
 }
 
 /// A walkthrough step waiting for its file's own symbols (see
@@ -980,7 +1008,7 @@ pub struct ExplainState {
     /// failed: said on its note, with a way to try again, until it is
     /// explained or asked for again. Said only on the status line, a
     /// failure was gone in seconds, and the card where Explain was pressed
-    /// still said "Not explained yet." as if it had never been. With it,
+    /// still said "Not explained." as if it had never been. With it,
     /// the Language model setting the failure is about, if one is: the
     /// card's way there.
     pub node_failed: Option<(explain::Node, SayAgain, Option<LlmField>)>,
@@ -1166,8 +1194,8 @@ pub enum ConnectionTest {
 
 /// The gutter line the pointer rests on (0-based, in pane `pane`), where
 /// in the window it is, and whether it has rested long enough for its tip
-/// (`shown`) — a breakpoint's condition, a bookmark's note: the dot and the
-/// bar said neither, a condition was read only by opening its dialog again.
+/// (`shown`) — a breakpoint's condition, the reader's note: the dot and the
+/// ribbon said neither, a condition was read only by opening its dialog again.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GutterTip {
     pub pane: usize,
@@ -2628,7 +2656,7 @@ pub struct ProjectSession {
     /// wants them ([`crate::app::RustSrc`]).
     pub rust_src: crate::app::RustSrc,
     /// The gutter line the pointer rests on, and whether its tip is due:
-    /// what a breakpoint or a bookmark there says (`ui::gutter_tip`).
+    /// what a breakpoint or a note there says (`ui::gutter_tip`).
     pub gutter_tip: Option<GutterTip>,
     /// Counts the gutter lines rested on, for [`GutterTip::generation`]:
     /// kept apart from the tip, which leaving the gutter takes away.
@@ -2784,13 +2812,34 @@ pub struct ProjectSession {
     /// survivors, a clear empties the tree) the marks are dropped (see
     /// `App::sync_trail_collapsed`).
     pub trail_renumbering: u64,
+    /// The reader's notes on lines (`bookmarks.json`: a note on a line was
+    /// a bookmark's, and the store keeps the name).
     pub bookmarks: Vec<Bookmark>,
-    /// Editing a bookmark note: (rel path, 1-based line, draft note text).
+    /// Editing a line's note: (rel path, 1-based line, draft note text).
     pub note_edit: Option<(String, usize, String)>,
-    /// Per-project reading notes / progress, anchored by (rel, symbol name).
+    /// The reader's notes on symbols, and what is ticked as understood,
+    /// each kept by (rel, symbol name).
     pub notes: Vec<notes::Note>,
-    /// Editing a reading note: (rel path, symbol name, draft note text).
+    /// Editing a symbol's note: (rel path, symbol name, draft note text).
     pub reading_note_edit: Option<(String, String, String)>,
+    /// What is typed in the Notes view's search: the notes it finds are
+    /// listed in the list's place.
+    pub notes_query: String,
+    /// Whether the Notes view lists the open file's notes or the project's.
+    pub notes_level: ReadLevel,
+    /// What is typed in the Reading trail's search, of its stops.
+    pub trail_query: String,
+    /// Whether the Progress view shows the open file's outline or every
+    /// file's.
+    pub progress_level: ReadLevel,
+    /// What is typed in the Progress view's search, of its symbols.
+    pub progress_query: String,
+    /// Which of the Progress view's symbols show: all, those to tick, or
+    /// those ticked.
+    pub progress_filter: ReadFilter,
+    /// How far down the Progress view's list of the project is scrolled:
+    /// only its rows in view are built.
+    pub progress_scroll: f32,
     /// Target the `#[cfg]` dimming is evaluated against (host, or one the reader
     /// picks to study another platform's branches). Persisted per project.
     pub reading_target: inactive::Target,
@@ -2932,11 +2981,26 @@ pub struct ProjectSession {
     /// A build asked for while one was running: it goes out once that one
     /// lands (see `App::on_build_embeddings`).
     pub embed_build_pending: bool,
+    /// How many entries the running build took with the index it holds:
+    /// what the view goes on saying is indexed while the slot is empty.
+    pub embed_held: usize,
+    /// Why the last build of the index failed, until one is started again:
+    /// with no index to show for it, the view says so.
+    pub embed_build_error: Option<String>,
     /// The Semantic-tab query box and its ranked results.
     pub semantic_query: String,
     pub semantic_results: Vec<(explain::Node, f32)>,
+    /// The query `semantic_results` answer — with none listed, nothing
+    /// matched it — until it is searched for again or the results go.
+    pub semantic_ran: Option<String>,
+    /// Why the last semantic search failed, for the view to say in the
+    /// results' place: it was said in the status bar alone, for a moment.
+    pub semantic_error: Option<String>,
     /// True while a semantic query is being embedded/searched.
     pub searching_semantic: bool,
+    /// A search asked for while the index was being built, which holds it:
+    /// run once the build lands.
+    pub semantic_waiting: bool,
     /// Mints semantic-search submissions (see `SemanticMsg::Results::seq`).
     pub semantic_seq: u64,
     // -- Ask ---------------------------------------------------------------------
@@ -3243,6 +3307,16 @@ impl Default for ProjectSession {
             note_edit: Default::default(),
             notes: Default::default(),
             reading_note_edit: Default::default(),
+            notes_query: Default::default(),
+            // Every note there is, until the reader narrows them: a file's
+            // own already show beside its code. The outline to tick through
+            // is the open file's.
+            notes_level: ReadLevel::Project,
+            trail_query: Default::default(),
+            progress_level: ReadLevel::File,
+            progress_query: Default::default(),
+            progress_filter: ReadFilter::All,
+            progress_scroll: 0.0,
             reading_target: inactive::Target::host(),
             bp_cond_edit: Default::default(),
             run_kept: Vec::new(),
@@ -3288,9 +3362,14 @@ impl Default for ProjectSession {
             embed_index: Default::default(),
             building_embeddings: Default::default(),
             embed_build_pending: Default::default(),
+            embed_held: Default::default(),
+            embed_build_error: Default::default(),
             semantic_query: Default::default(),
             semantic_results: Default::default(),
+            semantic_ran: Default::default(),
+            semantic_error: Default::default(),
             searching_semantic: Default::default(),
+            semantic_waiting: Default::default(),
             semantic_seq: Default::default(),
             ask_input: Default::default(),
             ask_editor: Default::default(),

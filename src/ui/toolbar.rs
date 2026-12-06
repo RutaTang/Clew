@@ -148,6 +148,23 @@ fn ai_words_wrapped<'a>(
     .into()
 }
 
+/// [`ai_words`] while what they asked for is being written: the same words,
+/// fainter, their sparkle turning. "Summarizing…" and "Writing the story…"
+/// stood in their place, and were wider than the words they replaced.
+pub(crate) fn ai_words_busy<'a>(label: &str, size: f32) -> Element<'a, Message> {
+    let mark = (size + 1.0).max(12.0);
+    iced::widget::row![
+        super::meter::spinning(Glyph::Sparkle, theme::accent(), mark),
+        text(label.to_string())
+            .size(size)
+            .color(theme::dim())
+            .wrapping(iced::widget::text::Wrapping::None),
+    ]
+    .spacing(4)
+    .align_y(iced::Center)
+    .into()
+}
+
 /// Wrap a bare-icon control with a tooltip naming it and, when it has one,
 /// its keyboard shortcut. Icon buttons carry no visible label, so the
 /// tooltip is where a reader learns what each one does.
@@ -1325,7 +1342,7 @@ pub(crate) enum ToolsRow {
 
 /// The ⋯ menu's rows, top to bottom, in two groups: understanding the
 /// project, and help. Each tool is where what it opens is: walkthroughs and
-/// the reader's notes (and their export) in the sidebar, opening another
+/// the reader's notes in the sidebar, opening another
 /// project in the app menu, the language servers on the status bar and in
 /// Settings, the keyboard shortcuts in the app menu and on ⌘/ — none of
 /// them here. The menu is built from this list, and the
@@ -2528,7 +2545,7 @@ pub(crate) fn menu_action_able(app: &App, action: Action) -> bool {
         Action::FakeRun | Action::FakeDebug => app.has_fake_target(),
         Action::FindInFile
         | Action::CopySelection
-        | Action::ToggleBookmark
+        | Action::AddNote
         | Action::GotoLine
         | Action::TraceValue
         | Action::ToggleDiff

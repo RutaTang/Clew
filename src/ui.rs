@@ -17,7 +17,7 @@ use crate::glyph::{self, Glyph, WindowGlyph};
 use crate::viewer::Viewer;
 use crate::{App, Message, SidebarTab, TimeScope, TimeTravel, theme};
 use crate::{
-    AskMsg, CallsMsg, ConnectMsg, ContentMsg, DebugMsg, DocsMsg, EditorMsg, ExplainMsg, ExportMsg,
+    AskMsg, CallsMsg, ConnectMsg, ContentMsg, DebugMsg, DocsMsg, EditorMsg, ExplainMsg,
     GlossaryMsg, GraphMsg, HistoryMsg, HoverMsg, LspMsg, NavMsg, OverviewMsg, ProjectMsg,
     ReadingMsg, SemanticMsg, SettingsMsg, TimeTravelMsg, TutorialMsg, UpdaterMsg, WalkMsg,
     WindowMsg,
@@ -356,6 +356,26 @@ pub fn file_filter_id() -> iced::widget::Id {
     iced::widget::Id::new("file-filter")
 }
 
+/// The Notes view's search.
+pub fn notes_search_id() -> iced::widget::Id {
+    iced::widget::Id::new("notes-search")
+}
+
+/// The Reading trail's search.
+pub fn trail_search_id() -> iced::widget::Id {
+    iced::widget::Id::new("trail-search")
+}
+
+/// The Progress view's search.
+pub fn progress_search_id() -> iced::widget::Id {
+    iced::widget::Id::new("progress-search")
+}
+
+/// The Progress view's list of the project.
+pub fn progress_list_id() -> iced::widget::Id {
+    iced::widget::Id::new("progress-list")
+}
+
 /// The search field of Ask's menu of sessions, focused as the menu opens.
 pub fn ask_sessions_search_id() -> iced::widget::Id {
     iced::widget::Id::new("ask-sessions-search")
@@ -386,7 +406,7 @@ pub fn bp_condition_input_id() -> iced::widget::Id {
 }
 
 pub fn note_input_id() -> iced::widget::Id {
-    iced::widget::Id::new("bookmark-note-input")
+    iced::widget::Id::new("note-input")
 }
 
 /// A field of the sheet setting what a run is given.
@@ -435,7 +455,7 @@ pub(crate) enum ActiveOverlay<'a> {
     FakeRun(&'a crate::app::fakerun::Sheet),
     /// The line of text a plugin's command asks for.
     PluginPrompt(&'a crate::app::plugins::Prompt),
-    BookmarkNote(&'a (String, usize, String)),
+    LineNote(&'a (String, usize, String)),
     ReadingNote(&'a (String, String, String)),
     Why(&'a crate::BlameWhy),
     Insight(&'a crate::Insight),
@@ -508,7 +528,7 @@ pub(crate) fn active_overlay(app: &App) -> Option<ActiveOverlay<'_>> {
     } else if let Some(prompt) = &app.plugins.prompt {
         O::PluginPrompt(prompt)
     } else if let Some(edit) = &app.proj.note_edit {
-        O::BookmarkNote(edit)
+        O::LineNote(edit)
     } else if let Some(edit) = &app.proj.reading_note_edit {
         O::ReadingNote(edit)
     } else if let Some(bw) = &app.proj.blame_why {
@@ -648,7 +668,7 @@ impl<'a> ActiveOverlay<'a> {
             | Self::FakeRun(_)
             | Self::RunConfig(_)
             | Self::PluginPrompt(_)
-            | Self::BookmarkNote(_)
+            | Self::LineNote(_)
             | Self::ReadingNote(_)
             | Self::Finder
             | Self::Hover(_) => return None,
@@ -668,7 +688,7 @@ impl<'a> ActiveOverlay<'a> {
             Self::BpCondition(_) => "bp-condition".into(),
             Self::FakeRun(_) => "fake-run".into(),
             Self::RunConfig(_) => "run-config".into(),
-            Self::BookmarkNote(_) => "bookmark-note".into(),
+            Self::LineNote(_) => "line-note".into(),
             Self::ReadingNote(_) => "reading-note".into(),
             Self::Finder => "finder".into(),
             Self::Hover(_) => "hover".into(),
@@ -757,8 +777,8 @@ impl<'a> ActiveOverlay<'a> {
             Self::TourPrep(prep) => tutorial::tour_prep_sheet(app, prep),
             Self::BpCondition(edit) => bp_condition_modal(app, edit),
             Self::FakeRun(sheet) => fake_sheet(sheet),
-            Self::BookmarkNote(edit) => bookmark_note_modal(edit),
-            Self::ReadingNote(edit) => reading_note_modal(edit),
+            Self::LineNote(edit) => line_note_modal(app, edit),
+            Self::ReadingNote(edit) => reading_note_modal(app, edit),
             Self::Why(bw) => why_modal(app, bw),
             Self::Insight(insight) => insight_modal(app, insight),
             Self::ToolsMenu => tools_menu(app),
@@ -817,7 +837,7 @@ impl<'a> ActiveOverlay<'a> {
             Self::TourPrep(_) => Message::Tutorial(TutorialMsg::PrepClose),
             Self::BpCondition(_) => Message::Debug(DebugMsg::BpConditionCancel),
             Self::FakeRun(_) => Message::Fake(crate::FakeMsg::CloseSheet),
-            Self::BookmarkNote(_) => Message::Reading(ReadingMsg::BookmarkNoteCancel),
+            Self::LineNote(_) => Message::Reading(ReadingMsg::LineNoteCancel),
             Self::ReadingNote(_) => Message::Reading(ReadingMsg::NoteEditCancel),
             Self::Why(_) => Message::TimeTravel(TimeTravelMsg::BlameWhyClose),
             Self::Insight(_) => Message::Hover(HoverMsg::InsightClose),

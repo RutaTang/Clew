@@ -2209,12 +2209,12 @@ mod tests {
         }
     }
 
-    /// An edit in the window the user is in — the bookmark at `rel:line`
+    /// An edit in the window the user is in — the note at `rel:line`
     /// removed — delivered the way the menu delivers its commands: to that
     /// window, its sheet up or not. Its journal holds the edit until a
     /// transport takes it.
     fn remove_bookmark(rel: &str, line: usize) -> Shell {
-        Shell::ToFocused(Message::Reading(ReadingMsg::BookmarkRemoved {
+        Shell::ToFocused(Message::Reading(ReadingMsg::LineNoteRemove {
             rel: rel.into(),
             line,
         }))
@@ -2245,7 +2245,7 @@ mod tests {
         assert!(
             question
                 .message
-                .contains(&format!("2 changes to bookmarks in {project}")),
+                .contains(&format!("2 changes to notes in {project}")),
             "{}",
             question.message
         );
@@ -2601,10 +2601,10 @@ mod tests {
         assert!(
             question
                 .message
-                .contains(&format!("• 2 changes to bookmarks in {first_project}"))
+                .contains(&format!("• 2 changes to notes in {first_project}"))
                 && question
                     .message
-                    .contains(&format!("• 1 change to bookmarks in {third_project}")),
+                    .contains(&format!("• 1 change to notes in {third_project}")),
             "{}",
             question.message
         );
@@ -2830,7 +2830,7 @@ mod tests {
         assert_eq!(question.title, "2 changes are not confirmed by the host");
         assert!(
             question.message.contains(&format!(
-                "2 changes to bookmarks in {project} were not confirmed by the host"
+                "2 changes to notes in {project} were not confirmed by the host"
             )),
             "{}",
             question.message
@@ -2881,7 +2881,7 @@ mod tests {
         assert_eq!(question.title, "A change is not confirmed by the host");
         assert!(
             question.message.contains(&format!(
-                "1 change to bookmarks in {project} was not confirmed by the host"
+                "1 change to notes in {project} was not confirmed by the host"
             )),
             "{}",
             question.message
@@ -2935,7 +2935,7 @@ mod tests {
         assert_eq!(status(&rt, b), waits("1 change"));
         rt.send(Shell::Window(
             c,
-            Message::Reading(ReadingMsg::BookmarkRemoved {
+            Message::Reading(ReadingMsg::LineNoteRemove {
                 rel: "b.rs".into(),
                 line: 2,
             }),
@@ -2991,7 +2991,7 @@ mod tests {
         );
         rt.send(Shell::Window(
             a,
-            Message::Reading(ReadingMsg::BookmarkRemoved {
+            Message::Reading(ReadingMsg::LineNoteRemove {
                 rel: "c.rs".into(),
                 line: 3,
             }),
@@ -3061,7 +3061,7 @@ mod tests {
         );
         rt.send(Shell::Window(
             c,
-            Message::Reading(ReadingMsg::BookmarkRemoved {
+            Message::Reading(ReadingMsg::LineNoteRemove {
                 rel: "b.rs".into(),
                 line: 2,
             }),
@@ -3166,7 +3166,7 @@ mod tests {
         assert_eq!(
             question.message,
             format!(
-                "3 changes to bookmarks in {project} are not saved to the host: 1 could not be \
+                "3 changes to notes in {project} are not saved to the host: 1 could not be \
                  sent and 2 were sent but not confirmed. If you close now, they may be lost."
             )
         );
@@ -3283,7 +3283,7 @@ mod tests {
         assert_eq!(
             question.message,
             format!(
-                "1 change to bookmarks in {project} could not be saved by the host. If you close now, it will be lost."
+                "1 change to notes in {project} could not be saved by the host. If you close now, it will be lost."
             )
         );
         assert!(rt.is_open(window));
@@ -3310,7 +3310,7 @@ mod tests {
         assert_eq!(question.title, "2 changes are not saved to the host");
         assert!(
             question.message.starts_with(&format!(
-                "2 changes to bookmarks in {project} could not be saved by the host."
+                "2 changes to notes in {project} could not be saved by the host."
             )),
             "{}",
             question.message
@@ -3345,7 +3345,7 @@ mod tests {
         assert_eq!(
             question.message,
             format!(
-                "The host could not save the change to the bookmark at a.rs:1 in {project}, so \
+                "The host could not save the change to the note at a.rs:1 in {project}, so \
                  it is lost."
             )
         );
@@ -3361,10 +3361,7 @@ mod tests {
         let refused = host_refuses_one(&rt.clew.windows[&window], removal);
         rt.send(Shell::Window(window, refused));
         let status = &rt.clew.windows[&window].status;
-        assert!(
-            status.contains("the bookmark at b.rs:2 is lost"),
-            "{status}"
-        );
+        assert!(status.contains("the note at b.rs:2 is lost"), "{status}");
         assert_eq!(
             rt.clew.windows[&window].unsaved_edits(),
             None,
@@ -3583,7 +3580,7 @@ mod tests {
             panic!("{asked:?}");
         };
         assert!(
-            question.message.contains("the bookmark at a.rs:1"),
+            question.message.contains("the note at a.rs:1"),
             "{}",
             question.message
         );
@@ -3649,7 +3646,7 @@ mod tests {
         host_answers(&mut rt, window, second, true);
         assert!(
             status(&rt).starts_with(
-                "Could not save the change to the bookmark at b.rs:2 in .clew/bookmarks.json yet"
+                "Could not save the change to the note at b.rs:2 in .clew/bookmarks.json"
             ),
             "{}",
             status(&rt)
@@ -3690,7 +3687,7 @@ mod tests {
         let lost = |rt: &Runtime, id: window::Id| {
             rt.asked()
                 .iter()
-                .any(|(on, q)| *on == id && q.message.contains("the bookmark at a.rs:1"))
+                .any(|(on, q)| *on == id && q.message.contains("the note at a.rs:1"))
         };
         let refuse = |rt: &mut Runtime, id: window::Id| {
             let [edit] = on_the_wire(rt, id)[..] else {
@@ -3711,7 +3708,7 @@ mod tests {
         assert_eq!(rt.asked().len(), 1, "the quit asks on the first window");
         rt.send(Shell::Window(
             b,
-            Message::Reading(ReadingMsg::BookmarkRemoved {
+            Message::Reading(ReadingMsg::LineNoteRemove {
                 rel: "a.rs".into(),
                 line: 1,
             }),
@@ -3828,7 +3825,7 @@ mod tests {
         // lose the first, and the quit asks again, about it.
         rt.send(Shell::Window(
             b,
-            Message::Reading(ReadingMsg::BookmarkRemoved {
+            Message::Reading(ReadingMsg::LineNoteRemove {
                 rel: "b.rs".into(),
                 line: 2,
             }),

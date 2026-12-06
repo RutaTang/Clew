@@ -80,9 +80,6 @@ pub enum Message {
     Docs(DocsMsg),
     /// The Glossary page. Handled in `app::glossary` (`App::update_glossary`).
     Glossary(GlossaryMsg),
-    /// Exporting the reading notes as Markdown. Handled in `app::export`
-    /// (`App::update_export`).
-    Export(ExportMsg),
     /// The settings modal and the appearance. Handled in `app::settings`
     /// (`App::update_settings`).
     Settings(SettingsMsg),
@@ -376,6 +373,9 @@ pub enum ProjectMsg {
         report: fs_scan::ScanReport,
     },
     ToggleDir(String),
+    /// A folder picked from what the Files view's search found: shown in
+    /// the tree (`App::on_folder_found`).
+    FolderFound(String),
     /// A tree row was right-clicked: the file or folder (`dir`) it is.
     TreeMenuFor {
         rel: String,
@@ -824,36 +824,56 @@ pub enum NavMsg {
     },
 }
 
-/// The reading session: bookmarks, notes, the trail, the reading target.
+/// The reading session: notes, what is ticked as understood, the trail,
+/// the reading target.
 #[derive(Debug, Clone)]
 pub enum ReadingMsg {
-    BookmarkToggled,
-    /// Remove the bookmark at (rel, 1-based line) — its identity; the list
-    /// is kept sorted, so another window's insertion shifts every index.
-    BookmarkRemoved {
+    /// The note at the caret's line, opened to be written or changed: its
+    /// symbol's where one starts there, else the line's own.
+    NoteAtCaret,
+    /// The same from the code's context menu, for the line it was opened on.
+    NoteFromMenu,
+    /// From the code's context menu: the function, class or type its line
+    /// is in ticked as understood, or its tick taken off.
+    UnderstoodFromMenu,
+    /// Remove the note on (rel, 1-based line) — its identity; the list is
+    /// kept sorted, so another window's insertion shifts every index.
+    LineNoteRemove {
         rel: String,
         line: usize,
     },
-    /// Open the note editor for the bookmark at (rel, 1-based line).
-    BookmarkNoteEdit(String, usize),
-    /// From the code's context menu, on the line it was opened on: the
-    /// bookmark put on or taken off, or (`note`) a note written for it —
-    /// the bookmark put on as the note is saved.
-    BookmarkFromMenu {
-        note: bool,
-    },
-    /// The bookmark-note draft text changed.
-    BookmarkNoteInput(String),
-    /// Save the bookmark note draft.
-    BookmarkNoteSave,
-    /// Cancel editing the bookmark note.
-    BookmarkNoteCancel,
-    /// Toggle the "understood" flag on a symbol (from the outline / notes list).
+    /// Open the editor for the note on (rel, 1-based line).
+    LineNoteEdit(String, usize),
+    /// The draft of a line's note changed.
+    LineNoteInput(String),
+    /// Save the draft of a line's note: the note written, or, emptied,
+    /// taken away.
+    LineNoteSave,
+    /// Cancel editing a line's note.
+    LineNoteCancel,
+    /// What is typed in the Notes view's search.
+    NotesSearch(String),
+    /// The Notes view's switch: the open file's notes, or the project's.
+    NotesLevel(ReadLevel),
+    /// What is typed in the Reading trail's search.
+    TrailSearch(String),
+    /// What is typed in the Progress view's search.
+    ProgressSearch(String),
+    /// The Progress view's switch: the open file's outline, or every
+    /// file's.
+    ProgressLevel(ReadLevel),
+    /// The Progress view's filter: all its symbols, those to tick, or those
+    /// ticked.
+    ProgressFilter(ReadFilter),
+    /// The Progress view's list of the project, scrolled this far down.
+    ProgressScrolled(f32),
+    /// Toggle the "understood" flag on a symbol (from the Progress view's
+    /// outline).
     NoteToggleUnderstood {
         rel: String,
         symbol: String,
     },
-    /// Open the reading-note editor for a symbol (from the outline / notes list).
+    /// Open the note editor for a symbol (from the Notes list).
     NoteEditStart {
         rel: String,
         symbol: String,
@@ -864,7 +884,8 @@ pub enum ReadingMsg {
     NoteEditSave,
     /// Cancel editing the reading note.
     NoteEditCancel,
-    /// Remove a reading note entirely (from the notes list).
+    /// Remove a symbol's note (from the Notes list, or its editor): its
+    /// words only — a symbol ticked as understood stays ticked.
     NoteRemove {
         rel: String,
         symbol: String,
@@ -1192,7 +1213,7 @@ pub enum ExplainMsg {
     Show(explain::Node),
     /// The file's Explain: its explanation shown — written first, it alone,
     /// when it has none. It only showed one, and for a file not yet
-    /// explained said "Not explained yet." and did nothing.
+    /// explained said "Not explained." and did nothing.
     Explain(explain::Node),
     /// Re-explain the node in the open explanation modal: it, and what quotes
     /// its summary (`explain::Reuse::Node`).
@@ -1343,6 +1364,9 @@ pub enum WalkMsg {
     Goto { scope: String, step: usize },
     /// Move by a relative offset (Next / Prev).
     Step(i32),
+    /// Clear what was walked of the tour with this scope
+    /// (`Walkthrough::walked`): it starts from its first stop again.
+    ClearRecord(String),
     /// The top input (search query / scope prompt) changed.
     InputChanged(String),
     /// Drag the divider between the WALK steps list and the narration.
@@ -2642,7 +2666,7 @@ pub enum TutorialMsg {
     RetrySample,
     /// The sheet's way to what a step needs: Settings, at its page.
     SetUp(SettingsPage),
-    /// Find by meaning, passed over for this tour.
+    /// Semantic search, passed over for this tour.
     SkipEmbeddings,
     /// The sheet, closed: no tour.
     PrepClose,
@@ -2694,7 +2718,6 @@ impl Message {
             Message::Lsp(m) => m.origin(),
             Message::Docs(m) => m.origin(),
             Message::Glossary(m) => m.origin(),
-            Message::Export(m) => m.origin(),
             Message::Settings(m) => m.origin(),
             Message::Updater(m) => m.origin(),
             Message::Usage(m) => m.origin(),
@@ -2789,6 +2812,7 @@ impl ProjectMsg {
             | ProjectMsg::SetUpMissing
             | ProjectMsg::SetupClose
             | ProjectMsg::ToggleDir(..)
+            | ProjectMsg::FolderFound(..)
             | ProjectMsg::TreeMenuFor { .. }
             | ProjectMsg::TreeMenuAt { .. }
             | ProjectMsg::TreeMenuClosed
@@ -2924,13 +2948,21 @@ impl ReadingMsg {
     /// new variant cannot compile until it is classified here.
     pub fn origin(&self) -> Option<Origin<'_>> {
         match self {
-            ReadingMsg::BookmarkToggled
-            | ReadingMsg::BookmarkRemoved { .. }
-            | ReadingMsg::BookmarkNoteEdit(..)
-            | ReadingMsg::BookmarkFromMenu { .. }
-            | ReadingMsg::BookmarkNoteInput(..)
-            | ReadingMsg::BookmarkNoteSave
-            | ReadingMsg::BookmarkNoteCancel
+            ReadingMsg::NoteAtCaret
+            | ReadingMsg::NoteFromMenu
+            | ReadingMsg::UnderstoodFromMenu
+            | ReadingMsg::LineNoteRemove { .. }
+            | ReadingMsg::LineNoteEdit(..)
+            | ReadingMsg::LineNoteInput(..)
+            | ReadingMsg::LineNoteSave
+            | ReadingMsg::LineNoteCancel
+            | ReadingMsg::NotesSearch(..)
+            | ReadingMsg::NotesLevel(..)
+            | ReadingMsg::TrailSearch(..)
+            | ReadingMsg::ProgressSearch(..)
+            | ReadingMsg::ProgressLevel(..)
+            | ReadingMsg::ProgressFilter(..)
+            | ReadingMsg::ProgressScrolled(..)
             | ReadingMsg::NoteToggleUnderstood { .. }
             | ReadingMsg::NoteEditStart { .. }
             | ReadingMsg::NoteEditInput(..)
@@ -3178,6 +3210,7 @@ impl WalkMsg {
             | WalkMsg::ToggleMode
             | WalkMsg::Goto { .. }
             | WalkMsg::Step(..)
+            | WalkMsg::ClearRecord(..)
             | WalkMsg::InputChanged(..)
             | WalkMsg::ResizeNarration(..) => None,
         }
@@ -3442,43 +3475,6 @@ impl GlossaryMsg {
             | GlossaryMsg::Close
             | GlossaryMsg::Searched(..)
             | GlossaryMsg::Scrolled(..) => None,
-        }
-    }
-}
-
-/// Exporting the open project's reading notes as one Markdown file.
-#[derive(Debug, Clone)]
-pub enum ExportMsg {
-    /// The ⋯ menu's Export row: ask where to save.
-    Start,
-    /// The save dialog closed: the path picked, or `None` for cancelled —
-    /// for the project it was opened over (`stamp`): another opened while
-    /// it was up would have its notes written under this one's name.
-    Picked { stamp: Stamp, path: Option<PathBuf> },
-    /// Check again whether the docs index the glossary needs is in, before
-    /// writing to `path` (`waited` checks so far).
-    Ready {
-        stamp: Stamp,
-        path: PathBuf,
-        waited: u32,
-    },
-    /// The file was written (or not).
-    Written {
-        stamp: Stamp,
-        path: PathBuf,
-        result: Result<(), String>,
-    },
-}
-
-impl ExportMsg {
-    /// See [`Message::origin`]. Exhaustive on purpose — no wildcard arm — so a
-    /// new variant cannot compile until it is classified here.
-    pub fn origin(&self) -> Option<Origin<'_>> {
-        match self {
-            ExportMsg::Written { stamp, .. }
-            | ExportMsg::Ready { stamp, .. }
-            | ExportMsg::Picked { stamp, .. } => Some(Origin::Stamped(stamp)),
-            ExportMsg::Start => None,
         }
     }
 }

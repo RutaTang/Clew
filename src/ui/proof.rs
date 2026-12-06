@@ -21,12 +21,22 @@ pub(crate) fn proof_panel(app: &App) -> Element<'_, Message> {
     };
     let ready = walk.goals.is_some();
     let total = walk.steps.len();
+    // Where in it; while the Lean server is asked, the mark of work under
+    // way in that place.
     let status = if walk.failed.is_some() {
-        tr!("no answer").to_string()
+        Some(tr!("no answer").to_string())
     } else if !ready {
-        tr!("asking the Lean server…").to_string()
+        None
     } else {
-        tr!("step {n} of {total}", n = walk.at + 1, total = total).to_string()
+        Some(tr!("step {n} of {total}", n = walk.at + 1, total = total).to_string())
+    };
+    let status: Element<'_, Message> = match status {
+        Some(status) => text(status)
+            .size(ts::SMALL)
+            .color(theme::dim())
+            .wrapping(Wrapping::None)
+            .into(),
+        None => super::meter::working(),
     };
     // The panel's head above already says "Proof": here, which proof and
     // where in it.
@@ -36,10 +46,7 @@ pub(crate) fn proof_panel(app: &App) -> Element<'_, Message> {
             .font(crate::fonts::CODE)
             .color(theme::accent())
             .wrapping(Wrapping::None),
-        text(status)
-            .size(ts::SMALL)
-            .color(theme::dim())
-            .wrapping(Wrapping::None),
+        status,
     ]
     .spacing(8)
     .align_y(iced::Center);
@@ -106,7 +113,7 @@ pub(crate) fn proof_panel(app: &App) -> Element<'_, Message> {
             .into(),
         ])
     } else if !ready {
-        // The header says it is asking the Lean server.
+        // The header's mark says the Lean server is being asked.
         super::panels::debug_col(Vec::new())
     } else {
         proof_columns(walk)

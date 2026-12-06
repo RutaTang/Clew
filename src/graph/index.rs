@@ -27,6 +27,10 @@ pub struct SymbolEntry {
     pub rel: String,
     pub abs: PathBuf,
     pub line: usize, // 1-based
+    /// The line it ends on, 1-based: what it holds is told by it, as an
+    /// open file's outline tells it. 0 where nothing said (an entry made by
+    /// hand): it then holds nothing.
+    pub end_line: usize,
     /// True when this function/method is a test (see
     /// [`clew_core::outline::is_test_fn`]).
     pub is_test: bool,
@@ -189,6 +193,7 @@ pub fn analyze_file(abs: &Path, rel: &str, content: &str, lang: &'static str) ->
                     rel: rel.to_string(),
                     abs: abs.to_path_buf(),
                     line: symbol.line,
+                    end_line: symbol.end_line,
                     is_test,
                     entry,
                 }
@@ -723,6 +728,7 @@ fn build_core_capped(
                         name: s.name,
                         kind: s.kind,
                         line: s.line,
+                        end_line: s.end_line,
                         is_test: s.is_test,
                         entry: s.entry.map(|k| k.key().to_string()),
                         owner: s.owner,
@@ -752,6 +758,7 @@ fn build_core_capped(
                     rel: file.rel.clone(),
                     abs: file.abs.clone(),
                     line: c.line,
+                    end_line: c.end_line,
                     is_test: c.is_test,
                     entry: c.entry.as_deref().and_then(EntryKind::from_key),
                     owner: c.owner.clone(),

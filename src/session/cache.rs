@@ -311,7 +311,8 @@ use crate::incremental::Version;
 ///     names, and the names a Kotlin or Scala file declares, among a
 ///     file's imports; C unions and callback typedefs, Java records and
 ///     enums, Dart extension types and Elixir `defimpl`s in the outline.
-pub(crate) const CACHE_VERSION: u32 = 112;
+/// 113: the line each symbol ends on ([`CachedSymbol::end_line`]).
+pub(crate) const CACHE_VERSION: u32 = 113;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).
@@ -320,6 +321,9 @@ pub struct CachedSymbol {
     pub name: String,
     pub kind: String,
     pub line: usize,
+    /// The line it ends on.
+    #[serde(default)]
+    pub end_line: usize,
     /// Whether this is a test function (a `#[…test…]` attribute or test-name
     /// convention). Cached so the outline/call-graph don't re-scan per frame.
     #[serde(default)]
@@ -657,6 +661,7 @@ mod tests {
                 name: "foo".into(),
                 kind: "function".into(),
                 line: 3,
+                end_line: 0,
                 is_test: false,
                 entry: None,
             }],

@@ -442,15 +442,12 @@ pub(crate) fn project_graph_modal(app: &App, overlay: crate::Overlay) -> Element
         // it draws is beside its title (`count_chips`).
         crate::Overlay::ProjectCalls => None,
         crate::Overlay::ProjectImports => None,
-        // Beside a graph drawn from the last index: with none yet, the
-        // page says it is being built, in its middle (`nothing_in`).
-        crate::Overlay::ProjectTypes => (app.docs_loading() && !app.proj.type_graph.is_empty())
-            .then(|| {
-                text(tr!("Building the API docs…"))
-                    .size(ts::SMALL)
-                    .color(theme::dim())
-                    .into()
-            }),
+        // Beside a graph drawn from the last index while the next is
+        // built, the mark of work under way: with none yet, the page says
+        // so in its middle (`nothing_in`).
+        crate::Overlay::ProjectTypes => {
+            (app.docs_loading() && !app.proj.type_graph.is_empty()).then(super::meter::working)
+        }
         crate::Overlay::ProjectMaps => None,
     };
     let which = (overlay == crate::Overlay::ProjectMaps)
@@ -2026,7 +2023,7 @@ pub(crate) fn list_is_searched(overlay: crate::Overlay) -> bool {
 
 /// `n` files, imports and cycles in words, a large count's thousands set
 /// apart ("1,789 imports").
-fn files_said(n: usize) -> String {
+pub(crate) fn files_said(n: usize) -> String {
     if n < 1000 {
         trn!("1 file", "{n} files", n)
     } else {
@@ -2256,7 +2253,7 @@ pub(crate) struct Count {
 }
 
 impl Count {
-    fn of(words: String) -> Self {
+    pub(crate) fn of(words: String) -> Self {
         Self { words, tip: None }
     }
 }
@@ -2333,7 +2330,7 @@ pub(crate) fn listed(app: &App, overlay: crate::Overlay) -> Option<Vec<String>> 
 /// line, and went as soon as a node was picked. And an accent sentence
 /// headed each list: the same counts said another way a click away, in
 /// the colour of something to press.
-fn count_chips<'a>(counts: Vec<Count>) -> (Element<'a, Message>, f32) {
+pub(crate) fn count_chips<'a>(counts: Vec<Count>) -> (Element<'a, Message>, f32) {
     let width = |words: &str| {
         super::steady::width_of(words, ts::CAPTION, crate::fonts::UI) + 2.0 * CHIP_PAD_X
     };
@@ -2362,14 +2359,30 @@ fn count_chips<'a>(counts: Vec<Count>) -> (Element<'a, Message>, f32) {
     )
 }
 
+/// `counts` as chips beside a page's title of the heading's size, in the
+/// title's own row: after it by what a graph's are after its own, and on
+/// its baseline (see `graph_header`).
+pub(crate) fn counts_beside_title<'a>(counts: Vec<Count>) -> Element<'a, Message> {
+    // Less what a chip already sets its words under its own middle.
+    let pad = theme::chip_pad(0.0);
+    let drop =
+        super::steady::baseline_drop(ts::HEADING, ts::CAPTION) - (pad.top - pad.bottom) / 2.0;
+    container(count_chips(counts).0)
+        .padding(Padding {
+            left: HEADER_GAP + CHIPS_LEAD,
+            top: 2.0 * drop,
+            ..Padding::ZERO
+        })
+        .into()
+}
+
 /// How wide the control beside a graph dialog's title is, as
 /// `project_graph_modal` draws it — measured in the words of the language
 /// spoken, for the header to know whether the map's controls fit beside it.
 pub(crate) fn graph_extra_w(_app: &App, overlay: crate::Overlay) -> f32 {
-    let measure = |s: &str| super::steady::width_of(s, ts::SMALL, crate::fonts::UI);
     match overlay {
         crate::Overlay::ProjectCalls | crate::Overlay::ProjectImports => 0.0,
-        crate::Overlay::ProjectTypes => measure(tr!("Building the API docs…")),
+        crate::Overlay::ProjectTypes => super::meter::WORKING,
         // Its picker is beside its title ([`map_picker_w`]).
         crate::Overlay::ProjectMaps => 0.0,
     }
@@ -7060,13 +7073,9 @@ pub(crate) fn churn_rows(app: &App) -> Vec<Element<'_, Message>> {
         if app.proj.churn_loading {
             rows.push(section_header(tr!("Most changed")));
             rows.push(
-                container(
-                    text(tr!("Reading the change history…"))
-                        .size(ts::CAPTION)
-                        .color(theme::dim()),
-                )
-                .padding([2.0, SECTION_INSET])
-                .into(),
+                container(super::meter::working())
+                    .padding([2.0, SECTION_INSET])
+                    .into(),
             );
         }
         return rows;

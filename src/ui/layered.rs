@@ -24,8 +24,17 @@ where
     program: P,
     width: Length,
     height: Length,
+    /// How tall its program is for a width ([`Layered::fitted`]).
+    tall: Option<fn(&P, f32) -> f32>,
     last_interaction: Option<mouse::Interaction>,
     message: PhantomData<Message>,
+}
+
+/// A program that says how tall it is drawn for the width it is given
+/// ([`Layered::fitted`]): a list whose rows' words go on to a second line
+/// where they run past the first.
+pub(crate) trait Fitted {
+    fn height_for(&self, width: f32) -> f32;
 }
 
 impl<P, Message> Layered<P, Message>
@@ -37,9 +46,22 @@ where
             program,
             width: Length::Fill,
             height: Length::Fill,
+            tall: None,
             last_interaction: None,
             message: PhantomData,
         }
+    }
+
+    /// [`Layered::new`], as tall as `program` says it is for the width it
+    /// is laid out at: its height known only once its width is.
+    pub(crate) fn fitted(program: P) -> Self
+    where
+        P: Fitted,
+    {
+        let mut layered = Self::new(program);
+        layered.height = Length::Shrink;
+        layered.tall = Some(P::height_for);
+        layered
     }
 
     pub(crate) fn width(mut self, width: impl Into<Length>) -> Self {
@@ -76,7 +98,17 @@ where
         _renderer: &iced::Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        layout::atomic(limits, self.width, self.height)
+        let height = match self.tall {
+            Some(tall) => {
+                let width = limits.resolve(self.width, Length::Shrink, Size::ZERO).width;
+                Length::Fixed(tall(
+                    &self.program,
+                    if width.is_finite() { width } else { 0.0 },
+                ))
+            }
+            None => self.height,
+        };
+        layout::atomic(limits, self.width, height)
     }
 
     fn update(

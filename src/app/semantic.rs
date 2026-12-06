@@ -19,9 +19,7 @@ pub(crate) fn built_in_stored_space(
 ) -> Result<embed::Index, EmbedBuildFailed> {
     if stored != space {
         return Err(EmbedBuildFailed::new(
-            tr!(
-                "the embedding settings changed while the index was building, so it was not saved. Build it again"
-            ),
+            tr!("the embedding settings changed while the index was building, so it was not saved"),
             index,
         ));
     }
@@ -54,7 +52,68 @@ impl App {
     pub(crate) fn retire_semantic_search(&mut self) {
         self.proj.semantic_seq += 1;
         self.proj.searching_semantic = false;
+        self.proj.semantic_waiting = false;
         self.proj.inflight.semantic_search = None;
+    }
+
+    /// Whether Semantic search is the sidebar's view on screen.
+    pub(crate) fn semantic_view_showing(&self) -> bool {
+        self.show_left_sidebar && self.sidebar == SidebarTab::Semantic
+    }
+
+    /// Whether a note of this window's is not in the index as it reads
+    /// now: what a build would embed ([`build_embeddings`] reuses a vector
+    /// by the same test).
+    pub(crate) fn embed_index_behind(&self) -> bool {
+        let have: HashMap<&explain::Node, &incremental::Version> = self
+            .proj
+            .embed_index
+            .entries
+            .iter()
+            .map(|e| (&e.node, &e.hash))
+            .collect();
+        self.gather_embed_nodes()
+            .iter()
+            .any(|(node, _, hash)| have.get(node) != Some(&hash))
+    }
+
+    /// Bring the index up to date with the notes, where it is behind them
+    /// and can be built — unasked: it had a button to press, for a step
+    /// there was never a reason not to take. Called where the index is
+    /// about to be used: its view picked, a search asked for. (A pass of
+    /// Explain All builds it as it ends; where what it is made with
+    /// changes, see [`Self::keep_embed_index_in_use`].) Only what changed
+    /// is embedded.
+    pub(crate) fn keep_embed_index(&mut self) -> Task<Message> {
+        if self.proj.building_embeddings
+            || !self.embed_available
+            || self.proj.project.is_none()
+            // A pass under way builds it as it ends, from all it wrote.
+            || self.proj.explain.running
+            || self.proj.explain.cache.is_empty()
+        {
+            return Task::none();
+        }
+        // Vectors of another space count for nothing: gone before the
+        // index is measured against the notes.
+        if let Some(cfg) = embed::Config::load() {
+            self.drop_foreign_embed_index(&cfg);
+        }
+        if !self.embed_index_behind() {
+            return Task::none();
+        }
+        self.on_build_embeddings()
+    }
+
+    /// [`Self::keep_embed_index`] where nobody is looking for anything:
+    /// only of an index there is, or with its view on screen. The first
+    /// index is paid for by a reader who went to search with it (or
+    /// started the pass that builds it), not by one who never did.
+    pub(crate) fn keep_embed_index_in_use(&mut self) -> Task<Message> {
+        if self.proj.embed_index.entries.is_empty() && !self.semantic_view_showing() {
+            return Task::none();
+        }
+        self.keep_embed_index()
     }
 
     /// Discard the in-memory index when `cfg` names an embedding space its
@@ -74,8 +133,16 @@ impl App {
         if cfg.space().is_foreign(&self.proj.embed_index) {
             self.retire_semantic_search();
             self.proj.embed_index = embed::Index::default();
-            self.proj.semantic_results.clear();
+            self.forget_semantic_results();
         }
+    }
+
+    /// What the last semantic search found, put away with what the view
+    /// says of it: the query it answered, and why it failed.
+    pub(crate) fn forget_semantic_results(&mut self) {
+        self.proj.semantic_results.clear();
+        self.proj.semantic_ran = None;
+        self.proj.semantic_error = None;
     }
 
     pub(crate) fn on_build_embeddings(&mut self) -> Task<Message> {
@@ -104,12 +171,21 @@ impl App {
         }
         let nodes = self.gather_embed_nodes();
         // A build takes the index out of this window until its merge lands.
-        // A query arriving in that interval must not rank an empty placeholder.
+        // A query arriving in that interval must not rank an empty
+        // placeholder: one under way is asked again once the build lands,
+        // as one asked for meanwhile is (`on_semantic_search`).
+        let asked = self.proj.searching_semantic || self.proj.semantic_waiting;
         self.retire_semantic_search();
+        if asked {
+            self.proj.semantic_waiting = true;
+            self.proj.searching_semantic = true;
+        }
         // Moved into the build (it reuses these vectors rather than copying
         // them), and handed back whole on every way the build can fail —
         // `on_embeddings_built` puts it back.
         let existing = std::mem::take(&mut self.proj.embed_index);
+        self.proj.embed_held = existing.entries.len();
+        self.proj.embed_build_error = None;
         self.proj.building_embeddings = true;
         self.status = tr!("Building semantic index…").into();
         let ai = self.ai_client();
@@ -219,8 +295,9 @@ impl App {
             }
             Err(failed) => {
                 self.proj.building_embeddings = false;
-                let waiting = self.waiting_index_build();
                 self.status = tr!("Index build failed: {error}", error = failed.error);
+                // Kept for the view: with no index to show, it says why.
+                self.proj.embed_build_error = Some(failed.error.clone());
                 // The index the build started from comes back with it: the
                 // window keeps what it had (nothing else fills the slot while
                 // a build runs), and the next build reuses it instead of
@@ -230,7 +307,22 @@ impl App {
                 {
                     self.proj.embed_index = previous;
                 }
-                waiting
+                // Built in a space the settings left meanwhile (another
+                // window's change): what came back is of that space, and
+                // the index is built again in the one they name now, not
+                // left for the reader to ask for. A build that failed for
+                // any other reason is not asked again of what just failed.
+                let moved = embed::Config::load()
+                    .is_some_and(|cfg| cfg.space().is_foreign(&self.proj.embed_index));
+                if moved {
+                    let again = self.keep_embed_index();
+                    if self.proj.building_embeddings {
+                        // The build asked for meanwhile is this one.
+                        self.proj.embed_build_pending = false;
+                        return again;
+                    }
+                }
+                self.after_index_build()
             }
         }
     }
@@ -245,9 +337,8 @@ impl App {
         saved: Result<(), String>,
     ) -> Task<Message> {
         self.proj.building_embeddings = false;
-        let waiting = self.waiting_index_build();
         let Some(index) = index else {
-            return waiting;
+            return self.after_index_build();
         };
         self.status = match saved {
             Ok(()) => trn!(
@@ -263,16 +354,23 @@ impl App {
             ),
         };
         self.proj.embed_index = index;
-        waiting
+        self.after_index_build()
     }
 
-    /// The build asked for while the one that just landed ran, if any.
-    fn waiting_index_build(&mut self) -> Task<Message> {
+    /// What waited for the build that just landed, the index back in its
+    /// place: the build asked for while it ran, if any — a search goes on
+    /// waiting, for that one — or else the search asked for meanwhile, of
+    /// the index as it is now.
+    fn after_index_build(&mut self) -> Task<Message> {
+        self.proj.embed_held = 0;
         if std::mem::take(&mut self.proj.embed_build_pending) {
-            Task::done(Message::Semantic(SemanticMsg::BuildIndex))
-        } else {
-            Task::none()
+            return Task::done(Message::Semantic(SemanticMsg::BuildIndex));
         }
+        if std::mem::take(&mut self.proj.semantic_waiting) {
+            self.proj.searching_semantic = false;
+            return self.run_semantic_search();
+        }
+        Task::none()
     }
 
     /// The `(node, text-to-embed, hash)` set for the semantic index: every
@@ -299,7 +397,27 @@ impl App {
             .collect()
     }
 
+    /// A search asked for: of an index brought up to date with the notes
+    /// first, where it is behind them. A build holds the index while it
+    /// runs, so the search waits for it and goes out as it lands
+    /// (`after_index_build`): asked mid-build, it found an empty index and
+    /// said so in the status bar.
     pub(crate) fn on_semantic_search(&mut self) -> Task<Message> {
+        if self.proj.semantic_query.trim().is_empty() {
+            return Task::none();
+        }
+        let build = self.keep_embed_index();
+        if self.proj.building_embeddings {
+            self.proj.semantic_waiting = true;
+            self.proj.searching_semantic = true;
+            self.proj.semantic_error = None;
+            return build;
+        }
+        self.run_semantic_search()
+    }
+
+    /// The search itself, of the index as it is.
+    fn run_semantic_search(&mut self) -> Task<Message> {
         let query = self.proj.semantic_query.trim().to_string();
         if query.is_empty() {
             return Task::none();
@@ -310,11 +428,16 @@ impl App {
         };
         self.drop_foreign_embed_index(&cfg);
         if self.proj.embed_index.entries.is_empty() {
-            self.status =
-                tr!("Build the semantic index first (Find by meaning → Build index)").into();
+            // Nothing to search: what is missing, as the view says it.
+            self.status = if self.proj.explain.cache.is_empty() {
+                tr!("Run Explain All first. The semantic index is built from the summaries.").into()
+            } else {
+                tr!("The semantic index is not built").into()
+            };
             return Task::none();
         }
         self.proj.searching_semantic = true;
+        self.proj.semantic_error = None;
         // This submission supersedes any still in flight: its reply by the
         // sequence number, and its request by the guard that takes the old
         // one's place — dropped, it gives that request up.
@@ -373,9 +496,11 @@ impl App {
             if stored.is_foreign(&self.proj.embed_index) {
                 self.proj.embed_index = embed::Index::default();
             }
-            self.proj.semantic_results.clear();
-            self.status = tr!("Embedding settings changed. Rebuild the index.").into();
-            return Task::none();
+            self.forget_semantic_results();
+            // Asked again in the space the settings name now, of an index
+            // of that space — built first, where there is none: the status
+            // bar said to rebuild it, which was the reader's to do.
+            return self.on_semantic_search();
         }
         // A query whose vector length differs from the index's is an error
         // to show, not "0 matches" (cosine across two lengths is 0).
@@ -385,6 +510,8 @@ impl App {
         }) {
             Ok(hits) => {
                 self.proj.semantic_results = hits;
+                self.proj.semantic_ran = Some(query.clone());
+                self.proj.semantic_error = None;
                 self.status = trn!(
                     "1 semantic match for “{query}”",
                     "{n} semantic matches for “{query}”",
@@ -392,7 +519,15 @@ impl App {
                     query = query
                 );
             }
-            Err(e) => self.status = tr!("Search failed: {error}", error = e),
+            // Said in the view too, in the results' place: the status bar
+            // said it for a moment, over a list that had not changed — what
+            // the search before it found, which answers nothing asked now.
+            Err(e) => {
+                self.status = tr!("Search failed: {error}", error = &e);
+                self.proj.semantic_results.clear();
+                self.proj.semantic_ran = None;
+                self.proj.semantic_error = Some(e);
+            }
         }
         Task::none()
     }
@@ -421,6 +556,14 @@ impl App {
                 self.on_embeddings_merged(index.take(), saved)
             }
             SemanticMsg::QueryChanged(q) => {
+                // Why the last search failed was about what was typed then.
+                self.proj.semantic_error = None;
+                // The field emptied: what it found goes with it, as the
+                // Search view's does, and a search still running is let go.
+                if q.trim().is_empty() {
+                    self.retire_semantic_search();
+                    self.forget_semantic_results();
+                }
                 self.proj.semantic_query = q;
                 Task::none()
             }
@@ -521,8 +664,9 @@ mod tests {
             !app.proj.searching_semantic,
             "the query was embedded to be ranked against a foreign index"
         );
+        // Nothing explained in this window, so nothing to build one from.
         assert!(
-            app.status.contains("Build the semantic index first"),
+            app.status.contains("Explain All"),
             "the refusal was not explained: {}",
             app.status
         );

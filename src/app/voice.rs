@@ -1644,7 +1644,7 @@ impl App {
             let another = models::MODELS.iter().any(|m| self.voice.installed(m));
             self.status = if another {
                 tr!(
-                    "{model} isn't downloaded yet. Download it ({size} MB) in Settings → Voice, or choose one that is",
+                    "{model} isn't downloaded. Download it ({size} MB) in Settings → Voice, or choose one that is",
                     model = crate::i18n::lookup(model.name),
                     size = model.size_mb
                 )

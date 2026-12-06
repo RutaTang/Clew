@@ -1,4 +1,4 @@
-//! Input modals (breakpoint/bookmark/note), why panel, and the finder.
+//! Input modals (breakpoint/note), why panel, and the finder.
 
 use super::*;
 // Explicit macro imports shadow the glob from `super`, disambiguating
@@ -73,27 +73,49 @@ pub(crate) fn bp_condition_modal<'a>(
     })
 }
 
-/// Modal to attach an optional plain-text note to a bookmark.
-pub(crate) fn bookmark_note_modal(edit: &(String, usize, String)) -> Element<'_, Message> {
+/// The dialog a note on a line is written in. One there already can be
+/// taken away from it, as a breakpoint from its own.
+pub(crate) fn line_note_modal<'a>(
+    app: &'a App,
+    edit: &'a (String, usize, String),
+) -> Element<'a, Message> {
     let (rel, line, draft) = edit;
+    let kept = app
+        .proj
+        .bookmarks
+        .iter()
+        .any(|b| b.rel == *rel && b.line == *line);
     prompt_modal(Prompt {
         question: None,
         title: tr!("Note for {location}", location = format!("{rel}:{line}")),
         placeholder: tr!("A short note to your future self"),
         value: draft,
         input_id: note_input_id(),
-        on_input: |v| Message::Reading(ReadingMsg::BookmarkNoteInput(v)),
-        submit: Message::Reading(ReadingMsg::BookmarkNoteSave),
+        on_input: |v| Message::Reading(ReadingMsg::LineNoteInput(v)),
+        submit: Message::Reading(ReadingMsg::LineNoteSave),
         submit_label: tr!("Save"),
-        cancel: Message::Reading(ReadingMsg::BookmarkNoteCancel),
+        cancel: Message::Reading(ReadingMsg::LineNoteCancel),
         needs_value: false,
-        remove: None,
+        remove: kept.then(|| {
+            (
+                tr!("Remove"),
+                Message::Reading(ReadingMsg::LineNoteRemove {
+                    rel: rel.clone(),
+                    line: *line,
+                }),
+            )
+        }),
     })
 }
 
-/// Modal to attach an optional plain-text reading note to a symbol.
-pub(crate) fn reading_note_modal(edit: &(String, String, String)) -> Element<'_, Message> {
+/// The dialog a note on a symbol is written in.
+pub(crate) fn reading_note_modal<'a>(
+    app: &'a App,
+    edit: &'a (String, String, String),
+) -> Element<'a, Message> {
     let (rel, symbol, draft) = edit;
+    let kept =
+        crate::notes::find(&app.proj.notes, rel, symbol).is_some_and(|n| !n.text.trim().is_empty());
     prompt_modal(Prompt {
         question: None,
         title: tr!("Note on {symbol} in {file}", symbol = symbol, file = rel),
@@ -105,7 +127,15 @@ pub(crate) fn reading_note_modal(edit: &(String, String, String)) -> Element<'_,
         submit_label: tr!("Save"),
         cancel: Message::Reading(ReadingMsg::NoteEditCancel),
         needs_value: false,
-        remove: None,
+        remove: kept.then(|| {
+            (
+                tr!("Remove"),
+                Message::Reading(ReadingMsg::NoteRemove {
+                    rel: rel.clone(),
+                    symbol: symbol.clone(),
+                }),
+            )
+        }),
     })
 }
 
@@ -131,8 +161,8 @@ pub(crate) fn why_placement(app: &App, anchor: Option<f32>) -> Placement {
 const WHY_ROOM: f32 = 220.0;
 
 /// The "Why is this here?" popup: the git-grounded explanation of why a line or
-/// selection exists, with the commit(s) it cites. Async — "Thinking…" until the
-/// answer lands.
+/// selection exists, with the commit(s) it cites. Async — the mark of work
+/// under way until the answer lands.
 pub(crate) fn why_modal<'a>(app: &'a App, bw: &'a crate::BlameWhy) -> Element<'a, Message> {
     let mut col = Column::new()
         .spacing(8)
@@ -154,12 +184,9 @@ pub(crate) fn why_modal<'a>(app: &'a App, bw: &'a crate::BlameWhy) -> Element<'a
         );
     }
     col = col.push(hairline());
-    // Waiting, a line in the size the answer comes in, fainter.
+    // Waiting: the mark, on a line as tall as the answer's own.
     let body: Element<'_, Message> = if bw.loading {
-        text(tr!("Thinking…"))
-            .size(theme::PROSE_SIZE)
-            .color(theme::dim())
-            .into()
+        super::meter::working_line((theme::PROSE_SIZE * 1.3).ceil())
     } else {
         Column::with_children(render_prepared(app, &bw.prepared))
             .spacing(8)
@@ -221,14 +248,11 @@ pub(crate) fn why_modal<'a>(app: &'a App, bw: &'a crate::BlameWhy) -> Element<'a
 
 /// The popup of a language's answer about the code under the cursor (a
 /// macro's expansion, a Lean goal, a Haskell type), with a way to where it
-/// points. "Asking…" until the answer lands.
+/// points. The mark of work under way until the answer lands.
 pub(crate) fn insight_modal<'a>(app: &'a App, insight: &'a crate::Insight) -> Element<'a, Message> {
-    // Waiting, a line in the size the answer comes in, fainter.
+    // Waiting: the mark, on a line as tall as the answer's own.
     let body: Element<'_, Message> = if insight.loading {
-        text(tr!("Asking…"))
-            .size(theme::PROSE_SIZE)
-            .color(theme::dim())
-            .into()
+        super::meter::working_line((theme::PROSE_SIZE * 1.3).ceil())
     } else {
         Column::with_children(render_prepared(app, &insight.prepared))
             .spacing(8)
@@ -382,19 +406,23 @@ pub(crate) fn finder_modal(app: &App) -> Element<'_, Message> {
         }
     }
     if rows.is_empty() {
-        let hint = if app.proj.finder.is_commands() {
-            tr!("No matching command")
-        } else if app.proj.finder.mode == FinderMode::Symbols && app.proj.indexing {
-            tr!("Indexing symbols…")
+        // In the size of the results it stands for: the mark of work under
+        // way while the symbols are still being read, else what was not
+        // found, fainter.
+        let said: Element<'_, Message> = if !app.proj.finder.is_commands()
+            && app.proj.finder.mode == FinderMode::Symbols
+            && app.proj.indexing
+        {
+            super::meter::working_line((ts::READING * 1.3).ceil())
         } else {
-            tr!("No matches")
+            let hint = if app.proj.finder.is_commands() {
+                tr!("No matching command")
+            } else {
+                tr!("No matches")
+            };
+            text(hint).size(ts::READING).color(theme::dim()).into()
         };
-        // In the size of the results it stands for, fainter.
-        rows.push(
-            container(text(hint).size(ts::READING).color(theme::dim()))
-                .padding(8)
-                .into(),
-        );
+        rows.push(container(said).padding(8).into());
     }
 
     // Symbols come from the project index: when its caps left files out, the

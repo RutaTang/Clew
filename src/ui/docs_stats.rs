@@ -862,7 +862,7 @@ fn overview_status(app: &App) -> Element<'_, Message> {
             error = reason
         ))
     } else {
-        super::sidebar::empty_state(Glyph::Layout, tr!("No Overview Yet"), "", None)
+        super::sidebar::empty_state(Glyph::Layout, tr!("No Overview"), "", None)
     }
 }
 

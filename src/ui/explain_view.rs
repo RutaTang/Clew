@@ -18,6 +18,28 @@ pub(crate) fn render_prepared<'a>(
     render_segments(app, segments, Type::Plain)
 }
 
+/// [`render_prepared`] where its figures have `room`: a diagram as wide as
+/// it was drawn, up to the room, its height following — a walkthrough's
+/// step in the sidebar, narrower than the side panel a figure is sized
+/// for (where it stood small between two blank bands).
+pub(crate) fn render_prepared_in<'a>(
+    app: &'a App,
+    segments: &'a [crate::PreparedSeg],
+    room: f32,
+) -> Vec<Element<'a, Message>> {
+    render_segments_in(app, segments, Type::Plain, Some(room))
+}
+
+/// [`render_page`] where its figures have `room` ([`render_prepared_in`]):
+/// a walkthrough's step in the bottom panel, wider than the side panel.
+pub(crate) fn render_page_in<'a>(
+    app: &'a App,
+    segments: &'a [crate::PreparedSeg],
+    room: f32,
+) -> Vec<Element<'a, Message>> {
+    render_segments_in(app, segments, Type::Prose(ANSWER), Some(room))
+}
+
 /// [`render_prepared`] as a document is read — a notebook's markdown cell:
 /// in a markdown file's type ([`theme::DOCUMENT_SIZE`], a document's
 /// headings), as the same words in a `.md` file are. In the prose of an
@@ -64,7 +86,7 @@ pub(crate) fn note_said(app: &App) -> Vec<Element<'_, Message>> {
     // The line a note's paragraph sets ([`Prose::paragraph`]).
     let line = (NOTE_SIZE * NOTE_LINE_HEIGHT * 64.0).floor() / 64.0;
     vec![
-        text(tr!("Not explained yet."))
+        text(tr!("Not explained."))
             .size(NOTE_SIZE)
             .line_height(iced::widget::text::LineHeight::Absolute(line.into()))
             .font(crate::fonts::UI)
@@ -413,7 +435,22 @@ fn render_segments<'a>(
     segments: &'a [crate::PreparedSeg],
     kind: Type,
 ) -> Vec<Element<'a, Message>> {
+    render_segments_in(app, segments, kind, None)
+}
+
+/// [`render_segments`], its figures as wide as they were drawn up to
+/// `room` where there is one, else at the side panel's size.
+fn render_segments_in<'a>(
+    app: &'a App,
+    segments: &'a [crate::PreparedSeg],
+    kind: Type,
+    room: Option<f32>,
+) -> Vec<Element<'a, Message>> {
     use crate::{PreparedInline, PreparedSeg};
+    let figure = |sv: &crate::ExplainSvg| match room {
+        Some(room) => svg_widget_in(sv, room),
+        None => svg_widget(sv),
+    };
     let mut out: Vec<Element<'_, Message>> = Vec::new();
     for seg in segments {
         match seg {
@@ -433,7 +470,7 @@ fn render_segments<'a>(
                 ),
             }),
             PreparedSeg::DisplayMath(key, tex) => out.push(match app.proj.explain.svgs.get(key) {
-                Some(sv) => container(svg_widget(sv))
+                Some(sv) => container(figure(sv))
                     .width(Fill)
                     .align_x(iced::Center)
                     .padding([6, 0])
@@ -445,7 +482,7 @@ fn render_segments<'a>(
                 ),
             }),
             PreparedSeg::Mermaid(key, src) => out.push(match app.proj.explain.svgs.get(key) {
-                Some(sv) => container(svg_widget(sv)).padding([8, 0]).into(),
+                Some(sv) => container(figure(sv)).padding([8, 0]).into(),
                 None => source_block(
                     src,
                     tr!("Could not render this diagram. Its source:"),
@@ -575,6 +612,16 @@ pub(crate) fn svg_widget<'a>(sv: &crate::ExplainSvg) -> Element<'a, Message> {
         .into()
 }
 
+/// [`svg_widget`] with `room`: as wide as it was drawn, up to the room,
+/// and as tall as that makes it.
+pub(crate) fn svg_widget_in<'a>(sv: &crate::ExplainSvg, room: f32) -> Element<'a, Message> {
+    let width = sv.full_width.min(room.max(1.0));
+    iced::widget::svg(sv.handle.clone())
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(sv.height * width / sv.width))
+        .into()
+}
+
 /// A math/mermaid block shown as its source: while its render is on the way,
 /// and in place of one the renderer could not draw (`failed`), which also
 /// says so (`failure`) above the source.
@@ -629,17 +676,14 @@ pub(crate) fn call_flow_rows<'a>(
     };
     let g = &app.proj.project_calls.graph;
     let Some(id) = g.id_of_key(file, name, *ordinal) else {
-        // No node for this function yet — show a hint only while the graph builds.
+        // No node for this function yet: the mark of work under way, only
+        // while the graph builds.
         if app.proj.project_calls.building {
             out.push(section_header(tr!("Call flow")));
             out.push(
-                container(
-                    text(tr!("Building call graph…"))
-                        .size(ts::CAPTION)
-                        .color(theme::dim()),
-                )
-                .padding([1.0, SECTION_INSET])
-                .into(),
+                container(super::meter::working())
+                    .padding([1.0, SECTION_INSET])
+                    .into(),
             );
         }
         return out;
@@ -1115,7 +1159,7 @@ pub(crate) fn explain_content(app: &App) -> Element<'_, Message> {
             .into()
         });
     }
-    // Not explained yet: what explains it, where the note says so (it asks
+    // Not explained: what explains it, where the note says so (it asks
     // first, and says what it will cost).
     // While a pass runs it is what explains it: the action stays, faded.
     // Re-explain stood in its place, live, and pressed said "Nothing to

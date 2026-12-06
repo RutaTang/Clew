@@ -236,7 +236,6 @@ pub enum SidebarTab {
     Search,
     /// Semantic search over the embedding index.
     Semantic,
-    Marks,
     /// The navigation history tree (reading trail).
     Trail,
     /// Call hierarchy for the symbol `gc` was invoked on.
@@ -247,8 +246,11 @@ pub enum SidebarTab {
     Imports,
     /// The guided walkthrough: an ordered, code-anchored tour.
     Walk,
-    /// Reading notes and per-file "understood" progress.
+    /// The reader's notes, on symbols and on lines.
     Notes,
+    /// What the reader has ticked as understood: the open file's outline,
+    /// and every file begun.
+    Progress,
     /// The project's API documentation surface.
     Docs,
     /// The project's commits (`app::history`).
@@ -365,6 +367,9 @@ pub struct ExplainSvg {
     pub handle: iced::widget::svg::Handle,
     pub width: f32,
     pub height: f32,
+    /// Its width before it was held to the side panel's
+    /// (`richmd::PreparedSvg::full_width`).
+    pub full_width: f32,
 }
 
 /// One explanation segment prepared for display: markdown is pre-parsed once (not

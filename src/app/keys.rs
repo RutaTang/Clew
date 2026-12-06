@@ -355,6 +355,9 @@ impl App {
         match self.sidebar {
             SidebarTab::Files => Some(ui::file_filter_id()),
             SidebarTab::Search => Some(ui::search_input_id()),
+            SidebarTab::Trail => Some(ui::trail_search_id()),
+            SidebarTab::Notes => Some(ui::notes_search_id()),
+            SidebarTab::Progress => Some(ui::progress_search_id()),
             _ => None,
         }
     }
@@ -886,7 +889,7 @@ impl App {
                 }
                 self.update(Message::Editor(EditorMsg::CopySelection))
             }
-            ToggleBookmark => self.update(Message::Reading(ReadingMsg::BookmarkToggled)),
+            AddNote => self.update(Message::Reading(ReadingMsg::NoteAtCaret)),
             GotoLine => self.update(Message::Nav(NavMsg::GotoLineRequested)),
             ToggleSplit => self.update(Message::Editor(EditorMsg::ToggleSplit)),
             // Over the architecture page, the keys zoom its diagram: the

@@ -810,7 +810,7 @@ fn ssh_failure(step: &str, ssh: &Ssh, out: &Captured) -> Failure {
             return Failure::new(
                 FailureKind::HostKeyUnknown,
                 tr!(
-                    "{label}'s host key is not known yet, and Clew does not accept an unknown key blindly.",
+                    "{label}'s host key is not known, and Clew does not accept an unknown key blindly.",
                     label = label
                 ),
             );
@@ -1064,7 +1064,7 @@ async fn describe_unknown_host(
     use crate::connect::{known_hosts_pattern, ssh_destination, ssh_host_port, ssh_port};
     let label = ssh.label.as_str();
     let refused = tr!(
-        "{label}'s host key is not known yet, and Clew does not accept an unknown key blindly.",
+        "{label}'s host key is not known, and Clew does not accept an unknown key blindly.",
         label = label
     );
     // What the host's administrator can run on it to show its key.

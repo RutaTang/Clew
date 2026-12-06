@@ -88,6 +88,7 @@ fn an_overviews_walkthroughs_take_the_last_ones_place_in_the_library() {
         made: None,
         about: None,
         links: Vec::new(),
+        walked: None,
     };
     walkthrough::save_library(&root, std::slice::from_ref(&mine)).unwrap();
     app.proj.walk.library.push(mine);

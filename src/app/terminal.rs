@@ -100,16 +100,18 @@ impl App {
             .then_some(tr!("Open a folder first"))
     }
 
-    /// Which of its two kinds the bottom panel draws: its terminals only
-    /// while one is open, and never under the tour, which shows the runs.
+    /// Which of its kinds the bottom panel draws: its terminals only while
+    /// one is open, a walkthrough's step only while a tour is — and
+    /// neither under the tour of Clew, which shows the runs.
     pub(crate) fn panel_kind_shown(&self) -> PanelKind {
-        if self.panel_kind == PanelKind::Terminals
-            && !self.proj.terminals.open.is_empty()
-            && self.tutorial.is_none()
-        {
+        match self.panel_kind {
             PanelKind::Terminals
-        } else {
-            PanelKind::Runs
+                if !self.proj.terminals.open.is_empty() && self.tutorial.is_none() =>
+            {
+                PanelKind::Terminals
+            }
+            PanelKind::Walk if self.walk_panel_able() => PanelKind::Walk,
+            _ => PanelKind::Runs,
         }
     }
 
@@ -147,7 +149,7 @@ impl App {
 
     /// Show the bottom panel on `kind`. The terminals have no empty state:
     /// where none is open, one is opened — and where none can be, the runs
-    /// are shown.
+    /// are shown, as they are for a walkthrough's step with no tour open.
     pub(crate) fn show_panel(&mut self, kind: PanelKind) -> Task<Message> {
         match kind {
             PanelKind::Terminals if self.tutorial.is_none() => {
@@ -159,6 +161,12 @@ impl App {
                         Task::none()
                     }
                 }
+            }
+            // The step being walked: with no tour open there is none.
+            PanelKind::Walk if self.walk_panel_able() => {
+                self.show_bottom = true;
+                self.panel_kind = PanelKind::Walk;
+                Task::none()
             }
             _ => {
                 self.show_runs_panel();

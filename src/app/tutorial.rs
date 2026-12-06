@@ -1,7 +1,7 @@
 //! The interactive tutorial: a guided overlay tour of Clew's features, on
 //! Tea Shop, a small project Clew ships for it (`crate::app::tour_sample`).
 //! A sheet first gets the tour ready, one step at a time: a language model
-//! (needed), Find by meaning (up to the reader); the sample is written
+//! (needed), Semantic search (up to the reader); the sample is written
 //! meanwhile, and opened — in a window of its own when this one has a
 //! project — with its language server and its explanations set up. The
 //! tour itself is chapters, in the order one comes to know a project; each
@@ -182,7 +182,7 @@ pub(crate) fn steps(app: &App) -> Vec<TutStep> {
         TutStep::new(
             C::Welcome,
             tr!("Welcome to Clew"),
-            tr!("Tea Shop is a small online shop, written for this tour. Each step shows one way into code you don't know yet, from the whole project down to why one line is there."),
+            tr!("Tea Shop is a small online shop, written for this tour. Each step shows one way into code you don't know, from the whole project down to why one line is there."),
             Anchor::Center,
         ),
         // -- The big picture ------------------------------------------------
@@ -257,7 +257,7 @@ pub(crate) fn steps(app: &App) -> Vec<TutStep> {
         .demo(tab(SidebarTab::Search)),
         TutStep::new(
             C::FindYourWay,
-            tr!("Find by meaning"),
+            tr!("Semantic search"),
             tr!("Describe what code does, such as \"where is tax added?\", and Clew finds it, even if no name in the code mentions it."),
             Anchor::Sidebar,
         )
@@ -271,11 +271,11 @@ pub(crate) fn steps(app: &App) -> Vec<TutStep> {
         .demo(tab(SidebarTab::Walk)),
         TutStep::new(
             C::FindYourWay,
-            tr!("Its outline, and your notes"),
-            tr!("Every function and class in the file. Mark the ones you've understood, or write a note on one."),
+            tr!("Its outline, and your progress"),
+            tr!("Every function and class in the file. Tick the ones you've understood, and see how far you are through the project."),
             Anchor::Sidebar,
         )
-        .demo(tab(SidebarTab::Notes)),
+        .demo(tab(SidebarTab::Progress)),
         // -- Follow the code ------------------------------------------------
         TutStep::new(
             C::Follow,
@@ -351,11 +351,11 @@ pub(crate) fn steps(app: &App) -> Vec<TutStep> {
         .demo(tab(SidebarTab::Trail)),
         TutStep::new(
             C::KeepYourPlace,
-            tr!("Bookmarks"),
-            tr!("Bookmark a line to come back to it, with a note to say why."),
+            tr!("Notes"),
+            tr!("Right-click a line to write a note on it. Every note you've written is listed here."),
             Anchor::Sidebar,
         )
-        .demo(tab(SidebarTab::Marks)),
+        .demo(tab(SidebarTab::Notes)),
         // Where a project is opened: the menu bar's File menu on macOS,
         // which has no ☰ — that is Windows' and Linux's app menu.
         TutStep::new(
@@ -387,7 +387,7 @@ pub struct TourPrep {
     /// The sample, once written, and what a look at it found (its servers,
     /// what explaining it takes) — or why it could not be written.
     pub sample: Option<Result<(Placed, Census), String>>,
-    /// Find by meaning, passed over for this tour.
+    /// Semantic search, passed over for this tour.
     pub skip_embeddings: bool,
 }
 
@@ -396,7 +396,7 @@ pub struct TourPrep {
 pub enum Need {
     /// A language model: the tour cannot start without one.
     Model,
-    /// Embeddings, for Find by meaning: the tour can do without.
+    /// Embeddings, for Semantic search: the tour can do without.
     Embeddings,
     /// The sample's language server: set up as the tour starts.
     Server,

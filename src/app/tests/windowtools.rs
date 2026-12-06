@@ -137,6 +137,7 @@ fn the_agent_goes_to_a_symbol_by_name() {
                 rel: "src/lib.rs".into(),
                 abs,
                 line: 3,
+                end_line: 0,
                 is_test: false,
                 entry: None,
             }]),

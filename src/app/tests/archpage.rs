@@ -1647,7 +1647,7 @@ fn probe_the_graph_pages_with_nothing() {
     app.show_left_sidebar = true;
     app.show_right_panel = true;
     for (tab, name) in [
-        (SidebarTab::Marks, "10-tab-marks"),
+        (SidebarTab::Progress, "10-tab-progress"),
         (SidebarTab::Trail, "11-tab-trail"),
         (SidebarTab::Calls, "12-tab-calls"),
         (SidebarTab::Flow, "13-tab-flow"),
@@ -1660,7 +1660,7 @@ fn probe_the_graph_pages_with_nothing() {
         app.sidebar = tab;
         shoot(&app, name);
     }
-    // Find by Meaning with no model to make its index of.
+    // Semantic Search with no model to make its index of.
     app.embed_available = false;
     app.embed_missing = String::new();
     app.sidebar = SidebarTab::Semantic;

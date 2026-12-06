@@ -502,6 +502,9 @@ impl App {
                 self.refresh_import_tree();
                 Task::none()
             }
+            // Its index brought up to date with the notes as it is shown,
+            // where it is behind them.
+            SidebarTab::Semantic => self.keep_embed_index(),
             SidebarTab::Walk => {
                 // Prepare the open tour's current step (markdown/mermaid)
                 // if we haven't yet (e.g. a cached tour was just loaded).
@@ -551,6 +554,10 @@ impl App {
     /// at the same share of the way down as it is of the list, so on screen
     /// wherever it is.
     pub(crate) fn trail_to_current(&self) -> Task<Message> {
+        // With a search typed the list is what it found, read from its top.
+        if !self.proj.trail_query.trim().is_empty() {
+            return Task::none();
+        }
         let visits = self.proj.history.flatten_with(&self.proj.trail_collapsed);
         let Some(y) = trail_offset(&visits, &self.proj.history.current_path()) else {
             return Task::none();
@@ -1094,16 +1101,19 @@ impl App {
                 self.on_ring_moved(press.map(|p| *p), name);
                 Task::none()
             }
-            // Enter opens what the filter found first, as a click on its row
-            // would: typing a file's name and pressing Enter did nothing.
+            // Enter takes what the search found first, as a click on its
+            // row would — a file opened, a folder shown in the tree: typing
+            // a file's name and pressing Enter did nothing.
             WindowMsg::FileFilterSubmitted => {
                 let first = self.proj.project.as_ref().and_then(|p| {
-                    crate::ui::filtered_files(p, &self.file_filter)
+                    crate::ui::files_found(p, &self.file_filter)
+                        .into_iter()
                         .next()
-                        .map(|f| f.rel.clone())
+                        .map(|f| (f.dir.is_some(), f.rel.into_owned()))
                 });
                 match first {
-                    Some(rel) => {
+                    Some((true, rel)) => Task::done(Message::Project(ProjectMsg::FolderFound(rel))),
+                    Some((false, rel)) => {
                         Task::done(Message::Editor(EditorMsg::OpenRel { rel, line: None }))
                     }
                     None => Task::none(),

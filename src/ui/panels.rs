@@ -152,7 +152,37 @@ pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
     let proof = faces.is_empty() && app.proj.proof.is_some();
     // The runs with none to show have a title where their tabs would be.
     let titled = kind == PanelKind::Runs && faces.is_empty();
-    let head: Element<'_, Message> = if kind == PanelKind::Terminals {
+    // A walkthrough's step, read here: the tour and the stop it is at.
+    let walk = (kind == PanelKind::Walk)
+        .then(|| app.proj.walk.open_tour())
+        .flatten()
+        .and_then(|wt| {
+            let at = app.proj.walk.step.min(wt.steps.len().saturating_sub(1));
+            wt.steps.get(at).map(|step| (wt, at, step))
+        });
+    let head: Element<'_, Message> = if let Some((_, _, step)) = walk {
+        // The stop's name where a run's tabs are, at their size, and its
+        // file after it: what the sidebar's pane names over the same
+        // words. Cut at the head's controls where the two run longer.
+        container(
+            row![
+                container(glyph::icon(Glyph::Compass, theme::fg_bright(), TAB_ICON))
+                    .center(TAB_ICON_BOX),
+                text(super::sidebar::step_title(step))
+                    .size(ts::SMALL)
+                    .color(theme::fg_bright())
+                    .wrapping(Wrapping::None),
+                space().width(4),
+                super::sidebar::step_file(app, step.file.clone(), Wrapping::None),
+            ]
+            .spacing(6)
+            .align_y(iced::Center),
+        )
+        .padding([5, 12])
+        .width(Fill)
+        .clip(true)
+        .into()
+    } else if kind == PanelKind::Terminals {
         let terminals = &app.proj.terminals;
         let shown = terminals.shown().map(|t| t.tab);
         tab_strip(
@@ -229,6 +259,36 @@ pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
             tooltip::Position::Top,
         ));
     }
+    // A walkthrough's step: the tour walked from here, as in the
+    // sidebar's pane — started over, and a stop back or on, the count
+    // between them as wide at every stop.
+    if let Some((wt, at, _)) = walk {
+        let n = wt.steps.len();
+        let said = format!("{}/{}", at + 1, n);
+        controls = controls
+            .push(super::chrome::panel_action(
+                Glyph::Restart,
+                tr!("Start over"),
+                wt.walked_on()
+                    .then(|| Message::Walk(WalkMsg::ClearRecord(wt.scope.clone()))),
+            ))
+            .push(super::chrome::panel_action(
+                Glyph::ChevronLeft,
+                tr!("Previous step"),
+                (at > 0).then_some(Message::Walk(WalkMsg::Step(-1))),
+            ))
+            .push(super::steady::slot(
+                text(said.clone()).size(ts::SMALL).color(theme::dim()),
+                &said,
+                &[&format!("{n}/{n}")],
+                ts::SMALL,
+            ))
+            .push(super::chrome::panel_action(
+                Glyph::ChevronRight,
+                tr!("Next step"),
+                (at + 1 < n).then_some(Message::Walk(WalkMsg::Step(1))),
+            ));
+    }
     let controls = controls
         .push(space().width(HEAD_KINDS_GAP))
         .push(panel_kinds(app, kind))
@@ -252,6 +312,10 @@ pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
     let tabs = tabs.push(controls);
 
     let content: Element<'_, Message> = match (kind, shown) {
+        (PanelKind::Walk, _) if walk.is_some() => match walk {
+            Some((wt, ..)) => super::sidebar::walk_panel(app, wt),
+            None => slot(),
+        },
         (PanelKind::Terminals, _) => super::terminal::view(app),
         (_, Some(RunTab::Real(_))) => debug_panel(app),
         (_, Some(RunTab::Fake(_))) => fake_panel(app),
@@ -269,10 +333,12 @@ pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
 /// between the tabs, which it is not one of.
 const HEAD_KINDS_GAP: f32 = 4.0;
 
-/// The panel's two kinds, picked between left of its ×: its runs, and its
+/// The panel's kinds, picked between left of its ×: its runs, and its
 /// terminals — each with tabs of its own, so that a shell's tab does not
-/// stand among the runs'. The margin's picker, in the panel's head. With
-/// nowhere for a shell to start, Terminal stays, faded, and says why.
+/// stand among the runs' — and the step of the walkthrough being walked.
+/// The margin's picker, in the panel's head. With nowhere for a shell to
+/// start, Terminal stays, faded, and says why; with no tour open,
+/// Walkthrough stays, faded.
 fn panel_kinds(app: &App, kind: crate::app::state::PanelKind) -> Element<'_, Message> {
     use super::sheet::GlyphSegment;
     use crate::app::state::PanelKind;
@@ -299,6 +365,14 @@ fn panel_kinds(app: &App, kind: crate::app::state::PanelKind) -> Element<'_, Mes
                 why,
                 chosen: kind == PanelKind::Terminals,
                 press: why.is_none().then(|| pick(PanelKind::Terminals)),
+            },
+            GlyphSegment {
+                glyph: Glyph::Compass,
+                label: tr!("Walkthrough"),
+                keys: None,
+                why: None,
+                chosen: kind == PanelKind::Walk,
+                press: app.walk_panel_able().then(|| pick(PanelKind::Walk)),
             },
         ],
         tooltip::Position::Top,
@@ -1268,19 +1342,7 @@ fn trace_control_w(_app: &App) -> f32 {
 pub(crate) fn trace_count(app: &App) -> String {
     let n = app.debug.trace.len();
     if n == 0 {
-        // "Yet" only while the program can still stop: a run that ended
-        // without stopping has no stops, and never will.
-        let ended = app
-            .debug
-            .session
-            .as_ref()
-            .is_some_and(|s| s.status == crate::DebugStatus::Terminated);
-        return if ended {
-            tr!("No stops traced")
-        } else {
-            tr!("No stops traced yet")
-        }
-        .to_string();
+        return tr!("No stops traced").to_string();
     }
     if app.debug.trace_cut {
         trn!(
@@ -1592,13 +1654,9 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
                 reach_out.push(convo.len());
                 convo.push(Row::with_children(chips).spacing(4).wrap().into());
             }
+            // On their way: the mark where they will stand, no words.
             if coming {
-                convo.push(
-                    text(tr!("Writing questions about this code…"))
-                        .size(ts::SMALL)
-                        .color(theme::dim())
-                        .into(),
-                );
+                convo.push(super::meter::working_line((ts::SMALL * 1.3).ceil()));
             }
         }
     }
@@ -1774,27 +1832,21 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
             // as an answer is (`App::settle_waiting_answers`).
             convo.extend(super::explain_view::render_answer(app, &turn.answer));
         } else if turn.streaming {
-            // Live answer: "Thinking…" until the first token; then what has
-            // settled drawn as it will stay, and the paragraph being written
-            // as its plain words, a cursor after them — in the answer's own
-            // size and leading, so it does not move as it settles.
+            // Live answer: the mark of work under way until the first
+            // token; then what has settled drawn as it will stay, and the
+            // paragraph being written as its plain words, a cursor after
+            // them — in the answer's own size and leading, so it does not
+            // move as it settles.
             if turn.answer_md.trim().is_empty() {
-                let label = if !turn.extras.approvals.is_empty() {
-                    tr!("Waiting for your answer…")
-                } else if turn.steps.is_empty() {
-                    tr!("Thinking…")
-                } else {
-                    tr!("Exploring…")
-                };
-                // In the answer's own size and leading, fainter: the line
-                // the answer takes the place of.
-                convo.push(
-                    text(label)
-                        .size(theme::PROSE_SIZE)
-                        .line_height(1.6)
-                        .color(theme::dim())
-                        .into(),
-                );
+                // As tall as the answer's first line, which takes its
+                // place. Waiting on the reader's say-so, nothing is at
+                // work and nothing turns: the card asking them is under
+                // the conversation. ("Thinking…", "Exploring…" and
+                // "Waiting for your answer…" stood here; the steps over
+                // it and that card say as much.)
+                if turn.extras.approvals.is_empty() {
+                    convo.push(super::meter::working_line((theme::PROSE_SIZE * 1.6).ceil()));
+                }
             } else {
                 convo.extend(super::explain_view::render_answer(app, &turn.answer));
                 let writing = turn.answer_md.get(turn.settled..).unwrap_or("").trim();
@@ -1868,16 +1920,10 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
     if let Some(notice) = notice {
         convo.push(notice);
     }
-    // Retrieval phase (before the answer turn exists) shows a spinner line,
-    // as the answer's own is said while it is awaited.
+    // Retrieval phase (before the answer turn exists): the same mark, as
+    // the answer's own wait is shown.
     if app.proj.asking {
-        convo.push(
-            text(tr!("Thinking…"))
-                .size(theme::PROSE_SIZE)
-                .line_height(1.6)
-                .color(theme::dim())
-                .into(),
-        );
+        convo.push(super::meter::working_line((theme::PROSE_SIZE * 1.6).ceil()));
     }
     // Laid out from the card's padding less [`CONVO_REACH`]: everything set
     // in by that, but what reaches out into it.
@@ -2858,10 +2904,14 @@ fn agent_step_chip<'a>(
 /// the `switch` between its directions. The tree's root no longer stands
 /// again as its first row: "loans.py src/library/services" was said twice,
 /// one under the other. Its words at the sidebar's line for words, its
-/// switch and controls at its line for boxes.
+/// switch and controls at its line for boxes. While the tree is being
+/// made (`busy`), the mark of work under way after its words: "tracing…"
+/// stood in the detail's place, and "Building call hierarchy…" as a row of
+/// small print under the head.
 fn tree_head<'a>(
     root: &'a str,
     detail: Option<String>,
+    busy: bool,
     open: Option<Message>,
     controls: Vec<Element<'a, Message>>,
     switch: Option<Element<'a, Message>>,
@@ -2883,6 +2933,9 @@ fn tree_head<'a>(
                 .color(theme::dim())
                 .wrapping(Wrapping::None),
         );
+    }
+    if busy {
+        face = face.push(super::meter::working());
     }
     // Its words at the line for words: the button's own padding takes it
     // from the line for boxes.
@@ -3275,16 +3328,13 @@ pub(crate) fn flow_tab(app: &App) -> Element<'_, Message> {
     // Its rows counted from 1, as voice picks them.
     super::heard::list();
     let Some(tree) = &app.proj.flow else {
-        return empty_state(Glyph::Flow, tr!("No Value Trace Yet"), "", None);
+        return empty_state(Glyph::Flow, tr!("No Value Trace"), "", None);
     };
     let pending = app.proj.flow_pending == Some(tree.token);
     let header = tree_head(
         &tree.symbol,
-        Some(if pending {
-            tr!("tracing…").to_string()
-        } else {
-            trn!("1 place", "{n} places", tree.node_count())
-        }),
+        (!pending).then(|| trn!("1 place", "{n} places", tree.node_count())),
+        pending,
         None,
         vec![
             button(text(tr!("Clear")).size(ts::SMALL))
@@ -3456,14 +3506,14 @@ pub(crate) fn calls_tab(app: &App) -> Element<'_, Message> {
         return match here {
             Some(name) => super::sidebar::empty_state_saying(
                 Glyph::CallGraph,
-                tr!("No Call Hierarchy Yet"),
+                tr!("No Call Hierarchy"),
                 "",
                 Some((
                     tr!("Show for {name}()", name = name),
                     Message::Calls(CallsMsg::OfFunction),
                 )),
             ),
-            None => empty_state(Glyph::CallGraph, tr!("No Call Hierarchy Yet"), "", None),
+            None => empty_state(Glyph::CallGraph, tr!("No Call Hierarchy"), "", None),
         };
     };
 
@@ -3480,6 +3530,7 @@ pub(crate) fn calls_tab(app: &App) -> Element<'_, Message> {
     let header = tree_head(
         &tree.root_name,
         Some(format!("{root_file}:{}", root.item.line + 1)),
+        root.loading,
         Some(Message::Editor(EditorMsg::OpenAbs {
             abs: root.item.path.clone(),
             line: Some(root.item.line + 1),
@@ -3532,14 +3583,7 @@ pub(crate) fn calls_tab(app: &App) -> Element<'_, Message> {
         };
 
         // The root heads the tree: its rows start with what is under it.
-        if node.depth == 0 {
-            if node.loading {
-                rows.push(tree_empty_row(
-                    0,
-                    tr!("Building call hierarchy…").to_string(),
-                ));
-            }
-        } else {
+        if node.depth != 0 {
             let fname = node
                 .item
                 .path
@@ -3600,8 +3644,10 @@ pub(crate) fn imports_tab(app: &App) -> Element<'_, Message> {
 
     let Some(tree) = &app.proj.import_tree else {
         // The empty state the Calls and Flow tabs beside it have: two dim
-        // lines in a corner read as another style.
-        return empty_state(Glyph::ImportGraph, tr!("No File Focused"), "", None);
+        // lines in a corner read as another style. The tree is of the open
+        // file: with none, said as the Notes and Progress views say it
+        // ("No File Focused" named the same thing another way).
+        return empty_state(Glyph::ImportGraph, tr!("No File Open"), "", None);
     };
 
     use crate::graph::imports::Dir;
@@ -3610,6 +3656,7 @@ pub(crate) fn imports_tab(app: &App) -> Element<'_, Message> {
     let header = tree_head(
         &tree.root_name,
         Some(tree.node(0).detail.clone()).filter(|d| !d.is_empty()),
+        false,
         Some(Message::Editor(EditorMsg::OpenAbs {
             abs: tree.root_path.clone(),
             line: None,

@@ -453,6 +453,26 @@ pub(crate) fn spinning<'a, Message: 'a>(
     })
 }
 
+/// How large [`working`]'s mark is drawn.
+pub(crate) const WORKING: f32 = 13.0;
+
+/// Work under way, said where its result will stand: the app's busy mark
+/// (the Refresh glyph turning, in the accent) and no words. "Thinking…",
+/// "Reading more…" and their like were each a line of small grey print
+/// that told the reader what the app was doing with itself.
+pub(crate) fn working<'a, Message: 'a>() -> Element<'a, Message> {
+    spinning(crate::glyph::Glyph::Refresh, theme::accent(), WORKING)
+}
+
+/// [`working`] at the start of a line `height` tall — the line what is
+/// awaited takes the place of, so nothing under it moves as it lands.
+pub(crate) fn working_line<'a, Message: 'a>(height: f32) -> Element<'a, Message> {
+    iced::widget::container(working())
+        .height(height)
+        .align_y(iced::Center)
+        .into()
+}
+
 struct Spinner {
     handle: iced::widget::svg::Handle,
     size: f32,

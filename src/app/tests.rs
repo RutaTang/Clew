@@ -29,6 +29,7 @@ mod rundebug;
 mod runmenu;
 mod runplan;
 mod screen_tour;
+mod semantic_index;
 mod semantic_space;
 mod setup;
 mod speech;
@@ -36,6 +37,7 @@ mod terminal;
 mod tour;
 mod typemap;
 mod voice;
+mod walk_record;
 mod weakspots;
 mod windowtools;
 
@@ -627,11 +629,11 @@ fn attach_server(app: &mut App) -> tokio::sync::mpsc::Receiver<clew_protocol::Cl
 
 /// Open `rel` at `line` in the active pane and complete the load the way the
 /// runtime would (see [`land_active_load`]).
-/// The outline's follow counts a reader's note as the one line the outline
-/// shows it on, however long the note: wrapped over many lines, it threw the
-/// follow off by as many; not counted, by one per note above.
+/// The outline's follow counts no line for a reader's note: the outline
+/// shows its rows alone, the notes in their own view — counted still, each
+/// note above threw the follow off by a line.
 #[test]
-fn the_outline_follow_counts_a_note_as_one_line() {
+fn the_outline_follow_counts_no_line_for_a_note() {
     let mut app = scanned_app("outline-follow-notes");
     let root = app.proj.project.as_ref().unwrap().root.clone();
     std::fs::write(
@@ -653,9 +655,8 @@ fn the_outline_follow_counts_a_note_as_one_line() {
         text,
     };
     app.proj.notes.push(note("a", "word ".repeat(200)));
-    // An empty note shows no line.
     app.proj.notes.push(note("b", String::new()));
-    assert_eq!(offset(&app), bare + 14.0);
+    assert_eq!(offset(&app), bare);
 }
 
 fn open_synchronously(app: &mut App, rel: &str, line: Option<usize>) {
@@ -1077,6 +1078,7 @@ fn a_waiting_line_said_before_a_language_switch_is_still_known() {
         title: "tour".into(),
         scope: "how it starts".into(),
         steps: Vec::new(),
+        walked: None,
     };
     let (mut app, _, mut rx) = remote_app("waiting-said-before-a-switch");
     let rel = walkthrough::LIBRARY_REL;
@@ -3311,48 +3313,53 @@ fn closing_settings_or_connect_gives_the_keyboard_back_to_the_code() {
     assert!(app.code_focused);
 }
 
-/// A press on a line marks it as the window shows it — bare, a bookmark
-/// is added; marked, it is removed — whatever another window wrote to the
-/// file since: decided by the file, a press on a line shown bare removed
-/// the bookmark another window had put there.
+/// A note saved on a line is merged into what is on disk now, not written
+/// over it from this window's copy: a note another window wrote since is
+/// kept beside it, and removing ours leaves theirs.
 #[test]
-fn a_bookmark_press_does_what_the_window_shows() {
-    let mut app = scanned_app("bookmark-as-shown");
+fn a_line_note_is_merged_into_what_another_window_wrote() {
+    let mut app = scanned_app("line-note-merged");
     let root = app.proj.project.as_ref().unwrap().root.clone();
-    open_synchronously(&mut app, "src/lib.rs", Some(3));
-    // Another window on the project bookmarked line 3, a note on it.
+    open_synchronously(&mut app, "src/lib.rs", Some(4));
+    // Another window on the project noted line 5.
     bookmarks::save(
         &root,
         &[bookmarks::Bookmark {
             rel: "src/lib.rs".into(),
-            line: 3,
+            line: 5,
             preview: "elsewhere".into(),
             note: Some("why".into()),
         }],
     )
     .unwrap();
-    assert!(app.proj.bookmarks.is_empty(), "precondition: shown bare");
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkToggled));
+    assert!(app.proj.bookmarks.is_empty(), "precondition: not shown yet");
+    let _ = app.update(Message::Reading(ReadingMsg::NoteAtCaret));
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteInput("mine".into())));
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteSave));
+    let stored = bookmarks::load(&root);
+    let kept: Vec<(usize, Option<&str>)> =
+        stored.iter().map(|b| (b.line, b.note.as_deref())).collect();
+    assert_eq!(kept, [(4, Some("mine")), (5, Some("why"))]);
+    assert_eq!(app.proj.bookmarks, stored, "and shown now");
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteRemove {
+        rel: "src/lib.rs".into(),
+        line: 4,
+    }));
     let stored = bookmarks::load(&root);
     assert_eq!(stored.len(), 1, "{stored:?}");
-    assert_eq!(stored[0].note.as_deref(), Some("why"), "its note kept");
-    assert_eq!(app.proj.bookmarks, stored, "and shown now");
-    assert!(app.status.starts_with("Bookmarked"), "{}", app.status);
-    // Shown marked now: the next press removes it.
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkToggled));
-    assert!(bookmarks::load(&root).is_empty());
-    assert!(app.proj.bookmarks.is_empty());
+    assert_eq!(stored[0].note.as_deref(), Some("why"), "theirs kept");
+    assert_eq!(app.proj.bookmarks, stored);
 }
 
 /// A file opened from outside the project (a definition in a dependency) has
-/// no place in its bookmarks or notes, which hide such entries when they load:
-/// kept, the bookmark showed for the session and was then gone without a
-/// word. They are refused, and the status line says why.
+/// no place in its notes, which hide such entries when they load: kept, the
+/// note showed for the session and was then gone without a word. They are
+/// refused, and the status line says why.
 #[test]
-fn a_file_outside_the_project_takes_no_bookmark_or_note() {
-    let mut app = scanned_app("bookmark-outside");
+fn a_file_outside_the_project_takes_no_note() {
+    let mut app = scanned_app("note-outside");
     let root = app.proj.project.as_ref().unwrap().root.clone();
-    let outside = test_dir("bookmark-outside-dep");
+    let outside = test_dir("note-outside-dep");
     std::fs::create_dir_all(&outside).unwrap();
     let dep = outside.canonicalize().unwrap().join("dep.rs");
     std::fs::write(&dep, "pub fn helper() {}\n").unwrap();
@@ -3363,7 +3370,8 @@ fn a_file_outside_the_project_takes_no_bookmark_or_note() {
     }));
     land_active_load(&mut app, dep.clone(), Some(1));
     assert_eq!(app.active_viewer().unwrap().abs, dep);
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkToggled));
+    let _ = app.update(Message::Reading(ReadingMsg::NoteAtCaret));
+    assert!(app.proj.note_edit.is_none() && app.proj.reading_note_edit.is_none());
     assert!(app.proj.bookmarks.is_empty());
     assert!(!root.join(".clew/bookmarks.json").exists());
     assert!(
@@ -3371,6 +3379,7 @@ fn a_file_outside_the_project_takes_no_bookmark_or_note() {
         "{}",
         app.status
     );
+    app.status.clear();
     let rel = app.active_viewer().unwrap().rel.clone();
     let _ = app.update(Message::Reading(ReadingMsg::NoteEditStart {
         rel: rel.clone(),
@@ -3436,33 +3445,151 @@ fn the_fullscreen_control_follows_the_window() {
     );
 }
 
+/// A note on a line is kept in the project with what the line reads, to
+/// list it by. One saved with nothing written is no note: nothing is kept,
+/// and one that was there is taken away, and the store file with the last
+/// of them (the .clew directory itself stays: the consent record).
 #[test]
-fn bookmark_toggle_persists_in_project() {
-    let mut app = scanned_app("bookmark");
+fn a_line_note_persists_in_project() {
+    let mut app = scanned_app("line-note");
     let root = app.proj.project.as_ref().unwrap().root.clone();
-    open_synchronously(&mut app, "src/lib.rs", Some(3));
+    open_synchronously(&mut app, "src/lib.rs", Some(4));
+    let editing = |app: &App| {
+        app.proj
+            .note_edit
+            .as_ref()
+            .map(|(r, l, t)| (r.clone(), *l, t.clone()))
+    };
 
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkToggled));
-    assert_eq!(app.proj.bookmarks.len(), 1);
-    assert_eq!(app.proj.bookmarks[0].rel, "src/lib.rs");
-    assert_eq!(app.proj.bookmarks[0].line, 3);
-    assert!(root.join(".clew/bookmarks.json").exists());
+    let _ = app.update(Message::Reading(ReadingMsg::NoteAtCaret));
+    assert_eq!(
+        editing(&app),
+        Some(("src/lib.rs".into(), 4, String::new())),
+        "the caret's line, nothing written yet"
+    );
+    assert!(app.proj.bookmarks.is_empty(), "not until it is saved");
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteSave));
+    assert!(app.proj.note_edit.is_none());
+    assert!(
+        app.proj.bookmarks.is_empty(),
+        "nothing written, nothing kept"
+    );
+    assert!(!root.join(".clew/bookmarks.json").exists());
+
+    let _ = app.update(Message::Reading(ReadingMsg::NoteAtCaret));
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteInput(
+        "  what it builds\n".into(),
+    )));
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteSave));
+    assert_eq!(
+        app.proj.bookmarks,
+        [bookmarks::Bookmark {
+            rel: "src/lib.rs".into(),
+            line: 4,
+            preview: "Point { x: 0.0 }".into(),
+            note: Some("what it builds".into()),
+        }]
+    );
     assert_eq!(bookmarks::load(&root), app.proj.bookmarks);
+    let v = app.active_viewer().unwrap();
+    assert!(app.noted_lines(v).contains(&4), "its ribbon in the gutter");
+    assert!(matches!(
+        app.note_on_line(v, 4),
+        Some((crate::app::NoteAt::Line(4), "what it builds"))
+    ));
 
-    // Toggling again removes it and cleans up the store file; the .clew
-    // directory itself stays (consent record).
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkToggled));
+    // Opened again it has its words; emptied, it is taken away.
+    let _ = app.update(Message::Reading(ReadingMsg::NoteAtCaret));
+    assert_eq!(
+        editing(&app),
+        Some(("src/lib.rs".into(), 4, "what it builds".into()))
+    );
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteInput("  ".into())));
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteSave));
     assert!(app.proj.bookmarks.is_empty());
     assert!(!root.join(".clew/bookmarks.json").exists());
 }
 
-/// The code's context menu puts a bookmark on the line it was opened on —
-/// not the caret's — and writes a note for one: the bookmark is put on as
-/// the note is saved, and a note cancelled leaves none. There was no way
-/// to bookmark from it, nor to write a note but from the Bookmarks list.
+/// A note written on the line a function starts on is kept on the function,
+/// which it follows as lines are added above it; a line that has a note of
+/// its own already (an earlier Clew's bookmark) opens that one. Taking a
+/// function's note away takes its words only: its tick stays.
 #[test]
-fn the_context_menu_bookmarks_its_line_with_a_note() {
-    let mut app = scanned_app("bookmark-menu");
+fn a_note_on_a_symbols_first_line_is_kept_on_the_symbol() {
+    let mut app = scanned_app("note-on-symbol");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    open_synchronously(&mut app, "src/lib.rs", Some(3));
+    let _ = app.update(Message::Reading(ReadingMsg::NoteAtCaret));
+    assert_eq!(
+        app.proj
+            .reading_note_edit
+            .as_ref()
+            .map(|(r, s, _)| (r.as_str(), s.as_str())),
+        Some(("src/lib.rs", "origin"))
+    );
+    assert!(app.proj.note_edit.is_none());
+    let _ = app.update(Message::Reading(ReadingMsg::NoteEditInput(
+        "the zero point".into(),
+    )));
+    let _ = app.update(Message::Reading(ReadingMsg::NoteEditSave));
+    assert!(app.proj.bookmarks.is_empty(), "not on the line");
+    assert_eq!(
+        notes::find(&notes::load(&root), "src/lib.rs", "origin").map(|n| n.text.as_str()),
+        Some("the zero point")
+    );
+    let v = app.active_viewer().unwrap();
+    assert!(app.noted_lines(v).contains(&3), "its ribbon in the gutter");
+    assert!(matches!(
+        app.note_on_line(v, 3),
+        Some((crate::app::NoteAt::Symbol(s), "the zero point")) if s == "origin"
+    ));
+
+    // Ticked, then its note removed: the words go, the tick stays.
+    let _ = app.update(Message::Reading(ReadingMsg::NoteToggleUnderstood {
+        rel: "src/lib.rs".into(),
+        symbol: "origin".into(),
+    }));
+    let _ = app.update(Message::Reading(ReadingMsg::NoteRemove {
+        rel: "src/lib.rs".into(),
+        symbol: "origin".into(),
+    }));
+    let kept = notes::find(&app.proj.notes, "src/lib.rs", "origin").expect("the tick is kept");
+    assert!(kept.understood && kept.text.is_empty(), "{kept:?}");
+    assert_eq!(notes::load(&root), app.proj.notes);
+    let v = app.active_viewer().unwrap();
+    assert!(app.noted_lines(v).is_empty(), "a tick is no note");
+    assert!(app.note_on_line(v, 3).is_none());
+    // Not ticked, nothing is left of it.
+    let _ = app.update(Message::Reading(ReadingMsg::NoteToggleUnderstood {
+        rel: "src/lib.rs".into(),
+        symbol: "origin".into(),
+    }));
+    assert!(app.proj.notes.is_empty());
+
+    // The line has a note of its own: that is the one opened.
+    app.proj.bookmarks = vec![bookmarks::Bookmark {
+        rel: "src/lib.rs".into(),
+        line: 3,
+        preview: "pub fn origin() -> Point {".into(),
+        note: None,
+    }];
+    let _ = app.update(Message::Reading(ReadingMsg::NoteAtCaret));
+    assert_eq!(
+        app.proj
+            .note_edit
+            .as_ref()
+            .map(|(r, l, _)| (r.as_str(), *l)),
+        Some(("src/lib.rs", 3))
+    );
+    assert!(app.proj.reading_note_edit.is_none());
+}
+
+/// The code's context menu writes a note on the line it was opened on, not
+/// the caret's: nothing is kept until it is saved, and a note cancelled
+/// leaves none. It ticks the function its line is in as understood, too.
+#[test]
+fn the_context_menu_writes_a_note_on_its_line() {
+    let mut app = scanned_app("note-menu");
     let root = app.proj.project.as_ref().unwrap().root.clone();
     open_synchronously(&mut app, "src/lib.rs", Some(1));
     let menu_on = |app: &mut App, line: usize| {
@@ -3480,70 +3607,85 @@ fn the_context_menu_bookmarks_its_line_with_a_note() {
             gutter: None,
         });
     };
-    // Toggle Bookmark: on the menu's line (0-based 3: line 4), the caret
-    // on line 1.
+    let rows = |app: &App| -> Vec<String> {
+        let menu = app.proj.context_menu.clone().unwrap();
+        let (targets, _) = crate::ui::heard::gather_all_of(|| crate::ui::context_menu(app, &menu));
+        targets.into_iter().map(|t| t.shown).collect()
+    };
+    // Cancelled: nothing put on. The menu's line is 0-based 3: line 4.
     menu_on(&mut app, 3);
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkFromMenu {
-        note: false,
-    }));
-    assert_eq!(app.proj.bookmarks.len(), 1);
-    assert_eq!(app.proj.bookmarks[0].line, 4);
+    let shown = rows(&app);
+    assert!(shown.iter().any(|r| r == "Add Note…"), "{shown:?}");
+    let _ = app.update(Message::Reading(ReadingMsg::NoteFromMenu));
     assert!(app.proj.context_menu.is_none(), "the menu goes");
-
-    // Bookmark with Note…, cancelled: nothing put on.
-    menu_on(&mut app, 5);
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkFromMenu {
-        note: true,
-    }));
     assert_eq!(
         app.proj
             .note_edit
             .as_ref()
             .map(|(r, l, _)| (r.as_str(), *l)),
-        Some(("src/lib.rs", 6))
+        Some(("src/lib.rs", 4))
     );
-    assert_eq!(app.proj.bookmarks.len(), 1, "not until it is saved");
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkNoteCancel));
-    assert_eq!(app.proj.bookmarks.len(), 1);
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteCancel));
+    assert!(app.proj.note_edit.is_none() && app.proj.bookmarks.is_empty());
 
-    // Saved: the bookmark, with its note, on disk too.
-    menu_on(&mut app, 5);
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkFromMenu {
-        note: true,
-    }));
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkNoteInput(
+    // Saved: the note, on disk too.
+    menu_on(&mut app, 3);
+    let _ = app.update(Message::Reading(ReadingMsg::NoteFromMenu));
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteInput(
         "why it is here".into(),
     )));
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkNoteSave));
-    let six = app
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteSave));
+    let four = app
         .proj
         .bookmarks
         .iter()
-        .find(|b| b.line == 6)
+        .find(|b| b.line == 4)
         .expect("put on");
-    assert_eq!(six.note.as_deref(), Some("why it is here"));
+    assert_eq!(four.note.as_deref(), Some("why it is here"));
     assert_eq!(bookmarks::load(&root), app.proj.bookmarks);
 
-    // A note for a line that cannot be bookmarked now — its file no longer
-    // open — stays in its editor: it was attached to nothing, the editor
-    // closed, and the text lost.
-    app.proj.note_edit = Some(("src/other.rs".into(), 2, "kept".into()));
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkNoteSave));
-    assert_eq!(
-        app.proj.note_edit.as_ref().map(|(_, _, t)| t.as_str()),
-        Some("kept")
-    );
-    assert!(app.status.contains("Open the file"), "{}", app.status);
-    app.proj.note_edit = None;
+    // On a noted line, the menu says it edits the note.
+    menu_on(&mut app, 3);
+    let shown = rows(&app);
+    assert!(shown.iter().any(|r| r == "Edit Note…"), "{shown:?}");
+    assert!(!shown.iter().any(|r| r == "Add Note…"), "{shown:?}");
 
-    // On a bookmarked line, the menu says it edits the note.
-    menu_on(&mut app, 5);
-    let menu = app.proj.context_menu.clone().unwrap();
-    let (targets, _) = crate::ui::heard::gather_all_of(|| crate::ui::context_menu(&app, &menu));
+    // The function the line is in, ticked from the menu and unticked.
     assert!(
-        targets.iter().any(|t| t.shown == "Edit Bookmark Note…"),
-        "{:?}",
-        targets.iter().map(|t| &t.shown).collect::<Vec<_>>()
+        shown.iter().any(|r| r == "Mark origin Understood"),
+        "{shown:?}"
+    );
+    let _ = app.update(Message::Reading(ReadingMsg::UnderstoodFromMenu));
+    assert!(app.proj.context_menu.is_none(), "the menu goes");
+    assert!(notes::find(&app.proj.notes, "src/lib.rs", "origin").is_some_and(|n| n.understood));
+    menu_on(&mut app, 3);
+    let shown = rows(&app);
+    assert!(
+        shown.iter().any(|r| r == "Mark origin Not Understood"),
+        "{shown:?}"
+    );
+    let _ = app.update(Message::Reading(ReadingMsg::UnderstoodFromMenu));
+    assert!(app.proj.notes.is_empty());
+    // Between two symbols there is none to tick.
+    menu_on(&mut app, 1);
+    let shown = rows(&app);
+    assert!(!shown.iter().any(|r| r.contains("Understood")), "{shown:?}");
+    app.proj.context_menu = None;
+
+    // A note saved for a line whose file is no longer open is kept, by
+    // its line alone: the editor closed and the words were lost.
+    app.proj.note_edit = Some(("src/other.rs".into(), 2, "kept".into()));
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteSave));
+    assert!(app.proj.note_edit.is_none());
+    let other = app
+        .proj
+        .bookmarks
+        .iter()
+        .find(|b| b.rel == "src/other.rs")
+        .expect("kept");
+    assert_eq!(
+        (other.line, other.preview.as_str(), other.note.as_deref()),
+        (2, "", Some("kept"))
     );
 }
 
@@ -6742,6 +6884,7 @@ fn reconnect_applies_the_new_servers_snapshot_and_file_list() {
                     name: symbol.into(),
                     kind: "function".into(),
                     line: 1,
+                    end_line: 0,
                     is_test: false,
                     entry: None,
                 }],
@@ -7872,6 +8015,7 @@ fn remote_project_never_touches_local_state_or_files() {
                 name: "remote_only_fn".into(),
                 kind: "function".into(),
                 line: 3,
+                end_line: 0,
                 is_test: false,
                 entry: None,
             }],
@@ -8143,6 +8287,7 @@ fn remote_symbol_update_advances_the_registry_and_ages_the_caches() {
                     name: "origin".into(),
                     kind: "function".into(),
                     line,
+                    end_line: 0,
                     is_test: false,
                     entry: None,
                 }],
@@ -9896,14 +10041,14 @@ fn a_failed_bookmark_note_save_keeps_the_text_in_the_session() {
     std::fs::remove_file(&store).unwrap();
     std::fs::create_dir_all(store.join("occupied")).unwrap();
 
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkNoteEdit(
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteEdit(
         "src/lib.rs".into(),
         3,
     )));
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkNoteInput(
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteInput(
         "why this line matters".into(),
     )));
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkNoteSave));
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteSave));
 
     assert!(app.proj.note_edit.is_none(), "the editor closed on save");
     assert_eq!(
@@ -9960,8 +10105,9 @@ fn a_note_edit_keeps_the_other_windows_note() {
         "the window adopts what was written"
     );
 
-    // And a removal still removes, rather than being lost in a merge.
-    let _ = app.update(Message::Reading(ReadingMsg::NoteRemove {
+    // And a removal still removes, rather than being lost in a merge: the
+    // tick taken off, nothing is left of it.
+    let _ = app.update(Message::Reading(ReadingMsg::NoteToggleUnderstood {
         rel: "src/lib.rs".into(),
         symbol: "origin".into(),
     }));
@@ -9999,6 +10145,7 @@ fn a_generated_walkthrough_keeps_the_other_windows_tour() {
             depth: 0,
             stop: None,
         }],
+        walked: None,
     };
     walkthrough::save_library(&root, &[theirs]).unwrap();
 
@@ -10018,6 +10165,7 @@ fn a_generated_walkthrough_keeps_the_other_windows_tour() {
             depth: 0,
             stop: None,
         }],
+        walked: None,
     };
     // (The generation this window is waiting for.)
     app.proj.walk.seq += 1;
@@ -10110,6 +10258,7 @@ fn an_answer_shown_clears_the_line_that_said_it_was_coming() {
             depth: 0,
             stop: None,
         }],
+        walked: None,
     };
     let s = stamp();
     let _ = app.update(Message::Walk(WalkMsg::Done {
@@ -10145,6 +10294,7 @@ fn a_jump_onto_a_type_is_named_in_the_trail() {
         rel: "src/lib.rs".into(),
         abs: lib.clone(),
         line,
+        end_line: 0,
         is_test: false,
         entry: None,
     };
@@ -10186,6 +10336,129 @@ fn enter_in_the_file_filter_opens_its_first_file() {
     app.file_filter = "nothing-like-this".into();
     let sent = run_task(app.update(Message::Window(WindowMsg::FileFilterSubmitted)));
     assert!(sent.is_empty(), "{sent:?}");
+    // A folder first: Enter shows it in the tree, as a click on its row.
+    app.file_filter = "src".into();
+    let sent = run_task(app.update(Message::Window(WindowMsg::FileFilterSubmitted)));
+    assert!(
+        matches!(sent.as_slice(), [Message::Project(ProjectMsg::FolderFound(rel))] if rel == "src"),
+        "{sent:?}"
+    );
+}
+
+/// A project of folders and files named alike, for the Files view's search.
+fn searched_app(tag: &str) -> App {
+    let dir = test_dir(tag);
+    let _ = std::fs::remove_dir_all(&dir);
+    for (rel, text) in [
+        ("src/lib.rs", "pub fn a() {}\n"),
+        ("src/tests/mod.rs", "fn b() {}\n"),
+        ("tests/integration_tests.rs", "fn c() {}\n"),
+        ("tests/unit.rs", "fn d() {}\n"),
+        ("my_tests.rs", "fn e() {}\n"),
+        ("tests.md", "# tests\n"),
+        ("notes.txt", "notes\n"),
+    ] {
+        let path = dir.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let mut app = blank_app();
+    scan_synchronously(&mut app, dir.canonicalize().unwrap());
+    app
+}
+
+/// The Files view's search finds folders as well as files, the best answer
+/// first: what is named as typed, then names beginning with it, names
+/// holding it, and last what only a folder over it answers for — folders
+/// before files in each. "tests" listed the files under `tests/` in the
+/// order they came, and the folder itself nowhere.
+#[test]
+fn the_files_search_finds_folders_best_first() {
+    let mut app = searched_app("files-search-ranked");
+    let found = |app: &App, typed: &str| -> Vec<(String, bool)> {
+        crate::ui::files_found(app.proj.project.as_ref().unwrap(), typed)
+            .into_iter()
+            .map(|f| (f.rel.into_owned(), f.dir.is_some()))
+            .collect()
+    };
+    let rels = |app: &App, typed: &str| -> Vec<String> {
+        found(app, typed).into_iter().map(|(rel, _)| rel).collect()
+    };
+    assert_eq!(
+        found(&app, " Tests "),
+        [
+            ("tests".to_string(), true),
+            ("src/tests".to_string(), true),
+            ("tests.md".to_string(), false),
+            ("my_tests.rs".to_string(), false),
+            ("tests/integration_tests.rs".to_string(), false),
+            ("src/tests/mod.rs".to_string(), false),
+            ("tests/unit.rs".to_string(), false),
+        ],
+        "named so, beginning so, holding it, then under a folder named so"
+    );
+    // By a path: the folder at it first, then what it holds.
+    assert_eq!(rels(&app, "src/tests"), ["src/tests", "src/tests/mod.rs"]);
+    assert_eq!(rels(&app, "TESTS/UNIT"), ["tests/unit.rs"]);
+    assert!(rels(&app, "nothing-like-this").is_empty());
+    assert!(rels(&app, "  ").is_empty(), "nothing typed, nothing found");
+    // The rows the keys walk are those, a folder's known as one.
+    app.file_filter = "tests".into();
+    let rows = crate::ui::tree_rows(&app);
+    assert_eq!(rows.len(), 7);
+    assert!(rows[0].dir && rows[1].dir && !rows[2].dir, "{rows:?}");
+    assert!(crate::ui::tree_has_rows(&app));
+    app.file_filter = "nothing-like-this".into();
+    assert!(!crate::ui::tree_has_rows(&app));
+}
+
+/// A folder picked from what the search found is shown in the tree: the
+/// search put away, every folder over it and itself open, the keys resting
+/// on its row. By its row pressed, and by the keys that open a folder or
+/// step into one — which in the list of what was found had nothing to open.
+#[test]
+fn a_folder_found_is_shown_in_the_tree() {
+    use crate::app::message::TreeKey;
+    let mut app = searched_app("files-search-folder");
+    app.file_filter = "tests".into();
+    let _ = app.update(Message::Project(ProjectMsg::FolderFound(
+        "src/tests".into(),
+    )));
+    assert!(app.file_filter.is_empty(), "the search is put away");
+    assert!(app.proj.expanded.contains("src") && app.proj.expanded.contains("src/tests"));
+    assert_eq!(app.proj.tree_cursor.as_deref(), Some("src/tests"));
+    assert!(app.tree_ring, "its row is ringed among the tree's");
+    let rows: Vec<String> = crate::ui::tree_rows(&app)
+        .into_iter()
+        .map(|r| r.rel)
+        .collect();
+    assert!(
+        rows.contains(&"src/tests".to_string()) && rows.contains(&"src/tests/mod.rs".to_string()),
+        "{rows:?}"
+    );
+    // By the keys, on the first row found: the folder `tests`.
+    for key in [TreeKey::Open, TreeKey::Preview, TreeKey::Right] {
+        app.proj.expanded.clear();
+        app.file_filter = "tests".into();
+        app.proj.tree_cursor = Some("tests".into());
+        let _ = app.update(Message::Window(WindowMsg::TreeKey(key)));
+        assert!(app.file_filter.is_empty(), "{key:?}");
+        assert!(app.proj.expanded.contains("tests"), "{key:?}");
+        assert_eq!(app.proj.tree_cursor.as_deref(), Some("tests"), "{key:?}");
+    }
+    // ← on a folder found closes nothing: nothing of it is open there.
+    app.proj.expanded.insert("tests".into());
+    app.file_filter = "tests".into();
+    app.proj.tree_cursor = Some("tests".into());
+    let _ = app.update(Message::Window(WindowMsg::TreeKey(TreeKey::Left)));
+    assert!(app.proj.expanded.contains("tests"));
+    assert_eq!(app.file_filter, "tests", "the search stays");
+    // A file found is opened by the same keys, as it was: the search and
+    // the keys stay where they are.
+    app.proj.tree_cursor = Some("tests.md".into());
+    let _ = app.update(Message::Window(WindowMsg::TreeKey(TreeKey::Preview)));
+    assert_eq!(app.file_filter, "tests");
+    assert_eq!(app.proj.tree_cursor.as_deref(), Some("tests.md"));
 }
 
 /// A result's preview is coloured as its language reads (the ellipsis it
@@ -11001,6 +11274,7 @@ fn an_adopted_remote_walkthrough_library_keeps_the_open_tour_by_scope() {
             depth: 0,
             stop: None,
         }],
+        walked: None,
     };
     assert!(app.save_walkthrough_scope("mine", Some(&mine)));
     let mut edit_id = None;
@@ -11599,7 +11873,7 @@ fn a_store_whose_journal_is_full_refuses_the_next_edit() {
     );
     // A bookmark note being saved stays in its editor, to be saved again.
     app.proj.note_edit = Some(("a.rs".into(), 1, "typed".into()));
-    let _ = app.on_bookmark_note_save();
+    let _ = app.on_line_note_save();
     assert_eq!(
         app.proj.note_edit,
         Some(("a.rs".into(), 1, "typed".into())),
@@ -11892,7 +12166,7 @@ fn a_window_says_which_edits_it_would_leave_unsaved_and_its_close_takes_them_out
         count: 3,
         ids: app.proj.remote_edits.iter().map(|e| e.id.clone()).collect(),
         project: format!("user@host:{}", root.display()),
-        stores: vec!["bookmarks", "notes"],
+        stores: vec!["notes"],
         unsent: 3,
         unconfirmed: 0,
         failed: 0,
@@ -11984,36 +12258,32 @@ fn the_questions_say_how_many_edits_to_what_in_which_project() {
     };
     let question = |title: &str, message: &str| (title.to_string(), message.to_string());
     assert_eq!(
-        close_question(&lost(1, "me@host:/srv/app", &["bookmarks"])),
+        close_question(&lost(1, "me@host:/srv/app", &["notes"])),
         question(
             "A change is not saved to the host",
-            "1 change to bookmarks in me@host:/srv/app could not be sent to the host. If you close now, it will be lost."
+            "1 change to notes in me@host:/srv/app could not be sent to the host. If you close now, it will be lost."
         )
     );
-    let three = lost(
-        3,
-        "me@host:/srv/app",
-        &["bookmarks", "notes", "walkthroughs"],
-    );
+    let three = lost(3, "me@host:/srv/app", &["notes", "walkthroughs"]);
     assert_eq!(
         close_question(&three),
         question(
             "3 changes are not saved to the host",
-            "3 changes to bookmarks, notes and walkthroughs in me@host:/srv/app could not be sent to the host. If you close now, they will be lost."
+            "3 changes to notes and walkthroughs in me@host:/srv/app could not be sent to the host. If you close now, they will be lost."
         )
     );
     assert_eq!(
         quit_question(std::slice::from_ref(&three)),
         question(
             "3 changes are not saved to the host",
-            "3 changes to bookmarks, notes and walkthroughs in me@host:/srv/app could not be sent to the host. If you quit now, they will be lost."
+            "3 changes to notes and walkthroughs in me@host:/srv/app could not be sent to the host. If you quit now, they will be lost."
         )
     );
     let (title, message) = quit_question(&[three, lost(2, "you@other:/x", &["notes"])]);
     assert_eq!(title, "5 changes are not saved to their hosts");
     assert!(
         message.contains(
-            "\n\n• 3 changes to bookmarks, notes and walkthroughs in me@host:/srv/app\n\
+            "\n\n• 3 changes to notes and walkthroughs in me@host:/srv/app\n\
              • 2 changes to notes in you@other:/x\n\n"
         ) && message.ends_with("If you quit now, they will be lost."),
         "{message}"
@@ -12030,7 +12300,7 @@ fn the_questions_say_when_edits_were_sent_but_not_confirmed() {
         count,
         ids: (0..count).map(|n| format!("{project}-{n}")).collect(),
         project: project.into(),
-        stores: vec!["bookmarks"],
+        stores: vec!["notes"],
         unsent: 0,
         unconfirmed: count,
         failed: 0,
@@ -12043,30 +12313,30 @@ fn the_questions_say_when_edits_were_sent_but_not_confirmed() {
         close_question(&sent(1, "me@host:/srv/app")),
         question(
             "A change is not confirmed by the host",
-            "1 change to bookmarks in me@host:/srv/app was not confirmed by the host. If you close now, it may be lost."
+            "1 change to notes in me@host:/srv/app was not confirmed by the host. If you close now, it may be lost."
         )
     );
     assert_eq!(
         close_question(&sent(2, "me@host:/srv/app")),
         question(
             "2 changes are not confirmed by the host",
-            "2 changes to bookmarks in me@host:/srv/app were not confirmed by the host. If you close now, they may be lost."
+            "2 changes to notes in me@host:/srv/app were not confirmed by the host. If you close now, they may be lost."
         )
     );
     assert_eq!(
         quit_question(&[sent(2, "me@host:/srv/app")]),
         question(
             "2 changes are not confirmed by the host",
-            "2 changes to bookmarks in me@host:/srv/app were not confirmed by the host. If you quit now, they may be lost."
+            "2 changes to notes in me@host:/srv/app were not confirmed by the host. If you quit now, they may be lost."
         )
     );
     let (title, message) = quit_question(&[sent(2, "me@host:/srv/app"), sent(1, "you@other:/x")]);
     assert_eq!(title, "3 changes are not confirmed by their hosts");
     assert!(
         message.starts_with(
-            "Not confirmed by their hosts yet:\n\n\
-             • 2 changes to bookmarks in me@host:/srv/app\n\
-             • 1 change to bookmarks in you@other:/x\n\n"
+            "Not confirmed by their hosts:\n\n\
+             • 2 changes to notes in me@host:/srv/app\n\
+             • 1 change to notes in you@other:/x\n\n"
         ) && message.ends_with("If you quit now, they may be lost."),
         "{message}"
     );
@@ -12086,7 +12356,7 @@ fn the_questions_say_how_many_for_each_reason_and_name_the_changes_given_up() {
                 count,
                 ids: (0..count).map(|n| format!("{project}-{n}")).collect(),
                 project: project.into(),
-                stores: vec!["bookmarks"],
+                stores: vec!["notes"],
                 unsent,
                 unconfirmed,
                 failed,
@@ -12100,7 +12370,7 @@ fn the_questions_say_how_many_for_each_reason_and_name_the_changes_given_up() {
         close_question(&edits("me@host:/srv/app", (1, 2, 1), &[])),
         question(
             "4 changes are not saved to the host",
-            "4 changes to bookmarks in me@host:/srv/app are not saved to the host: 1 could not \
+            "4 changes to notes in me@host:/srv/app are not saved to the host: 1 could not \
              be sent, 2 were sent but not confirmed and 1 could not be saved by the host. If you close now, they may be lost."
         )
     );
@@ -12108,29 +12378,29 @@ fn the_questions_say_how_many_for_each_reason_and_name_the_changes_given_up() {
         close_question(&edits("me@host:/srv/app", (0, 0, 2), &[])),
         question(
             "2 changes are not saved to the host",
-            "2 changes to bookmarks in me@host:/srv/app could not be saved by the host. If you close now, they will be lost."
+            "2 changes to notes in me@host:/srv/app could not be saved by the host. If you close now, they will be lost."
         )
     );
     assert_eq!(
         close_question(&edits(
             "me@host:/srv/app",
             (1, 0, 0),
-            &["the bookmark at a.rs:1"]
+            &["the note at a.rs:1"]
         )),
         question(
             "2 changes are not saved to the host",
-            "1 change to bookmarks in me@host:/srv/app could not be sent to the host. If you close now, it will be lost. The host could not save the change to the bookmark at a.rs:1, so it is lost."
+            "1 change to notes in me@host:/srv/app could not be sent to the host. If you close now, it will be lost. The host could not save the change to the note at a.rs:1, so it is lost."
         )
     );
     assert_eq!(
         close_question(&edits(
             "me@host:/srv/app",
             (0, 0, 0),
-            &["the bookmark at a.rs:1", "the note on f in lib.rs"]
+            &["the note at a.rs:1", "the note on f in lib.rs"]
         )),
         question(
             "2 changes are not saved to the host",
-            "The host could not save the changes to the bookmark at a.rs:1 and the note on f in \
+            "The host could not save the changes to the note at a.rs:1 and the note on f in \
              lib.rs in me@host:/srv/app, so they are lost."
         )
     );
@@ -12138,7 +12408,7 @@ fn the_questions_say_how_many_for_each_reason_and_name_the_changes_given_up() {
         quit_question(&[edits("me@host:/srv/app", (0, 1, 1), &[])]),
         question(
             "2 changes are not saved to the host",
-            "2 changes to bookmarks in me@host:/srv/app are not saved to the host: 1 was sent but \
+            "2 changes to notes in me@host:/srv/app are not saved to the host: 1 was sent but \
              not confirmed and 1 could not be saved by the host. If you quit now, they may be lost."
         )
     );
@@ -12150,9 +12420,9 @@ fn the_questions_say_how_many_for_each_reason_and_name_the_changes_given_up() {
     assert_eq!(
         message,
         "These changes are not saved to their hosts:\n\n\
-         • 2 changes to bookmarks in me@host:/srv/app: 1 could not be sent and 1 was sent but \
+         • 2 changes to notes in me@host:/srv/app: 1 could not be sent and 1 was sent but \
          not confirmed\n\
-         • 1 change to bookmarks in you@other:/x could not be saved by the host\n\
+         • 1 change to notes in you@other:/x could not be saved by the host\n\
          • the change to the walkthrough “tour” in you@other:/x is lost because the host could \
          not save it\n\n\
          If you quit now, the others may be lost."
@@ -12221,7 +12491,7 @@ fn an_edit_held_back_for_its_turn_is_said_to_wait_for_it() {
     let (_, message) = close_question(&unsaved);
     assert!(
         message.starts_with(&format!(
-            "2 changes to bookmarks in {} are not saved to the host: 1 could not be saved by the \
+            "2 changes to notes in {} are not saved to the host: 1 could not be saved by the \
              host and 1 waits for an earlier change to be saved.",
             unsaved.project
         )),
@@ -12291,7 +12561,7 @@ fn an_edit_held_back_for_its_turn_is_said_to_wait_for_it() {
     };
     let (_, message) = crate::app::remote_state::quit_question(&[two, other]);
     assert!(
-        message.contains("• 2 changes to notes in me@host:/srv/app are not sent yet\n"),
+        message.contains("• 2 changes to notes in me@host:/srv/app are waiting to be sent\n"),
         "{message}"
     );
 
@@ -12319,6 +12589,7 @@ fn an_edit_held_back_for_its_turn_is_said_to_wait_for_it() {
             title: scope.into(),
             scope: scope.into(),
             steps: Vec::new(),
+            walked: None,
         })
         .unwrap()
     };
@@ -12434,6 +12705,7 @@ fn a_close_waits_for_an_agreed_edit_a_later_one_must_land_after() {
             title: scope.into(),
             scope: scope.into(),
             steps: Vec::new(),
+            walked: None,
         })
         .unwrap()
     };
@@ -12764,7 +13036,7 @@ fn an_edit_the_host_failed_goes_again_in_its_turn_while_later_ones_are_on_the_wi
     );
     assert_eq!(
         app.status,
-        "Could not save the change to the bookmark at a.rs:1 in .clew/bookmarks.json yet \
+        "Could not save the change to the note at a.rs:1 in .clew/bookmarks.json \
          (database is locked). Retrying…"
     );
     holds_due(&mut app);
@@ -12961,6 +13233,7 @@ fn the_walkthrough_library_keeps_the_order_its_edits_were_made_in() {
             title: scope.into(),
             scope: scope.into(),
             steps: Vec::new(),
+            walked: None,
         })
         .unwrap()
     };
@@ -13164,7 +13437,7 @@ fn the_edits_given_up_while_a_window_closes_are_kept_within_a_bound() {
     let (_, message) = close_question(&lost);
     assert!(
         message.contains(&format!(
-            "the bookmark at x.rs:1002 and {} more in",
+            "the note at x.rs:1002 and {} more in",
             given_up - 3
         )),
         "{message}"
@@ -13184,6 +13457,7 @@ fn a_retry_said_of_one_edit_is_not_taken_back_for_another_named_alike() {
         title: "tour".into(),
         scope: scope.into(),
         steps: Vec::new(),
+        walked: None,
     };
     let first = "how does the parsing pipeline recover from errors in the first module";
     let other = "how does the parsing pipeline recover from errors in the second module";
@@ -13353,12 +13627,12 @@ fn an_edit_given_up_is_named_and_kept_for_the_question() {
     );
     assert_eq!(
         app.status,
-        "Could not save .clew/bookmarks.json, so the change to the bookmark at a.rs:1 is lost \
+        "Could not save .clew/bookmarks.json, so the change to the note at a.rs:1 is lost \
          (cannot be parsed)"
     );
     assert_eq!(
         app.unsaved_edits().map(|l| l.lost),
-        Some(vec!["the bookmark at a.rs:1".to_string()])
+        Some(vec!["the note at a.rs:1".to_string()])
     );
 
     // Before any close, the status line is where it is said.
@@ -13380,11 +13654,7 @@ fn an_edit_given_up_is_named_and_kept_for_the_question() {
             message: "cannot be parsed".into(),
         },
     );
-    assert!(
-        app.status.contains("the bookmark at a.rs:1"),
-        "{}",
-        app.status
-    );
+    assert!(app.status.contains("the note at a.rs:1"), "{}", app.status);
     assert_eq!(app.unsaved_edits(), None);
 }
 
@@ -13997,6 +14267,7 @@ fn a_remote_edit_off_the_docs_tab_rebuilds_the_index_when_the_tab_returns() {
                     name: "origin".into(),
                     kind: "function".into(),
                     line,
+                    end_line: 0,
                     is_test: false,
                     entry: None,
                 }],
@@ -14276,7 +14547,7 @@ fn a_note_editor_does_not_write_into_the_next_project() {
 
     // Whatever Save does now, it cannot carry A's text: pressing it is a no-op.
     let _ = app.update(Message::Reading(ReadingMsg::NoteEditSave));
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkNoteSave));
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteSave));
     let on_disk = notes::load(&b_root);
     assert_eq!(
         on_disk,
@@ -16090,11 +16361,11 @@ fn time_travel_summaries_survive_scrubbing_and_every_outcome_clears_the_spinner(
 
 /// With a past revision of the file on screen, ⌘D and "trace this value"
 /// say they act on the file as it is now: they acted on the hidden live
-/// file's caret instead, bookmarking or tracing another line than the one
-/// the reader clicked in the history.
+/// file's caret instead, noting or tracing another line than the one the
+/// reader clicked in the history.
 #[test]
-fn bookmarks_and_traces_wait_out_a_past_revision_on_screen() {
-    let mut app = scanned_app("tt-no-bookmark");
+fn notes_and_traces_wait_out_a_past_revision_on_screen() {
+    let mut app = scanned_app("tt-no-note");
     let root = app.proj.project.as_ref().unwrap().root.clone();
     open_synchronously(&mut app, "src/lib.rs", Some(3));
     app.proj.time_travel = Some(TimeTravel {
@@ -16121,8 +16392,8 @@ fn bookmarks_and_traces_wait_out_a_past_revision_on_screen() {
         story_loading: false,
     });
     assert!(crate::ui::time_travel_pane(&app).is_some(), "precondition");
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkToggled));
-    assert!(app.proj.bookmarks.is_empty());
+    let _ = app.update(Message::Reading(ReadingMsg::NoteAtCaret));
+    assert!(app.proj.note_edit.is_none() && app.proj.reading_note_edit.is_none());
     assert!(app.status.contains("Time Travel"), "{}", app.status);
     app.status.clear();
     let _ = app.update(Message::Flow(FlowMsg::AtCursor));
@@ -18689,6 +18960,7 @@ async fn an_incremental_refine_leaves_the_whole_project_to_its_pass() {
                 rel: format!("gen/m{i}.rs"),
                 abs: file.clone(),
                 line: 1 + 3 * j,
+                end_line: 0,
                 is_test: false,
                 entry: None,
             })
@@ -18787,6 +19059,7 @@ fn index_more_files(app: &mut App, root: &Path, n: usize) {
             rel,
             abs: abs.clone(),
             line: 1,
+            end_line: 0,
             is_test: false,
             entry: None,
         };
@@ -19078,6 +19351,7 @@ fn an_incremental_refine_plans_what_the_window_computed() {
                     rel: rel.to_string(),
                     abs: root.join(rel),
                     line,
+                    end_line: 0,
                     is_test: false,
                     entry: None,
                 })
@@ -19292,6 +19566,7 @@ async fn a_refine_pass_that_panics_still_ends() {
         rel,
         abs: file.clone(),
         line: 1,
+        end_line: 0,
         is_test: false,
         entry: None,
     };
@@ -20890,6 +21165,7 @@ fn a_remote_edit_that_moves_the_import_scope_asks_for_the_open_map_once() {
                     name: name.into(),
                     kind: "function".into(),
                     line: 3,
+                    end_line: 0,
                     is_test: false,
                     entry: None,
                 }],
@@ -22027,7 +22303,7 @@ fn refine_with_no_server_says_where_to_start_one() {
 
 /// The file's Explain, with no note written of it and no model to write
 /// one, goes where a key is added — as every other way to explain does —
-/// rather than show "Not explained yet." and no more.
+/// rather than show "Not explained." and no more.
 #[test]
 fn explain_with_no_model_says_where_to_add_one() {
     let mut app = scanned_app("explain-no-key");
@@ -22078,6 +22354,7 @@ fn the_skim_button_shows_whether_the_file_is_skimmed() {
             rel: "src/lib.rs".into(),
             abs: abs.clone(),
             line: 3,
+            end_line: 0,
             is_test: false,
             entry: None,
         }]),
@@ -22375,7 +22652,7 @@ fn stepping_back_and_forth_records_each_function_once_in_the_trail() {
 
 /// A debug run's trace: each inspected stop is recorded with the reason the
 /// adapter gave and the stack it stopped with, up to the cap (then marked
-/// cut); "Walk the last run" without a model stores the plain tour of it in
+/// cut); "Walk this run" without a model stores the plain tour of it in
 /// the library at once, under a `@trace` scope.
 #[test]
 fn a_debug_runs_stops_are_traced_and_walked() {
@@ -22597,6 +22874,7 @@ fn the_overview_names_every_kind_of_entry_point_capped() {
         rel: rel.into(),
         abs: root.join(rel),
         line: 1,
+        end_line: 0,
         is_test: false,
         entry,
     };
@@ -22928,6 +23206,7 @@ fn a_superseded_walkthrough_is_kept_but_not_opened_and_leaves_the_busy_row() {
             depth: 0,
             stop: None,
         }],
+        walked: None,
     };
     app.proj.walk.seq += 1;
     let first = app.proj.walk.seq;
@@ -23152,10 +23431,12 @@ fn project_state_loads_off_the_update_loop_and_keeps_changes_made_meanwhile() {
     }));
     assert!(app.proj.inflight.state_loading && app.proj.bookmarks.is_empty());
 
-    // While it loads, the user bookmarks another line (merged into the
-    // file, the stored one kept).
+    // While it loads, the user writes a note on another line (merged into
+    // the file, the stored one kept).
     open_synchronously(&mut app, "src/lib.rs", Some(2));
-    let _ = app.update(Message::Reading(ReadingMsg::BookmarkToggled));
+    let _ = app.update(Message::Reading(ReadingMsg::NoteAtCaret));
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteInput("mine".into())));
+    let _ = app.update(Message::Reading(ReadingMsg::LineNoteSave));
     let marked = |app: &App| -> Vec<(String, usize)> {
         app.proj
             .bookmarks
@@ -23164,14 +23445,14 @@ fn project_state_loads_off_the_update_loop_and_keeps_changes_made_meanwhile() {
             .collect()
     };
     let both = vec![("notes.txt".to_string(), 1), ("src/lib.rs".to_string(), 2)];
-    assert_eq!(marked(&app), both, "the press did not add to the file");
+    assert_eq!(marked(&app), both, "the note was not added to the file");
 
     let _ = app.update(load);
     assert!(!app.proj.inflight.state_loading);
     assert_eq!(
         marked(&app),
         both,
-        "the load dropped a bookmark made while it ran"
+        "the load dropped a note written while it ran"
     );
 }
 
@@ -24037,7 +24318,7 @@ fn opening_a_text_input_form_takes_the_keyboard_from_the_code() {
         ),
         (
             "the bookmark-note editor",
-            Message::Reading(ReadingMsg::BookmarkNoteEdit("src/lib.rs".into(), 1)),
+            Message::Reading(ReadingMsg::LineNoteEdit("src/lib.rs".into(), 1)),
         ),
     ];
     for (what, msg) in forms {
@@ -24249,7 +24530,7 @@ fn edits_wait_while_another_project_opens() {
 
 fn remove_first_bookmark(app: &mut App) {
     let first = app.proj.bookmarks[0].clone();
-    let _ = app.on_bookmark_removed(&first.rel, first.line);
+    let _ = app.on_line_note_removed(&first.rel, first.line);
 }
 
 // -- protocol v12: typed replies, correlation, scan order ---------------------
@@ -24668,20 +24949,6 @@ fn stamped_samples(app: &App, stamp: &Stamp) -> Vec<Message> {
         Message::Watch(WatchMsg::SymbolIndexDone {
             stamp: s(),
             indexed: Default::default(),
-        }),
-        Message::Export(ExportMsg::Written {
-            stamp: s(),
-            path: root.join("notes.md"),
-            result: Ok(()),
-        }),
-        Message::Export(ExportMsg::Ready {
-            stamp: s(),
-            path: root.join("notes.md"),
-            waited: 1,
-        }),
-        Message::Export(ExportMsg::Picked {
-            stamp: s(),
-            path: Some(root.join("stale-notes.md")),
         }),
         Message::Editor(EditorMsg::FileLoaded {
             stamp: s(),
@@ -28858,7 +29125,7 @@ fn the_tour_gives_the_layout_back() {
     let mut app = scanned_app("tour-layout");
     open_synchronously(&mut app, "src/lib.rs", None);
     app.show_right_panel = true;
-    app.sidebar = SidebarTab::Marks;
+    app.sidebar = SidebarTab::Progress;
     for end in [
         Message::Tutorial(TutorialMsg::Exit),
         Message::Tutorial(TutorialMsg::Step(1_000)),
@@ -28869,7 +29136,7 @@ fn the_tour_gives_the_layout_back() {
         let _ = app.update(end);
         assert!(app.tutorial.is_none());
         assert!(app.show_right_panel, "the margin stayed hidden");
-        assert_eq!(app.sidebar, SidebarTab::Marks);
+        assert_eq!(app.sidebar, SidebarTab::Progress);
         assert!(!app.show_tools_menu);
     }
 }
@@ -30083,6 +30350,7 @@ fn run_swaps_in_only_an_evident_program_start() {
         rel: file.into(),
         abs: root.join(file),
         line: 1,
+        end_line: 0,
         is_test: false,
         entry: (name == "main").then_some(crate::graph::index::EntryKind::Main),
     };
@@ -30144,6 +30412,7 @@ fn run_on_a_module_of_defs_runs_the_projects_main() {
         rel: file.into(),
         abs: root.join(file),
         line: 1,
+        end_line: 0,
         is_test: false,
         entry,
     };
@@ -31288,6 +31557,7 @@ fn a_walkthrough_step_the_reader_left_never_moves_the_cursor_later() {
             depth: 0,
             stop: None,
         }],
+        walked: None,
     }];
     let _ = app.update(Message::Walk(WalkMsg::Open("tour".into())));
     assert!(app.proj.walk.pending_anchor.is_some(), "waiting for lib.rs");
@@ -31326,6 +31596,7 @@ fn a_jump_within_the_steps_file_supersedes_the_step() {
             depth: 0,
             stop: None,
         }],
+        walked: None,
     }];
     let _ = app.update(Message::Walk(WalkMsg::Open("tour".into())));
     assert!(app.proj.walk.pending_anchor.is_some(), "waiting for lib.rs");
@@ -31375,6 +31646,7 @@ fn walk_tour(symbol: &str, line: Option<usize>) -> Vec<walkthrough::Walkthrough>
             depth: 0,
             stop: None,
         }],
+        walked: None,
     }]
 }
 
@@ -31762,6 +32034,7 @@ fn markdown_step_landed(tag: &str) -> (App, Task<Message>) {
             depth: 0,
             stop: None,
         }],
+        walked: None,
     }];
     let _ = app.update(Message::Walk(WalkMsg::Open("tour".into())));
     let highlight = land_without_symbols(&mut app, "README.md", Some(1));
@@ -32933,7 +33206,7 @@ fn every_overlay_over_a_time_travel_session_holds_its_chords() {
             O::TourPrep(_) => "tour prep",
             O::BpCondition(_) => "breakpoint condition",
             O::FakeRun(_) => "fake run",
-            O::BookmarkNote(_) => "bookmark note",
+            O::LineNote(_) => "line note",
             O::ReadingNote(_) => "reading note",
             O::Why(_) => "why",
             O::Insight(_) => "insight",
@@ -34375,6 +34648,7 @@ fn walkthrough_rows_act_on_the_tour_they_show() {
         title: scope.into(),
         scope: scope.into(),
         steps: Vec::new(),
+        walked: None,
     };
     let (library, saved) = walkthrough::edit_library(&root, &[], |lib| {
         *lib = vec![tour("a"), tour("b"), tour("@diff main")];
@@ -34466,6 +34740,7 @@ fn a_walkthrough_step_whose_symbol_is_missing_says_so_once_its_file_lands() {
             step("origin", Some(1)),
             step("origin", None),
         ],
+        walked: None,
     }];
 
     let _ = app.update(Message::Walk(WalkMsg::Open("tour".into())));
@@ -36890,167 +37165,6 @@ fn hovering_a_glossary_term_shows_its_definition() {
     assert_eq!(app.hover_summary(0, 0, 11), None);
 }
 
-/// A run's tour is exported as the sidebar names it, in the language
-/// spoken — it was "Run: main.py" in English whatever the export's
-/// language — and its scope as the sidebar says it, not "@trace main.py".
-#[test]
-fn an_export_names_a_runs_tour_in_the_language_spoken() {
-    let mut app = scanned_app("export-run-tour");
-    app.proj
-        .walk
-        .library
-        .push(crate::ai::walkthrough::Walkthrough {
-            about: None,
-            links: Vec::new(),
-            made: None,
-            title: crate::ai::walkthrough::plain_run_title("main.py"),
-            scope: "@trace main.py".into(),
-            steps: Vec::new(),
-        });
-    let written =
-        crate::i18n::with_lang(crate::i18n::Lang::Fr, || app.export_markdown()).expect("an export");
-    let title = crate::i18n::with_lang(crate::i18n::Lang::Fr, || {
-        tr!("Debug run of {program}", program = "main.py")
-    });
-    let scope = crate::i18n::with_lang(crate::i18n::Lang::Fr, || {
-        tr!("Debug run ({program})", program = "main.py")
-    });
-    assert!(written.contains(&format!("### {title}")), "{written}");
-    assert!(written.contains(&scope), "{written}");
-    assert!(!written.contains("@trace"), "{written}");
-}
-
-/// Export Notes writes the reading notes where the save dialog pointed, and
-/// says so; a cancelled dialog and a failed write each say what happened.
-#[test]
-fn export_notes_writes_the_markdown_where_picked() {
-    let mut app = blank_app();
-    let _ = app.update(Message::Export(ExportMsg::Start));
-    assert!(app.status.contains("Open a project"), "{}", app.status);
-
-    let mut app = scanned_app("export-notes");
-    let root = app.proj.project.as_ref().unwrap().root.clone();
-    // Nothing gathered yet: said, and no save dialog asked for (L13).
-    assert!(!app.has_reading_record(), "precondition");
-    let asked = app.update(Message::Export(ExportMsg::Start));
-    assert!(
-        app.status.starts_with("Nothing to export yet"),
-        "{}",
-        app.status
-    );
-    assert!(run_task(asked).is_empty(), "a save dialog was asked for");
-    // Any one of what an export holds is enough.
-    let bookmark = bookmarks::Bookmark {
-        rel: "src/lib.rs".into(),
-        line: 3,
-        preview: "pub fn origin() -> Point {".into(),
-        note: None,
-    };
-    app.proj.bookmarks.push(bookmark.clone());
-    assert!(app.has_reading_record(), "a bookmark");
-    app.proj.bookmarks.clear();
-    app.proj
-        .walk
-        .library
-        .push(crate::ai::walkthrough::Walkthrough {
-            about: None,
-            links: Vec::new(),
-            made: None,
-            title: "A tour".into(),
-            scope: String::new(),
-            steps: Vec::new(),
-        });
-    assert!(app.has_reading_record(), "a saved walkthrough");
-    app.proj.walk.library.clear();
-    assert!(!app.has_reading_record());
-    app.proj.notes.push(notes::Note {
-        rel: "src/lib.rs".into(),
-        symbol: "origin".into(),
-        understood: true,
-        text: "returns the origin".into(),
-    });
-    app.proj.bookmarks.push(bookmarks::Bookmark {
-        rel: "src/lib.rs".into(),
-        line: 3,
-        preview: "pub fn origin() -> Point {".into(),
-        note: None,
-    });
-    open_synchronously(&mut app, "src/lib.rs", Some(3));
-    let before = app.status.clone();
-    let _ = app.update(Message::Export(ExportMsg::Picked {
-        stamp: app.stamp(),
-        path: None,
-    }));
-    assert_eq!(app.status, before, "a cancelled dialog said something");
-
-    // Picked for another project (one open as the dialog was): nothing is
-    // written under its name with this one's notes.
-    let elsewhere = root.join("elsewhere.md");
-    let mut other = app.stamp();
-    other.epoch += 1;
-    let sent = run_task(app.update(Message::Export(ExportMsg::Picked {
-        stamp: other,
-        path: Some(elsewhere.clone()),
-    })));
-    assert!(sent.is_empty() && !elsewhere.exists(), "{sent:?}");
-
-    let path = root.join("reading.md");
-    let sent = run_task(app.update(Message::Export(ExportMsg::Picked {
-        stamp: app.stamp(),
-        path: Some(path.clone()),
-    })));
-    assert!(
-        matches!(
-            sent.as_slice(),
-            [Message::Export(ExportMsg::Written { result: Ok(()), .. })]
-        ),
-        "{sent:?}"
-    );
-    let written = std::fs::read_to_string(&path).unwrap();
-    let name = root.file_name().unwrap().to_string_lossy().into_owned();
-    assert!(
-        written.starts_with(&format!("# Reading notes for {name}\n")),
-        "{written}"
-    );
-    assert!(
-        written.contains("- `origin` in `src/lib.rs` ✓ understood\n  > returns the origin\n"),
-        "{written}"
-    );
-    assert!(
-        written.contains("- `src/lib.rs:3` — `pub fn origin() -> Point {`\n"),
-        "{written}"
-    );
-    assert!(
-        written.contains("## Reading trail (1)\n\n- `src/lib.rs:3`"),
-        "{written}"
-    );
-    assert!(written.contains("## Walkthroughs (0)"), "{written}");
-    for msg in sent {
-        let _ = app.update(msg);
-    }
-    assert_eq!(
-        app.status,
-        format!("Exported reading notes to {}", path.display())
-    );
-
-    // A write that fails (the path is a directory) reports the error.
-    let sent = run_task(app.update(Message::Export(ExportMsg::Picked {
-        stamp: app.stamp(),
-        path: Some(root.join("src")),
-    })));
-    assert!(
-        matches!(
-            sent.as_slice(),
-            [Message::Export(ExportMsg::Written { result: Err(_), .. })]
-        ),
-        "{sent:?}"
-    );
-    for msg in sent {
-        let _ = app.update(msg);
-    }
-    assert!(app.status.starts_with("Export failed: "), "{}", app.status);
-}
-
 /// Following a value into a callee works on the code as rustfmt writes it:
 /// a `pub(crate)` before the name and the parameters one per line, in a file
 /// no pane shows (its lines read raw off disk, so the server's columns land
@@ -37226,74 +37340,6 @@ fn a_value_trace_follows_its_lines_when_the_file_changes() {
     assert_eq!(app.status, "`total` is no longer in that file");
 }
 
-/// An export waits for a docs build in flight, so its glossary is the
-/// project's (the index is built on demand, and the export started it): the
-/// write happens once the index is in — or, past the bound, with what there
-/// is, never not at all.
-#[test]
-fn an_export_waits_for_the_docs_index_its_glossary_needs() {
-    let mut app = scanned_app("export-waits-for-docs");
-    let root = app.proj.project.as_ref().unwrap().root.clone();
-    app.proj.link.pending_docs = Some(app.mint_request_id());
-    let path = root.join("notes.md");
-    let sent = run_task(app.update(Message::Export(ExportMsg::Picked {
-        stamp: app.stamp(),
-        path: Some(path.clone()),
-    })));
-    let [ready @ Message::Export(ExportMsg::Ready { waited: 1, .. })] = sent.as_slice() else {
-        panic!("waits for the docs: {sent:?}");
-    };
-    assert!(!path.exists(), "nothing written yet");
-    assert!(
-        app.status.contains("Waiting for the API docs"),
-        "{}",
-        app.status
-    );
-
-    let _ = app.apply_docs(vec![clew_protocol::DocFile {
-        doc: String::new(),
-        rel: "src/lib.rs".into(),
-        items: vec![clew_protocol::DocItem {
-            name: "Point".into(),
-            kind: "struct".into(),
-            signature: "pub struct Point".into(),
-            doc: "A point on the plane.".into(),
-            line: 1,
-            public: true,
-            children: Vec::new(),
-            refs: Vec::new(),
-        }],
-    }]);
-    let written = run_task(app.update(ready.clone()));
-    assert!(
-        matches!(
-            written.as_slice(),
-            [Message::Export(ExportMsg::Written { result: Ok(()), .. })]
-        ),
-        "{written:?}"
-    );
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(
-        text.contains("- **`Point`** (struct) — A point on the plane (`src/lib.rs:1`)"),
-        "{text}"
-    );
-
-    // A build that never ends does not hold the export forever.
-    app.proj.link.pending_docs = Some(app.mint_request_id());
-    let late = run_task(app.update(Message::Export(ExportMsg::Ready {
-        stamp: app.stamp(),
-        path: root.join("late.md"),
-        waited: crate::app::export::DOCS_WAITS,
-    })));
-    assert!(
-        matches!(
-            late.as_slice(),
-            [Message::Export(ExportMsg::Written { result: Ok(()), .. })]
-        ),
-        "{late:?}"
-    );
-}
-
 /// The "Trace value" action traces the name under the caret — it
 /// asks for a language server, which this fixture has none of — and says
 /// what to do without a caret. A trace cut at the cap says so whatever mix
@@ -37395,6 +37441,7 @@ fn same_named_functions_agree_on_being_an_entry_point() {
         rel: "src/handlers.rs".into(),
         abs: abs.clone(),
         line,
+        end_line: 0,
         is_test: false,
         entry,
     };
@@ -39377,6 +39424,7 @@ fn skim_keeps_no_more_scroll_than_the_folded_file_has() {
             rel: "long.py".into(),
             abs,
             line: 8,
+            end_line: 0,
             is_test: false,
             entry: None,
         }]),
@@ -39412,6 +39460,7 @@ fn the_files_views_take_turns() {
             rel: "src/lib.rs".into(),
             abs,
             line: 3,
+            end_line: 0,
             is_test: false,
             entry: None,
         }]),
@@ -39480,6 +39529,7 @@ fn the_reading_guide_is_written_kept_and_regenerated_as_a_guide() {
         title: "Where to start".into(),
         scope: String::new(),
         steps: vec![step("Start", 0), step("Then", 1)],
+        walked: None,
     };
     let _ = app.update(Message::Walk(WalkMsg::Done {
         stamp: app.stamp(),
@@ -39631,7 +39681,7 @@ fn the_caret_keeps_clear_of_the_ask_pill() {
 /// or not — with a way to try the same Explain again, and goes when it is
 /// dismissed. The function asked for says why on its note. Said only as a
 /// notice, the failure was gone in ten seconds, and the note still said
-/// "Not explained yet." as if Explain had never been pressed.
+/// "Not explained." as if Explain had never been pressed.
 #[test]
 fn a_failed_explain_stands_until_dismissed_with_a_way_to_try_again() {
     use crate::app::runtime::STATUS_LIFETIME;
@@ -40298,6 +40348,7 @@ fn a_stop_inside_a_function_says_its_line() {
             rel: "src/lib.rs".into(),
             abs: file.clone(),
             line: 45,
+            end_line: 0,
             is_test: false,
             entry: None,
         }]),
@@ -42033,9 +42084,9 @@ fn a_running_command_shows_how_far_it_has_come() {
         Some(("Word count: Count words", Some(25), false))
     );
     // What the user did meanwhile is said beside it; the chip stays.
-    app.status = "Bookmark added".into();
+    app.status = "Note added".into();
     let _ = app.update(Message::Plugin(PluginMsg::ProgressTick));
-    assert_eq!(app.status, "Bookmark added");
+    assert_eq!(app.status, "Note added");
     assert!(chip(&app));
     // Stopped: it is stopping, with no second Stop.
     let _ = app.update(Message::Plugin(PluginMsg::StopRun));

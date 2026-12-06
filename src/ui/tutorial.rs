@@ -697,7 +697,7 @@ pub(crate) fn tour_prep_sheet<'a>(
     };
     let checking = (app.llm_available && matches!(tested, ConnectionTest::Testing(_)))
         .then_some(tr!("Checking…"));
-    // Find by meaning, said to be the reader's to leave out while it is
+    // Semantic search, said to be the reader's to leave out while it is
     // still to choose, and left out once it was.
     let embeddings = if app.embed_available {
         None
@@ -760,7 +760,7 @@ pub(crate) fn tour_prep_sheet<'a>(
         step(
             2,
             Need::Embeddings,
-            tr!("Find by meaning"),
+            tr!("Semantic search"),
             embeddings,
             None,
             vec![

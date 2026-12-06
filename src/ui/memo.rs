@@ -52,6 +52,10 @@ impl<K: PartialEq, V> Memo<K, V> {
 /// The view's memos (one set per open project, on `ProjectSession::view_memo`).
 #[derive(Default, Debug)]
 pub struct ViewMemo {
+    /// The project's outline, as the Progress view lists it
+    /// (`App::project_outline`). Keyed by
+    /// `ProjectSession::symbol_index_rev`.
+    pub(crate) project_outline: Memo<u64, crate::app::ProjectOutline>,
     /// The Explain tab's "CONTAINS" rows for the open node: `(label, node)`,
     /// sorted by label. Keyed by `(ExplainState::cache_seq, node)` — the
     /// cache's generation, bumped by every change to it.

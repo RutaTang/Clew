@@ -682,10 +682,13 @@ impl App {
         let downstream = (!automatic || tally.regenerated > 0) && !fell_short && !cancelled;
         // The search index follows what was asked for: built after a pass
         // someone started (the cost they agreed to says so), kept fresh
-        // after an automatic one — never built the first time by one.
+        // after an automatic one — never built the first time by one, but
+        // with its view on screen, which is waiting for it
+        // (`keep_embed_index_in_use`).
         let index_wanted = !automatic
             || !self.proj.embed_index.entries.is_empty()
-            || self.proj.building_embeddings;
+            || self.proj.building_embeddings
+            || self.semantic_view_showing();
         if downstream && index_wanted && self.embed_available && !self.proj.explain.cache.is_empty()
         {
             tasks.push(Task::done(Message::Semantic(SemanticMsg::BuildIndex)));
@@ -893,7 +896,7 @@ impl App {
     }
 
     /// The explanation on screen once more, when Clew wrote some of it — the
-    /// "Not explained yet" placeholder, the note before an unchecked summary
+    /// "Not explained" placeholder, the note before an unchecked summary
     /// — so it speaks the language just chosen: it was laid out once, in the
     /// one spoken then. A summary or walkthrough the model wrote stays.
     pub(crate) fn respeak_explanation(&mut self) -> Task<Message> {
@@ -1032,7 +1035,7 @@ impl App {
         }
         if !self.proj.explain.cache.contains_key(&node) {
             self.status = tr!(
-                "Nothing to re-explain yet. Run Explain All from the ⋯ menu to explain the project first."
+                "Nothing to re-explain. Run Explain All from the ⋯ menu to explain the project first."
             )
             .into();
             return Task::none();
@@ -1395,7 +1398,7 @@ pub(crate) fn explanation_text(cached: Option<&explain::Cached>) -> String {
         // What explains it is offered beside this, where it is shown — not
         // named by where it is: "the ⋯ menu" was no menu on screen once its
         // tools were laid on the strip.
-        None => tr!("Not explained yet.").to_string(),
+        None => tr!("Not explained.").to_string(),
     }
 }
 
@@ -1471,7 +1474,7 @@ impl App {
                 let shown = self.show_explanation(node);
                 // Nothing written of it, and nothing to write it with: where
                 // a key is added, as every other way to explain goes — the
-                // margin said "Not explained yet." and no more.
+                // margin said "Not explained." and no more.
                 if unexplained && let Err(settings) = self.require_llm() {
                     return Task::batch([shown, settings]);
                 }
@@ -1675,8 +1678,8 @@ fn pass_said(said: &PassSaid) -> String {
         }
         if said.unexplained > 0 {
             left.push(trn!(
-                "1 not explained yet",
-                "{n} not explained yet",
+                "1 not explained",
+                "{n} not explained",
                 said.unexplained
             ));
         }

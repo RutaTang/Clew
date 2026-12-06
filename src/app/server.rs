@@ -1202,6 +1202,7 @@ impl App {
                                 rel: fs.rel.clone(),
                                 abs: abs.clone(),
                                 line: s.line,
+                                end_line: s.end_line,
                                 is_test: s.is_test,
                                 entry: s.entry.as_deref().and_then(index::EntryKind::from_key),
                             })

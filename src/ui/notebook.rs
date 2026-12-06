@@ -5,9 +5,9 @@
 //! executes anything.
 
 use super::*;
-// Explicit macro imports shadow the glob from `super`, disambiguating
-// iced's column!/row! from the prelude macros of the same name.
-use iced::widget::{column, row};
+// An explicit macro import shadows the glob from `super`, disambiguating
+// iced's row! from the prelude macro of the same name.
+use iced::widget::row;
 
 /// The notebook pane: all cells in one scrollable, whose scroll id matches the
 /// code view's so scroll tracking (`EditorMsg::Scrolled`) keeps working, and
@@ -36,56 +36,6 @@ pub(crate) fn notebook_pane<'a>(
         cells.push(cell_view(app, pane, v, i, cell, target_cell == Some(i)));
     }
 
-    // A slim header strip: the notebook's shape at a glance, plus a one-click
-    // expand/collapse of every cell's outputs (reading results vs reading code
-    // are different modes; neither should cost a click per cell).
-    let with_outputs: Vec<usize> = doc
-        .cells
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| !c.outputs.is_empty())
-        .map(|(i, _)| i)
-        .collect();
-    let all_expanded =
-        !with_outputs.is_empty() && with_outputs.iter().all(|i| v.nb_expanded.contains(i));
-    let mut strip = row![
-        text(format!(
-            "{}, {}, {}",
-            trn!("1 cell", "{n} cells", doc.cells.len()),
-            trn!("1 with output", "{n} with output", with_outputs.len()),
-            doc.language
-        ))
-        .size(ts::SMALL)
-        .color(theme::dim()),
-        space().width(Fill),
-    ]
-    .spacing(8)
-    .align_y(iced::Center)
-    .padding(Padding {
-        top: 4.0,
-        right: 22.0,
-        bottom: 4.0,
-        left: 18.0,
-    });
-    if !with_outputs.is_empty() {
-        let label = if all_expanded {
-            tr!("Collapse all outputs")
-        } else {
-            tr!("Expand all outputs")
-        };
-        strip = strip.push(
-            button(text(label).size(ts::SMALL).color(theme::fg_muted()))
-                .style(theme::toolbar_button)
-                .padding([1, 8])
-                .on_press(super::heard::said(
-                    label,
-                    Message::Editor(EditorMsg::NbExpandAll {
-                        pane,
-                        expand: !all_expanded,
-                    }),
-                )),
-        );
-    }
     let body = scrollable(
         container(
             Column::with_children(cells)
@@ -106,8 +56,28 @@ pub(crate) fn notebook_pane<'a>(
     .style(theme::overlay_scrollbar)
     .width(Fill)
     .height(Fill);
-    let body = reader_scroll(body, reader_scroll_report(app, pane, &v.abs));
-    column![strip, hairline(), body].into()
+    // Nothing over the cells: a strip stood here with "12 cells, 5 with
+    // output, python" in grey and, at its other end, the words that unfold
+    // every output — now a glyph in the file's header, beside the choice
+    // of cells or script ([`outputs_unfolded`]).
+    reader_scroll(body, reader_scroll_report(app, pane, &v.abs))
+}
+
+/// What the header's Expand all outputs acts on, for a notebook read as
+/// its cells: whether any cell has output, and whether every such cell's
+/// is unfolded already. `None` for any other file, and for a notebook read
+/// as a script.
+pub(crate) fn outputs_unfolded(v: &Viewer) -> Option<(bool, bool)> {
+    let doc = v.notebook.as_ref().filter(|_| !v.show_source)?;
+    let mut with_outputs = doc
+        .cells
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| !c.outputs.is_empty())
+        .map(|(i, _)| i)
+        .peekable();
+    let any = with_outputs.peek().is_some();
+    Some((any, any && with_outputs.all(|i| v.nb_expanded.contains(&i))))
 }
 
 fn cell_view<'a>(

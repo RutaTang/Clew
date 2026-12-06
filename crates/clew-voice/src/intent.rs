@@ -89,9 +89,6 @@ const SYNONYMS: &[(&str, &str)] = &[
     ("preferences", "settings"),
     ("prefs", "settings"),
     ("options", "settings"),
-    // What the app calls the reader's ("Your Notes"), the reader calls
-    // their own.
-    ("my", "your"),
 ];
 
 /// Which way a title or an utterance turns something.
@@ -797,7 +794,10 @@ mod tests {
         "Stats",
         "Settings",
         "Sidebar: Files",
-        "Sidebar: Bookmarks",
+        "Sidebar: Notes",
+        "Sidebar: Progress",
+        "Sidebar: Reading Trail",
+        "Clear Reading Trail",
         "View: Hide Sidebar",
         "View: Show Context Panel",
         "View: Debug Panel",
@@ -805,7 +805,6 @@ mod tests {
         "View: Show Inlay Hints",
         "Glossary",
         "Skim (Fold Bodies)",
-        "Export Notes…",
         "Open Folder…",
         "Theme: Light",
         "Theme: Dark",
@@ -814,7 +813,8 @@ mod tests {
         "Find: Close",
         "Debug: Turn Off Hover Evaluation",
         "Find…",
-        "Sidebar: Find by Meaning",
+        "Sidebar: Search",
+        "Sidebar: Semantic Search",
         "Ask",
         "View Docs",
         "Sidebar: Docs",
@@ -847,7 +847,15 @@ mod tests {
             ("open settings", "Settings"),
             ("open preferences", "Settings"),
             ("files sidebar", "Sidebar: Files"),
-            ("show the bookmarks", "Sidebar: Bookmarks"),
+            // The reader's notes, said as theirs or not.
+            ("show the notes", "Sidebar: Notes"),
+            ("my notes", "Sidebar: Notes"),
+            ("show my progress", "Sidebar: Progress"),
+            // The trail shown, and the trail emptied: told apart by the verb.
+            ("show the reading trail", "Sidebar: Reading Trail"),
+            ("reading trail", "Sidebar: Reading Trail"),
+            ("clear the reading trail", "Clear Reading Trail"),
+            ("Clear reading trail.", "Clear Reading Trail"),
             ("hide the sidebar", "View: Hide Sidebar"),
             ("show the context panel", "View: Show Context Panel"),
             ("Hide the mini map.", "View: Hide Minimap"),
@@ -855,7 +863,6 @@ mod tests {
             ("debug panel", "View: Debug Panel"),
             ("skim", "Skim (Fold Bodies)"),
             ("skim, fold bodies", "Skim (Fold Bodies)"),
-            ("export notes", "Export Notes…"),
             ("Dark mode.", "Theme: Dark"),
             ("switch to the light theme", "Theme: Light"),
             ("match system theme", "Theme: Match System"),
@@ -872,7 +879,8 @@ mod tests {
             ),
             // Equally well said: the title that says no more than was said.
             ("find", "Find…"),
-            ("find by meaning", "Sidebar: Find by Meaning"),
+            ("search sidebar", "Sidebar: Search"),
+            ("semantic search", "Sidebar: Semantic Search"),
             ("ask", "Ask"),
             ("add to ask", "Add to Ask"),
             ("view docs", "View Docs"),

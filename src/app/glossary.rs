@@ -304,6 +304,7 @@ impl Glossary {
         self.terms.is_empty()
     }
 
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.terms.len()
     }

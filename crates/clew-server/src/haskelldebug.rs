@@ -813,7 +813,7 @@ fn within(name: &str, origin: &str) -> bool {
 /// A value as GHCi shows it, an unevaluated one (`_`) said so.
 fn shown_value(value: &str) -> String {
     match value.trim() {
-        "_" => "_ (not evaluated yet)".to_string(),
+        "_" => "_ (not evaluated)".to_string(),
         other => other.to_string(),
     }
 }
@@ -1229,7 +1229,7 @@ mod tests {
         assert_eq!(module_name("main = pure ()\n"), "Main");
         assert!(is_identifier("xs'") && is_identifier("Data.Map.empty"));
         assert!(!is_identifier("length xs") && !is_identifier("1 + 2"));
-        assert_eq!(shown_value("_"), "_ (not evaluated yet)");
+        assert_eq!(shown_value("_"), "_ (not evaluated)");
         assert_eq!(enclosing("Main.total.s"), "Main.total");
         assert_eq!(enclosing("Data.Shop.total.go.x"), "Data.Shop.total");
         assert!(within("Main.total.s", "Main.total") && within("Main.total", "Main.total"));

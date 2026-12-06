@@ -1431,8 +1431,7 @@ impl App {
             }
         }
         if commits.is_empty() {
-            self.status =
-                tr!("This code isn't committed yet, so there's no history to explain").into();
+            self.status = tr!("This code isn't committed, so there's no history to explain").into();
             return Task::none();
         }
         let last = l1.min(l0 + 40); // cap the snippet

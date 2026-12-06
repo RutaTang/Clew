@@ -607,6 +607,7 @@ mod tests {
             rel: rel.into(),
             abs: std::path::Path::new("/p").join(rel),
             line: 1,
+            end_line: 0,
             is_test: false,
             entry: None,
         };
@@ -641,6 +642,7 @@ mod tests {
             rel: "src/lib.rs".into(),
             abs: "/p/src/lib.rs".into(),
             line: 1,
+            end_line: 0,
             is_test,
             entry: None,
         };
@@ -690,6 +692,7 @@ mod tests {
             rel: "teashop/checkout.py".into(),
             abs: "/p/teashop/checkout.py".into(),
             line: 1,
+            end_line: 0,
             is_test: false,
             entry: None,
         };
