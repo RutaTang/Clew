@@ -300,6 +300,11 @@ impl App {
             self.proj.trail_renumbering = stamp;
             self.proj.trail_collapsed.clear();
         }
+        // A trail begun after a clear: the one before it is let go, no
+        // longer to be brought back over it.
+        if self.proj.trail_cleared.is_some() && self.proj.history.current_loc().is_some() {
+            self.proj.trail_cleared = None;
+        }
     }
 
     /// Whether `rel` names a file of the project, which notes and ticks
@@ -1068,11 +1073,30 @@ impl App {
                 Task::none()
             }
             ReadingMsg::HistoryClear => {
+                // Kept, to be brought back until a new trail begins: the
+                // view's Clear is one press, with nothing asked first.
+                if self.proj.history.current_loc().is_some() {
+                    self.proj.trail_cleared = Some(self.proj.history.clone());
+                }
                 self.proj.history.clear();
                 // Collapse marks are node ids of the tree just cleared; left
                 // standing they would fold unrelated nodes of the new trail.
                 self.proj.trail_collapsed.clear();
                 self.save_history()
+            }
+            ReadingMsg::HistoryRestore => {
+                // Only over an empty trail: one begun since is not thrown
+                // away for the one before it.
+                if self.proj.history.current_loc().is_some() {
+                    self.proj.trail_cleared = None;
+                    return Task::none();
+                }
+                let Some(was) = self.proj.trail_cleared.take() else {
+                    return Task::none();
+                };
+                self.proj.history = was;
+                self.proj.trail_collapsed.clear();
+                Task::batch([self.save_history(), self.trail_to_current()])
             }
             ReadingMsg::TrailSaved { root, result } => self.on_trail_saved(root, result),
             ReadingMsg::TargetSelected(target) => self.on_target_selected(target),

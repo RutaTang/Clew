@@ -266,9 +266,9 @@ fn every_command_title_is_unique() {
     }
 }
 
-/// The reading trail is emptied from the command bar — its view begins
-/// with its search, with no "Clear" over the list — while it has a stop.
-/// A model or a voice running it asks first: it cannot be undone.
+/// The reading trail is emptied from the command bar — its view
+/// has it beside its search too — while it has a stop. A model or a voice
+/// running it asks first: the reader's own record is theirs to empty.
 #[test]
 fn the_reading_trail_is_cleared_from_the_command_bar() {
     let mut app = scanned_app("palette-trail");
@@ -290,10 +290,7 @@ fn the_reading_trail_is_cleared_from_the_command_bar() {
     let command = clear(&app).expect("listed, with a stop in the trail");
     assert!(command.asks_the_agent(), "a model asks first");
     assert!(command.asks_when_said(), "said, it is asked back");
-    assert_eq!(
-        command.cost().1,
-        "This empties the reading trail, and it cannot be undone."
-    );
+    assert_eq!(command.cost().1, "This empties the reading trail.");
     let _ = app.run_palette("Clear Reading Trail");
     assert!(app.proj.history.current_loc().is_none(), "emptied");
     assert!(clear(&app).is_none());

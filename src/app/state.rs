@@ -2803,6 +2803,9 @@ pub struct ProjectSession {
     pub trail_fn: HashMap<(PathBuf, usize), String>,
     /// Trail nodes whose subtree is collapsed in the TRAIL view.
     pub trail_collapsed: std::collections::HashSet<usize>,
+    /// The trail as it was when it was last cleared, to be brought back
+    /// while no new one has begun (`ReadingMsg::HistoryRestore`).
+    pub trail_cleared: Option<crate::history::History>,
     /// Files gone to and found no longer there: the trail leaves them out.
     /// A deleted file stayed in it, and a press on it said only an error
     /// of the system's ("cannot resolve path: No such file or directory").
@@ -3301,6 +3304,7 @@ impl Default for ProjectSession {
             history: Default::default(),
             trail_fn: Default::default(),
             trail_collapsed: Default::default(),
+            trail_cleared: None,
             gone_files: Default::default(),
             trail_renumbering: Default::default(),
             bookmarks: Default::default(),

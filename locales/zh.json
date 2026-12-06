@@ -4128,5 +4128,7 @@
  "Nothing Done": "没有已完成的项",
  "Search trail": "搜索阅读轨迹",
  "Clear Reading Trail": "清除阅读轨迹",
- "This empties the reading trail, and it cannot be undone.": "这会清空阅读轨迹，且无法撤销。"
+ "Clear the trail": "清除阅读轨迹",
+ "Bring the trail back": "恢复阅读轨迹",
+ "This empties the reading trail.": "这会清空阅读轨迹。"
 }

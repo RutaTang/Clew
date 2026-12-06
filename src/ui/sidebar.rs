@@ -2543,7 +2543,7 @@ pub(crate) fn trail_tab(app: &App) -> Element<'_, Message> {
     if app.proj.project.is_none() {
         return empty_state(Glyph::Minimap, tr!("No Reading Trail"), "", None);
     }
-    let head = search_field(
+    let search = search_box(
         tr!("Search trail"),
         &app.proj.trail_query,
         Some(super::trail_search_id()),
@@ -2552,6 +2552,21 @@ pub(crate) fn trail_tab(app: &App) -> Element<'_, Message> {
         Message::Reading(ReadingMsg::TrailSearch(String::new())),
         None,
     );
+    // The field, and beside it what empties the trail, as Search's
+    // options stand beside its field; at the sidebar's line for boxes,
+    // with the room under it the views keep before their lists.
+    let head: Element<'_, Message> = container(
+        row![search, trail_clear(app)]
+            .spacing(6)
+            .align_y(iced::Center),
+    )
+    .padding(Padding {
+        top: 0.0,
+        right: SIDE_PAD,
+        bottom: SIDEBAR_GAP,
+        left: SIDE_PAD,
+    })
+    .into();
     let words = search_words(&app.proj.trail_query);
     let searching = !words.is_empty();
     // A search looks through the folded branches too.
@@ -2733,6 +2748,53 @@ pub(crate) fn trail_tab(app: &App) -> Element<'_, Message> {
     ]
     .into()
 }
+
+/// The trail emptied, from beside its search: a bin in a square the
+/// field's height, as Search's options are beside theirs. One press, with
+/// nothing asked first — and in the bin's place, until a new trail begins,
+/// the way to bring back the one just cleared. With no stop to clear it
+/// stays, faded. ("Clear" stood as a word over the list, beside the view's
+/// name; then only among the commands, where it was not looked for.)
+fn trail_clear<'a>(app: &App) -> Element<'a, Message> {
+    let stops = app.proj.history.current_loc().is_some();
+    let (glyph, does, msg) = if !stops && app.proj.trail_cleared.is_some() {
+        (
+            Glyph::Undo,
+            tr!("Bring the trail back"),
+            Some(Message::Reading(ReadingMsg::HistoryRestore)),
+        )
+    } else {
+        (
+            Glyph::Bin,
+            tr!("Clear the trail"),
+            stops.then_some(Message::Reading(ReadingMsg::HistoryClear)),
+        )
+    };
+    let mark = if msg.is_some() {
+        glyph::icon(glyph, theme::fg_muted(), TRAIL_CLEAR_ICON)
+    } else {
+        glyph::icon_faded(
+            glyph,
+            theme::fg_muted(),
+            TRAIL_CLEAR_ICON,
+            super::toolbar::DISABLED_OPACITY,
+        )
+    };
+    super::toolbar::tip_at(
+        button(container(mark).center(Fill))
+            .style(theme::toggle(false))
+            .padding(0)
+            .width(Length::Fixed(OPTION_SIDE))
+            .height(Length::Fixed(OPTION_SIDE))
+            .on_press_maybe(msg.map(|msg| super::heard::said(does, msg))),
+        does,
+        None,
+        tooltip::Position::Bottom,
+    )
+}
+
+/// The bin in the trail's Clear, and the arrow that takes its place.
+const TRAIL_CLEAR_ICON: f32 = 14.0;
 
 /// A lane of the trail: a fork's branches are each one in from it, as a
 /// walkthrough's are.

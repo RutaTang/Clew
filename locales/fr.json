@@ -4128,5 +4128,7 @@
  "Nothing Done": "Rien de terminé",
  "Search trail": "Rechercher dans le parcours",
  "Clear Reading Trail": "Effacer le parcours de lecture",
- "This empties the reading trail, and it cannot be undone.": "Cette action vide le parcours de lecture, et elle est irréversible."
+ "Clear the trail": "Effacer le parcours de lecture",
+ "Bring the trail back": "Rétablir le parcours de lecture",
+ "This empties the reading trail.": "Cette action vide le parcours de lecture."
 }

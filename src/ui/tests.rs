@@ -3752,7 +3752,7 @@ fn a_folded_fork_says_how_many_stops_it_hides() {
 }
 
 /// The Reading trail begins with a search of it — no name over it, and no
-/// "Clear" — and lists its stops one to a line: a stop says its file only
+/// word "Clear" — and lists its stops one to a line: a stop says its file only
 /// where the trail comes to it from another. Each took two lines, its
 /// file's path under its name, the same path down a run of stops in one
 /// file.
@@ -3885,6 +3885,92 @@ fn the_reading_trail_is_a_rail_under_its_search() {
     assert_eq!(named(&app), ["lib.rs", "line_39", "open"], "folded");
     let _ = app.update(Message::Reading(ReadingMsg::TrailSearch("flush".into())));
     assert_eq!(named(&app), ["flush"]);
+}
+
+/// The trail is emptied from beside its search, in one press with nothing
+/// asked first, and brought back from the same place until a new trail
+/// begins. With no stop to clear, the control stays, with nothing to
+/// press.
+#[test]
+fn the_trail_is_cleared_beside_its_search_and_brought_back() {
+    let mut app = reader_app();
+    let abs = app.active_viewer().unwrap().abs.clone();
+    let at = |line| crate::history::Loc {
+        path: abs.clone(),
+        line: Some(line),
+    };
+    // What the control beside the search is named, and what a press sends.
+    let tool = |app: &App| -> Vec<(String, Message)> {
+        crate::ui::heard::gather_of(|| super::sidebar::trail_tab(app))
+            .into_iter()
+            .filter(|t| {
+                matches!(
+                    t.message,
+                    Message::Reading(ReadingMsg::HistoryClear | ReadingMsg::HistoryRestore)
+                )
+            })
+            .map(|t| (t.title, t.message))
+            .collect()
+    };
+    let named =
+        |app: &App| -> Vec<String> { tool(app).into_iter().map(|(name, _)| name).collect() };
+    // Where the search field ends: short of the view's edge by the
+    // control's square and the gap before it.
+    let field_end = |app: &App| {
+        sim_elem(super::sidebar::trail_tab(app))
+            .find(|c: iced_test::selector::Candidate<'_>| match c {
+                iced_test::selector::Candidate::TextInput { bounds, .. } => {
+                    Some(bounds.x + bounds.width)
+                }
+                _ => None,
+            })
+            .expect("the search")
+    };
+    // No stops: nothing to press, and the control in its place all the
+    // same — the field no wider for it.
+    assert!(named(&app).is_empty(), "nothing to clear");
+    let empty_end = field_end(&app);
+
+    for line in [1, 40, 80] {
+        app.proj.history.push(at(line), None);
+    }
+    assert_eq!(named(&app), ["Clear the trail"]);
+    assert_eq!(field_end(&app), empty_end, "the field keeps its width");
+    let current = app.proj.history.current_path();
+
+    // Cleared in one press: nothing listed, and the way back in its place.
+    let _ = app.update(tool(&app).remove(0).1);
+    assert!(app.proj.history.current_loc().is_none());
+    assert_eq!(named(&app), ["Bring the trail back"]);
+    assert_eq!(field_end(&app), empty_end);
+    assert!(shows(
+        &mut sim_elem(super::sidebar::trail_tab(&app)),
+        "No Reading Trail"
+    ));
+    // Brought back whole: its stops, and the place being read.
+    let _ = app.update(tool(&app).remove(0).1);
+    assert_eq!(app.proj.history.flatten().len(), 3);
+    assert_eq!(app.proj.history.current_path(), current);
+    assert!(app.proj.trail_cleared.is_none());
+    assert_eq!(named(&app), ["Clear the trail"]);
+
+    // A trail begun after a clear is not thrown away for the one before
+    // it: that one is let go.
+    let _ = app.update(Message::Reading(ReadingMsg::HistoryClear));
+    assert!(app.proj.trail_cleared.is_some());
+    app.proj.history.push(at(200), None);
+    let _ = app.update(Message::Reading(ReadingMsg::TrailSearch(String::new())));
+    assert!(app.proj.trail_cleared.is_none(), "let go");
+    assert_eq!(named(&app), ["Clear the trail"]);
+    let _ = app.update(Message::Reading(ReadingMsg::HistoryRestore));
+    assert_eq!(app.proj.history.flatten().len(), 1, "the new trail stands");
+
+    // Clearing an empty trail keeps what the last clear kept.
+    let _ = app.update(Message::Reading(ReadingMsg::HistoryClear));
+    let _ = app.update(Message::Reading(ReadingMsg::HistoryClear));
+    assert_eq!(named(&app), ["Bring the trail back"]);
+    let _ = app.update(Message::Reading(ReadingMsg::HistoryRestore));
+    assert_eq!(app.proj.history.flatten().len(), 1);
 }
 
 /// Typing in the trail's search brings what it finds to its top; emptied,
@@ -28702,4 +28788,10 @@ fn probe_the_reading_trail() {
         );
     }
     shoot(&app, "09-long");
+
+    // Cleared: nothing listed, and the way back where the bin was.
+    let _ = app.update(Message::Reading(ReadingMsg::HistoryClear));
+    shoot(&app, "10-cleared");
+    let _ = app.update(Message::Reading(ReadingMsg::HistoryRestore));
+    shoot(&app, "11-brought-back");
 }

@@ -183,6 +183,10 @@ pub enum Glyph {
     StepBack,
     /// One arrow round, back to its start: run it again from the top.
     Restart,
+    /// A waste bin: what a view keeps, emptied.
+    Bin,
+    /// An arrow turned back: what was just emptied, brought back.
+    Undo,
 }
 
 impl Glyph {
@@ -641,6 +645,16 @@ fn body(g: Glyph) -> &'static str {
             "<circle cx='6' cy='5' r='2.5'/><circle cx='6' cy='19' r='2.5'/><circle cx='18' cy='7' r='2.5'/>\
              <path d='M6 7.5v9'/><path d='M18 9.5c0 4.5-4 5.5-9.5 7.5'/>"
         }
+        // A lid and its handle over a bin narrower at its foot, two ribs
+        // down it.
+        Bin => {
+            "<path d='M4 7h16'/><path d='M9.5 7V5.5A1.5 1.5 0 0 1 11 4h2a1.5 1.5 0 0 1 1.5 1.5V7'/>\
+             <path d='M6 7l.9 11.6a2 2 0 0 0 2 1.9h6.2a2 2 0 0 0 2-1.9L18 7'/>\
+             <path d='M10.25 11v5.5'/><path d='M13.75 11v5.5'/>"
+        }
+        // An arrowhead at the left, its shaft out to the right, round and
+        // back under itself.
+        Undo => "<path d='M8.5 5 4 9.5 8.5 14'/><path d='M4 9.5h9.5a5.25 5.25 0 0 1 0 10.5H10'/>",
     }
 }
 

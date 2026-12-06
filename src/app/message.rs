@@ -915,6 +915,8 @@ pub enum ReadingMsg {
     },
     /// Clear the whole navigation history tree.
     HistoryClear,
+    /// The trail just cleared, put back — over an empty trail only.
+    HistoryRestore,
     /// A write of the reading trail of the project at `root` finished (see
     /// `App::save_history`). Not stamped: the writer is the window's, and
     /// its next write must start whichever project is open now.
@@ -2975,6 +2977,7 @@ impl ReadingMsg {
             | ReadingMsg::HistoryJump { .. }
             | ReadingMsg::TrailToggleCollapse { .. }
             | ReadingMsg::HistoryClear
+            | ReadingMsg::HistoryRestore
             | ReadingMsg::TrailSaved { .. }
             | ReadingMsg::TargetSelected(..) => None,
         }

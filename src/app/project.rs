@@ -864,6 +864,9 @@ impl App {
         }
 
         self.proj.gone_files.extend(state.gone);
+        // A trail cleared before this state was read is not this one's to
+        // bring back.
+        self.proj.trail_cleared = None;
         if let Some(loaded) = state.history {
             match loaded {
                 Ok(loaded) => {

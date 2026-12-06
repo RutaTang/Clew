@@ -381,10 +381,9 @@ impl PaletteCommand {
             Message::Connect(ConnectMsg::Open) => {
                 (Glyph::Remote, tr!("This connects to another computer."))
             }
-            Message::Reading(ReadingMsg::HistoryClear) => (
-                Glyph::Route,
-                tr!("This empties the reading trail, and it cannot be undone."),
-            ),
+            Message::Reading(ReadingMsg::HistoryClear) => {
+                (Glyph::Route, tr!("This empties the reading trail."))
+            }
             Message::Voice(VoiceMsg::PickModel(_)) => {
                 (Glyph::Mic, tr!("This can download a voice model."))
             }

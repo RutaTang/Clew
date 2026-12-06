@@ -4128,5 +4128,7 @@
  "Nothing Done": "完了したものはありません",
  "Search trail": "閲覧履歴を検索",
  "Clear Reading Trail": "閲覧履歴を消去",
- "This empties the reading trail, and it cannot be undone.": "閲覧履歴を空にします。元に戻すことはできません。"
+ "Clear the trail": "閲覧履歴を消去",
+ "Bring the trail back": "閲覧履歴を元に戻す",
+ "This empties the reading trail.": "閲覧履歴を空にします。"
 }

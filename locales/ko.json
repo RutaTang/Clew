@@ -4128,5 +4128,7 @@
  "Nothing Done": "완료된 항목이 없습니다",
  "Search trail": "읽은 경로 검색",
  "Clear Reading Trail": "읽은 경로 지우기",
- "This empties the reading trail, and it cannot be undone.": "읽은 경로를 비웁니다. 되돌릴 수 없습니다."
+ "Clear the trail": "읽은 경로 지우기",
+ "Bring the trail back": "읽은 경로 되돌리기",
+ "This empties the reading trail.": "읽은 경로를 비웁니다."
 }
