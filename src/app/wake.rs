@@ -1,5 +1,5 @@
-//! Waiting to be called ([`clew_voice::wake`]): with "Start listening when
-//! you say “Hey, Clew”" on, the microphone waits whenever it is not
+//! Waiting to be called ([`clew_voice::wake`]): with "Start Listening When
+//! You Say “Hey, Clew”" on, the microphone waits whenever it is not
 //! listening, and "Hey, Clew" starts listening; "Bye, Clew"
 //! ([`crate::app::spoken::stops_listening`]) — or a while with nothing said
 //! ([`IDLE`]) — has it wait again. Both are said as they are in every

@@ -814,7 +814,7 @@ impl App {
 
     /// The name of the function the caret is in when no commit has it yet:
     /// every line of it added since HEAD. Its History has nothing of its own
-    /// — the file's commits are not its — and "This function through time"
+    /// — the file's commits are not its — and "This Function Through Time"
     /// only answered that git had no history for it.
     pub(crate) fn caret_function_uncommitted(&self) -> Option<String> {
         let v = self.active_viewer()?;
@@ -1412,7 +1412,7 @@ pub(crate) fn is_unchecked(cached: &explain::Cached) -> bool {
 /// reader's language there).
 pub(crate) const UNCHECKED_MARK: &str = tr_noop!("(unchecked)");
 
-/// A summary as a short view shows it — the hover, the file banner, the
+/// A summary as a short view shows it — the hover, the
 /// outline, a list of results, callers or contents — trimmed, and marked
 /// when it was kept unchecked ([`is_unchecked`]): it must not read as
 /// current there any more than in the overlay ([`explanation_text`]). Each
@@ -1467,7 +1467,7 @@ impl App {
             ExplainMsg::Show(node) => {
                 // A note is shown on the margin's Notes: left on Calls or
                 // History, the margin opened on them and the note asked for
-                // (the file banner's click, the file's Explain) did not show.
+                // (a row of CONTAINS, the file's Explain) did not show.
                 self.show_right_panel = true;
                 self.margin_tab = MarginTab::Notes;
                 let unexplained = !self.proj.explain.cache.contains_key(&node);

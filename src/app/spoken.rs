@@ -567,10 +567,10 @@ pub(crate) fn leaves_clew_speaking(text: &str, call: bool) -> bool {
 }
 
 /// The microphone button's label while it listens.
-const STOP_LISTENING: &str = tr_noop!("Stop listening");
+const STOP_LISTENING: &str = tr_noop!("Stop Listening");
 
 /// Whether `said` is nothing but the microphone button's label while it
-/// listens — "Stop listening", in English or as the window shows it —
+/// listens — "Stop Listening", in English or as the window shows it —
 /// which is not how listening is stopped: "Bye, Clew" is.
 pub(crate) fn says_stop_listening(said: &str) -> bool {
     // Its name said after it too: "Stop listening, Clew."
@@ -1262,7 +1262,7 @@ mod tests {
     use super::*;
 
     /// "Bye, Clew" stops it, once or twice, and Clew heard as "Clue"; a
-    /// "bye" without its name, "Stop listening", or the words in something
+    /// "bye" without its name, "Stop Listening", or the words in something
     /// else said, do not.
     #[test]
     fn stopping_listening_is_said() {
@@ -1329,7 +1329,7 @@ mod tests {
         assert!(!says_stop_listening(""));
         with_lang(Lang::Zh, || {
             assert!(says_stop_listening("停止聆听。"));
-            assert!(says_stop_listening("Stop listening"));
+            assert!(says_stop_listening("Stop Listening"));
         });
     }
 
@@ -1829,7 +1829,7 @@ mod tests {
             "No.",
             "No, do not.",
             "No, thank you.",
-            "Not now",
+            "Not Now",
             "Cancel that",
             "Don't",
         ] {

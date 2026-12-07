@@ -988,7 +988,7 @@ pub enum CallsMsg {
     /// Open the call hierarchy from the right-click context menu.
     FromMenu,
     /// Open the call hierarchy of the function the margin's Calls is about
-    /// (its "Open the call hierarchy").
+    /// (its "Open the Call Hierarchy").
     OfFunction,
     /// A row of the tree, or its head, pressed: the code it names, at
     /// `line` (from 1). The tree stays as the reader lands there, where
@@ -1242,7 +1242,7 @@ pub enum ExplainMsg {
     /// Show (or generate on demand) a function's block-by-block walkthrough.
     Blocks(explain::Node),
     /// The function explained now, block by block — or, so shown, its
-    /// summary again (the View menu's "Explanation in blocks").
+    /// summary again (the View menu's "Explanation in Blocks").
     ToggleBlocks,
     /// The block walkthrough for `node` finished (or failed).
     BlocksExplained {
@@ -1470,7 +1470,7 @@ pub enum AskMsg {
     /// place — the failed turn goes, rather than a second copy of the
     /// question and its failure under it.
     AskAgain(usize),
-    /// The model's questions for "Try asking" came, for where the reader
+    /// The model's questions for "Try Asking" came, for where the reader
     /// was (`app::suggest`).
     SuggestionsCame {
         stamp: Stamp,
@@ -2238,7 +2238,7 @@ pub enum LspMsg {
     CommandAllowed(u64),
     /// Decline the project's language-server command (question number).
     CommandDismissed(u64),
-    /// The download prompt's "Use that one": run the server's own program
+    /// The download prompt's "Use That One": run the server's own program
     /// found on PATH instead (`LspConsent::on_path`).
     ConsentUsePath(u64),
     ConsentDismissed(u64),
@@ -2600,8 +2600,6 @@ pub enum WindowMsg {
     RebindResetAll,
     /// Toggle inline function summaries in the code view.
     ToggleInlineSummaries,
-    /// Toggle the file-top summary banner in the code view.
-    ToggleFileBanner,
     /// Toggle the code minimap.
     ToggleMinimap,
     /// Toggle the caret line's blame, past its end.
@@ -3175,6 +3173,8 @@ pub enum FlowMsg {
     /// A traced file changed a moment ago ([`App::sync_flow`]): the trace
     /// is made again, unless the wait `token` names was overtaken.
     Settled { stamp: Stamp, token: u64 },
+    /// What is typed in the view's search, of its places.
+    Search(String),
     /// Forget the trace.
     Clear,
 }
@@ -3192,6 +3192,7 @@ impl FlowMsg {
             | FlowMsg::AtCursor
             | FlowMsg::Expand { .. }
             | FlowMsg::Toggle { .. }
+            | FlowMsg::Search(..)
             | FlowMsg::Clear => None,
         }
     }
@@ -3635,7 +3636,6 @@ impl WindowMsg {
             | WindowMsg::RebindReset(..)
             | WindowMsg::RebindResetAll
             | WindowMsg::ToggleInlineSummaries
-            | WindowMsg::ToggleFileBanner
             | WindowMsg::ToggleMinimap
             | WindowMsg::ToggleInlineBlame
             | WindowMsg::ToggleIndentGuides

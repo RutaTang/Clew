@@ -1355,7 +1355,7 @@ impl App {
                 self.settle_status(&[tr!(
                     "No file dialog could open here. Install xdg-desktop-portal or zenity."
                 )]);
-                pick_folder(self.main_window, tr!("Open a project folder").into()).map(|picked| {
+                pick_folder(self.main_window, tr!("Open a Project Folder").into()).map(|picked| {
                     match picked {
                         Ok(v) => Message::Project(ProjectMsg::FolderPicked(v)),
                         Err(_) => Message::Window(WindowMsg::NoFileDialog),

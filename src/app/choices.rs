@@ -156,8 +156,8 @@ impl App {
         });
         // Which theme is the light one, and the dark: by their names.
         for (is_light, name, themes) in [
-            (true, tr_noop!("Light theme"), theme::light_choices()),
-            (false, tr_noop!("Dark theme"), theme::dark_choices()),
+            (true, tr_noop!("Light Theme"), theme::light_choices()),
+            (false, tr_noop!("Dark Theme"), theme::dark_choices()),
         ] {
             out.push(Setting {
                 name,
@@ -181,7 +181,7 @@ impl App {
         }
 
         out.push(switch(
-            tr_noop!("Check for updates automatically"),
+            tr_noop!("Check for Updates Automatically"),
             tr_noop!("automatic updates, update checks, automatic update checks"),
             |on| Message::Updater(UpdaterMsg::SetAuto(on)),
         ));
@@ -218,13 +218,13 @@ impl App {
             choices: vec![
                 choice(
                     tr_noop!("Embeddings"),
-                    tr_noop!("On this computer"),
+                    tr_noop!("On This Computer"),
                     &[tr_noop!("this computer, local, locally, here")],
                     Message::Settings(SettingsMsg::EmbedHere(true)),
                 ),
                 choice(
                     tr_noop!("Embeddings"),
-                    tr_noop!("A service"),
+                    tr_noop!("A Service"),
                     &[tr_noop!("service, API, online, the cloud")],
                     Message::Settings(SettingsMsg::EmbedHere(false)),
                 ),
@@ -233,14 +233,14 @@ impl App {
 
         // How voice listens.
         out.push(Setting {
-            name: tr_noop!("Voice model"),
+            name: tr_noop!("Voice Model"),
             aliases: tr_noop!("listening model, speech recognition model, whisper model"),
             unnamed: true,
             choices: clew_voice::models::MODELS
                 .iter()
                 .map(|m| {
                     choice(
-                        tr_noop!("Voice model"),
+                        tr_noop!("Voice Model"),
                         m.name,
                         &[],
                         Message::Voice(VoiceMsg::PickModel(m.id)),
@@ -250,14 +250,14 @@ impl App {
         });
         if !self.voice.prefs.model().english_only {
             out.push(Setting {
-                name: tr_noop!("Voice language"),
+                name: tr_noop!("Voice Language"),
                 aliases: tr_noop!("spoken language, listening language, dictation language"),
                 unnamed: false,
                 choices: crate::app::voice::LANGUAGES
                     .iter()
                     .map(|(code, name)| {
                         choice(
-                            tr_noop!("Voice language"),
+                            tr_noop!("Voice Language"),
                             name,
                             &[],
                             Message::Voice(VoiceMsg::SetLanguage(*code)),
@@ -267,29 +267,29 @@ impl App {
             });
         }
         out.push(switch(
-            tr_noop!("Run spoken commands"),
+            tr_noop!("Run Spoken Commands"),
             tr_noop!("spoken commands, voice commands"),
             |on| Message::Voice(VoiceMsg::SetRunCommands(on)),
         ));
         out.push(switch(
-            tr_noop!("Send spoken questions to Ask right away"),
+            tr_noop!("Send Spoken Questions to Ask Right Away"),
             tr_noop!("send questions right away, send spoken questions"),
             |on| Message::Voice(VoiceMsg::SetSendQuestions(on)),
         ));
         out.push(switch(
-            tr_noop!("Talk over Clew while it speaks"),
+            tr_noop!("Talk Over Clew While It Speaks"),
             tr_noop!("talk over Clew, interrupt Clew, barge in"),
             |on| Message::Voice(VoiceMsg::SetTalkOver(on)),
         ));
         out.push(switch(
-            tr_noop!("Start listening when you say “Hey, Clew”"),
+            tr_noop!("Start Listening When You Say “Hey, Clew”"),
             tr_noop!("hey Clew, bye Clew, wake word, wake phrase, listen when called"),
             |on| Message::Voice(VoiceMsg::SetWake(on)),
         ));
 
         // How Clew speaks.
         out.push(Setting {
-            name: tr_noop!("Read answers aloud"),
+            name: tr_noop!("Read Answers Aloud"),
             aliases: tr_noop!("speak answers, read aloud, text to speech"),
             unnamed: false,
             choices: crate::app::voice::ReadAloud::ALL
@@ -304,10 +304,10 @@ impl App {
                         ReadAloud::Always => ON,
                     };
                     Choice {
-                        title: format!("Read answers aloud: {name}"),
+                        title: format!("Read Answers Aloud: {name}"),
                         shown: format!(
                             "{}: {}",
-                            tr!("Read answers aloud"),
+                            tr!("Read Answers Aloud"),
                             crate::i18n::lookup(name)
                         ),
                         names: vec![name.to_string(), words.to_string()],
@@ -387,8 +387,8 @@ pub(crate) fn voice_called(lang: crate::i18n::Lang, name: &str) -> String {
     let number: String = chars.collect();
     let template = match kind {
         _ if number.is_empty() || !number.chars().all(|c| c.is_ascii_digit()) => None,
-        Some('F') => Some(tr_noop!("Female voice {n}")),
-        Some('M') => Some(tr_noop!("Male voice {n}")),
+        Some('F') => Some(tr_noop!("Female Voice {n}")),
+        Some('M') => Some(tr_noop!("Male Voice {n}")),
         _ => None,
     };
     match template {
@@ -966,20 +966,20 @@ mod tests {
         assert_eq!(heard(&s, "dark mode").as_deref(), Some("Theme: Dark"));
         assert_eq!(
             heard(&s, "use one dark").as_deref(),
-            Some("Dark theme: One Dark")
+            Some("Dark Theme: One Dark")
         );
         assert_eq!(
             heard(&s, "turn off read answers aloud").as_deref(),
-            Some("Read answers aloud: Never")
+            Some("Read Answers Aloud: Never")
         );
         assert_eq!(
             heard(&s, "turn read answers aloud on").as_deref(),
-            Some("Read answers aloud: Always")
+            Some("Read Answers Aloud: Always")
         );
         assert_eq!(heard(&s, "use OpenAI").as_deref(), Some("Provider: OpenAI"));
         assert_eq!(
             heard(&s, "set the voice language to french").as_deref(),
-            Some("Voice language: French")
+            Some("Voice Language: French")
         );
         assert_eq!(
             heard(&s, "set the speed to 1.25").as_deref(),

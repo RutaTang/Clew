@@ -607,7 +607,7 @@ impl App {
 
     /// What `said` says to a question waiting ([`App::question_pending`])
     /// that nothing within reach took — the name of something it offers
-    /// ([`App::answer_named`]: "Trust and connect", "Always reject"),
+    /// ([`App::answer_named`]: "Trust and Connect", "Always reject"),
     /// or anything that opens with a yes or a no ("yes", "allow it", "okay,
     /// why that file?", "don't run it") — wherever that question is:
     /// covered, not yet ready to answer, in an Ask put away, a page further
@@ -939,15 +939,15 @@ mod tests {
     fn a_button_is_pressed_by_its_name() {
         let targets = [
             target("Download (120 MB)", Message::Noop),
-            target("Not now", Message::Tick),
-            target("Use that one", Message::QuestionWake),
+            target("Not Now", Message::Tick),
+            target("Use That One", Message::QuestionWake),
         ];
         let pressed = |said: &str| named(said, &targets).map(|t| t.title);
-        assert_eq!(pressed("not now").as_deref(), Some("Not now"));
-        assert_eq!(pressed("Click on Not Now.").as_deref(), Some("Not now"));
+        assert_eq!(pressed("not now").as_deref(), Some("Not Now"));
+        assert_eq!(pressed("Click on Not Now.").as_deref(), Some("Not Now"));
         assert_eq!(
             pressed("press the use that one button").as_deref(),
-            Some("Use that one")
+            Some("Use That One")
         );
         assert_eq!(pressed("download").as_deref(), Some("Download (120 MB)"));
         assert_eq!(pressed("why is it downloading"), None);

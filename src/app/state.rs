@@ -1099,7 +1099,7 @@ pub enum LlmField {
 
 impl FailureNotice {
     /// Whether trying again asks first — Explain All's cost, a key, a fake
-    /// run's inputs to look at — and is said so ("Try again…"). Pressed,
+    /// run's inputs to look at — and is said so ("Try Again…"). Pressed,
     /// it leaves the failure standing until the work is started again:
     /// put away there, it was gone with nothing tried.
     pub fn asks_first(&self) -> bool {
@@ -1448,14 +1448,14 @@ impl SettingsPage {
         match self {
             SettingsPage::Appearance => tr_noop!("Appearance"),
             SettingsPage::Updates => tr_noop!("Updates"),
-            SettingsPage::LanguageModel => tr_noop!("Language model"),
+            SettingsPage::LanguageModel => tr_noop!("Language Model"),
             SettingsPage::Embeddings => tr_noop!("Embeddings"),
             SettingsPage::Voice => tr_noop!("Voice"),
             SettingsPage::Integrations => tr_noop!("Integrations"),
             SettingsPage::Plugins => tr_noop!("Plugins"),
-            SettingsPage::Languages => tr_noop!("Language servers"),
-            SettingsPage::Shortcuts => tr_noop!("Keyboard shortcuts"),
-            SettingsPage::Usage => tr_noop!("Usage and cost"),
+            SettingsPage::Languages => tr_noop!("Language Servers"),
+            SettingsPage::Shortcuts => tr_noop!("Keyboard Shortcuts"),
+            SettingsPage::Usage => tr_noop!("Usage and Cost"),
         }
     }
 }
@@ -1731,7 +1731,7 @@ pub struct App {
     /// Persisted Imports/Importers direction preference across focus changes.
     pub import_dir: imports::Dir,
     /// The way the Call hierarchy reads, kept from one function to the
-    /// next: every new tree opened on "Called by", whichever the reader had
+    /// next: every new tree opened on "Called By", whichever the reader had
     /// been reading.
     pub call_dir: callgraph::Direction,
     /// Writes the reading trail off the UI thread, one write at a time (see
@@ -1743,7 +1743,7 @@ pub struct App {
     /// target, which is how an in-app Connect switches between local and remote.
     pub connection: connect::ConnTarget,
     /// The local project this window had open when it switched to a remote
-    /// host: "Disconnect and read local code" opens it again. Going remote
+    /// host: "Disconnect and Read Local Code" opens it again. Going remote
     /// closes it, and a connect that failed left the window empty, the
     /// project it was reading a folder pick away.
     pub left_local: Option<std::path::PathBuf>,
@@ -1939,8 +1939,6 @@ pub struct App {
     pub keymap_notice: Option<String>,
     /// Show each function's one-line summary inline past its signature.
     pub show_inline_summaries: bool,
-    /// Show a one-line "what is this file" banner at the top of the code view.
-    pub show_file_banner: bool,
     /// Show LSP inlay hints (inferred types, parameter names) inline.
     pub show_inlay_hints: bool,
     /// Show the code minimap on the right edge of the editor.
@@ -1949,7 +1947,7 @@ pub struct App {
     /// blame"). Off as the design has it: when a function last changed is
     /// the margin's note, and History's.
     pub show_inline_blame: bool,
-    /// Lines down the code's indentation (the View menu's "Indent guides").
+    /// Lines down the code's indentation (the View menu's "Indent Guides").
     /// Off as the design has it.
     pub show_indent_guides: bool,
     /// Code info (the peek: a word's docs, type, diagnostic) shows when the
@@ -1964,7 +1962,7 @@ pub struct App {
     /// Off, the status bar says the explanations are out of date, and
     /// refreshing them asks first, with what it would cost.
     pub keep_explanations_fresh: bool,
-    /// Whether Ask's "Try asking" questions are written by the model for
+    /// Whether Ask's "Try Asking" questions are written by the model for
     /// where the reader is (one small call a place), or templates.
     pub suggest_questions: bool,
     /// The LLM settings modal: whether it's open and its draft fields (see
@@ -2952,6 +2950,8 @@ pub struct ProjectSession {
     /// The wait after a change to a traced file, before the trace is made
     /// again ([`FlowMsg::Settled`]): its token.
     pub flow_settle: Option<u64>,
+    /// What is typed in the Value Flow view's search, of its places.
+    pub flow_query: String,
     // -- Generated understanding -------------------------------------------------
     /// The Explain feature's state — the explanation cache and the open
     /// explanation overlay (see [`ExplainState`]).
@@ -3083,7 +3083,7 @@ pub struct ProjectSession {
     /// out in the view, the config was read on every redraw, and compared
     /// with words in the language spoken then.
     pub ask_notice_embeddings: bool,
-    /// The model's questions for "Try asking", by where they were written
+    /// The model's questions for "Try Asking", by where they were written
     /// for (`app::suggest`): a reply for a place the reader has left is
     /// kept for it, not put in place of the questions for where they are.
     pub suggestions: std::collections::HashMap<crate::app::suggest::SuggestKey, Vec<String>>,
@@ -3402,6 +3402,7 @@ impl Default for ProjectSession {
             flow_pending: None,
             flow_next: None,
             flow_settle: None,
+            flow_query: String::new(),
             explain: Default::default(),
             overview: Default::default(),
             stats: Default::default(),

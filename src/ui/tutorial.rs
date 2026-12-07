@@ -361,14 +361,14 @@ pub(crate) fn tutorial_overlay(app: &App) -> Element<'_, Message> {
             next_label,
             Message::Tutorial(TutorialMsg::Step(1)),
         ));
-    // "Skip tour" is the subtle exit, kept left and muted. Small horizontal
+    // "Skip Tour" is the subtle exit, kept left and muted. Small horizontal
     // padding so its text lines up with the title/body above it, rather than
     // sitting indented by a wider button's internal padding.
-    let skip = button(text(tr!("Skip tour")).size(ts::BODY).color(theme::dim()))
+    let skip = button(text(tr!("Skip Tour")).size(ts::BODY).color(theme::dim()))
         .style(theme::toolbar_button)
         .padding([4, 6])
         .on_press(super::heard::said(
-            tr!("Skip tour"),
+            tr!("Skip Tour"),
             Message::Tutorial(TutorialMsg::Exit),
         ));
 
@@ -574,8 +574,8 @@ pub(crate) fn tour_prep_sheet<'a>(
             .color(theme::fg()),
         space().width(Fill),
         super::chrome::close_button_saying(
-            super::heard::said(tr!("Not now"), Message::Tutorial(TutorialMsg::PrepClose)),
-            tr!("Not now"),
+            super::heard::said(tr!("Not Now"), Message::Tutorial(TutorialMsg::PrepClose)),
+            tr!("Not Now"),
         ),
     ]
     .align_y(iced::Center);
@@ -676,7 +676,7 @@ pub(crate) fn tour_prep_sheet<'a>(
     };
     // A step's button: quiet, lit step or not — the sheet's primary is
     // Start the tour at its foot, and the step to do is lit by its number.
-    // The lit one filled read as a second primary, and "Add an API key…"
+    // The lit one filled read as a second primary, and "Add an API Key…"
     // looked one way here and another on the project's sheet.
     let action = |label: &'a str, msg: Message| -> Element<'a, Message> {
         button(text(label).size(ts::BODY))
@@ -722,7 +722,7 @@ pub(crate) fn tour_prep_sheet<'a>(
         step(
             1,
             Need::Model,
-            tr!("A language model"),
+            tr!("A Language Model"),
             checking,
             model,
             if app.llm_available && !model_ok {
@@ -731,7 +731,7 @@ pub(crate) fn tour_prep_sheet<'a>(
                 vec![
                     super::toolbar::tip_at(
                         super::form::ai_action(
-                            tr!("Test connection"),
+                            tr!("Test Connection"),
                             (!matches!(tested, ConnectionTest::Testing(_)))
                                 .then_some(Message::Settings(SettingsMsg::TestSavedConnection)),
                         ),
@@ -752,7 +752,7 @@ pub(crate) fn tour_prep_sheet<'a>(
                 ]
             } else {
                 vec![action(
-                    tr!("Add an API key…"),
+                    tr!("Add an API Key…"),
                     Message::Tutorial(TutorialMsg::SetUp(crate::SettingsPage::LanguageModel)),
                 )]
             },
@@ -760,7 +760,7 @@ pub(crate) fn tour_prep_sheet<'a>(
         step(
             2,
             Need::Embeddings,
-            tr!("Semantic search"),
+            tr!("Semantic Search"),
             embeddings,
             None,
             vec![
@@ -783,15 +783,15 @@ pub(crate) fn tour_prep_sheet<'a>(
             Need::Server,
             tr!("Tea Shop"),
             // What it is, where two sentences over the steps said so.
-            Some(tr!("Sample project")),
+            Some(tr!("Sample Project")),
             shop,
             if matches!(sample, Some(Err(_))) {
                 vec![
-                    button(text(tr!("Try again")).size(ts::BODY))
+                    button(text(tr!("Try Again")).size(ts::BODY))
                         .style(theme::toolbar_button)
                         .padding([4, 12])
                         .on_press(super::heard::said(
-                            tr!("Try again"),
+                            tr!("Try Again"),
                             Message::Tutorial(TutorialMsg::RetrySample),
                         ))
                         .into(),
@@ -807,7 +807,7 @@ pub(crate) fn tour_prep_sheet<'a>(
     // The tour explains Tea Shop with the model: marked as what spends AI
     // calls, as every such control is.
     let start = button(super::toolbar::ai_words(
-        tr!("Start the tour"),
+        tr!("Start the Tour"),
         ts::BASE,
         theme::on_accent(),
     ))
@@ -815,14 +815,14 @@ pub(crate) fn tour_prep_sheet<'a>(
     .padding([6, 16])
     .on_press_maybe(
         ready
-            .then(|| super::heard::said(tr!("Start the tour"), Message::Tutorial(TutorialMsg::Go))),
+            .then(|| super::heard::said(tr!("Start the Tour"), Message::Tutorial(TutorialMsg::Go))),
     );
     let start: Element<'_, Message> = start.into();
-    let not_now = button(text(tr!("Not now")).size(ts::BASE))
+    let not_now = button(text(tr!("Not Now")).size(ts::BASE))
         .style(theme::toolbar_button)
         .padding([6, 16])
         .on_press(super::heard::said(
-            tr!("Not now"),
+            tr!("Not Now"),
             Message::Tutorial(TutorialMsg::PrepClose),
         ));
 

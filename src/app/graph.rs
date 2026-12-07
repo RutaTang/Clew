@@ -2597,7 +2597,7 @@ impl App {
             // one is started. "Open a file" was said with one open.
             let open = self.proj.panes.iter().flatten().next().is_some();
             self.status = if open {
-                tr!("No language server is running. Start one in Settings → Language servers, then open the Call Graph again.")
+                tr!("No language server is running. Start one in Settings → Language Servers, then open the Call Graph again.")
             } else {
                 tr!("No language server is ready. Open a file to start one, then open the Call Graph again.")
             }

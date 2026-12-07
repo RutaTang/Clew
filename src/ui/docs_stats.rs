@@ -273,7 +273,7 @@ pub(crate) fn docs_tab(app: &App) -> Element<'_, Message> {
     // all. A Rebuild stood beside the search: the index is built again by
     // itself when the project's files change (`App::sync_read_pages`).
     let filter = super::sidebar::search_box(
-        tr!("Search docs"),
+        tr!("Search Docs"),
         &app.proj.docs.filter,
         None,
         |v| Message::Docs(DocsMsg::FilterChanged(v)),
@@ -534,11 +534,11 @@ pub(crate) fn docs_page<'a>(page: &'a crate::DocPage) -> Element<'a, Message> {
             .color(theme::dim())
             .wrapping(Wrapping::None),
         space().width(Fill),
-        button(text(tr!("View source")).size(ts::BODY))
+        button(text(tr!("View Source")).size(ts::BODY))
             .style(theme::toolbar_button)
             .padding([3, 12])
             .on_press(super::heard::said(
-                tr!("View source"),
+                tr!("View Source"),
                 Message::Editor(EditorMsg::OpenRel {
                     rel: page.rel.clone(),
                     line: top_line,
@@ -722,9 +722,9 @@ const REGEN_MENU_W: f32 = 248.0;
 fn regen_control(app: &App, generated: bool, generating: bool) -> Element<'_, Message> {
     let open = app.proj.overview.regen.open && !generating;
     let name = if generated {
-        tr!("Regenerate overview")
+        tr!("Regenerate Overview")
     } else {
-        tr!("Generate overview")
+        tr!("Generate Overview")
     };
     let icon = super::toolbar::busy_action_tip(
         Glyph::Refresh,
@@ -885,7 +885,7 @@ pub(crate) fn page_failed<'a>(why: String) -> Element<'a, Message> {
 
 /// Where the why was read: its documents, each opening where it is.
 fn sources_line(paths: &[String]) -> Element<'_, Message> {
-    let mut line = row![text(tr!("Based on")).size(ts::SMALL).color(theme::dim())]
+    let mut line = row![text(tr!("Based On")).size(ts::SMALL).color(theme::dim())]
         .spacing(4)
         .align_y(iced::Center);
     for (k, path) in paths.iter().enumerate() {
@@ -910,7 +910,7 @@ fn sources_line(paths: &[String]) -> Element<'_, Message> {
 }
 
 /// The main flow: the names it passes through in order, after a quiet
-/// "Main Flow" as the why's documents are after "Based on"; each name the
+/// "Main Flow" as the why's documents are after "Based On"; each name the
 /// symbol index finds defined in one place opens it there, the rest said
 /// muted. A grey box of names with nothing to say what they were, none of
 /// them going anywhere, read as a stray line of code.

@@ -646,7 +646,7 @@ impl App {
                     },
                     ApprovalOption {
                         id: "always".into(),
-                        label: tr!("Always allow {tool}", tool = target.tool.name),
+                        label: tr!("Always Allow {tool}", tool = target.tool.name),
                         allows: true,
                         always: true,
                     },

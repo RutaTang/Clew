@@ -735,17 +735,17 @@ pub(crate) fn join_args(args: &[String]) -> String {
 
 /// What Browse… looks for on `field`'s behalf — a folder or a file — and
 /// the dialog's title; `None` for a field no file names (a version, flags).
-/// Every one was a file picker titled "Choose an SSH private key", and a
+/// Every one was a file picker titled "Choose an SSH Private Key", and a
 /// JDK's home folder could not be picked at all.
 pub(crate) fn browse_for(field: LangField) -> Option<(bool, &'static str)> {
     Some(match field {
-        LangField::PythonPath => (false, tr!("Choose a Python interpreter")),
+        LangField::PythonPath => (false, tr!("Choose a Python Interpreter")),
         LangField::CDatabase => (true, tr!("Choose the folder with compile_commands.json")),
         LangField::TypeScriptPath => (false, tr!("Choose tsserver.js")),
-        LangField::ZigPath => (false, tr!("Choose the zig program")),
-        LangField::JavaHome => (true, tr!("Choose a JDK's home folder")),
-        LangField::CSharpSolution => (false, tr!("Choose a .sln or .slnx file")),
-        LangField::ServerCommand => (false, tr!("Choose a language server program")),
+        LangField::ZigPath => (false, tr!("Choose the zig Program")),
+        LangField::JavaHome => (true, tr!("Choose a JDK's Home Folder")),
+        LangField::CSharpSolution => (false, tr!("Choose a .sln or .slnx File")),
+        LangField::ServerCommand => (false, tr!("Choose a Language Server Program")),
         LangField::RustTarget
         | LangField::GoTag
         | LangField::CFlags

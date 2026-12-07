@@ -197,7 +197,7 @@ pub(crate) struct Failure {
     pub(crate) host_key: Option<Box<crate::connect::ScannedHostKey>>,
     /// For a CHANGED host key whose key on record is one trusted in clew (it
     /// is in clew's own known_hosts): the name to hand
-    /// `connect::forget_host_key`, the Connect modal's "Forget the old key"
+    /// `connect::forget_host_key`, the Connect modal's "Forget the Old Key"
     /// action (`ServerMsg::HostKeyChanged`). `None` for a key on record in
     /// the user's own files — clew never edits those.
     pub(crate) forget_host: Option<String>,

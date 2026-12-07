@@ -771,7 +771,7 @@ impl App {
         // Explain All's sheet sets up only the explaining it asks about: the
         // servers left for later stay so.
         // Nor are the servers asked for where their tick is off: Apply for
-        // the explaining alone undid "Open without setup", and every server
+        // the explaining alone undid "Open Without Setup", and every server
         // left for later asked as its next file opened.
         let mut tasks = Vec::new();
         if setup.mode != SetupMode::Explain && setup.servers {

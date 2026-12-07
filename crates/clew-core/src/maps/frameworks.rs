@@ -69,7 +69,7 @@ const SPRING_BEANS: &[&str] = &[
 fn injection(corpus: &Corpus) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "di",
-        "Dependency injection",
+        "Dependency Injection",
         "each component the container creates, with an arrow to each dependency it is given (labelled with how), from an interface to its implementation, and from a configuration to the beans it provides",
     );
     // .NET: what each service type resolves to.
@@ -419,7 +419,7 @@ fn orm(corpus: &Corpus) -> Option<ProjectMap> {
     let mut orm = Orm {
         map: MapBuilder::new(
             "orm",
-            "Entity relations",
+            "Entity Relations",
             "each model or entity the ORM maps, with an arrow to each one it relates to, labelled with the field and how (one-to-many, belongs to, …)",
         ),
     };
@@ -817,7 +817,7 @@ fn typeorm(orm: &mut Orm, source: &Source) {
 fn wordpress(corpus: &Corpus) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "wp.hooks",
-        "WordPress hooks",
+        "WordPress Hooks",
         "each action and filter, with an arrow to it from each file that fires it (do_action, apply_filters) and from it to each callback hooked on it (add_action, add_filter)",
     );
     for source in corpus.in_langs(&[Lang::Php]) {

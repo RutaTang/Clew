@@ -40,7 +40,7 @@ pub(crate) fn bp_condition_modal<'a>(
     prompt_modal(Prompt {
         question: None,
         title: tr!(
-            "Break at {location} when…",
+            "Break at {location} When…",
             location = format!("{}:{}", rel_of(app, path), line)
         ),
         placeholder: tr!("e.g. i == 3"),
@@ -51,7 +51,7 @@ pub(crate) fn bp_condition_modal<'a>(
         // With no condition, what it does: "Set" silently made a plain
         // breakpoint of an empty condition.
         submit_label: if draft.trim().is_empty() {
-            tr!("Set without condition")
+            tr!("Set Without Condition")
         } else {
             tr!("Set")
         },
@@ -66,7 +66,7 @@ pub(crate) fn bp_condition_modal<'a>(
             .is_some_and(|m| m.contains_key(line))
             .then(|| {
                 (
-                    tr!("Remove breakpoint"),
+                    tr!("Remove Breakpoint"),
                     Message::Debug(DebugMsg::BpConditionRemove),
                 )
             }),
@@ -211,11 +211,11 @@ pub(crate) fn why_modal<'a>(app: &'a App, bw: &'a crate::BlameWhy) -> Element<'a
                 // there, as every such failure has.
                 .extend(bw.failed.then(|| {
                     Element::from(
-                        button(text(tr!("Try again")).size(ts::BODY))
+                        button(text(tr!("Try Again")).size(ts::BODY))
                             .style(theme::toolbar_button)
                             .padding([4, 12])
                             .on_press(super::heard::said(
-                                tr!("Try again"),
+                                tr!("Try Again"),
                                 Message::TimeTravel(TimeTravelMsg::BlameWhyAgain),
                             )),
                     )
@@ -262,11 +262,11 @@ pub(crate) fn insight_modal<'a>(app: &'a App, insight: &'a crate::Insight) -> El
     let mut buttons = row![space().width(Fill)].spacing(8);
     if insight.defined.is_some() {
         buttons = buttons.push(
-            button(text(tr!("Open definition")).size(ts::BODY))
+            button(text(tr!("Open Definition")).size(ts::BODY))
                 .style(theme::toolbar_button)
                 .padding([4, 12])
                 .on_press(super::heard::said(
-                    tr!("Open definition"),
+                    tr!("Open Definition"),
                     Message::Hover(HoverMsg::InsightOpenDefinition),
                 )),
         );
@@ -315,12 +315,12 @@ pub(crate) fn insight_modal<'a>(app: &'a App, insight: &'a crate::Insight) -> El
 
 pub(crate) fn finder_modal(app: &App) -> Element<'_, Message> {
     let placeholder = match app.proj.finder.mode {
-        _ if app.proj.finder.bar => tr!("Run a command or open a file"),
+        _ if app.proj.finder.bar => tr!("Run a Command or Open a File"),
         // A question typed here is offered to Ask: said, as the rest is.
         FinderMode::Files => {
             tr!("Open a file, ask a question, or type > for a command, :123 for a line")
         }
-        FinderMode::Symbols => tr!("Go to a symbol"),
+        FinderMode::Symbols => tr!("Go to a Symbol"),
     };
     let glyph = match app.proj.finder.mode {
         FinderMode::Symbols if !app.proj.finder.is_commands() => Glyph::Cube,
@@ -370,8 +370,8 @@ pub(crate) fn finder_modal(app: &App) -> Element<'_, Message> {
         // Past the end: where Enter goes, the last line, said as such.
         let last = app.active_viewer().map(|v| v.lines.len().max(1));
         let said = match last {
-            Some(last) if n > last => tr!("Go to line {n} (the last line)", n = last),
-            _ => tr!("Go to line {n}", n = n),
+            Some(last) if n > last => tr!("Go to Line {n} (The Last Line)", n = last),
+            _ => tr!("Go to Line {n}", n = n),
         };
         // In the results' size, with the Enter the bar's rows show.
         rows.push(
@@ -388,7 +388,7 @@ pub(crate) fn finder_modal(app: &App) -> Element<'_, Message> {
         // files (Enter took the first of them).
         rows.push(
             container(
-                text(tr!("Type a line number"))
+                text(tr!("Type a Line Number"))
                     .size(ts::READING)
                     .color(theme::dim()),
             )
@@ -416,9 +416,9 @@ pub(crate) fn finder_modal(app: &App) -> Element<'_, Message> {
             super::meter::working_line((ts::READING * 1.3).ceil())
         } else {
             let hint = if app.proj.finder.is_commands() {
-                tr!("No matching command")
+                tr!("No Matching Command")
             } else {
-                tr!("No matches")
+                tr!("No Matches")
             };
             text(hint).size(ts::READING).color(theme::dim()).into()
         };

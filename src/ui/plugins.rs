@@ -164,7 +164,7 @@ pub(crate) fn plugin_page<'a>(
     let again = page.again.clone().map(|again| {
         super::toolbar::busy_action(
             crate::glyph::Glyph::Refresh,
-            tr!("Run again"),
+            tr!("Run Again"),
             (!running).then_some(Message::Plugin(PluginMsg::RunAgain(again))),
             its_own,
         )
@@ -333,7 +333,7 @@ pub(crate) fn plugin_page<'a>(
     let body: Element<'_, Message> = if page.view.blocks.is_empty() {
         on_page_edge(super::sidebar::empty_state(
             crate::glyph::Glyph::Plug,
-            tr!("The Plugin Had Nothing To Show"),
+            tr!("The Plugin Had Nothing to Show"),
             "",
             None,
         ))
@@ -490,11 +490,11 @@ pub(crate) fn plugin_install_modal(
     let section = |heading: String| text(heading).size(ts::SMALL).color(theme::dim());
     // An update's answers say so, as its title does.
     let (decline, accept) = match pending.previous {
-        Some(_) if again => (tr!("Don't install"), tr!("Install again")),
-        Some(_) if older || renamed.is_some() => (tr!("Don't replace"), tr!("Replace")),
-        Some(_) => (tr!("Don't update"), tr!("Update")),
-        None if pending.unreadable.is_some() => (tr!("Don't replace"), tr!("Replace")),
-        None => (tr!("Don't install"), tr!("Install")),
+        Some(_) if again => (tr!("Don't Install"), tr!("Install Again")),
+        Some(_) if older || renamed.is_some() => (tr!("Don't Replace"), tr!("Replace")),
+        Some(_) => (tr!("Don't Update"), tr!("Update")),
+        None if pending.unreadable.is_some() => (tr!("Don't Replace"), tr!("Replace")),
+        None => (tr!("Don't Install"), tr!("Install")),
     };
     let panel = container(
         column![
@@ -518,7 +518,7 @@ pub(crate) fn plugin_install_modal(
                 }),
         )
         .push(
-            column![section(tr!("What it adds").to_string())]
+            column![section(tr!("What It Adds").to_string())]
                 .extend(adds.into_iter().map(|a| {
                     text(format!("• {a}"))
                         .size(ts::BASE)
@@ -528,7 +528,7 @@ pub(crate) fn plugin_install_modal(
                 .spacing(4),
         )
         .push(
-            column![section(tr!("What it may do").to_string())]
+            column![section(tr!("What It May Do").to_string())]
                 .extend(can)
                 .spacing(4),
         )
@@ -830,8 +830,8 @@ fn installed_row<'a>(app: &'a App, plugin: &'a Installed) -> Element<'a, Message
             .align_y(iced::Center);
         if log.len() > LOG_LINES {
             let toggle = match open {
-                true => tr!("Show less"),
-                false => tr!("Show all"),
+                true => tr!("Show Less"),
+                false => tr!("Show All"),
             };
             actions = actions.push(form::action_to(
                 toggle,
@@ -842,13 +842,13 @@ fn installed_row<'a>(app: &'a App, plugin: &'a Installed) -> Element<'a, Message
         // Its log to give whoever fixes it, whenever there is one: a plugin
         // that ran and answered wrongly had no way to pass it on.
         actions = actions.push(form::action_to(
-            tr!("Copy log"),
+            tr!("Copy Log"),
             &name,
             Some(Message::Plugin(PluginMsg::CopyLog(id.clone()))),
         ));
         if failing && plugin.has_source {
             actions = actions.push(form::action_to(
-                tr!("Ask to fix it"),
+                tr!("Ask to Fix It"),
                 &name,
                 Some(Message::Plugin(PluginMsg::AskToFix(id.clone()))),
             ));
@@ -940,7 +940,7 @@ fn building_group(app: &App) -> Element<'_, Message> {
                 missing.rustup && matches!(missing.why, clew_plugin::toolchain::Why::NoDefault(_));
             let (action, about) = match &missing.setup {
                 Some(Setup::AddTarget { .. }) => (
-                    Some(tr!("Add the WebAssembly target")),
+                    Some(tr!("Add the WebAssembly Target")),
                     tr!(
                         "Runs “rustup target add wasm32-wasip2”, which adds about 100 MB to your Rust."
                     ),
@@ -973,7 +973,7 @@ fn building_group(app: &App) -> Element<'_, Message> {
             // is: while it looks, the row says "Checking…" in its place.
             let check = super::toolbar::icon_action(
                 crate::glyph::Glyph::Refresh,
-                tr!("Check again"),
+                tr!("Check Again"),
                 Some(Message::Plugin(PluginMsg::CheckToolchain)),
             );
             let control: Element<'_, Message> = match action {
@@ -1060,17 +1060,17 @@ fn building_group(app: &App) -> Element<'_, Message> {
             _ => tr!("It doesn't work. Removing it frees about 700 MB."),
         };
         rows.push(form::item(
-            tr!("Clew's own Rust"),
+            tr!("Clew's Own Rust"),
             Some(said.into()),
             form::action_to(
                 tr!("Remove"),
-                tr!("Clew's own Rust"),
+                tr!("Clew's Own Rust"),
                 Some(Message::Plugin(PluginMsg::AskRemoveOwnRust)),
             ),
         ));
     }
     form::group(
-        tr!("Building plugins"),
+        tr!("Building Plugins"),
         Some(tr!("Agents write plugins in Rust, and Clew builds them on this computer. Installed plugins run without Rust.").into()),
         None,
         rows,
@@ -1082,7 +1082,7 @@ pub(crate) fn plugins_settings(app: &App) -> Element<'_, Message> {
     // Installing changes the list: not while it cannot be read (the note
     // below says why), where it failed with the same reason again.
     let install = form::action(
-        tr!("Install from a file…"),
+        tr!("Install from a File…"),
         app.plugins
             .list_error
             .is_none()

@@ -21,7 +21,7 @@ impl Direction {
         match self {
             // As the margin says them: "Callers / Callees" here beside
             // "Called by / Calls" there named one thing two ways.
-            Direction::Incoming => tr!("Called by"),
+            Direction::Incoming => tr!("Called By"),
             Direction::Outgoing => tr!("Calls"),
         }
     }
@@ -100,7 +100,7 @@ pub struct CallTree {
     pub root_name: String,
     /// A file this tree references changed on disk — the tree may be out of date.
     pub stale: bool,
-    /// "Expand all": newly fetched children are auto-expanded recursively (up to
+    /// "Expand All": newly fetched children are auto-expanded recursively (up to
     /// the project boundary / a node cap).
     pub full: bool,
     /// The rows that were open in the tree this one was traced again from
@@ -110,7 +110,7 @@ pub struct CallTree {
     roots: Vec<usize>,
 }
 
-/// Cap on tree size so "Expand all" on a hub symbol can't fan out unboundedly.
+/// Cap on tree size so "Expand All" on a hub symbol can't fan out unboundedly.
 pub const MAX_NODES: usize = 800;
 
 impl CallTree {
@@ -276,7 +276,7 @@ impl CallTree {
     }
 
     /// All currently-visible nodes that still need their children fetched — the
-    /// frontier "Expand all" kicks off from.
+    /// frontier "Expand All" kicks off from.
     pub fn unfetched_frontier(&self) -> Vec<usize> {
         self.visible()
             .into_iter()
@@ -321,7 +321,7 @@ impl CallTree {
         }
     }
 
-    /// Every row that has rows under it, open: "Expand all" asked only
+    /// Every row that has rows under it, open: "Expand All" asked only
     /// about the rows not yet asked, and one the reader had folded stayed
     /// folded.
     pub fn open_all(&mut self) {
@@ -440,7 +440,7 @@ mod tests {
 
     /// A tree traced again from the same function knows the rows that were
     /// open in the one before it — by what each is, not by its id — and
-    /// "Expand all" has something to do only while a row on screen can
+    /// "Expand All" has something to do only while a row on screen can
     /// still be opened.
     #[test]
     fn a_tree_traced_again_knows_the_rows_that_were_open() {

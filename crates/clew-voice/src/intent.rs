@@ -940,7 +940,10 @@ mod tests {
         assert_eq!(command("explain all of this", &["Explain All"]), None);
         assert_eq!(command("explain all", &["Explain All"]), Some(0));
         assert_eq!(
-            command("summary of this file", &["View: Hide File Summary"]),
+            command(
+                "summaries of this outline",
+                &["View: Hide Outline Summaries"]
+            ),
             None
         );
         for utterance in [

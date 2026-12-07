@@ -309,7 +309,7 @@ fn the_list_is_searched_and_headed_as_the_import_graphs_is() {
         ] {
             assert!(sim.find(shown).is_ok(), "the list does not say {shown:?}");
         }
-        assert!(sim.find("Find in the graph").is_ok(), "no search");
+        assert!(sim.find("Find in the Graph").is_ok(), "no search");
     }
     let found = |app: &mut App, query: &str| -> Vec<String> {
         let _ = app.update(Message::Graph(GraphMsg::Search(query.to_string())));
@@ -575,13 +575,13 @@ fn the_type_graph_asks_for_its_index_by_itself() {
     let _ = app.on_server_ready();
     assert!(took_build_docs(&mut rx), "the index was not asked for");
     assert!(app.docs_loading());
-    assert!(says(&app, "Building The API Index…"));
+    assert!(says(&app, "Building the API Index…"));
 
     // Refused for good: said, in the server's words, with nothing to press.
     let asked = app.proj.link.pending_docs.unwrap();
     let _ = app.handle_server_reply(asked, Event::error(ErrorCode::Failed, "the disk is full"));
     assert!(!app.docs_loading());
-    assert!(says(&app, "Couldn't Build The API Index"));
+    assert!(says(&app, "Couldn't Build the API Index"));
     assert!(says(&app, "the disk is full"));
     assert!(!says(&app, "Build the API index"));
 

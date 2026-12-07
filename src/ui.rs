@@ -373,6 +373,11 @@ pub fn trail_search_id() -> iced::widget::Id {
     iced::widget::Id::new("trail-search")
 }
 
+/// The Value Flow view's search.
+pub fn flow_search_id() -> iced::widget::Id {
+    iced::widget::Id::new("flow-search")
+}
+
 /// The Progress view's search.
 pub fn progress_search_id() -> iced::widget::Id {
     iced::widget::Id::new("progress-search")
@@ -396,6 +401,12 @@ pub fn ask_scroll_id() -> iced::widget::Id {
 /// The Reading trail's list, so it opens on the place being read.
 pub fn trail_scroll_id() -> iced::widget::Id {
     iced::widget::Id::new("trail-list")
+}
+
+/// The Value Flow view's list, so what a search of it finds is read from
+/// its top.
+pub fn flow_scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("flow-list")
 }
 
 /// The outline scrollable, so it can follow the caret's current symbol.
@@ -494,7 +505,7 @@ pub(crate) fn panes_rect(app: &App) -> Option<iced::Rectangle> {
 /// The overlay on top right now, if any (see [`ActiveOverlay`]).
 pub(crate) fn active_overlay(app: &App) -> Option<ActiveOverlay<'_>> {
     use ActiveOverlay as O;
-    // Settings opened from the project's sheet — its "Add an API key…" —
+    // Settings opened from the project's sheet — its "Add an API Key…" —
     // comes up over it, and closes back to it: under the sheet, the click
     // seemed to do nothing.
     let sheet_up = !app.settings.open;
@@ -812,9 +823,9 @@ impl<'a> ActiveOverlay<'a> {
             Self::Graph(overlay) => Some(graph::graph_title(*overlay)),
             Self::Settings => Some(tr_noop!("Settings")),
             Self::FakeRun(sheet) => Some(if sheet.debug {
-                tr_noop!("Fake debug")
+                tr_noop!("Fake Debug")
             } else {
-                tr_noop!("Fake run")
+                tr_noop!("Fake Run")
             }),
             _ => None,
         }
@@ -824,7 +835,7 @@ impl<'a> ActiveOverlay<'a> {
     /// Close control or a backdrop click sends. For the consent prompts that
     /// is the decline, as Escape means cancel: a first open's × (the project
     /// not opened — its Not now opens it, set up with nothing), a command's
-    /// "Don't run".
+    /// "Don't Run".
     pub(crate) fn dismiss_message(&self) -> Message {
         match self {
             Self::Consent(root) => Message::Project(ProjectMsg::ConsentDenied(root.to_path_buf())),

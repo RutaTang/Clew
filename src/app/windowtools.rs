@@ -410,13 +410,13 @@ impl App {
             options: vec![
                 ApprovalOption {
                     id: "once".into(),
-                    label: tr!("Run it").into(),
+                    label: tr!("Run It").into(),
                     allows: true,
                     always: false,
                 },
                 ApprovalOption {
                     id: "deny".into(),
-                    label: tr!("Don't run").into(),
+                    label: tr!("Don't Run").into(),
                     allows: false,
                     always: false,
                 },

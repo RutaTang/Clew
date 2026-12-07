@@ -650,7 +650,7 @@ async fn build_with_cargo(
             Some(args) => Some((executable, coloured(args), package, env)),
             None => {
                 let error = tr!(
-                    "When built, {target} has no test named {name}. It may be behind a #[cfg] or a Cargo feature this run doesn't turn on (Settings → Language servers → Rust).",
+                    "When built, {target} has no test named {name}. It may be behind a #[cfg] or a Cargo feature this run doesn't turn on (Settings → Language Servers → Rust).",
                     target = name,
                     name = test.name
                 );
@@ -664,7 +664,7 @@ async fn build_with_cargo(
             let selected = clew_core::cargorun::listed_under(&list, under);
             if selected.is_empty() {
                 let error = tr!(
-                    "When built, {target} has no tests in {name}. They may be behind a #[cfg] or a Cargo feature this run doesn't turn on (Settings → Language servers → Rust).",
+                    "When built, {target} has no tests in {name}. They may be behind a #[cfg] or a Cargo feature this run doesn't turn on (Settings → Language Servers → Rust).",
                     target = name,
                     name = test.name
                 );

@@ -1580,7 +1580,7 @@ fn a_file_opens_through_the_servers_read_and_only_the_awaited_reply_lands() {
 
 // ---- Explain-domain handler regressions (guard the eval-campaign fixes) ---
 
-/// "Explain blocks" asked again while its answer is on its way makes no
+/// "Explain Blocks" asked again while its answer is on its way makes no
 /// second call: each click made one more paid call for the same answer.
 /// Once it lands, asking again asks.
 #[test]
@@ -4364,7 +4364,7 @@ fn the_download_question_looks_for_the_program_on_path() {
 
 /// Seen to run, the program on PATH is offered by the question still
 /// waiting — asked again, under a new number, so the new button is read
-/// before it counts — and "Use that one" chooses it as the language's
+/// before it counts — and "Use That One" chooses it as the language's
 /// server, as Settings → Language servers would, with nothing fetched.
 #[cfg(unix)]
 #[test]
@@ -4651,7 +4651,7 @@ fn two_languages_awaiting_approval_are_both_asked() {
         .insert("rust".into(), LspSlot::AwaitingConsent);
     let (label, again) = app.lsp_row("rust");
     assert_eq!(label, "not started");
-    assert_eq!(again.map(|(l, _)| l), Some("Ask again"));
+    assert_eq!(again.map(|(l, _)| l), Some("Ask Again"));
 }
 
 /// A command that can't be read can't be fingerprinted — it fails closed
@@ -4885,7 +4885,7 @@ fn a_server_that_builds_the_project_asks_before_it_starts() {
     // the project, and started.
     let (_, again) = app.lsp_row("rust");
     let (label, again) = again.expect("a declined server can be asked about again");
-    assert_eq!(label, "Ask again");
+    assert_eq!(label, "Ask Again");
     let _ = app.update(again);
     assert!(asked(&app), "a fresh start asks again");
     assert_eq!(
@@ -5194,7 +5194,7 @@ fn a_remote_install_in_progress_says_so_and_offers_nothing_to_ask() {
         app.lsp_status("rust").as_deref(),
         Some("checking with the host…")
     );
-    assert_eq!(app.lsp_row("rust").1.map(|(l, _)| l), Some("Ask again"));
+    assert_eq!(app.lsp_row("rust").1.map(|(l, _)| l), Some("Ask Again"));
 
     // The install's own answer ends it the same way; a resolve's answer
     // meanwhile does not, and neither does a restart's — which forgets it.
@@ -9987,7 +9987,7 @@ fn an_aborted_explain_pass_does_not_prune_the_stored_summaries() {
     );
 }
 
-/// "Mark understood" must land the value the reader chose, not the opposite of
+/// "Mark Understood" must land the value the reader chose, not the opposite of
 /// whatever the file happens to hold. The change is replayed inside
 /// `notes::edit` on the list read from disk under the lock — by construction
 /// the state this window has NOT seen, since `self.notes` is its snapshot from
@@ -10971,7 +10971,7 @@ async fn the_call_hierarchy_of_a_tsx_file_asks_typescripts_server() {
     assert_eq!(server.prepared(0), 1, "{:?}", app.proj.call_why);
 }
 
-/// The margin's "Open the call hierarchy" asks about the function the margin
+/// The margin's "Open the Call Hierarchy" asks about the function the margin
 /// shows, at its name where it is defined: it only switched the sidebar to
 /// Calls, which stayed empty — and the caret, inside the body, is on some
 /// other name, so asking there would not do either.
@@ -21167,7 +21167,7 @@ async fn a_build_that_lands_during_the_first_refine_is_shown_meanwhile() {
     assert!(app.proj.graph_layout.is_some(), "precondition: laid out");
     let build = open_calls_unchecked(&mut app);
     assert!(
-        map_says(&app, "Building The Call Graph…"),
+        map_says(&app, "Building the Call Graph…"),
         "the Calls map drew the Imports map's layout"
     );
     let refine = app.update(Message::Graph(GraphMsg::RefineProjectCalls));
@@ -21255,7 +21255,7 @@ fn a_landing_lays_the_open_map_out_off_the_update_loop() {
         Overlay::ProjectImports,
     )));
     let says = iced_test::simulator(crate::ui::graph_map_view(&app))
-        .find("Laying Out The Graph…")
+        .find("Laying Out the Graph…")
         .is_ok();
     assert!(says, "the Imports map drew the Calls map's layout");
     settle_layouts(&mut app, opened);
@@ -22948,7 +22948,7 @@ fn stepping_back_and_forth_records_each_function_once_in_the_trail() {
 
 /// A debug run's trace: each inspected stop is recorded with the reason the
 /// adapter gave and the stack it stopped with, up to the cap (then marked
-/// cut); "Walk this run" without a model stores the plain tour of it in
+/// cut); "Walk This Run" without a model stores the plain tour of it in
 /// the library at once, under a `@trace` scope.
 #[test]
 fn a_debug_runs_stops_are_traced_and_walked() {
@@ -23013,8 +23013,8 @@ fn a_debug_runs_stops_are_traced_and_walked() {
     assert_eq!(tour.title, "Run: app");
     // M15: dated, as runs of one program share its name.
     assert!(tour.made.is_some(), "which run it shows");
-    // L5: under "Debug run of app", when alone — not the run named again.
-    assert_eq!(crate::ui::walk_title(tour), "Debug run of app");
+    // L5: under "Debug Run of app", when alone — not the run named again.
+    assert_eq!(crate::ui::walk_title(tour), "Debug Run of app");
     assert_eq!(crate::ui::walk_subtitle(tour), "just now");
     let symbols: Vec<&str> = tour
         .steps
@@ -23146,7 +23146,58 @@ fn a_value_trace_classifies_each_occurrence_and_follows_a_call() {
     let _ = app.update(Message::Flow(FlowMsg::Toggle { token, id: 1 }));
     assert_eq!(app.proj.flow.as_ref().unwrap().visible_under(1).len(), 1);
 
-    // A stale answer changes nothing; clearing forgets everything.
+    // Searched: the places listed whose line or file holds every word
+    // typed, in any case, each under the row it was reached through.
+    let listed = |app: &App, typed: &str| -> Vec<(Role, Vec<usize>)> {
+        let words: Vec<String> = typed.split_whitespace().map(str::to_lowercase).collect();
+        app.proj
+            .flow
+            .as_ref()
+            .unwrap()
+            .listed(&words, |node| format!("{}:{}", node.rel, node.line + 1))
+    };
+    assert_eq!(
+        listed(&app, ""),
+        [
+            (Role::Declared, vec![0]),
+            (Role::Passed, vec![1]),
+            (Role::Member, vec![2])
+        ]
+    );
+    // What is folded away is not on the list.
+    assert!(listed(&app, "return").is_empty());
+    let _ = app.update(Message::Flow(FlowMsg::Toggle { token, id: 1 }));
+    assert_eq!(
+        listed(&app, ""),
+        [
+            (Role::Declared, vec![0]),
+            (Role::Passed, vec![1, kids[0], kids[1], kids[2]]),
+            (Role::Member, vec![2])
+        ]
+    );
+    assert_eq!(listed(&app, "ROUND"), [(Role::Member, vec![2])]);
+    assert_eq!(listed(&app, "price total"), [(Role::Declared, vec![0])]);
+    assert_eq!(listed(&app, "return"), [(Role::Passed, vec![1, kids[1]])]);
+    // A line never read is found by where it is.
+    assert_eq!(
+        listed(&app, "lib.rs:13"),
+        [(Role::Passed, vec![1, kids[2]])]
+    );
+    // Each word in the line or in the place.
+    assert_eq!(
+        listed(&app, "total lib"),
+        [
+            (Role::Declared, vec![0]),
+            (Role::Passed, vec![1]),
+            (Role::Member, vec![2])
+        ]
+    );
+    assert!(listed(&app, "nothing-like-this").is_empty());
+    let _ = app.update(Message::Flow(FlowMsg::Search("Round".into())));
+    assert_eq!(app.proj.flow_query, "Round");
+
+    // A stale answer changes nothing; clearing forgets everything, what
+    // was typed of it too.
     let _ = app.on_flow_lines(token + 1, vec![(2, "changed".into())]);
     assert_eq!(
         app.proj.flow.as_ref().unwrap().node(2).text,
@@ -23154,6 +23205,7 @@ fn a_value_trace_classifies_each_occurrence_and_follows_a_call() {
     );
     let _ = app.update(Message::Flow(FlowMsg::Clear));
     assert!(app.proj.flow.is_none());
+    assert!(app.proj.flow_query.is_empty());
 }
 
 /// The overview's entry points are what the index classifies as such —
@@ -29545,7 +29597,7 @@ fn go_to_line_past_the_end_goes_to_the_last() {
 
 /// Browse… picks what its field names — a JDK's home is a folder, a
 /// version is typed, not browsed to — under the field's own title (every
-/// one was "Choose an SSH private key"); and a picker that could not be
+/// one was "Choose an SSH Private Key"); and a picker that could not be
 /// shown says so instead of doing nothing.
 #[test]
 fn browse_picks_what_its_field_names_and_a_missing_dialog_is_said() {
@@ -29576,7 +29628,7 @@ fn browse_picks_what_its_field_names_and_a_missing_dialog_is_said() {
 }
 
 /// A summary's code marks are not shown in the plain-text views of it (the
-/// margin's notes, the file banner, the hover): they read "`Cart.total`
+/// margin's notes, the hover): they read "`Cart.total`
 /// sums…", backticks and all.
 #[test]
 fn a_short_view_of_a_summary_drops_its_code_marks() {
@@ -36665,15 +36717,15 @@ fn an_empty_outline_says_why() {
     );
     assert_eq!(
         crate::ui::empty_outline_note(Some("rust")),
-        "No Symbols In This File"
+        "No Symbols in This File"
     );
     assert_eq!(
         crate::ui::empty_outline_note(Some("toml")),
-        "No Outline For This Language"
+        "No Outline for This Language"
     );
     assert_eq!(
         crate::ui::empty_outline_note(None),
-        "No Outline For This Language"
+        "No Outline for This Language"
     );
     // A16 / B7: the failure branches say what failed. A language the
     // highlighter cannot color reads as that, not as a file without syntax…
@@ -36690,7 +36742,7 @@ fn an_empty_outline_says_why() {
     );
     assert_eq!(
         crate::ui::outline_note_for(Some(Err(clew_core::highlight::QueryError::Unsupported))),
-        "No Outline For This Language"
+        "No Outline for This Language"
     );
 }
 
@@ -37919,11 +37971,11 @@ fn a_value_trace_follows_its_lines_when_the_file_changes() {
     assert_eq!(app.status, status, "an unasked trace said something");
 }
 
-/// The "Trace value" action traces the name under the caret — it
+/// The "Value Flow" action follows the name under the caret — it
 /// asks for a language server, which this fixture has none of — and says
-/// what to do without a caret. A trace cut at the cap says so whatever mix
-/// of definitions and references overflowed it, and a row never read moves
-/// with its file's edits without being called changed.
+/// what to do without a caret. A trace cut at the cap counts what it left
+/// out whatever mix of definitions and references overflowed it, and a row
+/// never read moves with its file's edits without being called changed.
 #[test]
 fn a_value_trace_starts_at_the_cursor_and_counts_what_it_cut() {
     let mut app = scanned_app("flow-at-cursor");
@@ -37932,13 +37984,13 @@ fn a_value_trace_starts_at_the_cursor_and_counts_what_it_cut() {
     let _ = app.update(Message::Editor(EditorMsg::RunAction(
         keymap::Action::TraceValue,
     )));
-    assert_eq!(app.status, "Put the cursor on a name to trace its value");
+    assert_eq!(app.status, "Put the cursor on a name to see its value flow");
     app.proj.panes[0].as_mut().unwrap().caret = Some((0, 4));
     let _ = app.update(Message::Editor(EditorMsg::RunAction(
         keymap::Action::TraceValue,
     )));
     assert!(
-        app.status.contains("Tracing a value needs one"),
+        app.status.contains("Value Flow needs one"),
         "{}",
         app.status
     );
@@ -37968,15 +38020,12 @@ fn a_value_trace_starts_at_the_cursor_and_counts_what_it_cut() {
         .map(target)
         .collect();
     let _ = app.on_flow_found(token, "total".into(), Ok((defs, refs)));
-    let note = app
-        .proj
-        .flow
-        .as_ref()
-        .unwrap()
-        .note
-        .clone()
-        .unwrap_or_default();
-    assert!(note.contains("of 401 occurrences"), "{note}");
+    let tree = app.proj.flow.as_ref().unwrap();
+    assert_eq!(
+        (tree.node_count(), tree.more),
+        (crate::app::flow::MAX_FLOW_NODES, 1),
+        "401 places, one past the cap"
+    );
 
     // Never read: no text to follow, so not "changed" (the trace is made
     // again all the same: its file changed).
@@ -38839,7 +38888,7 @@ fn a_stopped_answer_says_where_it_stopped() {
     assert_eq!(app.proj.ask_turns[2].answer_md, "All of it.");
 }
 
-/// "Try asking" offers the model's questions, written for where the reader
+/// "Try Asking" offers the model's questions, written for where the reader
 /// is, once they come — asked for as the empty card opens, once a place: a
 /// new session draws another few of them, and asks nothing. While they are
 /// written nothing is offered that they would replace under the pointer.
@@ -38922,7 +38971,7 @@ fn try_asking_offers_questions_written_for_here() {
     );
 }
 
-/// "Suggest questions in Ask" switched off offers the general questions
+/// "Suggest Questions in Ask" switched off offers the general questions
 /// even where the model's are kept, waits for nothing, and asks nothing;
 /// a reply that lands meanwhile is kept for its place, not shown; switched
 /// back on, what came is offered with no second request. A reply for a
@@ -39374,7 +39423,7 @@ fn debug_suggests_a_launch_config_in_the_projects_language() {
 /// opens nothing; with ⌥ (Alt) held it does, and ⌥ pressed over the word
 /// shows it at once; let go of ⌥, it stays to be read. Show Info (⌘K, or `K`
 /// in the code) shows the caret's, and puts it away again; Esc puts it away.
-/// Switched to "Info when the pointer rests", a pause shows it again.
+/// Switched to "Info When the Pointer Rests", a pause shows it again.
 #[test]
 fn code_info_shows_when_asked_for() {
     let mut app = scanned_app("info-when-asked");
@@ -39554,7 +39603,7 @@ fn a_save_names_the_provider_without_nested_parentheses() {
     app.settings.base_url = "https://models.invalid/v1".into();
     let _ = app.update(Message::Settings(SettingsMsg::Saved));
     assert!(
-        app.status.contains("Custom (OpenAI-compatible)"),
+        app.status.contains("Custom (OpenAI-Compatible)"),
         "{}",
         app.status
     );
@@ -41562,7 +41611,7 @@ fn an_update_says_its_version_and_that_it_turns_the_plugin_on() {
     pending.previous = Some(newer);
     let replace = format!("Replace “Word count” with version {version}?");
     assert!(says(&pending, &replace), "{replace}");
-    assert!(says(&pending, "Replace") && says(&pending, "Don't replace"));
+    assert!(says(&pending, "Replace") && says(&pending, "Don't Replace"));
     let mut older = installed_plugin(true);
     older.record.fingerprint = "another build".into();
     older.manifest.plugin.version = "0.0.1".into();
@@ -42818,7 +42867,7 @@ fn a_runs_follow_ups_are_at_hand() {
         let (targets, _) =
             crate::ui::heard::gather_all_of(|| crate::ui::plugin_page(&page, running, its_own));
         targets.into_iter().any(|t| {
-            t.shown == "Run again"
+            t.shown == "Run Again"
                 && matches!(&t.message, Message::Plugin(PluginMsg::RunAgain(a)) if a.command == "count")
         })
     };
@@ -42881,12 +42930,12 @@ fn a_runs_follow_ups_are_at_hand() {
     assert!(shows(&app, "line 8") && shows(&app, "line 4"));
     assert!(!shows(&app, "line 3"), "five lines, not all");
     let (targets, _) = crate::ui::heard::gather_all_of(|| crate::ui::plugins_settings(&app));
-    assert!(targets.iter().any(|t| t.shown == "Show all: Word count"
+    assert!(targets.iter().any(|t| t.shown == "Show All: Word count"
         && matches!(&t.message, Message::Plugin(PluginMsg::ToggleLog(id)) if id == "word-count")));
     let _ = app.update(Message::Plugin(PluginMsg::ToggleLog("word-count".into())));
     assert!(shows(&app, "line 1"));
     let (targets, _) = crate::ui::heard::gather_all_of(|| crate::ui::plugins_settings(&app));
-    assert!(targets.iter().any(|t| t.shown == "Show less: Word count"));
+    assert!(targets.iter().any(|t| t.shown == "Show Less: Word count"));
 
     // Removed while it ran: nothing shown, its log gone with it.
     app.proj.plugin_page = None;
@@ -42983,7 +43032,7 @@ fn a_failed_plugin_run_stands_with_its_next_steps() {
         "{:?}",
         bar.iter().map(|t| &t.shown).collect::<Vec<_>>()
     );
-    assert!(bar.iter().any(|t| t.shown == "Try again"));
+    assert!(bar.iter().any(|t| t.shown == "Try Again"));
     let _ = app.update(Message::Plugin(PluginMsg::ShowInSettings(
         crate::app::plugins::SettingsSpot::Plugin("word-count".into()),
     )));
@@ -43006,12 +43055,12 @@ fn a_failed_plugin_run_stands_with_its_next_steps() {
             .find(words)
             .is_ok()
     };
-    assert!(page(&app, "Copy log"));
-    assert!(page(&app, "Ask to fix it"));
+    assert!(page(&app, "Copy Log"));
+    assert!(page(&app, "Ask to Fix It"));
     app.plugins.installed[0].has_source = false;
-    assert!(page(&app, "Copy log"));
+    assert!(page(&app, "Copy Log"));
     assert!(
-        !page(&app, "Ask to fix it"),
+        !page(&app, "Ask to Fix It"),
         "nothing there for an agent to change"
     );
     app.plugins.installed[0].has_source = true;
@@ -43390,7 +43439,7 @@ fn a_plugin_withdrawn_elsewhere_is_not_run_here() {
             .is_ok()
     };
     assert!(row(&app, clew_plugin::store::CHANGED));
-    assert!(!row(&app, "Ask to fix it"));
+    assert!(!row(&app, "Ask to Fix It"));
     install();
     let _ = app.update(Message::Plugin(PluginMsg::Installed {
         id: "views".into(),
@@ -43745,7 +43794,7 @@ fn a_plugin_graph_turned_off_while_picked_says_so_and_comes_back() {
         );
         let (targets, _) = crate::ui::heard::gather_all_of(view);
         assert!(
-            targets.iter().any(|t| t.shown == "Turn on: Views"
+            targets.iter().any(|t| t.shown == "Turn On: Views"
                 && matches!(&t.message, Message::Plugin(PluginMsg::SetEnabled(p, true)) if p == "views")),
             "{:?}",
             targets.iter().map(|t| &t.shown).collect::<Vec<_>>()
@@ -43804,7 +43853,7 @@ fn a_plugin_graph_turned_off_while_picked_says_so_and_comes_back() {
             .is_ok()
     );
     let (targets, _) = crate::ui::heard::gather_all_of(view);
-    assert!(!targets.iter().any(|t| t.shown.starts_with("Turn on")));
+    assert!(!targets.iter().any(|t| t.shown.starts_with("Turn On")));
     // A removed plugin's: nothing to say.
     app.proj.maps_selected = Some(crate::app::plugins::map_id("gone", "pair"));
     assert_eq!(app.hidden_plugin_graph(), None);
@@ -43976,11 +44025,11 @@ fn a_plugins_graph_is_built_when_shown_in_project_graphs() {
 
     // A failure says why and offers Try again, which builds it anew.
     app.proj.plugin_maps.get_mut(&id).unwrap().failed = Some("it was stopped".into());
-    assert!(says(&app, "Try again"));
+    assert!(says(&app, "Try Again"));
     // And a way to its log, where what fixes it is.
     let (targets, _) = crate::ui::heard::gather_all_of(|| crate::ui::project_maps_body(&app));
     assert!(
-        targets.iter().any(|t| t.shown == "See its log"
+        targets.iter().any(|t| t.shown == "See Its Log"
             && matches!(
                 &t.message,
                 Message::Plugin(PluginMsg::ShowInSettings(crate::app::plugins::SettingsSpot::Plugin(plugin))) if plugin == "views"
@@ -43995,9 +44044,9 @@ fn a_plugins_graph_is_built_when_shown_in_project_graphs() {
         let (targets, _) = crate::ui::heard::gather_all_of(|| crate::ui::graph_map_view(app));
         let shown: Vec<String> = targets.iter().map(|t| t.shown.clone()).collect();
         assert!(
-            targets.iter().any(|t| t.shown == "Try again"
+            targets.iter().any(|t| t.shown == "Try Again"
                 && matches!(t.message, Message::Plugin(PluginMsg::RebuildGraph)))
-                && targets.iter().any(|t| t.shown == "See its log"
+                && targets.iter().any(|t| t.shown == "See Its Log"
                     && matches!(
                         &t.message,
                         Message::Plugin(PluginMsg::ShowInSettings(crate::app::plugins::SettingsSpot::Plugin(plugin))) if plugin == "views"
@@ -44032,8 +44081,8 @@ fn a_plugins_graph_is_built_when_shown_in_project_graphs() {
         crate::ui::heard::gather_all_of(|| crate::ui::project_maps_body(&app)).0,
         crate::ui::heard::gather_all_of(|| crate::ui::graph_map_view(&app)).0,
     ] {
-        assert!(!targets.iter().any(|t| t.shown == "Try again"));
-        assert!(targets.iter().any(|t| t.shown == "See its log"));
+        assert!(!targets.iter().any(|t| t.shown == "Try Again"));
+        assert!(targets.iter().any(|t| t.shown == "See Its Log"));
     }
     app.plugins.damaged.remove("views");
     let retried = app.update(Message::Plugin(PluginMsg::RebuildGraph));
@@ -44708,7 +44757,7 @@ fn an_install_card_is_asked_again_when_what_it_replaces_changes() {
     );
     let card = || iced_test::simulator(crate::ui::plugin_install_modal(pending, 1, 0, true));
     assert!(card().find("Replace “Tally” with “Word count”?").is_ok());
-    assert!(card().find("Replace").is_ok() && card().find("Don't replace").is_ok());
+    assert!(card().find("Replace").is_ok() && card().find("Don't Replace").is_ok());
 
     // Read again with nothing changed: the same question.
     let _ = app.reload_plugins();
@@ -45123,7 +45172,7 @@ fn a_plugin_this_clew_cannot_read_is_listed_and_can_be_removed() {
             for said in [
                 format!("Replace “{name}” with version 0.1.0?"),
                 "Replace".to_string(),
-                "Don't replace".to_string(),
+                "Don't Replace".to_string(),
             ] {
                 assert!(card.find(said.as_str()).is_ok(), "{said}");
             }
@@ -45228,7 +45277,7 @@ fn rust_changed_in_another_window_is_waited_for() {
     );
     assert!(matches!(app.plugins.building, Building::Elsewhere));
     assert!(
-        !says(&app, "Clew's own Rust"),
+        !says(&app, "Clew's Own Rust"),
         "no Remove offered while another window changes it"
     );
     assert!(app.failure_notice.is_none(), "nothing failed");
@@ -45323,7 +45372,7 @@ fn settings_check_again_after_rust_is_set_up_outside_clew() {
     }
     // Check again is the refresh icon beside it, named by its tip.
     let (targets, _) = crate::ui::heard::gather_all_of(|| crate::ui::plugins_settings(&app));
-    assert!(targets.iter().any(|t| t.shown == "Check again"
+    assert!(targets.iter().any(|t| t.shown == "Check Again"
         && matches!(t.message, Message::Plugin(PluginMsg::CheckToolchain))));
     let _ = app.update(Message::Plugin(PluginMsg::CheckToolchain));
     assert!(matches!(app.plugins.building, Building::Checking));
@@ -45349,7 +45398,7 @@ fn settings_say_whether_plugins_can_be_built_and_offer_the_fix() {
     let offers_check = |app: &App| {
         let (targets, _) = crate::ui::heard::gather_all_of(|| crate::ui::plugins_settings(app));
         targets.iter().any(|t| {
-            t.shown == "Check again"
+            t.shown == "Check Again"
                 && matches!(t.message, Message::Plugin(PluginMsg::CheckToolchain))
         })
     };
@@ -45396,7 +45445,7 @@ fn settings_say_whether_plugins_can_be_built_and_offer_the_fix() {
         }),
         false,
     );
-    assert!(says(&app, "Add the WebAssembly target"));
+    assert!(says(&app, "Add the WebAssembly Target"));
     assert!(offers_check(&app));
 
     // Too old: which version is needed, and the lighter way first.
@@ -45589,7 +45638,7 @@ fn settings_say_whether_plugins_can_be_built_and_offer_the_fix() {
     // Ready with Clew's own: said so, and it can be removed.
     checked(&mut app, Ok(("1.95.0".into(), true)), true);
     assert!(says(&app, "Clew's own Rust 1.95.0 is ready"));
-    assert!(says(&app, "Clew's own Rust"));
+    assert!(says(&app, "Clew's Own Rust"));
     assert!(
         !says(
             &app,
@@ -45599,7 +45648,7 @@ fn settings_say_whether_plugins_can_be_built_and_offer_the_fix() {
     );
     checked(&mut app, Ok(("1.95.0".into(), false)), false);
     assert!(says(&app, "Rust 1.95.0 is ready"));
-    assert!(!says(&app, "Clew's own Rust"));
+    assert!(!says(&app, "Clew's Own Rust"));
 }
 
 /// Choices with `program` run beside Python's main server (`python.also`).

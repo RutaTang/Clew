@@ -444,7 +444,7 @@ fn answers_read_as_the_popup_shows_them() {
     // the goal said already.
     assert_eq!(
         lean_answer(LeanGoal::Tactic(vec!["⊢ p".into()], Some("⊢ Nat".into()))).markdown,
-        "```lean\n⊢ p\n```\n\n**Expected type**\n\n```lean\n⊢ Nat\n```"
+        "```lean\n⊢ p\n```\n\n**Expected Type**\n\n```lean\n⊢ Nat\n```"
     );
     assert_eq!(
         lean_answer(LeanGoal::Tactic(vec!["⊢ p".into()], Some("⊢ p".into()))).markdown,
@@ -452,7 +452,7 @@ fn answers_read_as_the_popup_shows_them() {
     );
     assert_eq!(
         lean_answer(LeanGoal::Term("⊢ Nat".into())).markdown,
-        "Expected type\n\n```lean\n⊢ Nat\n```"
+        "Expected Type\n\n```lean\n⊢ Nat\n```"
     );
 
     let hs = haskell_answer("```haskell\nfoo :: Int\n```\n\n*Defined at A.hs:1*").unwrap();

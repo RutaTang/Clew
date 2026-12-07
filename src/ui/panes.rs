@@ -69,7 +69,7 @@ pub(crate) fn pane_view(app: &App, pane: usize) -> Element<'_, Message> {
         {
             mouse_area(empty_state(
                 Glyph::Folder,
-                tr!("Nothing Here To Read"),
+                tr!("Nothing Here to Read"),
                 "",
                 Some((
                     tr!("Open Folder…"),
@@ -259,14 +259,14 @@ pub(crate) fn time_travel_banner<'a>(
     } else if let Some(Err(why)) = tt.why.get(&c.sha) {
         // Failed: why, where it was asked for, and a way to ask again.
         let again = button(super::toolbar::ai_words(
-            tr!("Try again"),
+            tr!("Try Again"),
             ts::SMALL,
             theme::accent(),
         ))
         .style(theme::toolbar_button)
         .padding([2, 8])
         .on_press(super::heard::said(
-            tr!("Try again"),
+            tr!("Try Again"),
             Message::TimeTravel(TimeTravelMsg::Why),
         ));
         let mut row = row![
@@ -458,14 +458,14 @@ pub(crate) fn time_travel_bar(tt: &TimeTravel, clear: f32) -> Element<'_, Messag
         .style(theme::toolbar_button)
         .padding([2, 8])
         .on_press(super::heard::said(
-            tr!("Change scope"),
+            tr!("Change Scope"),
             Message::TimeTravel(TimeTravelMsg::ToggleScope),
         )),
         // In the whole file's scope, Story is not there: said where it is.
         if matches!(tt.scope, TimeScope::File) {
             tr!("Follow only the function or class under the cursor, and tell its story")
         } else {
-            tr!("Follow the whole file")
+            tr!("Follow the Whole File")
         },
         None,
     );
@@ -479,7 +479,7 @@ pub(crate) fn time_travel_bar(tt: &TimeTravel, clear: f32) -> Element<'_, Messag
                 .into()
         } else {
             let label = if tt.story.is_some() {
-                tr!("Hide story")
+                tr!("Hide Story")
             } else {
                 tr!("Story")
             };
@@ -524,7 +524,7 @@ pub(crate) fn time_travel_bar(tt: &TimeTravel, clear: f32) -> Element<'_, Messag
     // and the count jumped as the scope changed.
     // Story's sparkle beside it: its mark and the gap to the words.
     let sparkle = (ts::SMALL + 1.0).max(12.0) + 4.0;
-    let widest = super::steady::width_of(tr!("Hide story"), ts::SMALL, crate::fonts::UI)
+    let widest = super::steady::width_of(tr!("Hide Story"), ts::SMALL, crate::fonts::UI)
         .max(super::steady::width_of(tr!("Story"), ts::SMALL, crate::fonts::UI) + sparkle);
     let story: Element<'_, Message> = container(story).width(widest + 16.0).into();
 
@@ -532,13 +532,13 @@ pub(crate) fn time_travel_bar(tt: &TimeTravel, clear: f32) -> Element<'_, Messag
         row![
             chrome_tip(
                 step(Glyph::ArrowLeft, older),
-                tr!("Older commit"),
+                tr!("Older Commit"),
                 Some(crate::keymap::local_keys("⌘←"))
             ),
             sl,
             chrome_tip(
                 step(Glyph::ArrowRight, newer),
-                tr!("Newer commit"),
+                tr!("Newer Commit"),
                 Some(crate::keymap::local_keys("⌘→"))
             ),
             // As wide as it reads at the last commit: scrubbing past the
@@ -581,14 +581,14 @@ pub(crate) fn time_travel_story<'a>(
     // A name is quoted; the block that has none is not.
     let title = match tt.scope.symbol_name() {
         Some(name) => tr!("Story of “{name}”", name = name),
-        None => tr!("Story of this block").to_string(),
+        None => tr!("Story of This Block").to_string(),
     };
     // Its × the one every strip over the code has, named: not the panel's
     // Close, whose Esc here leaves Time Travel, story and all.
     let header = row![
         text(title).size(ts::BODY).color(theme::accent()),
         space().width(Fill),
-        super::chrome::remove_button(tr!("Hide story"), Message::TimeTravel(TimeTravelMsg::Story)),
+        super::chrome::remove_button(tr!("Hide Story"), Message::TimeTravel(TimeTravelMsg::Story)),
     ]
     .align_y(iced::Center);
     let body = scrollable(
@@ -645,14 +645,14 @@ pub(crate) fn diff_view<'a>(
         // Nothing changed since the last commit: the way to what changed
         // before it, where the reader stood at a dead end.
         let history = button(
-            text(tr!("See its history in Time Travel"))
+            text(tr!("See Its History in Time Travel"))
                 .size(ts::BODY)
                 .color(theme::accent()),
         )
         .style(theme::toolbar_button)
         .padding([4, 10])
         .on_press(super::heard::said(
-            tr!("See its history in Time Travel"),
+            tr!("See Its History in Time Travel"),
             Message::TimeTravel(TimeTravelMsg::Start { symbol: false }),
         ));
         return column![
@@ -924,7 +924,7 @@ pub(crate) fn find_bar(app: &App) -> Element<'_, Message> {
     // its edge lit while it holds something and while it has the keyboard.
     // It stood a size of its own, 25 tall, no mark, beside a field of
     // another again.
-    let input = text_input(tr!("Find in file"), &find.query)
+    let input = text_input(tr!("Find in File"), &find.query)
         .style(theme::bare_input)
         .id(find_input_id())
         .on_input(|v| Message::Editor(EditorMsg::FindQueryChanged(v)))
@@ -933,7 +933,7 @@ pub(crate) fn find_bar(app: &App) -> Element<'_, Message> {
         glyph::icon(Glyph::Search, theme::dim(), 13.0),
         super::jump::field_named(
             ts::field_in(input, FIND_FIELD_H - 2.0, ts::INTER, ts::BASE),
-            tr!("Find in file"),
+            tr!("Find in File"),
         ),
     ]
     .spacing(8)
@@ -1009,19 +1009,19 @@ pub(crate) fn find_bar(app: &App) -> Element<'_, Message> {
             input,
             option(
                 "Aa",
-                tr!("Match case"),
+                tr!("Match Case"),
                 find.case_sensitive,
                 crate::SearchOpt::Case
             ),
             option(
                 "W",
-                tr!("Whole word"),
+                tr!("Whole Word"),
                 find.whole_word,
                 crate::SearchOpt::WholeWord
             ),
             option(
                 ".*",
-                tr!("Regular expression"),
+                tr!("Regular Expression"),
                 find.regex,
                 crate::SearchOpt::Regex
             ),
@@ -1034,13 +1034,13 @@ pub(crate) fn find_bar(app: &App) -> Element<'_, Message> {
                 .align_x(iced::alignment::Horizontal::Right),
             step(
                 Glyph::ChevronLeft,
-                tr!("Previous match"),
+                tr!("Previous Match"),
                 crate::keymap::local_keys(&format!("⇧{enter}")),
                 Message::Editor(EditorMsg::FindStep(-1))
             ),
             step(
                 Glyph::ChevronRight,
-                tr!("Next match"),
+                tr!("Next Match"),
                 enter.to_string(),
                 Message::Editor(EditorMsg::FindStep(1))
             ),
@@ -1115,7 +1115,7 @@ pub(crate) fn welcome(app: &App) -> Element<'_, Message> {
             let (subtitle, primary) = if app.server.ready {
                 (
                     tr!("Connected to {host}", host = host),
-                    tr!("Browse folders…"),
+                    tr!("Browse Folders…"),
                 )
             } else if app.handshake_failure.is_some() {
                 (
@@ -1495,102 +1495,14 @@ pub(crate) fn code_pane<'a>(app: &'a App, pane: usize, v: &'a Viewer) -> Element
         .on_show(measure)
         .on_resize(measure);
 
-    // File TL;DR banner: a one-line "what is this file" from the explain cache,
-    // pinned above the code. Dismissable (toggle back via the More menu). Its
-    // slot is always there, so the summary arriving mid-read (Explain All
-    // fills the cache as you scroll) does not rebuild the scroller below it.
-    //
-    // Not while the margin shows the file's own note — the caret between
-    // functions, the Notes open beside the code: it said the same twice.
-    let file_node = crate::explain::Node::File(v.abs.clone());
-    let margin_says_it = right_panel_shown(app)
-        && app.margin_tab_shown() == crate::app::model::MarginTab::Notes
-        && app.proj.explain.view.as_ref() == Some(&file_node);
-    let banner = if app.show_file_banner && !margin_says_it {
-        app.proj
-            .explain
-            .cache
-            .get(&file_node)
-            .filter(|c| !crate::explain::is_error_summary(&c.summary))
-            .map(|c| file_banner(first_sentence(&crate::app::shown_summary(c)), file_node))
-    } else {
-        None
-    };
     // The design's breath between the sheet's header and the first line.
-    column![
-        banner.unwrap_or_else(slot),
-        space().height(CODE_TOP_PAD),
-        scroller
-    ]
-    .into()
+    // (A line of the file's summary stood here, cut where its room ended,
+    // with a × of its own: the margin says the file's note whole.)
+    column![space().height(CODE_TOP_PAD), scroller].into()
 }
 
 /// Room above the code's first line.
 const CODE_TOP_PAD: f32 = 6.0;
-
-/// A one-line file summary pinned at the top of the code view: a click on
-/// it shows the file's whole note in the margin. (A "›" before it read as
-/// something to open, and opened nothing.)
-pub(crate) fn file_banner<'a>(summary: String, file: crate::explain::Node) -> Element<'a, Message> {
-    // Its sentence cut to the room the banner has, with an ellipsis: whole
-    // on one line whatever its room, it ran on over the banner's own × and
-    // out of the banner, across the margin beside the code.
-    let face = iced::widget::responsive(move |room| {
-        let words = (room.width
-            - 2.0 * FILE_BANNER_PAD.1
-            - 2.0 * FILE_BANNER_WORDS_PAD.1
-            - FILE_BANNER_GAP
-            - super::chrome::REMOVE_SIDE)
-            .max(0.0);
-        let shown = super::steady::cut(&summary, words, ts::BODY, crate::fonts::UI);
-        container(
-            row![
-                super::toolbar::tip_at(
-                    button(
-                        text(shown)
-                            .size(ts::BODY)
-                            .color(theme::fg_muted())
-                            .wrapping(Wrapping::None),
-                    )
-                    .style(theme::toolbar_button)
-                    .padding([FILE_BANNER_WORDS_PAD.0, FILE_BANNER_WORDS_PAD.1])
-                    .width(Fill)
-                    .on_press(super::heard::said(
-                        tr!("Show the file's explanation"),
-                        Message::Explain(ExplainMsg::Show(file.clone()))
-                    )),
-                    tr!("Show the file's explanation"),
-                    None,
-                    tooltip::Position::Bottom,
-                ),
-                // Named, as a bare icon is: the View menu brings it back.
-                super::chrome::remove_button(
-                    tr!("Hide the file summary"),
-                    Message::Window(WindowMsg::ToggleFileBanner)
-                ),
-            ]
-            .spacing(FILE_BANNER_GAP)
-            .align_y(iced::Center),
-        )
-        .width(Fill)
-        .padding([FILE_BANNER_PAD.0, FILE_BANNER_PAD.1])
-        .style(theme::panel)
-        .into()
-    });
-    // As tall as its one line makes it: what is measured in takes all the
-    // height it is given.
-    let line = (ts::BODY * 1.3 + 2.0 * FILE_BANNER_WORDS_PAD.0).max(super::chrome::REMOVE_SIDE);
-    container(face)
-        .height(line + 2.0 * FILE_BANNER_PAD.0)
-        .into()
-}
-
-/// The file banner's room around its row, and its sentence's inside its
-/// button: above and below, then each side.
-const FILE_BANNER_PAD: (f32, f32) = (4.0, 10.0);
-const FILE_BANNER_WORDS_PAD: (f32, f32) = (2.0, 6.0);
-/// The gap between the banner's sentence and its ×.
-const FILE_BANNER_GAP: f32 = 8.0;
 
 // ---------------------------------------------------------------- outline
 
@@ -1740,7 +1652,7 @@ fn note_history_room() -> f32 {
 
 /// The one slot Explain and Try again take turns in.
 fn note_explain_room() -> f32 {
-    let words = [tr!("Explain"), tr!("Try again")];
+    let words = [tr!("Explain"), tr!("Try Again")];
     super::steady::widest(&words, NOTE_ACTION_SIZE, note_action_font(true)).max(
         super::steady::widest(&words, NOTE_ACTION_SIZE, note_action_font(false)),
     )
@@ -1937,7 +1849,7 @@ fn margin_notes(app: &App) -> Element<'_, Message> {
             .zip(&ordinals)
             .any(|(sym, &o)| app.proj.explain.cache.contains_key(&function_node(sym, o)));
         if !any_note {
-            return compact_empty_state(Glyph::Lightbulb, tr!("Move The Cursor Into A Function"));
+            return compact_empty_state(Glyph::Lightbulb, tr!("Move the Cursor Into a Function"));
         }
         return notes_beside_code(app, v, None, ordinals);
     };
@@ -1976,7 +1888,7 @@ fn notes_beside_code<'a>(
     let build = move |size: iced::Size| {
         let lh = app.line_height();
         // The code runs down to the margin's foot; what is above it in the
-        // pane (a banner, the find bar) is the difference in height.
+        // pane (the find bar) is the difference in height.
         let offset = (size.height - v.viewport_h).max(0.0);
         let y_of =
             |line1: usize| offset + v.row_of(line1.saturating_sub(1)) as f32 * lh - v.scroll_y;
@@ -2213,7 +2125,7 @@ fn note_head<'a>(
         .wrapping(Wrapping::None);
     let meta: Element<'a, Message> = match back {
         Some((up, line)) => {
-            let said = tr!("Go to line {n}", n = line);
+            let said = tr!("Go to Line {n}", n = line);
             super::toolbar::tip_at(
                 button(
                     row![
@@ -2663,9 +2575,9 @@ fn active_note<'a>(
         // Marked as what spends an AI call is: the sparkle, and a tip.
         // (Never explained: not "Explain this again".)
         let (label, tip) = if failed.is_some() {
-            (tr!("Try again"), tr!("Explain this with AI (one AI call)"))
+            (tr!("Try Again"), tr!("Explain This with AI (One AI Call)"))
         } else {
-            (tr!("Explain"), tr!("Explain this with AI (one AI call)"))
+            (tr!("Explain"), tr!("Explain This with AI (One AI Call)"))
         };
         actions = actions.push(chrome_tip(
             action(
@@ -2727,7 +2639,7 @@ fn active_note<'a>(
     let history_tip = match changed {
         Some(Some(_)) => tr!("When it last changed. Click for this file's commits"),
         Some(None) => tr!("Changed since the last commit. Click for this file's commits"),
-        None => tr!("This file's commits"),
+        None => tr!("This File's Commits"),
     };
     // The date first, in a room as wide as any: the count after it may
     // change its width as the call graph comes in, and moves nothing.
@@ -2866,13 +2778,13 @@ fn margin_calls(app: &App) -> Element<'_, Message> {
         .as_ref()
         .filter(|n| matches!(n, crate::explain::Node::Function { .. }));
     let Some(node) = node else {
-        return compact_empty_state(Glyph::CallGraph, tr!("Move The Cursor Into A Function"));
+        return compact_empty_state(Glyph::CallGraph, tr!("Move the Cursor Into a Function"));
     };
     let rows = call_flow_rows(app, node);
     let open = button(
         row![
             glyph::icon(Glyph::CallGraph, theme::fg_muted(), 14.0),
-            text(tr!("Open the call hierarchy")).size(ts::BODY),
+            text(tr!("Open the Call Hierarchy")).size(ts::BODY),
         ]
         .spacing(8)
         .align_y(iced::Center),
@@ -2881,7 +2793,7 @@ fn margin_calls(app: &App) -> Element<'_, Message> {
     .width(Fill)
     .padding([6.0, super::explain_view::SECTION_INSET])
     .on_press(super::heard::said(
-        tr!("Calls of this function"),
+        tr!("Calls of This Function"),
         Message::Calls(CallsMsg::OfFunction),
     ));
     scrollable(
@@ -2992,7 +2904,7 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
                 vec![
                     action(tr!("Get Mathlib's Build Cache"), get(), true),
                     action(
-                        tr!("Not now"),
+                        tr!("Not Now"),
                         Message::Proof(crate::ProofMsg::DismissMathlibCache),
                         false,
                     ),
@@ -3015,9 +2927,9 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
                 tr!("Could not get Mathlib's build cache").into(),
                 why.clone(),
                 vec![
-                    action(tr!("Try again"), get(), true),
+                    action(tr!("Try Again"), get(), true),
                     action(
-                        tr!("Not now"),
+                        tr!("Not Now"),
                         Message::Proof(crate::ProofMsg::DismissMathlibCache),
                         false,
                     ),
@@ -3057,7 +2969,7 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
     // Each said as it is — a failure, no Lean, a "no" — with the way on.
     let servers = || {
         link(
-            tr!("Language servers…"),
+            tr!("Language Servers…"),
             Message::Editor(EditorMsg::RunAction(crate::keymap::Action::LspServers)),
         )
     };
@@ -3151,7 +3063,7 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
             .collect();
         if !failed.is_empty() {
             rows = rows.push(super::explain_view::section_header(tr!(
-                "Errors in the imports"
+                "Errors in the Imports"
             )));
             for d in failed {
                 rows = rows.push(code(d.message.trim().to_string(), theme::danger()));
@@ -3230,7 +3142,7 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
         }
         Some((at, Ok(Some(LeanGoal::Tactic(left, term))))) => {
             rows = rows.push(super::explain_view::section_header(&tr!(
-                "Goals at line {line}",
+                "Goals at Line {line}",
                 line = at + 1
             )));
             if left.is_empty() {
@@ -3248,13 +3160,13 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
             // have, as Lean's own view shows beside the goals — where it
             // is not the goal said above.
             if let Some(ty) = term.as_ref().filter(|t| !left.contains(t)) {
-                rows = rows.push(super::explain_view::section_header(tr!("Expected type")));
+                rows = rows.push(super::explain_view::section_header(tr!("Expected Type")));
                 rows = rows.push(code(ty.clone(), theme::fg()));
             }
         }
         Some((at, Ok(Some(LeanGoal::Term(ty))))) => {
             rows = rows.push(super::explain_view::section_header(&tr!(
-                "Expected type at line {line}",
+                "Expected Type at Line {line}",
                 line = at + 1
             )));
             rows = rows.push(code(ty.clone(), theme::fg()));
@@ -3269,7 +3181,7 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
             .collect();
         if !said.is_empty() {
             rows = rows.push(super::explain_view::section_header(&tr!(
-                "Messages on line {line}",
+                "Messages on Line {line}",
                 line = line + 1
             )));
             for d in said {
@@ -3367,7 +3279,7 @@ fn margin_history(app: &App) -> Element<'_, Message> {
         Some(Some(Ok(commits))) if commits.is_empty() => {
             rows = rows.push(compact_empty_state(
                 Glyph::Branch,
-                tr!("No Commits For This File"),
+                tr!("No Commits for This File"),
             ))
         }
         Some(Some(Ok(commits))) => {
@@ -3380,7 +3292,7 @@ fn margin_history(app: &App) -> Element<'_, Message> {
             // touched it. A heading as the Calls tab's are: a dim line in
             // sentence case there read as a second style beside its caps.
             rows = rows.push(super::explain_view::section_header(tr!(
-                "Commits to this file"
+                "Commits to This File"
             )));
             for c in commits {
                 let short = short_sha(&c.sha);
@@ -3431,7 +3343,7 @@ fn margin_history(app: &App) -> Element<'_, Message> {
     };
     let mut links = row![].spacing(6);
     let through_time = link(
-        tr!("This function through time"),
+        tr!("This Function Through Time"),
         (in_function && uncommitted.is_none())
             .then_some(Message::TimeTravel(TimeTravelMsg::Start { symbol: true })),
     );
@@ -3450,7 +3362,7 @@ fn margin_history(app: &App) -> Element<'_, Message> {
     // own list, with what each changed beside this file.
     if let Some(rel) = app.active_viewer().map(|v| v.rel.clone()) {
         links = links.push(link(
-            tr!("History of this file"),
+            tr!("History of This File"),
             Some(Message::History(crate::HistoryMsg::Show {
                 path: Some(rel),
             })),
@@ -3556,8 +3468,8 @@ pub(crate) fn outline_note_for(query: Option<Result<(), crate::highlight::QueryE
                 error = e
             )
         }
-        Some(Err(QueryError::Unsupported)) | None => tr!("No Outline For This Language").into(),
-        Some(Ok(())) => tr!("No Symbols In This File").into(),
+        Some(Err(QueryError::Unsupported)) | None => tr!("No Outline for This Language").into(),
+        Some(Ok(())) => tr!("No Symbols in This File").into(),
     }
 }
 
@@ -3683,9 +3595,9 @@ pub(crate) fn outline_symbol_row<'a>(of: OutlineRow<'a, '_>) -> Element<'a, Mess
         super::toolbar::tip_at(
             toggle,
             if understood {
-                tr!("Mark not understood")
+                tr!("Mark Not Understood")
             } else {
-                tr!("Mark understood")
+                tr!("Mark Understood")
             },
             None,
             tooltip::Position::Bottom,

@@ -214,7 +214,7 @@ fn servers_unticked_leave_the_questions_for_later() {
 /// Opened without setup (Not now, or the servers unticked), a file of the
 /// language does not pop the question the sheet just had answered: its
 /// server is left "not set up", for the status bar's Set up — and asked
-/// about again once the user asks for it ("Ask again").
+/// about again once the user asks for it ("Ask Again").
 #[test]
 fn opened_without_setup_no_server_is_asked_about() {
     let data = test_dir("setup-data-later");
@@ -756,7 +756,7 @@ fn a_first_opens_tick_answers_the_download_a_waiting_file_would_ask() {
 
 /// "Set Up Project" lists a server in hand that builds the project, once
 /// declined leave to build: Apply gives the leave and starts it, as the
-/// Languages page's "Ask again" would. The leave used to be recorded and
+/// Languages page's "Ask Again" would. The leave used to be recorded and
 /// the server left declined, not started until the project opened again.
 #[test]
 fn set_up_project_starts_a_server_once_declined_leave_to_build() {

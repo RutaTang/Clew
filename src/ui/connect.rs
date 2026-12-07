@@ -65,7 +65,7 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
             variable = app.settings.provider.env_key()
         )
     } else {
-        tr!("Paste your API key").to_string()
+        tr!("Paste Your API Key").to_string()
     };
     let key = input(&key_hint, &app.settings.key, |v| {
         Message::Settings(SettingsMsg::KeyChanged(v))
@@ -112,7 +112,7 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
         failed,
         super::toolbar::tip_at(
             form::ai_action(
-                tr!("Test connection"),
+                tr!("Test Connection"),
                 (!testing).then_some(Message::Settings(SettingsMsg::TestConnection)),
             ),
             tr!("Sends one tiny AI request to check the key (a fraction of a cent)"),
@@ -128,7 +128,7 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
             variable = "OPENAI_API_KEY"
         )
     } else {
-        tr!("Embedding API key").to_string()
+        tr!("Embedding API Key").to_string()
     };
     let embed_key = input(&embed_hint, &app.settings.embed_key, |v| {
         Message::Settings(SettingsMsg::EmbedKeyChanged(v))
@@ -154,13 +154,13 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
     // Which theme fills the light slot, and the dark.
     use crate::theme::ThemeChoice;
     let language = form::pick(
-        tr!("Display language"),
+        tr!("Display Language"),
         crate::i18n::LangPref::all(),
         Some(crate::i18n::pref()),
         |p| Message::Settings(SettingsMsg::SetLanguage(p)),
     );
     let light_pick = form::pick(
-        tr!("Light theme"),
+        tr!("Light Theme"),
         crate::theme::light_choices(),
         Some(ThemeChoice(crate::theme::current_light())),
         |c: ThemeChoice| {
@@ -171,7 +171,7 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
         },
     );
     let dark_pick = form::pick(
-        tr!("Dark theme"),
+        tr!("Dark Theme"),
         crate::theme::dark_choices(),
         Some(ThemeChoice(crate::theme::current_dark())),
         |c: ThemeChoice| {
@@ -193,7 +193,7 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
                 tr!("Saved when Settings closes."),
                 None,
                 form::action(
-                    tr!("Discard changes"),
+                    tr!("Discard Changes"),
                     Some(Message::Settings(SettingsMsg::Discard)),
                 ),
             )
@@ -209,7 +209,7 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
                 // alerts) in the language it was started in.
                 if cfg!(target_os = "macos") {
                     form::item_info(
-                        tr!("Display language"),
+                        tr!("Display Language"),
                         tr!(
                             "The Open dialog and system alerts switch language the next time you start Clew."
                         ),
@@ -217,18 +217,18 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
                         language,
                     )
                 } else {
-                    form::item(tr!("Display language"), None, language)
+                    form::item(tr!("Display Language"), None, language)
                 },
                 form::item(tr!("Mode"), None, mode),
-                form::item(tr!("Light theme"), None, light_pick),
-                form::item(tr!("Dark theme"), None, dark_pick),
-                form::item(tr!("Code text size"), None, code_size(app)),
+                form::item(tr!("Light Theme"), None, light_pick),
+                form::item(tr!("Dark Theme"), None, dark_pick),
+                form::item(tr!("Code Text Size"), None, code_size(app)),
             ],
         )]),
         SettingsPage::Updates => {
             let mut rows = vec![
                 form::toggle(
-                    tr!("Check for updates automatically"),
+                    tr!("Check for Updates Automatically"),
                     Some(
                         tr!("Each time Clew starts, it asks GitHub for a newer release and its latest model prices. Nothing about your projects is sent.")
                             .to_string(),
@@ -255,7 +255,7 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
             None,
             [
                 form::field(tr!("Provider"), None, provider),
-                form::field(tr!("API key"), None, key),
+                form::field(tr!("API Key"), None, key),
                 form::field(tr!("Model"), None, model),
                 form::field(tr!("Base URL"), None, base),
                 test,
@@ -268,12 +268,12 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
             let here = app.settings.embed_here;
             let source = form::segmented([
                 (
-                    tr!("On this computer").to_string(),
+                    tr!("On This Computer").to_string(),
                     here,
                     Message::Settings(SettingsMsg::EmbedHere(true)),
                 ),
                 (
-                    tr!("A service").to_string(),
+                    tr!("A Service").to_string(),
                     !here,
                     Message::Settings(SettingsMsg::EmbedHere(false)),
                 ),
@@ -282,7 +282,7 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
                 "",
                 None,
                 None,
-                vec![form::item(tr!("Where embeddings are made"), None, source)],
+                vec![form::item(tr!("Where Embeddings Are Made"), None, source)],
             );
             let how = if here {
                 form::group("", None, None, embed_model_rows(app))
@@ -292,7 +292,7 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
                     Some(tr!("Any OpenAI-compatible /embeddings endpoint.").into()),
                     None,
                     vec![
-                        form::field(tr!("API key"), None, embed_key),
+                        form::field(tr!("API Key"), None, embed_key),
                         form::field(tr!("Model"), None, embed_model),
                         form::field(tr!("Base URL"), None, embed_base),
                     ],
@@ -324,11 +324,11 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
     .align_y(iced::Center);
     if page == SettingsPage::Shortcuts && app.keymap.any_overridden() {
         header = header.push(
-            button(text(tr!("Reset all")).size(ts::BODY))
+            button(text(tr!("Reset All")).size(ts::BODY))
                 .style(theme::toolbar_button)
                 .padding([3, 12])
                 .on_press(super::heard::said(
-                    tr!("Reset all"),
+                    tr!("Reset All"),
                     Message::Window(WindowMsg::RebindResetAll),
                 )),
         );
@@ -499,7 +499,7 @@ const RUST_TARGETS: &[&str] = &[
 
 /// What a pick list of targets or platforms calls "the host's own".
 fn host_choice() -> &'static str {
-    tr!("Host default")
+    tr!("Host Default")
 }
 
 /// A server program as the view shows it: the program, and its arguments
@@ -621,7 +621,7 @@ fn model_list(app: &App) -> Element<'_, Message> {
         )
     };
     match &app.settings.models {
-        ModelList::Unasked => ask(tr!("Show available models"), true),
+        ModelList::Unasked => ask(tr!("Show Available Models"), true),
         ModelList::Listing(_) => ask(tr!("Listing models…"), false),
         ModelList::Listed(models) => {
             let current = app.settings.model.trim().to_string();
@@ -631,13 +631,13 @@ fn model_list(app: &App) -> Element<'_, Message> {
                 models.clone(),
                 selected,
                 |m: String| Message::Settings(SettingsMsg::ModelChanged(m)),
-                Some(tr!("Pick a model").to_string()),
+                Some(tr!("Pick a Model").to_string()),
             )
             .width(Length::Fill)
             .into()
         }
         ModelList::Failed(why) => column![
-            ask(tr!("Show available models"), true),
+            ask(tr!("Show Available Models"), true),
             text(why.clone()).size(ts::SMALL).color(theme::danger()),
         ]
         .spacing(4)
@@ -790,10 +790,10 @@ pub(crate) fn languages_section(app: &App) -> Element<'_, Message> {
             listed.then(|| tr!("Checking the project's options…").to_string()),
         ),
     };
-    // Under the page's own title, "Language servers": its first group is
+    // Under the page's own title, "Language Servers": its first group is
     // each language's, not the page's name again.
     parts.push(form::group_note(
-        tr!("By language"),
+        tr!("By Language"),
         servers_about,
         // Looked at again from an icon beside the servers it looks at, as
         // every refresh beside what it refreshes is; turning while the
@@ -801,7 +801,7 @@ pub(crate) fn languages_section(app: &App) -> Element<'_, Message> {
         listed.then(|| {
             super::toolbar::busy_action(
                 Glyph::Refresh,
-                tr!("Check again"),
+                tr!("Check Again"),
                 Some(Message::Languages(crate::LanguagesMsg::Refresh)),
                 app.proj.lang_options.is_none(),
             )
@@ -843,11 +843,11 @@ pub(crate) fn languages_section(app: &App) -> Element<'_, Message> {
             PathChoice {
                 title: tr!("TypeScript and JavaScript"),
                 about: tr!("The TypeScript the language server runs."),
-                automatic: tr!("Clew's built-in TypeScript 5"),
+                automatic: tr!("Clew's Built-In TypeScript 5"),
                 chosen: app.proj.lang_choices.typescript.as_deref(),
                 found: found("typescript"),
                 field: crate::LangField::TypeScriptPath,
-                placeholder: tr!("Path to tsserver.js or its folder"),
+                placeholder: tr!("Path to tsserver.js or Its Folder"),
                 project_note: Some(tr!(
                     "Runs the project's own code. Only for projects you trust."
                 )),
@@ -865,7 +865,7 @@ pub(crate) fn languages_section(app: &App) -> Element<'_, Message> {
                 chosen: app.proj.lang_choices.java.as_deref(),
                 found: found("java"),
                 field: crate::LangField::JavaHome,
-                placeholder: tr!("Path to a JDK home folder"),
+                placeholder: tr!("Path to a JDK Home Folder"),
                 project_note: None,
             },
             |c, path| c.java = path,
@@ -877,7 +877,7 @@ pub(crate) fn languages_section(app: &App) -> Element<'_, Message> {
             PathChoice {
                 title: "PHP",
                 about: tr!("The PHP version the language server assumes."),
-                automatic: tr!("The server's default"),
+                automatic: tr!("The Server's Default"),
                 chosen: app.proj.lang_choices.php.as_deref(),
                 found: found("php"),
                 field: crate::LangField::PhpVersion,
@@ -897,7 +897,7 @@ pub(crate) fn languages_section(app: &App) -> Element<'_, Message> {
                 chosen: app.proj.lang_choices.csharp.as_deref(),
                 found: found("csharp"),
                 field: crate::LangField::CSharpSolution,
-                placeholder: tr!("Path to a .sln or .slnx file"),
+                placeholder: tr!("Path to a .sln or .slnx File"),
                 project_note: None,
             },
             |c, path| c.csharp = path,
@@ -913,7 +913,7 @@ pub(crate) fn languages_section(app: &App) -> Element<'_, Message> {
                 chosen: app.proj.lang_choices.zig.as_deref(),
                 found: found("zig"),
                 field: crate::LangField::ZigPath,
-                placeholder: tr!("Path or name of zig"),
+                placeholder: tr!("Path or Name of zig"),
                 project_note: None,
             },
             |c, path| c.zig = path,
@@ -952,7 +952,7 @@ pub(crate) fn installed_servers(app: &App) -> Element<'_, Message> {
         })
         .collect::<Vec<_>>();
     form::group_with(
-        tr!("Downloaded servers"),
+        tr!("Downloaded Servers"),
         Some(tr!("Shared by all projects.").to_string()),
         rows.is_empty()
             .then(|| tr!("No servers downloaded.").to_string()),
@@ -1018,7 +1018,7 @@ fn server_log(app: &App) -> Element<'_, Message> {
             .height(180),
         )
     };
-    form::group(tr!("Server log"), None, None, vec![row])
+    form::group(tr!("Server Log"), None, None, vec![row])
 }
 
 /// The Python interpreter: the one in use and who named it, the ones
@@ -1069,7 +1069,7 @@ fn python_block<'a>(
         if let Some(path) = &effect.interpreter {
             in_use = in_use.push(form::path(path.clone()));
         }
-        rows.push(form::field_text(tr!("In use"), None, in_use));
+        rows.push(form::field_text(tr!("In Use"), None, in_use));
         if let Some(bad) = &effect.unusable_choice {
             rows.push(form::plain(
                 text(tr!(
@@ -1128,9 +1128,9 @@ fn python_block<'a>(
     rows.push(other_path(
         app,
         if remote {
-            tr!("Python path on the remote host")
+            tr!("Python Path on the Remote Host")
         } else {
-            tr!("Path to a Python interpreter")
+            tr!("Path to a Python Interpreter")
         },
         F::PythonPath,
     ));
@@ -1170,7 +1170,7 @@ pub(super) fn rust_block<'a>(
         )
     };
     let mut features = column![check(
-        tr!("All features of all packages"),
+        tr!("All Features of All Packages"),
         rust.all_features,
         |r, on| r.all_features = on
     )]
@@ -1232,7 +1232,7 @@ pub(super) fn rust_block<'a>(
             features = features.push(Row::with_children(others).spacing(5).wrap());
         }
         features = features.push(check(
-            tr!("Without default features"),
+            tr!("Without Default Features"),
             rust.no_default_features,
             |r, on| r.no_default_features = on,
         ));
@@ -1251,7 +1251,7 @@ pub(super) fn rust_block<'a>(
             })
         }),
         row![
-            draft_field(app, tr!("Another target triple"), F::RustTarget),
+            draft_field(app, tr!("Another Target Triple"), F::RustTarget),
             form::field_action(
                 tr!("Use"),
                 (!app.proj.lang_drafts.rust_target.trim().is_empty())
@@ -1316,7 +1316,7 @@ pub(super) fn go_block<'a>(
     }
     tags = tags.push(
         row![
-            draft_field(app, tr!("Another build tag"), F::GoTag),
+            draft_field(app, tr!("Another Build Tag"), F::GoTag),
             form::field_action(
                 tr!("Add"),
                 (!app.proj.lang_drafts.go_tag.trim().is_empty())
@@ -1374,9 +1374,9 @@ pub(super) fn go_block<'a>(
         None,
         vec![
             if no_tags {
-                form::field_text(tr!("Build tags"), None, tags)
+                form::field_text(tr!("Build Tags"), None, tags)
             } else {
-                form::field_chips(tr!("Build tags"), None, tags)
+                form::field_chips(tr!("Build Tags"), None, tags)
             },
             form::field(tr!("Platform"), None, platform),
         ],
@@ -1425,7 +1425,7 @@ fn c_block<'a>(app: &'a App, options: Option<&'a clew_protocol::COptions>) -> El
         if remote {
             tr!("compile_commands.json folder on the host")
         } else {
-            tr!("Folder containing compile_commands.json")
+            tr!("Folder Containing compile_commands.json")
         },
         F::CDatabase,
     ));
@@ -1614,7 +1614,7 @@ fn toolchain_block<'a>(
         // again as its bare program, it lost the user's arguments to clew's
         // defaults, and its server restarted with them.
         rows.push(form::choice(
-            tr!("Your own program"),
+            tr!("Your Own Program"),
             Some(form::path(program_line(choice)).into()),
             true,
             choose_with(choices, |_| {}),
@@ -1662,7 +1662,7 @@ fn servers_block(app: &App) -> Vec<Element<'_, Message>> {
     }
     let mut groups = Vec::new();
     if !rows.is_empty() {
-        groups.push(form::group(tr!("Server programs"), None, None, rows));
+        groups.push(form::group(tr!("Server Programs"), None, None, rows));
     }
     let mut rows = Vec::new();
     let mut languages = app.proj.file_languages.clone();
@@ -1687,9 +1687,9 @@ fn servers_block(app: &App) -> Vec<Element<'_, Message>> {
     let mut program = row![draft_field(
         app,
         if remote {
-            tr!("Program on the host (path or name)")
+            tr!("Program on the Host (Path or Name)")
         } else {
-            tr!("Path or name")
+            tr!("Path or Name")
         },
         F::ServerCommand
     )]
@@ -1705,14 +1705,14 @@ fn servers_block(app: &App) -> Vec<Element<'_, Message>> {
     // That it may be left empty said by its label, as every optional
     // field's is; its placeholder an example of what goes in it.
     rows.push(form::field(
-        tr!("Arguments (optional)"),
+        tr!("Arguments (Optional)"),
         None,
         draft_field(app, tr!("e.g. --stdio"), F::ServerArgs),
     ));
     // In place of the language's server, or beside it: a linter (ruff)
     // adds its warnings to pyright's, and pyright still answers the rest.
     rows.push(form::toggle(
-        tr!("Run beside the language's server"),
+        tr!("Run Beside the Language's Server"),
         Some(
             tr!(
                 "Adds its warnings to those of the language's server, as a linter such as ruff does, instead of replacing it."
@@ -1734,7 +1734,7 @@ fn servers_block(app: &App) -> Vec<Element<'_, Message>> {
         .align_y(iced::Center),
     ));
     groups.push(form::group(
-        tr!("Add a server program"),
+        tr!("Add a Server Program"),
         Some(
             tr!(
                 "Your own server program for a language, such as a different build or a server Clew doesn't support."
@@ -1802,7 +1802,7 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
                 Some(ApproveChoice(server.approve)),
                 move |a: ApproveChoice| Message::Integrations(M::McpApprove(name.clone(), a.0)),
             )
-            .label(tr!("Tool calls"))
+            .label(tr!("Tool Calls"))
             .text_size(ts::BODY)
             .padding([4, 8]);
             // An HTTP server reached without a header of the user's signs in.
@@ -1813,7 +1813,7 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
             );
             // Named where it stands: "Always ask" alone did not say of what.
             let mut actions = row![
-                text(tr!("Tool calls")).size(ts::BODY).color(theme::dim()),
+                text(tr!("Tool Calls")).size(ts::BODY).color(theme::dim()),
                 policy,
                 space().width(Fill)
             ]
@@ -1822,12 +1822,12 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
             if oauth {
                 actions = actions.push(if draft.signed_in.contains(&server.name) {
                     small(
-                        tr!("Sign out"),
+                        tr!("Sign Out"),
                         Message::Integrations(M::McpSignOut(server.name.clone())),
                     )
                 } else {
                     small(
-                        tr!("Sign in"),
+                        tr!("Sign In"),
                         Message::Integrations(M::McpSignIn(server.name.clone())),
                     )
                 });
@@ -1919,13 +1919,13 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
     let mut add_rows = Vec::new();
     if !needs.is_empty() {
         add_rows.push(form::field_text(
-            tr!("Settings it uses"),
+            tr!("Settings It Uses"),
             None,
             Column::with_children(needs).spacing(6),
         ));
     }
     let add_mcp = form::group(
-        tr!("Add an MCP server"),
+        tr!("Add an MCP Server"),
         None,
         None,
         vec![
@@ -1966,7 +1966,7 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
                 row![
                     add_said(draft.mcp_add_error.as_deref()),
                     form::primary(
-                        tr!("Add server"),
+                        tr!("Add Server"),
                         (!draft.new_mcp_target.trim().is_empty())
                             .then_some(Message::Integrations(M::McpAdd)),
                     ),
@@ -1987,7 +1987,7 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
         let share = super::jump::mark(
             iced::widget::checkbox(agent.share_mcp)
                 .style(theme::check)
-                .label(tr!("Share my MCP servers"))
+                .label(tr!("Share My MCP Servers"))
                 .on_toggle(move |on| Message::Integrations(M::AcpShareMcp(name.clone(), on)))
                 .text_size(ts::BODY)
                 .size(form::CHECK)
@@ -1997,7 +1997,7 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
         super::heard::about_with(
             || crate::app::integrations::acp_label(agent),
             || {
-                super::heard::switch(tr!("Share my MCP servers"), agent.share_mcp, |on| {
+                super::heard::switch(tr!("Share My MCP Servers"), agent.share_mcp, |on| {
                     Message::Integrations(M::AcpShareMcp(agent.name.clone(), on))
                 })
             },
@@ -2069,7 +2069,7 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
         row![
             add_said(draft.acp_add_error.as_deref()),
             form::primary(
-                tr!("Add agent"),
+                tr!("Add Agent"),
                 (!draft.new_acp_name.trim().is_empty() && !draft.new_acp_command.trim().is_empty())
                     .then_some(Message::Integrations(M::AcpAdd)),
             ),
@@ -2096,7 +2096,7 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
         );
     }
     parts.push(form::group_note(
-        tr!("MCP servers"),
+        tr!("MCP Servers"),
         servers
             .is_empty()
             .then(|| tr!("No MCP servers. Add one to use its tools in Ask.").to_string()),
@@ -2106,14 +2106,14 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
     parts.push(registry);
     parts.push(add_mcp);
     parts.push(form::group_note(
-        tr!("ACP agents"),
+        tr!("ACP Agents"),
         agents
             .is_empty()
             .then(|| tr!("No agents. An agent can answer in Ask instead of Clew.").to_string()),
         None,
         agents,
     ));
-    parts.push(form::group(tr!("Add an ACP agent"), None, None, add_acp));
+    parts.push(form::group(tr!("Add an ACP Agent"), None, None, add_acp));
     parts.push(
         form::note(tr!(
             "More options in {path}",
@@ -2147,7 +2147,7 @@ pub(crate) fn connect_modal<'a>(app: &'a App) -> Element<'a, Message> {
     // the only sheet with a mark before its title, and the only one in
     // Title Case, read as another dialog's.
     let title = row![
-        text(tr!("Connect to a remote host"))
+        text(tr!("Connect to a Remote Host"))
             .size(ts::TITLE)
             .color(theme::fg()),
         space().width(Fill),
@@ -2270,7 +2270,7 @@ pub(crate) fn trust_host_prompt<'a>(
     let prompt = column![
         row![
             glyph::icon(Glyph::Remote, theme::warning(), 16.0),
-            text(tr!("Unknown host key"))
+            text(tr!("Unknown Host Key"))
                 .size(ts::SUBTITLE)
                 .color(theme::warning()),
         ]
@@ -2294,12 +2294,12 @@ pub(crate) fn trust_host_prompt<'a>(
                 )),
             crate::ui::fresh::allow(
                 ready,
-                button(text(tr!("Trust and connect")).size(ts::BASE))
+                button(text(tr!("Trust and Connect")).size(ts::BASE))
                     .style(theme::primary_button)
                     .padding([6, 16])
                     .on_press_maybe(super::heard::answer_when(
                         ready,
-                        tr!("Trust and connect"),
+                        tr!("Trust and Connect"),
                         super::heard::Answer::Yes,
                         Message::Connect(ConnectMsg::TrustHost {
                             fingerprint: key.fingerprint.clone(),
@@ -2342,7 +2342,7 @@ pub(crate) fn host_key_changed_prompt<'a>(
     let prompt = column![
         row![
             glyph::icon(Glyph::Remote, theme::danger(), 16.0),
-            text(tr!("Host key changed"))
+            text(tr!("Host Key Changed"))
                 .size(ts::SUBTITLE)
                 .color(theme::danger()),
         ]
@@ -2367,12 +2367,12 @@ pub(crate) fn host_key_changed_prompt<'a>(
                 )),
             crate::ui::fresh::allow(
                 ready,
-                button(text(tr!("Forget the old key")).size(ts::BASE))
+                button(text(tr!("Forget the Old Key")).size(ts::BASE))
                     .style(theme::toolbar_button)
                     .padding([6, 16])
                     .on_press_maybe(super::heard::answer_when(
                         ready,
-                        tr!("Forget the old key"),
+                        tr!("Forget the Old Key"),
                         super::heard::Answer::Yes,
                         Message::Connect(ConnectMsg::ForgetHostKey {
                             host: forget_host.to_string(),
@@ -2458,7 +2458,7 @@ pub(crate) fn connect_picker<'a>(
 
     // Saved hosts: click a row to connect, × to forget.
     if !app.saved_connections.is_empty() {
-        head = head.push(form_heading(tr!("Saved hosts")));
+        head = head.push(form_heading(tr!("Saved Hosts")));
         let mut list = Column::new().spacing(2);
         super::heard::list();
         for conn in &app.saved_connections {
@@ -2555,11 +2555,11 @@ pub(crate) fn connect_picker<'a>(
     // Named only below the saved hosts, to tell the two apart: alone, the
     // dialog's title says what the form is.
     let name = field(
-        tr!("Name (optional)"),
+        tr!("Name (Optional)"),
         input(tr!("e.g. prod server"), &ui.name, ConnectField::Name).into(),
     );
     col = col.push(if has_head {
-        Element::from(column![form_heading(tr!("New connection")), name].spacing(6))
+        Element::from(column![form_heading(tr!("New Connection")), name].spacing(6))
     } else {
         name.into()
     });
@@ -2589,16 +2589,16 @@ pub(crate) fn connect_picker<'a>(
         // already filled in, and Connect then said the user was missing.
         input(tr!("e.g. root"), &ui.user, ConnectField::User).into(),
     ));
-    col = col.push(field(tr!("Identity file (optional)"), identity.into()));
+    col = col.push(field(tr!("Identity File (Optional)"), identity.into()));
     // Per-host consent for AI keys. Off: keys stay on this machine and AI
     // calls run locally. On: this host's clew-server receives the keys and
     // runs Ask/Explain remotely.
     col = col.push(super::jump::mark(
         iced::widget::checkbox(ui.send_ai_keys)
             .style(theme::check)
-            .label(tr!("Send my API keys to this host"))
+            .label(tr!("Send My API Keys to This Host"))
             .on_toggle({
-                super::heard::switch(tr!("Send my API keys to this host"), ui.send_ai_keys, |v| {
+                super::heard::switch(tr!("Send My API Keys to This Host"), ui.send_ai_keys, |v| {
                     Message::Connect(ConnectMsg::ToggleAiKeys(v))
                 });
                 |v| Message::Connect(ConnectMsg::ToggleAiKeys(v))
@@ -2659,11 +2659,11 @@ pub(crate) fn connect_picker<'a>(
     if app.connection.is_remote() {
         col = col.push(row![
             space().width(Fill),
-            button(text(tr!("Disconnect and read local code")).size(ts::SMALL))
+            button(text(tr!("Disconnect and Read Local Code")).size(ts::SMALL))
                 .style(theme::toolbar_button)
                 .padding([4, 12])
                 .on_press(super::heard::said(
-                    tr!("Disconnect and read local code"),
+                    tr!("Disconnect and Read Local Code"),
                     Message::Connect(ConnectMsg::Disconnect)
                 )),
         ]);
@@ -2825,7 +2825,7 @@ pub(crate) fn remote_browser_view(browser: &crate::RemoteBrowser) -> Element<'_,
 
     let footer = row![
         column![
-            text(tr!("Open this folder as the project"))
+            text(tr!("Open This Folder as the Project"))
                 .size(ts::SMALL)
                 .color(theme::dim()),
             // Whole, as it is opened: a long path wraps beside Open — on
@@ -2878,7 +2878,7 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
             || keys.to_lowercase().contains(&filter)
     };
     let field = super::sidebar::search_box(
-        tr!("Search shortcuts"),
+        tr!("Search Shortcuts"),
         &app.settings.shortcuts_filter,
         None,
         |q| Message::Settings(SettingsMsg::ShortcutsFilter(q)),
@@ -2901,7 +2901,7 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
         let binding: Element<'_, Message> = if app.rebinding == Some(action) {
             row![
                 container(
-                    text(tr!("Press new keys…"))
+                    text(tr!("Press New Keys…"))
                         .size(ts::BODY)
                         .color(theme::accent()),
                 )
@@ -2925,7 +2925,7 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
                 .style(theme::secondary_button)
                 .padding([2, 4])
                 .on_press(super::heard::said_to_with(
-                    tr!("Change shortcut"),
+                    tr!("Change Shortcut"),
                     || action.label().to_string(),
                     Message::Window(WindowMsg::RebindStart(action)),
                 ));
@@ -2976,34 +2976,34 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
         "Enter   Space"
     };
     let motions: [(&str, &str); 25] = [
-        (tr!("Move left / down / up / right"), "h j k l   ← ↓ ↑ →"),
-        (tr!("Word forward / back"), "w   b"),
-        (tr!("Line start / end"), "0   $   Home   End"),
-        (tr!("File start / end"), "gg   G   ⌘Home   ⌘End"),
-        (tr!("Page up / down"), "PgUp   PgDn"),
-        (tr!("Go to definition"), "gd   F12"),
-        (tr!("Find references"), "gr   ⇧F12"),
-        (tr!("Go to implementation"), "gi"),
-        (tr!("Go to type definition"), "gy"),
-        (tr!("Call hierarchy"), "gc"),
-        (tr!("Expand macro / show goal / show type"), "ge"),
-        (tr!("Toggle fold"), "za"),
-        (tr!("Open all folds"), "zR"),
-        (tr!("Close all folds"), "zM"),
-        (tr!("Older / newer commit in Time Travel"), "⌘←   ⌘→"),
-        (tr!("Next / previous control or field"), "Tab   ⇧Tab"),
-        (tr!("Activate the focused control"), press_keys),
-        (tr!("Code / sidebar / file tree / Ask"), "F6   ⇧F6"),
+        (tr!("Move Left / Down / Up / Right"), "h j k l   ← ↓ ↑ →"),
+        (tr!("Word Forward / Back"), "w   b"),
+        (tr!("Line Start / End"), "0   $   Home   End"),
+        (tr!("File Start / End"), "gg   G   ⌘Home   ⌘End"),
+        (tr!("Page Up / Down"), "PgUp   PgDn"),
+        (tr!("Go to Definition"), "gd   F12"),
+        (tr!("Find References"), "gr   ⇧F12"),
+        (tr!("Go to Implementation"), "gi"),
+        (tr!("Go to Type Definition"), "gy"),
+        (tr!("Call Hierarchy"), "gc"),
+        (tr!("Expand Macro / Show Goal / Show Type"), "ge"),
+        (tr!("Toggle Fold"), "za"),
+        (tr!("Open All Folds"), "zR"),
+        (tr!("Close All Folds"), "zM"),
+        (tr!("Older / Newer Commit in Time Travel"), "⌘←   ⌘→"),
+        (tr!("Next / Previous Control or Field"), "Tab   ⇧Tab"),
+        (tr!("Activate the Focused Control"), press_keys),
+        (tr!("Code / Sidebar / File Tree / Ask"), "F6   ⇧F6"),
         (
             tr!("Move up / down in the file tree, open / close a folder"),
             "↑ ↓ → ←   j k l h",
         ),
-        (tr!("Close the top panel / clear selection"), "Esc"),
-        (tr!("Open the context menu"), "⇧F10"),
-        (tr!("Toggle a breakpoint on this line"), "F9"),
-        (tr!("Start or continue debugging / stop"), "F5   ⇧F5"),
-        (tr!("Step over the current line"), "F10"),
-        (tr!("Step into a call / out of the function"), "F11   ⇧F11"),
+        (tr!("Close the Top Panel / Clear Selection"), "Esc"),
+        (tr!("Open the Context Menu"), "⇧F10"),
+        (tr!("Toggle a Breakpoint on This Line"), "F9"),
+        (tr!("Start or Continue Debugging / Stop"), "F5   ⇧F5"),
+        (tr!("Step Over the Current Line"), "F10"),
+        (tr!("Step Into a Call / Out of the Function"), "F11   ⇧F11"),
     ];
     let vim: Vec<_> = motions
         .into_iter()
@@ -3027,7 +3027,7 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
     }
     if !vim.is_empty() {
         parts.push(form::group(
-            tr!("Reading motions"),
+            tr!("Reading Motions"),
             Some(tr!("Vim-style keys. These can't be changed.").into()),
             None,
             vim,
@@ -3147,7 +3147,7 @@ fn embed_model_rows(app: &App) -> Vec<Element<'_, Message>> {
         tr!("Gemma Terms of Use"),
         Some(tr!("By downloading EmbeddingGemma, you accept these terms.").to_string()),
         form::action(
-            tr!("Read the terms"),
+            tr!("Read the Terms"),
             Some(Message::Content(ContentMsg::OpenLink(
                 MODEL.terms.to_string(),
             ))),
@@ -3242,7 +3242,7 @@ fn registry_group(draft: &crate::app::integrations::IntegrationsDraft) -> Elemen
             ))));
         }
     }
-    form::group(tr!("Find in the MCP registry"), None, None, rows)
+    form::group(tr!("Find in the MCP Registry"), None, None, rows)
 }
 
 /// How a registry package is said: its ecosystem's own name.
@@ -3256,7 +3256,7 @@ fn registry_kind(kind: &str) -> String {
     }
 }
 
-/// "Check now", and while a check runs "Checking…" in its place, its icon
+/// "Check Now", and while a check runs "Checking…" in its place, its icon
 /// turning just before it: pressed, it said nothing — the answer went to
 /// the status bar the Settings window covers. As wide either way, the
 /// wider word's width and no more; the icon has a place of its own beside
@@ -3269,7 +3269,7 @@ fn check_now(app: &App) -> Element<'_, Message> {
         app.update.phase,
         crate::UpdatePhase::Downloading | crate::UpdatePhase::Installing
     );
-    let idle = tr!("Check now");
+    let idle = tr!("Check Now");
     let busy = tr!("Checking…");
     const ICON: f32 = 13.0;
     const GAP: f32 = 6.0;
@@ -3358,11 +3358,11 @@ fn update_status(app: &App) -> Option<Element<'_, Message>> {
             theme::fg(),
         )
         .push(form::action(
-            tr!("What's new"),
+            tr!("What's New"),
             Some(Message::Updater(UpdaterMsg::ShowNotes)),
         ))
         .push(form::primary(
-            tr!("Update now"),
+            tr!("Update Now"),
             Some(Message::Updater(UpdaterMsg::InstallStart)),
         ))
         .into(),

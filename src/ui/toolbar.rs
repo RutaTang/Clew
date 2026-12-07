@@ -107,7 +107,7 @@ pub(crate) fn ai_words<'a>(label: &str, size: f32, color: iced::Color) -> Elemen
 }
 
 /// [`ai_words`] kept on one line, where a narrow place would wrap them: at
-/// 1100 px, the debug header's "Walk this run" stood on two lines.
+/// 1100 px, the debug header's "Walk This Run" stood on two lines.
 pub(crate) fn ai_words_one_line<'a>(
     label: &str,
     size: f32,
@@ -567,10 +567,10 @@ pub(crate) fn toolbar(app: &App) -> Element<'_, Message> {
             false,
         )
         .on_press(super::heard::said(
-            tr!("Toggle sidebar"),
+            tr!("Toggle Sidebar"),
             Message::Window(WindowMsg::ToggleLeftSidebar),
         )),
-        tr!("Toggle sidebar"),
+        tr!("Toggle Sidebar"),
         None,
     );
     let left = container(
@@ -798,7 +798,7 @@ fn search_field(app: &App) -> Element<'_, Message> {
             // Cut to the room the field leaves it, with an ellipsis: clipped,
             // it stopped mid-word at its edge.
             container(iced::widget::responsive(|room| {
-                let label = tr!("Search files, symbols and commands");
+                let label = tr!("Search Files, Symbols and Commands");
                 ts::set_in(
                     text(super::steady::cut(
                         label,
@@ -836,7 +836,7 @@ fn search_field(app: &App) -> Element<'_, Message> {
     .width(Length::Fixed(rect.width))
     .height(Length::Fixed(FIELD_H))
     .on_press(super::heard::said(
-        tr!("Search files, symbols and commands"),
+        tr!("Search Files, Symbols and Commands"),
         Message::Nav(NavMsg::FinderOpened(FinderMode::Files)),
     ));
     face.into()
@@ -1356,7 +1356,7 @@ pub(crate) const TOOLS_MENU_SEPARATORS: [usize; 1] = [2];
 /// The [`TOOLS_MENU_ROWS`] positions a heading stands over, and what it
 /// says: the group of rows it names.
 pub(crate) const TOOLS_MENU_HEADINGS: [(usize, &str); 2] = [
-    (0, tr_noop!("Understand the project")),
+    (0, tr_noop!("Understand the Project")),
     (2, tr_noop!("Help")),
 ];
 
@@ -1425,11 +1425,11 @@ pub(crate) fn tools_row_label(row: ToolsRow) -> &'static str {
 fn cancel_explaining_label(progress: Option<(usize, usize)>) -> String {
     match progress {
         Some((done, total)) if total > 0 => tr!(
-            "Cancel explaining ({done}/{total})",
+            "Cancel Explaining ({done}/{total})",
             done = done,
             total = total
         ),
-        _ => tr!("Cancel explaining").to_string(),
+        _ => tr!("Cancel Explaining").to_string(),
     }
 }
 
@@ -1761,8 +1761,8 @@ pub(crate) const RUN_MENU_ROWS: [RunRow; 4] = [
 const RUN_MENU_SEPARATORS: [usize; 1] = [2];
 /// The [`RUN_MENU_ROWS`] positions a heading stands over, and what it says.
 const RUN_MENU_HEADINGS: [(usize, &str); 2] = [
-    (0, tr_noop!("Run the program")),
-    (2, tr_noop!("Work it out with AI")),
+    (0, tr_noop!("Run the Program")),
+    (2, tr_noop!("Work It Out with AI")),
 ];
 
 /// Width of the Run menu's panel as designed.
@@ -1938,7 +1938,7 @@ pub(crate) fn run_settings_name(target: &crate::app::runchoice::RunTarget) -> &'
         RunTarget::Launch { .. } => tr!("Open launch.json"),
         RunTarget::Script { .. } => tr!("Open package.json"),
         RunTarget::File { .. } | RunTarget::Cargo { .. } | RunTarget::Test { .. } => {
-            tr!("Edit configuration")
+            tr!("Edit Configuration")
         }
     }
 }
@@ -2041,7 +2041,7 @@ pub(crate) fn run_chooser<'a>(
             space().width(Fill),
             menu_control(
                 Glyph::Plus,
-                tr!("New configuration"),
+                tr!("New Configuration"),
                 Message::Debug(DebugMsg::ConfigNew),
                 add_why,
             ),
@@ -2225,7 +2225,6 @@ pub(crate) fn tools_row(app: &App, row: ToolsRow) -> (Glyph, String, Option<Mess
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ViewRow {
     OutlineSummaries,
-    FileSummary,
     /// The note on the function the caret is in, block by block.
     Blocks,
     InlayHints,
@@ -2239,9 +2238,8 @@ pub(crate) enum ViewRow {
 }
 
 /// The View menu's rows, top to bottom.
-pub(crate) const VIEW_MENU_ROWS: [ViewRow; 9] = [
+pub(crate) const VIEW_MENU_ROWS: [ViewRow; 8] = [
     ViewRow::OutlineSummaries,
-    ViewRow::FileSummary,
     ViewRow::Blocks,
     ViewRow::InlayHints,
     ViewRow::InlineBlame,
@@ -2256,7 +2254,6 @@ impl ViewRow {
     pub(crate) fn message(self) -> Message {
         match self {
             ViewRow::OutlineSummaries => Message::Window(WindowMsg::ToggleInlineSummaries),
-            ViewRow::FileSummary => Message::Window(WindowMsg::ToggleFileBanner),
             ViewRow::Blocks => Message::Explain(ExplainMsg::ToggleBlocks),
             ViewRow::InlayHints => Message::Lsp(LspMsg::ToggleInlayHints),
             ViewRow::InlineBlame => Message::Window(WindowMsg::ToggleInlineBlame),
@@ -2286,13 +2283,12 @@ pub(crate) fn view_menu_left(app: &App) -> f32 {
 /// check, the margin's with why it is not shown, where it is not).
 pub(crate) fn view_menu_w(app: &App) -> f32 {
     let mut rows: Vec<(&str, f32)> = [
-        tr!("Outline summaries"),
-        tr!("File summary"),
-        tr!("Explanation in blocks"),
-        tr!("Inlay hints"),
-        tr!("Inline blame"),
-        tr!("Indent guides"),
-        tr!("Info when the pointer rests"),
+        tr!("Outline Summaries"),
+        tr!("Explanation in Blocks"),
+        tr!("Inlay Hints"),
+        tr!("Inline Blame"),
+        tr!("Indent Guides"),
+        tr!("Info When the Pointer Rests"),
         tr!("Minimap"),
     ]
     .into_iter()
@@ -2345,31 +2341,30 @@ pub(crate) fn view_menu(app: &App) -> Element<'_, Message> {
             let (glyph, label, on) = match r {
                 ViewRow::OutlineSummaries => (
                     Glyph::Note,
-                    tr!("Outline summaries"),
+                    tr!("Outline Summaries"),
                     app.show_inline_summaries,
                 ),
-                ViewRow::FileSummary => (Glyph::Info, tr!("File summary"), app.show_file_banner),
                 ViewRow::Blocks => (
                     Glyph::List,
-                    tr!("Explanation in blocks"),
+                    tr!("Explanation in Blocks"),
                     app.proj.explain.showing_detail,
                 ),
-                ViewRow::InlayHints => (Glyph::Lightbulb, tr!("Inlay hints"), app.show_inlay_hints),
+                ViewRow::InlayHints => (Glyph::Lightbulb, tr!("Inlay Hints"), app.show_inlay_hints),
                 ViewRow::InlineBlame => (
                     Glyph::TimeTravel,
-                    tr!("Inline blame"),
+                    tr!("Inline Blame"),
                     app.show_inline_blame,
                 ),
                 // Each row its own mark: Indent guides wore Explain All's
-                // lines and spark, and the pointer's info File summary's ⓘ.
+                // lines and spark, and the pointer's info an ⓘ.
                 ViewRow::IndentGuides => (
                     Glyph::IndentGuides,
-                    tr!("Indent guides"),
+                    tr!("Indent Guides"),
                     app.show_indent_guides,
                 ),
                 ViewRow::PeekOnRest => (
                     Glyph::Pointer,
-                    tr!("Info when the pointer rests"),
+                    tr!("Info When the Pointer Rests"),
                     app.peek_on_rest,
                 ),
                 ViewRow::Minimap => (Glyph::Minimap, tr!("Minimap"), app.show_minimap),
@@ -2746,7 +2741,7 @@ pub(crate) fn target_menu(app: &App) -> Element<'_, Message> {
     let targets = crate::inactive::Target::presets();
     // What choosing does, over the choices: a list of platforms alone said
     // nothing of what would change. A heading as every menu's group has.
-    let heading = tr!("Read the code as built for");
+    let heading = tr!("Read the Code as Built For");
     let mut items: Vec<Element<'_, Message>> = vec![menu_heading(heading)];
     // Its rows as every menu's are: each led by its system's mark, the one
     // the picker wears for it, and the one read for checked at the end, as

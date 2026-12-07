@@ -25,7 +25,7 @@ fn field(table: &toml::Table, key: &str) -> Option<String> {
     table.get(key).and_then(|v| v.as_str()).map(str::to_string)
 }
 
-/// "On this computer" is saved as the choice alone: the service's key,
+/// "On This Computer" is saved as the choice alone: the service's key,
 /// model and endpoint stay as they were, and choosing the service again
 /// finds them — in the form and in what is in effect.
 #[test]

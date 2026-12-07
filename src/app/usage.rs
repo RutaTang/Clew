@@ -96,10 +96,10 @@ pub(crate) fn purpose_label(key: &str) -> &'static str {
         ARCHITECTURE => tr!("Architecture"),
         WALKTHROUGH => tr!("Walkthroughs"),
         TIME_TRAVEL => tr!("Time Travel"),
-        WHY_LINE => tr!("Why this line"),
-        FAKE_RUN => tr!("Fake run"),
-        SUGGEST => tr!("Suggested questions"),
-        KEY_TEST => tr!("Connection test"),
+        WHY_LINE => tr!("Why This Line"),
+        FAKE_RUN => tr!("Fake Run"),
+        SUGGEST => tr!("Suggested Questions"),
+        KEY_TEST => tr!("Connection Test"),
         _ => tr!("Other"),
     }
 }

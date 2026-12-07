@@ -96,7 +96,7 @@ pub(crate) fn graph_modal_frame<'a>(
     // from one graph to the next the field was gone from where it stood.
     let flat = !graph_3d || tables;
     // In 2D its place is kept, empty: gone, the controls after it moved
-    // 36 px — "Find in the graph" jumped under the pointer at each switch.
+    // 36 px — "Find in the Graph" jumped under the pointer at each switch.
     if graph_mode && flat {
         map_controls.push(space().width(Length::Fixed(ICON_W)).into());
     }
@@ -104,7 +104,7 @@ pub(crate) fn graph_modal_frame<'a>(
         map_controls.push(if graph_spin {
             icon_btn(
                 Glyph::Pause,
-                tr!("Stop spinning"),
+                tr!("Stop Spinning"),
                 Message::Graph(GraphMsg::ToggleSpin),
             )
         } else {
@@ -118,7 +118,7 @@ pub(crate) fn graph_modal_frame<'a>(
     if graph_mode {
         map_controls.push(icon_btn(
             Glyph::Recenter,
-            tr!("Fit to view"),
+            tr!("Fit to View"),
             Message::Graph(GraphMsg::FitView),
         ));
     }
@@ -184,9 +184,9 @@ pub(crate) fn graph_modal_frame<'a>(
             chrome_tip(
                 toggle,
                 if heat {
-                    tr!("Color by language")
+                    tr!("Color by Language")
                 } else {
-                    tr!("Color by change frequency (commits in the recent history)")
+                    tr!("Color by Change Frequency (Commits in the Recent History)")
                 },
                 None,
             )
@@ -716,8 +716,8 @@ impl Kin {
 
     fn heading(self) -> &'static str {
         match self {
-            Kin::ExtendedBy => tr!("Extended by"),
-            Kin::ImplementedBy => tr!("Implemented by"),
+            Kin::ExtendedBy => tr!("Extended By"),
+            Kin::ImplementedBy => tr!("Implemented By"),
             Kin::Extends => tr!("Extends"),
             Kin::Implements => tr!("Implements"),
         }
@@ -1552,10 +1552,10 @@ fn map_row_said(app: &App, linked: &Linked) -> Option<String> {
 /// `kind`: what leads to it, then what it leads to.
 fn link_heads(kind: crate::Overlay) -> (&'static str, &'static str) {
     match kind {
-        crate::Overlay::ProjectCalls => (tr!("Called by"), tr!("Calls")),
-        crate::Overlay::ProjectImports => (tr!("Imported by"), tr!("Imports")),
-        crate::Overlay::ProjectTypes => (tr!("Used by"), tr!("Uses")),
-        crate::Overlay::ProjectMaps => (tr!("Linked from"), tr!("Links to")),
+        crate::Overlay::ProjectCalls => (tr!("Called By"), tr!("Calls")),
+        crate::Overlay::ProjectImports => (tr!("Imported By"), tr!("Imports")),
+        crate::Overlay::ProjectTypes => (tr!("Used By"), tr!("Uses")),
+        crate::Overlay::ProjectMaps => (tr!("Linked From"), tr!("Links To")),
     }
 }
 
@@ -1706,7 +1706,7 @@ pub(crate) fn node_panel<'a>(
     // reader looks for what the node is. Then a type's subtypes and its
     // bases; then what leads to it, and what it leads to.
     let mut lists: Vec<(&str, &Vec<Linked>, Option<bool>, bool)> =
-        vec![(tr!("In a cycle with"), &links.cycle, None, true)];
+        vec![(tr!("In a Cycle With"), &links.cycle, None, true)];
     lists.extend(
         links
             .kin
@@ -1773,7 +1773,7 @@ pub(crate) fn node_panel<'a>(
     // A node defined in no file keeps it, faded and unpressed: gone, the
     // panel's foot came and went from one node to the next.
     let open = panel::inset(panel::panel_way(
-        tr!("Open code"),
+        tr!("Open Code"),
         pick.open.as_deref().cloned(),
     ));
     // Keyed by its node: the next node's panel starts at its top, not
@@ -2526,7 +2526,7 @@ pub(crate) fn graph_search_field(app: &App) -> (Element<'_, Message>, f32) {
         )
     };
     // "0 of 0" where nothing is found: as short in every language, in a
-    // field "No matches" left a few letters of.
+    // field "No Matches" left a few letters of.
     let steps = stepping.then(|| {
         let at = if found == 0 {
             0
@@ -2542,8 +2542,8 @@ pub(crate) fn graph_search_field(app: &App) -> (Element<'_, Message>, f32) {
                     theme::fg_muted()
                 })
                 .wrapping(Wrapping::None),
-            step(Glyph::ChevronLeft, tr!("Previous match"), false),
-            step(Glyph::ChevronRight, tr!("Next match"), true),
+            step(Glyph::ChevronLeft, tr!("Previous Match"), false),
+            step(Glyph::ChevronRight, tr!("Next Match"), true),
         ]
         .spacing(SEARCH_GAP)
         .align_y(iced::Center)
@@ -2557,7 +2557,7 @@ pub(crate) fn graph_search_field(app: &App) -> (Element<'_, Message>, f32) {
             glyph::icon(Glyph::Search, theme::dim(), 13.0),
             super::jump::field_named(
                 ts::field_in(
-                    text_input(tr!("Find in the graph"), &app.graph_search)
+                    text_input(tr!("Find in the Graph"), &app.graph_search)
                         .id(super::graph_search_id())
                         .on_input(|q| Message::Graph(GraphMsg::Search(q)))
                         .on_submit(Message::Graph(GraphMsg::SearchStep(true)))
@@ -2566,7 +2566,7 @@ pub(crate) fn graph_search_field(app: &App) -> (Element<'_, Message>, f32) {
                     ts::INTER,
                     ts::BASE,
                 ),
-                tr!("Find in the graph"),
+                tr!("Find in the Graph"),
             ),
         ]
         .push(steps)
@@ -2624,21 +2624,21 @@ fn plugin_graph_failure(app: &App, why: &str, last_shown: bool) -> Element<'stat
             .color(theme::warning())
             .width(Fill),
         retry.then(|| {
-            button(text(tr!("Try again")).size(ts::SMALL))
+            button(text(tr!("Try Again")).size(ts::SMALL))
                 .style(theme::secondary_button)
                 .padding([3, 10])
                 .on_press(super::heard::said(
-                    tr!("Try again"),
+                    tr!("Try Again"),
                     Message::Plugin(PluginMsg::RebuildGraph),
                 ))
         }),
         // Try again alone left a graph that fails each time with nowhere
         // to go.
-        button(text(tr!("See its log")).size(ts::SMALL))
+        button(text(tr!("See Its Log")).size(ts::SMALL))
             .style(theme::secondary_button)
             .padding([3, 10])
             .on_press(super::heard::said(
-                tr!("See its log"),
+                tr!("See Its Log"),
                 // At its row, where its log is.
                 match plugin {
                     Some(id) => Message::Plugin(crate::app::plugins::PluginMsg::ShowInSettings(
@@ -2686,11 +2686,11 @@ pub(crate) fn hidden_graph_note(app: &App) -> Option<Element<'static, Message>> 
         ),
     };
     let turn_on = turn_on.map(|(plugin, id)| {
-        button(text(tr!("Turn on")).size(ts::SMALL))
+        button(text(tr!("Turn On")).size(ts::SMALL))
             .style(theme::secondary_button)
             .padding([3, 10])
             .on_press(super::heard::said_to(
-                tr!("Turn on"),
+                tr!("Turn On"),
                 &plugin,
                 Message::Plugin(PluginMsg::SetEnabled(id, true)),
             ))
@@ -2810,7 +2810,7 @@ fn nothing_in(app: &App, overlay: crate::Overlay) -> Option<Nothing> {
             // Imports are resolved by the import job, after the index.
             let work = &app.proj.import_work;
             if indexing {
-                wait(tr!("Indexing The Project…"))
+                wait(tr!("Indexing the Project…"))
             } else if work.running || !work.pending.is_empty() {
                 wait(tr!("Resolving Imports…"))
             } else {
@@ -2823,9 +2823,9 @@ fn nothing_in(app: &App, overlay: crate::Overlay) -> Option<Nothing> {
             }
             // The graph is linked from the symbol index.
             if app.proj.project_calls.building {
-                wait(tr!("Building The Call Graph…"))
+                wait(tr!("Building the Call Graph…"))
             } else if indexing {
-                wait(tr!("Indexing The Project…"))
+                wait(tr!("Indexing the Project…"))
             } else {
                 say(tr!("No Functions Found"))
             }
@@ -2844,9 +2844,9 @@ fn nothing_in(app: &App, overlay: crate::Overlay) -> Option<Nothing> {
             // up and not yet heard from is asked the moment it is.
             let server = &app.server;
             if app.docs_loading() || (never_built && server.is_up() && !server.ready) {
-                wait(tr!("Building The API Index…"))
+                wait(tr!("Building the API Index…"))
             } else if indexing {
-                wait(tr!("Indexing The Project…"))
+                wait(tr!("Indexing the Project…"))
             } else if never_built && !server.is_up() {
                 // Why the graph needs the server was said under this: a
                 // sentence more than the page's news. Why the server is
@@ -2855,7 +2855,7 @@ fn nothing_in(app: &App, overlay: crate::Overlay) -> Option<Nothing> {
                     .more(app.handshake_failure.as_deref().unwrap_or_default())
             } else if never_built {
                 // Asked for, and refused: in the server's words.
-                say(tr!("Couldn't Build The API Index"))
+                say(tr!("Couldn't Build the API Index"))
                     .more(app.proj.docs.failed.as_deref().unwrap_or_default())
             } else {
                 say(tr!("No Types Found"))
@@ -2866,11 +2866,11 @@ fn nothing_in(app: &App, overlay: crate::Overlay) -> Option<Nothing> {
                 return None;
             }
             if let Some(e) = &app.proj.maps_error {
-                say(tr!("Couldn't Read The Project's Graphs")).more(e.as_str())
+                say(tr!("Couldn't Read the Project's Graphs")).more(e.as_str())
             } else if app.proj.maps_building || app.scanning {
-                wait(tr!("Reading The Project's Graphs…"))
+                wait(tr!("Reading the Project's Graphs…"))
             } else {
-                say(tr!("No Graphs For This Project"))
+                say(tr!("No Graphs for This Project"))
             }
         }
     })
@@ -2884,9 +2884,9 @@ fn nothing_on_map(app: &App, overlay: Option<crate::Overlay>) -> Nothing {
     let say = |title: &str| Nothing::of(overlay, title);
     let wait = |title: &str| say(title).waiting();
     if app.proj.project.is_none() {
-        // Not "Nothing To Show", which reads as a project with nothing in
+        // Not "Nothing to Show", which reads as a project with nothing in
         // it.
-        return say(tr!("Open A Project To See Its Graph"));
+        return say(tr!("Open a Project to See Its Graph"));
     }
     let plugin = (overlay == Some(crate::Overlay::ProjectMaps))
         .then(|| app.plugin_map_status())
@@ -2902,30 +2902,30 @@ fn nothing_on_map(app: &App, overlay: Option<crate::Overlay>) -> Nothing {
         _ => {}
     }
     if overlay == Some(crate::Overlay::ProjectMaps) && app.proj.maps_building {
-        // Not "Nothing To Show" while they are still being read: the graph
+        // Not "Nothing to Show" while they are still being read: the graph
         // picked is the last one read.
-        return wait(tr!("Reading The Project's Graphs…"));
+        return wait(tr!("Reading the Project's Graphs…"));
     }
     if let Some(nothing) = overlay.and_then(|overlay| nothing_in(app, overlay)) {
         return nothing;
     }
     if overlay == Some(crate::Overlay::ProjectCalls) && app.proj.project_calls.building {
-        wait(tr!("Building The Call Graph…"))
+        wait(tr!("Building the Call Graph…"))
     } else if app.scanning || app.proj.indexing {
-        wait(tr!("Indexing The Project…"))
+        wait(tr!("Indexing the Project…"))
     } else if app.proj.graph_layout_pending {
         // Laid out off the UI thread (`App::refresh_graph_layout`).
-        wait(tr!("Laying Out The Graph…"))
+        wait(tr!("Laying Out the Graph…"))
     } else if overlay == Some(crate::Overlay::ProjectCalls) {
         // Functions, and no call between two of them: not "Nothing To
         // Show", which read as a project without any.
         say(tr!("No Function Calls Another"))
     } else if plugin == Some(PluginMapStatus::Built) {
-        // Whose empty graph it is, as the list says: "Nothing To Show"
+        // Whose empty graph it is, as the list says: "Nothing to Show"
         // read as Clew's own finding.
-        say(tr!("The Plugin Found Nothing To Draw"))
+        say(tr!("The Plugin Found Nothing to Draw"))
     } else {
-        say(tr!("Nothing To Show"))
+        say(tr!("Nothing to Show"))
     }
 }
 
@@ -5592,7 +5592,7 @@ pub(crate) fn project_imports_body(app: &App) -> Element<'_, Message> {
     // the map's ring, once, by the heading.
     if !app.proj.import_cycles.is_empty() {
         rows.push(super::explain_view::section_header_marked(
-            tr!("Import cycles"),
+            tr!("Import Cycles"),
             Some(cycle_mark()),
         ));
         for (k, cycle) in app.proj.import_cycles.iter().enumerate() {
@@ -5612,7 +5612,7 @@ pub(crate) fn project_imports_body(app: &App) -> Element<'_, Message> {
     }
 
     // The files the most others import — the architectural hubs.
-    rows.push(section_header(tr!("Most imported")));
+    rows.push(section_header(tr!("Most Imported")));
     for file in &ranks.by_fan_in {
         rows.push(import_file_row(
             app,
@@ -5622,7 +5622,7 @@ pub(crate) fn project_imports_body(app: &App) -> Element<'_, Message> {
     }
 
     // The files that import the most others.
-    rows.push(section_header(tr!("Imports the most")));
+    rows.push(section_header(tr!("Imports the Most")));
     for file in &ranks.by_fan_out {
         rows.push(import_file_row(
             app,
@@ -5637,7 +5637,7 @@ pub(crate) fn project_imports_body(app: &App) -> Element<'_, Message> {
     // a row each. They were one paragraph of names by the alphabet, a
     // package one file imports beside one every file does.
     if !ranks.externals.is_empty() {
-        rows.push(section_header(tr!("External packages")));
+        rows.push(section_header(tr!("External Packages")));
         rows.extend(
             ranks
                 .externals
@@ -5688,7 +5688,7 @@ fn imports_found_body(app: &App) -> Element<'_, Message> {
         rows.push(more_row(found.files.len() - IMPORTS_FOUND_MOST));
     }
     if !found.packages.is_empty() {
-        rows.push(section_header(tr!("External packages")));
+        rows.push(section_header(tr!("External Packages")));
         rows.extend(
             found
                 .packages
@@ -5907,7 +5907,7 @@ pub(crate) fn project_calls_body(app: &App) -> Element<'_, Message> {
 
     // Most-called functions (hubs), unique names only so the counts mean something.
     if !summary.hubs.is_empty() {
-        rows.push(section_header(tr!("Most called (unique names)")));
+        rows.push(section_header(tr!("Most Called (Unique Names)")));
         for &(id, callers) in &summary.hubs {
             rows.push(call_symbol_row(
                 app,
@@ -5919,7 +5919,7 @@ pub(crate) fn project_calls_body(app: &App) -> Element<'_, Message> {
 
     let visits = trace_visits(app, g);
     if !visits.is_empty() {
-        rows.push(section_header(tr!("Where the last debug run stopped")));
+        rows.push(section_header(tr!("Where the Last Debug Run Stopped")));
         for &(id, stops, line) in visits.iter().take(40) {
             rows.push(call_symbol_row_at(
                 app,
@@ -5932,7 +5932,7 @@ pub(crate) fn project_calls_body(app: &App) -> Element<'_, Message> {
 
     if !summary.entries.is_empty() {
         rows.push(section_header(tr!(
-            "Entry points (main, routes, commands, handlers)"
+            "Entry Points (main, routes, commands, handlers)"
         )));
         for &(id, kind) in summary.entries.iter().take(40) {
             rows.push(call_symbol_row(
@@ -5957,7 +5957,7 @@ pub(crate) fn project_calls_body(app: &App) -> Element<'_, Message> {
     rows.extend(churn_rows(app));
 
     let uncalled = &summary.uncalled;
-    rows.push(section_header(tr!("Uncalled (possibly dead)")));
+    rows.push(section_header(tr!("Uncalled (Possibly Dead)")));
     for &(id, out) in uncalled.iter().take(60) {
         // How many functions it calls, in the word its panel heads them
         // with — a root of code that runs, or a leaf nothing reaches. It
@@ -6271,7 +6271,7 @@ pub(crate) fn project_types_body(app: &App) -> Element<'_, Message> {
     const TOP: usize = 12;
     let referenced = g.most_referenced(TOP);
     if !referenced.is_empty() {
-        rows.push(section_header(tr!("Most used")));
+        rows.push(section_header(tr!("Most Used")));
         for id in referenced {
             rows.push(type_row(
                 app,
@@ -6282,7 +6282,7 @@ pub(crate) fn project_types_body(app: &App) -> Element<'_, Message> {
     }
     let derived = g.most_derived(TOP);
     if !derived.is_empty() {
-        rows.push(section_header(tr!("Base types")));
+        rows.push(section_header(tr!("Base Types")));
         for id in derived {
             rows.push(type_row(
                 app,
@@ -6293,7 +6293,7 @@ pub(crate) fn project_types_body(app: &App) -> Element<'_, Message> {
     }
     let dependent = g.most_dependent(TOP);
     if !dependent.is_empty() {
-        rows.push(section_header(tr!("Uses the most")));
+        rows.push(section_header(tr!("Uses the Most")));
         for id in dependent {
             rows.push(type_row(
                 app,
@@ -6415,7 +6415,7 @@ pub(crate) fn map_listed(app: &App, at: usize) -> std::sync::Arc<MapListed> {
 /// ranked — and of a larger one the first dozen of each kind. A graph's
 /// kinds are mostly the two ends of its arrows — a trait is led to, a type
 /// leads — so the most linked of a kind is the ranking the other graphs'
-/// lists head "Most imported": under those headings too, each list stood
+/// lists head "Most Imported": under those headings too, each list stood
 /// twice. A large graph of one kind has no kinds to tell its arrows' ends
 /// apart, and is ranked by them as the Type Graph is: the nodes the most
 /// others lead to, and the ones that lead to the most.
@@ -6682,7 +6682,7 @@ pub(crate) fn project_maps_body(app: &App) -> Element<'_, Message> {
             // Its answer in its own words, as a command's is shown.
             Some(PluginMapStatus::Said(said)) => Some(said.clone()),
             Some(PluginMapStatus::Built) => {
-                Some(tr!("The Plugin Found Nothing To Draw").to_string())
+                Some(tr!("The Plugin Found Nothing to Draw").to_string())
             }
             _ => None,
         };
@@ -6740,7 +6740,7 @@ pub(crate) fn project_maps_body(app: &App) -> Element<'_, Message> {
         // Each ranking headed in the words its rows end with, as the
         // Import Graph's are.
         if !listed.most_from.is_empty() {
-            rows.push(section_header(tr!("Most linked to")));
+            rows.push(section_header(tr!("Most Linked To")));
             rows.extend(listed.most_from.iter().filter_map(|&id| {
                 row_of(
                     id,
@@ -6750,7 +6750,7 @@ pub(crate) fn project_maps_body(app: &App) -> Element<'_, Message> {
             }));
         }
         if !listed.most_to.is_empty() {
-            rows.push(section_header(tr!("Links the most")));
+            rows.push(section_header(tr!("Links the Most")));
             rows.extend(listed.most_to.iter().filter_map(|&id| {
                 row_of(
                     id,
@@ -7100,7 +7100,7 @@ pub(crate) fn churn_rows(app: &App) -> Vec<Element<'_, Message>> {
             // none — its heading came and went.
             rows.push(super::late::late(
                 "churn",
-                section_header(tr!("Most changed")),
+                section_header(tr!("Most Changed")),
             ));
             rows.push(super::late::late(
                 "churn",
@@ -7113,8 +7113,8 @@ pub(crate) fn churn_rows(app: &App) -> Vec<Element<'_, Message>> {
         return rows;
     }
     rows.push(section_header(&trn!(
-        "Most changed (last commit)",
-        "Most changed (last {n} commits)",
+        "Most Changed (Last Commit)",
+        "Most Changed (Last {n} Commits)",
         churn.commits
     )));
     let now = std::time::SystemTime::now()
@@ -7176,8 +7176,8 @@ pub(crate) const CHURN_ROWS: usize = 12;
 /// their own.
 fn map_kind_label(kind: &str) -> &str {
     match kind {
-        "step" => tr!("Build step"),
-        "entry" => tr!("Entry point"),
+        "step" => tr!("Build Step"),
+        "entry" => tr!("Entry Point"),
         other => crate::i18n::lookup(other),
     }
 }

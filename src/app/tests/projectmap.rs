@@ -173,7 +173,7 @@ fn a_picked_nodes_panel_says_what_its_arrows_are() {
         "sealed",
         "LINKED FROM",
         "impl, derive",
-        "Open code",
+        "Open Code",
     ] {
         assert!(sim.find(words).is_ok(), "the panel says {words}");
     }
@@ -209,9 +209,9 @@ fn a_node_defined_in_no_file_is_picked_and_opens_nothing() {
         crate::ui::project_graph_modal(&app, Overlay::ProjectMaps)
     });
     let mut sim = dialog(&app);
-    assert!(sim.find("Open code").is_ok(), "the way in stays");
+    assert!(sim.find("Open Code").is_ok(), "the way in stays");
     assert!(
-        !targets.iter().any(|t| t.shown == "Open code"),
+        !targets.iter().any(|t| t.shown == "Open Code"),
         "and is not to be pressed"
     );
     assert!(targets.iter().any(|t| t.shown == "Cart"), "its rows are");

@@ -324,7 +324,7 @@ fn turn_rows_of(app: &App) -> Vec<Element<'_, Message>> {
 /// getting it; and what last went wrong with it, or with waiting.
 fn wake_rows(app: &App) -> Vec<Element<'_, Message>> {
     let mut rows = vec![form::toggle(
-        tr!("Start listening when you say “Hey, Clew”"),
+        tr!("Start Listening When You Say “Hey, Clew”"),
         Some(
             tr!(
                 "Say “Bye, Clew” to stop listening. While Clew waits, the microphone stays on, but what it hears goes only to a small model on this computer."
@@ -395,7 +395,7 @@ fn wake_model_rows(app: &App) -> Vec<Element<'_, Message>> {
         .wrapping(Wrapping::WordOrGlyph)
         .width(Fill);
         let again = form::action(
-            tr!("Try again"),
+            tr!("Try Again"),
             Some(Message::Voice(VoiceMsg::SetWake(true))),
         );
         rows.push(form::plain(
@@ -409,11 +409,11 @@ fn wake_model_rows(app: &App) -> Vec<Element<'_, Message>> {
 /// speaks with.
 fn speaking_rows(app: &App) -> Vec<Element<'_, Message>> {
     let mut rows = vec![form::item_info(
-        tr!("Read answers aloud"),
+        tr!("Read Answers Aloud"),
         tr!("Read aloud on this computer, for spoken questions only or for every question."),
         None,
         form::pick(
-            tr!("Read answers aloud"),
+            tr!("Read Answers Aloud"),
             &crate::app::voice::ReadAloud::ALL[..],
             Some(app.voice.prefs.read_aloud),
             |read_aloud| Message::Voice(VoiceMsg::SetSpeak(read_aloud)),
@@ -460,19 +460,19 @@ pub(crate) fn voice_section(app: &App) -> Element<'_, Message> {
         ));
     }
     listening.push(form::toggle(
-        tr!("Run spoken commands"),
+        tr!("Run Spoken Commands"),
         None,
         app.voice.prefs.run_commands,
         |v| Message::Voice(VoiceMsg::SetRunCommands(v)),
     ));
     listening.push(form::toggle(
-        tr!("Send spoken questions to Ask right away"),
+        tr!("Send Spoken Questions to Ask Right Away"),
         None,
         app.voice.prefs.send_questions,
         |v| Message::Voice(VoiceMsg::SetSendQuestions(v)),
     ));
     listening.push(form::toggle(
-        tr!("Talk over Clew while it speaks"),
+        tr!("Talk Over Clew While It Speaks"),
         None,
         app.voice.prefs.talk_over,
         |v| Message::Voice(VoiceMsg::SetTalkOver(v)),

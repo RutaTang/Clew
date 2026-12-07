@@ -149,7 +149,7 @@ fn a_picked_files_panel_says_what_each_import_takes() {
         "IMPORTS",
         "mod pricing, Rate, price",
         "rate",
-        "Open code",
+        "Open Code",
     ] {
         assert!(sim.find(shown).is_ok(), "{shown} is not in the panel");
     }

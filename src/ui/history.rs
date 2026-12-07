@@ -46,12 +46,12 @@ pub(crate) fn history_tab(app: &App) -> Element<'_, Message> {
     let body: Element<'_, Message> = if h.commits.is_empty() {
         let (mark, title, said): (Glyph, &str, String) = match &h.error {
             Some(_) if h.no_repository() => {
-                (Glyph::Branch, tr!("Not A Git Repository"), String::new())
+                (Glyph::Branch, tr!("Not a Git Repository"), String::new())
             }
             // Under a title, only why something failed: git's own words.
-            Some(e) => (Glyph::Branch, tr!("Could Not Read The History"), e.clone()),
+            Some(e) => (Glyph::Branch, tr!("Could Not Read the History"), e.clone()),
             None if h.loading || !h.asked => {
-                (Glyph::Branch, tr!("Reading The History…"), String::new())
+                (Glyph::Branch, tr!("Reading the History…"), String::new())
             }
             // What every search says when it finds nothing.
             None if !h.query.trim().is_empty() => (Glyph::Search, tr!("No Matches"), String::new()),
@@ -90,7 +90,7 @@ pub(crate) fn history_tab(app: &App) -> Element<'_, Message> {
 /// its repository moves (a Refresh stood beside the field).
 fn header<'a>(h: &'a HistoryView) -> Element<'a, Message> {
     let field = super::sidebar::search_box(
-        tr!("Search commits"),
+        tr!("Search Commits"),
         &h.query,
         Some(super::history_search_id()),
         |q| Message::History(HistoryMsg::Query(q)),
@@ -99,8 +99,8 @@ fn header<'a>(h: &'a HistoryView) -> Element<'a, Message> {
         None,
     );
     let sides = [
-        (tr!("This branch").to_string(), false),
-        (tr!("All branches").to_string(), true),
+        (tr!("This Branch").to_string(), false),
+        (tr!("All Branches").to_string(), true),
     ];
     let scope = if h.one_side() {
         // Every commit there is, is on this branch (or there is no
@@ -175,11 +175,11 @@ fn commit_list<'a>(app: &'a App, h: &'a HistoryView) -> Element<'a, Message> {
         }
     }
     let more = || {
-        button(text(tr!("More commits")).size(ts::SMALL))
+        button(text(tr!("More Commits")).size(ts::SMALL))
             .style(theme::toolbar_button)
             .padding([3, 10])
             .on_press(super::heard::said(
-                tr!("More commits"),
+                tr!("More Commits"),
                 Message::History(HistoryMsg::More),
             ))
     };
@@ -187,7 +187,7 @@ fn commit_list<'a>(app: &'a App, h: &'a HistoryView) -> Element<'a, Message> {
         // Where More commits stands, and as tall as it.
         super::meter::working_line((ts::SMALL * 1.3).ceil() + 6.0)
     } else if let Some(e) = &h.error {
-        // Why the next page did not come — it was under "More commits",
+        // Why the next page did not come — it was under "More Commits",
         // and scrolling read no further — and the button to ask again.
         let said = text(e.clone())
             .size(ts::SMALL)
@@ -502,9 +502,9 @@ fn detail_of<'a>(
     }
     // Its id, with what copies it whole beside it, and its day at the
     // line's end, under the row's "1 year ago"; what it merged on a line
-    // of its own. As one sentence beside a "Copy id" button it broke over
+    // of its own. As one sentence beside a "Copy ID" button it broke over
     // two lines, and the id it copied was said in the row above.
-    let copy = tr!("Copy id");
+    let copy = tr!("Copy ID");
     col = col.push(
         row![
             text(short_sha(&d.sha))
@@ -725,7 +725,7 @@ fn changes_rows<'a>(app: &'a App, h: &'a HistoryView, lanes_w: f32) -> Element<'
             glyph::icon(Glyph::Clock, theme::accent(), CLOCK),
             space().width(lanes_w - clock_left - CLOCK),
             text(super::steady::cut(
-                tr!("Uncommitted changes"),
+                tr!("Uncommitted Changes"),
                 words_room,
                 ts::BODY,
                 crate::fonts::UI
@@ -751,7 +751,7 @@ fn changes_rows<'a>(app: &'a App, h: &'a HistoryView, lanes_w: f32) -> Element<'
     })
     .width(Fill)
     .on_press(super::heard::said(
-        tr!("Uncommitted changes"),
+        tr!("Uncommitted Changes"),
         Message::History(HistoryMsg::ToggleChanges),
     ));
     if !h.changes_open {

@@ -272,9 +272,9 @@ fn the_agent_asks_before_a_setting_that_listens_or_sends() {
     let listening = app.voice.mic_on;
     for (call_id, title) in [
         (1, "Talk"),
-        (2, "Send spoken questions to Ask right away: On"),
-        (3, "Embeddings: A service"),
-        (4, "Start listening when you say “Hey, Clew”: On"),
+        (2, "Send Spoken Questions to Ask Right Away: On"),
+        (3, "Embeddings: A Service"),
+        (4, "Start Listening When You Say “Hey, Clew”: On"),
     ] {
         let _ = call(
             &mut app,

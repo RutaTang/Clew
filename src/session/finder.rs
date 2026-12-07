@@ -52,7 +52,7 @@ impl Finder {
 
     /// A `file:N` query — "pricing.py:37", as a compiler or a stack trace
     /// writes a place: the file part, and the 1-based line to open it at.
-    /// It found "No matches", the `:37` taken as part of the name. A column
+    /// It found "No Matches", the `:37` taken as part of the name. A column
     /// after the line ("main.rs:12:5", as rustc, gcc and tsc write it) is
     /// let go: it read as file "main.rs:12", line 5.
     pub fn file_line(&self) -> Option<(&str, usize)> {

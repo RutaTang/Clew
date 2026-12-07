@@ -186,11 +186,11 @@ fn goals_chip(app: &App) -> Option<Element<'_, Message>> {
     let (msg, why) = match fits {
         true => (
             Message::Window(WindowMsg::MarginTabPicked(crate::MarginTab::Goals)),
-            tr!("Show the goals at the cursor beside the code"),
+            tr!("Show the Goals at the Cursor Beside the Code"),
         ),
         false => (
             Message::Hover(HoverMsg::InsightAtCursor),
-            tr!("Show the goal at the cursor"),
+            tr!("Show the Goal at the Cursor"),
         ),
     };
     let face = row![
@@ -334,10 +334,10 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
         .style(theme::icon_button(false))
         .padding([2, 8])
         .on_press(super::heard::said(
-            tr!("Connect to a remote host"),
+            tr!("Connect to a Remote Host"),
             Message::Connect(ConnectMsg::Open),
         )),
-        tr!("Connect to a remote host"),
+        tr!("Connect to a Remote Host"),
         None,
         tooltip::Position::Top,
     );
@@ -485,17 +485,17 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
             .padding([2, 8]);
         if server.is_some() {
             let press = super::heard::said(
-                tr!("Language servers"),
+                tr!("Language Servers"),
                 Message::Settings(SettingsMsg::OpenAt(crate::SettingsPage::Languages)),
             );
             // Named on the ring by what it shows, then where it leads:
-            // "Python: pyright ready" was announced "Language servers".
+            // "Python: pyright ready" was announced "Language Servers".
             lsp_button = lsp_button.on_press(super::heard::said_with(
-                || format!("{said} — {}", tr!("Language servers")),
+                || format!("{said} — {}", tr!("Language Servers")),
                 press,
             ));
         }
-        let open = tr!("Open Settings → Language servers");
+        let open = tr!("Open Settings → Language Servers");
         let tip = match (server.is_some(), whole) {
             (true, Some(whole)) => Some(format!("{whole}\n{open}")),
             (true, None) => Some(open.to_string()),
@@ -686,9 +686,9 @@ pub(crate) fn panel_toggle_able(app: &App) -> bool {
 fn panel_toggle(app: &App) -> Element<'_, Message> {
     let shown = app.show_bottom;
     let (said, message) = if shown {
-        (tr!("Hide the bottom panel"), WindowMsg::CollapseBottom)
+        (tr!("Hide the Bottom Panel"), WindowMsg::CollapseBottom)
     } else {
-        (tr!("Show the bottom panel"), WindowMsg::ShowDebugPanel)
+        (tr!("Show the Bottom Panel"), WindowMsg::ShowDebugPanel)
     };
     let able = panel_toggle_able(app);
     let tint = if shown {
@@ -1066,13 +1066,13 @@ fn failure_controls(
     // as the chips' Stops are, inside the line's height.
     let dismiss_w = 11.0 + 8.0;
     // Where trying again asks first — Explain All's cost, a key — it says
-    // so, as a menu's row that opens a dialog does: "Try again" opened the
+    // so, as a menu's row that opens a dialog does: "Try Again" opened the
     // cost sheet where it read as done at once.
     let asks = failure.asks_first();
     let again = if asks {
-        tr!("Try again…")
+        tr!("Try Again…")
     } else {
-        tr!("Try again")
+        tr!("Try Again")
     };
     let retry_w = failure.retry.as_ref().map_or(0.0, |_| link_w(again));
     let settings_w = link_w(tr!("Settings"));
@@ -1163,7 +1163,7 @@ fn session_chip(app: &App) -> Option<(Element<'_, Message>, f32)> {
     Some((
         super::toolbar::tip_at(
             chip,
-            tr!("Show the Run/Debug panel"),
+            tr!("Show the Run/Debug Panel"),
             None,
             tooltip::Position::Top,
         ),
@@ -1286,7 +1286,7 @@ fn rust_src_chip(app: &App) -> Option<(Element<'_, Message>, f32)> {
     use crate::app::RustSrc;
     let (said, tip, press): (String, String, bool) = match &app.proj.rust_src {
         RustSrc::Missing(_) => (
-            tr!("Add Rust's sources").into(),
+            tr!("Add Rust's Sources").into(),
             tr!("rust-analyzer reads Rust's standard library from its sources, which this toolchain doesn't have. Adds them with rustup component add rust-src.").into(),
             true,
         ),
@@ -1333,8 +1333,8 @@ fn setup_label(app: &App) -> Option<(String, bool)> {
     }
     Some((
         trn!(
-            "Set up {count} language server",
-            "Set up {count} language servers",
+            "Set Up {count} Language Server",
+            "Set Up {count} Language Servers",
             missing.len(),
             count = missing.len()
         ),
@@ -1385,7 +1385,7 @@ fn setup_chip(app: &App, short: bool) -> Option<(Element<'_, Message>, f32)> {
         .style(theme::icon_button(false))
         .padding([2, 8])
         .on_press(super::heard::said(
-            tr!("Set up missing language servers"),
+            tr!("Set Up Missing Language Servers"),
             Message::Project(ProjectMsg::SetupShow(crate::app::setup::SetupMode::Manage)),
         ));
     Some((
@@ -1514,10 +1514,10 @@ fn explain_chip(app: &App, short: bool) -> Option<(Element<'_, Message>, f32)> {
             .style(theme::icon_button(false))
             .padding([1, 4])
             .on_press(super::heard::said(
-                tr!("Stop explaining"),
+                tr!("Stop Explaining"),
                 Message::Explain(ExplainMsg::Cancel),
             )),
-        tr!("Stop explaining and keep the explanations so far"),
+        tr!("Stop Explaining and Keep the Explanations So Far"),
         None,
         tooltip::Position::Top,
     ));
@@ -1633,7 +1633,7 @@ pub(crate) fn refresh_chip(app: &App) -> Option<Element<'_, Message>> {
 }
 
 /// What a file no grammar reads is, said by its name: prose in Markdown —
-/// a README — is Markdown, not "Plain text".
+/// a README — is Markdown, not "Plain Text".
 fn untagged_kind(path: &std::path::Path) -> &'static str {
     let ext = path
         .extension()
@@ -1642,7 +1642,7 @@ fn untagged_kind(path: &std::path::Path) -> &'static str {
     match ext.as_deref() {
         Some("md" | "markdown" | "mdx") => "Markdown",
         Some("rst") => "reStructuredText",
-        _ => tr!("Plain text"),
+        _ => tr!("Plain Text"),
     }
 }
 
@@ -1705,7 +1705,7 @@ mod untagged_kind_tests {
     fn a_readme_is_markdown() {
         assert_eq!(untagged_kind(Path::new("/p/README.md")), "Markdown");
         assert_eq!(untagged_kind(Path::new("/p/docs/guide.MD")), "Markdown");
-        assert_eq!(untagged_kind(Path::new("/p/notes.txt")), "Plain text");
-        assert_eq!(untagged_kind(Path::new("/p/LICENSE")), "Plain text");
+        assert_eq!(untagged_kind(Path::new("/p/notes.txt")), "Plain Text");
+        assert_eq!(untagged_kind(Path::new("/p/LICENSE")), "Plain Text");
     }
 }

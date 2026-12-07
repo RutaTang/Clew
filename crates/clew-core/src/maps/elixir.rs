@@ -245,7 +245,7 @@ fn children<'t>(list: Node<'t>, src: &str) -> Vec<(String, Node<'t>)> {
 fn supervision(modules: &[Module]) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "elixir.supervision",
-        "Supervision tree",
+        "Supervision Tree",
         "each supervisor and application and an arrow to each child it starts (labelled worker or supervisor), and from each DynamicSupervisor to what is started under it",
     );
     let place = |map: &mut MapBuilder, from: &Module, name: &str| -> Option<usize> {
@@ -357,7 +357,7 @@ fn children_of_one<'t>(spec: Node<'t>, src: &str) -> Option<(String, Node<'t>)> 
 fn calls(modules: &[Module]) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "elixir.calls",
-        "GenServer calls",
+        "GenServer Calls",
         "each function that calls or casts to a GenServer, an arrow to the handle_call or handle_cast clause that answers its request",
     );
     for m in modules {
@@ -430,7 +430,7 @@ fn answer<'a>(target: &Module<'a>, callback: &str, t: &str) -> Option<Node<'a>> 
 fn protocols(sources: &[(&Source, tree_sitter::Tree)], modules: &[Module]) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "elixir.protocols",
-        "Protocols and behaviours",
+        "Protocols and Behaviours",
         "each protocol and an arrow to each type it is implemented for, and each behaviour and an arrow to each module that adopts it",
     );
     // Protocols, and what implements them.

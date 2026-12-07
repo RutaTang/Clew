@@ -211,48 +211,48 @@ impl Action {
     /// language: only ever shown.
     pub fn label(self) -> &'static str {
         match self {
-            Action::OpenFile => tr!("Go to file"),
-            Action::OpenSymbol => tr!("Go to symbol"),
-            Action::ProjectSearch => tr!("Search text"),
-            Action::FindInFile => tr!("Find in file"),
+            Action::OpenFile => tr!("Go to File"),
+            Action::OpenSymbol => tr!("Go to Symbol"),
+            Action::ProjectSearch => tr!("Search Text"),
+            Action::FindInFile => tr!("Find in File"),
             Action::CopySelection => tr!("Copy"),
-            Action::AddNote => tr!("Add note"),
-            Action::GotoLine => tr!("Go to line"),
-            Action::ShowInfo => tr!("Show info"),
-            Action::ToggleSplit => tr!("Split view"),
-            Action::ZoomIn => tr!("Zoom in"),
-            Action::ZoomOut => tr!("Zoom out"),
-            Action::ZoomReset => tr!("Actual size"),
+            Action::AddNote => tr!("Add Note"),
+            Action::GotoLine => tr!("Go to Line"),
+            Action::ShowInfo => tr!("Show Info"),
+            Action::ToggleSplit => tr!("Split View"),
+            Action::ZoomIn => tr!("Zoom In"),
+            Action::ZoomOut => tr!("Zoom Out"),
+            Action::ZoomReset => tr!("Actual Size"),
             Action::GoBack => tr!("Back"),
             Action::GoForward => tr!("Forward"),
-            Action::TraceValue => tr!("Trace value"),
-            Action::FakeRun => tr!("Fake run"),
-            Action::FakeDebug => tr!("Fake debug"),
+            Action::TraceValue => tr!("Value Flow"),
+            Action::FakeRun => tr!("Fake Run"),
+            Action::FakeDebug => tr!("Fake Debug"),
             Action::ToggleAsk => tr!("Ask"),
             Action::Run => tr!("Run"),
             Action::StartDebug => tr!("Debug"),
-            Action::RunTest => tr!("Run test"),
-            Action::DebugTest => tr!("Debug test"),
+            Action::RunTest => tr!("Run Test"),
+            Action::DebugTest => tr!("Debug Test"),
             Action::Terminal => tr!("Terminal"),
-            Action::CallGraph => tr!("Call graph"),
-            Action::ImportGraph => tr!("Import graph"),
-            Action::TypeGraph => tr!("Type graph"),
-            Action::ProjectMaps => tr!("Project graphs"),
+            Action::CallGraph => tr!("Call Graph"),
+            Action::ImportGraph => tr!("Import Graph"),
+            Action::TypeGraph => tr!("Type Graph"),
+            Action::ProjectMaps => tr!("Project Graphs"),
             Action::ExplainAll => tr!("Explain All"),
             Action::ToggleDiff => tr!("Diff with Last Commit"),
             Action::TimeTravel => tr!("Time Travel"),
             Action::Walkthrough => tr!("Walkthroughs"),
-            Action::LspServers => tr!("Language servers"),
-            Action::Shortcuts => tr!("Keyboard shortcuts"),
-            Action::CommandPalette => tr!("Command palette"),
-            Action::Jump => tr!("Jump to a control"),
+            Action::LspServers => tr!("Language Servers"),
+            Action::Shortcuts => tr!("Keyboard Shortcuts"),
+            Action::CommandPalette => tr!("Command Palette"),
+            Action::Jump => tr!("Jump to a Control"),
             Action::Voice => tr!("Talk"),
             Action::Overview => tr!("Overview"),
             Action::Architecture => tr!("Architecture"),
-            Action::Stats => tr!("Code statistics"),
-            Action::WeakSpots => tr!("Weak spots"),
+            Action::Stats => tr!("Code Statistics"),
+            Action::WeakSpots => tr!("Weak Spots"),
             Action::Glossary => tr!("Glossary"),
-            Action::SetUpProject => tr!("Set up project"),
+            Action::SetUpProject => tr!("Set Up Project"),
             Action::Tutorial => tr!("Tutorial"),
         }
     }
@@ -279,7 +279,7 @@ impl Action {
             Action::GotoLine => at(MenuSection::Go, tr_noop!("Go to Line…")),
             Action::ShowInfo => at(MenuSection::Go, tr_noop!("Show Info")),
             Action::AddNote => at(MenuSection::Edit, tr_noop!("Add Note…")),
-            Action::TraceValue => at(MenuSection::Go, tr_noop!("Trace Value")),
+            Action::TraceValue => at(MenuSection::Go, tr_noop!("Value Flow")),
             // The four ways to run it, each by its plain name: "Run
             // Without Debugging" and "Start Debugging" said what the pair
             // beside them already did, and a "…" after the fake ones was a
@@ -1282,7 +1282,7 @@ mod tests {
     /// "Toggle split view" where the menu said "Split View", "Project call
     /// graph" for "Call Graph", "Talk (voice)" for "Talk", and in French,
     /// Chinese, Japanese and Korean another name for Jump to a Control.
-    /// One stays its own: the list's "Find in file", where the Edit menu
+    /// One stays its own: the list's "Find in File", where the Edit menu
     /// has the platform's "Find…" (and voice says "find" to it). In a list
     /// with no menu round it, a bare "Find" would not say what is searched;
     /// and "Find" is already the agent's name for a semantic search.

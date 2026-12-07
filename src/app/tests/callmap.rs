@@ -362,7 +362,7 @@ fn a_picked_function_has_a_panel_of_who_calls_it_and_what_it_calls() {
             "Cart::total",
             "Rust",
             "src/cart.rs:8",
-            "Open code",
+            "Open Code",
             "CALLED BY",
             "CALLS",
             "main",
@@ -774,7 +774,7 @@ fn a_panel_names_the_functions_the_map_left_out() {
 }
 
 /// A project whose functions call nothing has no map of calls, and says
-/// so: not "Nothing To Show", which read as a project without functions.
+/// so: not "Nothing to Show", which read as a project without functions.
 #[test]
 fn a_project_whose_functions_call_nothing_says_so() {
     let files = [("src/lib.rs", "pub fn one() {}\n\npub fn two() {}\n")];

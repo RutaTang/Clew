@@ -1442,10 +1442,10 @@ impl App {
         let rel = v.rel.clone();
         let abs = v.abs.clone();
         let title = if l0 == l1 {
-            tr!("Why line {line} exists", line = l0 + 1)
+            tr!("Why Line {line} Exists", line = l0 + 1)
         } else {
             tr!(
-                "Why lines {first}–{last} exist",
+                "Why Lines {first}–{last} Exist",
                 first = l0 + 1,
                 last = l1 + 1
             )

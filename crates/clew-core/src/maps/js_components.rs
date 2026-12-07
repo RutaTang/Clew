@@ -735,7 +735,7 @@ pub(super) fn map(corpus: &Corpus) -> Option<ProjectMap> {
     let labels = labels(&named);
     let mut map = MapBuilder::new(
         "components",
-        "Component tree",
+        "Component Tree",
         "each component and an arrow to each of the project's components it renders, labelled with the props it passes",
     );
     let mut nodes = Vec::with_capacity(found.len());

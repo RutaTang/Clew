@@ -226,7 +226,7 @@ impl App {
     }
 
     /// The banner's Cancel: stop the download and go back to the offer, from
-    /// which "Update now" starts afresh.
+    /// which "Update Now" starts afresh.
     ///
     /// The generation moves on too, so a result that was already on its way —
     /// a transfer that ended just as Cancel was pressed — lands as a
@@ -549,7 +549,7 @@ mod tests {
     /// Cancel stops a download while clew runs, which nothing could before:
     /// the transfer stops and takes the attempt's directory with it, the
     /// aborted run delivers nothing, and the banner is back at the offer,
-    /// from which "Update now" starts afresh. A failure of the cancelled run
+    /// from which "Update Now" starts afresh. A failure of the cancelled run
     /// that was already on its way does not replace the offer either.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancel_stops_the_download_and_returns_to_the_offer() {

@@ -1629,7 +1629,7 @@ fn a_line_said_is_gone_to() {
     );
     // The palette's own "Go to Line…" asks for one; said without a number,
     // that is what runs.
-    say_words(&mut app, &script, "Go to line");
+    say_words(&mut app, &script, "Go to Line");
     assert_eq!(ran(&app), Some("Go to Line…"));
 }
 
@@ -1765,7 +1765,7 @@ fn the_debugger_is_driven_by_voice() {
     for (said, title) in [
         ("Step over.", "Debug: Step Over"),
         ("step into", "Debug: Step Into"),
-        ("Step out", "Debug: Step Out"),
+        ("Step Out", "Debug: Step Out"),
         ("continue", "Debug: Continue"),
     ] {
         say_words(&mut app, &script, said);
@@ -2594,7 +2594,7 @@ fn a_setting_said_is_changed() {
         "{}",
         app.status
     );
-    assert_eq!(ran(&app), Some("Read answers aloud: Never"));
+    assert_eq!(ran(&app), Some("Read Answers Aloud: Never"));
     say_words(&mut app, &script, "turn read answers aloud back on");
     assert_eq!(
         app.voice.prefs.read_aloud,
@@ -2969,11 +2969,11 @@ fn a_yes_for_a_question_not_drawn_is_held() {
             app.status
         );
     };
-    // The project's sheet, under the Settings its "Add an API key…" opened.
+    // The project's sheet, under the Settings its "Add an API Key…" opened.
     let root = app.proj.project.as_ref().unwrap().root.clone();
     app.pending_consent = Some(root.clone());
     app.settings.open = true;
-    for said in ["Yes.", "Open without setup"] {
+    for said in ["Yes.", "Open Without Setup"] {
         held(&mut app, &script, said);
     }
     assert_eq!(app.pending_consent.as_ref(), Some(&root), "not answered");
@@ -2998,7 +2998,7 @@ fn a_yes_for_a_question_not_drawn_is_held() {
     };
     app.connect = Some(trust());
     app.settings.open = true;
-    for said in ["Yes.", "Trust and connect"] {
+    for said in ["Yes.", "Trust and Connect"] {
         held(&mut app, &script, said);
     }
     assert!(
@@ -3182,13 +3182,13 @@ fn a_main_button_said_as_a_question_is_pressed_with_no_question_waiting() {
             allows: true,
             ..on_screen("Allow", Message::Noop, Layer::Overlay, Some(Answer::Yes))
         },
-        on_screen("Update now", Message::Noop, Layer::Overlay, None),
+        on_screen("Update Now", Message::Noop, Layer::Overlay, None),
     ];
     assert!(app.question_pending().is_none());
     assert!(app.heard_on_screen("Allow?", &targets, true).is_some());
     assert!(app.status.ends_with("→ Allow"), "{}", app.status);
     assert!(app.heard_on_screen("Update now?", &targets, true).is_some());
-    assert!(app.status.ends_with("→ Update now"), "{}", app.status);
+    assert!(app.status.ends_with("→ Update Now"), "{}", app.status);
 }
 
 /// A plain yes or no a question has no answer for — a card whose only way
@@ -3547,7 +3547,7 @@ fn a_costly_button_said_waits_for_a_yes() {
     for (title, message, asks) in [
         ("total", Message::Debug(DebugMsg::ToggleVar(7)), false),
         (
-            "Stop explaining",
+            "Stop Explaining",
             Message::Explain(ExplainMsg::Cancel),
             false,
         ),
@@ -3661,8 +3661,8 @@ fn what_is_on_screen_is_not_the_agents() {
     );
     // A switch by its name and state, and a picker's every choice.
     for title in [
-        "Run spoken commands: Off",
-        "Run spoken commands: On",
+        "Run Spoken Commands: Off",
+        "Run Spoken Commands: On",
         "1.25×",
     ] {
         assert!(targets.iter().any(|t| t.title == title), "{title}");
@@ -4222,7 +4222,7 @@ fn bye_clew_waits_for_its_name_again() {
     assert!(app.status.contains("Hey, Clew"), "{}", app.status);
     assert_eq!(
         app.voice.heard.as_ref().map(|h| &h.outcome),
-        Some(&HeardOutcome::Ran("Stop listening".into()))
+        Some(&HeardOutcome::Ran("Stop Listening".into()))
     );
     drop(app);
     let (mut app, script, _) = voice_app("wake-bye-off", "Bye, Clew.");
@@ -5345,7 +5345,7 @@ fn bye_over_clew(said: &str) {
     assert!(!app.voice.mic_on && app.voice.wake.is_waiting(), "{said}");
     assert_eq!(
         app.voice.heard.as_ref().map(|h| &h.outcome),
-        Some(&HeardOutcome::Ran("Stop listening".into()))
+        Some(&HeardOutcome::Ran("Stop Listening".into()))
     );
     drop(app);
     drop(turn);

@@ -1875,7 +1875,7 @@ fn probe_the_run_panel() {
     let _ = app.update(Message::Debug(DebugMsg::BuildFailed {
         stamp: app.transport_stamp(),
         run,
-        error: "When built, nano-vectordb-rs has no test named upserts. It may be behind a #[cfg] or a Cargo feature this run doesn't turn on (Settings → Language servers → Rust).".into(),
+        error: "When built, nano-vectordb-rs has no test named upserts. It may be behind a #[cfg] or a Cargo feature this run doesn't turn on (Settings → Language Servers → Rust).".into(),
         built: true,
     }));
     shoot(&app, "4-test-not-found");

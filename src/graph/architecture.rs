@@ -70,11 +70,11 @@ impl Kind {
     pub fn label(self) -> &'static str {
         match self {
             Kind::App => tr_noop!("App"),
-            Kind::WebApp => tr_noop!("Web app"),
-            Kind::MobileApp => tr_noop!("Mobile app"),
-            Kind::DesktopApp => tr_noop!("Desktop app"),
+            Kind::WebApp => tr_noop!("Web App"),
+            Kind::MobileApp => tr_noop!("Mobile App"),
+            Kind::DesktopApp => tr_noop!("Desktop App"),
             Kind::Server => tr_noop!("Server"),
-            Kind::Cli => tr_noop!("Command line"),
+            Kind::Cli => tr_noop!("Command Line"),
             Kind::Library => tr_noop!("Library"),
             Kind::Macros => tr_noop!("Macros"),
             Kind::Ui => tr_noop!("UI"),

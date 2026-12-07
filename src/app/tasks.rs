@@ -4585,8 +4585,8 @@ pub(crate) fn pick_file(window: Option<iced::window::Id>, title: String) -> Task
 pub(crate) fn pick_plugin_file(window: Option<iced::window::Id>) -> Task<Picked> {
     picker(window, move |dialog| {
         dialog
-            .set_title(tr!("Install a plugin"))
-            .add_filter(tr!("Clew plugin"), &["wasm"])
+            .set_title(tr!("Install a Plugin"))
+            .add_filter(tr!("Clew Plugin"), &["wasm"])
             .pick_file()
     })
 }

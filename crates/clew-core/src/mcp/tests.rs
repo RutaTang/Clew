@@ -956,7 +956,7 @@ fn signing_in_gets_a_token_the_server_takes_and_renews_it() {
         matches!(err, McpError::Unauthorized { sign_in: true, .. }),
         "{err:?}"
     );
-    assert!(err.to_string().contains("Sign in"));
+    assert!(err.to_string().contains("Sign In"));
 
     oauth::sign_in(
         &url,

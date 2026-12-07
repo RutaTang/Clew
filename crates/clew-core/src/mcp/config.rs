@@ -74,9 +74,9 @@ impl Approve {
     /// For the settings form.
     pub fn label(self) -> &'static str {
         match self {
-            Approve::Ask => "Ask every time",
-            Approve::ReadOnly => "Ask unless read-only",
-            Approve::Always => "Never ask",
+            Approve::Ask => "Ask Every Time",
+            Approve::ReadOnly => "Ask Unless Read-Only",
+            Approve::Always => "Never Ask",
         }
     }
 

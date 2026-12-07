@@ -326,7 +326,7 @@ fn stores_in(source: &Source) -> Vec<Store> {
         let first = args.named_child(0).map(bare);
         match last {
             "defineStore" => {
-                store.kind = "Pinia store";
+                store.kind = "Pinia Store";
                 let mut cursor = args.walk();
                 let mut rest = args.named_children(&mut cursor).map(bare);
                 let head = rest.next();
@@ -405,7 +405,7 @@ fn stores_in(source: &Source) -> Vec<Store> {
                 let Some(options) = first.filter(|f| f.kind() == "object") else {
                     continue;
                 };
-                store.kind = "Redux slice";
+                store.kind = "Redux Slice";
                 store.id = member(options, "name", src).and_then(|v| unquote(text(v, src)));
                 if let Some(state) =
                     member(options, "initialState", src).and_then(|v| object_of(v, root, src))
@@ -446,16 +446,16 @@ fn stores_in(source: &Source) -> Vec<Store> {
                         store.parts.push((key, part));
                     }
                 }
-                store.kind = "Redux store";
+                store.kind = "Redux Store";
             }
             "create" | "createStore" | "createWithEqualityFn" if from(callee, &["zustand"]) => {
-                store.kind = "Zustand store";
+                store.kind = "Zustand Store";
                 if let Some(object) = first_function(args).and_then(returned_object) {
                     (store.state, store.actions) = state_and_actions(object, src);
                 }
             }
             "createStore" | "Store" if from(callee, &["vuex"]) || callee == "Vuex.Store" => {
-                store.kind = "Vuex store";
+                store.kind = "Vuex Store";
                 if let Some(options) = first.filter(|f| f.kind() == "object") {
                     vuex_options(&mut store, options, root, src);
                     if let Some(modules) = member(options, "modules", src)
@@ -472,7 +472,7 @@ fn stores_in(source: &Source) -> Vec<Store> {
                 }
             }
             "writable" | "readable" | "derived" if from(callee, &["svelte"]) => {
-                store.kind = "Svelte store";
+                store.kind = "Svelte Store";
                 if last == "derived"
                     && let Some(first) = first
                 {
@@ -487,7 +487,7 @@ fn stores_in(source: &Source) -> Vec<Store> {
                 }
             }
             l if l.starts_with("atom") && from(callee, &["jotai", "jotai-family"]) => {
-                store.kind = "Jotai atom";
+                store.kind = "Jotai Atom";
                 store.from = reads(value, src, "get");
                 for written in reads(value, src, "set") {
                     if !store.from.contains(&written) {
@@ -515,13 +515,13 @@ fn stores_in(source: &Source) -> Vec<Store> {
                 store.kind = "Context";
             }
             "createFeature" if from(callee, &["@ngrx/store"]) => {
-                store.kind = "NgRx feature";
+                store.kind = "NgRx Feature";
                 if let Some(options) = first.filter(|f| f.kind() == "object") {
                     store.id = member(options, "name", src).and_then(|v| unquote(text(v, src)));
                 }
             }
             "signalStore" if from(callee, &["@ngrx/signals"]) => {
-                store.kind = "NgRx signal store";
+                store.kind = "NgRx Signal Store";
                 for feature in args.named_children(&mut args.walk()) {
                     let Some((made_by, inner)) = call_parts(feature, src) else {
                         continue;
@@ -542,7 +542,7 @@ fn stores_in(source: &Source) -> Vec<Store> {
         }
         out.push(store);
     }
-    out.retain(|s| !(s.kind == "Redux store" && combined_into_root.contains(&s.name)));
+    out.retain(|s| !(s.kind == "Redux Store" && combined_into_root.contains(&s.name)));
     // MobX: a class that makes itself observable.
     for class in all_of(root, "class_declaration") {
         let body = text(class, src);
@@ -553,7 +553,7 @@ fn stores_in(source: &Source) -> Vec<Store> {
             continue;
         };
         let mut store = Store {
-            kind: "MobX store",
+            kind: "MobX Store",
             name: text(name, src).to_string(),
             rel: source.rel.clone(),
             line: line(class),
@@ -620,7 +620,7 @@ fn vuex_module(source: &Source, namespace: &str) -> Option<Store> {
         .find_map(|n| n.child_by_field_name("value"))?;
     let options = object_of(exported, root, src)?;
     let mut store = Store {
-        kind: "Vuex module",
+        kind: "Vuex Module",
         name: namespace.to_string(),
         id: Some(namespace.to_string()),
         rel: source.rel.clone(),
@@ -830,7 +830,7 @@ pub(super) fn map(corpus: &Corpus) -> Option<ProjectMap> {
     let files = Files::of(corpus);
     // Vuex modules, read from the files the root store names.
     let mut modules = Vec::new();
-    for store in stores.iter().filter(|s| s.kind == "Vuex store") {
+    for store in stores.iter().filter(|s| s.kind == "Vuex Store") {
         let Some(source) = corpus.get(&store.rel) else {
             continue;
         };
@@ -874,7 +874,7 @@ pub(super) fn map(corpus: &Corpus) -> Option<ProjectMap> {
     let mut by_key: HashMap<String, usize> = HashMap::new();
     let mut part_arrows: Vec<(usize, usize, String)> = Vec::new();
     for (i, root) in stores.iter().enumerate() {
-        if !matches!(root.kind, "Redux store" | "Vuex store") {
+        if !matches!(root.kind, "Redux Store" | "Vuex Store") {
             continue;
         }
         let imported = corpus
@@ -884,10 +884,10 @@ pub(super) fn map(corpus: &Corpus) -> Option<ProjectMap> {
             .unwrap_or_default();
         for (key, part) in &root.parts {
             let head = part.split('.').next().unwrap_or(part);
-            let target = if root.kind == "Vuex store" {
+            let target = if root.kind == "Vuex Store" {
                 stores
                     .iter()
-                    .position(|s| s.kind == "Vuex module" && s.id.as_deref() == Some(key.as_str()))
+                    .position(|s| s.kind == "Vuex Module" && s.id.as_deref() == Some(key.as_str()))
             } else if let Some((spec, exported)) = imported.get(head) {
                 files
                     .resolve(spec, &root.rel)
@@ -904,13 +904,13 @@ pub(super) fn map(corpus: &Corpus) -> Option<ProjectMap> {
         }
     }
     for (i, s) in stores.iter().enumerate() {
-        if s.kind == "Redux slice"
+        if s.kind == "Redux Slice"
             && let Some(id) = &s.id
         {
             by_key.entry(id.clone()).or_insert(i);
         }
     }
-    let vuex_root = stores.iter().position(|s| s.kind == "Vuex store");
+    let vuex_root = stores.iter().position(|s| s.kind == "Vuex Store");
 
     // Who uses what: user key → (kind, label, rel, line), and the arrows.
     let mut users: BTreeMap<String, (&'static str, String, String, usize)> = BTreeMap::new();
@@ -986,7 +986,7 @@ pub(super) fn map(corpus: &Corpus) -> Option<ProjectMap> {
                     || local == stores[store].name
                     || (exported == "default"
                         && by_rel.get(rel.as_str()).is_some_and(|h| h.len() == 1))
-                    || stores[store].owns.contains(&exported) && stores[store].kind == "MobX store";
+                    || stores[store].owns.contains(&exported) && stores[store].kind == "MobX Store";
                 let mut used = false;
                 for &site in sites.get(local.as_str()).into_iter().flatten() {
                     if ancestor(site, &["import_statement"]).is_some() {
@@ -1007,7 +1007,7 @@ pub(super) fn map(corpus: &Corpus) -> Option<ProjectMap> {
                         continue;
                     }
                     used = true;
-                    let what = match handle && stores[store].kind != "Redux slice" {
+                    let what = match handle && stores[store].kind != "Redux Slice" {
                         true => read_off(site, src),
                         false => vec![exported.clone()],
                     };
@@ -1100,7 +1100,7 @@ pub(super) fn map(corpus: &Corpus) -> Option<ProjectMap> {
             let module = |namespace: &str| {
                 stores
                     .iter()
-                    .position(|s| s.kind == "Vuex module" && s.id.as_deref() == Some(namespace))
+                    .position(|s| s.kind == "Vuex Module" && s.id.as_deref() == Some(namespace))
             };
             let mut hit = false;
             for helper in ["mapState(", "mapGetters(", "mapActions(", "mapMutations("] {
@@ -1162,7 +1162,7 @@ pub(super) fn map(corpus: &Corpus) -> Option<ProjectMap> {
     let shown_labels = labels(&named);
     let mut map = MapBuilder::new(
         "stores",
-        "State management",
+        "State Management",
         "each store — Pinia, Redux, Zustand, Vuex, Svelte, Jotai, nanostores, MobX, NgRx, contexts — with the state and actions it holds, and an arrow from each component, hook or module that uses it, labelled with what it uses",
     );
     let mut nodes = Vec::with_capacity(stores.len());
@@ -1286,15 +1286,15 @@ mod tests {
         .unwrap();
         assert_eq!(
             detail(&map, "useCartStore"),
-            "Pinia store (cart)\nstate: items, coupon\ngetters: total\nactions: add, clear"
+            "Pinia Store (cart)\nstate: items, coupon\ngetters: total\nactions: add, clear"
         );
         assert_eq!(
             detail(&map, "useUserStore"),
-            "Pinia store (user)\nstate: name\ngetters: loggedIn\nactions: logout"
+            "Pinia Store (user)\nstate: name\ngetters: loggedIn\nactions: logout"
         );
         assert_eq!(
             detail(&map, "cart"),
-            "Vuex module\nstate: lines\ngetters: count\nactions: checkout"
+            "Vuex Module\nstate: lines\ngetters: count\nactions: checkout"
         );
         let got = edges(&map);
         for want in [
@@ -1367,15 +1367,15 @@ mod tests {
         .unwrap();
         assert_eq!(
             detail(&map, "cartSlice"),
-            "Redux slice (cart)\nstate: lines, open\nactions: addLine, toggle"
+            "Redux Slice (cart)\nstate: lines, open\nactions: addLine, toggle"
         );
         assert_eq!(
             detail(&map, "useBearStore"),
-            "Zustand store\nstate: bears, honey\nactions: increase"
+            "Zustand Store\nstate: bears, honey\nactions: increase"
         );
         assert_eq!(
             detail(&map, "TodoStore"),
-            "MobX store\nstate: todos\ngetters: left\nactions: add"
+            "MobX Store\nstate: todos\ngetters: left\nactions: add"
         );
         assert_eq!(detail(&map, "AuthContext"), "Context");
         let got = edges(&map);

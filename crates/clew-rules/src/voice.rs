@@ -5,7 +5,7 @@
 pub struct RouteFacts {
     /// "Bye, Clew".
     pub bye: bool,
-    /// The microphone's label, "Stop listening", said.
+    /// The microphone's label, "Stop Listening", said.
     pub stop_listening_said: bool,
     /// Nothing said past Clew's name.
     pub empty: bool,

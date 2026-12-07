@@ -5435,7 +5435,7 @@ impl ImportTree {
     /// Recursively expand every internal node, capping the total at `MAX_NODES`
     /// (a hub's fan-out is truncated rather than overshooting the cap). A
     /// row the reader folded over what it has opens again with the rest: it
-    /// stayed folded, the one row "Expand all" left shut.
+    /// stayed folded, the one row "Expand All" left shut.
     pub fn expand_all(&mut self, graph: &ImportGraph, root: &Path) {
         self.full = true;
         let mut i = 0;
@@ -7479,7 +7479,7 @@ mod tests {
         again.reopen(&tree.open_rows(), &g, root);
         assert_eq!(labels(&again), labels(&tree));
 
-        // Folded, it can be opened again — by "Expand all" too.
+        // Folded, it can be opened again — by "Expand All" too.
         tree.toggle(zed, &g, root);
         assert!(tree.can_expand());
         assert!(tree.open_rows().is_empty());

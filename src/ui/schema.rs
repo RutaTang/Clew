@@ -1762,7 +1762,7 @@ mod tests {
         bucket.doc = "the bucket it is in".into();
         ProjectMap {
             id: "sql.schema".into(),
-            title: "Database schema".into(),
+            title: "Database Schema".into(),
             description: String::new(),
             nodes: vec![
                 MapNode {
@@ -1970,8 +1970,8 @@ mod tests {
     #[test]
     fn a_databases_title_keeps_its_folder() {
         assert_eq!(
-            super::super::graph::map_title("Database schema (migrations/tenant)"),
-            "Database schema (migrations/tenant)"
+            super::super::graph::map_title("Database Schema (migrations/tenant)"),
+            "Database Schema (migrations/tenant)"
         );
         assert_eq!(super::super::graph::map_title("Routes"), "Routes");
         assert_eq!(split_label("storage.objects"), (Some("storage"), "objects"));

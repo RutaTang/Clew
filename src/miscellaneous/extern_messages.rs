@@ -618,7 +618,7 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("the server did not answer in time"),
     tr_noop!("the server does not say where to sign in (no protected resource metadata)"),
     tr_noop!(
-        "the server needs you to sign in (HTTP {status}). Go to Settings → Integrations → Sign in"
+        "the server needs you to sign in (HTTP {status}). Go to Settings → Integrations → Sign In"
     ),
     tr_noop!("the server redirected to {arg1}. Configure that URL instead"),
     tr_noop!(

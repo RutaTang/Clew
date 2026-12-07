@@ -127,7 +127,7 @@ pub(crate) fn weak_home(app: &App) -> Element<'_, Message> {
             ))),
             (None, true) => on_page_edge(super::sidebar::loading_state(
                 Glyph::WeakSpots,
-                tr!("Looking For Weak Spots…"),
+                tr!("Looking for Weak Spots…"),
             )),
             // Nothing: a bare space the column skips. Set on the page's
             // edge, it would be a part, a gap kept under the header.
@@ -204,11 +204,11 @@ pub(crate) fn weak_home(app: &App) -> Element<'_, Message> {
             || name.clone(),
             Message::Weak(WeakMsg::Open(i)),
         ));
-        let ask = button(text(tr!("Ask why")).size(ts::SMALL))
+        let ask = button(text(tr!("Ask Why")).size(ts::SMALL))
             .style(theme::toolbar_button)
             .padding([3, 10])
             .on_press(super::heard::said(
-                tr!("Ask why"),
+                tr!("Ask Why"),
                 Message::Weak(WeakMsg::AskWhy(i)),
             ));
         rows.push(row![open, ask].spacing(8).align_y(iced::Center).into());

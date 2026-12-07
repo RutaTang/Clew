@@ -1979,15 +1979,15 @@ fn voice_names_read_in_the_interfaces_language() {
     use crate::app::choices::voice_called;
     use crate::i18n::Lang;
     assert_eq!(voice_called(Lang::Fr, "F2"), "Voix féminine 2");
-    assert_eq!(voice_called(Lang::En, "M3"), "Male voice 3");
+    assert_eq!(voice_called(Lang::En, "M3"), "Male Voice 3");
     assert_eq!(
         voice_called(Lang::Ja, "M3"),
         crate::i18n::format(
-            crate::i18n::lookup_in(Lang::Ja, "Male voice {n}"),
+            crate::i18n::lookup_in(Lang::Ja, "Male Voice {n}"),
             &[("n", &"3")]
         )
     );
-    assert_ne!(voice_called(Lang::Ja, "M3"), "Male voice 3");
+    assert_ne!(voice_called(Lang::Ja, "M3"), "Male Voice 3");
     // A person's name, as it is.
     assert_eq!(voice_called(Lang::Zh, "Ono Anna"), "Ono Anna");
 }
@@ -2424,7 +2424,7 @@ fn bye_clew_said_over_clew_lets_it_go_on() {
     assert_eq!(app.proj.ask_turns.len(), 1, "nothing asked");
 }
 
-/// "Stop listening" said over Clew only says what does stop listening: Clew
+/// "Stop Listening" said over Clew only says what does stop listening: Clew
 /// goes on, and the microphone listens on.
 #[test]
 fn the_microphones_label_said_over_clew_lets_it_go_on() {

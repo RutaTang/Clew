@@ -67,25 +67,25 @@ pub(crate) fn proof_panel(app: &App) -> Element<'_, Message> {
     let steps = row![
         step(
             Glyph::Continue,
-            tr!("Last step"),
+            tr!("Last Step"),
             ProofMsg::Goto(last),
             at_last
         ),
         step(
             Glyph::StepOver,
-            tr!("Next step"),
+            tr!("Next Step"),
             ProofMsg::Step(true),
             at_last
         ),
         step(
             Glyph::StepBack,
-            tr!("Previous step"),
+            tr!("Previous Step"),
             ProofMsg::Step(false),
             at_first
         ),
         step(
             Glyph::Restart,
-            tr!("Start over"),
+            tr!("Start Over"),
             ProofMsg::Goto(0),
             at_first
         ),

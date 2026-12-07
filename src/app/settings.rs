@@ -365,7 +365,7 @@ impl App {
                     )
                 } else if self.llm_available {
                     // Not in parentheses: a provider's name may have its own
-                    // ("Custom (OpenAI-compatible)").
+                    // ("Custom (OpenAI-Compatible)").
                     tr!(
                         "Settings saved. Now using {provider}.",
                         provider = crate::i18n::lookup(cfg.provider.label())
@@ -540,10 +540,10 @@ impl App {
 fn saved_field_name(key: &str) -> &str {
     match key {
         "provider" => tr!("Provider"),
-        "api_key" => tr!("API key"),
+        "api_key" => tr!("API Key"),
         "model" => tr!("Model"),
         "base_url" => tr!("Base URL"),
-        "source" => tr!("Where embeddings are made"),
+        "source" => tr!("Where Embeddings Are Made"),
         other => other,
     }
 }
@@ -692,7 +692,7 @@ impl App {
                 self.settings.page = page;
                 let opened = self.on_open_settings();
                 let usage = self.on_usage_page();
-                // "Add an API key…": the keyboard in the field it is added
+                // "Add an API Key…": the keyboard in the field it is added
                 // to, while there is none.
                 let key =
                     if page == SettingsPage::LanguageModel && self.settings.key.trim().is_empty() {
@@ -1250,7 +1250,7 @@ mod tests {
             app.settings.model = "m2".into();
             with_lang(lang, || {
                 let _ = app.on_settings_saved();
-                let field = crate::i18n::lookup("API key");
+                let field = crate::i18n::lookup("API Key");
                 assert_eq!(
                     app.status,
                     trn!(

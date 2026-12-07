@@ -132,11 +132,11 @@ pub(crate) fn gutter_words(app: &App, pane: usize, line: usize) -> Option<String
         let found = v.runnables();
         if let Some(r) = found.iter().find(|r| r.line == line + 1) {
             said.push(match r.kind {
-                RunnableKind::Test => tr!("Run or debug {test}", test = r.name),
-                RunnableKind::Tests => tr!("Run or debug the tests in {name}", name = r.name),
+                RunnableKind::Test => tr!("Run or Debug {test}", test = r.name),
+                RunnableKind::Tests => tr!("Run or Debug the Tests in {name}", name = r.name),
                 RunnableKind::Doctest => match r.name.is_empty() {
-                    true => tr!("Run this example").to_string(),
-                    false => tr!("Run this example of {item}", item = r.name),
+                    true => tr!("Run This Example").to_string(),
+                    false => tr!("Run This Example of {item}", item = r.name),
                 },
                 // Named without reading the package (this is drawn each
                 // frame): Rust's `main`; any other language's by its file
@@ -153,7 +153,7 @@ pub(crate) fn gutter_words(app: &App, pane: usize, line: usize) -> Option<String
                     };
                     match v.lang_key {
                         Some("lean") => tr!("Run {program}", program = program),
-                        _ => tr!("Run or debug {program}", program = program),
+                        _ => tr!("Run or Debug {program}", program = program),
                     }
                 }
             });
@@ -338,7 +338,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
             plain(tr!("View Docs"), Message::Docs(DocsMsg::ViewFromMenu)),
             Row {
                 keys: Some(app.keymap.chord(crate::keymap::Action::TraceValue).caps()),
-                ..plain(tr!("Trace Value"), Message::Flow(crate::FlowMsg::FromMenu))
+                ..plain(tr!("Value Flow"), Message::Flow(crate::FlowMsg::FromMenu))
             },
             Row {
                 keys: Some(app.keymap.chord(crate::keymap::Action::FakeRun).caps()),
@@ -557,10 +557,10 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
         Some(crate::LspSlot::Declined(why) | crate::LspSlot::Unsupported(why)) => format!(
             "{}\n{}",
             crate::i18n::message(why),
-            tr!("Open Settings → Language servers")
+            tr!("Open Settings → Language Servers")
         ),
         Some(crate::LspSlot::Failed(error)) => {
-            format!("{error}\n{}", tr!("Open Settings → Language servers"))
+            format!("{error}\n{}", tr!("Open Settings → Language Servers"))
         }
         _ => tr!("The language server isn't ready").to_string(),
     };
@@ -735,7 +735,7 @@ pub(crate) fn truncate_ellipsis(s: &str, max: usize) -> String {
 
 /// Strip inline-code backticks for compact one-line descriptions. These dense
 /// rows don't render markdown chips, so raw backticks would otherwise leak in as
-/// literal characters (unlike the TL;DR banner / Overview, which do render them).
+/// literal characters (unlike the Overview, which does render them).
 pub(crate) fn strip_backticks(s: &str) -> String {
     s.replace('`', "")
 }

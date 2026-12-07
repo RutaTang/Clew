@@ -575,9 +575,9 @@ const MARGIN_TABS_TROUGH_PAD: f32 = 2.0;
 pub(crate) fn margin_toggle(app: &App) -> Element<'_, Message> {
     let shown = app.show_right_panel;
     let said = if shown {
-        tr!("Hide the margin")
+        tr!("Hide the Margin")
     } else {
-        tr!("Show the margin")
+        tr!("Show the Margin")
     };
     let face = button(
         container(glyph::icon(
@@ -671,9 +671,9 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
     // the cells.) With no output to unfold it stays, faded.
     if let Some((any, all)) = super::notebook::outputs_unfolded(v) {
         let label = if all {
-            tr!("Collapse all outputs")
+            tr!("Collapse All Outputs")
         } else {
-            tr!("Expand all outputs")
+            tr!("Expand All Outputs")
         };
         title = title.push(if any {
             file_tool(
@@ -734,7 +734,7 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
         view_menu,
         tr!("View"),
         None,
-        Some(tr!("Reading aids")),
+        Some(tr!("Reading Aids")),
         tooltip::Position::Bottom,
     );
     let unchanged = !diffing
@@ -760,7 +760,7 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
         file_tool(
             Glyph::Skim,
             tr!("Skim"),
-            Some(tr!("Fold every body to its signature")),
+            Some(tr!("Fold Every Body to Its Signature")),
             v.skimmed(&app.skim_lines(&v.abs)),
             None,
             Message::Editor(EditorMsg::SkimFile),
@@ -774,7 +774,7 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
             Some(if unchanged {
                 tr!("No changes since the last commit")
             } else {
-                tr!("Changes since the last commit")
+                tr!("Changes Since the Last Commit")
             }),
             diffing,
             caps(Action::ToggleDiff),
@@ -786,7 +786,7 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
         file_tool(
             Glyph::TimeTravel,
             tr!("Time Travel"),
-            Some(tr!("Step back through the file's history")),
+            Some(tr!("Step Back Through the File's History")),
             time_travel,
             caps(Action::TimeTravel),
             if time_travel {
@@ -868,7 +868,7 @@ fn trail_row(app: &App) -> Element<'_, Message> {
     // file's path.
     let route = super::toolbar::tip_at(
         glyph::icon(Glyph::Route, theme::dim(), 13.0),
-        tr!("Reading trail"),
+        tr!("Reading Trail"),
         None,
         iced::widget::tooltip::Position::Bottom,
     );

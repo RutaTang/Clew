@@ -291,7 +291,7 @@ impl App {
 
     /// The call hierarchy of the function the margin's Calls shows, asked of
     /// its name where it is defined — as a right-click there asks. The
-    /// margin's "Open the call hierarchy" only showed the sidebar's Calls,
+    /// margin's "Open the Call Hierarchy" only showed the sidebar's Calls,
     /// empty until a function was right-clicked; the caret, inside the body,
     /// is on some other name.
     pub(crate) fn call_hierarchy_of_function(&mut self) -> Task<Message> {

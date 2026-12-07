@@ -105,7 +105,7 @@ impl LogFilter {
 
 /// The search `query` asks for, over the project's `files`. A word that
 /// names one of them, or a folder of them ([`path_named`]), is where the
-/// commits are looked for: "History of this file" is the file in the
+/// commits are looked for: "History of This File" is the file in the
 /// search, and there is no second thing on the view to say so and to take
 /// away. The other words are looked for in the message and in the author's
 /// name alike: "ada" finds what Ada wrote, with no sign to learn. Words

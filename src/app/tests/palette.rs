@@ -216,7 +216,7 @@ fn without_a_project_only_what_needs_none_is_listed() {
     assert_eq!(
         app.palette_home,
         [
-            Suggestion::Ask("Ask Clew a question".into()),
+            Suggestion::Ask("Ask Clew a Question".into()),
             Suggestion::Command {
                 title: "Open Folder…".into(),
                 recent: false
@@ -335,7 +335,7 @@ fn the_command_bar_suggests_what_to_do_here() {
     assert_eq!(
         app.palette_home,
         [
-            Suggestion::Ask("Ask Clew about “origin”".into()),
+            Suggestion::Ask("Ask Clew About “origin”".into()),
             Suggestion::GoToFile,
             symbol("origin", 3),
         ]
@@ -345,7 +345,7 @@ fn the_command_bar_suggests_what_to_do_here() {
             .iter()
             .map(Suggestion::group)
             .collect::<Vec<_>>(),
-        ["Ask", "Go to", "Go to"]
+        ["Ask", "Go To", "Go To"]
     );
     // The results are the suggestions, the first selected; the arrows keep
     // count of the headings over the selection, for scrolling it into view.
@@ -513,7 +513,7 @@ fn a_question_typed_in_the_command_bar_can_be_asked() {
 
 /// The file picker — Ctrl+P, and the field over the window — offers a
 /// question to Ask as the command bar does: it answered "how is tax
-/// computed" with "No matches", the most visible way in a dead end.
+/// computed" with "No Matches", the most visible way in a dead end.
 #[test]
 fn a_question_typed_in_the_file_picker_can_be_asked() {
     let mut app = scanned_app("picker-ask-typed");

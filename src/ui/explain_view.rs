@@ -682,7 +682,7 @@ pub(crate) fn call_flow_rows<'a>(
             // Once the wait has lasted, as every view's is said.
             out.push(super::late::late(
                 "call-flow",
-                section_header(tr!("Call flow")),
+                section_header(tr!("Call Flow")),
             ));
             out.push(super::late::late(
                 "call-flow",
@@ -720,7 +720,7 @@ pub(crate) fn call_flow_rows<'a>(
     // open the symbol's definition; a plain caller jumps to the actual call line.
     for (label, arrow, items, to_call, name_color) in [
         (tr!("Tests"), "←", tests, false, green),
-        (tr!("Called by"), "←", callers, true, theme::accent()),
+        (tr!("Called By"), "←", callers, true, theme::accent()),
         (tr!("Calls"), "→", callees, false, theme::accent()),
     ] {
         if items.is_empty() {
@@ -869,7 +869,7 @@ fn reached_from_rows<'a>(
             .into()
     };
     if let Some(kind) = app.entry_kind_of(file, name) {
-        out.push(section_header(tr!("Reached from")));
+        out.push(section_header(tr!("Reached From")));
         out.push(
             container(
                 row![
@@ -926,7 +926,7 @@ fn reached_from_rows<'a>(
     if chains.is_empty() && !paths.is_empty() {
         return out;
     }
-    out.push(section_header(tr!("Reached from")));
+    out.push(section_header(tr!("Reached From")));
     if chains.is_empty() {
         out.push(caption(tr!("No entry point reaches this").into()));
         return out;
@@ -1056,7 +1056,7 @@ fn reached_from_rows<'a>(
 pub(crate) fn explain_content(app: &App) -> Element<'_, Message> {
     use crate::explain::Node;
     let Some(node) = app.proj.explain.view.as_ref() else {
-        return compact_empty_state(Glyph::Lightbulb, tr!("Move The Cursor Into A Function"));
+        return compact_empty_state(Glyph::Lightbulb, tr!("Move the Cursor Into a Function"));
     };
     // The note's head: what it is about, in the face it is written in (a
     // function's name as code), and what kind of thing that is.
@@ -1156,15 +1156,15 @@ pub(crate) fn explain_content(app: &App) -> Element<'_, Message> {
         } else if blocks_cost {
             super::toolbar::chrome_tip(
                 ai_act(
-                    tr!("Explain blocks"),
+                    tr!("Explain Blocks"),
                     Message::Explain(ExplainMsg::Blocks(node.clone())),
                 ),
-                tr!("Explain it block by block with AI (one AI call)"),
+                tr!("Explain It Block by Block with AI (One AI Call)"),
                 None,
             )
         } else {
             act(
-                tr!("Explain blocks"),
+                tr!("Explain Blocks"),
                 Message::Explain(ExplainMsg::Blocks(node.clone())),
             )
             .into()
@@ -1194,7 +1194,7 @@ pub(crate) fn explain_content(app: &App) -> Element<'_, Message> {
                 tr!("Re-explain"),
                 Message::Explain(ExplainMsg::ReexplainNode),
             ),
-            tr!("Explain it again with AI (one AI call)"),
+            tr!("Explain It Again with AI (One AI Call)"),
             None,
         ));
     }
@@ -1456,11 +1456,11 @@ pub(crate) fn lsp_consent_modal(
             row![
                 more_questions(waiting),
                 space().width(Fill),
-                button(text(tr!("Not now")).size(ts::BASE))
+                button(text(tr!("Not Now")).size(ts::BASE))
                     .style(theme::toolbar_button)
                     .padding([6, 16])
                     .on_press(heard::answer(
-                        tr!("Not now"),
+                        tr!("Not Now"),
                         heard::Answer::No,
                         Message::Lsp(LspMsg::ConsentDismissed(number))
                     )),
@@ -1489,12 +1489,12 @@ pub(crate) fn lsp_consent_modal(
                 ),
                 use_path.then(|| crate::ui::fresh::allow(
                     ready,
-                    button(text(tr!("Use that one")).size(ts::BASE))
+                    button(text(tr!("Use That One")).size(ts::BASE))
                         .style(theme::primary_button)
                         .padding([6, 16])
                         .on_press_maybe(heard::answer_when(
                             ready,
-                            tr!("Use that one"),
+                            tr!("Use That One"),
                             heard::Answer::Yes,
                             Message::Lsp(LspMsg::ConsentUsePath(number))
                         ))
@@ -1599,12 +1599,12 @@ pub(crate) fn lsp_command_modal(
             .into(),
         );
     }
-    // Name the actual decision: "Run it" is a lie for a config that only sends
+    // Name the actual decision: "Run It" is a lie for a config that only sends
     // options, and a button whose label does not match what happens is how a
     // consent prompt stops being consent.
     let (decline, accept) = match pending.command.is_some() {
-        true => (tr!("Don't run"), tr!("Run it")),
-        false => (tr!("Don't allow"), tr!("Allow")),
+        true => (tr!("Don't Run"), tr!("Run It")),
+        false => (tr!("Don't Allow"), tr!("Allow")),
     };
     let panel = container(
         column![

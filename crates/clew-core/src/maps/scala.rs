@@ -38,7 +38,7 @@ fn implicit(node: Node<'_>, src: &str) -> bool {
 fn instances(corpus: &Corpus) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "scala.instances",
-        "Type class instances",
+        "Type Class Instances",
         "each type and an arrow to each type class it has an instance of, from given and implicit definitions and derives clauses",
     );
     for source in corpus.in_langs(&[Lang::Scala]) {

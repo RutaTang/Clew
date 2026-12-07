@@ -138,11 +138,11 @@ pub(crate) fn setup_sheet<'a>(
             super::chrome::close_button_saying(
                 // "No" to opening it.
                 super::heard::answer(
-                    tr!("Close without opening"),
+                    tr!("Close Without Opening"),
                     super::heard::Answer::No,
                     Message::Project(ProjectMsg::ConsentDenied(root.to_path_buf())),
                 ),
-                tr!("Close without opening"),
+                tr!("Close Without Opening"),
             ),
         ]
         .align_y(iced::Center)
@@ -279,7 +279,7 @@ pub(crate) fn setup_sheet<'a>(
                     (|on| Message::Project(ProjectMsg::SetupServers(on))) as fn(bool) -> Message,
                 );
                 body = body.push(choice(
-                    tr!("Language servers"),
+                    tr!("Language Servers"),
                     on,
                     toggle,
                     Some((detail, if mode == SetupMode::Open { 2.0 } else { 1.0 })),
@@ -296,11 +296,11 @@ pub(crate) fn setup_sheet<'a>(
             // in the accent here and a filled button there read as two
             // things. Not the sheet's primary, which is Open at its foot.
             let add_key: Option<Element<'a, Message>> = (!app.llm_available).then(|| {
-                button(text(tr!("Add an API key…")).size(ts::BODY))
+                button(text(tr!("Add an API Key…")).size(ts::BODY))
                     .style(theme::secondary_button)
                     .padding([4, 12])
                     .on_press(super::heard::said(
-                        tr!("Add an API key…"),
+                        tr!("Add an API Key…"),
                         Message::Settings(crate::SettingsMsg::OpenAt(
                             crate::SettingsPage::LanguageModel,
                         )),
@@ -308,7 +308,7 @@ pub(crate) fn setup_sheet<'a>(
                     .into()
             });
             body = body.push(choice(
-                tr!("Explain the project"),
+                tr!("Explain the Project"),
                 setup.is_some_and(|s| s.explain),
                 can_explain.then_some(|on| Message::Project(ProjectMsg::SetupExplain(on))),
                 app.llm_available.then_some((explain_says, 1.0)),
@@ -370,7 +370,7 @@ pub(crate) fn setup_sheet<'a>(
                         None => (
                             "—".to_string(),
                             Some(super::toolbar::info_tip(tr!(
-                                "Clew doesn't know this model's prices. Enter them under Usage and cost to see what this costs."
+                                "Clew doesn't know this model's prices. Enter them under Usage and Cost to see what this costs."
                             ))),
                         ),
                     };
@@ -431,7 +431,7 @@ pub(crate) fn setup_sheet<'a>(
     // been read. Not opening it at all is the ×, or Escape.
     let (decline_label, decline, decline_gated) = if mode == SetupMode::Open {
         (
-            tr!("Open without setup"),
+            tr!("Open Without Setup"),
             Message::Project(ProjectMsg::OpenWithoutSetup(root.to_path_buf())),
             true,
         )

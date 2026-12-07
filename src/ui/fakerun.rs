@@ -67,7 +67,7 @@ pub(crate) fn field_words(field: &Field) -> FieldWords {
             .to_string(),
         ),
         Field::Construct => (
-            tr!("Create it with").to_string(),
+            tr!("Create It With").to_string(),
             tr!("e.g. Cart(items=[])").to_string(),
             tr!(
                 "How it is made: a call, or a description in words. If you leave this empty, Clew makes a typical one and shows it in the run."
@@ -75,7 +75,7 @@ pub(crate) fn field_words(field: &Field) -> FieldWords {
             .to_string(),
         ),
         Field::Calls => (
-            tr!("Then call").to_string(),
+            tr!("Then Call").to_string(),
             tr!("e.g. add(\"tea\", 2); total()").to_string(),
             tr!(
                 "What is called on it, in order. If you leave this empty, Clew picks typical calls and shows them in the run."
@@ -187,18 +187,18 @@ pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
     }
     // With no inputs to give it — no parameters, no list of inputs — what
     // is suggested is its context, named as the field it fills is:
-    // "Suggest inputs" offered what it could not have. How a type is made
+    // "Suggest Inputs" offered what it could not have. How a type is made
     // and what is called on it are its inputs, and are suggested too.
     let has_inputs = sheet.fields.iter().any(|f| !matches!(f, Field::Context));
     let (suggest_name, suggest_tip) = if has_inputs {
         (
-            tr!("Suggest inputs"),
-            tr!("Suggest inputs with AI (one AI call)"),
+            tr!("Suggest Inputs"),
+            tr!("Suggest Inputs with AI (One AI Call)"),
         )
     } else {
         (
-            tr!("Suggest context"),
-            tr!("Suggest context with AI (one AI call)"),
+            tr!("Suggest Context"),
+            tr!("Suggest Context with AI (One AI Call)"),
         )
     };
     let suggest_label = if sheet.suggesting.is_some() {
@@ -269,7 +269,7 @@ pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
         iced::widget::tooltip::Position::Top,
     );
     // Its title one phrase, in one face, its × at the end of it, as a run
-    // configuration's is: "Fake run" and then the name in the code's face
+    // configuration's is: "Fake Run" and then the name in the code's face
     // were two sizes of letter on one line, and a long name ran on past
     // the sheet's edge, the × with it. Cut with an ellipsis at the room
     // the × leaves.
@@ -411,9 +411,9 @@ pub(crate) fn fake_panel(app: &App) -> Element<'_, Message> {
         };
         row![
             text(if debug {
-                tr!("Fake debug")
+                tr!("Fake Debug")
             } else {
-                tr!("Fake run")
+                tr!("Fake Run")
             })
             .size(ts::BASE)
             .color(theme::fg())
@@ -429,7 +429,7 @@ pub(crate) fn fake_panel(app: &App) -> Element<'_, Message> {
         .align_y(iced::Center)
     };
     // No Close of its own: its run's tab has the × that closes it.
-    let edit = || control(tr!("Edit inputs"), Message::Fake(FakeMsg::EditInputs), true);
+    let edit = || control(tr!("Edit Inputs"), Message::Fake(FakeMsg::EditInputs), true);
 
     let (header, body): (Element<'_, Message>, Element<'_, Message>) =
         if let Some(w) = fake.working.as_ref() {
@@ -464,7 +464,7 @@ pub(crate) fn fake_panel(app: &App) -> Element<'_, Message> {
                     .clip(true),
                 // Its inputs first, to change or run as they were: asked,
                 // so said with "…".
-                control(tr!("Try again…"), Message::Fake(FakeMsg::EditInputs), true),
+                control(tr!("Try Again…"), Message::Fake(FakeMsg::EditInputs), true),
             ]
             .spacing(4)
             .align_y(iced::Center);
@@ -508,21 +508,21 @@ pub(crate) fn fake_panel(app: &App) -> Element<'_, Message> {
             };
             let steps = row![
                 step(Glyph::Continue, tr!("Continue"), SimCmd::Continue, ended),
-                step(Glyph::StepOver, tr!("Step over"), SimCmd::Over, ended),
-                step(Glyph::StepInto, tr!("Step into"), SimCmd::Into, ended),
-                step(Glyph::StepOut, tr!("Step out"), SimCmd::Out, ended),
+                step(Glyph::StepOver, tr!("Step Over"), SimCmd::Over, ended),
+                step(Glyph::StepInto, tr!("Step Into"), SimCmd::Into, ended),
+                step(Glyph::StepOut, tr!("Step Out"), SimCmd::Out, ended),
                 step(
                     Glyph::StepBack,
-                    tr!("Step back"),
+                    tr!("Step Back"),
                     SimCmd::Back,
                     (!sim.ended && sim.at == 0).then_some(tr!("This is the first step")),
                 ),
-                step(Glyph::Restart, tr!("Start over"), SimCmd::Restart, None),
+                step(Glyph::Restart, tr!("Start Over"), SimCmd::Restart, None),
             ]
             .spacing(super::panels::CONTROL_GAP)
             .align_y(iced::Center);
             let controls = row![
-                control(tr!("Ask why"), Message::Fake(FakeMsg::AskWhy), live),
+                control(tr!("Ask Why"), Message::Fake(FakeMsg::AskWhy), live),
                 edit(),
             ]
             .spacing(4)

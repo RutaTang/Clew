@@ -34,6 +34,60 @@ use crate::*;
 
 pub(crate) use crate::flow::{Role, Use};
 
+/// A path outside the project as a row names it: from the package it is of
+/// on — a crate of Cargo's registry (`tempfile-3.16.0/src/file/mod.rs`),
+/// Rust's own library, a module under `node_modules` or `site-packages`, a
+/// Go module — or, in none of them, from the home folder (`home`). Whole, a
+/// registry path took five lines of a sidebar row, the crate's name on the
+/// fourth.
+pub(crate) fn outside_place(abs: &Path, home: Option<&Path>) -> String {
+    let whole = abs.to_string_lossy().replace('\\', "/");
+    // Cargo's registry: `registry/src/<index>/<crate>-<version>/…`.
+    if let Some((_, rest)) = whole.split_once("/registry/src/")
+        && let Some((_, rest)) = rest.split_once('/')
+        && !rest.is_empty()
+    {
+        return rest.to_string();
+    }
+    // Where what was fetched or installed is kept: what follows names the
+    // package, then the file in it.
+    const STORES: [&str; 6] = [
+        "/lib/rustlib/src/rust/library/",
+        "/git/checkouts/",
+        "/node_modules/",
+        "/site-packages/",
+        "/dist-packages/",
+        "/pkg/mod/",
+    ];
+    for store in STORES {
+        if let Some(at) = whole.rfind(store)
+            && whole.len() > at + store.len()
+        {
+            return whole[at + store.len()..].to_string();
+        }
+    }
+    match home.and_then(|home| abs.strip_prefix(home).ok()) {
+        Some(rel) => format!("~/{}", rel.to_string_lossy().replace('\\', "/")),
+        None => whole,
+    }
+}
+
+impl App {
+    /// `abs` as a row names it: inside the project, from its root; outside
+    /// it, from its package on ([`outside_place`]).
+    pub(crate) fn place_of(&self, abs: &Path) -> String {
+        let inside = self
+            .proj
+            .project
+            .as_ref()
+            .and_then(|p| abs.strip_prefix(&p.root).ok());
+        match inside {
+            Some(rel) => rel.to_string_lossy().replace('\\', "/"),
+            None => outside_place(abs, clew_core::home_dir().as_deref()),
+        }
+    }
+}
+
 /// Occurrences a trace keeps at most (per level).
 pub(crate) const MAX_FLOW_NODES: usize = 400;
 
@@ -107,8 +161,8 @@ pub struct FlowTree {
     pub origin: (PathBuf, usize),
     /// The identifier's display column in the pane, with tabs expanded.
     pub origin_col: usize,
-    /// A note for the reader (occurrences left unclassified, a cap hit).
-    pub note: Option<String>,
+    /// How many places the cap left out of the list ([`MAX_FLOW_NODES`]).
+    pub more: usize,
     /// A traced file changed (see `App::reanchor_flow`): the trace is to
     /// be made again (`App::sync_flow`).
     pub stale: bool,
@@ -124,7 +178,7 @@ impl FlowTree {
             lang,
             origin,
             origin_col: 0,
-            note: None,
+            more: 0,
             stale: false,
             nodes: Vec::new(),
             roots: Vec::new(),
@@ -196,6 +250,48 @@ impl FlowTree {
                     .copied()
                     .filter(|&id| self.nodes[id].role == role)
                     .collect();
+                (!ids.is_empty()).then_some((role, ids))
+            })
+            .collect()
+    }
+
+    /// The rows the view lists under each role, in the roles' order: every
+    /// root occurrence and what is open under it — or, with `words` typed
+    /// in the view's search (each in small letters), the ones whose line or
+    /// place (`place`) holds every word, in any case, each under the rows
+    /// it was reached through. A role left without a row is left out.
+    pub fn listed(
+        &self,
+        words: &[String],
+        place: impl Fn(&FlowNode) -> String,
+    ) -> Vec<(Role, Vec<usize>)> {
+        let holds = |node: &FlowNode| {
+            let (line, place) = (node.text.to_lowercase(), place(node).to_lowercase());
+            words
+                .iter()
+                .all(|word| line.contains(word.as_str()) || place.contains(word.as_str()))
+        };
+        self.grouped_roots()
+            .into_iter()
+            .filter_map(|(role, roots)| {
+                let mut ids = Vec::new();
+                for root in roots {
+                    let under = self.visible_under(root);
+                    if words.is_empty() {
+                        ids.extend(under);
+                        continue;
+                    }
+                    let mut keep = HashSet::new();
+                    for &id in &under {
+                        if holds(&self.nodes[id]) {
+                            let mut at = Some(id);
+                            while let Some(id) = at.filter(|id| keep.insert(*id)) {
+                                at = self.nodes[id].parent;
+                            }
+                        }
+                    }
+                    ids.extend(under.into_iter().filter(|id| keep.contains(id)));
+                }
                 (!ids.is_empty()).then_some((role, ids))
             })
             .collect()
@@ -381,7 +477,7 @@ impl App {
             })
         else {
             if !again {
-                self.status = tr!("Put the cursor on an identifier to trace it").into();
+                self.status = tr!("Put the cursor on a name to see its value flow").into();
             }
             return Task::none();
         };
@@ -390,7 +486,7 @@ impl App {
             _ => {
                 if !again {
                     self.status = tr!(
-                        "No {language} server is ready. Tracing a value needs one.",
+                        "No {language} server is ready. Value Flow needs one.",
                         language = crate::app::languages::language_name(lang)
                     );
                 }
@@ -406,9 +502,11 @@ impl App {
         if again {
             self.proj.flow_next = Some(tree);
         } else {
-            self.status = tr!("Tracing `{name}`…", name = word);
+            self.status = tr!("Finding where `{name}` flows…", name = word);
             self.proj.flow = Some(tree);
             self.proj.flow_next = None;
+            // Another name's places: nothing is typed of them.
+            self.proj.flow_query.clear();
             self.sidebar = SidebarTab::Flow;
         }
         let stamp = self.stamp();
@@ -460,7 +558,7 @@ impl App {
             // Unasked, and unanswered: the trace shown stays.
             Err(_) if again => return Task::none(),
             Err(e) => {
-                self.status = tr!("Trace failed: {error}", error = e);
+                self.status = tr!("Value Flow failed: {error}", error = e);
                 self.proj.flow = None;
                 return Task::none();
             }
@@ -512,27 +610,15 @@ impl App {
         for node in nodes {
             tree.push_root(node);
         }
-        // Definitions and references share the cap: the note counts both,
-        // the declaration once (references are asked for with it).
+        // Definitions and references share the cap: what it left out counts
+        // both, the declaration once (references are asked for with it).
         let total = defs
             .iter()
             .chain(&refs)
             .map(|t| (&t.path, t.line, t.character))
             .collect::<HashSet<_>>()
             .len();
-        if total > MAX_FLOW_NODES {
-            tree.note = Some(tr!(
-                "Showing the first {shown} of {total} occurrences",
-                total = total,
-                shown = MAX_FLOW_NODES
-            ));
-        } else if !local && !to_read.is_empty() {
-            tree.note = Some(trn!(
-                "1 occurrence in a file that isn't open is shown by location only. Open the file to see how it's used.",
-                "{n} occurrences in files that aren't open are shown by location only. Open a file to see how they're used.",
-                to_read.len()
-            ));
-        }
+        tree.more = total.saturating_sub(n);
         if !again {
             self.status = trn!(
                 "1 occurrence of `{symbol}`",
@@ -1032,12 +1118,12 @@ impl App {
                 // A past revision on screen: its names are not the live
                 // file's, and the trace ran from the hidden live caret.
                 if ui::time_travel_pane(self).is_some() {
-                    self.status = tr!("Exit Time Travel to trace values").into();
+                    self.status = tr!("Exit Time Travel to use Value Flow").into();
                     return Task::none();
                 }
                 let pane = self.proj.active;
                 let Some((line, col)) = self.active_viewer().and_then(|v| v.caret) else {
-                    self.status = tr!("Put the cursor on a name to trace its value").into();
+                    self.status = tr!("Put the cursor on a name to see its value flow").into();
                     return Task::none();
                 };
                 self.flow_at(pane, line, col)
@@ -1069,8 +1155,15 @@ impl App {
                 }
                 Task::none()
             }
+            FlowMsg::Search(query) => {
+                self.proj.flow_query = query;
+                // What it finds — and the whole list again, with nothing
+                // typed — is read from its top.
+                operation::scroll_to(ui::flow_scroll_id(), AbsoluteOffset { x: 0.0, y: 0.0 })
+            }
             FlowMsg::Clear => {
                 self.proj.flow = None;
+                self.proj.flow_query.clear();
                 self.proj.flow_next = None;
                 self.proj.flow_pending = None;
                 self.proj.flow_settle = None;

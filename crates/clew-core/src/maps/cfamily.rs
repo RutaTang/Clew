@@ -124,7 +124,7 @@ fn includes(corpus: &Corpus) -> Option<ProjectMap> {
     };
     let mut map = MapBuilder::new(
         "c.includes",
-        "Include cost",
+        "Include Cost",
         "each file and an arrow to each file it includes. Its detail counts every file it pulls in, directly or indirectly, and every file that includes it pulls those in too",
     );
     for (file, targets) in &graph {
@@ -232,7 +232,7 @@ fn overrides(corpus: &Corpus) -> Option<ProjectMap> {
     }
     let mut map = MapBuilder::new(
         "cpp.overrides",
-        "Virtual overrides",
+        "Virtual Overrides",
         "each method that overrides a virtual method of a base class, with an arrow to the one it overrides",
     );
     // The virtual `method` nearest up `class`'s bases: breadth first, each
@@ -330,7 +330,7 @@ fn templates(corpus: &Corpus) -> Option<ProjectMap> {
     }
     let mut map = MapBuilder::new(
         "cpp.templates",
-        "Template instantiations",
+        "Template Instantiations",
         "each of the project's templates and the arguments it is instantiated with, an arrow from each instantiation to it",
     );
     for source in corpus.in_langs(&[Lang::Cpp]) {

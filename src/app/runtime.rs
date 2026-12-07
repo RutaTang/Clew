@@ -149,7 +149,6 @@ impl App {
             rebinding: None,
             keymap_notice: None,
             show_inline_summaries: view_pref(VIEW_SUMMARIES, true),
-            show_file_banner: view_pref(VIEW_BANNER, true),
             show_inlay_hints: view_pref(VIEW_INLAY_HINTS, true),
             show_minimap: view_pref(VIEW_MINIMAP, false),
             show_inline_blame: view_pref(VIEW_BLAME, false),
@@ -1201,11 +1200,6 @@ impl App {
                 self.keep_view_pref(VIEW_SUMMARIES, self.show_inline_summaries);
                 Task::none()
             }
-            WindowMsg::ToggleFileBanner => {
-                self.show_file_banner = !self.show_file_banner;
-                self.keep_view_pref(VIEW_BANNER, self.show_file_banner);
-                Task::none()
-            }
             WindowMsg::ToggleMinimap => {
                 self.show_minimap = !self.show_minimap;
                 self.keep_view_pref(VIEW_MINIMAP, self.show_minimap);
@@ -1251,7 +1245,6 @@ pub(crate) const STATUS_LIFETIME: std::time::Duration = std::time::Duration::fro
 const STATUS_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub(crate) const VIEW_SUMMARIES: &str = "view_inline_summaries";
-pub(crate) const VIEW_BANNER: &str = "view_file_banner";
 pub(crate) const VIEW_INLAY_HINTS: &str = "view_inlay_hints";
 pub(crate) const VIEW_MINIMAP: &str = "view_minimap";
 pub(crate) const VIEW_BLAME: &str = "view_inline_blame";

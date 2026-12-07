@@ -69,16 +69,16 @@ pub(crate) fn tab_action(tab: SidebarTab) -> Option<crate::keymap::Action> {
 pub(crate) fn tab_name(tab: SidebarTab) -> &'static str {
     match tab {
         SidebarTab::Files => tr!("Files"),
-        SidebarTab::Search => tr!("Search text"),
-        SidebarTab::Semantic => tr!("Semantic search"),
-        SidebarTab::Trail => tr!("Reading trail"),
-        SidebarTab::Calls => tr!("Call hierarchy"),
-        SidebarTab::Flow => tr!("Value flow"),
+        SidebarTab::Search => tr!("Search Text"),
+        SidebarTab::Semantic => tr!("Semantic Search"),
+        SidebarTab::Trail => tr!("Reading Trail"),
+        SidebarTab::Calls => tr!("Call Hierarchy"),
+        SidebarTab::Flow => tr!("Value Flow"),
         SidebarTab::Imports => tr!("Imports"),
         SidebarTab::Walk => tr!("Walkthroughs"),
         SidebarTab::Notes => tr!("Notes"),
         SidebarTab::Progress => tr!("Progress"),
-        SidebarTab::Docs => tr!("API docs"),
+        SidebarTab::Docs => tr!("API Docs"),
         SidebarTab::History => tr!("History"),
     }
 }
@@ -86,7 +86,7 @@ pub(crate) fn tab_name(tab: SidebarTab) -> &'static str {
 /// What the strip's last button wears, and is named where the pointer
 /// rests: the view showing, when it is one of its menu's — its icon and
 /// its name, as the strip's own views have theirs — or, with none of them
-/// showing, three dots and "More views". The dots, raised, said only that
+/// showing, three dots and "More Views". The dots, raised, said only that
 /// the view was one of the others.
 pub(crate) fn more_views_face(showing: SidebarTab) -> (Glyph, &'static str) {
     let elsewhere = SIDEBAR_TABS
@@ -96,7 +96,7 @@ pub(crate) fn more_views_face(showing: SidebarTab) -> (Glyph, &'static str) {
     if elsewhere {
         (tab_glyph(showing), tab_name(showing))
     } else {
-        (Glyph::More, tr!("More views"))
+        (Glyph::More, tr!("More Views"))
     }
 }
 
@@ -174,7 +174,7 @@ pub(crate) fn sidebar(app: &App) -> Element<'_, Message> {
         .width(Fill)
         .height(Length::Fixed(28.0))
         .on_press(super::heard::said(
-            tr!("More views"),
+            tr!("More Views"),
             Message::Window(WindowMsg::ToggleViewsMenu),
         )),
         more_name,
@@ -199,7 +199,7 @@ pub(crate) fn sidebar(app: &App) -> Element<'_, Message> {
     let filter: Element<'_, Message> =
         if app.sidebar == SidebarTab::Files && app.proj.project.is_some() {
             search_field(
-                tr!("Search files"),
+                tr!("Search Files"),
                 &app.file_filter,
                 Some(super::file_filter_id()),
                 |s| Message::Window(WindowMsg::FileFilterChanged(s)),
@@ -252,10 +252,10 @@ pub(crate) fn sidebar(app: &App) -> Element<'_, Message> {
 pub(crate) fn walk_tab(app: &App) -> Element<'_, Message> {
     let header = walk_header(app);
     // Nothing stands over the tours to write another: "Where to start
-    // reading", "Review changes" and, after a debug run, "Walk the last
+    // reading", "Review Changes" and, after a debug run, "Walk the last
     // run" did — tours yet to be written, set over the ones there are.
     // A run is walked from its own panel's head (`panels::trace_control`,
-    // "Walk this run"), which the last of them said again here.
+    // "Walk This Run"), which the last of them said again here.
 
     // The library list is always shown under the input; selecting a tour expands
     // its steps inline (accordion) and its narration into the bottom pane — no
@@ -321,7 +321,7 @@ pub(crate) fn narration_room(set: Option<f32>, room: f32) -> f32 {
 /// over "Debug run (main.py)" said it two ways.
 pub(crate) fn walk_title(wt: &crate::walkthrough::Walkthrough) -> String {
     match plain_run_of(wt) {
-        Some(program) => tr!("Debug run of {program}", program = program),
+        Some(program) => tr!("Debug Run of {program}", program = program),
         None => wt.title.clone(),
     }
 }
@@ -405,32 +405,32 @@ pub(crate) fn walk_left(wt: &crate::walkthrough::Walkthrough) -> Option<String> 
 /// that makes it is, in the language spoken now.
 pub(crate) fn scope_label(scope: &str) -> String {
     if scope.is_empty() {
-        tr!("Whole codebase").to_string()
+        tr!("Whole Codebase").to_string()
     } else if scope == crate::walkthrough::GUIDE_SCOPE {
-        tr!("Where to start reading").to_string()
+        tr!("Where to Start Reading").to_string()
     } else if crate::overview::is_overview_scope(scope) {
         // One of the overview's: said so, as the page that wrote it is
         // named. Its row said the key it is kept under, "@overview/main".
         tr!("Overview").to_string()
     } else if let Some(rest) = scope.strip_prefix("@trace") {
         match rest.trim() {
-            "" => tr!("Debug run").to_string(),
-            program => tr!("Debug run ({program})", program = program),
+            "" => tr!("Debug Run").to_string(),
+            program => tr!("Debug Run ({program})", program = program),
         }
     } else if let Some(rest) = scope.strip_prefix("@diff") {
         match rest.trim() {
             // The review on its way, before its branch is known: titled
             // "Change review (changes)", it said "changes" twice.
             // Named as the button that makes it: "Change review" under
-            // "Review changes" read as another thing.
-            _ if scope == crate::app::DIFF_SCOPE_PENDING => tr!("Review changes").to_string(),
-            "" => tr!("Review changes").to_string(),
+            // "Review Changes" read as another thing.
+            _ if scope == crate::app::DIFF_SCOPE_PENDING => tr!("Review Changes").to_string(),
+            "" => tr!("Review Changes").to_string(),
             // What it was against, as git's side wrote it in English:
             // said in the language spoken now.
-            "last commit" => tr!("Review changes (last commit)").to_string(),
+            "last commit" => tr!("Review Changes (Last Commit)").to_string(),
             label => match label.strip_prefix("vs ") {
-                Some(base) => tr!("Review changes (vs {base})", base = base),
-                None => tr!("Review changes ({label})", label = label),
+                Some(base) => tr!("Review Changes (vs {base})", base = base),
+                None => tr!("Review Changes ({label})", label = label),
             },
         }
     } else {
@@ -470,9 +470,9 @@ pub(crate) fn walk_header(app: &App) -> Element<'_, Message> {
     // was cut at "(optiona". Generate's tip says an empty field tours the
     // whole codebase.
     let placeholder = if is_search {
-        tr!("Search walkthroughs")
+        tr!("Search Walkthroughs")
     } else {
-        tr!("A feature")
+        tr!("A Feature")
     };
     let mut input = text_input(placeholder, &app.walk_ui.input)
         .on_input(|v| Message::Walk(WalkMsg::InputChanged(v)));
@@ -600,7 +600,7 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
         let label = scope_label(scope);
         // Said "Stop: …" by what it stops, as each row's are.
         let stop = super::chrome::remove_button(
-            tr!("Stop generating it"),
+            tr!("Stop Generating It"),
             super::heard::said_to(tr!("Stop"), &label, Message::Walk(WalkMsg::Cancel)),
         );
         // Being made: Regenerate's own mark turning where a tour's
@@ -632,9 +632,9 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
         let label = scope_label(scope);
         // The ways on from it as the status line's failure offers its own.
         let retry = super::statusbar::failure_link(
-            tr!("Try again"),
+            tr!("Try Again"),
             super::heard::said_to(
-                tr!("Try again"),
+                tr!("Try Again"),
                 &label,
                 Message::Walk(WalkMsg::again(scope)),
             ),
@@ -769,7 +769,7 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
             row![
                 walk_being_made(),
                 super::chrome::remove_button(
-                    tr!("Stop generating it"),
+                    tr!("Stop Generating It"),
                     super::heard::said_to_with(
                         tr!("Stop"),
                         || walk_title(wt),
@@ -794,7 +794,7 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
                     // replaces this one.
                     tr!("Replace with the last run, narrated with AI (one AI call)")
                 } else {
-                    tr!("Regenerate with AI (one AI call)")
+                    tr!("Regenerate with AI (One AI Call)")
                 },
                 again.then(|| {
                     super::heard::said_to_with(
@@ -807,7 +807,7 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
             row![
                 regenerate,
                 super::chrome::remove_button(
-                    tr!("Delete this walkthrough"),
+                    tr!("Delete This Walkthrough"),
                     super::heard::said_to_with(
                         tr!("Delete"),
                         || walk_title(wt),
@@ -925,7 +925,7 @@ pub(crate) fn walk_narration<'a>(
         // still at its first stop with no other walked.
         super::chrome::row_action(
             Glyph::Restart,
-            tr!("Start over"),
+            tr!("Start Over"),
             wt.walked_on()
                 .then(|| Message::Walk(WalkMsg::ClearRecord(wt.scope.clone()))),
         ),
@@ -935,7 +935,7 @@ pub(crate) fn walk_narration<'a>(
         // as "‹" and "›" they stood a size over the words beside them.
         super::chrome::row_action(
             Glyph::ChevronLeft,
-            tr!("Previous step"),
+            tr!("Previous Step"),
             (cur > 0).then_some(Message::Walk(WalkMsg::Step(-1))),
         ),
         // As wide as it reads at the last step: the ‹ before it moved as
@@ -951,7 +951,7 @@ pub(crate) fn walk_narration<'a>(
         },
         super::chrome::row_action(
             Glyph::ChevronRight,
-            tr!("Next step"),
+            tr!("Next Step"),
             (cur + 1 < n).then_some(Message::Walk(WalkMsg::Step(1))),
         ),
         // The step read in the bottom panel, under the code and as wide
@@ -1291,7 +1291,7 @@ pub(crate) fn files_tab(app: &App) -> Element<'_, Message> {
     // In a line: the pane beside it says why, with the way to another
     // folder — the same words in both was noise.
     if project.tree.dirs.is_empty() && project.tree.files.is_empty() {
-        return compact_empty_state(Glyph::Folder, tr!("Nothing Here To Read"));
+        return compact_empty_state(Glyph::Folder, tr!("Nothing Here to Read"));
     }
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
     let filter = app.file_filter.trim();
@@ -2019,7 +2019,7 @@ const OPTION_SIDE: f32 = 30.0;
 pub(crate) fn search_tab(app: &App) -> Element<'_, Message> {
     use crate::SearchOpt;
 
-    let input = text_input(tr!("Search text"), &app.proj.search.query)
+    let input = text_input(tr!("Search Text"), &app.proj.search.query)
         .id(search_input_id())
         .on_input(|v| Message::Nav(NavMsg::SearchQueryChanged(v)))
         .on_submit(Message::Nav(NavMsg::SearchSubmitted));
@@ -2028,7 +2028,7 @@ pub(crate) fn search_tab(app: &App) -> Element<'_, Message> {
     let input = side_field_marked(
         input,
         &app.proj.search.query,
-        tr!("Search text"),
+        tr!("Search Text"),
         app.proj
             .search
             .running
@@ -2059,19 +2059,19 @@ pub(crate) fn search_tab(app: &App) -> Element<'_, Message> {
     let options = row![
         chip(
             "Aa",
-            tr!("Match case"),
+            tr!("Match Case"),
             app.proj.search.case_sensitive,
             SearchOpt::Case
         ),
         chip(
             "W",
-            tr!("Whole word"),
+            tr!("Whole Word"),
             app.proj.search.whole_word,
             SearchOpt::WholeWord
         ),
         chip(
             ".*",
-            tr!("Regular expression"),
+            tr!("Regular Expression"),
             app.proj.search.regex,
             SearchOpt::Regex
         ),
@@ -2091,10 +2091,10 @@ pub(crate) fn search_tab(app: &App) -> Element<'_, Message> {
         &app.proj.search.include,
         tr!("Files to include (e.g. src/**)"),
     );
-    let exclude = text_input(tr!("Files to exclude"), &app.proj.search.exclude)
+    let exclude = text_input(tr!("Files to Exclude"), &app.proj.search.exclude)
         .on_input(|v| Message::Nav(NavMsg::SearchExcludeChanged(v)))
         .on_submit(Message::Nav(NavMsg::SearchSubmitted));
-    let exclude = side_field(exclude, &app.proj.search.exclude, tr!("Files to exclude"));
+    let exclude = side_field(exclude, &app.proj.search.exclude, tr!("Files to Exclude"));
 
     // A search that found nothing: said as every view says it has nothing
     // to show, in its middle — "0 matches" in small print under the fields
@@ -2552,7 +2552,7 @@ pub(crate) fn trail_tab(app: &App) -> Element<'_, Message> {
         return empty_state(Glyph::Minimap, tr!("No Reading Trail"), "", None);
     }
     let search = search_box(
-        tr!("Search trail"),
+        tr!("Search Trail"),
         &app.proj.trail_query,
         Some(super::trail_search_id()),
         |query| Message::Reading(ReadingMsg::TrailSearch(query)),
@@ -2560,21 +2560,8 @@ pub(crate) fn trail_tab(app: &App) -> Element<'_, Message> {
         Message::Reading(ReadingMsg::TrailSearch(String::new())),
         None,
     );
-    // The field, and beside it what empties the trail, as Search's
-    // options stand beside its field; at the sidebar's line for boxes,
-    // with the room under it the views keep before their lists.
-    let head: Element<'_, Message> = container(
-        row![search, trail_clear(app)]
-            .spacing(6)
-            .align_y(iced::Center),
-    )
-    .padding(Padding {
-        top: 0.0,
-        right: SIDE_PAD,
-        bottom: SIDEBAR_GAP,
-        left: SIDE_PAD,
-    })
-    .into();
+    // The field, and beside it what empties the trail.
+    let head = search_row(search, trail_clear(app));
     let words = search_words(&app.proj.trail_query);
     let searching = !words.is_empty();
     // A search looks through the folded branches too.
@@ -2680,9 +2667,9 @@ pub(crate) fn trail_tab(app: &App) -> Element<'_, Message> {
         let mut words_room = room - lead_w - TRAIL_WORDS_GAP;
         let fold = (v.has_children && (v.forks || v.collapsed)).then(|| {
             let does = if v.collapsed {
-                tr!("Show its branches")
+                tr!("Show Its Branches")
             } else {
-                tr!("Hide its branches")
+                tr!("Hide Its Branches")
             };
             words_room -= TRAIL_WORDS_GAP + TRAIL_FOLD_ICON + 2.0 * TRAIL_FOLD_PAD;
             if let Some(hides) = &hides {
@@ -2765,26 +2752,54 @@ pub(crate) fn trail_tab(app: &App) -> Element<'_, Message> {
 /// name; then only among the commands, where it was not looked for.)
 fn trail_clear<'a>(app: &App) -> Element<'a, Message> {
     let stops = app.proj.history.current_loc().is_some();
-    let (glyph, does, msg) = if !stops && app.proj.trail_cleared.is_some() {
-        (
+    if !stops && app.proj.trail_cleared.is_some() {
+        return beside_search(
             Glyph::Undo,
-            tr!("Bring the trail back"),
+            tr!("Bring the Trail Back"),
             Some(Message::Reading(ReadingMsg::HistoryRestore)),
-        )
-    } else {
-        (
-            Glyph::Bin,
-            tr!("Clear the trail"),
-            stops.then_some(Message::Reading(ReadingMsg::HistoryClear)),
-        )
-    };
+        );
+    }
+    beside_search(
+        Glyph::Bin,
+        tr!("Clear the Trail"),
+        stops.then_some(Message::Reading(ReadingMsg::HistoryClear)),
+    )
+}
+
+/// A view's search with what acts on its list beside it, as Search's
+/// options stand beside its field: at the sidebar's line for boxes, with
+/// the room under it the views keep before their lists. The Reading
+/// Trail's and Value Flow's, each from the one place.
+pub(crate) fn search_row<'a>(
+    search: Element<'a, Message>,
+    beside: Element<'a, Message>,
+) -> Element<'a, Message> {
+    container(row![search, beside].spacing(6).align_y(iced::Center))
+        .padding(Padding {
+            top: 0.0,
+            right: SIDE_PAD,
+            bottom: SIDEBAR_GAP,
+            left: SIDE_PAD,
+        })
+        .into()
+}
+
+/// What acts on a view's list, beside its search ([`search_row`]): `glyph`
+/// in a square the field's height, as Search's options are beside theirs,
+/// named `does` where the pointer rests. One press, with nothing asked
+/// first; with nothing to act on (no `msg`) it stays, faded.
+pub(crate) fn beside_search<'a>(
+    glyph: Glyph,
+    does: &'static str,
+    msg: Option<Message>,
+) -> Element<'a, Message> {
     let mark = if msg.is_some() {
-        glyph::icon(glyph, theme::fg_muted(), TRAIL_CLEAR_ICON)
+        glyph::icon(glyph, theme::fg_muted(), BESIDE_ICON)
     } else {
         glyph::icon_faded(
             glyph,
             theme::fg_muted(),
-            TRAIL_CLEAR_ICON,
+            BESIDE_ICON,
             super::toolbar::DISABLED_OPACITY,
         )
     };
@@ -2801,8 +2816,9 @@ fn trail_clear<'a>(app: &App) -> Element<'a, Message> {
     )
 }
 
-/// The bin in the trail's Clear, and the arrow that takes its place.
-const TRAIL_CLEAR_ICON: f32 = 14.0;
+/// The mark of what stands beside a view's search: a bin, and the arrow
+/// that takes the trail's place.
+const BESIDE_ICON: f32 = 14.0;
 
 /// A lane of the trail: a fork's branches are each one in from it, as a
 /// walkthrough's are.
@@ -2989,7 +3005,7 @@ fn record_head<'a>(
     use crate::ReadLevel;
     let switch = super::form::segmented_across([
         (
-            tr!("This file").to_string(),
+            tr!("This File").to_string(),
             level == ReadLevel::File,
             pick(ReadLevel::File),
         ),
@@ -3015,7 +3031,11 @@ fn record_head<'a>(
 
 /// A record view with nothing to list: its head, and in the list's place
 /// what there is none of.
-fn record_empty<'a>(head: Element<'a, Message>, glyph: Glyph, title: &str) -> Element<'a, Message> {
+pub(crate) fn record_empty<'a>(
+    head: Element<'a, Message>,
+    glyph: Glyph,
+    title: &str,
+) -> Element<'a, Message> {
     column![
         head,
         container(empty_state(glyph, title, "", None)).height(Fill),
@@ -3024,7 +3044,7 @@ fn record_empty<'a>(head: Element<'a, Message>, glyph: Glyph, title: &str) -> El
 }
 
 /// What is typed in a search, as the words it looks for: each, in any case.
-fn search_words(query: &str) -> Vec<String> {
+pub(crate) fn search_words(query: &str) -> Vec<String> {
     query.split_whitespace().map(str::to_lowercase).collect()
 }
 
@@ -3044,7 +3064,7 @@ pub(crate) fn notes_tab(app: &App) -> Element<'_, Message> {
     let level = app.proj.notes_level;
     let head = record_head(
         search_box(
-            tr!("Search notes"),
+            tr!("Search Notes"),
             &app.proj.notes_query,
             Some(super::notes_search_id()),
             |query| Message::Reading(ReadingMsg::NotesSearch(query)),
@@ -3206,18 +3226,18 @@ fn note_row<'a>(note: NoteRow<'a>, room: f32) -> Element<'a, Message> {
     let pencil = super::chrome::row_action(
         Glyph::Edit,
         if words.is_empty() {
-            tr!("Add a note")
+            tr!("Add a Note")
         } else {
-            tr!("Edit note")
+            tr!("Edit Note")
         },
         Some(super::heard::said_to_with(
-            tr!("Edit note"),
+            tr!("Edit Note"),
             || place.clone(),
             edit,
         )),
     );
     let close = super::chrome::remove_button(
-        tr!("Remove note"),
+        tr!("Remove Note"),
         super::heard::said_to_with(tr!("Remove"), || place.clone(), remove),
     );
     let top = row![
@@ -3356,7 +3376,7 @@ pub(crate) fn progress_tab(app: &App) -> Element<'_, Message> {
     };
     let head = record_head(
         search_box(
-            tr!("Search symbols"),
+            tr!("Search Symbols"),
             &app.proj.progress_query,
             Some(super::progress_search_id()),
             |query| Message::Reading(ReadingMsg::ProgressSearch(query)),
@@ -3641,7 +3661,7 @@ pub(crate) fn semantic_tab(app: &App) -> Element<'_, Message> {
     let searching = app.proj.searching_semantic;
     let found = &app.proj.semantic_results;
 
-    let input = text_input(tr!("Semantic search"), &app.proj.semantic_query)
+    let input = text_input(tr!("Semantic Search"), &app.proj.semantic_query)
         .on_input(|v| Message::Semantic(SemanticMsg::QueryChanged(v)))
         .on_submit(Message::Semantic(SemanticMsg::Search));
     // A search under way: a mark turning inside the field, at its end,
@@ -3650,7 +3670,7 @@ pub(crate) fn semantic_tab(app: &App) -> Element<'_, Message> {
     let head = side_field_marked(
         input,
         &app.proj.semantic_query,
-        tr!("Semantic search"),
+        tr!("Semantic Search"),
         searching.then(|| super::meter::spinning(Glyph::Refresh, theme::accent(), 13.0)),
     );
 
@@ -3686,14 +3706,14 @@ pub(crate) fn semantic_tab(app: &App) -> Element<'_, Message> {
         // it waits for, and what the view goes on saying.)
         Some(loading_state(
             Glyph::FindMeaning,
-            tr!("Building The Index…"),
+            tr!("Building the Index…"),
         ))
     } else if n == 0 && app.proj.explain.running {
         // The pass under way builds the index as it ends: that is what
         // the view waits for, and there is nothing to press.
         Some(empty_state(
             Glyph::FindMeaning,
-            tr!("Explaining The Project…"),
+            tr!("Explaining the Project…"),
             "",
             None,
         ))
@@ -3710,7 +3730,7 @@ pub(crate) fn semantic_tab(app: &App) -> Element<'_, Message> {
         Some(match &app.proj.embed_build_error {
             Some(error) => empty_state(
                 Glyph::FindMeaning,
-                tr!("Could Not Build The Index"),
+                tr!("Could Not Build the Index"),
                 error,
                 None,
             ),
@@ -4055,7 +4075,7 @@ pub(crate) fn search_box<'a>(
     .align_y(iced::Center);
     if !value.is_empty() {
         field = field.push(super::chrome::remove_button(
-            tr!("Clear search"),
+            tr!("Clear Search"),
             on_input(String::new()),
         ));
     }

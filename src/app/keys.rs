@@ -356,6 +356,7 @@ impl App {
             SidebarTab::Files => Some(ui::file_filter_id()),
             SidebarTab::Search => Some(ui::search_input_id()),
             SidebarTab::Trail => Some(ui::trail_search_id()),
+            SidebarTab::Flow => Some(ui::flow_search_id()),
             SidebarTab::History => Some(ui::history_search_id()),
             SidebarTab::Notes => Some(ui::notes_search_id()),
             SidebarTab::Progress => Some(ui::progress_search_id()),

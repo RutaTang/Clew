@@ -133,7 +133,7 @@ fn the_maps_header_says_which_match_it_is_on() {
         let mut sim = iced_test::simulator(crate::ui::graph_search_field(&app).0);
         assert!(sim.find("2 of 2").is_ok());
     }
-    // Nothing found is said as shortly, in the field: "No matches" in a
+    // Nothing found is said as shortly, in the field: "No Matches" in a
     // place of its own held the steps off the field.
     let _ = app.update(Message::Graph(GraphMsg::Search("zzz".into())));
     let mut sim = iced_test::simulator(crate::ui::graph_search_field(&app).0);

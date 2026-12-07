@@ -220,7 +220,7 @@ pub(crate) fn said(shown: &str, message: Message) -> Message {
 /// `message`, named `shown` for the keyboard's jump badges but not offered
 /// to be said: the microphone's own button, which while it listens could
 /// only stop listening — said "Bye, Clew" in every language, not its label
-/// ("Stop listening", "Talk").
+/// ("Stop Listening", "Talk").
 pub(crate) fn named_only(shown: &str, message: Message) -> Message {
     note(shown, &message);
     message
@@ -561,7 +561,7 @@ mod tests {
             answer_when(true, "Decline", Answer::No, Message::Noop);
             // A dialog's own yes, which answers no question waiting.
             answer("Save", Answer::Yes, Message::Noop);
-            answer_when(false, "Trust and connect", Answer::Yes, Message::Noop);
+            answer_when(false, "Trust and Connect", Answer::Yes, Message::Noop);
             said_when(true, "Always allow", Message::Noop);
             said_when(false, "Download", Message::Noop);
             said("Open", Message::Noop);
@@ -577,7 +577,7 @@ mod tests {
         assert_eq!(kind("Allow"), (true, false));
         assert_eq!(kind("Decline"), (false, false));
         assert_eq!(kind("Save"), (false, false));
-        assert_eq!(kind("Trust and connect"), (true, true));
+        assert_eq!(kind("Trust and Connect"), (true, true));
         assert_eq!(kind("Always allow"), (true, false));
         assert_eq!(kind("Download"), (true, true));
         assert_eq!(kind("Open"), (false, false));

@@ -379,7 +379,7 @@ impl ReadAloud {
     pub(crate) fn name(self) -> &'static str {
         match self {
             ReadAloud::Never => tr_noop!("Never"),
-            ReadAloud::Spoken => tr_noop!("For spoken questions"),
+            ReadAloud::Spoken => tr_noop!("For Spoken Questions"),
             ReadAloud::Always => tr_noop!("Always"),
         }
     }
@@ -415,7 +415,7 @@ impl std::fmt::Display for ReadAloud {
 /// their names — in English, shown through `crate::i18n::lookup`; `None`
 /// lets the model tell.
 pub(crate) const LANGUAGES: &[(Option<&str>, &str)] = &[
-    (None, tr_noop!("Detect automatically")),
+    (None, tr_noop!("Detect Automatically")),
     (Some("en"), tr_noop!("English")),
     (Some("zh"), tr_noop!("Chinese")),
     (Some("es"), tr_noop!("Spanish")),
@@ -2257,7 +2257,7 @@ impl App {
                 Step::Bye => {
                     self.voice.hear(Heard {
                         text,
-                        outcome: HeardOutcome::Ran(tr_noop!("Stop listening").into()),
+                        outcome: HeardOutcome::Ran(tr_noop!("Stop Listening").into()),
                     });
                     return self.said_bye();
                 }

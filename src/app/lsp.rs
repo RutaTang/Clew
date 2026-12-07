@@ -87,7 +87,7 @@ pub(crate) fn is_beside(key: &str) -> bool {
 impl App {
     /// Whether `language`'s server is left "not set up" when it would ask:
     /// the first open left the servers for later, and the reader has not
-    /// asked for this one since ("Ask again" asks about that one only).
+    /// asked for this one since ("Ask Again" asks about that one only).
     pub(crate) fn server_left_for_later(&self, language: &str) -> bool {
         self.proj.servers_not_now && !self.proj.servers_asked.contains(language)
     }
@@ -446,7 +446,7 @@ impl App {
         self.proj.pending_lsp_consent.offer(consent);
     }
 
-    /// The download prompt's "Use that one": the program found on PATH is
+    /// The download prompt's "Use That One": the program found on PATH is
     /// chosen as the language's server — as Settings → Language servers
     /// chooses one — and started, nothing fetched.
     pub(crate) fn on_lsp_consent_use_path(&mut self, number: u64) -> Task<Message> {
@@ -1608,7 +1608,7 @@ impl App {
             Some(LspSlot::Unsupported(e)) => (crate::i18n::message(e), None),
             // A "no" is not for good: without a way to ask again, the
             // language had no server until the project was reopened.
-            Some(LspSlot::Declined(e)) => (crate::i18n::message(e), provision(tr!("Ask again"))),
+            Some(LspSlot::Declined(e)) => (crate::i18n::message(e), provision(tr!("Ask Again"))),
             // The question waiting may be leave to build, or the project's
             // command, rather than an install: nothing to download, and no
             // button that reads so.
@@ -1618,7 +1618,7 @@ impl App {
                 // link, a question that went with it — or not yet: asked
                 // again, the start resolves afresh.
                 waiting @ (Awaiting::Host | Awaiting::Nothing) => {
-                    (waiting.to_string(), provision(tr!("Ask again")))
+                    (waiting.to_string(), provision(tr!("Ask Again")))
                 }
                 other => (other.to_string(), None),
             },

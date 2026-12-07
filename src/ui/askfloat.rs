@@ -711,7 +711,7 @@ fn ask_card(app: &App, place: AskPlace) -> Element<'_, Message> {
     header = header
         .push(header_button(
             Glyph::Plus,
-            tr!("New session"),
+            tr!("New Session"),
             Message::Ask(AskMsg::NewSession),
         ))
         .push(if large {
@@ -845,14 +845,14 @@ fn sessions_menu(app: &App) -> Element<'_, Message> {
         row![
             glyph::icon(Glyph::Search, theme::fg_muted(), 14.0),
             super::jump::field_named(
-                text_input(tr!("Search sessions"), &app.ask_sessions_query)
+                text_input(tr!("Search Sessions"), &app.ask_sessions_query)
                     .id(crate::ui::ask_sessions_search_id())
                     .on_input(|q| Message::Ask(AskMsg::SessionsQuery(q)))
                     .on_submit(Message::Ask(AskMsg::OpenFirstFound))
                     .size(ts::BASE)
                     .padding([5, 0])
                     .style(theme::bare_input),
-                tr!("Search sessions"),
+                tr!("Search Sessions"),
             ),
         ]
         .spacing(8)
@@ -923,7 +923,7 @@ fn sessions_menu(app: &App) -> Element<'_, Message> {
                 &crate::app::ask_sessions::shown_title(&session.title),
                 || {
                     super::chrome::remove_button(
-                        tr!("Forget this session"),
+                        tr!("Forget This Session"),
                         Message::Ask(AskMsg::DeleteSession(session.id)),
                     )
                 },
@@ -955,7 +955,7 @@ fn sessions_menu(app: &App) -> Element<'_, Message> {
     // was found ("3 sessions found") as soon as a letter was typed.
     let heading = match &project {
         Some(project) => tr!("Sessions in {project}", project = project),
-        None => tr!("Sessions in this project").to_string(),
+        None => tr!("Sessions in This Project").to_string(),
     };
     // Searching is worth it once there is more than one to look through —
     // and the field stays while what it holds still filters the menu, so
@@ -1145,7 +1145,7 @@ pub(crate) fn talk_tint(app: &App, tint: iced::Color) -> iced::Color {
 /// that "Hey, Clew" does too.
 pub(crate) fn talk_tip(app: &App) -> &'static str {
     if app.voice.wake.is_waiting() {
-        tr!("Talk, or say “Hey, Clew”")
+        tr!("Talk, or Say “Hey, Clew”")
     } else {
         tr!("Talk")
     }
@@ -1156,9 +1156,9 @@ pub(crate) fn talk_tip(app: &App) -> &'static str {
 /// thing said, it is only a stop.
 pub(crate) fn stop_listening_tip(app: &App) -> &'static str {
     if app.voice.once {
-        tr!("Stop listening")
+        tr!("Stop Listening")
     } else {
-        tr!("Stop listening, or say “Bye, Clew”")
+        tr!("Stop Listening, or Say “Bye, Clew”")
     }
 }
 
@@ -1170,7 +1170,7 @@ pub(crate) fn voice_lit(app: &App, side: f32, icon: f32) -> Option<Element<'_, M
         (
             Glyph::Stop,
             VoiceMsg::StopSpeaking,
-            tr!("Stop speaking"),
+            tr!("Stop Speaking"),
             true,
         )
     } else if app.voice.mic_on {
@@ -1190,7 +1190,7 @@ pub(crate) fn voice_lit(app: &App, side: f32, icon: f32) -> Option<Element<'_, M
         .width(Length::Fixed(side))
         .height(Length::Fixed(side))
         .on_press(if matches!(message, VoiceMsg::Toggle) {
-            super::heard::named_only(tr!("Stop listening"), Message::Voice(message))
+            super::heard::named_only(tr!("Stop Listening"), Message::Voice(message))
         } else {
             super::heard::said(tip, Message::Voice(message))
         });
@@ -1273,7 +1273,7 @@ fn blocked_line(app: &App) -> Option<Element<'_, Message>> {
     // Its tip under it, as the header's buttons have theirs: over them, it
     // hid the card's Close.
     let dismiss = super::chrome::remove_button(
-        tr!("Hide this notice"),
+        tr!("Hide This Notice"),
         Message::Voice(VoiceMsg::DismissBlocked(blocked.clone())),
     );
     match blocked {

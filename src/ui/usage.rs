@@ -19,7 +19,7 @@ pub(crate) fn usage_page(app: &App) -> Element<'_, Message> {
             None,
             None,
             vec![form::item(
-                tr!("This month"),
+                tr!("This Month"),
                 None,
                 // In the cost's place, at its size: only fainter — and
                 // only once the wait has lasted, read as it is in a moment.
@@ -34,7 +34,7 @@ pub(crate) fn usage_page(app: &App) -> Element<'_, Message> {
             groups.push(spent_group(&s));
             if !s.by_purpose.is_empty() {
                 groups.push(form::group(
-                    tr!("This month by feature"),
+                    tr!("This Month by Feature"),
                     None,
                     None,
                     s.by_purpose
@@ -57,7 +57,7 @@ pub(crate) fn usage_page(app: &App) -> Element<'_, Message> {
                     .filter_map(usage::Entry::cost)
                     .any(|c| c > 0.0 && c < 0.01);
                 groups.push(form::group(
-                    tr!("Latest calls"),
+                    tr!("Latest Calls"),
                     None,
                     None,
                     s.recent
@@ -105,11 +105,11 @@ pub(crate) fn usage_page(app: &App) -> Element<'_, Message> {
     // turn off. A file changed on disk explained itself again, and opening
     // Ask wrote its questions, with nothing anywhere saying so.
     groups.push(form::group(
-        tr!("Automatic AI calls"),
+        tr!("Automatic AI Calls"),
         None,
         None,
         vec![form::toggle(
-            tr!("Keep explanations up to date"),
+            tr!("Keep Explanations Up to Date"),
             Some(
                 tr!("When code changes, Clew explains the changed parts again, using a few AI calls each time. When off, the status bar shows that explanations are out of date, and you choose when to update them.")
                     .to_string(),
@@ -117,7 +117,7 @@ pub(crate) fn usage_page(app: &App) -> Element<'_, Message> {
             app.keep_explanations_fresh,
             |on| Message::Usage(UsageMsg::KeepFresh(on)),
         ), form::toggle(
-            tr!("Suggest questions in Ask"),
+            tr!("Suggest Questions in Ask"),
             Some(
                 tr!("When Ask opens, Clew writes a few questions about the code you're on, using one small AI call for each new place. When off, Ask offers general questions.")
                     .to_string(),
@@ -137,7 +137,7 @@ fn balance_group(app: &App) -> Element<'_, Message> {
     let refresh = |busy: bool| -> Element<'_, Message> {
         super::toolbar::busy_action(
             Glyph::Refresh,
-            tr!("Check again"),
+            tr!("Check Again"),
             Some(Message::Usage(UsageMsg::RefreshBalance)),
             busy,
         )
@@ -152,7 +152,7 @@ fn balance_group(app: &App) -> Element<'_, Message> {
         };
         let control: Element<'_, Message> = match usage::billing_page(kind) {
             Some(_) => form::action(
-                tr!("Open billing page"),
+                tr!("Open Billing Page"),
                 Some(Message::Usage(UsageMsg::OpenBilling)),
             )
             .into(),
@@ -229,9 +229,9 @@ fn balance_group(app: &App) -> Element<'_, Message> {
 fn fix_in_settings<'a>(field: crate::app::state::LlmField) -> Element<'a, Message> {
     use crate::app::state::LlmField;
     let label = match field {
-        LlmField::Key => tr!("Check the API key"),
-        LlmField::Model => tr!("Check the model"),
-        LlmField::BaseUrl => tr!("Check the base URL"),
+        LlmField::Key => tr!("Check the API Key"),
+        LlmField::Model => tr!("Check the Model"),
+        LlmField::BaseUrl => tr!("Check the Base URL"),
     };
     button(text(label).size(ts::SMALL))
         .style(theme::toolbar_button)
@@ -287,7 +287,7 @@ fn spent_group<'a>(s: &usage::Summary) -> Element<'a, Message> {
             cost_text(&s.today),
         ),
         form::item(
-            tr!("This month"),
+            tr!("This Month"),
             Some(calls_line(&s.month)),
             cost_text(&s.month),
         ),
@@ -368,9 +368,9 @@ fn spent_group<'a>(s: &usage::Summary) -> Element<'a, Message> {
     rows.push(form::row_of(
         column![
             caption(if priced {
-                tr!("Cost per day")
+                tr!("Cost per Day")
             } else {
-                tr!("Tokens per day")
+                tr!("Tokens per Day")
             }),
             bars,
             // The first bar's day, said as its tooltip says it ("30 days
@@ -473,7 +473,7 @@ fn prices_group<'a>(app: &'a App, model: &str) -> Element<'a, Message> {
     if model.is_empty() {
         return form::group_note(
             tr!("Prices"),
-            Some(tr!("Set a model on the Language model page first.").to_string()),
+            Some(tr!("Set a model on the Language Model page first.").to_string()),
             None,
             Vec::new(),
         );
@@ -483,7 +483,7 @@ fn prices_group<'a>(app: &'a App, model: &str) -> Element<'a, Message> {
     let defaults = usage::builtin_price(model).is_some();
     let restore = || {
         form::action(
-            tr!("Restore defaults"),
+            tr!("Restore Defaults"),
             Some(Message::Usage(UsageMsg::ResetPrice)),
         )
     };
@@ -590,7 +590,7 @@ fn prices_group<'a>(app: &'a App, model: &str) -> Element<'a, Message> {
     .all(|(which, value)| problem(*which, value).is_none());
     let mut rows = vec![
         field(tr!("Input"), PriceField::Input, input.clone()),
-        field(tr!("Cached input"), PriceField::Cached, cached.clone()),
+        field(tr!("Cached Input"), PriceField::Cached, cached.clone()),
         field(tr!("Output"), PriceField::Output, output.clone()),
     ];
     // Editing prices Clew knows: a way back to the line, and to its own.

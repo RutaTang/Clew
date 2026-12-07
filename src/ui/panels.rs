@@ -237,7 +237,7 @@ pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
             .height(super::chrome::CLOSE_SIDE)
             .padding(0)
             .on_press(super::heard::said(
-                tr!("Hide panel"),
+                tr!("Hide Panel"),
                 Message::Window(WindowMsg::CollapseBottom),
             ))
             .into();
@@ -272,13 +272,13 @@ pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
         controls = controls
             .push(super::chrome::panel_action(
                 Glyph::Restart,
-                tr!("Start over"),
+                tr!("Start Over"),
                 wt.walked_on()
                     .then(|| Message::Walk(WalkMsg::ClearRecord(wt.scope.clone()))),
             ))
             .push(super::chrome::panel_action(
                 Glyph::ChevronLeft,
-                tr!("Previous step"),
+                tr!("Previous Step"),
                 (at > 0).then_some(Message::Walk(WalkMsg::Step(-1))),
             ))
             .push(super::steady::slot(
@@ -289,7 +289,7 @@ pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
             ))
             .push(super::chrome::panel_action(
                 Glyph::ChevronRight,
-                tr!("Next step"),
+                tr!("Next Step"),
                 (at + 1 < n).then_some(Message::Walk(WalkMsg::Step(1))),
             ));
     }
@@ -548,8 +548,8 @@ pub(crate) fn run_tab_said(face: &crate::app::runs::TabFace, label: &str) -> Str
     match (face.tab, face.plain) {
         (RunTab::Real(_), true) => tr!("Run {name}", name = label),
         (RunTab::Real(_), false) => tr!("Debug {name}", name = label),
-        (RunTab::Fake(_), true) => tr!("Fake run {name}", name = label),
-        (RunTab::Fake(_), false) => tr!("Fake debug {name}", name = label),
+        (RunTab::Fake(_), true) => tr!("Fake Run {name}", name = label),
+        (RunTab::Fake(_), false) => tr!("Fake Debug {name}", name = label),
     }
 }
 
@@ -768,9 +768,9 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
         step_control(
             Glyph::Restart,
             if plain {
-                tr!("Run again")
+                tr!("Run Again")
             } else {
-                tr!("Debug again")
+                tr!("Debug Again")
             },
             None,
             Message::Debug(DebugMsg::Again),
@@ -791,7 +791,7 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
     let ran_row = app.ran_row();
     let settings_name = match &ran_row {
         Some((target, _)) => super::toolbar::run_settings_name(target),
-        None => tr!("Edit configuration"),
+        None => tr!("Edit Configuration"),
     };
     let settings = step_control(
         Glyph::Settings,
@@ -807,9 +807,9 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
     } else {
         row![
             step(Glyph::Continue, tr!("Continue"), "F5", DebugCmd::Continue),
-            step(Glyph::StepOver, tr!("Step over"), "F10", DebugCmd::StepOver),
-            step(Glyph::StepInto, tr!("Step into"), "F11", DebugCmd::StepIn),
-            step(Glyph::StepOut, tr!("Step out"), "⇧F11", DebugCmd::StepOut),
+            step(Glyph::StepOver, tr!("Step Over"), "F10", DebugCmd::StepOver),
+            step(Glyph::StepInto, tr!("Step Into"), "F11", DebugCmd::StepIn),
+            step(Glyph::StepOut, tr!("Step Out"), "⇧F11", DebugCmd::StepOut),
             stop,
             settings,
         ]
@@ -1154,13 +1154,13 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
     let mut watch_rows: Vec<Element<'_, Message>> =
         vec![super::explain_view::section_label(tr!("WATCH"))];
     watch_rows.push(super::jump::field_named(
-        text_input(tr!("Add watch…"), &app.debug.watch_input)
+        text_input(tr!("Add Watch…"), &app.debug.watch_input)
             .style(theme::input)
             .on_input(|v| Message::Debug(DebugMsg::WatchInput(v)))
             .on_submit(Message::Debug(DebugMsg::WatchAdd))
             .size(ts::SMALL)
             .padding(3),
-        tr!("Add watch…"),
+        tr!("Add Watch…"),
     ));
     for expr in &app.debug.watches {
         let val = session
@@ -1247,7 +1247,7 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
     // as a line with Return.
     let input: Option<Element<'_, Message>> =
         (session.takes_input && session.status != DebugStatus::Terminated).then(|| {
-            let said = tr!("Input for the program");
+            let said = tr!("Input for the Program");
             container(super::jump::field_named(
                 text_input(said, &app.debug.program_input)
                     .style(theme::input)
@@ -1327,7 +1327,7 @@ fn hover_eval_w(app: &App) -> f32 {
     if app.debug.hover_safe || ended || app.debug.no_debug {
         return 0.0;
     }
-    14.0 + 6.0 + super::steady::width_of(tr!("Evaluate on hover"), ts::SMALL, crate::fonts::UI)
+    14.0 + 6.0 + super::steady::width_of(tr!("Evaluate on Hover"), ts::SMALL, crate::fonts::UI)
 }
 
 /// The least room the debug header's note on what ran is cut to: with
@@ -1337,7 +1337,7 @@ const RAN_NOTE_MIN_W: f32 = 120.0;
 /// How wide [`trace_control`] is: its count, and Walk this run with its
 /// spark.
 fn trace_control_w(_app: &App) -> f32 {
-    super::steady::width_of(tr!("Walk this run"), ts::SMALL, crate::fonts::UI) + 16.0 + 18.0
+    super::steady::width_of(tr!("Walk This Run"), ts::SMALL, crate::fonts::UI) + 16.0 + 18.0
 }
 
 /// How many stops the run's trace holds, said where Walk this run's tip
@@ -1366,7 +1366,7 @@ pub(crate) fn trace_count(app: &App) -> String {
 pub(crate) fn trace_control(app: &App) -> Element<'_, Message> {
     let any = !app.debug.trace.is_empty();
     let mut face = button(super::toolbar::ai_words_one_line(
-        tr!("Walk this run"),
+        tr!("Walk This Run"),
         ts::SMALL,
         if any { theme::accent() } else { theme::dim() },
     ))
@@ -1374,7 +1374,7 @@ pub(crate) fn trace_control(app: &App) -> Element<'_, Message> {
     .padding([2, 8]);
     if any {
         face = face.on_press(super::heard::said(
-            tr!("Walk this run"),
+            tr!("Walk This Run"),
             Message::Walk(WalkMsg::GenerateTrace),
         ));
     }
@@ -1410,7 +1410,7 @@ pub(crate) fn hover_eval_control(app: &App) -> Element<'_, Message> {
         super::jump::mark(
             iced::widget::checkbox(app.debug_hover_eval)
                 .style(theme::check)
-                .label(tr!("Evaluate on hover"))
+                .label(tr!("Evaluate on Hover"))
                 .on_toggle(|_| Message::Debug(DebugMsg::ToggleHoverEval))
                 .size(14)
                 .text_size(ts::SMALL)
@@ -1546,7 +1546,7 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
         // While voice listens: what can be said, and what comes of it.
         if app.voice.is_listening() {
             convo.push(
-                text(tr!("Try saying"))
+                text(tr!("Try Saying"))
                     .size(ts::CAPTION)
                     .color(theme::dim())
                     .into(),
@@ -1583,7 +1583,7 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
             // as every control that spends is, and said where the pointer
             // rests — they looked like plain links.
             convo.push(super::toolbar::ai_words(
-                tr!("Try asking"),
+                tr!("Try Asking"),
                 ts::CAPTION,
                 theme::dim(),
             ));
@@ -1600,13 +1600,13 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
                             )),
                         // Above it: under it, the tip covered the chips
                         // that wrapped beneath, the other choices.
-                        tr!("Ask this with AI (one answer)"),
+                        tr!("Ask This with AI (One Answer)"),
                         None,
                         iced::widget::tooltip::Position::Top,
                     )
                 })
                 .collect();
-            // Their words under "Try asking", not a button's padding in from
+            // Their words under "Try Asking", not a button's padding in from
             // it: the wash out in the card's padding.
             if !chips.is_empty() {
                 reach_out.push(convo.len());
@@ -1824,17 +1824,17 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
         if turn.extras.failed && !turn.streaming {
             let again = super::toolbar::tip_at(
                 button(super::toolbar::ai_words(
-                    tr!("Try again"),
+                    tr!("Try Again"),
                     ts::SMALL,
                     theme::accent(),
                 ))
                 .style(theme::toolbar_button)
                 .padding([2, 8])
                 .on_press(super::heard::said(
-                    tr!("Try again"),
+                    tr!("Try Again"),
                     Message::Ask(AskMsg::AskAgain(n)),
                 )),
-                tr!("Ask the same question again"),
+                tr!("Ask the Same Question Again"),
                 None,
                 iced::widget::tooltip::Position::Top,
             );
@@ -2057,7 +2057,7 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
         .and_then(|n| app.acp_agents.iter().find(|a| a.name == n))
     {
         Some(agent) => tr!(
-            "Ask {agent} about this codebase…",
+            "Ask {agent} About This Codebase…",
             agent = crate::app::integrations::acp_label(agent)
         ),
         // Once there is a conversation, what is typed is a reply. (How to
@@ -2069,8 +2069,8 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
         None if app.voice.is_listening() => tr!("Listening…").to_string(),
         None if !app.proj.ask_turns.is_empty() => tr!("Reply…").to_string(),
         // No codebase open to say "this" of.
-        None if app.proj.project.is_none() => tr!("Ask about a codebase…").to_string(),
-        None => tr!("Ask about this codebase…").to_string(),
+        None if app.proj.project.is_none() => tr!("Ask About a Codebase…").to_string(),
+        None => tr!("Ask About This Codebase…").to_string(),
     };
     // The question, in lines that wrap and grow — to a few, then it
     // scrolls: one line that scrolled sideways hid the start of a long
@@ -2299,15 +2299,15 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
                         )
                         .width(Fill)
                         .clip(true),
-                        button(text(tr!("Send now")).size(ts::SMALL))
+                        button(text(tr!("Send Now")).size(ts::SMALL))
                             .style(theme::toolbar_button)
                             .padding([2, 8])
                             .on_press(super::heard::said(
-                                tr!("Send now"),
+                                tr!("Send Now"),
                                 Message::Ask(AskMsg::SendQueuedNow(at)),
                             )),
                         super::chrome::remove_button(
-                            tr!("Remove from the queue"),
+                            tr!("Remove from the Queue"),
                             Message::Ask(AskMsg::DropQueued(at)),
                         ),
                     ]
@@ -2590,7 +2590,7 @@ pub(crate) fn approval_card<'a>(
         buttons.push(
             button(
                 text(tr!(
-                    "More answers ({page} of {pages})",
+                    "More Answers ({page} of {pages})",
                     page = page + 1,
                     pages = pages
                 ))
@@ -2599,7 +2599,7 @@ pub(crate) fn approval_card<'a>(
             .style(theme::toolbar_button)
             .padding([3, 10])
             .on_press(super::heard::said(
-                tr!("More answers"),
+                tr!("More Answers"),
                 Message::Ask(AskMsg::AnswersPage {
                     stream,
                     key: approval.key,
@@ -2867,11 +2867,17 @@ fn agent_step_chip<'a>(
 /// name's place ran on under the controls, cut mid-letter. While the tree
 /// is being made (`busy`), the mark of work under way after its words:
 /// "tracing…" stood in the detail's place, and "Building call hierarchy…"
-/// as a row of small print under the head.
+/// as a row of small print under the head. How many the tree lists
+/// (`tally`) stands at the head's other end, under what stands beside the
+/// view's search and where the Progress view's count ends — whole, or not
+/// at all where the name leaves it no room: beside the name, with nothing
+/// after it, "14 places" read as the name's last words.
+#[allow(clippy::too_many_arguments)]
 fn tree_head<'a>(
     sidebar_w: f32,
     root: &'a str,
     detail: Option<String>,
+    tally: Option<String>,
     busy: bool,
     open: Option<Message>,
     controls: Vec<Element<'a, Message>>,
@@ -2893,7 +2899,18 @@ fn tree_head<'a>(
     .max(0.0);
     let name_font = crate::fonts::UI_MEDIUM;
     let shown = super::steady::cut(root, room, ts::BASE, name_font);
-    let left = room - super::steady::width_of(&shown, ts::BASE, name_font) - TREE_HEAD_GAP;
+    let mut left = room - super::steady::width_of(&shown, ts::BASE, name_font) - TREE_HEAD_GAP;
+    // Its count, where all of it fits clear of the name.
+    let tally = tally.filter(|tally| {
+        let needs = super::steady::width_of(tally, ts::SMALL, crate::fonts::UI)
+            + TREE_TALLY_END
+            + TREE_HEAD_GAP;
+        let fits = left >= needs;
+        if fits {
+            left -= needs;
+        }
+        fits
+    });
     let mut face = row![
         text(shown)
             .size(ts::BASE)
@@ -2930,10 +2947,21 @@ fn tree_head<'a>(
             .into(),
         None => container(face).padding([3.0, pad]).into(),
     };
-    let top = row![container(name).clip(true).width(Fill)]
-        .extend(controls)
+    let mut top = row![container(name).clip(true).width(Fill)]
         .spacing(TREE_GAP)
         .align_y(iced::Center);
+    if let Some(tally) = tally {
+        top = top.push(
+            container(
+                text(tally)
+                    .size(ts::SMALL)
+                    .color(theme::dim())
+                    .wrapping(Wrapping::None),
+            )
+            .padding(iced::padding::right(pad + TREE_TALLY_END)),
+        );
+    }
+    let top = top.extend(controls);
     let mut head = column![top].spacing(8);
     if let Some(switch) = switch {
         head = head.push(switch);
@@ -2953,6 +2981,10 @@ fn tree_head<'a>(
 /// the side of one of its controls.
 const TREE_HEAD_GAP: f32 = 6.0;
 const TREE_CONTROL: f32 = 24.0;
+/// How far inside the sidebar's line for words a tree head's count ends:
+/// where the mark of what stands beside the view's search ends over it,
+/// and the Progress view's count (`sidebar::progress_line`).
+const TREE_TALLY_END: f32 = 4.0;
 
 /// Where a tree row's name begins, `depth` levels under the root, from its
 /// band's edge: the band's own padding, the levels above it, the arrow's
@@ -3091,7 +3123,15 @@ fn tree_none<'a>(glyph: Glyph, title: &str) -> Element<'a, Message> {
 /// A tree view's rows, at the sidebar's line for boxes as the Files
 /// view's are: they ran from edge to edge.
 fn tree_rows<'a>(rows: Vec<Element<'a, Message>>) -> Element<'a, Message> {
-    scrollable(
+    tree_rows_at(rows, None)
+}
+
+/// [`tree_rows`], named (`id`) where the list is brought back to its top.
+fn tree_rows_at<'a>(
+    rows: Vec<Element<'a, Message>>,
+    id: Option<iced::widget::Id>,
+) -> Element<'a, Message> {
+    let mut list = scrollable(
         Column::with_children(rows)
             .spacing(super::sidebar::TREE_ROW_GAP)
             .width(Fill)
@@ -3104,15 +3144,18 @@ fn tree_rows<'a>(rows: Vec<Element<'a, Message>>) -> Element<'a, Message> {
     )
     .direction(thin_scroll())
     .style(theme::overlay_scrollbar)
-    .height(Fill)
-    .into()
+    .height(Fill);
+    if let Some(id) = id {
+        list = list.id(id);
+    }
+    list.into()
 }
 
 /// Expand every node of a tree — faded while nothing on screen can be
 /// opened (`able`): pressed over a tree of leaves, it did nothing.
 fn expand_all<'a>(msg: Message, able: bool) -> Element<'a, Message> {
     if able {
-        return super::toolbar::icon_action(Glyph::ExpandAll, tr!("Expand all"), Some(msg));
+        return super::toolbar::icon_action(Glyph::ExpandAll, tr!("Expand All"), Some(msg));
     }
     let mark = glyph::icon_faded(
         Glyph::ExpandAll,
@@ -3126,7 +3169,7 @@ fn expand_all<'a>(msg: Message, able: bool) -> Element<'a, Message> {
             .padding(0)
             .width(TREE_CONTROL)
             .height(TREE_CONTROL),
-        tr!("Expand all"),
+        tr!("Expand All"),
         None,
         tooltip::Position::Bottom,
     )
@@ -3362,91 +3405,147 @@ fn index_left_out_note(app: &App) -> Element<'_, Message> {
     )
 }
 
-/// The FLOW tab: the traced identifier's occurrences under the role each
-/// line gives it (declared, assigned, parameter, passed to, returned,
-/// branched on, member access, read), each opening its line; a `Passed`
-/// row unfolds into the callee's parameter and ITS occurrences.
+/// The Value Flow view: a search of its places at its head, where its
+/// sibling views have theirs, and beside it what clears the view; under
+/// them the name asked about, then every place it stands under what that
+/// line does with it (declared, assigned, parameter, passed to, returned,
+/// branched on, member access, read), each opening its line; a `Passed` row
+/// unfolds into the callee's parameter and ITS places. With something
+/// typed, the places whose line or file holds it; how many places there
+/// are at the end of the name's line. (The name stood at the view's top, a
+/// bin at its end and no search under either; and a list cut
+/// at its cap said so in a sentence over its first row — "Showing the first
+/// 400 of 460 occurrences" — where every other list says it at its end.)
 pub(crate) fn flow_tab(app: &App) -> Element<'_, Message> {
+    use super::sidebar::{
+        SIDE_PAD, SIDE_TEXT_X, beside_search, record_empty, search_box, search_row, search_words,
+    };
     // Its rows counted from 1, as voice picks them.
     super::heard::list();
-    let Some(tree) = &app.proj.flow else {
-        return empty_state(Glyph::Flow, tr!("No Value Trace"), "", None);
+    let flow = app.proj.flow.as_ref();
+    // No project: no name of it to follow.
+    if flow.is_none() && app.proj.project.is_none() {
+        return empty_state(Glyph::Flow, tr!("No Value Flow"), "", None);
+    }
+    let search = search_row(
+        search_box(
+            tr!("Search Places"),
+            &app.proj.flow_query,
+            Some(super::flow_search_id()),
+            |query| Message::Flow(crate::FlowMsg::Search(query)),
+            None,
+            Message::Flow(crate::FlowMsg::Search(String::new())),
+            None,
+        ),
+        // The bin the Reading Trail is cleared with, where that one is.
+        beside_search(
+            Glyph::Bin,
+            tr!("Clear Value Flow"),
+            flow.map(|_| Message::Flow(crate::FlowMsg::Clear)),
+        ),
+    );
+    // The search first in every state, in one column: the field keeps the
+    // keys and its caret as what stands under it changes.
+    let mut head = column![search];
+    let Some(tree) = flow else {
+        return record_empty(head.into(), Glyph::Flow, tr!("No Value Flow"));
     };
-    // Being traced for the first time, its places are not known; being
-    // traced again after a change, the ones shown stand meanwhile.
+    // Being found for the first time, its places are not known; being
+    // found again after a change, the ones shown stand meanwhile.
     let pending = app.proj.flow_pending == Some(tree.token);
-    let header = tree_head(
+    let places = tree.node_count();
+    head = head.push(tree_head(
         app.sidebar_width,
         &tree.symbol,
-        (!pending).then(|| trn!("1 place", "{n} places", tree.node_count())),
+        None,
+        // None found is said in the view's middle.
+        (!pending && places > 0).then(|| trn!("1 place", "{n} places", places)),
         app.proj.flow_pending.is_some(),
         None,
-        vec![
-            button(text(tr!("Clear")).size(ts::SMALL))
-                .style(theme::toolbar_button)
-                .padding([2, 7])
-                .on_press(super::heard::said(
-                    tr!("Clear"),
-                    Message::Flow(crate::FlowMsg::Clear),
-                ))
-                .into(),
-        ],
+        Vec::new(),
         None,
-    );
+    ));
+    if places == 0 && !pending {
+        return record_empty(head.into(), Glyph::Flow, tr!("No Places"));
+    }
+    let typed = search_words(&app.proj.flow_query);
+    let listed = tree.listed(&typed, |node| {
+        format!("{}:{}", app.place_of(&node.abs), node.line + 1)
+    });
+    if listed.is_empty() && !pending {
+        return record_empty(head.into(), Glyph::Search, tr!("No Matches"));
+    }
 
+    // Words at the sidebar's line for words, as the head's are: the rows
+    // stand at its line for boxes, as every tree view's do.
+    let words = SIDE_TEXT_X - SIDE_PAD;
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
-    if let Some(note) = &tree.note {
+    let token = tree.token;
+    for (role, ids) in listed {
+        // Headed as every panel's sections are.
         rows.push(
-            container(text(note).size(ts::CAPTION).color(theme::dim()))
-                .padding([2, 10])
+            container(super::explain_view::section_label(role.heading()))
+                .padding(Padding {
+                    top: 12.0,
+                    right: words,
+                    bottom: 4.0,
+                    left: words,
+                })
                 .into(),
         );
-    }
-    let token = tree.token;
-    for (role, ids) in tree.grouped_roots() {
-        // Headed as every panel's sections are.
-        rows.push(super::explain_view::section_header(role.heading()));
-        for root in ids {
-            for id in tree.visible_under(root) {
-                rows.push(flow_row(app, tree, id, token));
-            }
+        for id in ids {
+            rows.push(flow_row(app, tree, id, token));
         }
     }
-    let list = scrollable(Column::with_children(rows).width(Fill))
-        .direction(thin_scroll())
-        .style(theme::overlay_scrollbar)
-        .height(Fill);
-    column![header, list].height(Fill).into()
+    // What the cap left out, as a list cut short ends: of the whole list —
+    // after what a search found it read as that many more found.
+    if typed.is_empty() && tree.more > 0 {
+        rows.push(tree_note_row(
+            0,
+            trn!("… and 1 more", "… and {n} more", tree.more),
+        ));
+    }
+    column![head, tree_rows_at(rows, Some(super::flow_scroll_id()))]
+        .height(Fill)
+        .into()
 }
 
-/// One occurrence: its role tag, file and line, the line's text; a
-/// `Passed` row's unfold button follows the value into the callee.
+/// The room between the parts of a Value Flow row's second line, and its
+/// band's padding over and under its two lines.
+const FLOW_GAP: f32 = 6.0;
+const FLOW_ROW_PAD: f32 = 4.0;
+
+/// One place the value stands, as a band of two lines pressed as a whole:
+/// the line of code, and under it where that is — after what the line does
+/// with the value, in its section's own word, for a row inside a callee,
+/// which no heading stands over. The place is on one line, short: from the
+/// project's root, or from its package on outside it ([`App::place_of`]),
+/// its middle let go where the row is narrower still — whole where the
+/// pointer rests. (Its place stood over its code, an absolute path wrapping
+/// over five lines for a crate of the registry; "read", "decl", "param"
+/// said again on each row what its section's heading says, and "→ render"
+/// or "= compute()" what its line of code does, each cut short beside a
+/// place cut short; and only the words lit under the pointer, the arrow
+/// beside them outside the band.)
 fn flow_row<'a>(
     app: &App,
     tree: &'a crate::app::flow::FlowTree,
     id: usize,
     token: u64,
 ) -> Element<'a, Message> {
+    use crate::app::flow::Role;
     let node = tree.node(id);
-    let indent = 10.0 + 14.0 * node.depth as f32;
-    // The room its line has: the sidebar's, less the indent, the chevron
-    // and the gap after it, the row's padding and the scrollbar.
+    let font = crate::fonts::UI;
+    // What the band has for its words, past its indent and arrow.
     let room = (app.sidebar_width
-        - indent
-        - super::sidebar::CHEVRON_W
-        - 2.0
-        - 6.0
-        - 2.0 * 6.0
-        - crate::ui::SCROLLBAR_W)
+        - 2.0 * super::sidebar::SIDE_PAD
+        - tree_name_x(node.depth)
+        - TREE_ROW_PAD
+        - SCROLLBAR_W)
         .max(0.0);
-    let unfold: Element<'_, Message> = if node.loading {
-        text("…")
-            .size(ts::SMALL)
-            .color(theme::accent())
-            .width(super::sidebar::CHEVRON_W)
-            .align_x(iced::Center)
-            .into()
-    } else if node.role == crate::app::flow::Role::Passed && node.callee.is_some() {
+    let arrow: Element<'_, Message> = if node.loading {
+        tree_waiting()
+    } else if node.role == Role::Passed && node.callee.is_some() {
         super::sidebar::chevron(
             node.expanded,
             Message::Flow(if node.children.is_some() {
@@ -3458,22 +3557,8 @@ fn flow_row<'a>(
     } else {
         space().width(super::sidebar::CHEVRON_W).into()
     };
-    let label = match node.role {
-        crate::app::flow::Role::Passed => format!("→ {}", node.detail),
-        crate::app::flow::Role::Assigned if !node.detail.is_empty() => {
-            format!("= {}", node.detail)
-        }
-        role => role.tag().to_string(),
-    };
-    let where_ = format!("{}:{}", node.rel, node.line + 1);
-    let changed: Element<'_, Message> = if node.changed {
-        text(tr!("changed"))
-            .size(ts::CAPTION)
-            .color(theme::warning())
-            .into()
-    } else {
-        space().width(0).into()
-    };
+    // Cut with an ellipsis where it is longer than the room, whole where
+    // the pointer rests: it ended at the sidebar's edge mid-word.
     let code_line: Element<'a, Message> = if node.classified {
         let shown = super::steady::cut(&node.text, room, ts::SMALL, crate::fonts::CODE);
         let line = text(shown.clone())
@@ -3493,22 +3578,70 @@ fn flow_row<'a>(
             .wrapping(Wrapping::None)
             .into()
     };
-    let body = column![
-        row![
-            text(label).size(ts::CAPTION).color(theme::accent()),
-            text(where_).size(ts::CAPTION).color(theme::dim()),
-            changed,
-        ]
-        .spacing(6),
-        // Cut with an ellipsis where it is longer than the room, whole where
-        // the pointer rests: it ended at the sidebar's edge mid-word.
-        code_line,
-    ]
-    .spacing(1);
-    let open = button(body)
+    // Under its section's heading a row's role is said; inside a callee
+    // there is no heading over it.
+    let label = match node.depth {
+        0 => String::new(),
+        _ => crate::i18n::caps(node.role.heading()),
+    };
+    let mut under = row![].spacing(FLOW_GAP).align_y(iced::Center);
+    let mut left = room;
+    if !label.is_empty() {
+        // Half the line at most: the place after it tells two rows apart.
+        let shown = super::steady::cut(&label, room / 2.0, ts::CAPTION, font);
+        left -= super::steady::width_of(&shown, ts::CAPTION, font) + FLOW_GAP;
+        under = under.push(
+            text(shown)
+                .size(ts::CAPTION)
+                .color(theme::fg_muted())
+                .wrapping(Wrapping::None),
+        );
+    }
+    let changed = node.changed.then(|| tr!("changed"));
+    if let Some(changed) = changed {
+        left -= super::steady::width_of(changed, ts::CAPTION, font) + FLOW_GAP;
+    }
+    // Where it is, only where there is room for some of it to be read.
+    if left >= 24.0 {
+        let whole = format!("{}:{}", app.place_of(&node.abs), node.line + 1);
+        let shown = super::steady::cut_middle(&whole, left, ts::CAPTION);
+        let inside = app
+            .proj
+            .project
+            .as_ref()
+            .is_some_and(|p| node.abs.starts_with(&p.root));
+        let cut = shown != whole;
+        let place = text(shown)
+            .size(ts::CAPTION)
+            .color(theme::dim())
+            .wrapping(Wrapping::None);
+        under = under.push(if inside && !cut {
+            Element::from(place)
+        } else {
+            // All of it where the pointer rests: the folders left out.
+            let all = match inside {
+                true => whole,
+                false => format!("{}:{}", node.abs.display(), node.line + 1),
+            };
+            super::toolbar::tip_at(place, all, None, tooltip::Position::Bottom)
+        });
+    }
+    if let Some(changed) = changed {
+        under = under.push(
+            text(changed)
+                .size(ts::CAPTION)
+                .color(theme::warning())
+                .wrapping(Wrapping::None),
+        );
+    }
+    // The arrow beside the line of code, the row's first.
+    let face = row![arrow, column![code_line, under].spacing(1)]
+        .spacing(TREE_GAP)
+        .padding(iced::padding::left(node.depth as f32 * TREE_INDENT));
+    button(container(face).clip(true))
         .style(theme::list_row(false))
         .width(Fill)
-        .padding([3, 6])
+        .padding([FLOW_ROW_PAD, TREE_ROW_PAD])
         .on_press(super::heard::row(
             || node.text.clone(),
             Message::Editor(EditorMsg::OpenAbs {
@@ -3516,15 +3649,7 @@ fn flow_row<'a>(
                 line: Some(node.line + 1),
                 push: true,
             }),
-        ));
-    container(row![unfold, open].spacing(2).align_y(iced::Center))
-        .padding(Padding {
-            top: 0.0,
-            right: 6.0,
-            bottom: 0.0,
-            left: indent,
-        })
-        .width(Fill)
+        ))
         .into()
 }
 
@@ -3574,6 +3699,7 @@ pub(crate) fn calls_tab(app: &App) -> Element<'_, Message> {
             file_of(&root.item.path),
             root.item.line + 1
         )),
+        None,
         root.loading || app.proj.call_pending.is_some(),
         Some(go(&root.item.path, root.item.line)),
         vec![expand_all(
@@ -3697,6 +3823,7 @@ pub(crate) fn imports_tab(app: &App) -> Element<'_, Message> {
         app.sidebar_width,
         &tree.root_name,
         Some(tree.node(0).detail.clone()).filter(|d| !d.is_empty()),
+        None,
         false,
         Some(go(&tree.root_path, 0)),
         vec![expand_all(
@@ -3743,7 +3870,7 @@ pub(crate) fn imports_tab(app: &App) -> Element<'_, Message> {
                         // A file already on the way down marks the cycle; one
                         // with nothing under it has no arrow; the rest open.
                         let arrow = if node.cyclic {
-                            tree_mark(Glyph::Restart, tr!("Import cycle"))
+                            tree_mark(Glyph::Restart, tr!("Import Cycle"))
                         } else if node.children.as_ref().is_some_and(|c| c.is_empty()) {
                             space().width(super::sidebar::CHEVRON_W).into()
                         } else {
@@ -3775,14 +3902,14 @@ pub(crate) fn imports_tab(app: &App) -> Element<'_, Message> {
                     // after every one of a dozen packages — and pressed to
                     // go to the line that imports it, where they were dead.
                     Target::External(_) => (
-                        tree_mark(Glyph::Cube, tr!("External package")),
+                        tree_mark(Glyph::Cube, tr!("External Package")),
                         String::new(),
                         true,
                         false,
                         importer.map(|file| go(file, node.line)),
                     ),
                     Target::Unresolved(_) => (
-                        tree_mark(Glyph::Help, tr!("Not found")),
+                        tree_mark(Glyph::Help, tr!("Not Found")),
                         String::new(),
                         true,
                         false,

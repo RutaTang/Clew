@@ -117,7 +117,7 @@ pub enum MathlibCache {
     Getting(String),
     /// It failed: its last words.
     Failed(String),
-    /// Missing, and put by for now ("Not now"): the palette still offers it.
+    /// Missing, and put by for now ("Not Now"): the palette still offers it.
     Dismissed,
 }
 

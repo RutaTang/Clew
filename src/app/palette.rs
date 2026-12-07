@@ -87,7 +87,7 @@ fn draft_command(typed: &str) -> PaletteCommand {
         title: draft_title(typed),
         keys: None,
         action: PaletteAction::Send(Message::Ask(AskMsg::Open)),
-        shown_as: Some(tr!("Ask Clew about “{question}”…", question = typed)),
+        shown_as: Some(tr!("Ask Clew About “{question}”…", question = typed)),
     }
 }
 
@@ -311,7 +311,7 @@ impl Suggestion {
             Suggestion::Ask(_) => tr!("Ask"),
             Suggestion::Command { recent: true, .. } => tr!("Recent"),
             Suggestion::GoToFile | Suggestion::Symbol { .. } | Suggestion::Command { .. } => {
-                tr!("Go to")
+                tr!("Go To")
             }
         }
     }
@@ -776,8 +776,8 @@ impl App {
             _ => None,
         };
         out.push(Suggestion::Ask(match about {
-            Some(about) => tr!("Ask Clew about “{name}”", name = about),
-            None => tr!("Ask Clew a question").to_string(),
+            Some(about) => tr!("Ask Clew About “{name}”", name = about),
+            None => tr!("Ask Clew a Question").to_string(),
         }));
         let listed = |title: &str| self.palette.iter().any(|c| c.title == title);
         if self.proj.project.is_some() {
@@ -916,7 +916,7 @@ impl App {
         if !self.proj.finder.bar {
             return Vec::new();
         }
-        // Named alike, as a reader would read them: "Search text" on the
+        // Named alike, as a reader would read them: "Search Text" on the
         // sidebar's tab is the command "Search Text…", not a second one.
         let alike = |title: &str| {
             title
@@ -1388,7 +1388,7 @@ impl App {
         // Each page of Settings, by its name.
         for (title, page) in [
             (tr_noop!("Settings: Appearance"), SettingsPage::Appearance),
-            (tr_noop!("Settings: Usage and cost"), SettingsPage::Usage),
+            (tr_noop!("Settings: Usage and Cost"), SettingsPage::Usage),
             (tr_noop!("Settings: Updates"), SettingsPage::Updates),
             (
                 tr_noop!("Settings: Language Model"),
@@ -1500,12 +1500,6 @@ impl App {
                     tr_noop!("View: Hide Outline Summaries"),
                     tr_noop!("View: Show Outline Summaries"),
                     Message::Window(WindowMsg::ToggleInlineSummaries),
-                ),
-                (
-                    self.show_file_banner,
-                    tr_noop!("View: Hide File Summary"),
-                    tr_noop!("View: Show File Summary"),
-                    Message::Window(WindowMsg::ToggleFileBanner),
                 ),
                 (
                     self.show_inlay_hints,

@@ -671,7 +671,7 @@ fn scan_widgets(
 fn widgets(files: &[File]) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "flutter.widgets",
-        "Widget tree",
+        "Widget Tree",
         "what each widget's build builds, nested as in the code, from runApp at the root down through the project's widgets (a State's build counts as its widget's) and the framework widgets under them. Each arrow is labelled with the slot it fills",
     );
     let project = widget_classes(files);
@@ -916,7 +916,7 @@ fn declared(files: &[File]) -> Vec<Declared> {
 fn state(files: &[File]) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "dart.state",
-        "State management",
+        "State Management",
         "where state lives and who reads it, for Riverpod providers (who watches, reads or listens to them), provider-package notifiers (who provides and reads them), and Blocs and Cubits (the events each handles, who adds them and who builds on them)",
     );
     // The state classes and Bloc events by name.

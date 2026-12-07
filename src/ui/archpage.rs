@@ -912,7 +912,7 @@ fn lay_out(level: &Level, said: &Said, width: f32) -> Laid {
     // Above: its one row, laid once the inside is, over what each uses.
     let above_y = y + LABEL_H;
     if !above.is_empty() {
-        labels.push((Point::new(MARGIN, y + 8.0), tr!("Used by").to_uppercase()));
+        labels.push((Point::new(MARGIN, y + 8.0), tr!("Used By").to_uppercase()));
         y = above_y + OUT_H + BAND_GAP;
     }
 
@@ -993,7 +993,7 @@ fn lay_out(level: &Level, said: &Said, width: f32) -> Laid {
     // Below: the parts it uses, then the libraries it is built on.
     if !below.is_empty() {
         y += BAND_GAP;
-        labels.push((Point::new(MARGIN, y + 8.0), tr!("Built on").to_uppercase()));
+        labels.push((Point::new(MARGIN, y + 8.0), tr!("Built On").to_uppercase()));
         y += LABEL_H;
         let mut order = below.clone();
         order.sort_by_key(|&n| level.nodes[n].what == What::Library);
@@ -2244,9 +2244,9 @@ pub(crate) fn arch_home(app: &App) -> Element<'_, Message> {
             .spacing(8)
             .align_y(iced::Center);
         let said = if app.proj.overview.architecture.is_some() {
-            super::sidebar::empty_state(Glyph::Architecture, tr!("Nothing To Draw"), "", None)
+            super::sidebar::empty_state(Glyph::Architecture, tr!("Nothing to Draw"), "", None)
         } else {
-            super::sidebar::loading_state(Glyph::Architecture, tr!("Reading The Architecture…"))
+            super::sidebar::loading_state(Glyph::Architecture, tr!("Reading the Architecture…"))
         };
         return container(column![header, said].spacing(HEADER_GAP))
             .width(Fill)
@@ -2433,23 +2433,23 @@ fn zoom_controls(app: &App, zoom: f32) -> Element<'_, Message> {
         .width(46)
         .height(24)
         .on_press_maybe(
-            (!near(zoom, 1.0)).then(|| super::heard::said(tr!("Actual size"), to(1.0))),
+            (!near(zoom, 1.0)).then(|| super::heard::said(tr!("Actual Size"), to(1.0))),
         ),
-        tr!("Actual size"),
+        tr!("Actual Size"),
         keys(crate::keymap::Action::ZoomReset),
     );
     container(
         row![
             icon(
                 Glyph::Minus,
-                tr!("Zoom out"),
+                tr!("Zoom Out"),
                 (zoom > ARCH_MIN_ZOOM * 1.001).then(|| to(arch_zoom_step(zoom, false))),
                 keys(crate::keymap::Action::ZoomOut),
             ),
             actual,
             icon(
                 Glyph::Plus,
-                tr!("Zoom in"),
+                tr!("Zoom In"),
                 (zoom < ARCH_MAX_ZOOM * 0.999).then(|| to(arch_zoom_step(zoom, true))),
                 keys(crate::keymap::Action::ZoomIn),
             ),
@@ -2856,7 +2856,7 @@ fn how_block<'a>(app: &'a App, level: &'a Level) -> Option<Element<'a, Message>>
             Glyph::Sparkle,
             theme::accent(),
             tr!("Explain"),
-            tr!("Explain this with AI (one AI call)"),
+            tr!("Explain This with AI (One AI Call)"),
             Message::Arch(ArchMsg::Write),
             writing,
         );
@@ -2884,8 +2884,8 @@ fn how_block<'a>(app: &'a App, level: &'a Level) -> Option<Element<'a, Message>>
         head_action(
             Glyph::Refresh,
             theme::fg_muted(),
-            tr!("Write again"),
-            tr!("Write again with AI (one AI call)"),
+            tr!("Write Again"),
+            tr!("Write Again with AI (One AI Call)"),
             Message::Arch(ArchMsg::Write),
             writing,
         )
@@ -2935,7 +2935,7 @@ fn how_block<'a>(app: &'a App, level: &'a Level) -> Option<Element<'a, Message>>
             })
             .collect();
         col = col.push(
-            column![section(tr!("Main path"), rows(steps))].padding(iced::Padding {
+            column![section(tr!("Main Path"), rows(steps))].padding(iced::Padding {
                 top: 8.0,
                 ..Default::default()
             }),
@@ -3058,7 +3058,7 @@ fn parts_block<'a>(level: &'a Level, reading: Vec<usize>) -> Vec<Element<'a, Mes
         .map(|m| named(level, m))
         .collect();
     if !above.is_empty() {
-        out.push(section(tr!("Used by"), said_names(above, false)));
+        out.push(section(tr!("Used By"), said_names(above, false)));
     }
     let (libs, sides): (Vec<usize>, Vec<usize>) = level
         .in_band(Band::Below)
@@ -3080,7 +3080,7 @@ fn parts_block<'a>(level: &'a Level, reading: Vec<usize>) -> Vec<Element<'a, Mes
             let names: Vec<String> = libs.iter().map(|&m| named(level, m)).collect();
             lines = lines.push(said_names(names, true));
         }
-        out.push(section(tr!("Built on"), lines));
+        out.push(section(tr!("Built On"), lines));
     }
     out
 }
@@ -3172,24 +3172,24 @@ fn node_panel<'a>(app: &'a App, level: &'a Level, n: usize) -> Element<'a, Messa
         .map(|m| named(level, m))
         .collect();
     if !users.is_empty() {
-        col = col.push(section(tr!("Used by"), said_names(users, false)));
+        col = col.push(section(tr!("Used By"), said_names(users, false)));
     }
     if !libs.is_empty() {
         let names: Vec<String> = libs.iter().map(|&m| named(level, m)).collect();
-        col = col.push(section(tr!("Built on"), said_names(names, true)));
+        col = col.push(section(tr!("Built On"), said_names(names, true)));
     }
     // The ways into it, side by side and alike: the app's secondary button,
     // as the Overview's Walk through is.
     let way = |label, message| panel_way(label, Some(message));
     let mut ways = row![].spacing(6);
     if node.enter.is_some() {
-        ways = ways.push(way(tr!("Go inside"), Message::Arch(ArchMsg::Enter(n))));
+        ways = ways.push(way(tr!("Go Inside"), Message::Arch(ArchMsg::Enter(n))));
     }
     if node.open.is_some() {
-        ways = ways.push(way(tr!("Open code"), Message::Arch(ArchMsg::Open(n))));
+        ways = ways.push(way(tr!("Open Code"), Message::Arch(ArchMsg::Open(n))));
     }
     if node.walk.is_some() && !app.no_code() {
-        ways = ways.push(way(tr!("Walk through"), Message::Arch(ArchMsg::Walk(n))));
+        ways = ways.push(way(tr!("Walk Through"), Message::Arch(ArchMsg::Walk(n))));
     }
     col = col.push(inset(ways));
     col.into()

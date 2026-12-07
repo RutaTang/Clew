@@ -42,12 +42,12 @@ pub(crate) fn update_banner(app: &App) -> Option<Element<'_, Message>> {
                 .color(theme::fg_muted())
                 .width(Fill),
             action_button(
-                tr!("What's new"),
+                tr!("What's New"),
                 Message::Updater(UpdaterMsg::ShowNotes),
                 false
             ),
             action_button(
-                tr!("Update now"),
+                tr!("Update Now"),
                 Message::Updater(UpdaterMsg::InstallStart),
                 true
             ),
@@ -141,7 +141,7 @@ pub(crate) fn update_banner(app: &App) -> Option<Element<'_, Message>> {
     )
 }
 
-/// The scrolling release-notes modal, opened from "What's new".
+/// The scrolling release-notes modal, opened from "What's New".
 pub(crate) fn update_notes_modal(app: &App) -> Element<'_, Message> {
     let Some(update) = app.update.available.as_ref() else {
         return slot();
@@ -178,14 +178,14 @@ pub(crate) fn update_notes_modal(app: &App) -> Element<'_, Message> {
         UpdatePhase::Downloading | UpdatePhase::Installing
     );
     let update_now = {
-        let b = button(text(tr!("Update now")).size(ts::BASE))
+        let b = button(text(tr!("Update Now")).size(ts::BASE))
             .style(theme::primary_button)
             .padding([6, 16]);
         if busy {
             b
         } else {
             b.on_press(super::heard::answer(
-                tr!("Update now"),
+                tr!("Update Now"),
                 super::heard::Answer::Yes,
                 Message::Updater(UpdaterMsg::InstallStart),
             ))
@@ -197,7 +197,7 @@ pub(crate) fn update_notes_modal(app: &App) -> Element<'_, Message> {
             text(format!("Clew {version}"))
                 .size(ts::TITLE)
                 .color(theme::fg_bright()),
-            text(tr!("What's new"))
+            text(tr!("What's New"))
                 .size(ts::BODY)
                 .color(theme::fg_muted()),
             container(notes).height(Length::Fixed(360.0)),

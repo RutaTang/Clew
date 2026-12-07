@@ -307,7 +307,7 @@ pub(crate) fn glossary_home(app: &App) -> Element<'_, Message> {
     if glossary.is_empty() {
         let coming = super::docs_stats::docs_coming(app);
         let (title, subtitle, action) = if coming {
-            (tr!("Building The Glossary…"), "", None)
+            (tr!("Building the Glossary…"), "", None)
         } else if let Some(why) = docs_unbuildable(app) {
             (tr!("The Glossary Needs clew-server"), why, None)
         } else if app.proj.docs.generation > 0 {
@@ -334,7 +334,7 @@ pub(crate) fn glossary_home(app: &App) -> Element<'_, Message> {
     // in the list's own order, a name that was the word asked for among
     // every definition that held it.
     let search = super::sidebar::search_box(
-        tr!("Search terms"),
+        tr!("Search Terms"),
         &app.proj.glossary.query,
         None,
         |v| Message::Glossary(GlossaryMsg::Searched(v)),

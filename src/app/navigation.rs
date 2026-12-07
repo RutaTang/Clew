@@ -986,7 +986,7 @@ impl App {
                 // No file or symbol by that name: what the command bar finds
                 // for it — its commands first ("settings"). Nor where it
                 // reads as a question: the bar's way to ask it, which the
-                // field over the window answered with "No matches", or with
+                // field over the window answered with "No Matches", or with
                 // files whose letters a sentence held.
                 let query = self.proj.finder.query.trim();
                 let question = crate::app::palette::looks_like_a_question(query);

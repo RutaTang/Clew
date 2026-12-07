@@ -572,7 +572,7 @@ fn an_acp_turn_shows_its_steps_plan_and_answer_and_asks_for_permission() {
         json!({"jsonrpc": "2.0", "id": "perm-3", "method": "session/request_permission",
         "params": {"sessionId": "s1", "toolCall": {"toolCallId": "t4"}, "options": [
             {"optionId": "ok", "name": "Allow", "kind": "allow_once"},
-            {"optionId": "clew:decline", "name": "Not now", "kind": "reject_once"}]}}),
+            {"optionId": "clew:decline", "name": "Not Now", "kind": "reject_once"}]}}),
     ));
     std::thread::sleep(std::time::Duration::from_millis(100));
     event(
@@ -592,7 +592,7 @@ fn an_acp_turn_shows_its_steps_plan_and_answer_and_asks_for_permission() {
                 },
                 acp::PermissionOption {
                     id: "clew:decline".into(),
-                    name: "Not now".into(),
+                    name: "Not Now".into(),
                     kind: "reject_once".into(),
                 },
             ],
