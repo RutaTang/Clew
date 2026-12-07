@@ -931,19 +931,18 @@ pub enum ReadingMsg {
 /// The History view: the project's commits.
 #[derive(Debug, Clone)]
 pub enum HistoryMsg {
-    /// Show the History view: of `path` (a file or folder), or of the whole
-    /// project.
+    /// Show the History view: of the file `path` — the file, in its
+    /// search — or of the whole project.
     Show { path: Option<String> },
-    /// The filter as typed: words of the message, `@author`, a commit id.
+    /// The search as typed: words of a message or an author's name,
+    /// `@author`, a commit id, a file or a folder.
     Query(String),
-    /// The filter as it stood a moment after it was typed (`n`, its
+    /// The search as it stood a moment after it was typed (`n`, its
     /// number): read then, if no key came since — a read per key walked the
     /// whole history once for each.
     QuerySettled(u64),
     /// Every branch's commits, or only HEAD's.
     AllBranches(bool),
-    /// The whole project's commits, not only one path's.
-    WholeProject,
     /// The next page.
     More,
     /// The list scrolled: near its end, the next page comes.
@@ -971,9 +970,10 @@ pub enum HistoryMsg {
     OpenChanged(String),
     /// Copy commit `sha`'s whole id.
     CopyId(String),
-    /// Read the history again from its top.
-    Refresh,
-    /// The project's newest commit read (`App::sync_repo_tip`).
+    /// The view on screen, a moment on: whether its repository moved is
+    /// asked again.
+    Watch,
+    /// What the repository's names point at, read (`App::sync_repo_tip`).
     TipRead {
         stamp: Stamp,
         result: Result<Option<String>, String>,
@@ -990,10 +990,19 @@ pub enum CallsMsg {
     /// Open the call hierarchy of the function the margin's Calls is about
     /// (its "Open the call hierarchy").
     OfFunction,
-    /// Trace the call tree's function again, the way it reads, where its
-    /// language server says it is: what its "code changed" note's Refresh
-    /// sends.
-    Refresh,
+    /// A row of the tree, or its head, pressed: the code it names, at
+    /// `line` (from 1). The tree stays as the reader lands there, where
+    /// their own move to another function is followed.
+    Open { abs: PathBuf, line: usize },
+    /// The caret went into another function a moment ago (`token` names
+    /// the wait) and has rested there: that function's tree is asked for.
+    /// One asked for at every function a held arrow key crossed.
+    Rested { stamp: Stamp, token: u64 },
+    /// Code the tree was traced from changed a moment ago (`token` names
+    /// the wait): it is traced again from its own function, the way it
+    /// reads, where its language server says it is now. A note said "Code
+    /// changed since this was traced", with a Refresh to press.
+    Settled { stamp: Stamp, token: u64 },
     /// `prepareCallHierarchy` resolved the anchor item(s). `token` was minted
     /// at request time; only the awaited request may install a tree.
     Prepared {
@@ -1002,10 +1011,17 @@ pub enum CallsMsg {
         direction: callgraph::Direction,
         lang: &'static str,
         items: Vec<lsp::client::CallItem>,
-        /// A tree traced again ([`CallsMsg::Refresh`]): whether the one it
-        /// replaces was expanded in full. `None` for a new one.
-        again: Option<bool>,
+        /// The tree shown, traced again after its code changed
+        /// ([`CallsMsg::Settled`]): its open rows open again.
+        again: bool,
+        /// Asked for the function the caret went into, not by the reader:
+        /// said in the view alone, and with nothing found the view is
+        /// empty, not left on the function before.
+        followed: bool,
     },
+    /// The request `token` got no answer (the server gone, an error, none
+    /// in time): a tree traced again stays as it was.
+    NotTraced { stamp: Stamp, token: u64 },
     /// Expand (fetch children of, or toggle) node `id` of the call tree
     /// identified by `token` — ignored when the tree was replaced since the
     /// view built this message (a direction flip, a new hierarchy), so a click
@@ -1089,6 +1105,9 @@ pub enum GraphMsg {
     ImportExpand { token: u64, id: usize },
     /// Flip the import tree between Imports and Importers.
     ImportDirection,
+    /// A row of the import tree was pressed: show `abs`, at `line` (from 1)
+    /// when the row names one. The tree stays.
+    ImportOpen { abs: PathBuf, line: Option<usize> },
     /// Show, or put away, what a note under the Imports tab's header is
     /// about: the cycles themselves, the files left out.
     ToggleImportNote(ImportNote),
@@ -1287,8 +1306,6 @@ pub enum OverviewMsg {
     Regenerate,
     /// Show the code-statistics "home" in the main area (computes if stale).
     ShowStats,
-    /// Recompute the code statistics regardless of freshness (the Refresh button).
-    RefreshStats,
     /// List the languages folded into the statistics' "N more" row one by
     /// one, or fold them again.
     ToggleAllLanguages,
@@ -2311,8 +2328,6 @@ pub enum LspMsg {
 /// The DOCS tab.
 #[derive(Debug, Clone)]
 pub enum DocsMsg {
-    /// (Re)build the project's API docs from the server.
-    Refresh,
     /// Expand / collapse a file group in the DOCS tree.
     ToggleFile(String),
     /// Filter the DOCS tree by item name.
@@ -2996,7 +3011,6 @@ impl HistoryMsg {
             | HistoryMsg::Query(_)
             | HistoryMsg::QuerySettled(_)
             | HistoryMsg::AllBranches(_)
-            | HistoryMsg::WholeProject
             | HistoryMsg::More
             | HistoryMsg::Scrolled { .. }
             | HistoryMsg::Toggle(_)
@@ -3004,7 +3018,7 @@ impl HistoryMsg {
             | HistoryMsg::OpenAt { .. }
             | HistoryMsg::OpenChanged(_)
             | HistoryMsg::CopyId(_)
-            | HistoryMsg::Refresh => None,
+            | HistoryMsg::Watch => None,
         }
     }
 }
@@ -3014,13 +3028,15 @@ impl CallsMsg {
     /// new variant cannot compile until it is classified here.
     pub fn origin(&self) -> Option<Origin<'_>> {
         match self {
-            CallsMsg::Prepared { stamp, .. } | CallsMsg::Children { stamp, .. } => {
-                Some(Origin::Stamped(stamp))
-            }
+            CallsMsg::Prepared { stamp, .. }
+            | CallsMsg::Children { stamp, .. }
+            | CallsMsg::Settled { stamp, .. }
+            | CallsMsg::Rested { stamp, .. }
+            | CallsMsg::NotTraced { stamp, .. } => Some(Origin::Stamped(stamp)),
             CallsMsg::Requested
             | CallsMsg::FromMenu
             | CallsMsg::OfFunction
-            | CallsMsg::Refresh
+            | CallsMsg::Open { .. }
             | CallsMsg::ExpandNode { .. }
             | CallsMsg::Direction
             | CallsMsg::ExpandAll => None,
@@ -3044,6 +3060,7 @@ impl GraphMsg {
             | GraphMsg::ProjectCallsRefined { stamp, .. } => Some(Origin::Stamped(stamp)),
             GraphMsg::ImportExpand { .. }
             | GraphMsg::ImportDirection
+            | GraphMsg::ImportOpen { .. }
             | GraphMsg::ToggleImportNote(..)
             | GraphMsg::ImportExpandAll
             | GraphMsg::OpenOverlay(..)
@@ -3113,7 +3130,6 @@ impl OverviewMsg {
             | OverviewMsg::RegenLanguage(_)
             | OverviewMsg::Regenerate
             | OverviewMsg::ShowStats
-            | OverviewMsg::RefreshStats
             | OverviewMsg::ToggleAllLanguages
             | OverviewMsg::Close => None,
         }
@@ -3156,8 +3172,9 @@ pub enum FlowMsg {
     },
     /// Fold or unfold a node with children.
     Toggle { token: u64, id: usize },
-    /// Trace the same identifier again, after a traced file changed.
-    Retrace,
+    /// A traced file changed a moment ago ([`App::sync_flow`]): the trace
+    /// is made again, unless the wait `token` names was overtaken.
+    Settled { stamp: Stamp, token: u64 },
     /// Forget the trace.
     Clear,
 }
@@ -3169,12 +3186,12 @@ impl FlowMsg {
         match self {
             FlowMsg::Found { stamp, .. }
             | FlowMsg::Lines { stamp, .. }
+            | FlowMsg::Settled { stamp, .. }
             | FlowMsg::Expanded { stamp, .. } => Some(Origin::Stamped(stamp)),
             FlowMsg::FromMenu
             | FlowMsg::AtCursor
             | FlowMsg::Expand { .. }
             | FlowMsg::Toggle { .. }
-            | FlowMsg::Retrace
             | FlowMsg::Clear => None,
         }
     }
@@ -3487,8 +3504,7 @@ impl DocsMsg {
     /// new variant cannot compile until it is classified here.
     pub fn origin(&self) -> Option<Origin<'_>> {
         match self {
-            DocsMsg::Refresh
-            | DocsMsg::ToggleFile(..)
+            DocsMsg::ToggleFile(..)
             | DocsMsg::FilterChanged(..)
             | DocsMsg::ToggleShowAll
             | DocsMsg::ToggleGrouping
@@ -3745,8 +3761,6 @@ impl<T> std::fmt::Debug for Handoff<T> {
 pub enum WeakMsg {
     /// Show the page, measuring the project if it changed since.
     Show,
-    /// Measure it again.
-    Refresh,
     /// A pass's spots, ranked; `files` is how many files it measured.
     Built {
         stamp: Stamp,
@@ -3768,11 +3782,7 @@ impl WeakMsg {
     pub fn origin(&self) -> Option<Origin<'_>> {
         match self {
             WeakMsg::Built { stamp, .. } => Some(Origin::Stamped(stamp)),
-            WeakMsg::Show
-            | WeakMsg::Refresh
-            | WeakMsg::Open(_)
-            | WeakMsg::AskWhy(_)
-            | WeakMsg::Close => None,
+            WeakMsg::Show | WeakMsg::Open(_) | WeakMsg::AskWhy(_) | WeakMsg::Close => None,
         }
     }
 }

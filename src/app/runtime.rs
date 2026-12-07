@@ -92,6 +92,7 @@ impl App {
             run_shown: None,
             panel_kind: Default::default(),
             import_dir: imports::Dir::Imports,
+            call_dir: callgraph::Direction::Incoming,
             trail_writer: TrailWriter::default(),
             connection: Self::startup_connection(),
             left_local: None,
@@ -359,6 +360,16 @@ impl App {
         if let Some(data) = clew_core::lsp::store::data_root() {
             subs.push(crate::app::plugins::requests_subscription(data));
         }
+        // While the History view shows, in the window in front: whether its
+        // repository moved, asked now and then. A commit, a fetch, a branch
+        // made in a terminal changes no file the watcher reports, and the
+        // view had a button to be read again by.
+        if self.history_shows() && self.window_focused {
+            subs.push(
+                iced::time::every(crate::app::history::WATCH_EVERY)
+                    .map(|_| Message::History(HistoryMsg::Watch)),
+            );
+        }
         // While a plugin's command runs: how far it has come, as it says.
         if self.plugins.running.is_some() {
             subs.push(
@@ -497,11 +508,6 @@ impl App {
                 self.code_focused = false;
                 operation::focus(ui::search_input_id())
             }
-            SidebarTab::Imports => {
-                // Sync the tree with the current file when the tab opens.
-                self.refresh_import_tree();
-                Task::none()
-            }
             // Its index brought up to date with the notes as it is shown,
             // where it is behind them.
             SidebarTab::Semantic => self.keep_embed_index(),
@@ -538,9 +544,11 @@ impl App {
             // On the place being read: it opened at the oldest stop, the
             // current one off its foot.
             SidebarTab::Trail => self.trail_to_current(),
-            // Its first page, and the uncommitted changes at its head.
+            // Its first page, the uncommitted changes at its head, and
+            // whether the repository moved while another view showed.
             SidebarTab::History => {
                 self.proj.git_status_stale = true;
+                self.proj.repo_tip_stale = true;
                 Task::batch([
                     self.sync_history(),
                     self.sync_git_status().unwrap_or_else(Task::none),

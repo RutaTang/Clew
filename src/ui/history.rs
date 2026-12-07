@@ -2,12 +2,13 @@
 //! git log shows them — each beside the lane it runs in, the names that
 //! point at it, who made it and when — opened to its message and the files
 //! it changed, each read at that commit in Time Travel; the uncommitted
-//! changes above them; filtered by message, `@author` or a commit id, by
-//! this branch or every one, by a file or folder.
+//! changes above them; under a search of them — by message, author, commit
+//! id or a file they touched — and the switch between this branch and
+//! every one.
 
 use super::*;
 use crate::app::history::{GraphRow, HistoryView};
-use clew_protocol::{CommitDetail, LogCommit, RefKind};
+use clew_protocol::{CommitDetail, LogCommit, LogRef, RefKind};
 use iced::widget::{column, row};
 
 /// A commit's row: its subject over who and when.
@@ -41,10 +42,10 @@ pub(crate) fn history_tab(app: &App) -> Element<'_, Message> {
     }
     // The rows a voice counts down: "open the second".
     super::heard::list();
-    let header = header(app, h);
+    let header = header(h);
     let body: Element<'_, Message> = if h.commits.is_empty() {
         let (mark, title, said): (Glyph, &str, String) = match &h.error {
-            Some(e) if e.contains("not a git repository") => {
+            Some(_) if h.no_repository() => {
                 (Glyph::Branch, tr!("Not A Git Repository"), String::new())
             }
             // Under a title, only why something failed: git's own words.
@@ -52,120 +53,84 @@ pub(crate) fn history_tab(app: &App) -> Element<'_, Message> {
             None if h.loading || !h.asked => {
                 (Glyph::Branch, tr!("Reading The History…"), String::new())
             }
-            None if !h.query.trim().is_empty() || h.path.is_some() => {
-                (Glyph::Search, tr!("No Commit Matches"), String::new())
-            }
+            // What every search says when it finds nothing.
+            None if !h.query.trim().is_empty() => (Glyph::Search, tr!("No Matches"), String::new()),
             None => (Glyph::Branch, tr!("No Commits"), String::new()),
         };
-        // A commit the filter names by its id, found: that is the match —
-        // "No commit matches" under it contradicted it.
+        // A commit the search names by its id, found: that is the match —
+        // "No Matches" under it contradicted it.
         let found_by_id = matches!(&h.by_id, Some((_, Ok(Some(_)))));
         // The empty state every view has, as "No project open" above: a
         // grey title and line in the corner read as a second style.
         let note: Element<'_, Message> = if found_by_id && h.error.is_none() {
             space().height(0).into()
+        } else if h.error.is_none() && (h.loading || !h.asked) {
+            // Being read: said once the wait has lasted.
+            super::sidebar::loading_state(mark, title)
         } else {
             empty_state(mark, title, &said, None)
         };
-        column![changes_rows(app, h, ONE_LANE_W), by_id_row(app, h), note]
-            .spacing(2)
-            .padding([0.0, super::sidebar::SIDE_PAD])
-            .into()
+        column![
+            changes_rows(app, h, ONE_LANE_W),
+            by_id_row(app, h, ONE_LANE_W),
+            note
+        ]
+        .padding([0.0, super::sidebar::SIDE_PAD])
+        .into()
     } else {
         commit_list(app, h)
     };
-    column![header, body].spacing(8).height(Fill).into()
+    column![header, body].height(Fill).into()
 }
 
-/// The filter, the branches it reads, and the path it is about.
-fn header<'a>(app: &'a App, h: &'a HistoryView) -> Element<'a, Message> {
-    // The filter every sidebar view has: its mark, its ✕, and Esc that
-    // clears it — a plain field let Esc go on to close Time Travel.
-    // Said whole where there is room for it; cut mid-word ("Message,
-    // @author or c") at the sidebar's own width.
-    let hint = if app.sidebar_width < 320.0 {
-        tr!("Filter commits")
-    } else {
-        tr!("Message, @author or commit id")
-    };
-    let field = super::sidebar::filter_box(
-        hint,
+/// The view's head, as the Notes view's is: its search, and under it the
+/// switch between this branch and every one. Nothing else: the file a
+/// search is about is in the search (a chip under the switch said it a
+/// second time, with a × of its own), and the view reads itself again when
+/// its repository moves (a Refresh stood beside the field).
+fn header<'a>(h: &'a HistoryView) -> Element<'a, Message> {
+    let field = super::sidebar::search_box(
+        tr!("Search commits"),
         &h.query,
-        None,
+        Some(super::history_search_id()),
         |q| Message::History(HistoryMsg::Query(q)),
         None,
         Message::History(HistoryMsg::Query(String::new())),
         None,
     );
-    let scope = super::form::segmented_across([
-        (
-            tr!("This branch").to_string(),
-            !h.all,
-            Message::History(HistoryMsg::AllBranches(false)),
-        ),
-        (
-            tr!("All branches").to_string(),
-            h.all,
-            Message::History(HistoryMsg::AllBranches(true)),
-        ),
-    ]);
-    // Read again, by hand: what changed elsewhere and moved no HEAD.
-    let refresh = super::toolbar::busy_action(
-        Glyph::Refresh,
-        tr!("Refresh"),
-        Some(Message::History(HistoryMsg::Refresh)),
-        h.loading,
-    );
-    // Laid out as the Search view's head is, and the API docs' after it:
-    // the field with what acts on it beside it, centred on it, 6 apart;
-    // the switch across the view 6 under them; nothing over the field.
-    let field = row![container(field).width(Fill), refresh]
-        .spacing(HEAD_GAP)
-        .align_y(iced::Center);
-    let mut head = column![field, scope].spacing(HEAD_GAP);
-    // The path the log is narrowed to, under the switch: a chip that says
-    // so and lets the whole project back.
-    if let Some(path) = &h.path {
-        head = head.push(
-            container(
-                row![
-                    text(tr!("In {path}", path = path))
-                        .size(ts::SMALL)
-                        .color(theme::fg_muted())
-                        .wrapping(Wrapping::WordOrGlyph)
-                        .width(Fill),
-                    // The × a chip is taken off by, named for what it
-                    // brings back.
-                    super::chrome::remove_button(
-                        tr!("Whole project"),
-                        Message::History(HistoryMsg::WholeProject),
-                    ),
-                ]
-                .spacing(4)
-                .align_y(iced::Center),
+    let sides = [
+        (tr!("This branch").to_string(), false),
+        (tr!("All branches").to_string(), true),
+    ];
+    let scope = if h.one_side() {
+        // Every commit there is, is on this branch (or there is no
+        // repository, no commit): the switch has nothing to switch to. In
+        // its place, faded, as any control that can do nothing now —
+        // pressed, it moved and the list stayed as it was.
+        super::form::segmented_across_off(sides.map(|(label, all)| (label, all == h.all)))
+    } else {
+        super::form::segmented_across(sides.map(|(label, all)| {
+            (
+                label,
+                all == h.all,
+                Message::History(HistoryMsg::AllBranches(all)),
             )
-            .padding(Padding {
-                top: 2.0,
-                right: 2.0,
-                bottom: 2.0,
-                left: 6.0,
-            })
-            .style(theme::chip),
-        );
-    }
-    let _ = app;
-    head.padding(Padding {
-        top: 0.0,
-        right: super::sidebar::SIDE_PAD,
-        bottom: 0.0,
-        left: super::sidebar::SIDE_PAD,
-    })
-    .into()
+        }))
+    };
+    container(column![field, scope].spacing(HEAD_GAP))
+        .padding(Padding {
+            top: 0.0,
+            right: super::sidebar::SIDE_PAD,
+            bottom: HEAD_FOOT,
+            left: super::sidebar::SIDE_PAD,
+        })
+        .into()
 }
 
-/// The gap between the parts of the view's head, across and down: the
-/// Search view's (`sidebar::search_tab`).
+/// The gap between the search and the switch under it, and the room under
+/// the head before the list: the Notes view's (`sidebar::record_head`).
 const HEAD_GAP: f32 = 6.0;
+const HEAD_FOOT: f32 = 12.0;
 
 /// The commits, a lane graph beside them, an opened one's detail under it,
 /// and the next page as the list nears its end.
@@ -185,7 +150,7 @@ fn commit_list<'a>(app: &'a App, h: &'a HistoryView) -> Element<'a, Message> {
     // ellipsis, not clipped mid-letter.
     let room = (list_w(app) - lanes_w - ROW_PAD_R - 2.0).max(0.0);
     let mut rows: Vec<Element<'a, Message>> =
-        vec![changes_rows(app, h, lanes_w), by_id_row(app, h)];
+        vec![changes_rows(app, h, lanes_w), by_id_row(app, h, lanes_w)];
     for (c, g) in h.commits.iter().zip(&h.graph) {
         let open = h.open.as_deref() == Some(c.sha.as_str());
         rows.push(commit_row(c, g, lanes_w, room, open, now));
@@ -258,10 +223,11 @@ fn commit_list<'a>(app: &'a App, h: &'a HistoryView) -> Element<'a, Message> {
     .into()
 }
 
-/// One commit's row: its lane, its names, its subject, who and when.
+/// One commit's row: its lane, its names, its subject; under them who made
+/// it and, at the row's end, when.
 fn commit_row<'a>(
-    c: &'a LogCommit,
-    g: &'a GraphRow,
+    c: &LogCommit,
+    g: &GraphRow,
     lanes_w: f32,
     room: f32,
     open: bool,
@@ -270,23 +236,25 @@ fn commit_row<'a>(
     use super::steady::{cut, width_of};
     let mut first = row![].spacing(GAP).align_y(iced::Center);
     // The names on it, while they leave the subject most of the row; the
-    // rest counted in one more ("+2").
-    let mut left = room;
-    for (i, r) in c.refs.iter().enumerate() {
-        let name = cut(&r.name, BADGE_NAME_MAX, ts::CAPTION, crate::fonts::UI);
-        let w = badge_width(r.kind, &name) + GAP;
-        if i > 0 && room - (left - w) > room * 0.5 {
-            let more = format!("+{}", c.refs.len() - i);
-            left -= width_of(&more, ts::CAPTION, crate::fonts::UI) + 10.0 + GAP;
-            first = first.push(
-                container(text(more).size(ts::CAPTION).color(theme::dim()))
-                    .padding(theme::chip_pad(5.0))
-                    .style(theme::chip),
-            );
-            break;
-        }
-        left -= w;
+    // rest counted in one more ("+2"), which names them when pointed at.
+    let (names, counted, left) = badges_in(c, room);
+    let shown = names.len();
+    for (r, name) in c.refs.iter().zip(names) {
         first = first.push(ref_badge(r.kind, name));
+    }
+    if counted {
+        let rest: Vec<&str> = c.refs[shown..].iter().map(|r| r.name.as_str()).collect();
+        first = first.push(super::toolbar::tip_wrapped(
+            container(
+                text(format!("+{}", rest.len()))
+                    .size(ts::CAPTION)
+                    .color(theme::dim()),
+            )
+            .padding(theme::chip_pad(5.0))
+            .style(theme::chip),
+            rest.join(", "),
+            iced::widget::tooltip::Position::Bottom,
+        ));
     }
     first = first.push(
         text(cut(&c.subject, left.max(0.0), ts::BODY, crate::fonts::UI))
@@ -294,30 +262,39 @@ fn commit_row<'a>(
             .color(theme::fg())
             .wrapping(Wrapping::None),
     );
-    let said = tr!(
-        "{sha} by {author}, {ago}",
-        sha = short_sha(&c.sha),
-        author = c.author,
-        ago = crate::i18n::ago(c.time, now)
-    );
+    // Who, and when at the row's end, whole: said as one line ("27ae650 by
+    // Amrit Krishnan, 1 year ago") the sidebar cut it at "1…", and no row
+    // said when. The name gives way first. (Its id is in the commit opened,
+    // beside what copies it.)
+    let when = crate::i18n::ago(c.time, now);
+    let who_room = room - width_of(&when, ts::SMALL, crate::fonts::UI) - META_GAP;
+    let who = if who_room < WHO_MIN {
+        String::new()
+    } else {
+        cut(&c.author, who_room, ts::SMALL, crate::fonts::UI)
+    };
+    let meta = |s: String| {
+        text(s)
+            .size(ts::SMALL)
+            .color(theme::dim())
+            .wrapping(Wrapping::None)
+    };
     let words = column![
         container(first)
             .clip(true)
             .width(Fill)
             .height(SUBJECT_LINE_H)
             .align_y(iced::Center),
-        container(
-            text(cut(&said, room, ts::SMALL, crate::fonts::UI))
-                .size(ts::SMALL)
-                .color(theme::dim())
-                .wrapping(Wrapping::None),
-        )
-        .height(META_LINE_H)
-        .align_y(iced::Center),
+        container(row![meta(who), space().width(Fill), meta(when)].align_y(iced::Center))
+            .clip(true)
+            .width(Fill)
+            .height(META_LINE_H)
+            .align_y(iced::Center),
     ]
     .spacing(LINES_GAP);
+    let subject = c.subject.clone();
     let msg = super::heard::row(
-        || c.subject.clone(),
+        move || subject,
         Message::History(HistoryMsg::Toggle(c.sha.clone())),
     );
     button(
@@ -344,23 +321,61 @@ fn commit_row<'a>(
 
 /// The gap between a row's badges and its subject.
 const GAP: f32 = 4.0;
+/// The least room between who made a commit and when, and the least room a
+/// name is said in: in less, the row says when alone.
+const META_GAP: f32 = 8.0;
+const WHO_MIN: f32 = 28.0;
 
-/// The room a commit's row leaves its subject after its badges, as
-/// [`commit_row`] lays them out.
-fn subject_room(c: &LogCommit, room: f32) -> f32 {
+/// The least room a row keeps its subject: its names give way to it — the
+/// count of the rest first, then the first name's own letters. In a
+/// sidebar at its narrowest a branch's name and its "+1" were the whole
+/// line, the commit under them nameless.
+const SUBJECT_MIN: f32 = 40.0;
+/// The least room a name is said in: in less, the row says no name.
+const NAME_MIN: f32 = 18.0;
+
+/// The names a commit's row shows as badges, each as it is written there —
+/// while they leave the subject most of the row — whether the rest are
+/// counted in one more ("+2"), and the room left the subject.
+fn badges_in(c: &LogCommit, room: f32) -> (Vec<String>, bool, f32) {
     use super::steady::{cut, width_of};
+    let mut names = Vec::new();
     let mut left = room;
     for (i, r) in c.refs.iter().enumerate() {
-        let name = cut(&r.name, BADGE_NAME_MAX, ts::CAPTION, crate::fonts::UI);
+        // The first is on the row whatever the others take, in the room
+        // the subject's least leaves it.
+        let most = if i == 0 {
+            (room - SUBJECT_MIN - GAP - badge_width(r.kind, "")).min(BADGE_NAME_MAX)
+        } else {
+            BADGE_NAME_MAX
+        };
+        if most < NAME_MIN {
+            break;
+        }
+        let name = cut(&r.name, most, ts::CAPTION, crate::fonts::UI);
         let w = badge_width(r.kind, &name) + GAP;
         if i > 0 && room - (left - w) > room * 0.5 {
-            let more = format!("+{}", c.refs.len() - i);
-            left -= width_of(&more, ts::CAPTION, crate::fonts::UI) + 10.0 + GAP;
             break;
         }
         left -= w;
+        names.push(name);
     }
-    left
+    let rest = c.refs.len() - names.len();
+    let count_w = width_of(&format!("+{rest}"), ts::CAPTION, crate::fonts::UI) + 10.0 + GAP;
+    let counted = rest > 0 && !names.is_empty() && left - count_w >= SUBJECT_MIN;
+    if counted {
+        left -= count_w;
+    }
+    (names, counted, left)
+}
+
+/// The names a commit's row does not say whole — counted in its "+2", cut,
+/// or left off a narrow row — all of them, for the commit opened to say;
+/// none where the row says each.
+fn names_cut(c: &LogCommit, room: f32) -> &[LogRef] {
+    let (names, _, _) = badges_in(c, room);
+    let whole = names.len() == c.refs.len() && c.refs.iter().zip(&names).all(|(r, n)| r.name == *n);
+    if whole { &[] } else { &c.refs }
 }
 
 /// Whether `subject` reads whole in `room`: an opened commit says it again
@@ -431,21 +446,36 @@ fn commit_detail<'a>(
             .into()
     };
     let d = match h.details.get(sha) {
-        None => return super::meter::working(),
+        // Read in a moment, mostly: the mark once the wait has lasted.
+        None => return super::late::working(sha),
         Some(Err(e)) => return note(e.clone()),
         Some(Ok(None)) => return note(tr!("This commit is not in the repository.").into()),
         Some(Ok(Some(d))) => d,
     };
-    let cut_in_row = h
-        .commits
-        .iter()
-        .find(|c| c.sha == sha)
-        .is_none_or(|c| subject_cut(&c.subject, subject_room(c, room)));
-    detail_of(d, room, now, cut_in_row)
+    let row = h.commits.iter().find(|c| c.sha == sha);
+    let cut_in_row = row.is_none_or(|c| subject_cut(&c.subject, badges_in(c, room).2));
+    let names = row.map_or(&[][..], |c| names_cut(c, room));
+    detail_of(d, room, now, cut_in_row, names)
 }
 
-fn detail_of(d: &CommitDetail, room: f32, now: i64, cut_in_row: bool) -> Element<'_, Message> {
+fn detail_of<'a>(
+    d: &'a CommitDetail,
+    room: f32,
+    now: i64,
+    cut_in_row: bool,
+    names: &[LogRef],
+) -> Element<'a, Message> {
     let mut col = column![].spacing(6);
+    // The names on it, each whole, where its row counted some in a "+2" or
+    // cut one short: they were said nowhere.
+    if !names.is_empty() {
+        col = col.push(
+            Row::with_children(names.iter().map(|r| ref_badge(r.kind, r.name.clone())))
+                .spacing(GAP)
+                .wrap()
+                .vertical_spacing(GAP),
+        );
+    }
     // The whole message: its subject where the row cut it to one line — an
     // opened commit never said it whole, and where the row says it whole,
     // saying it again under it read as a stutter — and its body, its
@@ -470,36 +500,41 @@ fn detail_of(d: &CommitDetail, room: f32, now: i64, cut_in_row: bool) -> Element
                 .wrapping(Wrapping::WordOrGlyph),
         );
     }
-    // Its day, what it merged, and its whole id to copy: the row says the
-    // short one, and the whole one wrapped over two lines read as noise.
-    let mut when = super::panes::short_date(d.time, now);
-    if d.parents.len() > 1 {
-        let parents: Vec<String> = d.parents.iter().map(|p| short_sha(p)).collect();
-        when = tr!(
-            "{date}, a merge of {parents}",
-            date = when,
-            parents = parents.join(", ")
-        );
-    }
-    let copy_said = tr!("Copy id");
+    // Its id, with what copies it whole beside it, and its day at the
+    // line's end, under the row's "1 year ago"; what it merged on a line
+    // of its own. As one sentence beside a "Copy id" button it broke over
+    // two lines, and the id it copied was said in the row above.
+    let copy = tr!("Copy id");
     col = col.push(
         row![
-            text(when)
+            text(short_sha(&d.sha))
+                .size(ts::SMALL)
+                .font(crate::fonts::CODE)
+                .color(theme::fg_muted())
+                .wrapping(Wrapping::None),
+            super::chrome::row_action(
+                Glyph::Copy,
+                copy,
+                Some(Message::History(HistoryMsg::CopyId(d.sha.clone()))),
+            ),
+            space().width(Fill),
+            text(super::panes::short_date(d.time, now))
                 .size(ts::SMALL)
                 .color(theme::dim())
-                .wrapping(Wrapping::WordOrGlyph)
-                .width(Fill),
-            button(text(copy_said).size(ts::SMALL))
-                .style(theme::toolbar_button)
-                .padding([2, 8])
-                .on_press(super::heard::said(
-                    copy_said,
-                    Message::History(HistoryMsg::CopyId(d.sha.clone())),
-                )),
+                .wrapping(Wrapping::None),
         ]
-        .spacing(6)
+        .spacing(2)
         .align_y(iced::Center),
     );
+    if d.parents.len() > 1 {
+        let parents: Vec<String> = d.parents.iter().map(|p| short_sha(p)).collect();
+        col = col.push(
+            text(tr!("Merge of {parents}", parents = parents.join(", ")))
+                .size(ts::SMALL)
+                .color(theme::dim())
+                .wrapping(Wrapping::WordOrGlyph),
+        );
+    }
     // The files it changed, with no count over them ("3 files changed"
     // headed what the rows under it already show); what a long list leaves
     // out is said where it stops.
@@ -655,12 +690,14 @@ fn changes_rows<'a>(app: &'a App, h: &'a HistoryView, lanes_w: f32) -> Element<'
         .git_status
         .iter()
         .filter(|(rel, _)| {
-            h.path
+            h.filter
+                .path
                 .as_ref()
                 .is_none_or(|p| rel.as_str() == p || rel.starts_with(&format!("{p}/")))
         })
         .collect();
-    if changed.is_empty() || !h.query.trim().is_empty() {
+    // Not under words looked for, or an id: what is found is commits.
+    if changed.is_empty() || h.filter.narrows() || h.filter.id.is_some() {
         return space().height(0).into();
     }
     // What git tracks first, then the files it does not: one real change
@@ -855,8 +892,11 @@ pub(crate) fn binary_name(rel: &str) -> bool {
     )
 }
 
-/// The commit the filter names by its id, found: above the list, to open.
-fn by_id_row<'a>(app: &'a App, h: &'a HistoryView) -> Element<'a, Message> {
+/// The commit the search names by its id, found: above the list, to open.
+/// A commit's row as the list's are — its dot on the first lane, its words
+/// where their subjects begin: it stood 12 in from the panel's edge with no
+/// dot, a row of another list.
+fn by_id_row<'a>(app: &'a App, h: &'a HistoryView, lanes_w: f32) -> Element<'a, Message> {
     let Some((_, Ok(Some(d)))) = &h.by_id else {
         return space().height(0).into();
     };
@@ -864,51 +904,37 @@ fn by_id_row<'a>(app: &'a App, h: &'a HistoryView) -> Element<'a, Message> {
     if h.commits.iter().any(|c| c.sha == d.sha) {
         return space().height(0).into();
     }
-    use super::steady::cut;
-    let subject = d.message.lines().next().unwrap_or("").to_string();
+    let found = LogCommit {
+        sha: d.sha.clone(),
+        parents: d.parents.clone(),
+        author: d.author.clone(),
+        time: d.time,
+        subject: d.message.lines().next().unwrap_or("").to_string(),
+        refs: Vec::new(),
+    };
     let open = h.open.as_deref() == Some(d.sha.as_str());
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |t| t.as_secs() as i64);
-    // Its words in the row less its padding, cut with an ellipsis.
-    let room = (list_w(app) - 24.0 - 2.0).max(0.0);
-    let cut_in_row = subject_cut(&subject, room);
-    let said = tr!(
-        "{sha} by {author}, {ago}",
-        sha = short_sha(&d.sha),
-        author = d.author,
-        ago = crate::i18n::ago(d.time, now)
-    );
-    let head = button(
-        column![
-            text(cut(&subject, room, ts::BODY, crate::fonts::UI))
-                .size(ts::BODY)
-                .color(theme::fg())
-                .wrapping(Wrapping::None),
-            text(cut(&said, room, ts::SMALL, crate::fonts::UI))
-                .size(ts::SMALL)
-                .color(theme::dim())
-                .wrapping(Wrapping::None),
-        ]
-        .spacing(3),
-    )
-    .style(theme::list_row(open))
-    .padding([6, 12])
-    .width(Fill)
-    .on_press(super::heard::row(
-        move || subject,
-        Message::History(HistoryMsg::Toggle(d.sha.clone())),
-    ));
+    let room = (list_w(app) - lanes_w - ROW_PAD_R - 2.0).max(0.0);
+    let head = commit_row(&found, &GraphRow::default(), lanes_w, room, open, now);
     if !open {
-        return head.into();
+        return head;
     }
     column![
         head,
-        container(detail_of(d, room, now, cut_in_row)).padding(Padding {
+        container(detail_of(
+            d,
+            room,
+            now,
+            subject_cut(&found.subject, room),
+            &[]
+        ))
+        .padding(Padding {
             top: 2.0,
-            right: 12.0,
+            right: ROW_PAD_R,
             bottom: 10.0,
-            left: 12.0,
+            left: lanes_w,
         })
     ]
     .into()

@@ -2870,15 +2870,15 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
         None => form::note(tr!("Click a shortcut, then press new keys.")).into(),
     };
     // Some sixty rows: the ones whose name or keys hold what is typed in
-    // the filter ("fold", "F5"), as every other long list is narrowed.
+    // the search ("fold", "F5"), as every other long list is searched.
     let filter = app.settings.shortcuts_filter.trim().to_lowercase();
     let wanted = |label: &str, keys: &str| {
         filter.is_empty()
             || label.to_lowercase().contains(&filter)
             || keys.to_lowercase().contains(&filter)
     };
-    let field = super::sidebar::filter_box(
-        tr!("Find a shortcut"),
+    let field = super::sidebar::search_box(
+        tr!("Search shortcuts"),
         &app.settings.shortcuts_filter,
         None,
         |q| Message::Settings(SettingsMsg::ShortcutsFilter(q)),

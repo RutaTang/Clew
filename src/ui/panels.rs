@@ -55,6 +55,10 @@ pub(crate) fn stack_heading<'a>() -> Element<'a, Message> {
 /// A call stack row's padding either side: its name and place set in from
 /// the hover band it draws.
 pub(crate) const STACK_ROW_PAD_X: f32 = 6.0;
+/// And over and under its two lines: a frame's name stands nearer its own
+/// place than the next frame's name does — at 1, a place was as near the
+/// name under it as its own.
+pub(crate) const STACK_ROW_PAD_Y: f32 = 3.0;
 
 /// A debugger control's side: as the strip's buttons, a little smaller
 /// for the panel's header row.
@@ -1079,7 +1083,7 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
         )
         .style(theme::list_row(shown_at == Some(i) && i > 0))
         .width(Fill)
-        .padding([1.0, STACK_ROW_PAD_X]);
+        .padding([STACK_ROW_PAD_Y, STACK_ROW_PAD_X]);
         if let Some(p) = f.path.clone() {
             b = b.on_press(super::heard::said(
                 &f.name,
@@ -1418,71 +1422,25 @@ pub(crate) fn hover_eval_control(app: &App) -> Element<'_, Message> {
     )
 }
 
-/// [`tree_note_row`] for a node that has none to show ("No callers found"):
-/// quiet, as there is nothing wrong.
-fn tree_empty_row<'a>(depth: usize, note: String) -> Element<'a, Message> {
-    container(
-        text(note)
-            .size(ts::CAPTION)
-            .color(theme::dim())
-            .wrapping(Wrapping::None),
-    )
-    .padding(Padding {
-        top: 0.0,
-        right: 4.0,
-        bottom: 2.0,
-        left: tree_name_x(depth),
-    })
-    .into()
-}
-
-/// A dim note row in a lazily-expanded tree, indented under the node it is
-/// about: what the tree's size cap left out ("12 more callers not shown").
-/// Without it a node cut short reads as if it had no more callers.
+/// A dim note row in a lazily-expanded tree, after the rows of the node it
+/// is about: what the tree's size cap left out ("… and 12 more"), as a list
+/// cut short ends. Without it a node cut short reads as if it had no more
+/// callers; in orange over the rows it had shown, it read as a fault.
 fn tree_note_row<'a>(depth: usize, note: String) -> Element<'a, Message> {
     container(
         text(note)
-            .size(ts::CAPTION)
-            .color(theme::warning())
+            .size(ts::SMALL)
+            .color(theme::dim())
             .wrapping(Wrapping::None),
     )
+    .height(Length::Fixed(super::sidebar::TREE_ROW_H))
+    .align_y(iced::Center)
     .padding(Padding {
         top: 0.0,
         right: 4.0,
-        bottom: 2.0,
+        bottom: 0.0,
         // The note sits where the node's children's names start.
         left: tree_name_x(depth),
-    })
-    .width(Fill)
-    .into()
-}
-
-/// A tree traced from code since changed, said under its header (`label`)
-/// with what traces it again (`again`, sending `refresh`): a press, not a
-/// key the reader is told of. The call hierarchy's and the value trace's
-/// alike.
-fn stale_note<'a>(label: &'a str, again: &'a str, refresh: Message) -> Element<'a, Message> {
-    container(
-        row![
-            glyph::icon(Glyph::Info, theme::fg_muted(), 12.0),
-            text(label)
-                .size(ts::SMALL)
-                .color(theme::fg())
-                .wrapping(Wrapping::None),
-            space().width(Fill),
-            button(text(again).size(ts::SMALL))
-                .style(theme::toolbar_button)
-                .padding([2, 7])
-                .on_press(super::heard::said(again, refresh)),
-        ]
-        .spacing(6)
-        .align_y(iced::Center),
-    )
-    .padding(Padding {
-        top: 3.0,
-        right: 8.0,
-        bottom: 3.0,
-        left: 10.0,
     })
     .width(Fill)
     .into()
@@ -2904,11 +2862,14 @@ fn agent_step_chip<'a>(
 /// the `switch` between its directions. The tree's root no longer stands
 /// again as its first row: "loans.py src/library/services" was said twice,
 /// one under the other. Its words at the sidebar's line for words, its
-/// switch and controls at its line for boxes. While the tree is being
-/// made (`busy`), the mark of work under way after its words: "tracing…"
-/// stood in the detail's place, and "Building call hierarchy…" as a row of
-/// small print under the head.
+/// switch and controls at its line for boxes; cut with an ellipsis in the
+/// room the panel (`sidebar_w` wide) leaves them, as its rows' are — a long
+/// name's place ran on under the controls, cut mid-letter. While the tree
+/// is being made (`busy`), the mark of work under way after its words:
+/// "tracing…" stood in the detail's place, and "Building call hierarchy…"
+/// as a row of small print under the head.
 fn tree_head<'a>(
+    sidebar_w: f32,
     root: &'a str,
     detail: Option<String>,
     busy: bool,
@@ -2917,29 +2878,50 @@ fn tree_head<'a>(
     switch: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     use super::sidebar::{SIDE_PAD, SIDE_TEXT_X};
-    let mut face = row![
-        text(root)
-            .size(ts::BASE)
-            .font(crate::fonts::UI_MEDIUM)
-            .color(theme::fg())
-            .wrapping(Wrapping::None),
-    ]
-    .spacing(6)
-    .align_y(iced::Center);
-    if let Some(detail) = detail {
-        face = face.push(
-            text(detail)
-                .size(ts::SMALL)
-                .color(theme::dim())
-                .wrapping(Wrapping::None),
-        );
-    }
-    if busy {
-        face = face.push(super::meter::working());
-    }
     // Its words at the line for words: the button's own padding takes it
     // from the line for boxes.
     let pad = SIDE_TEXT_X - SIDE_PAD;
+    let room = (sidebar_w
+        - 2.0 * SIDE_PAD
+        - 2.0 * pad
+        - controls.len() as f32 * (TREE_CONTROL + TREE_GAP)
+        - if busy {
+            super::meter::WORKING + TREE_HEAD_GAP
+        } else {
+            0.0
+        })
+    .max(0.0);
+    let name_font = crate::fonts::UI_MEDIUM;
+    let shown = super::steady::cut(root, room, ts::BASE, name_font);
+    let left = room - super::steady::width_of(&shown, ts::BASE, name_font) - TREE_HEAD_GAP;
+    let mut face = row![
+        text(shown)
+            .size(ts::BASE)
+            .font(name_font)
+            .color(theme::fg())
+            .wrapping(Wrapping::None),
+    ]
+    .spacing(TREE_HEAD_GAP)
+    .align_y(iced::Center);
+    // Where it is, only where there is room for some of it to be read.
+    if let Some(detail) = detail.filter(|_| left >= 24.0) {
+        face = face.push(
+            text(super::steady::cut(
+                &detail,
+                left,
+                ts::SMALL,
+                crate::fonts::UI,
+            ))
+            .size(ts::SMALL)
+            .color(theme::dim())
+            .wrapping(Wrapping::None),
+        );
+    }
+    if busy {
+        // Once it has lasted: a tree read again in a moment lit the mark
+        // and put it out.
+        face = face.push(super::late::working("tree"));
+    }
     let name: Element<'a, Message> = match open {
         Some(msg) => button(face)
             .style(theme::list_row(false))
@@ -2950,7 +2932,7 @@ fn tree_head<'a>(
     };
     let top = row![container(name).clip(true).width(Fill)]
         .extend(controls)
-        .spacing(4)
+        .spacing(TREE_GAP)
         .align_y(iced::Center);
     let mut head = column![top].spacing(8);
     if let Some(switch) = switch {
@@ -2967,6 +2949,11 @@ fn tree_head<'a>(
         .into()
 }
 
+/// The room between a tree head's name, where it is and its busy mark, and
+/// the side of one of its controls.
+const TREE_HEAD_GAP: f32 = 6.0;
+const TREE_CONTROL: f32 = 24.0;
+
 /// Where a tree row's name begins, `depth` levels under the root, from its
 /// band's edge: the band's own padding, the levels above it, the arrow's
 /// column and the room after it. A note about a row's children starts
@@ -2980,34 +2967,32 @@ fn tree_name_x(depth: usize) -> f32 {
 const TREE_ROW_PAD: f32 = 4.0;
 const TREE_INDENT: f32 = 12.0;
 const TREE_GAP: f32 = 4.0;
-/// The column a call's kind ("fn", "meth") takes before its name.
-const TREE_BADGE_W: f32 = 22.0;
 
 /// One row of a tree view, as the Files view's are: a band as tall as
 /// theirs at the sidebar's line for boxes, its arrow (or the room for one),
-/// what kind of thing it is where that is said (`badge`), its name in the
-/// tree's size and where it is, dimmer, beside it — the whole band pressed
-/// to go there when `press` says how. They were 18 high, their words a
-/// size smaller than the Files view's, and pressed only on the words.
+/// its name in the tree's size and where it is, dimmer, beside it — the
+/// whole band pressed to go there when `press` says how, and lit (`here`)
+/// while the reader is there, as the Files view lights the file being
+/// read. They were 18 high, their words a size smaller than the Files
+/// view's, and pressed only on the words; a column before each name said
+/// "fn" on every row of a tree of functions.
 #[allow(clippy::too_many_arguments)]
 fn tree_band<'a>(
     sidebar_w: f32,
     depth: usize,
     arrow: Element<'a, Message>,
-    badge: Option<&'static str>,
     name: String,
     detail: String,
     dim: bool,
+    here: bool,
     press: Option<Message>,
 ) -> Element<'a, Message> {
-    let badge = badge.filter(|b| !b.is_empty());
-    // What the band has for its words, past its indent, arrow and badge:
-    // the name first, where it is with what is left — each cut with an
-    // ellipsis, where they ran on under the panel's edge mid-word.
+    // What the band has for its words, past its indent and arrow: the name
+    // first, where it is with what is left — each cut with an ellipsis,
+    // where they ran on under the panel's edge mid-word.
     let room = (sidebar_w
         - 2.0 * super::sidebar::SIDE_PAD
         - tree_name_x(depth)
-        - badge.map_or(0.0, |_| TREE_BADGE_W + TREE_GAP)
         - TREE_ROW_PAD
         - SCROLLBAR_W)
         .max(0.0);
@@ -3020,18 +3005,11 @@ fn tree_band<'a>(
     } else {
         String::new()
     };
-    let mut face = row![space().width(depth as f32 * TREE_INDENT), arrow]
-        .spacing(TREE_GAP)
-        .align_y(iced::Center);
-    if let Some(badge) = badge {
-        face = face.push(
-            text(badge)
-                .size(ts::CAPTION)
-                .color(theme::dim())
-                .width(TREE_BADGE_W),
-        );
-    }
-    face = face.push(
+    // Its indent as the line's own margin: a part of the line, it took the
+    // line's gap after it once it had a width — a first level 16 in, the
+    // rest 12 each, and a note about the root's rows 4 past their names.
+    let face = row![
+        arrow,
         row![
             text(shown)
                 .size(ts::BASE)
@@ -3044,14 +3022,18 @@ fn tree_band<'a>(
         ]
         .spacing(6)
         .align_y(iced::Center),
-    );
-    let face = container(face.push(space().width(Fill)))
+        space().width(Fill),
+    ]
+    .spacing(TREE_GAP)
+    .padding(iced::padding::left(depth as f32 * TREE_INDENT))
+    .align_y(iced::Center);
+    let face = container(face)
         .clip(true)
         .height(Fill)
         .align_y(iced::Center);
     match press {
         Some(msg) => button(face)
-            .style(theme::list_row(false))
+            .style(theme::list_row(here))
             .width(Fill)
             .height(Length::Fixed(super::sidebar::TREE_ROW_H))
             .padding([0.0, TREE_ROW_PAD])
@@ -3063,6 +3045,47 @@ fn tree_band<'a>(
             .padding([0.0, TREE_ROW_PAD])
             .into(),
     }
+}
+
+/// What stands in a tree row's arrow column when it has no arrow: `glyph`,
+/// small and dim, named `name` where the pointer rests — a row that
+/// repeats one above it, a package from outside the project.
+fn tree_mark<'a>(glyph: Glyph, name: &'a str) -> Element<'a, Message> {
+    super::toolbar::tip_at(
+        container(glyph::icon(glyph, theme::dim(), TREE_MARK))
+            .width(super::sidebar::CHEVRON_W)
+            .align_x(iced::Center),
+        name,
+        None,
+        tooltip::Position::Top,
+    )
+}
+
+/// A row whose rows are being asked for: the mark of work under way in its
+/// arrow's place. An "…" in the accent stood there.
+fn tree_waiting<'a>() -> Element<'a, Message> {
+    container(super::meter::spinning(
+        Glyph::Refresh,
+        theme::accent(),
+        TREE_MARK,
+    ))
+    .width(super::sidebar::CHEVRON_W)
+    .align_x(iced::Center)
+    .into()
+}
+
+/// A mark in a tree row's arrow column.
+const TREE_MARK: f32 = 11.0;
+
+/// What a tree view says in its middle, under its head, when what it is of
+/// has nothing to list: the view's own icon over `title`. A line of small
+/// print ("No callers found") stood at the top; the Imports view stood
+/// empty.
+fn tree_none<'a>(glyph: Glyph, title: &str) -> Element<'a, Message> {
+    container(empty_state(glyph, title, "", None))
+        .width(Fill)
+        .height(Fill)
+        .into()
 }
 
 /// A tree view's rows, at the sidebar's line for boxes as the Files
@@ -3085,9 +3108,28 @@ fn tree_rows<'a>(rows: Vec<Element<'a, Message>>) -> Element<'a, Message> {
     .into()
 }
 
-/// Expand every node of a tree.
-fn expand_all<'a>(msg: Message) -> Element<'a, Message> {
-    super::toolbar::icon_action(crate::glyph::Glyph::ExpandAll, tr!("Expand all"), Some(msg))
+/// Expand every node of a tree — faded while nothing on screen can be
+/// opened (`able`): pressed over a tree of leaves, it did nothing.
+fn expand_all<'a>(msg: Message, able: bool) -> Element<'a, Message> {
+    if able {
+        return super::toolbar::icon_action(Glyph::ExpandAll, tr!("Expand all"), Some(msg));
+    }
+    let mark = glyph::icon_faded(
+        Glyph::ExpandAll,
+        theme::fg_muted(),
+        15.0,
+        super::toolbar::DISABLED_OPACITY,
+    );
+    super::toolbar::tip_at(
+        button(container(mark).center(Fill))
+            .style(theme::icon_button(false))
+            .padding(0)
+            .width(TREE_CONTROL)
+            .height(TREE_CONTROL),
+        tr!("Expand all"),
+        None,
+        tooltip::Position::Bottom,
+    )
 }
 
 /// A note under a tree's header: what the tree cannot show by itself, as a
@@ -3330,11 +3372,14 @@ pub(crate) fn flow_tab(app: &App) -> Element<'_, Message> {
     let Some(tree) = &app.proj.flow else {
         return empty_state(Glyph::Flow, tr!("No Value Trace"), "", None);
     };
+    // Being traced for the first time, its places are not known; being
+    // traced again after a change, the ones shown stand meanwhile.
     let pending = app.proj.flow_pending == Some(tree.token);
     let header = tree_head(
+        app.sidebar_width,
         &tree.symbol,
         (!pending).then(|| trn!("1 place", "{n} places", tree.node_count())),
-        pending,
+        app.proj.flow_pending.is_some(),
         None,
         vec![
             button(text(tr!("Clear")).size(ts::SMALL))
@@ -3350,15 +3395,6 @@ pub(crate) fn flow_tab(app: &App) -> Element<'_, Message> {
     );
 
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
-    // Said as the call hierarchy says its own: one note for a tree traced
-    // from code since changed.
-    if tree.stale {
-        rows.push(stale_note(
-            tr!("A traced file changed"),
-            tr!("Trace again"),
-            Message::Flow(crate::FlowMsg::Retrace),
-        ));
-    }
     if let Some(note) = &tree.note {
         rows.push(
             container(text(note).size(ts::CAPTION).color(theme::dim()))
@@ -3492,51 +3528,58 @@ fn flow_row<'a>(
         .into()
 }
 
-/// The call-hierarchy tree: a header with the root symbol + a callers/callees
-/// toggle, then the lazily-expanded tree.
+/// The call-hierarchy tree: a header with the function it is of + a
+/// callers/callees toggle, then the lazily-expanded tree.
 pub(crate) fn calls_tab(app: &App) -> Element<'_, Message> {
     // Its rows counted from 1, as voice picks them.
     super::heard::list();
+    use crate::graph::callgraph::{Direction, NoTree};
     let Some(tree) = &app.proj.call_graph else {
-        // With the caret in a function, its hierarchy a click away.
-        let here = match &app.proj.explain.view {
-            Some(crate::explain::Node::Function { name, .. }) => Some(name.as_str()),
-            _ => None,
+        // Asked for, or waiting for its language server: the mark of work
+        // under way alone, where "No Call Hierarchy" stood until it came.
+        if app.proj.call_pending.is_some() || app.proj.call_why == Some(NoTree::Waiting) {
+            return container(super::late::working("calls")).center(Fill).into();
+        }
+        // The view's own icon: the Call Graph's stood over it.
+        let title = match app.proj.call_why {
+            Some(NoTree::NoServer) => tr!("No Language Server"),
+            _ => tr!("No Call Hierarchy"),
         };
-        return match here {
-            Some(name) => super::sidebar::empty_state_saying(
-                Glyph::CallGraph,
-                tr!("No Call Hierarchy"),
-                "",
-                Some((
-                    tr!("Show for {name}()", name = name),
-                    Message::Calls(CallsMsg::OfFunction),
-                )),
-            ),
-            None => empty_state(Glyph::CallGraph, tr!("No Call Hierarchy"), "", None),
-        };
+        return empty_state(Glyph::Network, title, "", None);
+    };
+    let Some(root) = tree.root() else {
+        return empty_state(Glyph::Network, tr!("No Call Hierarchy"), "", None);
     };
 
-    use crate::graph::callgraph::Direction;
+    // A press on the tree goes where it names, and the tree stays.
+    let go = |abs: &std::path::Path, line: usize| {
+        Message::Calls(CallsMsg::Open {
+            abs: abs.to_path_buf(),
+            line: line + 1,
+        })
+    };
+    let file_of = |path: &std::path::Path| {
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string()
+    };
     // The function asked about heads the tree, where it is beside it, a
     // press away; the rows under it are its callers or its calls.
-    let root = tree.node(0);
-    let root_file = root
-        .item
-        .path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
     let header = tree_head(
+        app.sidebar_width,
         &tree.root_name,
-        Some(format!("{root_file}:{}", root.item.line + 1)),
-        root.loading,
-        Some(Message::Editor(EditorMsg::OpenAbs {
-            abs: root.item.path.clone(),
-            line: Some(root.item.line + 1),
-            push: true,
-        })),
-        vec![expand_all(Message::Calls(CallsMsg::ExpandAll))],
+        Some(format!(
+            "{}:{}",
+            file_of(&root.item.path),
+            root.item.line + 1
+        )),
+        root.loading || app.proj.call_pending.is_some(),
+        Some(go(&root.item.path, root.item.line)),
+        vec![expand_all(
+            Message::Calls(CallsMsg::ExpandAll),
+            tree.can_expand(),
+        )],
         Some(super::form::segmented_across(
             [Direction::Incoming, Direction::Outgoing].map(|d| {
                 (
@@ -3547,96 +3590,86 @@ pub(crate) fn calls_tab(app: &App) -> Element<'_, Message> {
             }),
         )),
     );
+    // The function asked about has none: said in the view's middle.
+    if root.children.as_ref().is_some_and(|c| c.is_empty()) && root.hidden == 0 {
+        return column![
+            header,
+            tree_none(Glyph::Network, crate::i18n::lookup(tree.direction.none()))
+        ]
+        .into();
+    }
 
+    // The function the caret is in: its rows are lit.
+    let here = app.caret_function().and_then(|f| match f.id {
+        crate::explain::Node::Function { file, .. } => Some((file, f.line)),
+        _ => None,
+    });
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
+    // What the tree's size cap held back of a row's rows, said after the
+    // last of them: each waits here until the rows under its own are done.
+    let mut held: Vec<(usize, String)> = Vec::new();
     for id in tree.visible() {
         let node = tree.node(id);
-        // Expansion affordance: an arrow for fetchable nodes, a loop glyph for
-        // recursion, blank for a leaf with no further calls.
-        let arrow: Element<'_, Message> = if node.loading {
-            text("…")
-                .size(ts::SMALL)
-                .color(theme::accent())
-                .width(super::sidebar::CHEVRON_W)
-                .align_x(iced::Center)
-                .into()
-        } else if node.cyclic {
-            text("↺")
-                .size(ts::SMALL)
-                .color(theme::dim())
-                .width(super::sidebar::CHEVRON_W)
-                .align_x(iced::Center)
-                .into()
-        } else if node.children.as_ref().is_some_and(|c| c.is_empty()) {
-            space().width(super::sidebar::CHEVRON_W).into()
-        } else {
-            // Names the tree it was drawn from: node ids are bare indices, so
-            // a click that lands after a direction flip or a new hierarchy
-            // must act on nothing rather than on the new tree's node `id`.
-            super::sidebar::chevron(
-                node.expanded,
-                Message::Calls(CallsMsg::ExpandNode {
-                    token: tree.token,
-                    id,
-                }),
-            )
-        };
-
+        while held.last().is_some_and(|(depth, _)| *depth >= node.depth) {
+            let (depth, note) = held.pop().unwrap();
+            rows.push(tree_note_row(depth, note));
+        }
         // The root heads the tree: its rows start with what is under it.
         if node.depth != 0 {
-            let fname = node
-                .item
-                .path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("");
+            // Expansion affordance: an arrow for fetchable nodes, a loop
+            // glyph for recursion, blank for a leaf with no further calls.
+            let arrow: Element<'_, Message> = if node.loading {
+                tree_waiting()
+            } else if node.cyclic {
+                tree_mark(Glyph::Restart, tr!("Recursion"))
+            } else if node.children.as_ref().is_some_and(|c| c.is_empty()) {
+                space().width(super::sidebar::CHEVRON_W).into()
+            } else {
+                // Names the tree it was drawn from: node ids are bare
+                // indices, so a click that lands after a direction flip or
+                // a new hierarchy must act on nothing rather than on the
+                // new tree's node `id`.
+                super::sidebar::chevron(
+                    node.expanded,
+                    Message::Calls(CallsMsg::ExpandNode {
+                        token: tree.token,
+                        id,
+                    }),
+                )
+            };
+            // A caller's row goes to the line that makes the call — it went
+            // to the top of the caller, the call still to be found in it —
+            // a callee's to where it is defined.
+            let line = match (tree.direction, node.item.site) {
+                (Direction::Incoming, Some((line, _))) => line,
+                _ => node.item.line,
+            };
             rows.push(tree_band(
                 app.sidebar_width,
                 node.depth - 1,
                 arrow,
-                Some(kind_short(node.item.kind)),
                 node.item.name.clone(),
-                format!("{fname}:{}", node.item.line + 1),
+                format!("{}:{}", file_of(&node.item.path), line + 1),
                 false,
-                Some(Message::Editor(EditorMsg::OpenAbs {
-                    abs: node.item.path.clone(),
-                    line: Some(node.item.line + 1),
-                    push: true,
-                })),
+                here.as_ref()
+                    .is_some_and(|(file, at)| *file == node.item.path && *at == node.item.line),
+                Some(go(&node.item.path, line)),
             ));
         }
-        // The tree's node cap cut this node short: say how many it holds back.
         if let Some(note) = tree.hidden_note(id) {
-            rows.push(tree_note_row(node.depth, note));
-        }
-        // The function asked about has none: said, where the panel otherwise
-        // showed its name and nothing under it, as if it were still loading.
-        if node.depth == 0 && node.children.as_ref().is_some_and(|c| c.is_empty()) {
-            let none = match tree.direction {
-                Direction::Incoming => tr!("No callers found"),
-                Direction::Outgoing => tr!("No calls found"),
-            };
-            rows.push(tree_empty_row(0, none.to_string()));
+            held.push((node.depth, note));
         }
     }
-
-    // The banner sits in a slot that is always there (zero-size while there
-    // is nothing to say): inserting it pushed the tree's scrollable down a
-    // position, iced rebuilt it at the top, and the reader lost their place.
-    let stale: Element<'_, Message> = if tree.stale {
-        stale_note(
-            tr!("Code changed since this was traced"),
-            tr!("Refresh"),
-            Message::Calls(CallsMsg::Refresh),
-        )
-    } else {
-        slot()
-    };
-    column![header, stale, tree_rows(rows)].into()
+    while let Some((depth, note)) = held.pop() {
+        rows.push(tree_note_row(depth, note));
+    }
+    column![header, tree_rows(rows)].into()
 }
 
-/// The import tree: a header with the focus file + an Imports/Importers toggle,
-/// a cycles banner, then the lazily-expanded (but synchronous) tree.
+/// The Imports view: the file it is of at its head, the switch between what
+/// that file imports and what imports it, what the project's cycles and the
+/// index's limits say of it, then the tree — the project's files first,
+/// opened up row by row, the packages from outside after them.
 pub(crate) fn imports_tab(app: &App) -> Element<'_, Message> {
     // Its rows counted from 1, as voice picks them.
     super::heard::list();
@@ -3651,18 +3684,25 @@ pub(crate) fn imports_tab(app: &App) -> Element<'_, Message> {
     };
 
     use crate::graph::imports::Dir;
-    // The file in focus heads the tree, its folder beside it; the rows
+    // A press on the tree goes where it names, and the tree stays.
+    let go = |abs: &std::path::Path, line: usize| {
+        Message::Graph(GraphMsg::ImportOpen {
+            abs: abs.to_path_buf(),
+            line: (line > 0).then_some(line),
+        })
+    };
+    // The file the tree is of heads it, its folder beside it; the rows
     // under it are what it imports, or what imports it.
     let header = tree_head(
+        app.sidebar_width,
         &tree.root_name,
         Some(tree.node(0).detail.clone()).filter(|d| !d.is_empty()),
         false,
-        Some(Message::Editor(EditorMsg::OpenAbs {
-            abs: tree.root_path.clone(),
-            line: None,
-            push: true,
-        })),
-        vec![expand_all(Message::Graph(GraphMsg::ImportExpandAll))],
+        Some(go(&tree.root_path, 0)),
+        vec![expand_all(
+            Message::Graph(GraphMsg::ImportExpandAll),
+            tree.can_expand(),
+        )],
         Some(super::form::segmented_across(
             [Dir::Imports, Dir::Importers].map(|d| {
                 (
@@ -3674,63 +3714,99 @@ pub(crate) fn imports_tab(app: &App) -> Element<'_, Message> {
         )),
     );
 
+    // The file being read: its rows are lit.
+    let reading = app.active_viewer().map(|v| v.abs.as_path());
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
+    // What the tree's size cap held back of a row's rows, said after the
+    // last of them: each waits here until the rows under its own are done.
+    let mut held: Vec<(usize, String)> = Vec::new();
     for id in tree.visible() {
         let node = tree.node(id);
-        // Expansion affordance: a loop glyph for a cycle, blank for a leaf
-        // (external/unresolved, or an already-expanded internal with no edges),
-        // an arrow otherwise.
-        let arrow: Element<'_, Message> = if node.cyclic {
-            text("↺")
-                .size(ts::SMALL)
-                .color(theme::dim())
-                .width(super::sidebar::CHEVRON_W)
-                .align_x(iced::Center)
-                .into()
-        } else if node.children.as_ref().is_some_and(|c| c.is_empty()) {
-            space().width(super::sidebar::CHEVRON_W).into()
-        } else {
-            super::sidebar::chevron(
-                node.expanded,
-                Message::Graph(GraphMsg::ImportExpand {
-                    token: app.proj.import_tree_token,
-                    id,
-                }),
-            )
-        };
-
+        while held.last().is_some_and(|(depth, _)| *depth >= node.depth) {
+            let (depth, note) = held.pop().unwrap();
+            rows.push(tree_note_row(depth, note));
+        }
         // The root heads the tree: its rows start with what is under it.
         if node.depth > 0 {
-            // Internal files open on a press; external and unresolved ones
-            // are dim leaves.
-            let (detail, dim, press) = match &node.target {
-                Target::Internal(path) => (
-                    node.detail.clone(),
-                    false,
-                    Some(Message::Editor(EditorMsg::OpenAbs {
-                        abs: path.clone(),
-                        line: None,
-                        push: true,
-                    })),
-                ),
-                Target::External(_) => (tr!("external").to_string(), true, None),
-                Target::Unresolved(_) => ("?".to_string(), true, None),
-            };
+            // The file whose import this row is: where a row that has no
+            // file of its own to open goes.
+            let importer = node
+                .parent
+                .and_then(|p| tree.get(p))
+                .and_then(|p| match &p.target {
+                    Target::Internal(file) => Some(file.as_path()),
+                    _ => None,
+                });
+            let (arrow, detail, dim, here, press): (Element<'_, Message>, _, _, _, _) =
+                match &node.target {
+                    Target::Internal(path) => {
+                        // A file already on the way down marks the cycle; one
+                        // with nothing under it has no arrow; the rest open.
+                        let arrow = if node.cyclic {
+                            tree_mark(Glyph::Restart, tr!("Import cycle"))
+                        } else if node.children.as_ref().is_some_and(|c| c.is_empty()) {
+                            space().width(super::sidebar::CHEVRON_W).into()
+                        } else {
+                            super::sidebar::chevron(
+                                node.expanded,
+                                Message::Graph(GraphMsg::ImportExpand {
+                                    token: app.proj.import_tree_token,
+                                    id,
+                                }),
+                            )
+                        };
+                        // A file that imports the one above it opens at the
+                        // line that does — at its top, the import was still
+                        // to be found; one that is imported, at its top.
+                        let line = match tree.direction {
+                            Dir::Importers => node.line,
+                            Dir::Imports => 0,
+                        };
+                        (
+                            arrow,
+                            node.detail.clone(),
+                            false,
+                            reading == Some(path.as_path()),
+                            Some(go(path, line)),
+                        )
+                    }
+                    // What comes from outside the project, and what was not
+                    // found: marked in the arrow's place — "external" stood
+                    // after every one of a dozen packages — and pressed to
+                    // go to the line that imports it, where they were dead.
+                    Target::External(_) => (
+                        tree_mark(Glyph::Cube, tr!("External package")),
+                        String::new(),
+                        true,
+                        false,
+                        importer.map(|file| go(file, node.line)),
+                    ),
+                    Target::Unresolved(_) => (
+                        tree_mark(Glyph::Help, tr!("Not found")),
+                        String::new(),
+                        true,
+                        false,
+                        importer.map(|file| go(file, node.line)),
+                    ),
+                };
             rows.push(tree_band(
                 app.sidebar_width,
                 node.depth - 1,
                 arrow,
-                None,
                 node.label.clone(),
                 detail,
                 dim,
+                here,
                 press,
             ));
         }
         // The tree's node cap cut this node short: say how many it holds back.
         if let Some(note) = tree.hidden_note(id) {
-            rows.push(tree_note_row(node.depth, note));
+            held.push((node.depth, note));
         }
+    }
+    while let Some((depth, note)) = held.pop() {
+        rows.push(tree_note_row(depth, note));
     }
 
     // Both notes sit in slots that are always there (zero-size while there
@@ -3740,7 +3816,17 @@ pub(crate) fn imports_tab(app: &App) -> Element<'_, Message> {
     // The graph under this tree is built from the symbol index; files the
     // index had to leave out have no edges here, so say which were left out.
     let capped = index_left_out_note(app);
-    column![header, cycles, capped, tree_rows(rows)].into()
+    // The file has none: said in the view's middle, where the view stood
+    // empty under its switch.
+    let body = if rows.is_empty() {
+        tree_none(
+            Glyph::ImportGraph,
+            crate::i18n::lookup(tree.direction.none()),
+        )
+    } else {
+        tree_rows(rows)
+    };
+    column![header, cycles, capped, body].into()
 }
 
 /// How deep the variables panel opens values into values.
@@ -3810,8 +3896,11 @@ fn push_var_rows<'a>(
         // theirs: the name in the accent, both in the code's face. Names
         // in the warning colour read as "changed", which is what the fake
         // debugger marks with it.
+        // Its indent as the line's own margin: a part of the line, it took
+        // the line's gap after it once it had a width — a first level 15
+        // in, the rest 12 each, and the "…" of values being read 3 short
+        // of where they would stand.
         let mut line = row![
-            space().width(depth as f32 * 12.0),
             marker,
             text(if v.value.is_empty() && opens {
                 adapter_name(&v.name)
@@ -3823,6 +3912,7 @@ fn push_var_rows<'a>(
             .color(theme::accent()),
         ]
         .spacing(3)
+        .padding(iced::padding::left(depth as f32 * 12.0))
         .align_y(iced::Center);
         let mut cut = false;
         if !v.value.is_empty() {

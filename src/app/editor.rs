@@ -605,10 +605,6 @@ impl App {
                 .registry
                 .set(abs.clone(), incremental::content_hash(source.as_bytes()));
         }
-        // Point the Imports tab at the newly focused file.
-        if pane == self.proj.active {
-            self.refresh_import_tree();
-        }
 
         let scroll = operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x: 0.0, y });
         // Start (or reuse) a language server for this file and open the doc.
@@ -927,9 +923,6 @@ impl App {
                 .registry
                 .set(abs.clone(), incremental::content_hash(source.as_bytes()));
         }
-        if pane == self.proj.active {
-            self.refresh_import_tree();
-        }
 
         let scroll = operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x: 0.0, y });
         let lsp_task = match lang_key {
@@ -1098,7 +1091,6 @@ impl App {
         for &pane in panes {
             self.forget_gutter_tip(Some(pane));
         }
-        let mut active_mounted = false;
         for &pane in panes {
             // Each pane keeps ITS own scroll and expanded outputs across a
             // refresh; the two halves of a split are read at different places.
@@ -1156,7 +1148,6 @@ impl App {
             };
             v.scroll_y = y;
             self.proj.panes[pane] = Some(v);
-            active_mounted |= pane == self.proj.active;
             tasks.push(operation::scroll_to(
                 ui::code_scroll_id(pane),
                 AbsoluteOffset { x: 0.0, y },
@@ -1168,9 +1159,6 @@ impl App {
             self.proj
                 .registry
                 .set(abs.clone(), incremental::content_hash(source.as_bytes()));
-        }
-        if active_mounted {
-            self.refresh_import_tree();
         }
         // Its script, sent to its language server again as the notebook
         // changes, once it was opened there (read as its script).
@@ -2342,8 +2330,6 @@ impl App {
             EditorMsg::PaneFocused(pane) => {
                 if pane == 0 || self.proj.split {
                     self.proj.active = pane;
-                    // The Imports tab follows the focused pane's file.
-                    self.refresh_import_tree();
                 }
                 Task::none()
             }

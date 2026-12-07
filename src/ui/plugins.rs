@@ -108,8 +108,12 @@ fn page_row<'a>(
     if let Some(detail) = detail {
         words = words.push(text(detail).size(ts::SMALL).color(theme::dim()));
     }
-    let mut line = row![space().width(indent), words.width(Fill)]
+    // Its indent as the line's own margin: a part of the line, it took the
+    // line's gap after it once it had a width — a first level 28 in, the
+    // rest 18 each.
+    let mut line = row![words.width(Fill)]
         .spacing(10)
+        .padding(iced::padding::left(indent))
         .align_y(iced::Center);
     if let Some(at) = at {
         line = line.push(

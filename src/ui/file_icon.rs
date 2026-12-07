@@ -247,7 +247,7 @@ fn framed<'a>(glyph: Glyph, color: Color, size: f32) -> Element<'a, Message> {
 fn drawn(glyph: Glyph) -> [f32; 4] {
     match glyph {
         Glyph::Lock => [5.0, 4.5, 19.0, 20.0],
-        Glyph::Branch => [3.5, 2.5, 20.5, 21.5],
+        Glyph::Branch => [2.75, 2.5, 21.25, 21.5],
         Glyph::Settings => [2.95, 2.0, 21.05, 22.0],
         Glyph::Braces => [3.0, 3.0, 21.0, 21.0],
         Glyph::Cube => [4.5, 3.8, 19.5, 20.2],

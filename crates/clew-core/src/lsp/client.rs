@@ -614,6 +614,12 @@ pub struct CallItem {
     pub line: usize,      // selectionRange start (0-based) — the jump target
     pub character: usize, // 0-based, negotiated encoding
     pub raw: Value,       // the CallHierarchyItem, for incoming/outgoing params
+    /// Where the call is made (0-based line, character in the negotiated
+    /// encoding), for an item that is a caller or a callee: a caller's in
+    /// its own file, a callee's in the file of the function it was asked
+    /// of. The first of them when there are several; `None` for an item
+    /// that was asked about itself, or when the server names no place.
+    pub site: Option<(usize, usize)>,
 }
 
 /// How long a call-hierarchy request may take. Some servers never answer
@@ -1984,6 +1990,7 @@ fn parse_call_item(v: &Value) -> Option<CallItem> {
         line: lsp_uint(start.get("line"))?,
         character: lsp_uint(start.get("character"))?,
         raw: v.clone(),
+        site: None,
     })
 }
 
@@ -2003,12 +2010,40 @@ fn parse_calls(result: &Value, field: &str) -> Vec<CallItem> {
     };
     let mut out: Vec<CallItem> = Vec::new();
     for call in items {
-        if let Some(item) = call.get(field).and_then(parse_call_item)
-            && !out
-                .iter()
-                .any(|e| e.path == item.path && e.line == item.line && e.name == item.name)
+        let Some(mut item) = call.get(field).and_then(parse_call_item) else {
+            continue;
+        };
+        // The first place the call is made: `fromRanges`, in the caller's
+        // file whichever way the calls are read, in whatever order the
+        // server lists them.
+        item.site = call
+            .get("fromRanges")
+            .and_then(Value::as_array)
+            .and_then(|ranges| {
+                ranges
+                    .iter()
+                    .filter_map(|range| {
+                        let start = range.get("start")?;
+                        Some((
+                            lsp_uint(start.get("line"))?,
+                            lsp_uint(start.get("character"))?,
+                        ))
+                    })
+                    .min()
+            });
+        match out
+            .iter_mut()
+            .find(|e| e.path == item.path && e.line == item.line && e.name == item.name)
         {
-            out.push(item);
+            // Listed again for another call it makes: one row, at the
+            // first of them all.
+            Some(seen) => {
+                seen.site = match (seen.site, item.site) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
+            }
+            None => out.push(item),
         }
     }
     out
@@ -3097,6 +3132,41 @@ mod tests {
         assert_eq!(lsp_uint(Some(&json!(7))), Some(7));
         assert_eq!(lsp_uint(Some(&json!(-1))), None);
         assert!(top.checked_add(1).is_some(), "`line + 1` cannot overflow");
+    }
+
+    /// A caller is listed with where it makes the call (`fromRanges`): the
+    /// first place, in whatever order the server lists them — and once,
+    /// however many entries name it. Its row went to the top of the caller,
+    /// the call still to be found in it.
+    #[test]
+    fn a_call_is_parsed_with_where_it_is_made() {
+        let at = |line: u64, character: u64| {
+            json!({"start": {"line": line, "character": character},
+                   "end": {"line": line, "character": character + 3}})
+        };
+        let item = |name: &str, line: u64| {
+            json!({"name": name, "kind": 12, "uri": "file:///p/a.rs",
+                   "range": at(line, 0), "selectionRange": at(line, 3)})
+        };
+        let calls = parse_calls(
+            &json!([
+                {"from": item("caller", 4), "fromRanges": [at(9, 8), at(6, 4)]},
+                {"from": item("other", 20)},
+                {"from": item("caller", 4), "fromRanges": [at(5, 0)]},
+            ]),
+            "from",
+        );
+        let read: Vec<_> = calls
+            .iter()
+            .map(|c| (c.name.as_str(), c.line, c.site))
+            .collect();
+        assert_eq!(
+            read,
+            [("caller", 4, Some((5, 0))), ("other", 20, None)],
+            "one row a caller, at the first call it makes"
+        );
+        // An item on its own — the function asked about — has none.
+        assert_eq!(parse_call_items(&json!([item("f", 1)]))[0].site, None);
     }
 
     #[test]

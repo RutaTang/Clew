@@ -5029,6 +5029,14 @@ impl Dir {
             Dir::Importers => Dir::Imports,
         }
     }
+
+    /// What the view says, in its middle, of a file with none.
+    pub fn none(self) -> &'static str {
+        match self {
+            Dir::Imports => tr!("No Imports"),
+            Dir::Importers => tr!("No Importers"),
+        }
+    }
 }
 
 /// Whether `file` is a package's own source — what an import of its
@@ -5052,7 +5060,9 @@ pub struct INode {
     pub label: String,
     /// Secondary text (relative path for internal, "external"/specifier otherwise).
     pub detail: String,
-    /// The import site line in the *parent* file, for navigation (0 for the root).
+    /// The line of the import (from 1; 0 when there is none to name): in
+    /// the parent's file for what the parent imports, in the node's own
+    /// file for a file that imports the parent.
     pub line: usize,
     pub depth: usize,
     pub parent: Option<usize>,
@@ -5159,16 +5169,77 @@ impl ImportTree {
         self.nodes.get(id)
     }
 
-    /// "N more not shown" for a node the size cap cut short.
+    /// "… and N more" for a node the size cap cut short.
     pub fn hidden_note(&self, id: usize) -> Option<String> {
         let hidden = self.get(id)?.hidden;
-        (hidden > 0).then(|| {
-            trn!(
-                "1 more not shown (tree limit {limit})",
-                "{n} more not shown (tree limit {limit})",
-                hidden,
-                limit = MAX_NODES
-            )
+        (hidden > 0).then(|| crate::graph::tree::more(hidden))
+    }
+
+    /// The files from under the root down to `id`.
+    fn row_path(&self, id: usize) -> Vec<PathBuf> {
+        let mut path = Vec::new();
+        let mut at = Some(id);
+        while let Some(n) = at.and_then(|i| self.nodes.get(i)) {
+            if n.parent.is_none() || path.len() > self.nodes.len() {
+                break;
+            }
+            if let Target::Internal(file) = &n.target {
+                path.push(file.clone());
+            }
+            at = n.parent;
+        }
+        path.reverse();
+        path
+    }
+
+    /// The rows open under the root, each as the files on the way to it:
+    /// what the tree built anew for the same file opens again. Any change
+    /// to the project's imports folded every row the reader had opened.
+    pub fn open_rows(&self) -> Vec<Vec<PathBuf>> {
+        self.visible()
+            .into_iter()
+            .filter(|&id| {
+                let n = &self.nodes[id];
+                n.parent.is_some()
+                    && n.expanded
+                    && n.children.as_ref().is_some_and(|c| !c.is_empty())
+            })
+            .map(|id| self.row_path(id))
+            .collect()
+    }
+
+    /// Open again the rows `open` names ([`ImportTree::open_rows`]), as
+    /// far as they are still there.
+    pub fn reopen(&mut self, open: &[Vec<PathBuf>], graph: &ImportGraph, root: &Path) {
+        if open.is_empty() {
+            return;
+        }
+        let open: HashSet<&Vec<PathBuf>> = open.iter().collect();
+        let mut i = 0;
+        while i < self.nodes.len() && self.nodes.len() < MAX_NODES {
+            if self.nodes[i].parent.is_some()
+                && self.nodes[i].children.is_none()
+                && self.expandable(i)
+                && open.contains(&self.row_path(i))
+            {
+                let remaining = MAX_NODES - self.nodes.len();
+                self.expand_limited(i, graph, root, remaining);
+            }
+            i += 1;
+        }
+    }
+
+    /// Whether anything on screen can still be opened: a file not opened
+    /// up, or one folded over what it has.
+    pub fn can_expand(&self) -> bool {
+        self.visible().into_iter().any(|id| {
+            let n = &self.nodes[id];
+            n.parent.is_some()
+                && self.expandable(id)
+                && match &n.children {
+                    None => true,
+                    Some(children) => !children.is_empty() && !n.expanded,
+                }
         })
     }
 
@@ -5238,6 +5309,7 @@ impl ImportTree {
                     hidden: 0,
                 });
             }
+            self.mark_leaves(&mut out, graph);
             return out;
         }
         match self.direction {
@@ -5280,11 +5352,18 @@ impl ImportTree {
             Dir::Importers => {
                 for t in graph.importers(path) {
                     let cyclic = self.is_ancestor(Some(parent), &t);
+                    // The line it imports the file on, where it names the
+                    // file itself (0: a package's import, a namespace's).
+                    let line = graph
+                        .imports(&t)
+                        .iter()
+                        .find(|e| matches!(&e.target, Target::Internal(p) if p == path))
+                        .map_or(0, |e| e.line);
                     out.push(INode {
                         target: Target::Internal(t.clone()),
                         label: rel_name(root, &t),
                         detail: rel_path(root, &t),
-                        line: 0,
+                        line,
                         depth,
                         parent: Some(parent),
                         children: None,
@@ -5295,7 +5374,49 @@ impl ImportTree {
                 }
             }
         }
+        // The project's own files first — what can be opened, and opened
+        // up — then the packages from outside, then what could not be
+        // found, each by name, whichever way the tree reads: in the order
+        // written, two files of the project stood scattered among a dozen
+        // packages.
+        out.sort_by(|a, b| {
+            let rank = |n: &INode| match n.target {
+                Target::Internal(_) => 0,
+                Target::External(_) => 1,
+                Target::Unresolved(_) => 2,
+            };
+            rank(a)
+                .cmp(&rank(b))
+                .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+                .then_with(|| a.detail.cmp(&b.detail))
+        });
+        self.mark_leaves(&mut out, graph);
         out
+    }
+
+    /// The files among `rows` with nothing under them, known for leaves as
+    /// they are listed — the whole graph is in memory: each had an arrow
+    /// that went away when pressed.
+    fn mark_leaves(&self, rows: &mut [INode], graph: &ImportGraph) {
+        for n in rows {
+            if n.cyclic || n.children.is_some() {
+                continue;
+            }
+            let Target::Internal(path) = &n.target else {
+                continue;
+            };
+            let written = !graph.imports(path).is_empty();
+            let has = match self.direction {
+                Dir::Imports => written,
+                Dir::Importers => !graph.importers(path).is_empty(),
+            } || (!written
+                && graph
+                    .package_files(path, &graph.packages)
+                    .is_some_and(|files| !files.is_empty()));
+            if !has {
+                n.children = Some(Vec::new());
+            }
+        }
     }
 
     /// Collapse/expand a node whose children are already loaded, else expand it.
@@ -5312,16 +5433,22 @@ impl ImportTree {
     }
 
     /// Recursively expand every internal node, capping the total at `MAX_NODES`
-    /// (a hub's fan-out is truncated rather than overshooting the cap).
+    /// (a hub's fan-out is truncated rather than overshooting the cap). A
+    /// row the reader folded over what it has opens again with the rest: it
+    /// stayed folded, the one row "Expand all" left shut.
     pub fn expand_all(&mut self, graph: &ImportGraph, root: &Path) {
         self.full = true;
         let mut i = 0;
         while i < self.nodes.len() {
-            let remaining = MAX_NODES.saturating_sub(self.nodes.len());
-            if remaining == 0 {
-                break;
+            if self.nodes[i]
+                .children
+                .as_ref()
+                .is_some_and(|c| !c.is_empty())
+            {
+                self.nodes[i].expanded = true;
             }
-            if self.expandable(i) && self.nodes[i].children.is_none() {
+            let remaining = MAX_NODES.saturating_sub(self.nodes.len());
+            if remaining > 0 && self.expandable(i) && self.nodes[i].children.is_none() {
                 self.expand_limited(i, graph, root, remaining);
             }
             i += 1;
@@ -7268,6 +7395,108 @@ mod tests {
         let vis = tree.visible();
         assert_eq!(vis.len(), 2);
         assert_eq!(tree.node(vis[1]).label, "main.rs");
+    }
+
+    /// What a file imports is listed the project's own files first, then
+    /// the packages from outside, then what was not found, each by name —
+    /// in the order written, the project's files stood scattered among the
+    /// packages. A file with nothing under it is known for a leaf as it is
+    /// listed (its arrow went away when pressed); each row keeps the line
+    /// of its import; and the rows opened are found again in a tree built
+    /// anew, where a change to the project's imports folded every one.
+    #[test]
+    fn tree_lists_the_projects_files_first_and_knows_its_leaves() {
+        let root = Path::new("/proj");
+        let files = ["src/main.ts", "src/zed.ts", "src/Alpha.ts", "src/deep.ts"];
+        let r = resolver(root, &files);
+        let at = |module: &str, line: usize| RawImport {
+            module: module.into(),
+            line,
+            is_mod_decl: false,
+        };
+        let mut raw = HashMap::new();
+        raw.insert(
+            root.join("src/main.ts"),
+            vec![
+                at("react", 1),
+                at("./zed", 2),
+                at("./missing", 3),
+                at("./Alpha", 4),
+                at("axios", 5),
+            ],
+        );
+        raw.insert(root.join("src/zed.ts"), vec![at("./deep", 7)]);
+        raw.insert(root.join("src/Alpha.ts"), vec![]);
+        raw.insert(root.join("src/deep.ts"), vec![]);
+        let g = ImportGraph::build(raw, &r, lang_of);
+        let labels = |tree: &ImportTree| {
+            tree.visible()
+                .into_iter()
+                .skip(1)
+                .map(|id| tree.node(id).label.clone())
+                .collect::<Vec<_>>()
+        };
+        let row = |tree: &ImportTree, label: &str| {
+            tree.visible()
+                .into_iter()
+                .find(|&id| tree.node(id).label == label)
+                .unwrap_or_else(|| panic!("no row {label}: {:?}", labels(tree)))
+        };
+
+        let mut tree = ImportTree::new(&g, root, root.join("src/main.ts"), Dir::Imports);
+        assert_eq!(
+            labels(&tree),
+            ["Alpha.ts", "zed.ts", "axios", "react", "./missing"]
+        );
+        assert_eq!(tree.node(row(&tree, "Alpha.ts")).line, 4);
+        assert_eq!(tree.node(row(&tree, "react")).line, 1);
+        assert_eq!(tree.node(row(&tree, "./missing")).line, 3);
+        // Alpha imports nothing: a leaf already. zed is still to be opened.
+        assert_eq!(tree.node(row(&tree, "Alpha.ts")).children, Some(vec![]));
+        assert_eq!(tree.node(row(&tree, "zed.ts")).children, None);
+        assert!(tree.can_expand());
+        assert!(tree.open_rows().is_empty());
+
+        let zed = row(&tree, "zed.ts");
+        tree.expand(zed, &g, root);
+        assert_eq!(
+            labels(&tree),
+            [
+                "Alpha.ts",
+                "zed.ts",
+                "deep.ts",
+                "axios",
+                "react",
+                "./missing"
+            ]
+        );
+        assert!(!tree.can_expand(), "nothing but leaves is left to open");
+        assert_eq!(tree.open_rows(), vec![vec![root.join("src/zed.ts")]]);
+
+        // Built anew, with the rows that were open opened again.
+        let mut again = ImportTree::new(&g, root, root.join("src/main.ts"), Dir::Imports);
+        assert_ne!(labels(&again), labels(&tree));
+        again.reopen(&tree.open_rows(), &g, root);
+        assert_eq!(labels(&again), labels(&tree));
+
+        // Folded, it can be opened again — by "Expand all" too.
+        tree.toggle(zed, &g, root);
+        assert!(tree.can_expand());
+        assert!(tree.open_rows().is_empty());
+        tree.expand_all(&g, root);
+        assert!(tree.node(zed).expanded, "Expand all left a folded row shut");
+        assert!(!tree.can_expand());
+
+        // Who imports deep? zed, at the line that does; and zed's importer
+        // under it, main, which nothing imports.
+        let mut up = ImportTree::new(&g, root, root.join("src/deep.ts"), Dir::Importers);
+        assert_eq!(labels(&up), ["zed.ts"]);
+        assert_eq!(up.node(row(&up, "zed.ts")).line, 7);
+        let zed = row(&up, "zed.ts");
+        up.expand(zed, &g, root);
+        assert_eq!(labels(&up), ["zed.ts", "main.ts"]);
+        assert_eq!(up.node(row(&up, "main.ts")).line, 2);
+        assert_eq!(up.node(row(&up, "main.ts")).children, Some(vec![]));
     }
 }
 

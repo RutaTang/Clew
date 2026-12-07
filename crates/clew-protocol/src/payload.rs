@@ -121,6 +121,9 @@ pub enum GitResult {
     Head(Option<HeadName>),
     /// A page of the project's commits (`GitOp::Log`).
     Log(LogPage),
+    /// What the repository's names point at (`GitOp::Tip`); `None` in one
+    /// with no commit and no name.
+    Tip(Option<String>),
     /// The commit whole (`GitOp::CommitDetail`); `None` when the id names
     /// no commit.
     CommitDetail(Option<CommitDetail>),
@@ -132,6 +135,11 @@ pub enum GitResult {
 pub struct LogPage {
     pub commits: Vec<LogCommit>,
     pub more: bool,
+    /// Whether a branch, a remote branch or a tag reaches a commit HEAD
+    /// does not: what `all` would add to the log (nothing, with no commit
+    /// under HEAD: there is no log then). Said with a first page (`skip`
+    /// 0); `None` with a later one, and where it could not be told.
+    pub elsewhere: Option<bool>,
 }
 
 /// One commit of the project's log: its full id, its parents' (none for a
@@ -233,6 +241,7 @@ impl GitResult {
                 | (GitResult::WorkingStatus(_), GitOp::WorkingStatus)
                 | (GitResult::Head(_), GitOp::Head)
                 | (GitResult::Log(_), GitOp::Log { .. })
+                | (GitResult::Tip(_), GitOp::Tip)
                 | (GitResult::CommitDetail(_), GitOp::CommitDetail { .. })
         )
     }
@@ -255,6 +264,7 @@ impl GitResult {
             GitResult::WorkingStatus(_) => "WorkingStatus",
             GitResult::Head(_) => "Head",
             GitResult::Log(_) => "Log",
+            GitResult::Tip(_) => "Tip",
             GitResult::CommitDetail(_) => "CommitDetail",
         }
     }

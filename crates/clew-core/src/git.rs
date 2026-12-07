@@ -3316,6 +3316,7 @@ pub fn run_op(root: &Path, op: clew_protocol::GitOp) -> Result<clew_protocol::Gi
             rel,
             author,
             grep,
+            find,
             skip,
             limit,
         } => GitResult::Log(project_log(
@@ -3324,15 +3325,17 @@ pub fn run_op(root: &Path, op: clew_protocol::GitOp) -> Result<clew_protocol::Gi
             rel.as_deref(),
             author.as_deref(),
             grep.as_deref(),
+            find.as_deref(),
             skip,
             limit,
         )?),
+        GitOp::Tip => GitResult::Tip(repo_tip(root)?),
         GitOp::CommitDetail { sha } => GitResult::CommitDetail(commit_detail(root, &sha)?),
     })
 }
 
 mod history;
-pub use history::{MAX_LOG_SKIP, check_log_text, commit_detail, project_log};
+pub use history::{MAX_LOG_SKIP, check_log_text, commit_detail, project_log, repo_tip};
 
 #[cfg(test)]
 mod tests;

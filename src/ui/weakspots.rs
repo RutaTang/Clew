@@ -86,12 +86,10 @@ pub(crate) fn only_notes(spot: &clew_core::weakspots::Spot) -> bool {
 pub(crate) fn weak_home(app: &App) -> Element<'_, Message> {
     let weak = &app.proj.weak;
     let close = || Message::Weak(WeakMsg::Close);
-    let refresh = super::toolbar::busy_action(
-        Glyph::Refresh,
-        tr!("Refresh"),
-        Some(Message::Weak(WeakMsg::Refresh)),
-        weak.building,
-    );
+    // Measured again by itself when the project's files change
+    // (`App::sync_read_pages`): a Refresh stood here to press. Said, over
+    // the spots already shown, by the mark of work under way alone.
+    let refresh = super::docs_stats::page_working(weak.building && weak.spots.is_some());
     // What was found, beside the title it counts and on its baseline, as
     // a graph's counts are beside its own: a grey sentence stood on a line
     // of its own under the header. A list cut at the most the page shows
@@ -127,11 +125,9 @@ pub(crate) fn weak_home(app: &App) -> Element<'_, Message> {
                 "No weak spots: {why}",
                 why = why.clone()
             ))),
-            (None, true) => on_page_edge(super::sidebar::empty_state(
+            (None, true) => on_page_edge(super::sidebar::loading_state(
                 Glyph::WeakSpots,
                 tr!("Looking For Weak Spots…"),
-                "",
-                None,
             )),
             // Nothing: a bare space the column skips. Set on the page's
             // edge, it would be a part, a gap kept under the header.

@@ -697,7 +697,7 @@ impl App {
     ) -> Task<Message> {
         self.proj.churn_loading = false;
         self.proj.churn_at = Some(std::time::Instant::now());
-        match result {
+        let churn = match result {
             Ok(files) => {
                 let root = self
                     .proj
@@ -705,19 +705,30 @@ impl App {
                     .as_ref()
                     .map(|p| p.root.clone())
                     .unwrap_or_default();
-                self.proj.churn = Some(Arc::new(Churn::from_files(&root, files, CHURN_COMMITS)));
-                self.proj.churn_rev += 1;
+                Some(Arc::new(Churn::from_files(&root, files, CHURN_COMMITS)))
             }
             Err(e) => {
                 // No git, no history: nothing to colour by, and nothing to
                 // say. Any other failure is worth a line.
-                self.proj.churn = None;
-                self.proj.churn_rev += 1;
                 if !e.contains("not a git repository") {
                     self.status = tr!("Couldn't read the change history: {error}", error = e);
                 }
+                None
             }
+        };
+        // Weak Spots are ranked with how often each file changes: measured
+        // with another history — none, where the page was opened before it
+        // was read — they are measured again (by `sync_read_pages` under
+        // the page, or as it opens). A pass under way is of the history
+        // before: its answer is not taken (`on_weak_built`).
+        if self.proj.churn.as_deref() != churn.as_deref()
+            && (self.proj.weak.spots.is_some() || self.proj.weak.building)
+        {
+            self.proj.weak.rev = u64::MAX;
+            self.proj.reread.weak = None;
         }
+        self.proj.churn = churn;
+        self.proj.churn_rev += 1;
         Task::none()
     }
 
@@ -1482,22 +1493,74 @@ impl App {
         self.active_viewer().map(|v| v.abs.clone())
     }
 
-    /// Rebuild the import tree for the focus file, preserving the current
-    /// direction and "expand all" state. Cheap — pure in-memory graph lookups.
-    pub(crate) fn refresh_import_tree(&mut self) {
-        let (Some(root), Some(focus)) = (
-            self.proj.project.as_ref().map(|p| p.root.clone()),
-            self.import_focus(),
-        ) else {
-            self.proj.import_tree = None;
+    /// The Imports view is of the file being read: it follows the reader to
+    /// the file they go to themselves, and stays through the files its own
+    /// rows show ([`crate::graph::tree::Follow`]) — built anew on each file
+    /// a row opened, the tree being read was gone at the first press. Run
+    /// after every update; cheap — pure in-memory graph lookups.
+    pub(crate) fn sync_import_tree(&mut self) {
+        let now = self.import_focus();
+        let step = self
+            .proj
+            .import_follow
+            .step(now.clone().map(|file| (file, None)));
+        match (now, &self.proj.import_tree) {
+            (None, None) => {}
+            (None, Some(_)) => {
+                self.proj.import_tree = None;
+                self.proj.import_tree_token = self.mint_request_id();
+                self.proj.import_follow.reset();
+            }
+            (Some(file), None) => self.root_import_tree(file),
+            (Some(file), Some(tree)) => {
+                if step == crate::graph::tree::Step::Moved && tree.root_path != file {
+                    self.root_import_tree(file);
+                }
+            }
+        }
+    }
+
+    /// The import tree of `focus`, new: one level open, the places the tree
+    /// before it sent the reader forgotten.
+    fn root_import_tree(&mut self, focus: PathBuf) {
+        let Some(root) = self.proj.project.as_ref().map(|p| p.root.clone()) else {
             return;
         };
-        let was_full = self.proj.import_tree.as_ref().is_some_and(|t| t.full);
-        let mut tree =
-            imports::ImportTree::new(&self.proj.import_graph, &root, focus, self.import_dir);
-        if was_full {
-            tree.expand_all(&self.proj.import_graph, &root);
-        }
+        let tree = imports::ImportTree::new(&self.proj.import_graph, &root, focus, self.import_dir);
+        self.proj.import_tree = Some(tree);
+        // A new tree: clicks drawn from the one it replaces name its nodes.
+        self.proj.import_tree_token = self.mint_request_id();
+        self.proj.import_follow.reset();
+    }
+
+    /// The import tree made again from the graph as it is now: of the file
+    /// it was of, in the direction now picked, and — where that is the one
+    /// it had — with the rows the reader opened open again. A change
+    /// anywhere in the project's imports folded every one of them. Cheap —
+    /// pure in-memory graph lookups.
+    pub(crate) fn refresh_import_tree(&mut self) {
+        let Some(old) = self.proj.import_tree.take() else {
+            // None shown: one of the file being read.
+            if let Some(focus) = self.import_focus() {
+                self.root_import_tree(focus);
+            }
+            return;
+        };
+        let Some(root) = self.proj.project.as_ref().map(|p| p.root.clone()) else {
+            return;
+        };
+        let open = if old.direction == self.import_dir {
+            old.open_rows()
+        } else {
+            Vec::new()
+        };
+        let mut tree = imports::ImportTree::new(
+            &self.proj.import_graph,
+            &root,
+            old.root_path.clone(),
+            self.import_dir,
+        );
+        tree.reopen(&open, &self.proj.import_graph, &root);
         self.proj.import_tree = Some(tree);
         // A new tree: clicks drawn from the one it replaces name its nodes.
         self.proj.import_tree_token = self.mint_request_id();
@@ -2913,12 +2976,19 @@ impl App {
             GraphMsg::ImportExpand { token, id } => self.on_import_expand(token, id),
             GraphMsg::ImportDirection => {
                 self.import_dir = self.import_dir.toggled();
-                // A direction flip resets the (now meaningless) expand-all state.
-                if let Some(t) = &mut self.proj.import_tree {
-                    t.full = false;
-                }
                 self.refresh_import_tree();
                 Task::none()
+            }
+            GraphMsg::ImportOpen { abs, line } => {
+                // The tree's own doing: it stays as the reader lands — at
+                // a package's first file, where the row is a package's.
+                let lands = self
+                    .proj
+                    .import_graph
+                    .package_file(&abs)
+                    .unwrap_or_else(|| abs.clone());
+                self.proj.import_follow.press(lands);
+                self.open_file(abs, line, true)
             }
             GraphMsg::ToggleImportNote(note) => {
                 let open = &mut self.proj.import_notes_open;

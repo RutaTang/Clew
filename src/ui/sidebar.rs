@@ -41,7 +41,7 @@ pub(crate) const VIEWS_ROW_H: f32 = 28.0 + 2.0 * 2.0;
 pub(crate) fn tab_glyph(tab: SidebarTab) -> Glyph {
     match tab {
         SidebarTab::Files => Glyph::Folder,
-        SidebarTab::Search => Glyph::TextSearch,
+        SidebarTab::Search => Glyph::SearchCode,
         SidebarTab::Semantic => Glyph::FindMeaning,
         SidebarTab::Trail => Glyph::Route,
         SidebarTab::Calls => Glyph::Network,
@@ -1261,7 +1261,7 @@ pub(crate) fn files_tab(app: &App) -> Element<'_, Message> {
         // No action button here: the open/connect actions live in the centered
         // welcome hero, so the sidebar just states what's going on.
         return if app.scanning {
-            empty_state(Glyph::Search, tr!("Scanning…"), "", None)
+            loading_state(Glyph::Search, tr!("Scanning…"))
         } else if let Some(root) = &app.pending_consent {
             // The first-open sheet is up for it: "No folder open / Open a
             // folder to start reading" behind "Open teashop" said the
@@ -1934,6 +1934,14 @@ pub(crate) fn empty_state_saying<'a>(
 /// reason in the server's words broke into six lines at a panel's measure.
 pub(crate) fn page_empty_state<'a>(g: Glyph, title: &str, subtitle: &str) -> Element<'a, Message> {
     empty_state_within(g, title, subtitle, None, 440.0)
+}
+
+/// [`empty_state`] of a wait — what a view is being read or built from,
+/// said in its middle — drawn only once the wait has lasted
+/// ([`super::late::late`]): most are over before it could be read, and its
+/// icon came and went in the middle of a view opened for the first time.
+pub(crate) fn loading_state<'a>(g: Glyph, title: &str) -> Element<'a, Message> {
+    super::late::late(title, empty_state(g, title, "", None))
 }
 
 /// [`empty_state_saying`], what stands under its title no wider than
@@ -3494,6 +3502,7 @@ fn progress_project<'a>(
                         rel: file.rel.clone(),
                         line: Some(symbol.line),
                     }),
+                    room: app.sidebar_width - 2.0 * SIDE_PAD,
                     under: Vec::new(),
                 }),
             );
@@ -3598,17 +3607,6 @@ fn trail_dot<'a>(color: iced::Color) -> Element<'a, Message> {
         .into()
 }
 
-/// Short badge for an LSP SymbolKind number.
-pub(crate) fn kind_short(kind: u8) -> &'static str {
-    match kind {
-        12 | 6 | 9 => "fn", // Function / Method / Constructor
-        5 | 23 => "type",   // Class / Struct
-        11 | 10 => "trait", // Interface / Enum
-        2 => "mod",         // Module
-        _ => "",
-    }
-}
-
 /// The gap between Semantic search's field and its list: the Search
 /// view's between its parts ([`search_tab`]).
 const SEMANTIC_GAP: f32 = 6.0;
@@ -3686,11 +3684,9 @@ pub(crate) fn semantic_tab(app: &App) -> Element<'_, Message> {
     } else if n == 0 && building {
         // (A search asked for meanwhile waits for the build: this is what
         // it waits for, and what the view goes on saying.)
-        Some(empty_state(
+        Some(loading_state(
             Glyph::FindMeaning,
             tr!("Building The Index…"),
-            "",
-            None,
         ))
     } else if n == 0 && app.proj.explain.running {
         // The pass under way builds the index as it ends: that is what
@@ -3955,11 +3951,11 @@ pub(crate) fn search_field<'a>(
     .into()
 }
 
-/// A sidebar view's field, set as its filter is ([`filter_box`]): what is
+/// A sidebar view's field, set as its search is ([`search_box`]): what is
 /// typed at the inputs' size, in the chrome's well [`FILTER_H`] tall, its
 /// edge lit while it holds something and while it has the keyboard. The
 /// Walkthroughs', Search's and Semantic search's fields were each of a
-/// height and a size of their own, beside a filter of another again.
+/// height and a size of their own, beside a search of another again.
 fn side_field<'a>(
     input: iced::widget::TextInput<'a, Message>,
     value: &str,
@@ -4022,62 +4018,14 @@ fn side_field_holding<'a>(inside: Element<'a, Message>, value: &str) -> Element<
         .into()
 }
 
-/// A list's filter — one read through and narrowed in place (History's
-/// commits, the API docs) — with no room round it: for a row that sets it
-/// beside something of its own (History's Refresh). Inside the room
-/// [`search_field`] keeps as well, History's filter stood 10 in from the
-/// switch under it, and its Refresh 6 below the field's middle.
-pub(crate) fn filter_box<'a>(
-    placeholder: &'a str,
-    value: &'a str,
-    id: Option<iced::widget::Id>,
-    on_input: fn(String) -> Message,
-    on_submit: Option<Message>,
-    escaped: Message,
-    down: Option<Message>,
-) -> Element<'a, Message> {
-    marked_box(
-        (Glyph::Filter, tr!("Clear filter")),
-        placeholder,
-        value,
-        id,
-        on_input,
-        on_submit,
-        escaped,
-        down,
-    )
-}
-
-/// [`filter_box`] for a search — a list where something is looked up, what
-/// is found set best first, not one read through and narrowed (the
-/// Glossary's, the Files view's): Search's mark before it, and its × clears
-/// a search.
+/// A list's search — the Files view's, the Glossary's, History's, the API
+/// docs', the shortcuts' — with no room round it, for a row that sets it
+/// beside something of its own: Search's mark, the field, and — once there
+/// is something in it — a × that empties it; Escape in it does too
+/// (`escaped`). Every such field is this one: a list narrowed as it is
+/// typed in was a "filter" under three bars, and each was read as a search
+/// that had the wrong mark.
 pub(crate) fn search_box<'a>(
-    placeholder: &'a str,
-    value: &'a str,
-    id: Option<iced::widget::Id>,
-    on_input: fn(String) -> Message,
-    on_submit: Option<Message>,
-    escaped: Message,
-    down: Option<Message>,
-) -> Element<'a, Message> {
-    marked_box(
-        (Glyph::Search, tr!("Clear search")),
-        placeholder,
-        value,
-        id,
-        on_input,
-        on_submit,
-        escaped,
-        down,
-    )
-}
-
-/// A [`filter_box`] or a [`search_box`]: the field under its mark, its ×
-/// saying what it clears.
-#[allow(clippy::too_many_arguments)]
-fn marked_box<'a>(
-    (mark, clears): (Glyph, &'a str),
     placeholder: &'a str,
     value: &'a str,
     id: Option<iced::widget::Id>,
@@ -4096,7 +4044,7 @@ fn marked_box<'a>(
         input = input.on_submit(submit);
     }
     let mut field = row![
-        glyph::icon(mark, theme::dim(), 13.0),
+        glyph::icon(Glyph::Search, theme::dim(), 13.0),
         super::jump::field_named(
             ts::field_in(input, FILTER_H - 2.0, ts::INTER, FIELD_SIZE),
             placeholder,
@@ -4107,7 +4055,7 @@ fn marked_box<'a>(
     .align_y(iced::Center);
     if !value.is_empty() {
         field = field.push(super::chrome::remove_button(
-            clears,
+            tr!("Clear search"),
             on_input(String::new()),
         ));
     }

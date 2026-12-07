@@ -53,7 +53,7 @@ pub(crate) fn validate_git_op(op: &clew_protocol::GitOp) -> Result<(), String> {
     match op {
         GitOp::FileHistory { rel, limit } => rel_ok(rel).and(limit_ok(*limit)),
         GitOp::Churn { commits } => limit_ok(*commits),
-        GitOp::WorkingStatus | GitOp::Head => Ok(()),
+        GitOp::WorkingStatus | GitOp::Head | GitOp::Tip => Ok(()),
         GitOp::SymbolHistory { rel, limit, .. } => rel_ok(rel).and(limit_ok(*limit)),
         GitOp::FileAt { sha, rel } | GitOp::AddedLines { sha, rel } => sha_ok(sha).and(rel_ok(rel)),
         GitOp::CommitMessage { sha } => sha_ok(sha),
@@ -70,6 +70,7 @@ pub(crate) fn validate_git_op(op: &clew_protocol::GitOp) -> Result<(), String> {
             rel,
             author,
             grep,
+            find,
             skip,
             limit,
             ..
@@ -77,7 +78,7 @@ pub(crate) fn validate_git_op(op: &clew_protocol::GitOp) -> Result<(), String> {
             rel.as_deref().map_or(Ok(()), rel_ok)?;
             limit_ok(*limit)?;
             // The same checks the local path makes (`clew_core::git::log`).
-            [author, grep]
+            [author, grep, find]
                 .into_iter()
                 .flatten()
                 .try_for_each(|text| clew_core::git::check_log_text(text))
@@ -155,10 +156,24 @@ mod tests {
             rel: rel.map(Into::into),
             author: None,
             grep: grep.map(Into::into),
+            find: None,
             skip,
             limit,
         };
         assert!(validate_git_op(&log(Some("src"), Some("--output=x"), 100, 100)).is_ok());
+        // What a search looks for, as what a filter does.
+        let find = |text: &str| GitOp::Log {
+            all: false,
+            rel: None,
+            author: None,
+            grep: None,
+            find: Some(text.into()),
+            skip: 0,
+            limit: 100,
+        };
+        assert!(validate_git_op(&find("ada")).is_ok());
+        assert!(validate_git_op(&find("a\nb")).is_err());
+        assert!(validate_git_op(&GitOp::Tip).is_ok());
         assert!(validate_git_op(&log(None, Some("a\nb"), 0, 100)).is_err());
         assert!(validate_git_op(&log(None, Some(" "), 0, 100)).is_err());
         assert!(validate_git_op(&log(Some("../x"), None, 0, 100)).is_err());

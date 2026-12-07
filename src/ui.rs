@@ -67,6 +67,8 @@ pub(crate) use statusbar::*;
 mod panes;
 pub(crate) use panes::*;
 mod fresh;
+// What a wait says of itself, only once it has lasted.
+mod late;
 // A height held while what is under it is asked about.
 mod held;
 pub(crate) mod placed;
@@ -359,6 +361,11 @@ pub fn file_filter_id() -> iced::widget::Id {
 /// The Notes view's search.
 pub fn notes_search_id() -> iced::widget::Id {
     iced::widget::Id::new("notes-search")
+}
+
+/// The History view's search.
+pub fn history_search_id() -> iced::widget::Id {
+    iced::widget::Id::new("history-search")
 }
 
 /// The Reading trail's search.

@@ -298,6 +298,7 @@ impl App {
         self.send_ai_config();
         // A Type Graph opened before its server was up has waited for this.
         self.feed_type_graph();
+        self.read_docs_ahead();
         // If the Connect modal was waiting on this transport, move it into
         // the remote folder picker and list the home directory.
         if let Some(ui) = &self.connect
@@ -1280,20 +1281,13 @@ impl App {
                 if !self.owns_server_event(&changed_root) {
                     return Task::none();
                 }
-                // Keep the API docs fresh while their tab is open (the docs
-                // build runs on the server, so this works for both targets).
-                // Deliberately NOT `ensure_docs`: the registry has not learned
-                // of this change yet — locally the hash lands with
-                // `FilesRehashed`, remotely with the next `ProjectSymbols` — so
-                // a freshness test asked here would call the pre-edit index
-                // current and skip the rebuild the visible tab needs. The cost
-                // is that this build stamps the pre-bump revision and so reads
-                // as stale afterwards, buying one extra rebuild the next time
-                // the tab is opened. Edits made while another tab is visible
-                // are caught by that same tab-entry test.
-                if self.sidebar == SidebarTab::Docs && !self.docs_loading() {
-                    self.request_docs();
-                }
+                // The API docs shown are built again once the registry has
+                // learned of this change — locally the hash lands with
+                // `FilesRehashed`, remotely with the next `ProjectSymbols` —
+                // by `sync_read_pages`. Asked for here, before it had, the
+                // build stamped the revision before the change and read as
+                // stale as it arrived: built twice for one change, and only
+                // while the Docs tab itself was in front.
                 if self.connection.is_remote() {
                     // Remote: re-request any changed file we still hold a copy
                     // of — in a pane, or in a language server's document
@@ -1647,6 +1641,7 @@ impl App {
                         // The server has read the project: an index it
                         // refused to build until then can be had now.
                         self.feed_type_graph();
+                        self.read_docs_ahead();
                         return self.splice_tree(&tree_root, seq, tree, files, tracked_ignored);
                     }
                     return Task::none();

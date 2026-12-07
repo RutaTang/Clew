@@ -2243,22 +2243,16 @@ pub(crate) fn arch_home(app: &App) -> Element<'_, Message> {
         let header = row![title(app, None), super::chrome::close_button(close.clone())]
             .spacing(8)
             .align_y(iced::Center);
-        let title = if app.proj.overview.architecture.is_some() {
-            tr!("Nothing To Draw")
+        let said = if app.proj.overview.architecture.is_some() {
+            super::sidebar::empty_state(Glyph::Architecture, tr!("Nothing To Draw"), "", None)
         } else {
-            tr!("Reading The Architecture…")
+            super::sidebar::loading_state(Glyph::Architecture, tr!("Reading The Architecture…"))
         };
-        return container(
-            column![
-                header,
-                super::sidebar::empty_state(Glyph::Architecture, title, "", None),
-            ]
-            .spacing(HEADER_GAP),
-        )
-        .width(Fill)
-        .height(Fill)
-        .padding([20, 28])
-        .into();
+        return container(column![header, said].spacing(HEADER_GAP))
+            .width(Fill)
+            .height(Fill)
+            .padding([20, 28])
+            .into();
     };
     let said = said_of(app);
     let rev = page.level_rev;

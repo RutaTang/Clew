@@ -91,7 +91,7 @@ pub(crate) fn pane_cover(app: &App) -> Option<PaneCover<'_>> {
 pub(crate) fn pane_area(app: &App) -> Element<'_, Message> {
     if let Some(cover) = pane_cover(app) {
         let page = match cover {
-            PaneCover::Scanning => empty_state(Glyph::Search, tr!("Scanning Project…"), "", None),
+            PaneCover::Scanning => loading_state(Glyph::Search, tr!("Scanning Project…")),
             PaneCover::Welcome => welcome(app),
             PaneCover::Docs(page) => docs_page(page),
             PaneCover::Overview => overview_home(app),
@@ -236,44 +236,44 @@ pub(crate) fn docs_unbuildable(app: &App) -> Option<&str> {
     app.handshake_failure.as_deref()
 }
 
+/// Whether the API index is on its way: asked for, or about to be — its
+/// server up and not yet heard from, which is asked the moment it is
+/// (`App::read_docs_ahead`). A view opened in that moment said "No
+/// Documentation" of a project whose index had not been asked for.
+pub(crate) fn docs_coming(app: &App) -> bool {
+    let server = &app.server;
+    app.docs_loading() || (app.proj.docs.generation == 0 && server.is_up() && !server.ready)
+}
+
 /// The DOCS sidebar tab: a filterable tree of files → public API items. Clicking
 /// an item opens its doc page in the main pane.
 pub(crate) fn docs_tab(app: &App) -> Element<'_, Message> {
     super::heard::list();
     if app.proj.docs.files.is_empty() {
-        return if app.docs_loading() {
-            empty_state(Glyph::Sparkle, tr!("Building Docs…"), "", None)
+        return if docs_coming(app) {
+            loading_state(Glyph::Sparkle, tr!("Building Docs…"))
         } else if let Some(why) = docs_unbuildable(app) {
             // Without its clew-server the window cannot read the project for
             // doc comments: "No documentation" and a Look again that did
             // nothing read as a documented project with no docs.
             empty_state(Glyph::Note, tr!("API Docs Need clew-server"), why, None)
         } else if app.proj.docs.generation > 0 {
-            empty_state(
-                Glyph::Note,
-                tr!("Nothing Documented"),
-                "",
-                Some((tr!("Scan again"), Message::Docs(DocsMsg::Refresh))),
-            )
+            // Read again by itself when the project's files change: a
+            // "Scan again" stood under it.
+            empty_state(Glyph::Note, tr!("Nothing Documented"), "", None)
         } else {
-            // Nothing was built to build again: the project is read for its
-            // doc comments once more.
-            empty_state(
-                Glyph::Note,
-                tr!("No Documentation"),
-                "",
-                Some((tr!("Scan again"), Message::Docs(DocsMsg::Refresh))),
-            )
+            empty_state(Glyph::Note, tr!("No Documentation"), "", None)
         };
     }
 
-    // Its head laid out as History's is, at the Search view's numbers: the
-    // filter, Rebuild beside it on its middle; under it the grouping and the
-    // visibility, each a switch across the view. Both side by side with
-    // Rebuild after them, "Modules" ran out of its half; at the sidebar's
-    // narrowest (160) two halves of one row cannot hold it at all.
-    let filter = super::sidebar::filter_box(
-        tr!("Filter docs"),
+    // Its head at the Search view's numbers: the search every sidebar view
+    // has; under it the grouping and the visibility, each a switch across
+    // the view. Both side by side, "Modules" ran out of its half; at the
+    // sidebar's narrowest (160) two halves of one row cannot hold it at
+    // all. A Rebuild stood beside the search: the index is built again by
+    // itself when the project's files change (`App::sync_read_pages`).
+    let filter = super::sidebar::search_box(
+        tr!("Search docs"),
         &app.proj.docs.filter,
         None,
         |v| Message::Docs(DocsMsg::FilterChanged(v)),
@@ -302,25 +302,14 @@ pub(crate) fn docs_tab(app: &App) -> Element<'_, Message> {
         (tr!("All"), show_all),
         Message::Docs(DocsMsg::ToggleShowAll),
     );
-    let refresh = super::toolbar::icon_action(
-        Glyph::Refresh,
-        tr!("Rebuild"),
-        Some(Message::Docs(DocsMsg::Refresh)),
-    );
-    let toolbar = column![
-        row![container(filter).width(Fill), refresh]
-            .spacing(DOCS_HEAD_GAP)
-            .align_y(iced::Center),
-        group,
-        visible,
-    ]
-    .spacing(DOCS_HEAD_GAP)
-    .padding(Padding {
-        top: 0.0,
-        right: super::sidebar::SIDE_PAD,
-        bottom: DOCS_HEAD_GAP,
-        left: super::sidebar::SIDE_PAD,
-    });
+    let toolbar = column![filter, group, visible]
+        .spacing(DOCS_HEAD_GAP)
+        .padding(Padding {
+            top: 0.0,
+            right: super::sidebar::SIDE_PAD,
+            bottom: DOCS_HEAD_GAP,
+            left: super::sidebar::SIDE_PAD,
+        });
 
     let query = app.proj.docs.filter.trim().to_lowercase();
     let selected_line = app.proj.docs.page.as_ref().and_then(|p| {
@@ -532,6 +521,9 @@ pub(crate) fn docs_groups(
         .collect()
 }
 
+/// The room over a doc page's entry, under the one before it.
+const DOC_ENTRY_OVER: f32 = 26.0;
+
 /// The main-pane doc page: the selected item followed by its members, each with
 /// signature and rendered doc comment (like a rustdoc type page).
 pub(crate) fn docs_page<'a>(page: &'a crate::DocPage) -> Element<'a, Message> {
@@ -575,13 +567,27 @@ pub(crate) fn docs_page<'a>(page: &'a crate::DocPage) -> Element<'a, Message> {
         // On the page's left edge, as its title and its doc are: inside a
         // box of the editor's colour — the page's own, so no box was seen —
         // it stood 10 in from both, for nothing.
+        // An entry under the page's own holds its lines together and
+        // stands clear of the next: its name 14 over its signature, that
+        // 14 over its doc and the doc 18 over the next name, nothing said
+        // which name a signature was of. The page's own entry, under its
+        // large name, keeps its room.
+        let (lines_gap, sig_over, sig_under, entry_over) = if idx == 0 {
+            (8.0, 6.0, 6.0, 0.0)
+        } else {
+            (4.0, 2.0, 4.0, DOC_ENTRY_OVER)
+        };
         let signature = container(
             text(e.signature.clone())
                 .size(ts::BODY)
                 .font(crate::fonts::CODE)
                 .color(theme::fg_muted()),
         )
-        .padding([6, 0])
+        .padding(Padding {
+            top: sig_over,
+            bottom: sig_under,
+            ..Padding::ZERO
+        })
         .width(Fill);
 
         // A member field or constant says what it is in its signature: a
@@ -605,7 +611,7 @@ pub(crate) fn docs_page<'a>(page: &'a crate::DocPage) -> Element<'a, Message> {
             )
         };
 
-        let mut block = column![title, signature].spacing(8);
+        let mut block = column![title, signature].spacing(lines_gap);
         if let Some(doc) = doc {
             block = block.push(doc);
         }
@@ -614,7 +620,7 @@ pub(crate) fn docs_page<'a>(page: &'a crate::DocPage) -> Element<'a, Message> {
         blocks.push(
             container(block)
                 .padding(Padding {
-                    top: if idx == 0 { 0.0 } else { 14.0 },
+                    top: entry_over,
                     right: 0.0,
                     bottom: 0.0,
                     left: indent,
@@ -1397,25 +1403,35 @@ fn lang_table<'a>(
     table.into()
 }
 
+/// A page's numbers being read again under it (`busy`): the mark of work
+/// under way before its ×, in the square a control there has; nothing
+/// drawn in that square otherwise.
+pub(crate) fn page_working<'a>(busy: bool) -> Element<'a, Message> {
+    let mark: Element<'a, Message> = if busy {
+        // Once it has lasted: a count read again in a moment lit the
+        // mark and put it out.
+        super::late::working("page")
+    } else {
+        space().into()
+    };
+    container(mark).center_x(24).center_y(24).into()
+}
+
 /// The code-statistics "home": totals, a language-proportion bar, a per-language
 /// breakdown, the data and configuration beside the code, and the largest
 /// files (each row opens the file).
 pub(crate) fn stats_home<'a>(app: &'a App) -> Element<'a, Message> {
-    // A recompute, first or over already-shown (stale) numbers, said by its
-    // icon turning alone, as Weak Spots' and a plugin page's are: words
-    // beside it came and went, and moved what stood there.
-    let refresh = super::toolbar::busy_action(
-        Glyph::Refresh,
-        tr!("Refresh"),
-        Some(Message::Overview(OverviewMsg::RefreshStats)),
-        app.proj.stats.building,
-    );
+    // Counted again by itself when the project's files change
+    // (`App::sync_read_pages`) — a Refresh stood here to press — and said,
+    // over the numbers already shown, by the mark of work under way alone,
+    // as Weak Spots' is: words beside it came and went, and moved what
+    // stood there.
     let header = row![
         text(tr!("Code Statistics"))
             .size(ts::HEADING)
             .color(theme::fg()),
         space().width(Fill),
-        refresh,
+        page_working(app.proj.stats.building && app.proj.stats.report.is_some()),
         space().width(8),
         super::chrome::close_button(Message::Overview(OverviewMsg::Close)),
     ]
@@ -1428,7 +1444,7 @@ pub(crate) fn stats_home<'a>(app: &'a App) -> Element<'a, Message> {
     // under the page's header, as every page's wait and emptiness are.
     let Some(report) = app.proj.stats.report.as_ref().filter(|r| !r.is_empty()) else {
         return page(on_page_edge(if app.proj.stats.building {
-            empty_state(Glyph::Stats, tr!("Computing Code Statistics…"), "", None)
+            loading_state(Glyph::Stats, tr!("Computing Code Statistics…"))
         } else {
             empty_state(Glyph::Stats, tr!("No Code Here"), "", None)
         }));

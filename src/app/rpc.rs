@@ -596,9 +596,9 @@ impl GitAnswer for Vec<git::HistCommit> {
 impl GitAnswer for Option<String> {
     fn take(result: clew_protocol::GitResult) -> Option<Self> {
         match result {
-            clew_protocol::GitResult::FileAt(v) | clew_protocol::GitResult::CommitMessage(v) => {
-                Some(v)
-            }
+            clew_protocol::GitResult::FileAt(v)
+            | clew_protocol::GitResult::CommitMessage(v)
+            | clew_protocol::GitResult::Tip(v) => Some(v),
             _ => None,
         }
     }

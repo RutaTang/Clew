@@ -17,7 +17,7 @@ const HEADER_GAP: f32 = 4.0;
 const GRAPH_SEARCH_W: f32 = GRAPH_FIELD_W + 2.0 * (SEARCH_STEP_W + SEARCH_GAP);
 /// A graph's find field: its width with room, the least it is squeezed to
 /// before the header takes a second line, and its height — the sidebar's
-/// fields' (`sidebar::filter_box`), as every field atop a view or in a
+/// fields' (`sidebar::search_box`), as every field atop a view or in a
 /// header is.
 const GRAPH_FIELD_W: f32 = 240.0;
 const GRAPH_FIELD_MIN_W: f32 = 150.0;
@@ -2548,7 +2548,7 @@ pub(crate) fn graph_search_field(app: &App) -> (Element<'_, Message>, f32) {
         .spacing(SEARCH_GAP)
         .align_y(iced::Center)
     });
-    // A find field as every one is (the sidebar's, `sidebar::filter_box`):
+    // A find field as every one is (the sidebar's, `sidebar::search_box`):
     // its Search mark, what is typed at the inputs' size, in the chrome's
     // well as tall as theirs, its edge lit while it has the keyboard. It
     // was a plain input of 23, in a smaller size, with no mark.
@@ -2742,6 +2742,8 @@ struct Nothing {
     glyph: Glyph,
     title: String,
     more: String,
+    /// Said of a wait ([`Nothing::waiting`]).
+    wait: bool,
 }
 
 impl Nothing {
@@ -2750,7 +2752,17 @@ impl Nothing {
             glyph: graph_glyph(overlay),
             title: title.into(),
             more: String::new(),
+            wait: false,
         }
+    }
+
+    /// What the graph is being read or built from, not what it lacks: said
+    /// only once the wait has lasted ([`super::late::late`]) — a graph
+    /// laid out in a moment drew its icon and its "Laying Out…" for that
+    /// moment, every time one opened.
+    fn waiting(mut self) -> Self {
+        self.wait = true;
+        self
     }
 
     /// A search that found none of what is there.
@@ -2767,7 +2779,13 @@ impl Nothing {
     }
 
     fn view<'a>(self) -> Element<'a, Message> {
-        super::sidebar::page_empty_state(self.glyph, &self.title, &self.more)
+        let said = super::sidebar::page_empty_state(self.glyph, &self.title, &self.more);
+        if self.wait {
+            // One wait, whichever stage of it is named.
+            super::late::late("graph", said)
+        } else {
+            said
+        }
     }
 }
 
@@ -2782,6 +2800,7 @@ impl Nothing {
 fn nothing_in(app: &App, overlay: crate::Overlay) -> Option<Nothing> {
     use crate::Overlay;
     let say = |title: &str| Nothing::of(Some(overlay), title);
+    let wait = |title: &str| say(title).waiting();
     let indexing = app.scanning || app.proj.indexing;
     Some(match overlay {
         Overlay::ProjectImports => {
@@ -2791,9 +2810,9 @@ fn nothing_in(app: &App, overlay: crate::Overlay) -> Option<Nothing> {
             // Imports are resolved by the import job, after the index.
             let work = &app.proj.import_work;
             if indexing {
-                say(tr!("Indexing The Project…"))
+                wait(tr!("Indexing The Project…"))
             } else if work.running || !work.pending.is_empty() {
-                say(tr!("Resolving Imports…"))
+                wait(tr!("Resolving Imports…"))
             } else {
                 say(tr!("No Imports Found"))
             }
@@ -2804,9 +2823,9 @@ fn nothing_in(app: &App, overlay: crate::Overlay) -> Option<Nothing> {
             }
             // The graph is linked from the symbol index.
             if app.proj.project_calls.building {
-                say(tr!("Building The Call Graph…"))
+                wait(tr!("Building The Call Graph…"))
             } else if indexing {
-                say(tr!("Indexing The Project…"))
+                wait(tr!("Indexing The Project…"))
             } else {
                 say(tr!("No Functions Found"))
             }
@@ -2825,9 +2844,9 @@ fn nothing_in(app: &App, overlay: crate::Overlay) -> Option<Nothing> {
             // up and not yet heard from is asked the moment it is.
             let server = &app.server;
             if app.docs_loading() || (never_built && server.is_up() && !server.ready) {
-                say(tr!("Building The API Index…"))
+                wait(tr!("Building The API Index…"))
             } else if indexing {
-                say(tr!("Indexing The Project…"))
+                wait(tr!("Indexing The Project…"))
             } else if never_built && !server.is_up() {
                 // Why the graph needs the server was said under this: a
                 // sentence more than the page's news. Why the server is
@@ -2849,7 +2868,7 @@ fn nothing_in(app: &App, overlay: crate::Overlay) -> Option<Nothing> {
             if let Some(e) = &app.proj.maps_error {
                 say(tr!("Couldn't Read The Project's Graphs")).more(e.as_str())
             } else if app.proj.maps_building || app.scanning {
-                say(tr!("Reading The Project's Graphs…"))
+                wait(tr!("Reading The Project's Graphs…"))
             } else {
                 say(tr!("No Graphs For This Project"))
             }
@@ -2863,6 +2882,7 @@ fn nothing_in(app: &App, overlay: crate::Overlay) -> Option<Nothing> {
 fn nothing_on_map(app: &App, overlay: Option<crate::Overlay>) -> Nothing {
     use crate::app::plugins::PluginMapStatus;
     let say = |title: &str| Nothing::of(overlay, title);
+    let wait = |title: &str| say(title).waiting();
     if app.proj.project.is_none() {
         // Not "Nothing To Show", which reads as a project with nothing in
         // it.
@@ -2874,7 +2894,7 @@ fn nothing_on_map(app: &App, overlay: Option<crate::Overlay>) -> Nothing {
     match &plugin {
         // A plugin's graph, asked of the plugin: the list says whose. It
         // reads the files itself, so Clew's own indexing is not its news.
-        Some(PluginMapStatus::Building) => return say(tr!("Building This Graph…")),
+        Some(PluginMapStatus::Building) => return wait(tr!("Building This Graph…")),
         // What it answered in its own words instead of its graph, as a
         // command's answer is: not "could not be built" — nor "Indexing
         // The Project…", said over it while Clew indexed.
@@ -2884,18 +2904,18 @@ fn nothing_on_map(app: &App, overlay: Option<crate::Overlay>) -> Nothing {
     if overlay == Some(crate::Overlay::ProjectMaps) && app.proj.maps_building {
         // Not "Nothing To Show" while they are still being read: the graph
         // picked is the last one read.
-        return say(tr!("Reading The Project's Graphs…"));
+        return wait(tr!("Reading The Project's Graphs…"));
     }
     if let Some(nothing) = overlay.and_then(|overlay| nothing_in(app, overlay)) {
         return nothing;
     }
     if overlay == Some(crate::Overlay::ProjectCalls) && app.proj.project_calls.building {
-        say(tr!("Building The Call Graph…"))
+        wait(tr!("Building The Call Graph…"))
     } else if app.scanning || app.proj.indexing {
-        say(tr!("Indexing The Project…"))
+        wait(tr!("Indexing The Project…"))
     } else if app.proj.graph_layout_pending {
         // Laid out off the UI thread (`App::refresh_graph_layout`).
-        say(tr!("Laying Out The Graph…"))
+        wait(tr!("Laying Out The Graph…"))
     } else if overlay == Some(crate::Overlay::ProjectCalls) {
         // Functions, and no call between two of them: not "Nothing To
         // Show", which read as a project without any.
@@ -6667,7 +6687,11 @@ pub(crate) fn project_maps_body(app: &App) -> Element<'_, Message> {
             _ => None,
         };
         if let Some(said) = said {
-            return Nothing::of(Some(crate::Overlay::ProjectMaps), said).view();
+            let nothing = Nothing::of(Some(crate::Overlay::ProjectMaps), said);
+            return match status {
+                Some(PluginMapStatus::Building) => nothing.waiting().view(),
+                _ => nothing.view(),
+            };
         }
         rows.push(
             container(text(whose).size(ts::CAPTION).color(theme::dim()))
@@ -7071,12 +7095,17 @@ pub(crate) fn churn_rows(app: &App) -> Vec<Element<'_, Message>> {
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
     let Some(churn) = app.proj.churn.as_deref() else {
         if app.proj.churn_loading {
-            rows.push(section_header(tr!("Most changed")));
-            rows.push(
-                container(super::meter::working())
-                    .padding([2.0, SECTION_INSET])
-                    .into(),
-            );
+            // The section and its mark once the wait has lasted: it is
+            // read in a moment, mostly, and a project without git has
+            // none — its heading came and went.
+            rows.push(super::late::late(
+                "churn",
+                section_header(tr!("Most changed")),
+            ));
+            rows.push(super::late::late(
+                "churn",
+                container(super::meter::working()).padding([2.0, SECTION_INSET]),
+            ));
         }
         return rows;
     };

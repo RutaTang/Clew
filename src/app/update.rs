@@ -105,6 +105,24 @@ impl App {
             Some(history) => Task::batch([task, history]),
             None => task,
         };
+        // The Imports view is of the file being read.
+        self.sync_import_tree();
+        // The Call hierarchy is of the function being read.
+        let task = match self.sync_call_hierarchy() {
+            Some(trace) => Task::batch([task, trace]),
+            None => task,
+        };
+        // What a page shows of the project's files is read again when
+        // they change under it.
+        let task = match self.sync_read_pages() {
+            Some(read) => Task::batch([task, read]),
+            None => task,
+        };
+        // A value trace whose code changed is made again.
+        let task = match self.sync_flow() {
+            Some(trace) => Task::batch([task, trace]),
+            None => task,
+        };
         // The Files view shows where the file being read is, and what the
         // working tree changes.
         let task = match self.sync_tree_reveal() {

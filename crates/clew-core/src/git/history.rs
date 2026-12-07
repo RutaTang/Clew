@@ -1,8 +1,8 @@
 //! The project's history, the way an IDE's git log shows it: its commits a
 //! page at a time, with their parents (the graph is drawn from them) and the
-//! names that point at them, filtered by author, message and path; and one
-//! commit whole — its message and the files it changed, with their lines
-//! gained and lost.
+//! names that point at them, searched by author and message, narrowed to a
+//! path; one commit whole — its message and the files it changed, with
+//! their lines gained and lost; and what its names point at, as one word.
 //!
 //! Read-only, like everything here. The arguments a reader types (the author
 //! and message filters) reach git as the value of one option each, as plain
@@ -54,23 +54,36 @@ pub fn check_log_text(text: &str) -> Result<(), GitError> {
 /// with `all` those of every branch, remote branch and tag too; that touched
 /// `rel` (a file or a folder, root-relative) or anything under the project;
 /// whose author holds `author` and whose message holds `grep` (plain text,
-/// any case). The first `skip` are passed over and at most `limit` come
-/// back; `more` says whether others follow. Empty in a repository with no
-/// commit yet.
+/// any case) — or, in their place, whose message or author holds `find`:
+/// what a reader looks for is found by who wrote it as by what it says,
+/// with nothing to say which is meant. The first `skip` are passed over and
+/// at most `limit` come back; `more` says whether others follow. A first
+/// page says too whether other branches hold commits HEAD does not
+/// (`elsewhere`). Empty in a repository with no commit yet, with nothing
+/// elsewhere.
+#[allow(clippy::too_many_arguments)]
 pub fn project_log(
     root: &Path,
     all: bool,
     rel: Option<&str>,
     author: Option<&str>,
     grep: Option<&str>,
+    find: Option<&str>,
     skip: usize,
     limit: usize,
 ) -> Result<LogPage, GitError> {
     if let Some(rel) = rel {
         check_rel(rel)?;
     }
-    for text in [author, grep].into_iter().flatten() {
+    for text in [author, grep, find].into_iter().flatten() {
         check_log_text(text)?;
+    }
+    // One or the other: beside an author, `find` would be a second author
+    // (git takes either), not a narrower search.
+    if find.is_some() && (author.is_some() || grep.is_some()) {
+        return Err(GitError::Refused(
+            "a search beside an author or message filter".into(),
+        ));
     }
     if skip > MAX_LOG_SKIP {
         return Err(GitError::Refused(format!(
@@ -78,83 +91,217 @@ pub fn project_log(
         )));
     }
     let git = Git::open(root)?;
-    // One more than asked: whether it comes says whether more follow.
-    let mut args: Vec<String> = vec![
-        "log".into(),
-        "--no-color".into(),
-        "--decorate=full".into(),
-        // Parents as the history read shows it: a path's log names the
-        // commit before that touched it, not one it never lists, so its
-        // graph joins up. (Commits a filter of words or author leaves out
-        // are not rewritten past: the view draws those apart.)
-        "--parents".into(),
-        LOG_FORMAT.into(),
-        format!("-n{}", limit.saturating_add(1)),
-        format!("--skip={skip}"),
-        "--regexp-ignore-case".into(),
-        "--fixed-strings".into(),
-    ];
-    if let Some(author) = author {
-        args.push(format!("--author={author}"));
-    }
-    if let Some(grep) = grep {
-        args.push(format!("--grep={grep}"));
-    }
-    // Children before their parents, as the lanes are drawn: git's default
-    // order is by date, and commits of the same second (or a skewed clock)
-    // came parent first — a lane dangled to the list's foot. A single
-    // commit asked (the newest, `App::sync_repo_tip`) is the first git
-    // meets, HEAD itself: ordering would walk the whole history for it.
-    if limit > 1 {
-        args.push("--topo-order".into());
-    }
     // One file's commits follow it across renames, as its margin's History
     // does — "All of this file's commits" stopped at a rename. Following
     // stops rewriting parents: the view draws such a list apart, as a
     // filtered one.
-    let file = rel.filter(|rel| root.join(rel).is_file());
-    if file.is_some() {
-        args.push("--follow".into());
-    }
+    let follow = rel.is_some_and(|rel| root.join(rel).is_file());
     // The whole project of a repository's top: every commit, no pathspec —
     // `.` turned on history simplification, and a merge whose tree is one
     // parent's (a pull request merged as it stood) went missing, and the
     // commit on it. Of a folder within the repository: its commits, merges
     // kept.
-    let path = match rel {
-        Some(rel) => Some(git_name(root, rel)),
-        None if git.repo.prefix.is_empty() => None,
-        None => {
+    let (path, full_history) = match rel {
+        Some(rel) => (Some(git_name(root, rel)), false),
+        None if git.repo.prefix.is_empty() => (None, false),
+        None => (Some(".".to_string()), true),
+    };
+    // One read of the log: `count` commits after the first `skip`, of those
+    // `filters` keep, children before their parents with `topo`. `None` in
+    // a repository with no commit yet.
+    let read = |format: &str,
+                count: usize,
+                skip: usize,
+                filters: &[String],
+                topo: bool|
+     -> Result<Option<String>, GitError> {
+        let mut args: Vec<String> = vec![
+            "log".into(),
+            "--no-color".into(),
+            "--decorate=full".into(),
+            // Parents as the history read shows it: a path's log names the
+            // commit before that touched it, not one it never lists, so its
+            // graph joins up. (Commits a filter of words or author leaves
+            // out are not rewritten past: the view draws those apart.)
+            "--parents".into(),
+            format.into(),
+            format!("-n{count}"),
+            format!("--skip={skip}"),
+            "--regexp-ignore-case".into(),
+            "--fixed-strings".into(),
+        ];
+        args.extend(filters.iter().cloned());
+        if topo {
+            args.push("--topo-order".into());
+        }
+        if follow {
+            args.push("--follow".into());
+        }
+        if full_history {
             args.push("--full-history".into());
-            Some(".".to_string())
+        }
+        if all {
+            args.extend(["--branches", "--remotes", "--tags"].map(String::from));
+        }
+        args.extend([END_OF_OPTIONS, "HEAD", "--"].map(String::from));
+        args.extend(path.clone());
+        match git.text(&args, GIT_HISTORY_TIMEOUT) {
+            Ok(out) => Ok(Some(out)),
+            Err(e @ GitError::Failed { .. }) => {
+                if git.has_head()? {
+                    Err(e)
+                } else {
+                    Ok(None)
+                }
+            }
+            Err(e) => Err(e),
         }
     };
-    if all {
-        args.extend(["--branches", "--remotes", "--tags"].map(String::from));
-    }
-    args.extend([END_OF_OPTIONS, "HEAD", "--"].map(String::from));
-    args.extend(path);
-    let out = match git.text(&args, GIT_HISTORY_TIMEOUT) {
-        Ok(out) => out,
-        Err(e @ GitError::Failed { .. }) => {
-            return if git.has_head()? {
-                Err(e)
-            } else {
-                Ok(LogPage {
-                    commits: Vec::new(),
-                    more: false,
-                })
+    // No commit under HEAD: no log, whichever is asked — nothing `all`
+    // would add to it.
+    let nothing = LogPage {
+        commits: Vec::new(),
+        more: false,
+        elsewhere: (skip == 0).then_some(false),
+    };
+    // One more than asked: whether it comes says whether more follow.
+    let asked = limit.saturating_add(1);
+    let mut commits: Vec<LogCommit> = match find {
+        None => {
+            let mut filters = Vec::new();
+            if let Some(author) = author {
+                filters.push(format!("--author={author}"));
+            }
+            if let Some(grep) = grep {
+                filters.push(format!("--grep={grep}"));
+            }
+            // Children before their parents, as the lanes are drawn: git's
+            // default order is by date, and commits of the same second (or
+            // a skewed clock) came parent first — a lane dangled to the
+            // list's foot. A single commit asked is the first git meets,
+            // HEAD itself: ordering would walk the whole history for it.
+            let Some(out) = read(LOG_FORMAT, asked, skip, &filters, limit > 1)? else {
+                return Ok(nothing);
             };
+            records(&out)
+                .into_iter()
+                .filter_map(|record| parse_log_header(record.split('\n').next().unwrap_or("")))
+                .collect()
         }
-        Err(e) => return Err(e),
+        // Git takes an author and a message together as both; either is two
+        // reads, each from the top — the page is cut from the two as one —
+        // in the order git walks the history, by when a commit was made:
+        // what a search finds is drawn apart, with no lanes to keep whole,
+        // and a read in that order stops at the last commit it needs.
+        Some(find) => {
+            let count = skip.saturating_add(asked);
+            let said = read(FOUND_FORMAT, count, 0, &[format!("--grep={find}")], false)?;
+            let by = read(FOUND_FORMAT, count, 0, &[format!("--author={find}")], false)?;
+            let (Some(said), Some(by)) = (said, by) else {
+                return Ok(nothing);
+            };
+            merge_found(parse_found(&said), parse_found(&by))
+                .into_iter()
+                .skip(skip)
+                .collect()
+        }
     };
-    let mut commits: Vec<LogCommit> = records(&out)
-        .into_iter()
-        .filter_map(|record| parse_log_header(record.split('\n').next().unwrap_or("")))
-        .collect();
     let more = commits.len() > limit;
     commits.truncate(limit);
-    Ok(LogPage { commits, more })
+    Ok(LogPage {
+        commits,
+        more,
+        elsewhere: (skip == 0).then(|| commits_elsewhere(&git)).flatten(),
+    })
+}
+
+/// [`LOG_FORMAT`] with the time a commit was made before its fields: what
+/// two reads of one history are put in one order by ([`merge_found`]).
+const FOUND_FORMAT: &str = "--format=%x00%x1e%ct%x00%H%x00%P%x00%an%x00%at%x00%D%x00%s";
+
+/// The commits of a [`FOUND_FORMAT`] read, each with when it was made.
+fn parse_found(out: &str) -> Vec<(i64, LogCommit)> {
+    records(out)
+        .into_iter()
+        .filter_map(|record| {
+            let (made, head) = record.split('\n').next()?.split_once('\0')?;
+            Some((made.trim().parse().ok()?, parse_log_header(head)?))
+        })
+        .collect()
+}
+
+/// Two reads of one history as one list: the later made first — of commits
+/// made in one second (a branch rebased), the later written — each read's
+/// own order kept (a clock that ran backwards misleads neither), a commit
+/// both hold once.
+fn merge_found(a: Vec<(i64, LogCommit)>, b: Vec<(i64, LogCommit)>) -> Vec<LogCommit> {
+    let mut merged = Vec::with_capacity(a.len() + b.len());
+    let mut seen = std::collections::HashSet::new();
+    let (mut a, mut b) = (a.into_iter().peekable(), b.into_iter().peekable());
+    loop {
+        let next = match (a.peek(), b.peek()) {
+            (Some((left, l)), Some((right, r))) if (*left, l.time) >= (*right, r.time) => a.next(),
+            (Some(_), Some(_)) | (None, Some(_)) => b.next(),
+            (Some(_), None) => a.next(),
+            (None, None) => break,
+        };
+        if let Some((_, commit)) = next
+            && seen.insert(commit.sha.clone())
+        {
+            merged.push(commit);
+        }
+    }
+    merged
+}
+
+/// Whether a branch, a remote branch or a tag reaches a commit HEAD does
+/// not: whether the log of every branch holds more than HEAD's. `None`
+/// where it cannot be told (no commit yet, no name at all).
+fn commits_elsewhere(git: &Git) -> Option<bool> {
+    let out = git
+        .text(
+            [
+                "rev-list",
+                "-n1",
+                "--branches",
+                "--remotes",
+                "--tags",
+                "--not",
+                "HEAD",
+            ],
+            GIT_HISTORY_TIMEOUT,
+        )
+        .ok()?;
+    Some(!out.trim().is_empty())
+}
+
+/// What the repository's names point at, as one word that changes when any
+/// of them moves — a commit, a checkout, a fetch, a branch or a tag made or
+/// deleted: HEAD's commit, and a digest of every branch, remote branch and
+/// tag with what it points at and which is checked out. Two cheap reads: a
+/// client asks again and again, to know when to read the history anew.
+/// `None` in a repository with no commit and no name.
+pub fn repo_tip(root: &Path) -> Result<Option<String>, GitError> {
+    let git = Git::open(root)?;
+    let head = git.resolve("HEAD")?;
+    let names = git.bytes(
+        [
+            "for-each-ref",
+            "--format=%(HEAD)%(objectname) %(refname)",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ],
+        GIT_TIMEOUT,
+    )?;
+    if head.is_none() && names.is_empty() {
+        return Ok(None);
+    }
+    // FNV-1a: the same word from any build of the server, on any host.
+    let digest = names.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    Ok(Some(format!("{} {digest:016x}", head.unwrap_or_default())))
 }
 
 /// One record of [`LOG_FORMAT`]: `None` for one that is not a commit's.

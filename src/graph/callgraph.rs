@@ -6,7 +6,7 @@
 
 use crate::graph::tree::{self, TreeNode};
 use crate::lsp::client::CallItem;
-use crate::{tr, trn};
+use crate::tr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -32,6 +32,30 @@ impl Direction {
             Direction::Outgoing => Direction::Incoming,
         }
     }
+
+    /// What the view says, in its middle, of a function with none.
+    pub fn none(self) -> &'static str {
+        match self {
+            Direction::Incoming => tr!("No Callers"),
+            Direction::Outgoing => tr!("No Calls"),
+        }
+    }
+}
+
+/// What a row is, to find it again in a tree traced anew: its file and its
+/// name.
+pub type Key = (std::path::PathBuf, String);
+
+/// Why the view has no tree for the function the caret is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoTree {
+    /// Its language's server is starting, or still reading the project:
+    /// asked once it has.
+    Waiting,
+    /// Its language has no server running.
+    NoServer,
+    /// The server has no call hierarchy for it.
+    Nothing,
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +103,9 @@ pub struct CallTree {
     /// "Expand all": newly fetched children are auto-expanded recursively (up to
     /// the project boundary / a node cap).
     pub full: bool,
+    /// The rows that were open in the tree this one was traced again from
+    /// ([`CallTree::open_rows`]): opened again as they come.
+    pub reopen: Vec<Vec<Key>>,
     nodes: Vec<Node>,
     roots: Vec<usize>,
 }
@@ -96,6 +123,7 @@ impl CallTree {
             root_name,
             stale: false,
             full: false,
+            reopen: Vec::new(),
             nodes: Vec::new(),
             roots: Vec::new(),
         };
@@ -108,6 +136,62 @@ impl CallTree {
 
     pub fn roots(&self) -> &[usize] {
         &self.roots
+    }
+
+    /// The function the tree is of.
+    pub fn root(&self) -> Option<&Node> {
+        self.roots.first().and_then(|&r| self.nodes.get(r))
+    }
+
+    /// The rows from under the root down to `id`, each by what it is.
+    fn row_path(&self, id: usize) -> Vec<Key> {
+        let mut path = Vec::new();
+        let mut at = Some(id);
+        while let Some(n) = at.and_then(|i| self.nodes.get(i)) {
+            if n.parent.is_none() || path.len() > self.nodes.len() {
+                break;
+            }
+            path.push((n.item.path.clone(), n.item.name.clone()));
+            at = n.parent;
+        }
+        path.reverse();
+        path
+    }
+
+    /// The rows open under the root, each as the rows on the way to it:
+    /// what a tree traced again from the same function opens again.
+    pub fn open_rows(&self) -> Vec<Vec<Key>> {
+        self.visible()
+            .into_iter()
+            .filter(|&id| {
+                self.nodes[id].parent.is_some()
+                    && self.nodes[id].expanded
+                    && self.nodes[id]
+                        .children
+                        .as_ref()
+                        .is_some_and(|c| !c.is_empty())
+            })
+            .map(|id| self.row_path(id))
+            .collect()
+    }
+
+    /// Whether row `id` was open in the tree this one was traced again from.
+    pub fn was_open(&self, id: usize) -> bool {
+        !self.reopen.is_empty() && self.reopen.contains(&self.row_path(id))
+    }
+
+    /// Whether anything on screen can still be opened: a row not asked
+    /// about, or one folded over what it has.
+    pub fn can_expand(&self) -> bool {
+        self.visible().into_iter().any(|id| {
+            let n = &self.nodes[id];
+            n.parent.is_some()
+                && !n.cyclic
+                && match &n.children {
+                    None => true,
+                    Some(children) => !children.is_empty() && !n.expanded,
+                }
+        })
     }
 
     /// Node `id`. Panics on an id this tree never issued; message handlers
@@ -179,23 +263,12 @@ impl CallTree {
         child_ids
     }
 
-    /// "12 more callers not shown" for a node the size cap cut short.
+    /// "… and 12 more" for a node the size cap cut short, as every list cut
+    /// short ends: "12 more callers not shown (tree limit 800)" stood in
+    /// orange over the callers it had shown.
     pub fn hidden_note(&self, id: usize) -> Option<String> {
         let hidden = self.get(id)?.hidden;
-        (hidden > 0).then(|| match self.direction {
-            Direction::Incoming => trn!(
-                "1 more caller not shown (tree limit {limit})",
-                "{n} more callers not shown (tree limit {limit})",
-                hidden,
-                limit = MAX_NODES
-            ),
-            Direction::Outgoing => trn!(
-                "1 more callee not shown (tree limit {limit})",
-                "{n} more callees not shown (tree limit {limit})",
-                hidden,
-                limit = MAX_NODES
-            ),
-        })
+        (hidden > 0).then(|| crate::graph::tree::more(hidden))
     }
 
     pub fn node_count(&self) -> usize {
@@ -248,6 +321,17 @@ impl CallTree {
         }
     }
 
+    /// Every row that has rows under it, open: "Expand all" asked only
+    /// about the rows not yet asked, and one the reader had folded stayed
+    /// folded.
+    pub fn open_all(&mut self) {
+        for n in &mut self.nodes {
+            if n.children.as_ref().is_some_and(|c| !c.is_empty()) {
+                n.expanded = true;
+            }
+        }
+    }
+
     /// Node ids in display order (depth-first; children only under expanded nodes).
     pub fn visible(&self) -> Vec<usize> {
         tree::visible(&self.nodes, &self.roots)
@@ -268,6 +352,7 @@ mod tests {
             line,
             character: 0,
             raw: json!({}),
+            site: None,
         }
     }
 
@@ -334,11 +419,8 @@ mod tests {
             11,
             "10 over the cap plus the root's slot"
         );
-        assert!(
-            t.hidden_note(root)
-                .unwrap()
-                .starts_with("11 more callers not shown")
-        );
+        // Said as every list cut short ends.
+        assert_eq!(t.hidden_note(root).as_deref(), Some("… and 11 more"));
         // The arena is full: a child fetched now keeps needing a fetch and
         // says how many callers exist.
         let child = kids[0];
@@ -354,6 +436,43 @@ mod tests {
         assert_eq!(t.node(child).hidden, 2);
         // An ordinary node shows no note.
         assert_eq!(t.hidden_note(kids[1]), None);
+    }
+
+    /// A tree traced again from the same function knows the rows that were
+    /// open in the one before it — by what each is, not by its id — and
+    /// "Expand all" has something to do only while a row on screen can
+    /// still be opened.
+    #[test]
+    fn a_tree_traced_again_knows_the_rows_that_were_open() {
+        let mut t = CallTree::new(1, Direction::Incoming, "rust", vec![item("root", 1)]);
+        let root = t.roots()[0];
+        assert!(!t.can_expand(), "nothing under the root to open");
+        let kids = t.set_children(root, vec![item("a", 2), item("b", 3)]);
+        assert!(t.can_expand(), "rows not asked about");
+        let under_a = t.set_children(kids[0], vec![item("c", 4)]);
+        t.set_children(kids[1], Vec::new());
+        t.set_children(under_a[0], Vec::new());
+        assert!(!t.can_expand(), "every row asked about, and open");
+        let open = t.open_rows();
+        assert_eq!(open.len(), 1, "the root is not a row: {open:?}");
+        // Folded: it can be opened, and is not among the open.
+        t.toggle(kids[0]);
+        assert!(t.can_expand());
+        assert!(t.open_rows().is_empty());
+        t.open_all();
+        assert!(!t.can_expand());
+
+        // Traced again, other ids: `a` was open, `b` and `c` were not.
+        let mut again = CallTree::new(2, Direction::Incoming, "rust", vec![item("root", 5)]);
+        again.reopen = open;
+        let root = again.roots()[0];
+        let kids = again.set_children(root, vec![item("b", 7), item("a", 6)]);
+        assert!(!again.was_open(kids[0]));
+        assert!(again.was_open(kids[1]));
+        let under_a = again.set_children(kids[1], vec![item("c", 8)]);
+        assert!(!again.was_open(under_a[0]));
+        // A tree of its own has no rows to open again.
+        assert!(!t.was_open(kids[1]));
     }
 
     /// Ids carried in messages can outlive the tree they came from (a new

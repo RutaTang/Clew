@@ -2517,8 +2517,9 @@ fn head_names_the_branch_or_the_detached_commit() {
 fn the_project_log_pages_through_its_commits() {
     use clew_protocol::RefKind;
     let dir = repo_dir("git-log");
-    let empty = project_log(&dir, false, None, None, None, 0, 10).unwrap();
+    let empty = project_log(&dir, false, None, None, None, None, 0, 10).unwrap();
     assert!(empty.commits.is_empty() && !empty.more, "no commit yet");
+    assert_eq!(empty.elsewhere, Some(false), "nothing for `all` to add");
 
     sh_git(&dir, &["checkout", "-q", "-b", "main"]);
     std::fs::create_dir_all(dir.join("proj/src")).unwrap();
@@ -2545,8 +2546,11 @@ fn the_project_log_pages_through_its_commits() {
     );
 
     let proj = dir.join("proj");
-    let page = project_log(&proj, false, None, None, None, 0, 10).unwrap();
+    let page = project_log(&proj, false, None, None, None, None, 0, 10).unwrap();
     let subjects: Vec<&str> = page.commits.iter().map(|c| c.subject.as_str()).collect();
+    // Every name there is points at a commit HEAD reaches — the branch
+    // merged, the tag behind it: every branch's log would hold no more.
+    assert_eq!(page.elsewhere, Some(false));
     // Under the project directory only: the commit to `other/` is not its.
     assert_eq!(subjects.len(), 4, "{subjects:?}");
     assert!(!subjects.contains(&"Outside the project"));
@@ -2577,9 +2581,11 @@ fn the_project_log_pages_through_its_commits() {
     }
 
     // A page at a time.
-    let first = project_log(&proj, false, None, None, None, 0, 2).unwrap();
-    let second = project_log(&proj, false, None, None, None, 2, 2).unwrap();
+    let first = project_log(&proj, false, None, None, None, None, 0, 2).unwrap();
+    let second = project_log(&proj, false, None, None, None, None, 2, 2).unwrap();
     assert!(first.more && !second.more);
+    // Said with a first page only.
+    assert_eq!((first.elsewhere, second.elsewhere), (Some(false), None));
     let paged: Vec<&str> = first
         .commits
         .iter()
@@ -2589,17 +2595,27 @@ fn the_project_log_pages_through_its_commits() {
     assert_eq!(paged, subjects);
 
     // Filtered: the message as plain text, any case — "(a+b)" is no regex.
-    let grep = project_log(&proj, false, None, None, Some("(A+B)"), 0, 10).unwrap();
+    let grep = project_log(&proj, false, None, None, Some("(A+B)"), None, 0, 10).unwrap();
     assert_eq!(grep.commits.len(), 1);
     assert_eq!(grep.commits[0].subject, "Side work (a+b)");
-    let author = project_log(&proj, false, None, Some("grace"), None, 0, 10).unwrap();
+    let author = project_log(&proj, false, None, Some("grace"), None, None, 0, 10).unwrap();
     assert_eq!(author.commits.len(), 1);
     assert_eq!(author.commits[0].author, "Grace");
     // Both: both must hold.
-    let both = project_log(&proj, false, None, Some("grace"), Some("parser"), 0, 10).unwrap();
+    let both = project_log(
+        &proj,
+        false,
+        None,
+        Some("grace"),
+        Some("parser"),
+        None,
+        0,
+        10,
+    )
+    .unwrap();
     assert!(both.commits.is_empty());
     // Under one file.
-    let side = project_log(&proj, false, Some("src/side.rs"), None, None, 0, 10).unwrap();
+    let side = project_log(&proj, false, Some("src/side.rs"), None, None, None, 0, 10).unwrap();
     assert_eq!(side.commits.len(), 1);
 
     // Every branch's: the tag's commit is outside the project, so the tag
@@ -2608,9 +2624,10 @@ fn the_project_log_pages_through_its_commits() {
     std::fs::write(dir.join("proj/src/later.rs"), "l\n").unwrap();
     commit_all(&dir, "Later work");
     sh_git(&dir, &["checkout", "-q", "main"]);
-    let head = project_log(&proj, false, None, None, None, 0, 10).unwrap();
+    let head = project_log(&proj, false, None, None, None, None, 0, 10).unwrap();
     assert!(head.commits.iter().all(|c| c.subject != "Later work"));
-    let all = project_log(&proj, true, None, None, None, 0, 10).unwrap();
+    assert_eq!(head.elsewhere, Some(true), "a branch ahead of HEAD");
+    let all = project_log(&proj, true, None, None, None, None, 0, 10).unwrap();
     let later = all
         .commits
         .iter()
@@ -2624,14 +2641,150 @@ fn the_project_log_pages_through_its_commits() {
     );
 
     // Refused: what would not be plain text.
-    assert!(project_log(&proj, false, None, Some("a\nb"), None, 0, 10).is_err());
-    assert!(project_log(&proj, false, None, None, Some(" "), 0, 10).is_err());
-    assert!(project_log(&proj, false, Some("../other"), None, None, 0, 10).is_err());
-    assert!(project_log(&proj, false, None, None, None, MAX_LOG_SKIP + 1, 10).is_err());
+    assert!(project_log(&proj, false, None, Some("a\nb"), None, None, 0, 10).is_err());
+    assert!(project_log(&proj, false, None, None, Some(" "), None, 0, 10).is_err());
+    assert!(project_log(&proj, false, Some("../other"), None, None, None, 0, 10).is_err());
+    assert!(project_log(&proj, false, None, None, None, None, MAX_LOG_SKIP + 1, 10).is_err());
     // An option-shaped filter is the value of `--grep=`, not an option.
-    let dashed = project_log(&proj, false, None, None, Some("--output=x"), 0, 10).unwrap();
+    let dashed = project_log(&proj, false, None, None, Some("--output=x"), None, 0, 10).unwrap();
+    assert!(dashed.commits.is_empty());
+    let dashed = project_log(&proj, false, None, None, None, Some("--output=x"), 0, 10).unwrap();
     assert!(dashed.commits.is_empty());
     assert!(!proj.join("x").exists());
+}
+
+/// A search looks for its words in a commit's message and in its author
+/// alike — git takes the two together as both — as plain text, any case:
+/// the newest first, a commit that holds them in both once, a page at a
+/// time. Beside an author or a message filter it is refused.
+#[test]
+fn the_project_log_finds_by_message_or_author() {
+    let dir = repo_dir("git-log-find");
+    sh_git(&dir, &["checkout", "-q", "-b", "main"]);
+    // Each a minute after the last, by both clocks: the order is the
+    // commits', whatever second the test runs in.
+    let commit = |n: usize, author: &str, msg: &str| {
+        std::fs::write(dir.join("a.txt"), format!("{n}\n")).unwrap();
+        let date = format!("2024-03-01T10:{n:02}:00Z");
+        let ok = plain_git()
+            .args(["-c", &format!("user.name={author}")])
+            .args(["commit", "-qam", msg])
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date)
+            .current_dir(&*dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .status()
+            .expect("git runs")
+            .success();
+        assert!(ok, "commit {msg:?} failed");
+    };
+    std::fs::write(dir.join("a.txt"), "0\n").unwrap();
+    sh_git(&dir, &["add", "-A"]);
+    commit(1, "t", "Start the tuner");
+    commit(2, "t", "Mend the grace notes");
+    commit(3, "Grace", "Add scales");
+    commit(4, "t", "Tune the fifths");
+    commit(5, "Grace", "A grace period for timers");
+    commit(6, "t", "Tidy up");
+
+    let subjects = |page: &clew_protocol::LogPage| -> Vec<String> {
+        page.commits.iter().map(|c| c.subject.clone()).collect()
+    };
+    let found = project_log(&dir, false, None, None, None, Some("GRACE"), 0, 10).unwrap();
+    assert_eq!(
+        subjects(&found),
+        [
+            "A grace period for timers",
+            "Add scales",
+            "Mend the grace notes"
+        ]
+    );
+    assert!(!found.more);
+    // What the message filter alone, and the author filter alone, find.
+    let said = project_log(&dir, false, None, None, Some("grace"), None, 0, 10).unwrap();
+    assert_eq!(said.commits.len(), 2);
+    let by = project_log(&dir, false, None, Some("grace"), None, None, 0, 10).unwrap();
+    assert_eq!(by.commits.len(), 2);
+
+    // A page at a time, none twice, none left out.
+    let first = project_log(&dir, false, None, None, None, Some("grace"), 0, 2).unwrap();
+    let second = project_log(&dir, false, None, None, None, Some("grace"), 2, 2).unwrap();
+    assert!(first.more && !second.more);
+    let paged: Vec<String> = subjects(&first)
+        .into_iter()
+        .chain(subjects(&second))
+        .collect();
+    assert_eq!(paged, subjects(&found));
+
+    // Nothing by that name; under a file that is not there; and refused
+    // beside the filters it stands in for.
+    let none = project_log(&dir, false, None, None, None, Some("zither"), 0, 10).unwrap();
+    assert!(none.commits.is_empty() && !none.more);
+    let of_file = project_log(&dir, false, Some("a.txt"), None, None, Some("grace"), 0, 10);
+    assert_eq!(of_file.unwrap().commits.len(), 3);
+    assert!(project_log(&dir, false, None, Some("t"), None, Some("grace"), 0, 10).is_err());
+    assert!(project_log(&dir, false, None, None, Some("x"), Some("grace"), 0, 10).is_err());
+    assert!(project_log(&dir, false, None, None, None, Some("a\nb"), 0, 10).is_err());
+    // The op the client sends answers the same.
+    let op = clew_protocol::GitOp::Log {
+        all: false,
+        rel: None,
+        author: None,
+        grep: None,
+        find: Some("grace".into()),
+        skip: 0,
+        limit: 10,
+    };
+    let clew_protocol::GitResult::Log(page) = run_op(&dir, op).unwrap() else {
+        panic!("not a log page");
+    };
+    assert_eq!(subjects(&page), subjects(&found));
+}
+
+/// What the repository's names point at, as one word: the same while
+/// nothing moves, another once a commit is made, a branch or a tag is made
+/// at a commit there already was, or another branch is checked out at the
+/// same commit — what moves no file, and what a client has to learn of.
+#[test]
+fn the_repositorys_tip_changes_when_a_name_moves() {
+    let dir = repo_dir("git-tip");
+    assert_eq!(repo_tip(&dir).unwrap(), None, "no commit, no name");
+    sh_git(&dir, &["checkout", "-q", "-b", "main"]);
+    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    commit_all(&dir, "Start");
+    let start = repo_tip(&dir).unwrap().expect("a commit");
+    assert_eq!(repo_tip(&dir).unwrap().as_deref(), Some(start.as_str()));
+    assert!(start.starts_with(&sh_git_out(&dir, &["rev-parse", "HEAD"])));
+
+    let mut seen = vec![start];
+    let mut moved = |what: &str| {
+        let tip = repo_tip(&dir).unwrap().expect("a tip");
+        assert!(!seen.contains(&tip), "{what}: the tip stayed {tip}");
+        seen.push(tip);
+    };
+    std::fs::write(dir.join("a.txt"), "b\n").unwrap();
+    commit_all(&dir, "Next");
+    moved("a commit");
+    sh_git(&dir, &["tag", "v1"]);
+    moved("a tag");
+    sh_git(&dir, &["branch", "side"]);
+    moved("a branch at the same commit");
+    sh_git(&dir, &["checkout", "-q", "side"]);
+    moved("another branch checked out at the same commit");
+    sh_git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD~1"]);
+    moved("a remote branch fetched");
+    sh_git(&dir, &["tag", "-d", "v1"]);
+    moved("a tag deleted");
+
+    // The op the client sends answers the same.
+    let clew_protocol::GitResult::Tip(word) = run_op(&dir, clew_protocol::GitOp::Tip).unwrap()
+    else {
+        panic!("not a tip");
+    };
+    assert_eq!(word, repo_tip(&dir).unwrap());
+    let plain = TempDir::new("git-tip-none");
+    assert!(repo_tip(plain.path()).is_err(), "not a repository");
 }
 
 /// One commit whole: its message, parents and the files it changed under
@@ -2726,7 +2879,7 @@ fn the_project_log_keeps_merges_and_children_first() {
     at(&["add", "-A"]);
     at(&["commit", "-qm", "c2"]);
 
-    let page = project_log(&dir, false, None, None, None, 0, 10).unwrap();
+    let page = project_log(&dir, false, None, None, None, None, 0, 10).unwrap();
     let subjects: Vec<&str> = page.commits.iter().map(|c| c.subject.as_str()).collect();
     assert_eq!(subjects.len(), 4, "{subjects:?}");
     assert!(subjects.contains(&"Merge feat"), "{subjects:?}");
@@ -2750,7 +2903,7 @@ fn the_project_log_keeps_merges_and_children_first() {
     // to its own commits, merges kept.
     sh_git(&dir, &["config", "log.follow", "true"]);
     let proj = dir.join("proj");
-    let page = project_log(&proj, false, None, None, None, 0, 10).unwrap();
+    let page = project_log(&proj, false, None, None, None, None, 0, 10).unwrap();
     let listed: Vec<&str> = page.commits.iter().map(|c| c.sha.as_str()).collect();
     let subjects: Vec<&str> = page.commits.iter().map(|c| c.subject.as_str()).collect();
     assert!(subjects.contains(&"Merge feat"), "{subjects:?}");
@@ -2775,7 +2928,7 @@ fn a_files_log_follows_its_renames() {
     commit_all(&dir, "Rename");
     std::fs::write(dir.join("new.txt"), "one\ntwo\nthree\nfour\n").unwrap();
     commit_all(&dir, "Grow");
-    let page = project_log(&dir, false, Some("new.txt"), None, None, 0, 10).unwrap();
+    let page = project_log(&dir, false, Some("new.txt"), None, None, None, 0, 10).unwrap();
     let subjects: Vec<&str> = page.commits.iter().map(|c| c.subject.as_str()).collect();
     assert_eq!(subjects, ["Grow", "Rename", "Start"]);
 }

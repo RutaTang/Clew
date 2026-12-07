@@ -6226,9 +6226,11 @@ fn a_superseded_refine_pass_is_stopped() {
     assert!(refined(&run_task(fourth)));
 }
 
-/// A call tree traced from code since changed is traced again from its own
-/// function, the way it reads — asked where the tree found it, of the
-/// server it was built with — not from wherever the caret is now.
+/// A call tree traced from code since changed is traced again by itself, a
+/// moment after the change: from its own function, the way it reads — asked
+/// where the tree found it, of the server it was built with — not from
+/// wherever the caret is now. A note said "Code changed since this was
+/// traced", with a Refresh to press.
 #[tokio::test]
 async fn a_stale_call_tree_is_traced_again_from_its_own_function() {
     let (mut app, root) = calls_project(
@@ -6244,14 +6246,15 @@ async fn a_stale_call_tree_is_traced_again_from_its_own_function() {
         .link
         .lsp
         .insert("rust".into(), LspSlot::Ready(rust));
-    let origin = lsp::client::CallItem {
+    let origin = |line: usize| lsp::client::CallItem {
         name: "origin".into(),
         detail: String::new(),
         kind: 12,
         path: root.join("src/lib.rs"),
-        line: 7,
+        line,
         character: 7,
         raw: serde_json::json!({}),
+        site: None,
     };
     app.call_token += 1;
     let token = app.call_token;
@@ -6261,11 +6264,12 @@ async fn a_stale_call_tree_is_traced_again_from_its_own_function() {
         token,
         direction: callgraph::Direction::Outgoing,
         lang: "rust",
-        items: vec![origin],
-        again: None,
+        items: vec![origin(7)],
+        again: false,
+        followed: false,
     }));
+    assert!(app.calls_shown(), "asked for, its view is shown");
     app.proj.call_graph.as_mut().unwrap().stale = true;
-    app.proj.call_graph.as_mut().unwrap().full = true;
     // Two lines written above it since: it is asked about where it is now.
     std::fs::write(
         root.join("src/lib.rs"),
@@ -6273,7 +6277,24 @@ async fn a_stale_call_tree_is_traced_again_from_its_own_function() {
     )
     .unwrap();
 
-    let refresh = app.update(Message::Calls(CallsMsg::Refresh));
+    // Noticed at the next update: a wait for the change to reach the
+    // language server, and nothing asked before its end.
+    let _ = app.update(Message::Noop);
+    let wait = app
+        .proj
+        .call_settle
+        .expect("a wait before it is traced again");
+    assert_eq!(server.prepared(9), 0);
+    // Another wait's end asks nothing.
+    let other = app.update(Message::Calls(CallsMsg::Settled {
+        stamp: app.stamp(),
+        token: wait + 100,
+    }));
+    assert!(run_task_async(other).await.is_empty());
+    let refresh = app.update(Message::Calls(CallsMsg::Settled {
+        stamp: app.stamp(),
+        token: wait,
+    }));
     let landed = run_task_async(refresh).await;
     assert_eq!(server.prepared(7), 0, "asked where it was");
     assert_eq!(
@@ -6287,52 +6308,89 @@ async fn a_stale_call_tree_is_traced_again_from_its_own_function() {
             [Message::Calls(CallsMsg::Prepared {
                 direction: callgraph::Direction::Outgoing,
                 lang: "rust",
-                again: Some(true),
+                again: true,
+                followed: true,
                 ..
             })]
         ),
         "{landed:?}"
     );
-    // Landed, the tree that replaces it is expanded in full as it was; a
-    // trace that finds nothing leaves it, said so.
+    // No answer in time: the tree stays, and is asked about again after
+    // another wait.
+    let token = app.proj.call_pending.expect("a trace awaited");
+    let status = app.status.clone();
+    let _ = app.update(Message::Calls(CallsMsg::NotTraced {
+        stamp: app.stamp(),
+        token,
+    }));
+    assert!(app.proj.call_graph.is_some());
+    assert_eq!(app.status, status, "an unasked trace said something");
+    let wait = app.proj.call_settle.expect("asked about again");
+    let again = app.update(Message::Calls(CallsMsg::Settled {
+        stamp: app.stamp(),
+        token: wait,
+    }));
+    drop(again);
+    // Answered: the tree is of the function where it is now, in the view
+    // and the direction it had.
     let token = app.proj.call_pending.expect("a trace awaited");
     let _ = app.update(Message::Calls(CallsMsg::Prepared {
         stamp: app.stamp(),
         token,
         direction: callgraph::Direction::Outgoing,
         lang: "rust",
-        items: Vec::new(),
-        again: Some(true),
+        items: vec![origin(9)],
+        again: true,
+        followed: true,
     }));
-    assert_eq!(app.status, "Could not trace origin again");
-    assert!(app.proj.call_graph.is_some());
-    app.proj.call_pending = Some(token);
+    let tree = app.proj.call_graph.as_ref().expect("the tree traced again");
+    assert_eq!(tree.root().unwrap().item.line, 9);
+    assert_eq!(tree.direction, callgraph::Direction::Outgoing);
+    assert_eq!(app.status, status, "an unasked trace said something");
+    // Changed again while a trace is awaited: no second one is begun over
+    // it, and the tree that comes is traced again in its turn.
+    app.proj.call_graph.as_mut().unwrap().stale = true;
+    let _ = app.update(Message::Noop);
+    let wait = app.proj.call_settle.expect("a wait");
+    let refresh = app.update(Message::Calls(CallsMsg::Settled {
+        stamp: app.stamp(),
+        token: wait,
+    }));
+    drop(refresh);
+    let token = app.proj.call_pending.expect("a trace awaited");
+    app.proj.call_graph.as_mut().unwrap().stale = true;
+    let _ = app.update(Message::Noop);
+    assert!(
+        app.proj.call_settle.is_none(),
+        "a second trace was begun over the one awaited"
+    );
     let _ = app.update(Message::Calls(CallsMsg::Prepared {
         stamp: app.stamp(),
         token,
         direction: callgraph::Direction::Outgoing,
         lang: "rust",
-        items: vec![lsp::client::CallItem {
-            name: "origin".into(),
-            detail: String::new(),
-            kind: 12,
-            path: root.join("src/lib.rs"),
-            line: 9,
-            character: 7,
-            raw: serde_json::json!({}),
-        }],
-        again: Some(true),
+        items: vec![origin(9)],
+        again: true,
+        followed: true,
     }));
-    assert!(app.proj.call_graph.as_ref().unwrap().full);
-    // Gone from the file: said so, and not asked about.
+    assert!(
+        app.proj.call_settle.is_some(),
+        "the change made while it was traced was dropped"
+    );
+    // Gone from the file: nothing to be the tree of, nothing asked, and
+    // nothing said — "origin is no longer in lib.rs" stood on the status
+    // bar over a tree of what was not there.
     std::fs::write(root.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
-    let refresh = app.update(Message::Calls(CallsMsg::Refresh));
+    app.proj.call_graph.as_mut().unwrap().stale = true;
+    let _ = app.update(Message::Noop);
+    let wait = app.proj.call_settle.expect("a wait");
+    let refresh = app.update(Message::Calls(CallsMsg::Settled {
+        stamp: app.stamp(),
+        token: wait,
+    }));
     assert!(run_task_async(refresh).await.is_empty());
-    assert_eq!(app.status, "origin is no longer in lib.rs");
-    // With no tree, there is nothing to trace again.
-    app.proj.call_graph = None;
-    let refresh = app.update(Message::Calls(CallsMsg::Refresh));
-    assert!(run_task_async(refresh).await.is_empty());
+    assert!(app.proj.call_graph.is_none());
+    assert_eq!(app.status, status);
 }
 
 /// Children fetched from a replaced call tree must not graft onto the new one
@@ -6349,6 +6407,7 @@ fn stale_call_children_do_not_graft_onto_new_tree() {
         line: 1,
         character: 0,
         raw: serde_json::json!({}),
+        site: None,
     };
     // Install a tree the way the runtime does: a prepared request minted the
     // pending token, then the result installs the tree carrying it.
@@ -6361,7 +6420,8 @@ fn stale_call_children_do_not_graft_onto_new_tree() {
         direction: callgraph::Direction::Incoming,
         lang: "rust",
         items: vec![item("root")],
-        again: None,
+        again: false,
+        followed: false,
     }));
     assert_eq!(app.proj.call_graph.as_ref().unwrap().token, old_token);
 
@@ -10672,6 +10732,245 @@ fn a_picked_folder_that_is_not_there_is_not_opened() {
     assert!(app.status.is_empty(), "{}", app.status);
 }
 
+/// The Calls view is of the function being read: the caret gone into
+/// another function — the reader's own move — asks for that one's tree once
+/// it has rested there. It showed the first function it was asked about
+/// wherever the caret went. Hidden, it asks nothing; a function the caret
+/// only passed through is not asked about; a press on one of the tree's
+/// rows keeps the tree, also while the reader reads on in the function it
+/// opened; the way the tree reads is kept for the next function's; and a
+/// tree the reader asked for of a name stays while the caret stays in the
+/// function it was asked from.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_call_hierarchy_follows_the_caret_into_another_function() {
+    let (mut app, root) = calls_project(
+        "calls-follow",
+        &[(
+            "src/lib.rs",
+            "pub fn first() {\n    second();\n}\n\npub fn second() {\n    third();\n}\n\npub fn third() {\n    let _ = 1;\n}\n",
+        )],
+        false,
+    );
+    let lib = root.join("src/lib.rs");
+    open_synchronously(&mut app, "src/lib.rs", None);
+    dismiss_overlays(&mut app);
+    let (client, server) = stub_lsp_server(&root, StubAnswers::Nothing).await;
+    app.proj
+        .link
+        .lsp
+        .insert("rust".into(), LspSlot::Ready(client));
+    // The caret put at a line, and the app told of it.
+    let caret = |app: &mut App, line: usize, col: usize| {
+        app.proj.panes[0].as_mut().unwrap().caret = Some((line, col));
+        let _ = app.update(Message::Noop);
+    };
+    let reading = |app: &App| match app.caret_function().map(|f| f.id) {
+        Some(explain::Node::Function { name, .. }) => name,
+        other => panic!("the caret is in no function: {other:?}"),
+    };
+    // The wait for the caret to rest, over.
+    let rested = |app: &mut App| {
+        let token = app.proj.call_due.expect("a wait for the caret to rest");
+        app.update(Message::Calls(CallsMsg::Rested {
+            stamp: app.stamp(),
+            token,
+        }))
+    };
+    // The trace awaited, answered with the tree of `name`.
+    let answer = |app: &mut App, name: &str, line: usize, followed: bool| {
+        let token = app.proj.call_pending.expect("a trace awaited");
+        let _ = app.update(Message::Calls(CallsMsg::Prepared {
+            stamp: app.stamp(),
+            token,
+            direction: app.call_dir,
+            lang: "rust",
+            items: vec![lsp::client::CallItem {
+                name: name.into(),
+                detail: String::new(),
+                kind: 12,
+                path: lib.clone(),
+                line,
+                character: 7,
+                raw: serde_json::json!({}),
+                site: None,
+            }],
+            again: false,
+            followed,
+        }));
+    };
+    let shown = |app: &App| app.proj.call_graph.as_ref().unwrap().root_name.clone();
+
+    // Hidden, the view asks nothing.
+    app.show_left_sidebar = true;
+    app.sidebar = SidebarTab::Files;
+    caret(&mut app, 1, 4);
+    assert_eq!(reading(&app), "first");
+    assert!(
+        app.proj.call_due.is_none(),
+        "a hidden view followed the caret"
+    );
+
+    // Shown: the function the caret is in is asked about, once it rested.
+    app.sidebar = SidebarTab::Calls;
+    let _ = app.update(Message::Noop);
+    assert_eq!(server.prepared(0), 0, "asked before the caret rested");
+    let asked = rested(&mut app);
+    let landed = run_task_async(asked).await;
+    assert_eq!(server.prepared(0), 1, "{}", app.status);
+    assert!(
+        matches!(
+            landed.as_slice(),
+            [Message::Calls(CallsMsg::Prepared {
+                direction: callgraph::Direction::Incoming,
+                again: false,
+                followed: true,
+                ..
+            })]
+        ),
+        "{landed:?}"
+    );
+    answer(&mut app, "first", 0, true);
+    assert_eq!(shown(&app), "first");
+
+    // Reading on inside it asks nothing.
+    caret(&mut app, 0, 2);
+    caret(&mut app, 2, 0);
+    assert!(
+        app.proj.call_due.is_none(),
+        "asked again inside its function"
+    );
+
+    // A function the caret only passes through is not asked about: its
+    // wait ends on nothing, and the one the caret rests in is asked.
+    caret(&mut app, 5, 4);
+    assert_eq!(reading(&app), "second");
+    let passed = app.proj.call_due.expect("a wait in second");
+    caret(&mut app, 9, 4);
+    let over = app.update(Message::Calls(CallsMsg::Rested {
+        stamp: app.stamp(),
+        token: passed,
+    }));
+    assert!(run_task_async(over).await.is_empty());
+    assert_eq!(
+        server.prepared(4),
+        0,
+        "asked about a function passed through"
+    );
+    let asked = rested(&mut app);
+    let _ = run_task_async(asked).await;
+    assert_eq!(server.prepared(8), 1);
+    answer(&mut app, "third", 8, true);
+    assert_eq!(shown(&app), "third");
+
+    // Into another and back before the wait ends: nothing to ask.
+    caret(&mut app, 1, 4);
+    caret(&mut app, 9, 4);
+    let back = rested(&mut app);
+    assert!(run_task_async(back).await.is_empty());
+    assert_eq!(server.prepared(0), 1);
+
+    // A press on one of the tree's rows goes there and the tree stays —
+    // also while the reader reads on in the function it opened.
+    let _ = app.update(Message::Calls(CallsMsg::Open {
+        abs: lib.clone(),
+        line: 5,
+    }));
+    assert_eq!(reading(&app), "second");
+    assert!(app.proj.call_due.is_none(), "the tree followed its own row");
+    caret(&mut app, 5, 6);
+    assert!(
+        app.proj.call_due.is_none(),
+        "the tree left as the reader read on where its row sent them"
+    );
+    assert_eq!(shown(&app), "third");
+
+    // Their own move into another function is followed again.
+    caret(&mut app, 1, 4);
+    let asked = rested(&mut app);
+    let _ = run_task_async(asked).await;
+    assert_eq!(server.prepared(0), 2);
+    answer(&mut app, "first", 0, true);
+
+    // The way the tree reads is the reader's choice, kept for the next
+    // function's: it went back to callers at every new tree.
+    let _ = app.update(Message::Calls(CallsMsg::Direction));
+    assert_eq!(app.call_dir, callgraph::Direction::Outgoing);
+    caret(&mut app, 5, 4);
+    let asked = rested(&mut app);
+    let landed = run_task_async(asked).await;
+    assert!(
+        matches!(
+            landed.as_slice(),
+            [Message::Calls(CallsMsg::Prepared {
+                direction: callgraph::Direction::Outgoing,
+                ..
+            })]
+        ),
+        "{landed:?}"
+    );
+    answer(&mut app, "second", 4, true);
+
+    // Asked for of a name — `third`, called in second — the tree stays
+    // while the caret stays in the function it was asked from, and the
+    // view follows again once it leaves.
+    let asked = app.update(Message::Calls(CallsMsg::Requested));
+    let _ = run_task_async(asked).await;
+    assert_eq!(server.prepared(5), 1);
+    answer(&mut app, "third", 8, false);
+    caret(&mut app, 5, 9);
+    caret(&mut app, 4, 0);
+    assert!(
+        app.proj.call_due.is_none(),
+        "a tree asked for left with the caret still in its function"
+    );
+    assert_eq!(shown(&app), "third");
+    caret(&mut app, 1, 4);
+    assert!(app.proj.call_due.is_some());
+}
+
+/// A `.tsx` file's function is asked of TypeScript's server, which reads
+/// it: looked up under "tsx", the view found none beside one. With no
+/// server the view says so — and asks by itself once one is ready.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_call_hierarchy_of_a_tsx_file_asks_typescripts_server() {
+    let (mut app, root) = calls_project(
+        "calls-tsx",
+        &[(
+            "src/app.tsx",
+            "export function App() {\n  return null;\n}\n",
+        )],
+        false,
+    );
+    open_synchronously(&mut app, "src/app.tsx", None);
+    dismiss_overlays(&mut app);
+    app.show_left_sidebar = true;
+    app.sidebar = SidebarTab::Calls;
+    app.proj.panes[0].as_mut().unwrap().caret = Some((1, 2));
+    let _ = app.update(Message::Noop);
+    let token = app.proj.call_due.expect("a wait for the caret to rest");
+    let asked = app.update(Message::Calls(CallsMsg::Rested {
+        stamp: app.stamp(),
+        token,
+    }));
+    assert!(run_task_async(asked).await.is_empty());
+    assert_eq!(app.proj.call_why, Some(callgraph::NoTree::NoServer));
+    assert!(
+        app.status.is_empty(),
+        "an unasked trace said: {}",
+        app.status
+    );
+
+    // TypeScript's server comes up: asked with nothing pressed.
+    let (client, server) = stub_lsp_server(&root, StubAnswers::Nothing).await;
+    app.proj
+        .link
+        .lsp
+        .insert("typescript".into(), LspSlot::Ready(client));
+    let ready = app.update(Message::Noop);
+    let _ = run_task_async(ready).await;
+    assert_eq!(server.prepared(0), 1, "{:?}", app.proj.call_why);
+}
+
 /// The margin's "Open the call hierarchy" asks about the function the margin
 /// shows, at its name where it is defined: it only switched the sidebar to
 /// Calls, which stayed empty — and the caret, inside the body, is on some
@@ -14176,9 +14475,11 @@ fn took_build_docs(rx: &mut tokio::sync::mpsc::Receiver<clew_protocol::ClientMes
 /// edit was served as current for the rest of the session: old signatures, and
 /// an "Open source" button carrying a line the edit had moved. The index now
 /// carries the change-registry revision it was built at, the same freshness key
-/// Stats and Project Calls compare.
+/// Stats and Project Calls compare — and, with a doc page of it on screen, is
+/// built again on the change itself, whatever the sidebar shows: the page
+/// stood as it was until the Docs tab came back.
 #[test]
-fn an_edit_made_off_the_docs_tab_rebuilds_the_index_when_the_tab_returns() {
+fn an_edit_under_an_open_doc_page_rebuilds_its_index_at_once() {
     let mut app = scanned_app("docs-stale-local");
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let abs = root.join("src/lib.rs");
@@ -14209,24 +14510,19 @@ fn an_edit_made_off_the_docs_tab_rebuilds_the_index_when_the_tab_returns() {
     std::fs::write(&abs, src).unwrap();
     let batch = rehashed(&app, vec![modified(&abs, 222, src)]);
 
+    // Asked for at once, by itself (and stamped with the revision it was
+    // asked at, as every build is).
     apply_rehash(&mut app, batch);
     assert!(
-        !app.docs_loading() && !took_build_docs(&mut rx),
-        "a hidden DOCS tab is not rebuilt on the change itself"
-    );
-    assert!(
-        !app.docs_fresh(),
-        "the index predates the edit, so it must not read as fresh"
+        app.docs_loading() && took_build_docs(&mut rx),
+        "the doc page on screen is of an index the edit aged"
     );
 
-    // Coming back to DOCS must rebuild rather than serve the pre-edit index.
+    // Coming back to DOCS meanwhile asks for no second build.
     let _ = app.update(Message::Window(WindowMsg::SidebarTabPicked(
         SidebarTab::Docs,
     )));
-    assert!(
-        app.docs_loading() && took_build_docs(&mut rx),
-        "re-entering DOCS after an edit must rebuild the index"
-    );
+    assert!(app.docs_loading() && !took_build_docs(&mut rx));
 
     // And the answer re-points the page the reader still has open: it was
     // flattened from the previous index, so its entries (and the line its
@@ -14438,13 +14734,13 @@ fn view_docs_that_finds_its_symbol_says_so() {
     assert_eq!(app.status, tr!("Docs for “{name}”", name = "origin"));
 }
 
-/// A build reads every file, so there is only ever one in flight: a manual
-/// refresh pressed during one is dropped — `ensure_docs` was single-flight, but
-/// the refresh went straight to `request_docs` and was not. The guard lives in
+/// A build reads every file, so there is only ever one in flight: a build
+/// asked for during one is dropped — `ensure_docs` was single-flight, but a
+/// refresh went straight to `request_docs` and was not. The guard lives in
 /// `request_docs`, where every caller gets it, and the one build's reply and
 /// stamp belong to the same request.
 #[test]
-fn a_manual_docs_refresh_cannot_open_a_second_build() {
+fn a_docs_build_asked_for_during_one_cannot_open_a_second() {
     let mut app = scanned_app("docs-refresh-single-flight");
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let mut rx = attach_server(&mut app);
@@ -14456,7 +14752,7 @@ fn a_manual_docs_refresh_cannot_open_a_second_build() {
     assert!(app.docs_fresh());
 
     // An edit ages the index; the automatic rebuild goes out and is still in
-    // flight when the reader presses Refresh.
+    // flight when the index is asked for again.
     app.proj.registry.set(root.join("src/lib.rs"), 222);
     app.ensure_docs();
     assert!(app.docs_loading() && took_build_docs(&mut rx));
@@ -14466,10 +14762,10 @@ fn a_manual_docs_refresh_cannot_open_a_second_build() {
         .pending_docs
         .expect("the in-flight request id");
 
-    let _ = app.update(Message::Docs(DocsMsg::Refresh));
+    app.request_docs();
     assert!(
         !took_build_docs(&mut rx),
-        "a refresh during a build must not put a second BuildDocs on the wire"
+        "a request during a build must not put a second BuildDocs on the wire"
     );
     assert_eq!(
         app.proj.link.pending_docs,
@@ -23660,6 +23956,7 @@ fn a_call_tree_expand_for_another_tree_or_a_stale_id_does_nothing() {
         line: 0,
         character: 0,
         raw: serde_json::json!({}),
+        site: None,
     };
     let mut tree = callgraph::CallTree::new(
         7,
@@ -24935,6 +25232,7 @@ fn stamped_samples(app: &App, stamp: &Stamp) -> Vec<Message> {
             result: Ok(clew_protocol::LogPage {
                 commits: Vec::new(),
                 more: false,
+                elsewhere: None,
             }),
         }),
         Message::History(HistoryMsg::DetailRead {
@@ -25161,13 +25459,26 @@ fn stamped_samples(app: &App, stamp: &Stamp) -> Vec<Message> {
             direction: callgraph::Direction::Incoming,
             lang: "rust",
             items: Vec::new(),
-            again: None,
+            again: false,
+            followed: false,
         }),
         Message::Calls(CallsMsg::Children {
             stamp: s(),
             token: app.call_token,
             id: 0,
             items: Vec::new(),
+        }),
+        Message::Calls(CallsMsg::Rested {
+            stamp: s(),
+            token: app.call_token,
+        }),
+        Message::Calls(CallsMsg::Settled {
+            stamp: s(),
+            token: app.call_token,
+        }),
+        Message::Calls(CallsMsg::NotTraced {
+            stamp: s(),
+            token: app.call_token,
         }),
         Message::Flow(FlowMsg::Found {
             stamp: s(),
@@ -25179,6 +25490,10 @@ fn stamped_samples(app: &App, stamp: &Stamp) -> Vec<Message> {
             stamp: s(),
             token: app.flow_token,
             lines: Vec::new(),
+        }),
+        Message::Flow(FlowMsg::Settled {
+            stamp: s(),
+            token: app.flow_token,
         }),
         Message::Flow(FlowMsg::Expanded {
             stamp: s(),
@@ -26055,7 +26370,7 @@ fn the_server_channel_is_never_handed_out_dead() {
     // pending, and callers take their no-transport path.
     let status = app.status.clone();
     assert_eq!(app.send_to_server(clew_protocol::Request::Stats), None);
-    let _ = app.update(Message::Docs(DocsMsg::Refresh));
+    app.request_docs();
     assert!(app.proj.link.pending_docs.is_none() && !app.docs_loading());
     assert_eq!(app.status, status);
 }
@@ -26129,7 +26444,7 @@ fn a_full_request_queue_refuses_with_an_error() {
     );
     // A feature's request made then is simply not made: nothing is recorded
     // as awaiting a reply that cannot come.
-    let _ = app.update(Message::Docs(DocsMsg::Refresh));
+    app.request_docs();
     assert!(app.proj.link.pending_docs.is_none());
     // Once the server reads again, requests flow.
     assert_eq!(rx.try_recv().unwrap().id, first.unwrap());
@@ -36694,6 +37009,216 @@ fn the_project_call_graph_reuses_the_indexs_call_sites() {
     assert!(!app.proj.calls_by_file.contains_key(&lib));
 }
 
+/// The Imports view is of the file being read: it follows the reader to the
+/// file they open themselves, and stays through the files its own rows
+/// open — built anew on each, the tree being read was gone at the first
+/// press. The rows opened stay open when the tree is made again, and a file
+/// that imports the one above it knows the line that does.
+#[test]
+fn the_imports_view_follows_the_file_and_stays_through_its_own_rows() {
+    let (mut app, root) = calls_project(
+        "imports-follow",
+        &[
+            ("src/lib.rs", "mod a;\nmod b;\nmod c;\nmod d;\n"),
+            ("src/a.rs", "use crate::b::B;\npub struct A(pub B);\n"),
+            (
+                "src/b.rs",
+                "// what b is\nuse crate::c::C;\nuse crate::d::D;\npub struct B(pub C, pub D);\n",
+            ),
+            ("src/c.rs", "pub struct C;\n"),
+            ("src/d.rs", "pub struct D;\n"),
+        ],
+        true,
+    );
+    let file = |rel: &str| root.join(rel);
+    let labels = |app: &App| {
+        let tree = app.proj.import_tree.as_ref().expect("an import tree");
+        tree.visible()
+            .into_iter()
+            .skip(1)
+            .map(|id| tree.node(id).label.clone())
+            .collect::<Vec<_>>()
+    };
+    // The first row of that name, from the top.
+    let row = |app: &App, label: &str| {
+        let tree = app.proj.import_tree.as_ref().unwrap();
+        tree.visible()
+            .into_iter()
+            .skip(1)
+            .find(|&id| tree.node(id).label == label)
+            .expect("a row of that name")
+    };
+    let rooted = |app: &App| app.proj.import_tree.as_ref().unwrap().root_path.clone();
+    let open_up = |app: &mut App, id: usize| {
+        let _ = app.update(Message::Graph(GraphMsg::ImportExpand {
+            token: app.proj.import_tree_token,
+            id,
+        }));
+    };
+    // A row pressed, as the view sends it, and its file read.
+    let press = |app: &mut App, abs: PathBuf| {
+        let _ = app.update(Message::Graph(GraphMsg::ImportOpen {
+            abs: abs.clone(),
+            line: None,
+        }));
+        land_active_load(app, abs, None);
+    };
+
+    open_synchronously(&mut app, "src/a.rs", None);
+    assert_eq!(rooted(&app), file("src/a.rs"));
+    assert_eq!(labels(&app), ["b.rs"]);
+    let b = row(&app, "b.rs");
+    open_up(&mut app, b);
+    assert_eq!(labels(&app), ["b.rs", "c.rs", "d.rs"]);
+
+    // Its rows pressed one after another: the tree stays, as it was.
+    let token = app.proj.import_tree_token;
+    press(&mut app, file("src/b.rs"));
+    press(&mut app, file("src/c.rs"));
+    assert_eq!(
+        rooted(&app),
+        file("src/a.rs"),
+        "the tree left for the file its own row opened"
+    );
+    assert_eq!(labels(&app), ["b.rs", "c.rs", "d.rs"]);
+    assert_eq!(app.proj.import_tree_token, token, "the tree was built anew");
+
+    // The reader's own move: the tree is of the file they went to.
+    open_synchronously(&mut app, "src/lib.rs", None);
+    assert_eq!(rooted(&app), file("src/lib.rs"));
+    assert_eq!(labels(&app), ["a.rs", "b.rs", "c.rs", "d.rs"]);
+
+    // Opened further, and made again as a change to the project's imports
+    // makes it: the rows open stay open.
+    let a = row(&app, "a.rs");
+    open_up(&mut app, a);
+    let b = row(&app, "b.rs");
+    open_up(&mut app, b);
+    let open = ["a.rs", "b.rs", "c.rs", "d.rs", "b.rs", "c.rs", "d.rs"];
+    assert_eq!(labels(&app), open);
+    let token = app.proj.import_tree_token;
+    app.refresh_import_tree();
+    assert_ne!(app.proj.import_tree_token, token);
+    assert_eq!(rooted(&app), file("src/lib.rs"));
+    assert_eq!(labels(&app), open, "a tree made again folded its rows");
+
+    // Read the other way round, it is of the same file; and a file that
+    // imports the one above it opens at the line that does.
+    let _ = app.update(Message::Graph(GraphMsg::ImportDirection));
+    assert_eq!(rooted(&app), file("src/lib.rs"));
+    assert!(labels(&app).is_empty(), "nothing imports the crate's root");
+    open_synchronously(&mut app, "src/d.rs", None);
+    assert_eq!(rooted(&app), file("src/d.rs"));
+    assert_eq!(labels(&app), ["b.rs", "lib.rs"]);
+    let tree = app.proj.import_tree.as_ref().unwrap();
+    assert_eq!(tree.node(row(&app, "b.rs")).line, 3);
+    assert_eq!(tree.node(row(&app, "lib.rs")).line, 4);
+}
+
+/// A page of what the project's files hold is read again when they change
+/// under it: Code Statistics and Weak Spots were read as their page was
+/// entered, and after that at the press of a Refresh on it — a page left
+/// open over a change stood as it was. Each is asked for once for a change:
+/// a run that fails is not run again and again.
+#[test]
+fn a_page_open_over_a_change_is_read_again_unasked() {
+    let mut app = scanned_app("pages-reread");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let abs = root.join("src/lib.rs");
+    // Seeded, so that the edits below read as changes to a file known.
+    app.proj.registry.set(abs.clone(), 111);
+    let settle = |m: &Message| {
+        matches!(
+            m,
+            Message::Watch(WatchMsg::FilesIndexed { .. })
+                | Message::Graph(GraphMsg::ImportGraphUpdated { .. })
+                | Message::Overview(OverviewMsg::StatsDone { .. })
+                | Message::Weak(crate::WeakMsg::Built { .. })
+        )
+    };
+    // A function written at the file's end, and the watcher's word of it.
+    let write_more = |app: &mut App, hash: incremental::Version| {
+        let src = format!(
+            "{}\npub fn more_{hash}() -> u32 {{\n    1\n}}\n",
+            std::fs::read_to_string(&abs).unwrap()
+        );
+        std::fs::write(&abs, &src).unwrap();
+        let batch = rehashed(app, vec![modified(&abs, hash, &src)]);
+        let changed = app.update(batch);
+        drive(app, changed, settle);
+    };
+    let code = |app: &App| {
+        let report = app.proj.stats.report.as_ref().expect("a report");
+        report.langs.iter().map(|l| l.code).sum::<usize>()
+    };
+
+    // Code Statistics, open.
+    let shown = app.update(Message::Overview(OverviewMsg::ShowStats));
+    drive(&mut app, shown, settle);
+    let before = code(&app);
+    assert_eq!(app.proj.stats.rev, app.proj.registry.revision());
+
+    // A function written under it is counted, with nothing pressed.
+    write_more(&mut app, 222);
+    assert_eq!(
+        app.proj.stats.rev,
+        app.proj.registry.revision(),
+        "the page stood as it was over the change"
+    );
+    assert!(!app.proj.stats.building);
+    assert!(code(&app) > before, "{} lines, as before", code(&app));
+
+    // A run that failed is not run again for the same change.
+    app.proj.stats.building = true;
+    let _ = app.update(Message::Overview(OverviewMsg::StatsDone {
+        stamp: app.stamp(),
+        rev: app.proj.registry.revision(),
+        report: Err("the server refused".into()),
+    }));
+    assert_ne!(app.proj.stats.rev, app.proj.registry.revision());
+    let _ = app.update(Message::Noop);
+    assert!(
+        !app.proj.stats.building,
+        "a failed run was started again unasked"
+    );
+
+    // Weak Spots, open over the next change: measured again.
+    let shown = app.update(Message::Weak(crate::WeakMsg::Show));
+    drive(&mut app, shown, settle);
+    assert!(app.proj.weak.spots.is_some());
+    write_more(&mut app, 333);
+    assert!(app.proj.weak.spots.is_some() && !app.proj.weak.building);
+    assert_eq!(
+        app.proj.weak.rev,
+        app.proj.registry.revision(),
+        "the page stood as it was over the change"
+    );
+
+    // And again when the files' history, which ranks them, is read anew —
+    // also while a pass is under way: that pass is of the history before,
+    // and the page is not left working for good over its answer.
+    let _ = app.on_churn_loaded(Ok(Vec::new()));
+    assert_ne!(app.proj.weak.rev, app.proj.registry.revision());
+    let again = app.update(Message::Noop);
+    assert!(
+        app.proj.weak.building,
+        "ranked by a history since read anew"
+    );
+    drive(&mut app, again, settle);
+    assert!(!app.proj.weak.building);
+    assert_eq!(app.proj.weak.rev, app.proj.registry.revision());
+
+    app.proj.churn = None;
+    let pass = app.measure_weak(true);
+    let _ = app.on_churn_loaded(Ok(Vec::new()));
+    drive(&mut app, pass, settle);
+    assert!(
+        !app.proj.weak.building,
+        "a pass overtaken by the history left the page working for good"
+    );
+    assert_eq!(app.proj.weak.rev, app.proj.registry.revision());
+}
+
 /// I8: the last index-based clicks carry what they point at — an import-tree
 /// row its tree's token, a trail row the visit it drew — so a click drawn
 /// from a tree since rebuilt, or naming a node id that now holds another
@@ -37321,14 +37846,29 @@ fn a_value_trace_follows_its_lines_when_the_file_changes() {
     let tree = app.proj.flow.as_ref().unwrap();
     assert!((0..3).all(|id| tree.node(id).changed));
 
-    // Trace again: the name is looked for where the trace began, in the
-    // file as a pane shows it now — found two lines down, so the trace is
-    // asked for there (and wants a language server).
+    // Traced again by itself, a moment after the change: the name is
+    // looked for where the trace began, in the file as a pane shows it now.
+    // Where it cannot be traced — no language server here — nothing is
+    // said, and the trace shown stays: a note said "A traced file changed",
+    // with "Trace again", which said "No Rust server is ready".
     std::fs::write(&lib, edited).unwrap();
     open_synchronously(&mut app, "src/lib.rs", None);
-    let _ = app.update(Message::Flow(FlowMsg::Retrace));
-    assert!(app.status.contains("server is ready"), "{}", app.status);
-    // Gone from the file (the pane reloaded as the watcher reloads it): said so.
+    let _ = app.update(Message::Noop);
+    let wait = app
+        .proj
+        .flow_settle
+        .expect("a wait before it is traced again");
+    assert!(!app.proj.flow.as_ref().unwrap().stale);
+    let status = app.status.clone();
+    let _ = app.update(Message::Flow(FlowMsg::Settled {
+        stamp: app.stamp(),
+        token: wait,
+    }));
+    assert_eq!(app.status, status, "an unasked trace said something");
+    assert!(app.proj.flow_pending.is_none() && app.proj.flow_settle.is_none());
+    assert_eq!(app.proj.flow.as_ref().unwrap().token, token);
+    // Gone from the file (the pane reloaded as the watcher reloads it):
+    // nothing said either.
     let gone = "fn nothing() {}\n";
     if let Some(v) = app.proj.panes[app.proj.active].as_mut() {
         v.reload(
@@ -37336,8 +37876,47 @@ fn a_value_trace_follows_its_lines_when_the_file_changes() {
             crate::highlight::plain_lines(gone),
         );
     }
-    let _ = app.update(Message::Flow(FlowMsg::Retrace));
-    assert_eq!(app.status, "`total` is no longer in that file");
+    app.proj.flow.as_mut().unwrap().stale = true;
+    let _ = app.update(Message::Noop);
+    let wait = app.proj.flow_settle.expect("a wait");
+    let _ = app.update(Message::Flow(FlowMsg::Settled {
+        stamp: app.stamp(),
+        token: wait,
+    }));
+    assert_eq!(app.status, status);
+    assert_eq!(app.proj.flow.as_ref().unwrap().token, token);
+
+    // The trace made again takes the place of the one shown only once it
+    // is found: unanswered, or answered with nothing, the one shown stays.
+    let ask = |app: &mut App| {
+        app.flow_token += 1;
+        let next = app.flow_token;
+        app.proj.flow_pending = Some(next);
+        app.proj.flow_next = Some(crate::app::flow::FlowTree::new(
+            next,
+            "total".into(),
+            "rust",
+            (lib.clone(), 2),
+        ));
+        next
+    };
+    let next = ask(&mut app);
+    let _ = app.on_flow_found(next, "total".into(), Err("no answer".into()));
+    assert_eq!(app.proj.flow.as_ref().unwrap().token, token);
+    assert_eq!(app.status, status);
+    let next = ask(&mut app);
+    let _ = app.on_flow_found(next, "total".into(), Ok((Vec::new(), Vec::new())));
+    assert_eq!(app.proj.flow.as_ref().unwrap().token, token);
+    let next = ask(&mut app);
+    let _ = app.on_flow_found(
+        next,
+        "total".into(),
+        Ok((vec![target(2, 4)], vec![target(3, 9)])),
+    );
+    let tree = app.proj.flow.as_ref().unwrap();
+    assert_eq!((tree.token, tree.node_count()), (next, 2));
+    assert!(app.proj.flow_next.is_none());
+    assert_eq!(app.status, status, "an unasked trace said something");
 }
 
 /// The "Trace value" action traces the name under the caret — it
@@ -37399,7 +37978,8 @@ fn a_value_trace_starts_at_the_cursor_and_counts_what_it_cut() {
         .unwrap_or_default();
     assert!(note.contains("of 401 occurrences"), "{note}");
 
-    // Never read: no text to follow, so not "changed" and no stale banner.
+    // Never read: no text to follow, so not "changed" (the trace is made
+    // again all the same: its file changed).
     let token = start(&mut app);
     let _ = app.on_flow_found(
         token,
@@ -37419,10 +37999,8 @@ fn a_value_trace_starts_at_the_cursor_and_counts_what_it_cut() {
     );
     app.reanchor_flow(&lib, Some(&edited));
     let tree = app.proj.flow.as_ref().unwrap();
-    assert!(
-        !tree.node(1).changed && !tree.stale,
-        "an unread row is not changed"
-    );
+    assert!(!tree.node(1).changed, "an unread row is not changed");
+    assert!(tree.stale, "a traced file changed");
     assert_eq!(tree.node(1).line, 2, "it moves down with the line above it");
 }
 
@@ -46194,4 +46772,62 @@ fn a_remote_python_test_runs_on_its_host() {
     assert_eq!(asked.1, file.to_string_lossy());
     assert_eq!(asked.2, [node]);
     run.abort();
+}
+
+/// A project on this machine has its API index read as it opens: the API
+/// Docs view, the Glossary and the Type Graph are read from it, and it was
+/// asked for as the first of them opened — onto a wait, its mark drawn for
+/// the moment the build took. Asked for once its server is up, and until
+/// one has come; the view then opens onto it, with nothing more to ask.
+#[test]
+fn a_local_projects_api_index_is_read_ahead() {
+    let mut app = scanned_app("docs-ahead");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let mut rx = attach_server(&mut app);
+    assert!(!app.docs_loading(), "no server heard from, none asked");
+    let _ = app.on_server_ready();
+    assert!(took_build_docs(&mut rx), "asked for, no view open on it");
+    answer_docs(&mut app, &root, 3);
+    let _ = app.update(Message::Window(WindowMsg::SidebarTabPicked(
+        SidebarTab::Docs,
+    )));
+    assert!(
+        !took_build_docs(&mut rx) && !app.docs_loading(),
+        "the view opens onto the index it has"
+    );
+    assert!(!app.proj.docs.files.is_empty());
+    // Once: a server back up finds it read.
+    let _ = app.on_server_ready();
+    assert!(!took_build_docs(&mut rx));
+
+    // Not a project of more files than an index is read ahead for.
+    let mut app = scanned_app("docs-ahead-large");
+    let mut rx = attach_server(&mut app);
+    if let Some(project) = app.proj.project.as_mut() {
+        let one = project.files[0].clone();
+        project.files = Arc::new(vec![one; crate::app::docs::DOCS_AHEAD_FILES + 1]);
+    }
+    let _ = app.on_server_ready();
+    assert!(
+        !took_build_docs(&mut rx),
+        "asked for by the view that needs it"
+    );
+    let _ = app.update(Message::Window(WindowMsg::SidebarTabPicked(
+        SidebarTab::Docs,
+    )));
+    assert!(took_build_docs(&mut rx));
+}
+
+/// Nor a project on another host: its index crosses the link whole, and is
+/// asked for by the view that needs it.
+#[test]
+fn a_remote_projects_api_index_waits_for_a_view() {
+    let (mut app, _root, mut rx) = remote_app("docs-not-ahead");
+    let _ = app.on_server_ready();
+    assert!(!took_build_docs(&mut rx));
+    assert!(!app.docs_loading());
+    let _ = app.update(Message::Window(WindowMsg::SidebarTabPicked(
+        SidebarTab::Docs,
+    )));
+    assert!(took_build_docs(&mut rx));
 }

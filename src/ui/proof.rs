@@ -36,7 +36,7 @@ pub(crate) fn proof_panel(app: &App) -> Element<'_, Message> {
             .color(theme::dim())
             .wrapping(Wrapping::None)
             .into(),
-        None => super::meter::working(),
+        None => super::late::working("proof"),
     };
     // The panel's head above already says "Proof": here, which proof and
     // where in it.

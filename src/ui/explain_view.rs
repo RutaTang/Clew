@@ -679,12 +679,15 @@ pub(crate) fn call_flow_rows<'a>(
         // No node for this function yet: the mark of work under way, only
         // while the graph builds.
         if app.proj.project_calls.building {
-            out.push(section_header(tr!("Call flow")));
-            out.push(
-                container(super::meter::working())
-                    .padding([1.0, SECTION_INSET])
-                    .into(),
-            );
+            // Once the wait has lasted, as every view's is said.
+            out.push(super::late::late(
+                "call-flow",
+                section_header(tr!("Call flow")),
+            ));
+            out.push(super::late::late(
+                "call-flow",
+                container(super::meter::working()).padding([1.0, SECTION_INSET]),
+            ));
         }
         return out;
     };
@@ -783,17 +786,25 @@ pub(crate) fn call_flow_rows<'a>(
                 text(arrow)
                     .size(ts::SMALL)
                     .color(if is_live { live } else { theme::dim() });
-            let r = row![
+            // What is said of it under its name, in the name's own column:
+            // under the whole line, it began under the arrow, a step left
+            // of the name it was about.
+            // A place wrapped under its name stands as near it as the
+            // sentence under them does: with the line's own gap between
+            // its rows too, the place hung 6 under the name it was of.
+            let mut words = column![said.wrap().vertical_spacing(1)]
+                .spacing(1)
+                .width(Fill);
+            if !summary.is_empty() {
+                words = words.push(one_line_desc(&summary, 64));
+            }
+            let col = row![
                 container(arrow)
                     .height(Length::Fixed(name_line.0))
                     .align_y(iced::Center),
-                said.wrap(),
+                words,
             ]
             .spacing(6);
-            let mut col = column![r].spacing(1);
-            if !summary.is_empty() {
-                col = col.push(one_line_desc(&summary, 64));
-            }
             let msg = if to_call {
                 Message::Nav(NavMsg::JumpToCall {
                     caller_file: n.file.clone(),

@@ -1130,11 +1130,13 @@ fn a_sidebar_banner_appearing_keeps_the_trees_scroll() {
     }
 }
 
-/// A11 / E2-4, the Calls tab: its "code changed" banner sits in a slot that
-/// is always there too. Appearing while the reader is deep in a call tree
-/// (a watched file changed), it must not move the tree's scrollable.
+/// A11 / E2-4, the Calls tab: code the tree was traced from changing while
+/// the reader is deep in it does not move the tree's scrollable — and the
+/// view says nothing of it and has nothing to press for it: the tree is
+/// traced again by itself. A banner said "Code changed since this was
+/// traced", with a Refresh.
 #[test]
-fn the_call_trees_stale_banner_keeps_the_trees_scroll() {
+fn a_call_tree_whose_code_changed_keeps_its_scroll_and_says_nothing() {
     let mut app = reader_app();
     app.show_left_sidebar = true;
     app.sidebar = crate::SidebarTab::Calls;
@@ -1147,6 +1149,7 @@ fn the_call_trees_stale_banner_keeps_the_trees_scroll() {
         line: 1,
         character: 0,
         raw: serde_json::json!({}),
+        site: None,
     };
     let mut tree = crate::callgraph::CallTree::new(
         1,
@@ -1176,18 +1179,12 @@ fn the_call_trees_stale_banner_keeps_the_trees_scroll() {
     assert_eq!(
         offset,
         Some(deep),
-        "the stale banner reset the tree's scroll"
+        "the tree's scroll was reset as its code changed"
     );
-    // It says what changed, and refreshes by a press — no key to be told of.
     let mut tab = sim_elem(super::calls_tab(&app));
-    assert!(shows(&mut tab, "Code changed since this was traced"));
-    assert!(!shows(&mut tab, "press"));
-    let _ = tab.click("Refresh");
-    let sent: Vec<Message> = tab.into_messages().collect();
-    assert!(
-        matches!(sent.as_slice(), [Message::Calls(CallsMsg::Refresh)]),
-        "{sent:?}"
-    );
+    for word in ["Code changed since this was traced", "Refresh", "press"] {
+        assert!(!shows(&mut tab, word), "{word:?}");
+    }
 }
 
 /// A16 / E2-7: at the smallest window the app allows, the Settings modal
@@ -5471,11 +5468,12 @@ fn a_tree_view_heads_its_root_once_with_rows_like_the_files() {
         "the root said twice"
     );
     assert!(shows(&mut view(), "x.rs:1"), "where the root is");
+    // Its own message: the tree stays as the reader lands there.
     let sent = click(view(), "give_back");
     assert!(
         sent.iter().any(|m| matches!(
             m,
-            Message::Editor(EditorMsg::OpenAbs { abs, line: Some(1), .. })
+            Message::Calls(CallsMsg::Open { abs, line: 1 })
                 if abs.as_path() == std::path::Path::new("/p/x.rs")
         )),
         "{sent:?}"
@@ -5490,7 +5488,7 @@ fn a_tree_view_heads_its_root_once_with_rows_like_the_files() {
     );
     // A press on the band, right of the words, goes to the caller.
     let sent = click_right_of(view, "main", |m| {
-        matches!(m, Message::Editor(EditorMsg::OpenAbs { .. }))
+        matches!(m, Message::Calls(CallsMsg::Open { .. }))
     });
     assert!(!sent.is_empty(), "the band is not pressed past its words");
 
@@ -10363,6 +10361,7 @@ fn call_item(name: &str) -> crate::lsp::client::CallItem {
         line: 0,
         character: 0,
         raw: serde_json::json!({}),
+        site: None,
     }
 }
 
@@ -10470,14 +10469,16 @@ fn the_search_view_has_no_line_under_its_fields() {
     assert!(!said(&app, "lib.rs"), "over what an older search found");
 }
 
-/// A function with no callers (or callees) says so under its name: the
-/// panel showed the name and nothing else, as if it were still loading.
+/// A function with no callers (or callees) says so under its head, as
+/// every empty view does — its icon over a title, in the view's middle:
+/// the panel showed the name and nothing else, as if it were still
+/// loading, and then "No callers found" in small print under it.
 #[test]
 fn a_call_tree_with_nothing_under_its_root_says_so() {
     let mut app = reader_app();
     for (direction, said) in [
-        (crate::callgraph::Direction::Incoming, "No callers found"),
-        (crate::callgraph::Direction::Outgoing, "No calls found"),
+        (crate::callgraph::Direction::Incoming, "No Callers"),
+        (crate::callgraph::Direction::Outgoing, "No Calls"),
     ] {
         let mut tree =
             crate::callgraph::CallTree::new(7, direction, "python", vec![call_item("root")]);
@@ -10493,10 +10494,26 @@ fn a_call_tree_with_nothing_under_its_root_says_so() {
         vec![call_item("root")],
     );
     app.proj.call_graph = Some(tree);
-    assert!(!shows(
-        &mut sim_elem(super::calls_tab(&app)),
-        "No callers found"
-    ));
+    assert!(!shows(&mut sim_elem(super::calls_tab(&app)), "No Callers"));
+
+    // A file with no imports, or that nothing imports, likewise: the
+    // Imports view stood empty under its switch.
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    for (dir, said) in [
+        (crate::imports::Dir::Imports, "No Imports"),
+        (crate::imports::Dir::Importers, "No Importers"),
+    ] {
+        app.proj.import_tree = Some(crate::imports::ImportTree::new(
+            &crate::imports::ImportGraph::default(),
+            &root,
+            root.join("src/lib.rs"),
+            dir,
+        ));
+        assert!(
+            shows(&mut sim_elem(super::imports_tab(&app)), said),
+            "{said}"
+        );
+    }
 }
 
 /// I1 / E1-11: a call-tree arrow names its tree (token) as well as the node,
@@ -10516,11 +10533,29 @@ fn the_call_tree_names_its_tree_and_shows_what_the_cap_hid() {
     // The arena holds MAX_NODES: the root plus 799 callers, 6 held back.
     tree.set_children(0, many);
     app.proj.call_graph = Some(tree);
-    let mut sim = sim_elem(super::calls_tab(&app));
+    // Said as every list cut short ends, after the rows it follows: "6
+    // more callers not shown (tree limit 800)" stood in orange over them.
+    // (Drawn tall enough for its last row to be on screen.)
+    crate::app::tests::isolated_data_dir();
+    let mut sim = iced_test::Simulator::with_size(
+        Default::default(),
+        Size::new(320.0, 30_000.0),
+        super::calls_tab(&app),
+    );
     assert!(
-        shows(&mut sim, "6 more callers not shown (tree limit 800)"),
+        shows(&mut sim, "… and 6 more"),
         "the cap's note is not under its node"
     );
+    // Where the rows it follows have their names: it stood 4 past them.
+    let note = text_at(&mut sim, |t| t.contains("… and 6 more"), 0).expect("the note");
+    let name = text_at(&mut sim, |t| t == "caller_0", 0).expect("a caller");
+    assert!(
+        (note.x - name.x).abs() < 0.5,
+        "the note begins at {}, the names at {}",
+        note.x,
+        name.x
+    );
+    assert!(text_at(&mut sim, |t| t.contains("tree limit"), 0).is_none());
     drop(sim);
     // The root heads the tree; its first caller's arrow opens that caller.
     let sent = click_left_of(
@@ -11228,6 +11263,341 @@ fn an_unchecked_summary_is_marked_where_it_is_shown() {
     assert!(shows(&mut sim, &marked), "the search results");
 }
 
+/// The file banner's sentence is cut to the room the banner has, with an
+/// ellipsis: whole on one line whatever its room, it ran on over the
+/// banner's own × and out of the banner, across the margin beside the code.
+#[test]
+fn the_file_banners_sentence_ends_inside_the_banner() {
+    let mut app = reader_app();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let sentence = "This long sentence says of the file a good deal more than a banner \
+                    beside an open margin has the room to say on its one line";
+    app.explain_cache_mut().insert(
+        explain_file(&root, "src/lib.rs"),
+        crate::explain::Cached {
+            calls: Vec::new(),
+            summary: format!("{sentence}. More."),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    app.show_file_banner = true;
+    app.show_right_panel = true;
+    // The margin shows something else: the banner stays. A sidebar on the
+    // code's other side: what is left between them is narrower than the
+    // sentence.
+    app.margin_tab = crate::MarginTab::Calls;
+    app.show_left_sidebar = true;
+    let size = Size::new(1000.0, 700.0);
+    app.window_width = size.width;
+    app.window_height = size.height;
+    assert!(super::panes::right_panel_shown(&app), "no margin beside it");
+    let mut sim = sim_sized(&app, size);
+    use iced_test::selector::Candidate;
+    let (said, bounds) = sim
+        .find(|c: Candidate<'_>| match c {
+            Candidate::Text {
+                content, bounds, ..
+            } if content.starts_with("This long") => Some((content.to_string(), bounds)),
+            _ => None,
+        })
+        .expect("the banner's sentence");
+    assert!(
+        said.ends_with('…') && said.chars().count() < sentence.chars().count().min(96),
+        "{said:?}"
+    );
+    // Its line has room for all of what is drawn: nothing runs on past it.
+    let drawn = super::steady::width_of(&said, super::ts::BODY, crate::fonts::UI);
+    assert!(
+        drawn <= bounds.width + 0.5,
+        "{drawn} of words in {} of room: {said:?}",
+        bounds.width
+    );
+    // And its × is clear of it, inside the code's side of the sheet.
+    let hide = sim
+        .find(|c: Candidate<'_>| match c {
+            Candidate::Text { .. } => None,
+            other => {
+                let at = other.bounds();
+                ((at.width - super::chrome::REMOVE_SIDE).abs() < 0.5
+                    && (at.height - super::chrome::REMOVE_SIDE).abs() < 0.5
+                    && (at.y - bounds.y).abs() < 12.0
+                    && at.x > bounds.x)
+                    .then_some(at)
+            }
+        })
+        .expect("the banner's ×");
+    assert!(
+        bounds.x + drawn <= hide.x,
+        "the sentence ends at {}, its × begins at {}",
+        bounds.x + drawn,
+        hide.x
+    );
+}
+
+/// Probe: the rows that say something under a name — the margin's calls,
+/// a stopped run's stack, a doc page's entries — to `PAIRS_SHOT` (light
+/// with `PROBE_LIGHT`). Not a test of anything: a way to look at them.
+/// Without `PAIRS_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to PAIRS_SHOT"]
+fn probe_the_rows_with_a_line_under_their_name() {
+    let Some(shots) = std::env::var_os("PAIRS_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: PAIRS_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let size = Size::new(1100.0, 640.0);
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let mut app = reader_app();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let lib = root.join("src/lib.rs");
+    app.window_width = size.width;
+    app.window_height = size.height;
+
+    // The margin's calls: `line_1`, called by two and a test, calling two.
+    let node = |name: &str| crate::explain::Node::Function {
+        file: lib.clone(),
+        name: name.into(),
+        ordinal: 0,
+    };
+    let call = |name: &str, line: usize, callers: Vec<usize>, callees: Vec<usize>| {
+        clew_protocol::CallGraphNode {
+            name: name.into(),
+            kind: "function".into(),
+            file: "src/lib.rs".into(),
+            line,
+            callers,
+            callees,
+        }
+    };
+    app.proj.project_calls.graph = std::sync::Arc::new(
+        crate::projectcalls::ProjectCallGraph::from_wire(
+            clew_protocol::CallGraph {
+                nodes: vec![
+                    call("line_0", 1, vec![1], vec![]),
+                    call("line_1", 2, vec![2, 3], vec![0, 4]),
+                    call("line_2", 3, vec![], vec![1]),
+                    call(
+                        "line_3_with_a_name_longer_than_the_margin",
+                        4,
+                        vec![],
+                        vec![1],
+                    ),
+                    call("line_4", 5, vec![1], vec![]),
+                ],
+            },
+            |rel| root.join(rel),
+        )
+        .expect("a call graph"),
+    );
+    for name in [
+        "line_0",
+        "line_2",
+        "line_3_with_a_name_longer_than_the_margin",
+        "line_4",
+    ] {
+        app.explain_cache_mut().insert(
+            node(name),
+            crate::explain::Cached {
+                calls: Vec::new(),
+                summary: format!(
+                    "Sets the value of {name} and hands it on to whoever asked. More."
+                ),
+                prompt_hash: 1,
+                detail: None,
+                basis: None,
+            },
+        );
+    }
+    app.show_right_panel = true;
+    app.margin_tab = crate::MarginTab::Calls;
+    app.proj.explain.view = Some(node("line_1"));
+    shoot(&app, "01-margin-calls");
+    app.show_right_panel = false;
+
+    // A stopped run's stack.
+    let frame = |id: i64, name: &str, line: usize| crate::dap::StackFrame {
+        id,
+        name: name.into(),
+        path: Some(lib.clone()),
+        line,
+        column: 1,
+    };
+    app.debug.session = Some(crate::DebugSession {
+        client: None,
+        status: crate::DebugStatus::Stopped,
+        exit_code: None,
+        thread_id: None,
+        frames: vec![
+            frame(1, "line_3", 4),
+            frame(2, "line_2", 3),
+            frame(3, "line_1", 2),
+            crate::dap::StackFrame {
+                id: 4,
+                name: "std::rt::lang_start".into(),
+                path: None,
+                line: 0,
+                column: 0,
+            },
+        ],
+        scopes: Vec::new(),
+        watches: Vec::new(),
+        output: Vec::new(),
+        current: Some((lib.clone(), 3)),
+        program: root.join("app"),
+        args: Vec::new(),
+        cwd: root.clone(),
+        addr: None,
+        takes_input: false,
+    });
+    app.show_bottom = true;
+    shoot(&app, "02-debug-stack");
+    app.debug.session = None;
+    app.show_bottom = false;
+
+    // A doc page: a type, its members, one of them with nothing written.
+    let entry =
+        |name: &str, kind: &str, signature: &str, depth: usize, doc: &str| crate::DocEntryView {
+            name: name.into(),
+            kind: kind.into(),
+            signature: signature.into(),
+            line: 1,
+            depth,
+            doc_items: iced::widget::markdown::parse(doc).collect(),
+        };
+    app.proj.docs.page = Some(crate::DocPage {
+        rel: "src/lib.rs".into(),
+        entries: vec![
+            entry(
+                "NanoVectorDB",
+                "struct",
+                "pub struct NanoVectorDB",
+                0,
+                "A small vector store kept in one file, read whole and written whole.",
+            ),
+            entry(
+                "new",
+                "function",
+                "pub fn new(dim: usize, path: &str) -> Result<Self>",
+                1,
+                "Opens the store at `path`, or starts an empty one of `dim` dimensions.",
+            ),
+            entry("capacity", "field", "pub capacity: usize", 1, ""),
+            entry(
+                "upsert",
+                "function",
+                "pub fn upsert(&mut self, rows: Vec<Row>) -> Result<Report>",
+                1,
+                "Writes each row over the one of its id, or after the last.",
+            ),
+            entry(
+                "query",
+                "function",
+                "pub fn query(&self, q: &[f32]) -> Vec<Hit>",
+                1,
+                "",
+            ),
+        ],
+    });
+    shoot(&app, "03-docs-page");
+}
+
+/// Probe: the file banner over the code, beside an open margin and alone,
+/// to `BANNER_SHOT` (light with `PROBE_LIGHT`). Not a test of anything: a
+/// way to look at it. Without `BANNER_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to BANNER_SHOT"]
+fn probe_the_file_banner() {
+    let Some(shots) = std::env::var_os("BANNER_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: BANNER_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let size = Size::new(1000.0, 360.0);
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let mut app = reader_app();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    app.explain_cache_mut().insert(
+        explain_file(&root, "src/lib.rs"),
+        crate::explain::Cached {
+            calls: Vec::new(),
+            summary: "This integration test suite exercises the public NanoVectorDB API end to \
+                      end rather than unit-testing its parts one at a time. More."
+                .into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    app.window_width = size.width;
+    app.window_height = size.height;
+    app.show_file_banner = true;
+    app.show_right_panel = true;
+    app.margin_tab = crate::MarginTab::Calls;
+    app.show_left_sidebar = true;
+    shoot(&app, "01-sidebar-and-margin");
+    app.show_left_sidebar = false;
+    shoot(&app, "02-margin");
+    app.show_right_panel = false;
+    shoot(&app, "03-alone");
+    app.show_left_sidebar = true;
+    app.sidebar_width = 420.0;
+    app.show_right_panel = true;
+    shoot(&app, "04-narrowest");
+}
+
 /// A click on the file banner shows the file's explanation in the margin, from
 /// whichever of its pages the margin was on. Open on Calls (or History),
 /// the margin stayed there: the note was chosen to be shown on Notes, the
@@ -11339,6 +11709,16 @@ fn an_unchecked_summary_is_marked_in_the_outline_and_the_call_flow() {
     let rows = super::call_flow_rows(&app, &node("line_1"));
     let mut sim = sim_elem(iced::widget::Column::with_children(rows).into());
     assert!(shows(&mut sim, &marked), "CALLS");
+    // What is said of a row begins under its name: under the whole line,
+    // it began under the arrow, a step left of the name it was about.
+    let name = text_at(&mut sim, |t| t == "line_0", 0).expect("the callee");
+    let said = text_at(&mut sim, |t| t.contains("Kept from before"), 0).expect("its summary");
+    assert!(
+        (name.x - said.x).abs() < 0.5 && said.y > name.y,
+        "the name begins at {}, what is said of it at {}",
+        name.x,
+        said.x
+    );
 }
 
 /// A feature is called the same wherever it is named: a sidebar view and
@@ -13336,22 +13716,19 @@ fn the_flow_tab_lists_occurrences_under_their_roles() {
     assert!(shows(&mut sim_of(&app), "Trace Value"));
     app.proj.context_menu = None;
 
-    // A traced file changed and a line is gone: the row says so, and the
-    // tab offers to trace again.
+    // A traced file changed and a line is gone: the row says so. The tab
+    // offers nothing to press for it — the trace is made again by itself —
+    // where it said "A traced file changed", with "Trace again".
     {
         let tree = app.proj.flow.as_mut().unwrap();
         tree.stale = true;
         tree.node_mut(1).unwrap().changed = true;
     }
-    assert!(shows(&mut sim_elem(super::flow_tab(&app)), "changed"));
     let mut sim = sim_elem(super::flow_tab(&app));
-    let _ = sim.click("Trace again");
-    let sent: Vec<Message> = sent_by(sim).into_iter().collect();
-    assert!(
-        sent.iter()
-            .any(|m| matches!(m, Message::Flow(crate::FlowMsg::Retrace))),
-        "{sent:?}"
-    );
+    assert!(shows(&mut sim, "changed"));
+    for word in ["A traced file changed", "Trace again"] {
+        assert!(!shows(&mut sim, word), "{word:?}");
+    }
 }
 
 fn doc_file(rel: &str, items: &[(&str, bool)]) -> clew_protocol::DocFile {
@@ -14231,20 +14608,16 @@ fn the_glossary_page_lists_terms_by_kind() {
     }
     assert!(!app.proj.glossary.showing);
 
-    // With no terms the page says so and offers to look again: not to
-    // rebuild what was never built (L17).
+    // With no terms the page says so, and has nothing to press: the
+    // project is read again by itself when its files change.
     app.proj.docs.files.clear();
     app.proj.docs.generation += 1;
     app.explain_cache_mut().clear();
     let _ = app.update(Message::Glossary(GlossaryMsg::Open));
     assert!(on_page(&app, "No Terms Found"));
-    assert!(!on_page(&app, "Rebuild"));
-    let sent = click(sim_of(&app), "Scan again");
-    assert!(
-        sent.iter()
-            .any(|m| matches!(m, Message::Docs(DocsMsg::Refresh))),
-        "{sent:?}"
-    );
+    for word in ["Rebuild", "Scan again"] {
+        assert!(!on_page(&app, word), "{word:?}");
+    }
 }
 
 /// The Glossary page drawn over itself, on the one tree the app keeps
@@ -18734,13 +19107,13 @@ fn the_stats_page_keeps_its_columns_on_a_narrow_page() {
     );
 }
 
-/// Actions done again and again — refresh the statistics, expand every
-/// branch of a tree, close the diff — are icons named by their tooltips,
-/// not words; each does what its word did. (The semantic index has none,
-/// word or icon: it is kept up to date unasked.)
+/// Actions done again and again — expand every branch of a tree, close the
+/// diff — are icons named by their tooltips, not words; each does what its
+/// word did. (The statistics and the semantic index have none, word or
+/// icon: they are kept up to date unasked.)
 #[test]
 fn repeated_actions_are_icons_that_do_what_they_did() {
-    use crate::{CallsMsg, OverviewMsg};
+    use crate::CallsMsg;
     let mut app = reader_app();
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let words_gone = |sim: &mut Sim<'_>, words: &[&str]| {
@@ -18760,15 +19133,6 @@ fn repeated_actions_are_icons_that_do_what_they_did() {
         ..Default::default()
     });
     words_gone(&mut sim_elem(super::stats_home(&app)), &["Refresh"]);
-    let sent = click_right_of(
-        || sim_elem(super::stats_home(&app)),
-        "Code Statistics",
-        |m| matches!(m, Message::Overview(OverviewMsg::RefreshStats)),
-    );
-    assert!(
-        !sent.is_empty(),
-        "the statistics are refreshed from their icon"
-    );
 
     app.proj.embed_index = crate::embed::Index {
         model: "m".into(),
@@ -18793,20 +19157,42 @@ fn repeated_actions_are_icons_that_do_what_they_did() {
         line: 1,
         character: 0,
         raw: serde_json::json!({}),
+        site: None,
     };
-    app.proj.call_graph = Some(crate::callgraph::CallTree::new(
+    let mut tree = crate::callgraph::CallTree::new(
         1,
         crate::callgraph::Direction::Incoming,
         "rust",
-        vec![item],
-    ));
-    words_gone(&mut sim_elem(super::calls_tab(&app)), &["Expand all"]);
-    let sent = click_right_of(
-        || sim_elem(super::calls_tab(&app)),
-        "origin",
-        |m| matches!(m, Message::Calls(CallsMsg::ExpandAll)),
+        vec![item.clone()],
     );
-    assert!(!sent.is_empty(), "the tree is expanded from its icon");
+    let callers = tree.set_children(
+        0,
+        vec![crate::lsp::client::CallItem {
+            name: "caller".into(),
+            ..item
+        }],
+    );
+    app.proj.call_graph = Some(tree);
+    words_gone(&mut sim_elem(super::calls_tab(&app)), &["Expand all"]);
+    let expand = |app: &App| {
+        click_right_of(
+            || sim_elem(super::calls_tab(app)),
+            "origin",
+            |m| matches!(m, Message::Calls(CallsMsg::ExpandAll)),
+        )
+    };
+    assert!(
+        !expand(&app).is_empty(),
+        "the tree is expanded from its icon"
+    );
+    // With nothing left to open it stays, faded, and does nothing: pressed
+    // over a tree of leaves, it had looked broken.
+    app.proj
+        .call_graph
+        .as_mut()
+        .unwrap()
+        .set_children(callers[0], Vec::new());
+    assert!(expand(&app).is_empty(), "expand all over a tree of leaves");
 
     let abs = root.join("src/lib.rs");
     app.proj.diff = Some(crate::DiffState::new(abs, "src/lib.rs".into(), Vec::new()));
@@ -21771,28 +22157,30 @@ fn the_search_fields_words_end_in_an_ellipsis_when_cut() {
     );
 }
 
-/// L17: the Docs view with nothing in it offers to look again, not to
-/// rebuild what was never built.
+/// The Docs view with nothing in it says so, and has nothing to press:
+/// the project is read again by itself when its files change. A "Scan
+/// again" stood under it.
 #[test]
-fn an_empty_docs_view_offers_to_look_again() {
+fn an_empty_docs_view_says_so_with_nothing_to_press() {
     let mut app = reader_app();
     app.proj.docs.files.clear();
     app.proj.docs.generation = 0;
     assert!(!app.docs_loading(), "precondition");
+    let nothing_to_press = |sim: &mut Sim<'_>| {
+        for word in ["Rebuild", "Scan again"] {
+            assert!(!shows(sim, word), "{word:?}");
+        }
+    };
     {
         let mut sim = sim_elem(super::docs_stats::docs_tab(&app));
         assert!(shows(&mut sim, "No Documentation"));
-        assert!(!shows(&mut sim, "Rebuild"));
+        nothing_to_press(&mut sim);
     }
-    assert!(matches!(
-        click(sim_elem(super::docs_stats::docs_tab(&app)), "Scan again").as_slice(),
-        [Message::Docs(DocsMsg::Refresh)]
-    ));
     // A build that came back empty says so, not "No Documentation" again.
     app.proj.docs.generation = 1;
     let mut sim = sim_elem(super::docs_stats::docs_tab(&app));
     assert!(shows(&mut sim, "Nothing Documented"));
-    assert!(shows(&mut sim, "Scan again"));
+    nothing_to_press(&mut sim);
 }
 
 /// M10 (round 6): working without clew-server, the Docs view and the
@@ -22151,6 +22539,238 @@ fn each_init_in_the_outline_has_a_note_of_its_own() {
     };
     assert_eq!(toggled(0).as_deref(), Some("OutOfStock.__init__"));
     assert_eq!(toggled(1).as_deref(), Some("Inventory.__init__"));
+}
+
+/// An outline for the tests of its rows' lines: a function, a class with
+/// a method in it, and a function whose name no sidebar has room for, each
+/// explained in a sentence longer than its line.
+fn outline_of_long_rows() -> (App, &'static str) {
+    let mut app = reader_app();
+    let lib = app.proj.project.as_ref().unwrap().root.join("src/lib.rs");
+    let symbol = |name: &str, kind: &str, line: usize, end_line: usize| clew_protocol::Symbol {
+        name: name.into(),
+        kind: kind.into(),
+        line,
+        end_line,
+    };
+    let long = "test_real_embeddings_with_cache_and_a_name_no_sidebar_has_room_for";
+    app.proj.panes[0].as_mut().unwrap().symbols = vec![
+        symbol("test_large_dataset", "function", 1, 2),
+        symbol("Desk", "class", 4, 9),
+        symbol("lend", "method", 5, 8),
+        symbol(long, "function", 11, 12),
+    ];
+    for name in ["test_large_dataset", "Desk", "lend", long] {
+        // A type's is kept as a type's.
+        let node = match name {
+            "Desk" => crate::explain::Node::Type {
+                file: lib.clone(),
+                name: name.into(),
+                ordinal: 0,
+            },
+            _ => crate::explain::Node::Function {
+                file: lib.clone(),
+                name: name.into(),
+                ordinal: 0,
+            },
+        };
+        app.explain_cache_mut().insert(
+            node,
+            crate::explain::Cached {
+                calls: Vec::new(),
+                summary: format!(
+                    "This {name} checks that a sentence far longer than a sidebar is wide \
+                     is cut where its row ends. More."
+                ),
+                prompt_hash: 1,
+                detail: None,
+                basis: None,
+            },
+        );
+    }
+    app.show_inline_summaries = true;
+    (app, long)
+}
+
+/// Each function, method and type of an outline says what it is under its
+/// name (a class stood bare among its explained methods), beginning where
+/// the name does —
+/// it stood a few pixels further in, two left edges in one row — and both
+/// end inside the row's band, each cut with a whole ellipsis: a long name
+/// ran on to the sidebar's edge, and the sentence under it was cut to more
+/// than its line had, its ellipsis sliced to two dots.
+#[test]
+fn an_outline_rows_summary_begins_and_ends_with_its_name() {
+    let (app, long) = outline_of_long_rows();
+    crate::fonts::load();
+    let width = app.sidebar_width;
+    let mut sim = iced_test::Simulator::with_size(
+        Default::default(),
+        Size::new(width, 600.0),
+        super::outline_content(&app),
+    );
+    let ui = crate::fonts::UI;
+    // Where a row's words may end: its band's edge, less the room it keeps.
+    let end = width - super::sidebar::SIDE_PAD - 8.0;
+    let mut starts = Vec::new();
+    for (row, name) in ["test_large_dataset", "Desk", "lend", &long[..12]]
+        .iter()
+        .enumerate()
+    {
+        let title = text_at(&mut sim, |t| t.starts_with(name), 0).expect("the name");
+        let under = text_at(&mut sim, |t| t.starts_with("This "), row).expect("its summary");
+        assert!(
+            (title.x - under.x).abs() < 0.5,
+            "{name}: the name begins at {}, what is said under it at {}",
+            title.x,
+            under.x
+        );
+        assert!(under.y > title.y, "{name}: the summary is under the name");
+        starts.push(title.x);
+    }
+    // A sentence stands close under its name, and well clear of the next
+    // row's: as far from the one as from the other, it was nobody's.
+    let lend = text_at(&mut sim, |t| t == "lend", 0).expect("the method");
+    let said = text_at(&mut sim, |t| t.starts_with("This lend"), 0).expect("its summary");
+    let next = text_at(&mut sim, |t| t.starts_with(&long[..12]), 0).expect("the next name");
+    let (pair, apart) = (
+        said.y - (lend.y + lend.height),
+        next.y - (said.y + said.height),
+    );
+    assert!(
+        (0.0..=3.0).contains(&pair) && apart >= 3.0 * pair.max(1.0),
+        "a sentence {pair} under its name, the next name {apart} under it"
+    );
+    // The method stands in a step from the function, its summary with it:
+    // the outline's one step, where the first was two wider than the rest.
+    assert!(
+        (starts[2] - starts[0] - 12.0).abs() < 0.5
+            && starts[1] == starts[0]
+            && starts[3] == starts[0],
+        "{starts:?}"
+    );
+
+    // Each line as it is drawn: whole, or cut with an ellipsis, and no wider
+    // than what is left of the row from where it begins.
+    let drawn = |sim: &mut Sim<'_>, begins: &'static str, nth: usize| {
+        use iced_test::selector::Candidate;
+        let mut seen = 0usize;
+        sim.find(move |c: Candidate<'_>| match c {
+            Candidate::Text { content, .. } if content.starts_with(begins) => {
+                if seen == nth {
+                    Some(content.to_string())
+                } else {
+                    seen += 1;
+                    None
+                }
+            }
+            _ => None,
+        })
+        .expect("the line")
+    };
+    let name = drawn(&mut sim, "test_real", 0);
+    assert!(name.ends_with('…') && name.len() < long.len(), "{name:?}");
+    assert!(
+        starts[3] + super::steady::width_of(&name, super::ts::BASE, ui) <= end + 0.5,
+        "the name runs past its row: {name:?}"
+    );
+    for (row, start) in starts.iter().enumerate() {
+        let said = drawn(&mut sim, "This ", row);
+        assert!(said.ends_with('…'), "{said:?}");
+        assert!(
+            start + super::steady::width_of(&said, super::ts::CAPTION, ui) <= end + 0.5,
+            "row {row}: the summary runs past its row: {said:?}"
+        );
+    }
+}
+
+/// Probe: the Progress view's outline with what is said under its names, to
+/// `OUTLINE_SHOT` (light with `PROBE_LIGHT`). Not a test of anything: a way
+/// to look at it. Without `OUTLINE_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to OUTLINE_SHOT"]
+fn probe_the_progress_outline() {
+    let Some(shots) = std::env::var_os("OUTLINE_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: OUTLINE_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let size = Size::new(620.0, 420.0);
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let (mut app, long) = outline_of_long_rows();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Progress;
+    app.proj.progress_level = crate::ReadLevel::File;
+    // The project's list: two files' symbols, a name too long among them.
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    for (rel, names) in [
+        ("src/lib.rs", vec!["test_large_dataset", "lend", long]),
+        ("src/store/disk.rs", vec!["open", "flush"]),
+    ] {
+        let abs = root.join(rel);
+        app.proj.symbol_index_by_file.insert(
+            abs.clone(),
+            Arc::new(
+                names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| crate::index::SymbolEntry {
+                        owner: None,
+                        name: name.to_string(),
+                        kind: "function".into(),
+                        rel: rel.into(),
+                        abs: abs.clone(),
+                        line: i * 5 + 1,
+                        end_line: 0,
+                        is_test: false,
+                        entry: None,
+                    })
+                    .collect(),
+            ),
+        );
+        app.proj.symbol_index_rev += 1;
+    }
+    shoot(&app, "01-file");
+    // The row the reader is in, lit.
+    let lib = app.proj.project.as_ref().unwrap().root.join("src/lib.rs");
+    app.proj.explain.view = Some(crate::explain::Node::Function {
+        file: lib,
+        name: "test_large_dataset".into(),
+        ordinal: 0,
+    });
+    shoot(&app, "02-file-lit");
+    app.sidebar_width = 340.0;
+    shoot(&app, "03-file-wide");
+    app.sidebar_width = 254.0;
+    app.proj.progress_level = crate::ReadLevel::Project;
+    shoot(&app, "04-project");
 }
 
 /// A Rust file's outline heads each `impl` block's items with what the
@@ -24097,10 +24717,10 @@ fn a_commits_dot_is_on_its_subjects_line() {
 }
 
 /// The History view lists the project's commits, newest first: the name
-/// that points at one, its subject, its short id, who and when. Pressed, a
-/// commit opens to its message and files, each file read as the commit
-/// left it — not a deleted one, which it did not leave — and its whole id
-/// is there to copy.
+/// that points at one, its subject, who and when. Pressed, a commit opens
+/// to its message and files, each file read as the commit left it — not a
+/// deleted one, which it did not leave — and to its id, with what copies
+/// it whole beside it.
 #[test]
 fn the_history_view_lists_commits_and_opens_one_to_its_files() {
     use crate::HistoryMsg;
@@ -24114,7 +24734,11 @@ fn the_history_view_lists_commits_and_opens_one_to_its_files() {
         "the subject said twice"
     );
     assert!(shows(&mut view(), "main"));
-    assert!(shows(&mut view(), "bbbbbbb by Mira Chen, 3 days ago"));
+    // Who, and when: each whole, the id left to the commit opened.
+    assert!(shows(&mut view(), "Mira Chen"));
+    assert!(shows(&mut view(), "3 days ago"));
+    assert!(shows(&mut view(), "bbbbbbb"), "the opened one's id");
+    assert!(!shows(&mut view(), "aaaaaaa"), "a closed one's is not said");
     assert!(
         shows(&mut view(), "Not each line."),
         "the body of the opened one"
@@ -24144,7 +24768,7 @@ fn the_history_view_lists_commits_and_opens_one_to_its_files() {
             .any(|m| matches!(m, Message::History(HistoryMsg::OpenAt { .. }))),
         "a file the commit deleted is not there to read: {sent:?}"
     );
-    let sent = click(view(), "Copy id");
+    let sent = pressing(|| super::history::history_tab(&app), "Copy id");
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::History(HistoryMsg::CopyId(s)) if *s == new)),
@@ -24209,8 +24833,9 @@ fn a_filtered_history_draws_no_branches() {
             app.proj.git_log.commits[1].clone(),
         ],
         more: false,
+        elsewhere: None,
     };
-    app.proj.git_log.query = "tax".into();
+    let _ = app.update(Message::History(HistoryMsg::Query("tax".into())));
     let loaded = HistoryMsg::Loaded {
         stamp: app.stamp(),
         generation: app.proj.git_log.generation,
@@ -24222,7 +24847,7 @@ fn a_filtered_history_draws_no_branches() {
     assert_eq!(app.proj.git_log.commits[0].sha, new);
     assert!(g.iter().all(|r| r.dashed && r.col == 0), "{g:?}");
 
-    app.proj.git_log.query.clear();
+    let _ = app.update(Message::History(HistoryMsg::Query(String::new())));
     let loaded = HistoryMsg::Loaded {
         stamp: app.stamp(),
         generation: app.proj.git_log.generation,
@@ -24346,26 +24971,39 @@ fn the_usage_page_says_what_the_key_spent() {
     );
 }
 
-/// An empty call hierarchy, with the caret in a function, offers that
-/// function's: it only said to right-click one (round-6 L17).
+/// The Calls view with no tree says why in a title alone, under its own
+/// icon, and has nothing to press: it shows the function the caret is in
+/// by itself. "Show for total()" stood under it as a button, and while
+/// the tree was asked for it said "No Call Hierarchy".
 #[test]
-fn an_empty_call_hierarchy_offers_the_carets_function() {
+fn an_empty_call_hierarchy_says_why_with_nothing_to_press() {
+    use crate::callgraph::NoTree;
     let mut app = reader_app();
     app.proj.call_graph = None;
-    app.proj.explain.view = None;
-    assert!(!shows(
-        &mut sim_elem(super::panels::calls_tab(&app)),
-        "Show for total()"
-    ));
     app.proj.explain.view = Some(crate::explain::Node::Function {
         file: "src/lib.rs".into(),
         name: "total".into(),
         ordinal: 0,
     });
-    assert!(matches!(
-        click(sim_elem(super::panels::calls_tab(&app)), "Show for total()").as_slice(),
-        [Message::Calls(CallsMsg::OfFunction)]
-    ));
+    let said = |app: &App, words: &str| shows(&mut sim_elem(super::panels::calls_tab(app)), words);
+    assert!(said(&app, "No Call Hierarchy"));
+    assert!(!said(&app, "Show for total()"));
+    // Its language has no server here.
+    app.proj.call_why = Some(NoTree::NoServer);
+    assert!(said(&app, "No Language Server"));
+    assert!(!said(&app, "No Call Hierarchy"));
+    // The function the caret is in has none.
+    app.proj.call_why = Some(NoTree::Nothing);
+    assert!(said(&app, "No Call Hierarchy"));
+    // Asked for, or waiting for its server: the mark of work under way,
+    // and no words.
+    for waiting in [0, 1] {
+        app.proj.call_why = (waiting == 0).then_some(NoTree::Waiting);
+        app.proj.call_pending = (waiting == 1).then_some(3);
+        for words in ["No Call Hierarchy", "No Language Server"] {
+            assert!(!said(&app, words), "{words:?} while waiting");
+        }
+    }
 }
 
 /// A balance that could not be checked for what Settings puts right has
@@ -24689,7 +25327,7 @@ fn the_history_filter_is_read_once_it_settles() {
 #[test]
 fn a_failed_or_followed_history_page_is_shown_for_what_it_is() {
     let (mut app, ..) = history_app();
-    app.proj.git_log.path = Some("teashop/legacy.py".into());
+    app.proj.git_log.filter.path = Some("teashop/legacy.py".into());
     let failed = history_page(&app, Err("refused".into()));
     let _ = app.update(failed);
     assert!(app.proj.git_log.commits.is_empty() && app.proj.git_log.graph.is_empty());
@@ -24699,17 +25337,285 @@ fn a_failed_or_followed_history_page_is_shown_for_what_it_is() {
     let page = clew_protocol::LogPage {
         commits: app.proj.git_log.commits.clone(),
         more: false,
+        elsewhere: None,
     };
     let project = app.proj.project.as_mut().unwrap();
     project.files = std::sync::Arc::new(vec![crate::fs_scan::FileEntry {
         abs: project.root.join("teashop/pricing.py"),
         rel: "teashop/pricing.py".into(),
     }]);
-    app.proj.git_log.path = Some("teashop/pricing.py".into());
+    app.proj.git_log.filter.path = Some("teashop/pricing.py".into());
     let loaded = history_page(&app, Ok(page));
     let _ = app.update(loaded);
     assert_eq!(app.proj.git_log.commits.len(), 2, "{new} {old}");
     assert!(app.proj.git_log.graph.iter().all(|r| r.dashed));
+}
+
+/// The switch between this branch and every one is faded, and pressed does
+/// nothing, where every commit there is is on this branch: it moved, and
+/// the list under it stayed as it was. A page that says so while every
+/// branch's commits are asked for puts the switch back on this branch.
+#[test]
+fn the_branch_switch_is_off_with_nothing_to_switch_to() {
+    let (mut app, ..) = history_app();
+    let switches = |app: &App| pressing(|| super::history::history_tab(app), "All branches").len();
+    assert_eq!(switches(&app), 1, "not told: it switches");
+    app.proj.git_log.elsewhere = Some(true);
+    assert_eq!(switches(&app), 1);
+    app.proj.git_log.elsewhere = Some(false);
+    assert_eq!(switches(&app), 0, "nothing to switch to");
+    // In its place all the same: faded, not gone.
+    let mut sim = sim_elem(super::history::history_tab(&app));
+    assert!(shows(&mut sim, "This branch") && shows(&mut sim, "All branches"));
+    drop(sim);
+
+    app.proj.git_log.elsewhere = None;
+    app.proj.git_log.all = true;
+    let page = clew_protocol::LogPage {
+        commits: app.proj.git_log.commits.clone(),
+        more: false,
+        elsewhere: Some(false),
+    };
+    let loaded = history_page(&app, Ok(page));
+    let _ = app.update(loaded);
+    assert!(!app.proj.git_log.all, "every branch's are this branch's");
+    assert_eq!(app.proj.git_log.elsewhere, Some(false));
+
+    // No repository to hold a commit: nothing to switch to either. A read
+    // that failed some other way may yet be read the other way.
+    app.proj.git_log.elsewhere = None;
+    app.proj.git_log.commits.clear();
+    app.proj.git_log.graph.clear();
+    app.proj.git_log.error =
+        Some("fatal: not a git repository (or any of the parent directories): .git".into());
+    assert_eq!(switches(&app), 0, "no repository");
+    app.proj.git_log.error = Some("git log timed out after 20 seconds".into());
+    assert_eq!(switches(&app), 1, "a read that failed");
+}
+
+/// A folder made a repository while the view says it is none is read
+/// again at the first word read of it: "Not A Git Repository" stayed over a
+/// repository until its first commit.
+#[test]
+fn a_folder_made_a_repository_is_read_again() {
+    use crate::HistoryMsg;
+    let mut app = history_shown(reader_app());
+    app.proj.git_log.asked = true;
+    app.proj.git_log.error =
+        Some("fatal: not a git repository (or any of the parent directories): .git".into());
+    let read = app.proj.git_log.generation;
+    let first = Message::History(HistoryMsg::TipRead {
+        stamp: app.stamp(),
+        result: Ok(None),
+    });
+    let _ = app.update(first);
+    assert_eq!(app.proj.git_log.generation, read + 1, "read anew");
+    assert!(app.proj.git_log.error.is_none());
+}
+
+/// A commit's names give way to its subject in a narrow sidebar: a branch's
+/// long name and its "+1" were the whole line, the commit under them
+/// nameless. The count goes first, then the name's own letters; opened, the
+/// commit says every name whole.
+#[test]
+fn a_narrow_row_keeps_its_subject() {
+    use clew_protocol::{LogRef, RefKind};
+    let (mut app, ..) = history_app();
+    app.proj.git_log.open = None;
+    app.proj.git_log.commits[0].refs = vec![
+        LogRef {
+            kind: RefKind::Head,
+            name: "lazy-segments-compaction".into(),
+        },
+        LogRef {
+            kind: RefKind::Remote,
+            name: "origin/lazy-segments-compaction".into(),
+        },
+    ];
+    let said = |app: &App, what: fn(&str) -> bool| {
+        let mut sim = sim_elem(super::history::history_tab(app));
+        text_at(&mut sim, what, 0).is_some()
+    };
+    app.sidebar_width = 160.0;
+    assert!(
+        said(&app, |t| t.starts_with("Ta") && t != "Tax the total"),
+        "its subject, cut, at the narrowest"
+    );
+    assert!(
+        said(&app, |t| t.starts_with("la") && t.ends_with('…')),
+        "the name it has room for"
+    );
+    assert!(!said(&app, |t| t == "+1"), "no count over the subject");
+    // Opened, every name whole.
+    app.proj.git_log.open = Some(app.proj.git_log.commits[0].sha.clone());
+    assert!(said(&app, |t| t == "origin/lazy-segments-compaction"));
+    app.proj.git_log.open = None;
+
+    // With room: the name, the count of the rest, the subject whole.
+    app.sidebar_width = 420.0;
+    assert!(said(&app, |t| t == "+1") && said(&app, |t| t == "Tax the total"));
+}
+
+/// A commit's row says who made it and, at its end, when — whole at the
+/// sidebar's narrowest too: one line of id, name and time was cut at "1…",
+/// and no row said when.
+#[test]
+fn a_commits_row_says_when_whole() {
+    let (mut app, ..) = history_app();
+    for width in [160.0, 260.0, 420.0] {
+        app.sidebar_width = width;
+        let mut sim = sim_elem(super::history::history_tab(&app));
+        assert!(
+            text_at(&mut sim, |t| t == "3 days ago", 1).is_some(),
+            "each row's, at {width}"
+        );
+        if width >= 260.0 {
+            assert!(shows(&mut sim, "Mira Chen"), "who, at {width}");
+        }
+    }
+}
+
+/// The names a row counts in its "+2" are said, each whole, in the commit
+/// opened: they were said nowhere. A row that says each is not said again.
+#[test]
+fn the_names_a_row_counts_are_said_in_the_commit_opened() {
+    use clew_protocol::{LogRef, RefKind};
+    let (mut app, ..) = history_app();
+    app.sidebar_width = 260.0;
+    assert!(
+        text_at(
+            &mut sim_elem(super::history::history_tab(&app)),
+            |t| t == "main",
+            1
+        )
+        .is_none(),
+        "said whole in its row: not again under it"
+    );
+    // Its second too long for the row's half in any face the test is drawn
+    // in (the app's own are loaded by whichever test runs first).
+    let names = ["main", "origin/reading-order-by-date", "release/2026-12"];
+    app.proj.git_log.commits[0].refs = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| LogRef {
+            kind: if i == 0 {
+                RefKind::Head
+            } else {
+                RefKind::Remote
+            },
+            name: name.to_string(),
+        })
+        .collect();
+    let view = || sim_elem(super::history::history_tab(&app));
+    assert!(shows(&mut view(), "+2"), "counted in the row");
+    assert!(shows(&mut view(), "origin/reading-order-by-date"));
+    assert!(shows(&mut view(), "release/2026-12"));
+    assert!(
+        text_at(&mut view(), |t| t == "main", 1).is_some(),
+        "all of them, the one the row says too"
+    );
+    // Closed: the row's alone.
+    app.proj.git_log.open = None;
+    assert!(!shows(
+        &mut sim_elem(super::history::history_tab(&app)),
+        "release/2026-12"
+    ));
+}
+
+/// A commit found by its id is a commit's row as the list's are, its words
+/// where their subjects begin: it stood further in, with no dot.
+#[test]
+fn a_commit_found_by_its_id_lines_up_with_the_list() {
+    use clew_protocol::CommitDetail;
+    let (mut app, ..) = history_app();
+    let id = "c".repeat(40);
+    app.proj.git_log.by_id = Some((
+        id[..7].to_string(),
+        Ok(Some(CommitDetail {
+            sha: id.clone(),
+            parents: Vec::new(),
+            author: "Jo Park".into(),
+            time: 0,
+            message: "Weigh the tea\n\nBy the gram.".into(),
+            files: Vec::new(),
+            more_files: 0,
+        })),
+    ));
+    let mut sim = sim_elem(super::history::history_tab(&app));
+    let found = text_at(&mut sim, |t| t == "Weigh the tea", 0).expect("the commit found");
+    let listed = text_at(&mut sim, |t| t == "Start the shop", 0).expect("a commit listed");
+    assert!(
+        (found.x - listed.x).abs() < 0.5,
+        "found at {}, the list's at {}",
+        found.x,
+        listed.x
+    );
+}
+
+/// "History of this file" is the file in the search, and nothing else on
+/// the view says so: a chip under the switch said it a second time, with a
+/// × of its own. The whole project's history puts it away, and keeps words
+/// that are looked for.
+#[test]
+fn history_of_a_file_is_the_file_in_the_search() {
+    use crate::HistoryMsg;
+    let mut app = reader_app();
+    let rel = app.active_viewer().expect("a file open").rel.clone();
+    let _ = app.update(Message::History(HistoryMsg::Show {
+        path: Some(rel.clone()),
+    }));
+    assert_eq!(app.sidebar, crate::SidebarTab::History);
+    let h = &app.proj.git_log;
+    assert_eq!(
+        h.filter.path.as_deref(),
+        Some(rel.as_str()),
+        "{:?}",
+        h.query
+    );
+    assert!(!h.query.is_empty() && !h.filter.narrows(), "{:?}", h.query);
+    assert!(!shows(
+        &mut sim_elem(super::history::history_tab(&app)),
+        &format!("In {rel}")
+    ));
+    let _ = app.update(Message::History(HistoryMsg::Show { path: None }));
+    assert!(app.proj.git_log.query.is_empty());
+    assert_eq!(app.proj.git_log.filter.path, None);
+
+    let _ = app.update(Message::History(HistoryMsg::Query("tax".into())));
+    let _ = app.update(Message::History(HistoryMsg::Show { path: None }));
+    assert_eq!(app.proj.git_log.query, "tax", "words looked for stay");
+}
+
+/// The view on screen asks now and then whether its repository moved, and
+/// reads itself again when it did: a Refresh stood beside its field, for a
+/// commit or a fetch made in a terminal.
+#[test]
+fn the_history_view_reads_again_when_its_repository_moves() {
+    use crate::HistoryMsg;
+    let mut app = history_shown(reader_app());
+    app.proj.git_log.asked = true;
+    app.proj.repo_tip_stale = false;
+    app.proj.repo_tip_loading = false;
+    let _ = app.update(Message::History(HistoryMsg::Watch));
+    assert!(app.proj.repo_tip_loading, "asked again");
+    let tip = |app: &App, word: &str| {
+        Message::History(HistoryMsg::TipRead {
+            stamp: app.stamp(),
+            result: Ok(Some(word.into())),
+        })
+    };
+    let first = tip(&app, "aaaa 01");
+    let _ = app.update(first);
+    let read = app.proj.git_log.generation;
+    // As it was: nothing read again.
+    let same = tip(&app, "aaaa 01");
+    let _ = app.update(same);
+    assert_eq!(app.proj.git_log.generation, read);
+    // A branch moved, HEAD where it was: read again from the top.
+    let moved = tip(&app, "aaaa 02");
+    let _ = app.update(moved);
+    assert_eq!(app.proj.git_log.generation, read + 1);
+    assert!(app.proj.git_log.loading);
 }
 
 /// A changed file pressed while it is the one being read shows its Diff at
@@ -28794,4 +29700,851 @@ fn probe_the_reading_trail() {
     shoot(&app, "10-cleared");
     let _ = app.update(Message::Reading(ReadingMsg::HistoryRestore));
     shoot(&app, "11-brought-back");
+}
+
+/// The History view's states — the commits and their lanes, one opened, the
+/// branches' switch, a search and what it finds, the path it is narrowed
+/// to, each empty state, a narrow panel — each drawn to a PNG in
+/// `HISTORY_SHOT` (the window at `PROBE_SIZE`, light with `PROBE_LIGHT`).
+/// Not a test of anything: a way to look at them. Without `HISTORY_SHOT`,
+/// it passes.
+#[test]
+#[ignore = "needs HISTORY_SHOT"]
+fn probe_the_history_view() {
+    use clew_protocol::{CommitDetail, CommitFile, LogCommit, LogRef, RefKind};
+    let Some(shots) = std::env::var_os("HISTORY_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: HISTORY_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let size = std::env::var("PROBE_SIZE")
+        .ok()
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some(Size::new(w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or(Size::new(1200.0, 900.0));
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    let mut app = reader_app();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::History;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let sha = |n: usize| format!("{:07x}{}", n * 0x1f3_d5b7 + 0xa1_b2c3, "0".repeat(33));
+    let commit = |n: usize, parents: &[usize], author: &str, days: i64, subject: &str| LogCommit {
+        sha: sha(n),
+        parents: parents.iter().map(|p| sha(*p)).collect(),
+        author: author.into(),
+        time: now - days * 86_400,
+        subject: subject.into(),
+        refs: Vec::new(),
+    };
+    let named = |mut c: LogCommit, refs: &[(RefKind, &str)]| {
+        c.refs = refs
+            .iter()
+            .map(|(kind, name)| LogRef {
+                kind: *kind,
+                name: name.to_string(),
+            })
+            .collect();
+        c
+    };
+    // This branch: a line with two merged branches, as a small project's.
+    let mine = || {
+        vec![
+            named(
+                commit(20, &[19], "Amrit Krishnan", 400, "Update code_checks.yml"),
+                &[(RefKind::Head, "main"), (RefKind::Remote, "origin/main")],
+            ),
+            commit(19, &[18], "Amrit Krishnan", 400, "Update README.md"),
+            named(
+                commit(18, &[17], "Amrit Krishnan", 401, "Update Cargo.toml"),
+                &[(RefKind::Tag, "v0.2.0")],
+            ),
+            commit(
+                17,
+                &[15, 16],
+                "Amrit Krishnan",
+                402,
+                "Merge branch 'main' of github.com:VectorInstitute/nano-vectordb-rs",
+            ),
+            commit(
+                16,
+                &[13, 14],
+                "Amrit Krishnan",
+                430,
+                "Merge pull request #1 from VectorInstitute/dependabot/cargo/ring-0.17.13",
+            ),
+            commit(
+                14,
+                &[13],
+                "dependabot[bot]",
+                431,
+                "Bump ring from 0.17.8 to 0.17.13",
+            ),
+            commit(
+                15,
+                &[13],
+                "Amrit Krishnan",
+                440,
+                "Add implementation details, usage",
+            ),
+            commit(13, &[12], "Amrit Krishnan", 470, "Improve docs"),
+            commit(
+                12,
+                &[9, 11],
+                "Amrit Krishnan",
+                480,
+                "Merge pull request #20 from amrit110/improve_formatting",
+            ),
+            commit(
+                11,
+                &[10],
+                "Amrit Krishnan",
+                481,
+                "Make the output look nice",
+            ),
+            commit(10, &[9], "Amrit Krishnan", 481, "Add colored output format"),
+            commit(
+                9,
+                &[8],
+                "Amrit Krishnan",
+                490,
+                "Extend test for nan cases, improve intro.md",
+            ),
+            commit(8, &[7], "Amrit Krishnan", 500, "Update README.md"),
+            commit(7, &[6], "Amrit Krishnan", 501, "Use github action workflow"),
+            commit(6, &[5], "Amrit Krishnan", 502, "Try new workflow fix"),
+            commit(5, &[], "Amrit Krishnan", 520, "Start the store"),
+        ]
+    };
+    let show = |app: &mut App, commits: Vec<LogCommit>, sparse: bool, more: bool| {
+        let h = &mut app.proj.git_log;
+        h.asked = true;
+        h.loading = false;
+        h.error = None;
+        h.more = more;
+        h.graph = if sparse {
+            crate::app::history::sparse_rows(commits.len(), more)
+        } else {
+            crate::app::history::graph_rows(&commits)
+        };
+        h.commits = commits;
+    };
+    // What is typed in the search, read as the view reads it.
+    let search = |app: &mut App, query: &str| {
+        let files = app.proj.project.as_ref().unwrap().files.clone();
+        app.proj.git_log.filter = crate::app::history::log_filter(query, &files);
+        app.proj.git_log.query = query.to_string();
+    };
+    show(&mut app, mine(), false, false);
+    shoot(&app, "01-list");
+    // Every commit on this branch: nothing for the switch to switch to.
+    app.proj.git_log.elsewhere = Some(false);
+    shoot(&app, "01a-one-branch");
+    app.proj.git_log.elsewhere = Some(true);
+
+    // The uncommitted changes over them, closed and open.
+    app.proj.git_status = [
+        ("src/lib.rs".to_string(), 'M'),
+        ("src/bin/benchmark.rs".to_string(), 'M'),
+        ("docs/logo.png".to_string(), 'U'),
+        ("src/old_store.rs".to_string(), 'D'),
+    ]
+    .into_iter()
+    .collect();
+    shoot(&app, "02-changes");
+    app.proj.git_log.changes_open = true;
+    shoot(&app, "02a-changes-open");
+    app.proj.git_log.changes_open = false;
+
+    // A commit opened to its message and files.
+    let detail = |n: usize, message: &str, parents: &[usize]| CommitDetail {
+        sha: sha(n),
+        parents: parents.iter().map(|p| sha(*p)).collect(),
+        author: "Amrit Krishnan".into(),
+        time: now - 430 * 86_400,
+        message: message.into(),
+        files: vec![
+            CommitFile {
+                rel: "Cargo.lock".into(),
+                old: None,
+                status: 'M',
+                added: Some(14),
+                removed: Some(9),
+            },
+            CommitFile {
+                rel: "src/store/segments.rs".into(),
+                old: None,
+                status: 'A',
+                added: Some(120),
+                removed: Some(0),
+            },
+            CommitFile {
+                rel: "docs/assets/logo.png".into(),
+                old: None,
+                status: 'M',
+                added: None,
+                removed: None,
+            },
+            CommitFile {
+                rel: "src/old_store.rs".into(),
+                old: None,
+                status: 'D',
+                added: Some(0),
+                removed: Some(88),
+            },
+        ],
+        more_files: 0,
+    };
+    app.proj.git_log.open = Some(sha(16));
+    app.proj.git_log.details.insert(
+        sha(16),
+        Ok(Some(detail(
+            16,
+            "Merge pull request #1 from VectorInstitute/dependabot/cargo/ring-0.17.13\n\nBump ring from 0.17.8 to 0.17.13, which\nfixes an overflow in the QUIC header protection.\n\nSigned-off-by: dependabot[bot] <support@github.com>",
+            &[13, 14],
+        ))),
+    );
+    shoot(&app, "03-opened");
+    app.proj.git_log.open = Some(sha(19));
+    app.proj
+        .git_log
+        .details
+        .insert(sha(19), Ok(Some(detail(19, "Update README.md", &[18]))));
+    shoot(&app, "03a-opened-short");
+    app.proj.git_log.open = None;
+    app.proj.git_status.clear();
+
+    // Every branch: a branch ahead of this one, and one that left it.
+    let every = || {
+        let mut all = vec![
+            named(
+                commit(23, &[22], "Mira Chen", 2, "Read segments lazily"),
+                &[
+                    (RefKind::Branch, "lazy-segments"),
+                    (RefKind::Remote, "origin/lazy-segments"),
+                ],
+            ),
+            commit(22, &[20], "Mira Chen", 3, "Split the store into segments"),
+            named(
+                commit(21, &[19], "Jo Park", 30, "Try a flat index"),
+                &[(RefKind::Remote, "origin/flat-index")],
+            ),
+        ];
+        all.extend(mine());
+        all
+    };
+    app.proj.git_log.all = true;
+    show(&mut app, every(), false, false);
+    shoot(&app, "04-all-branches");
+    app.proj.git_log.all = false;
+    show(&mut app, mine(), false, false);
+
+    // A search: what it finds, apart; nothing found; a commit by its id.
+    search(&mut app, "update");
+    let found: Vec<LogCommit> = mine()
+        .into_iter()
+        .filter(|c| c.subject.starts_with("Update"))
+        .collect();
+    show(&mut app, found, true, false);
+    shoot(&app, "05-found");
+    search(&mut app, "dependabot");
+    let found: Vec<LogCommit> = mine()
+        .into_iter()
+        .filter(|c| c.author.starts_with("dependabot"))
+        .collect();
+    show(&mut app, found, true, false);
+    shoot(&app, "05a-found-by-author");
+    search(&mut app, "segments of the moon");
+    show(&mut app, Vec::new(), true, false);
+    shoot(&app, "06-none-found");
+    search(&mut app, &sha(14)[..7]);
+    app.proj.git_log.by_id = Some((
+        sha(14)[..7].to_string(),
+        Ok(Some(detail(14, "Bump ring from 0.17.8 to 0.17.13", &[13]))),
+    ));
+    shoot(&app, "06a-found-by-id");
+    app.proj.git_log.open = Some(sha(14));
+    shoot(&app, "06b-found-by-id-opened");
+    app.proj.git_log.open = None;
+    app.proj.git_log.by_id = None;
+
+    // One file's commits: the file, in the search; its uncommitted change
+    // over them.
+    app.proj.project.as_mut().unwrap().files = Arc::new(
+        ["src/lib.rs", "src/bin/benchmark.rs"]
+            .into_iter()
+            .map(|rel| crate::fs_scan::FileEntry {
+                abs: PathBuf::from("/nonexistent/clew-ui-test").join(rel),
+                rel: rel.to_string(),
+            })
+            .collect(),
+    );
+    search(&mut app, "lib.rs");
+    app.proj.git_status = [
+        ("src/lib.rs".to_string(), 'M'),
+        ("src/bin/benchmark.rs".to_string(), 'M'),
+    ]
+    .into_iter()
+    .collect();
+    show(
+        &mut app,
+        mine().into_iter().skip(6).take(5).collect(),
+        true,
+        false,
+    );
+    shoot(&app, "07-of-a-file");
+    search(
+        &mut app,
+        "./crates/nano-vectordb-core/src/store/segments/compaction.rs",
+    );
+    shoot(&app, "07a-of-a-long-path");
+    show(&mut app, Vec::new(), true, false);
+    shoot(&app, "07b-of-a-path-none");
+    app.proj.git_status.clear();
+    search(&mut app, "");
+
+    // The empty states.
+    app.proj.git_log.loading = true;
+    shoot(&app, "08-reading");
+    app.proj.git_log.loading = false;
+    // As a first page of a repository with no commit says it.
+    app.proj.git_log.elsewhere = Some(false);
+    shoot(&app, "08a-no-commits");
+    app.proj.git_log.elsewhere = None;
+    app.proj.git_log.error =
+        Some("fatal: not a git repository (or any of the parent directories): .git".into());
+    shoot(&app, "08b-not-a-repository");
+    app.proj.git_log.error = Some("git log timed out after 20 seconds".into());
+    shoot(&app, "08c-could-not-read");
+    app.proj.git_log.error = None;
+    app.proj.git_log.elsewhere = Some(true);
+
+    // More to come, a page on its way, and one that did not come.
+    show(&mut app, mine(), false, true);
+    app.proj.git_log.loading = true;
+    shoot(&app, "09-reading-more");
+    app.proj.git_log.loading = false;
+    app.proj.git_log.error = Some("git log timed out after 20 seconds".into());
+    shoot(&app, "09a-more-failed");
+    app.proj.git_log.error = None;
+    show(&mut app, mine(), false, false);
+
+    // Narrow and wide.
+    let was = app.sidebar_width;
+    app.sidebar_width = 180.0;
+    shoot(&app, "10-narrow");
+    app.proj.git_log.all = true;
+    show(&mut app, every(), false, false);
+    shoot(&app, "10a-narrow-all");
+    app.proj.git_log.all = false;
+    show(&mut app, mine(), false, false);
+    app.sidebar_width = 420.0;
+    shoot(&app, "11-wide");
+    app.proj.git_log.open = Some(sha(16));
+    shoot(&app, "11a-wide-opened");
+    app.proj.git_log.open = None;
+    app.sidebar_width = was;
+}
+
+/// Probe: the sidebar's views — the strip with its menu open, and with each
+/// of the menu's views on the strip's last button — to `VIEWS_SHOT`.
+#[test]
+#[ignore = "a probe: writes screenshots to VIEWS_SHOT"]
+fn probe_the_views_strip() {
+    let Some(shots) = std::env::var_os("VIEWS_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: VIEWS_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let size = Size::new(520.0, 420.0);
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let mut app = reader_app();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Files;
+    app.show_views_menu = true;
+    shoot(&app, "00-menu");
+    app.show_views_menu = false;
+    for (i, (_, tab)) in super::sidebar::SIDEBAR_TABS.iter().enumerate() {
+        app.sidebar = *tab;
+        shoot(&app, &format!("{:02}-view", i + 1));
+    }
+}
+
+/// Probe: the Call hierarchy and Imports views in each state, to
+/// `TREES_SHOT` (light with `PROBE_LIGHT`). Not a test of anything: a way to
+/// look at them. Without `TREES_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to TREES_SHOT"]
+fn probe_the_call_and_import_trees() {
+    let Some(shots) = std::env::var_os("TREES_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: TREES_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let size = Size::new(760.0, 560.0);
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let mut app = reader_app();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    app.show_left_sidebar = true;
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let item = |name: &str, file: &str, line: usize| crate::lsp::client::CallItem {
+        name: name.into(),
+        detail: String::new(),
+        kind: 12,
+        path: root.join(file),
+        line,
+        character: 0,
+        raw: serde_json::json!({}),
+        site: None,
+    };
+
+    // -- Call hierarchy ---------------------------------------------------
+    use crate::callgraph::{CallTree, Direction, NoTree};
+    app.sidebar = crate::SidebarTab::Calls;
+    shoot(&app, "c01-none");
+    app.proj.call_why = Some(NoTree::Waiting);
+    shoot(&app, "c02-waiting");
+    app.proj.call_why = Some(NoTree::NoServer);
+    shoot(&app, "c02-no-server");
+    app.proj.call_why = None;
+    // The caret in the function on line 150: its row is lit.
+    {
+        let v = app.proj.panes[0].as_mut().unwrap();
+        v.symbols = vec![clew_protocol::Symbol {
+            name: "line_149".into(),
+            kind: "function".into(),
+            line: 150,
+            end_line: 150,
+        }];
+        v.caret = Some((149, 4));
+    }
+
+    let mut tree = CallTree::new(
+        7,
+        Direction::Outgoing,
+        "rust",
+        vec![item("test_large_dataset", "tests/integration_tests.rs", 82)],
+    );
+    let kids = tree.set_children(
+        0,
+        vec![
+            item("new", "src/lib.rs", 115),
+            item("upsert", "src/lib.rs", 149),
+            item("query", "src/lib.rs", 187),
+        ],
+    );
+    tree.set_children(kids[0], Vec::new());
+    tree.set_children(kids[1], vec![item("normalize", "src/lib.rs", 346)]);
+    let deeper = tree.set_children(
+        kids[2],
+        vec![
+            item("normalize", "src/lib.rs", 346),
+            item("dot_product", "src/lib.rs", 322),
+            item("query", "src/lib.rs", 187),
+        ],
+    );
+    tree.set_loading(deeper[1]);
+    app.proj.call_graph = Some(tree.clone());
+    shoot(&app, "c03-calls");
+
+    let mut callers = CallTree::new(
+        8,
+        Direction::Incoming,
+        "rust",
+        vec![item("normalize", "src/lib.rs", 346)],
+    );
+    // A caller, with the line it makes the call on.
+    let from = |name: &str, file: &str, line: usize, site: usize| crate::lsp::client::CallItem {
+        site: Some((site, 8)),
+        ..item(name, file, line)
+    };
+    let kids = callers.set_children(
+        0,
+        vec![
+            from("upsert", "src/lib.rs", 149, 163),
+            from("query", "src/lib.rs", 187, 201),
+            from(
+                "a_very_long_function_name_that_does_not_fit_the_panel",
+                "src/some/deeply/nested/module_with_a_long_name.rs",
+                1203,
+                1250,
+            ),
+        ],
+    );
+    callers.set_children(
+        kids[0],
+        vec![
+            from("test_large_dataset", "tests/integration_tests.rs", 82, 97),
+            from("main", "src/bin/benchmark.rs", 12, 30),
+        ],
+    );
+    app.proj.call_graph = Some(callers.clone());
+    shoot(&app, "c04-called-by");
+
+    // Traced again after a change: the mark of work at its head.
+    app.proj.call_pending = Some(99);
+    shoot(&app, "c05-traced-again");
+    app.proj.call_pending = None;
+
+    for (direction, name) in [
+        (Direction::Incoming, "c06-no-callers"),
+        (Direction::Outgoing, "c06-no-calls"),
+    ] {
+        let mut none = CallTree::new(
+            9,
+            direction,
+            "rust",
+            vec![item("main", "src/bin/benchmark.rs", 12)],
+        );
+        none.set_children(0, Vec::new());
+        app.proj.call_graph = Some(none);
+        shoot(&app, name);
+    }
+
+    let mut loading = CallTree::new(
+        10,
+        Direction::Incoming,
+        "rust",
+        vec![item("normalize", "src/lib.rs", 346)],
+    );
+    loading.set_loading(0);
+    app.proj.call_graph = Some(loading);
+    shoot(&app, "c07-loading");
+
+    let mut capped = CallTree::new(
+        11,
+        Direction::Incoming,
+        "rust",
+        vec![item("log", "src/lib.rs", 3)],
+    );
+    capped.set_children(
+        0,
+        (0..crate::callgraph::MAX_NODES + 5)
+            .map(|i| item(&format!("caller_{i}"), "src/lib.rs", i))
+            .collect(),
+    );
+    app.proj.call_graph = Some(capped);
+    shoot(&app, "c08-capped");
+    app.proj.call_graph = Some(tree);
+
+    // -- Imports ----------------------------------------------------------
+    app.sidebar = crate::SidebarTab::Imports;
+    app.proj.import_tree = None;
+    shoot(&app, "i01-none");
+    let files: Vec<PathBuf> = ["src/lib.rs", "src/store.rs", "src/index.rs", "src/query.rs"]
+        .iter()
+        .map(|f| root.join(f))
+        .collect();
+    let import = |module: &str, line: usize| crate::imports::RawImport {
+        module: module.into(),
+        line,
+        is_mod_decl: false,
+    };
+    let mut raw = std::collections::HashMap::new();
+    raw.insert(
+        root.join("src/lib.rs"),
+        vec![
+            import("anyhow::Result", 1),
+            import("candle_core::Tensor", 2),
+            import("crate::store::Store", 3),
+            import("hf_hub::api::sync::Api", 4),
+            import("crate::index::Index", 5),
+            import("std::collections::HashMap", 6),
+            import("tokenizers::Tokenizer", 7),
+            // A module declared, its file not there: not found.
+            crate::imports::RawImport {
+                module: "nowhere".into(),
+                line: 8,
+                is_mod_decl: true,
+            },
+        ],
+    );
+    raw.insert(
+        root.join("src/store.rs"),
+        vec![
+            import("crate::index::Index", 1),
+            import("std::fs", 2),
+            import("serde::Serialize", 3),
+        ],
+    );
+    raw.insert(
+        root.join("src/index.rs"),
+        vec![
+            import("crate::store::Store", 1),
+            import("rayon::prelude", 2),
+        ],
+    );
+    raw.insert(
+        root.join("src/query.rs"),
+        vec![import("crate::Thing", 1), import("crate::store::Store", 2)],
+    );
+    let resolver = crate::imports::Resolver::with_meta(&root, &files, None, None);
+    app.proj.import_graph = Arc::new(crate::imports::ImportGraph::build(
+        raw,
+        &resolver,
+        crate::highlight::detect,
+    ));
+    app.import_dir = crate::imports::Dir::Imports;
+    app.refresh_import_tree();
+    shoot(&app, "i02-imports");
+    let _ = app.update(Message::Graph(GraphMsg::ImportExpandAll));
+    shoot(&app, "i03-imports-expanded");
+    let _ = app.update(Message::Graph(GraphMsg::ImportDirection));
+    shoot(&app, "i04-importers");
+    app.proj.import_cycles = vec![vec![root.join("src/store.rs"), root.join("src/index.rs")]];
+    let _ = app.update(Message::Graph(GraphMsg::ImportDirection));
+    shoot(&app, "i05-imports-in-a-cycle");
+    app.proj.import_cycles.clear();
+    // The tree of another file, a row of it the file being read: lit.
+    app.proj.import_tree = Some(crate::imports::ImportTree::new(
+        &app.proj.import_graph,
+        &root,
+        root.join("src/index.rs"),
+        crate::imports::Dir::Importers,
+    ));
+    shoot(&app, "i05-row-of-the-file-read");
+    // A file nothing imports, read the Importers way.
+    app.proj.import_tree = None;
+    app.proj.import_graph = Arc::new(crate::imports::ImportGraph::default());
+    app.import_dir = crate::imports::Dir::Importers;
+    app.refresh_import_tree();
+    shoot(&app, "i06-no-importers");
+    app.import_dir = crate::imports::Dir::Imports;
+    app.refresh_import_tree();
+    shoot(&app, "i07-no-imports");
+}
+
+/// What a view waits for is said only once the wait has lasted: read on
+/// demand, most of it is there in a moment, and its icon and its "Building
+/// Docs…" were drawn for that moment in the middle of every view opened for
+/// the first time. Its words are there to be found from the start; what a
+/// view has found, or lacks, is said at once.
+#[test]
+fn a_view_says_its_wait_only_once_it_has_lasted() {
+    use super::late::waits_in;
+    crate::fonts::load();
+    // The view's wait is held back, and names itself.
+    let waits = |elem: Element<'_, Message>, words: &str| {
+        assert!(waits_in(&elem) > 0, "{words:?} is drawn at once");
+        assert!(shows(&mut sim_elem(elem), words), "{words:?} is not said");
+    };
+    // What is no wait is not.
+    let says = |elem: Element<'_, Message>, words: &str| {
+        assert_eq!(waits_in(&elem), 0, "{words:?} is held back");
+        assert!(shows(&mut sim_elem(elem), words), "{words:?} is not said");
+    };
+
+    // The API docs, the Glossary and the Type Graph, read from one index.
+    let mut app = reader_app();
+    says(super::docs_tab(&app), "No Documentation");
+    says(super::glossary_home(&app), "No Terms");
+    app.proj.link.pending_docs = Some(7);
+    waits(super::docs_tab(&app), "Building Docs…");
+    waits(super::glossary_home(&app), "Building The Glossary…");
+    app.proj.overlay = Some(crate::Overlay::ProjectTypes);
+    waits(super::project_types_body(&app), "Building The API Index…");
+    waits(super::graph_map_view(&app), "Building The API Index…");
+    app.proj.link.pending_docs = None;
+    app.proj.docs.generation = 1;
+    says(super::docs_tab(&app), "Nothing Documented");
+    says(super::project_types_body(&app), "No Types Found");
+    app.proj.overlay = None;
+
+    // The statistics, counted as the page opens.
+    app.proj.stats.showing = true;
+    app.proj.stats.building = true;
+    waits(super::stats_home(&app), "Computing Code Statistics…");
+    app.proj.stats.building = false;
+    says(super::stats_home(&app), "No Code Here");
+    app.proj.stats.showing = false;
+
+    // The history, read as its view opens.
+    waits(super::history::history_tab(&app), "Reading The History…");
+    app.proj.git_log.asked = true;
+    says(super::history::history_tab(&app), "No Commits");
+
+    // A call hierarchy asked of its language server: its mark alone.
+    app.proj.call_graph = None;
+    app.proj.call_pending = Some(3);
+    assert_eq!(waits_in(&super::calls_tab(&app)), 1);
+    app.proj.call_pending = None;
+    says(super::calls_tab(&app), "No Call Hierarchy");
+
+    // A graph being laid out, every time one opens.
+    app.proj.overlay = Some(crate::Overlay::ProjectImports);
+    app.proj.indexing = true;
+    waits(super::project_imports_body(&app), "Indexing The Project…");
+    app.proj.indexing = false;
+    says(super::project_imports_body(&app), "No Imports Found");
+    app.proj.overlay = None;
+
+    // The weak spots, looked for as their page opens.
+    app.proj.weak.showing = true;
+    app.proj.weak.building = true;
+    waits(super::weakspots::weak_home(&app), "Looking For Weak Spots…");
+    app.proj.weak.showing = false;
+    app.proj.weak.building = false;
+
+    // An index not asked for yet, its server up and not yet heard from:
+    // it is asked the moment it is, and "No Documentation" was said of a
+    // project in that moment.
+    let mut app = reader_app();
+    let (tx, _far) = tokio::sync::mpsc::channel(8);
+    app.server = crate::app::server::ServerLink::connected(tx);
+    assert!(app.server.is_up() && !app.server.ready);
+    waits(super::docs_tab(&app), "Building Docs…");
+    waits(super::glossary_home(&app), "Building The Glossary…");
+    app.server.ready = true;
+    says(super::docs_tab(&app), "No Documentation");
+
+    // A project being read, in the window's middle and its file list.
+    let mut app = blank_app();
+    app.scanning = true;
+    waits(super::pane_area(&app), "Scanning Project…");
+    waits(super::files_tab(&app), "Scanning…");
+}
+
+/// The API docs view while its index is built, as it is first drawn and as
+/// it stands once the wait has lasted, to PNGs in `WAITS_SHOT`. Not a test
+/// of anything: a way to look at them. Without `WAITS_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to WAITS_SHOT"]
+fn probe_the_waits() {
+    let Some(shots) = std::env::var_os("WAITS_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: WAITS_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let size = Size::new(900.0, 520.0);
+    let shoot = |app: &App, name: &str, lasted: bool| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        if lasted {
+            // A first frame long enough ago for the wait to be said in
+            // the one the snapshot draws.
+            let before = std::time::Instant::now() - 2 * super::late::UNSAID;
+            let _ = sim.simulate([super::late::frame(before)]);
+        }
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let mut app = reader_app();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Docs;
+    app.proj.link.pending_docs = Some(7);
+    shoot(&app, "w01-docs-first-frame", false);
+    shoot(&app, "w02-docs-wait-lasted", true);
+    // The Calls view's mark, and a page's.
+    app.proj.link.pending_docs = None;
+    app.sidebar = crate::SidebarTab::Files;
+    app.proj.stats.showing = true;
+    app.proj.stats.building = true;
+    shoot(&app, "w03-stats-first-frame", false);
+    shoot(&app, "w04-stats-wait-lasted", true);
 }

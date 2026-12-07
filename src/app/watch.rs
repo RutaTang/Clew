@@ -556,6 +556,48 @@ impl App {
         Task::batch([saved, graph, calls])
     }
 
+    /// What a page shows of the project's files is read again when they
+    /// change under it: the API docs (their tab, a doc page, the Glossary,
+    /// the Type Graph), Code Statistics, Weak Spots. Each was read again as
+    /// its page was entered, and after that at the press of a Rebuild, a
+    /// Refresh or a Scan again on it: a page left open over a change stood
+    /// as it was until pressed. Run after every update; each is asked for
+    /// once for a revision of the files ([`Reread`]).
+    pub(crate) fn sync_read_pages(&mut self) -> Option<Task<Message>> {
+        self.proj.project.as_ref()?;
+        let rev = self.proj.registry.revision();
+        let docs_shown = (self.sidebar == SidebarTab::Docs && self.show_left_sidebar)
+            || self.proj.docs.page.is_some()
+            || self.proj.glossary.showing
+            || self.proj.overlay == Some(Overlay::ProjectTypes);
+        if docs_shown
+            && !self.docs_loading()
+            && self.proj.docs.rev != rev
+            && self.proj.reread.docs != Some(rev)
+        {
+            self.proj.reread.docs = Some(rev);
+            self.request_docs();
+        }
+        let mut tasks = Vec::new();
+        if self.proj.stats.showing
+            && !self.proj.stats.building
+            && self.proj.stats.rev != rev
+            && self.proj.reread.stats != Some(rev)
+        {
+            self.proj.reread.stats = Some(rev);
+            tasks.push(self.start_stats());
+        }
+        if self.proj.weak.showing
+            && !self.proj.weak.building
+            && self.proj.weak.rev != rev
+            && self.proj.reread.weak != Some(rev)
+        {
+            self.proj.reread.weak = Some(rev);
+            tasks.push(self.measure_weak(true));
+        }
+        (!tasks.is_empty()).then(|| Task::batch(tasks))
+    }
+
     /// The per-file symbol map changed: a new revision, and the flattened
     /// view is stale. It is re-flattened (every symbol of the project copied)
     /// only when something reads it — at once while the finder shows symbols,

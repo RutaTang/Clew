@@ -21,8 +21,12 @@ pub(crate) fn usage_page(app: &App) -> Element<'_, Message> {
             vec![form::item(
                 tr!("This month"),
                 None,
-                // In the cost's place, at its size: only fainter.
-                text(tr!("Loading…")).size(ts::BASE).color(theme::dim()),
+                // In the cost's place, at its size: only fainter — and
+                // only once the wait has lasted, read as it is in a moment.
+                super::late::late(
+                    "spent",
+                    text(tr!("Loading…")).size(ts::BASE).color(theme::dim()),
+                ),
             )],
         )),
         Some(entries) => {

@@ -578,7 +578,10 @@ fn sim_columns(sim: &Sim) -> Element<'_, Message> {
             )
             .style(theme::list_row(at == sim.at))
             .width(Fill)
-            .padding([1.0, super::panels::STACK_ROW_PAD_X])
+            .padding([
+                super::panels::STACK_ROW_PAD_Y,
+                super::panels::STACK_ROW_PAD_X,
+            ])
             .on_press(super::heard::said(&name, Message::Fake(FakeMsg::Goto(at))))
             .into(),
         );

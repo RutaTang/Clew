@@ -608,10 +608,14 @@ fn the_type_graph_asks_for_its_index_by_itself() {
     );
     assert_eq!(app.proj.docs.failed, None, "the old refusal is still said");
 
-    // With the graph closed, nothing is asked on its behalf.
-    let asked = app.proj.link.pending_docs.unwrap();
-    let _ = app.handle_server_reply(asked, Event::error(ErrorCode::Failed, "the disk is full"));
+    // With the graph closed, nothing is asked on its behalf: an index has
+    // come (until one has, the project's own is asked for whenever it may
+    // be had — `App::read_docs_ahead`) and gone stale since, which the
+    // graph, open, would ask about.
+    answer_docs(&mut app, &root, 3);
     let _ = app.update(Message::Graph(GraphMsg::CloseOverlay));
+    app.proj.docs.rev = crate::app::docs::DOCS_REV_STALE;
+    assert!(!app.docs_fresh());
     while rx.try_recv().is_ok() {}
     let _ = app.on_server_ready();
     assert!(!took_build_docs(&mut rx), "asked for with no graph open");

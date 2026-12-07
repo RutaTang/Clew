@@ -134,9 +134,15 @@ impl App {
         self.start_weak()
     }
 
-    /// Measure the project's files: read here, or from the host of a
-    /// remote project; then rank them with each file's churn.
+    /// Measure the project's files, as its page is opened.
     pub(crate) fn start_weak(&mut self) -> Task<Message> {
+        self.measure_weak(false)
+    }
+
+    /// Measure the project's files: read here, or from the host of a
+    /// remote project; then rank them with each file's churn. `unasked`:
+    /// again, under the page open over a change — nothing is said of it.
+    pub(crate) fn measure_weak(&mut self, unasked: bool) -> Task<Message> {
         if self.proj.weak.building {
             return Task::none();
         }
@@ -149,7 +155,9 @@ impl App {
         self.proj.weak.building = true;
         self.proj.weak.failed = None;
         self.proj.weak.rev = rev;
-        self.status = tr!("Looking for weak spots…").into();
+        if !unasked {
+            self.status = tr!("Looking for weak spots…").into();
+        }
         let churn: Vec<(String, u32)> = self
             .proj
             .churn
@@ -251,6 +259,10 @@ impl App {
         result: Result<Vec<Spot>, String>,
     ) -> Task<Message> {
         if rev != self.proj.weak.rev {
+            // Measured with a history read anew since (`on_churn_loaded`):
+            // not the answer, and the pass is over — left as under way, the
+            // page showed work that no pass would end.
+            self.proj.weak.building = false;
             return Task::none();
         }
         self.proj.weak.building = false;
@@ -295,7 +307,6 @@ impl App {
     pub(crate) fn update_weak(&mut self, message: WeakMsg) -> Task<Message> {
         match message {
             WeakMsg::Show => self.on_weak_show(),
-            WeakMsg::Refresh => self.start_weak(),
             WeakMsg::Built {
                 rev, files, result, ..
             } => self.on_weak_built(rev, files, result),

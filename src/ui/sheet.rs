@@ -404,9 +404,17 @@ fn file_tool<'a>(
     } else {
         tint
     };
-    let mut face = row![glyph::icon(glyph, mark, FILE_TOOL_GLYPH)]
-        .spacing(FILE_TOOL_SPACING)
-        .align_y(iced::Center);
+    // The sparkle in nine tenths of its box: its points reach the grid's
+    // edge, where the tools beside it keep to 20 of 24, and at their size
+    // it stood a quarter wider than they.
+    let drawn = if glyph == Glyph::Sparkle {
+        let side = 24.0 / 0.9;
+        let off = (24.0 - side) / 2.0;
+        glyph::icon_framed(glyph, mark, FILE_TOOL_GLYPH, [off, off, side])
+    } else {
+        glyph::icon(glyph, mark, FILE_TOOL_GLYPH)
+    };
+    let mut face = row![drawn].spacing(FILE_TOOL_SPACING).align_y(iced::Center);
     if !short {
         face = face.push(ts::set_in(
             text(label)

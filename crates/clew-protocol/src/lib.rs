@@ -186,7 +186,14 @@ pub use payload::*;
 /// v39: [`IndexSymbol::end_line`]: the line an indexed symbol ends on, so
 /// what it holds — a class's methods, a module's items — is known for a file
 /// that is not open, as [`Symbol::end_line`] says it for one that is.
-pub const PROTOCOL_VERSION: u32 = 39;
+///
+/// v40: the History view searches and keeps itself current. [`GitOp::Log`]
+/// looks for `find` in a commit's message or its author, in one search;
+/// [`LogPage::elsewhere`] says whether a branch holds commits HEAD does not
+/// — whether showing every branch would show anything more; [`GitOp::Tip`]
+/// reads what the repository's names point at as one word, which changes
+/// when a commit, a checkout or a fetch moves any of them.
+pub const PROTOCOL_VERSION: u32 = 40;
 
 /// A hash of this crate's source as a token stream — comments and whitespace
 /// removed — computed at build time (see `build.rs`). Carried in `Hello` /
@@ -552,16 +559,24 @@ pub enum GitOp {
     /// reaches (`all` false), or those of every branch, remote branch and
     /// tag; that touched `rel` (a file or a folder), or anything in the
     /// project; whose author holds `author` and whose message holds `grep`
-    /// (plain text, any case; both, when both are given). The first `skip`
-    /// are passed over, and at most `limit` come back.
+    /// (plain text, any case; both, when both are given) — or, in their
+    /// place, whose message or author holds `find`, the newest first by
+    /// when they were committed. The first `skip` are passed over, and at
+    /// most `limit` come back.
     Log {
         all: bool,
         rel: Option<Rel>,
         author: Option<String>,
         grep: Option<String>,
+        find: Option<String>,
         skip: usize,
         limit: usize,
     },
+    /// What the repository's names point at, as one word that changes when
+    /// any of them moves: HEAD's commit and the branch checked out, every
+    /// branch, remote branch and tag. What a client compares to know that
+    /// the history it read is no longer the history there is.
+    Tip,
     /// One commit whole ([`CommitDetail`]): its message, its parents, and the
     /// files it changed under the project — against its first parent — with
     /// the lines each gained and lost. `sha` may be any unambiguous prefix.

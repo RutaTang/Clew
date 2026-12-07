@@ -1533,6 +1533,16 @@ pub struct DocsState {
     pub failed: Option<String>,
 }
 
+/// The registry revision each page read from the project's files was last
+/// read again at, unasked: once for a revision, so a reading that cannot be
+/// had (no server, a pass that fails) is not asked for over and over.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Reread {
+    pub docs: Option<u64>,
+    pub stats: Option<u64>,
+    pub weak: Option<u64>,
+}
+
 /// The DOCS tab's view options. The window's, not the project's: they shape
 /// how any project's documentation is shown.
 #[derive(Default)]
@@ -1720,6 +1730,10 @@ pub struct App {
     pub panel_kind: PanelKind,
     /// Persisted Imports/Importers direction preference across focus changes.
     pub import_dir: imports::Dir,
+    /// The way the Call hierarchy reads, kept from one function to the
+    /// next: every new tree opened on "Called by", whichever the reader had
+    /// been reading.
+    pub call_dir: callgraph::Direction,
     /// Writes the reading trail off the UI thread, one write at a time (see
     /// `App::save_history`). Window-level: the trail of a project just left
     /// still reaches its disk.
@@ -2539,6 +2553,9 @@ pub struct ProjectSession {
     /// (`GraphMsg::ImportExpand`), so a click drawn from a replaced tree is
     /// recognized and dropped.
     pub import_tree_token: u64,
+    /// The reader as the Imports view last saw them, and where its rows
+    /// sent them (see [`crate::graph::tree::Follow`]).
+    pub import_follow: crate::graph::tree::Follow,
     /// Import cycles in the project, recomputed when the graph changes (cached so
     /// the sidebar banner doesn't re-run cycle detection every frame).
     pub import_cycles: Vec<Vec<PathBuf>>,
@@ -2704,13 +2721,13 @@ pub struct ProjectSession {
     pub diff_after_open: Option<PathBuf>,
     /// The History view: the project's commits (`crate::app::history`).
     pub git_log: crate::app::history::HistoryView,
-    /// The project's newest commit as last read: when it moves (a commit,
-    /// a checkout, a pull made elsewhere), what was read of the history —
-    /// the gutter's blame, the margin's History, the History view — is
-    /// read anew.
+    /// What the repository's names point at, as last read (`GitOp::Tip`):
+    /// when it changes (a commit, a checkout, a pull, a fetch, a branch
+    /// made elsewhere), what was read of the history — the gutter's blame,
+    /// the margin's History, the History view — is read anew.
     pub repo_tip: Option<String>,
     /// Whether it may have moved since: a new project, the window back in
-    /// front, a file changed.
+    /// front, a file changed, the History view shown or on screen a while.
     pub repo_tip_stale: bool,
     /// A read of it on its way.
     pub repo_tip_loading: bool,
@@ -2902,10 +2919,39 @@ pub struct ProjectSession {
     pub call_graph: Option<callgraph::CallTree>,
     /// The token of the `CallsMsg::Prepared` currently awaited, if any.
     pub call_pending: Option<u64>,
+    /// The reader as the Calls view last saw them, and where its rows sent
+    /// them (see [`crate::graph::tree::Follow`]).
+    pub call_follow: crate::graph::tree::Follow,
+    /// The function the caret was in when the tree was asked for — the one
+    /// it is of, when it followed the caret there. The caret moving on
+    /// inside it changes nothing.
+    pub call_for: Option<explain::Node>,
+    /// Why there is no tree for that function, when there is none.
+    pub call_why: Option<callgraph::NoTree>,
+    /// The rows open in the tree being traced again, for the one that
+    /// replaces it ([`callgraph::CallTree::reopen`]).
+    pub call_reopen: Vec<Vec<callgraph::Key>>,
+    /// The wait after a change to the tree's code, before it is traced
+    /// again ([`CallsMsg::Settled`]): the latest one's token.
+    pub call_settle: Option<u64>,
+    /// How many times in a row tracing it again got no answer.
+    pub call_retries: u8,
+    /// The function one of the tree's rows last sent the reader into: the
+    /// tree stays while the caret stays in it.
+    pub call_held: Option<explain::Node>,
+    /// The wait after the caret went into another function, before that
+    /// one's tree is asked for ([`CallsMsg::Rested`]): its token.
+    pub call_due: Option<u64>,
     /// The value trace shown in the FLOW sidebar tab, if any.
     pub flow: Option<crate::app::flow::FlowTree>,
     /// The token of the `FlowMsg::Found` currently awaited, if any.
     pub flow_pending: Option<u64>,
+    /// The trace shown being made anew after its code changed: its
+    /// successor, empty until found, when it takes `flow`'s place.
+    pub flow_next: Option<crate::app::flow::FlowTree>,
+    /// The wait after a change to a traced file, before the trace is made
+    /// again ([`FlowMsg::Settled`]): its token.
+    pub flow_settle: Option<u64>,
     // -- Generated understanding -------------------------------------------------
     /// The Explain feature's state — the explanation cache and the open
     /// explanation overlay (see [`ExplainState`]).
@@ -2947,6 +2993,9 @@ pub struct ProjectSession {
     pub lean_restarting: Option<(PathBuf, u64)>,
     /// The weak spots page (`app::weakspots`).
     pub weak: crate::app::weakspots::WeakSpots,
+    /// The revision of the project's files each page read from them was
+    /// last read again at unasked (see `App::sync_read_pages`).
+    pub reread: Reread,
     /// The architecture page (`app::archpage`).
     pub arch: crate::app::archpage::ArchPage,
     /// The API documentation view's state (see [`DocsState`]).
@@ -3223,6 +3272,7 @@ impl Default for ProjectSession {
             import_work: Default::default(),
             import_tree: Default::default(),
             import_tree_token: Default::default(),
+            import_follow: Default::default(),
             import_cycles: Default::default(),
             import_notes_open: Vec::new(),
             churn: None,
@@ -3340,8 +3390,18 @@ impl Default for ProjectSession {
             landing_next: None,
             call_graph: Default::default(),
             call_pending: Default::default(),
+            call_follow: Default::default(),
+            call_for: Default::default(),
+            call_why: Default::default(),
+            call_reopen: Default::default(),
+            call_settle: Default::default(),
+            call_retries: Default::default(),
+            call_held: None,
+            call_due: None,
             flow: None,
             flow_pending: None,
+            flow_next: None,
+            flow_settle: None,
             explain: Default::default(),
             overview: Default::default(),
             stats: Default::default(),
@@ -3356,6 +3416,7 @@ impl Default for ProjectSession {
             lean_outer: None,
             lean_restarting: None,
             weak: Default::default(),
+            reread: Default::default(),
             arch: Default::default(),
             docs: Default::default(),
             glossary: Default::default(),

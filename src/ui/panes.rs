@@ -156,7 +156,7 @@ pub(crate) fn time_travel_view<'a>(
     // never goes blank on entry.
     let code: Element<'a, Message> = match tt.viewer.as_ref().or(live) {
         Some(hv) => time_travel_code(app, tt, hv),
-        None => center(super::meter::working()).into(),
+        None => center(super::late::working("time-travel")).into(),
     };
     // The story sits in a slot that is always there (zero-size until it is
     // asked for): pushed in ahead of the code, it moved the historical view's
@@ -919,11 +919,11 @@ pub(crate) fn find_bar(app: &App) -> Element<'_, Message> {
     };
 
     let find = &app.proj.find;
-    // Set as the sidebar's filter is (`sidebar::filter_box`): what is typed
-    // at the inputs' size in the chrome's well, its mark before it — here
-    // Search's, for a find — its edge lit while it holds something and
-    // while it has the keyboard. It stood a size of its own, 25 tall, no
-    // mark, beside a filter of another again.
+    // Set as the sidebar's search is (`sidebar::search_box`): what is typed
+    // at the inputs' size in the chrome's well, Search's mark before it,
+    // its edge lit while it holds something and while it has the keyboard.
+    // It stood a size of its own, 25 tall, no mark, beside a field of
+    // another again.
     let input = text_input(tr!("Find in file"), &find.query)
         .style(theme::bare_input)
         .id(find_input_id())
@@ -1532,40 +1532,65 @@ const CODE_TOP_PAD: f32 = 6.0;
 /// it shows the file's whole note in the margin. (A "›" before it read as
 /// something to open, and opened nothing.)
 pub(crate) fn file_banner<'a>(summary: String, file: crate::explain::Node) -> Element<'a, Message> {
-    container(
-        row![
-            super::toolbar::tip_at(
-                button(
-                    text(summary)
-                        .size(ts::BODY)
-                        .color(theme::fg_muted())
-                        .wrapping(Wrapping::None),
-                )
-                .style(theme::toolbar_button)
-                .padding([2, 6])
-                .width(Fill)
-                .on_press(super::heard::said(
+    // Its sentence cut to the room the banner has, with an ellipsis: whole
+    // on one line whatever its room, it ran on over the banner's own × and
+    // out of the banner, across the margin beside the code.
+    let face = iced::widget::responsive(move |room| {
+        let words = (room.width
+            - 2.0 * FILE_BANNER_PAD.1
+            - 2.0 * FILE_BANNER_WORDS_PAD.1
+            - FILE_BANNER_GAP
+            - super::chrome::REMOVE_SIDE)
+            .max(0.0);
+        let shown = super::steady::cut(&summary, words, ts::BODY, crate::fonts::UI);
+        container(
+            row![
+                super::toolbar::tip_at(
+                    button(
+                        text(shown)
+                            .size(ts::BODY)
+                            .color(theme::fg_muted())
+                            .wrapping(Wrapping::None),
+                    )
+                    .style(theme::toolbar_button)
+                    .padding([FILE_BANNER_WORDS_PAD.0, FILE_BANNER_WORDS_PAD.1])
+                    .width(Fill)
+                    .on_press(super::heard::said(
+                        tr!("Show the file's explanation"),
+                        Message::Explain(ExplainMsg::Show(file.clone()))
+                    )),
                     tr!("Show the file's explanation"),
-                    Message::Explain(ExplainMsg::Show(file))
-                )),
-                tr!("Show the file's explanation"),
-                None,
-                tooltip::Position::Bottom,
-            ),
-            // Named, as a bare icon is: the View menu brings it back.
-            super::chrome::remove_button(
-                tr!("Hide the file summary"),
-                Message::Window(WindowMsg::ToggleFileBanner)
-            ),
-        ]
-        .spacing(8)
-        .align_y(iced::Center),
-    )
-    .width(Fill)
-    .padding([4, 10])
-    .style(theme::panel)
-    .into()
+                    None,
+                    tooltip::Position::Bottom,
+                ),
+                // Named, as a bare icon is: the View menu brings it back.
+                super::chrome::remove_button(
+                    tr!("Hide the file summary"),
+                    Message::Window(WindowMsg::ToggleFileBanner)
+                ),
+            ]
+            .spacing(FILE_BANNER_GAP)
+            .align_y(iced::Center),
+        )
+        .width(Fill)
+        .padding([FILE_BANNER_PAD.0, FILE_BANNER_PAD.1])
+        .style(theme::panel)
+        .into()
+    });
+    // As tall as its one line makes it: what is measured in takes all the
+    // height it is given.
+    let line = (ts::BODY * 1.3 + 2.0 * FILE_BANNER_WORDS_PAD.0).max(super::chrome::REMOVE_SIDE);
+    container(face)
+        .height(line + 2.0 * FILE_BANNER_PAD.0)
+        .into()
 }
+
+/// The file banner's room around its row, and its sentence's inside its
+/// button: above and below, then each side.
+const FILE_BANNER_PAD: (f32, f32) = (4.0, 10.0);
+const FILE_BANNER_WORDS_PAD: (f32, f32) = (2.0, 6.0);
+/// The gap between the banner's sentence and its ×.
+const FILE_BANNER_GAP: f32 = 8.0;
 
 // ---------------------------------------------------------------- outline
 
@@ -3180,7 +3205,14 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
                     total = v.line_count().max(at + 1)
                 )))
             }
-            None => rows = rows.push(note(tr!("Asking the Lean server…").into())),
+            // Answered in a moment, mostly: said once the wait has lasted,
+            // not at every line the caret passes.
+            None => {
+                rows = rows.push(super::late::late(
+                    "lean-goals",
+                    note(tr!("Asking the Lean server…").into()),
+                ))
+            }
         },
         Some((_, Err(e))) => {
             rows = rows.push(note(tr!(
@@ -3326,7 +3358,8 @@ fn margin_history(app: &App) -> Element<'_, Message> {
     {
         // Being read: the mark where the commits will stand.
         None | Some(None) => {
-            rows = rows.push(container(super::meter::working()).padding([6, 10]));
+            rows = rows
+                .push(container(super::late::working(&("margin-history", file))).padding([6, 10]));
         }
         Some(Some(Err(e))) => rows = rows.push(note(crate::i18n::message(e))),
         // The margin's empty state, as its Notes and Calls tabs say theirs;
@@ -3573,6 +3606,8 @@ pub(crate) struct OutlineRow<'a, 'k> {
     pub tick: Message,
     /// What the row sends: the way to its line.
     pub press: Message,
+    /// How wide the row is: its name is cut to what that leaves it.
+    pub room: f32,
     /// What is said under its name.
     pub under: Vec<Element<'a, Message>>,
 }
@@ -3590,27 +3625,44 @@ pub(crate) fn outline_symbol_row<'a>(of: OutlineRow<'a, '_>) -> Element<'a, Mess
         is_current,
         tick,
         press,
+        room,
         under,
     } = of;
     let indent = outline_indent(depth);
     let said = name.clone();
+    // Cut where the row's band ends, the whole of it where the pointer
+    // rests: a long name ran on past the band to the sidebar's edge, and
+    // was sliced there mid-letter.
+    let shown = super::steady::cut(
+        &name,
+        outline_words_room(room, indent),
+        ts::BASE,
+        crate::fonts::UI,
+    );
+    let cut = shown != name.as_ref();
+    // Understood symbols dim, so the outline shows at a glance what's left.
+    // At a tree row's size, as the Files view's names are.
+    let shown = text(shown)
+        .size(ts::BASE)
+        .color(if understood {
+            theme::dim()
+        } else {
+            theme::fg()
+        })
+        .wrapping(Wrapping::None);
+    let shown: Element<'a, Message> = if cut {
+        super::toolbar::tip_at(shown, name.into_owned(), None, tooltip::Position::Bottom)
+    } else {
+        shown.into()
+    };
     let label = row![
         text(short_kind(kind))
             .size(ts::CAPTION)
             .color(theme::kind_color(kind))
-            .width(34),
-        // Understood symbols dim, so the outline shows at a glance what's left.
-        // At a tree row's size, as the Files view's names are.
-        text(name)
-            .size(ts::BASE)
-            .color(if understood {
-                theme::dim()
-            } else {
-                theme::fg()
-            })
-            .wrapping(Wrapping::None),
+            .width(OUTLINE_KIND_W),
+        shown,
     ]
-    .spacing(4)
+    .spacing(OUTLINE_KIND_GAP)
     .align_y(iced::Center);
     // The leading "understood" toggle sits inside the row — a button
     // of its own, which takes its own press before the row's — so the
@@ -3652,24 +3704,37 @@ pub(crate) fn outline_symbol_row<'a>(of: OutlineRow<'a, '_>) -> Element<'a, Mess
     // sat 3 below the name it belongs to. The line a tree row's
     // height, as the Files, Calls and Imports rows are: the outline's
     // were three short of them.
+    // With something said under the name, the line is only as tall as its
+    // circle, and the room a tree row's height gave it goes over and under
+    // the two together: the name centred in a whole row's height stood as
+    // far from its own sentence as that sentence did from the next name,
+    // and nothing said which name a sentence was of.
+    let (line_h, over, under_it) = if has_under {
+        (OUTLINE_TOGGLE_W, OUTLINE_PAIR_OVER, OUTLINE_PAIR_UNDER)
+    } else {
+        (super::sidebar::TREE_ROW_H, 0.0, 0.0)
+    };
     button(
         column![
-            row![space().width(indent), toggle, label.width(Fill)]
-                .spacing(2)
-                .height(super::sidebar::TREE_ROW_H)
+            // Its indent as the line's own margin: a part of the line, it
+            // took the line's gap after it once it had a width — a first
+            // level 14 in, the rest 12 each.
+            row![toggle, label.width(Fill)]
+                .spacing(OUTLINE_ROW_GAP)
+                .padding(iced::padding::left(indent))
+                .height(line_h)
                 .align_y(iced::Center),
         ]
-        .extend(under)
-        .spacing(1),
+        .extend(under),
     )
     .style(theme::list_row(is_current))
     .width(Fill)
     // Its circle at the sidebar's line for words, under the section's
-    // name. Under what is said below the line, the room it had.
+    // name.
     .padding(Padding {
-        top: 0.0,
-        right: 8.0,
-        bottom: if has_under { 2.0 } else { 0.0 },
+        top: over,
+        right: OUTLINE_ROW_END,
+        bottom: under_it,
         left: 0.0,
     })
     .on_press(super::heard::row(move || said.into_owned(), press))
@@ -3701,6 +3766,23 @@ pub(crate) fn outline_content(app: &App) -> Element<'_, Message> {
     // ticked in this file is indexed by symbol once — the first entry for a
     // name wins, as with `notes::find`.
     let ordinals = crate::outline::fn_ordinals(&v.symbols);
+    // Which type of its name in the file each type is, in line order: with
+    // its name, what Explain All keeps a type's note under (the Type
+    // Graph's ordinal). In the same one pass.
+    let mut types_seen: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
+    let type_ordinals: Vec<Option<u32>> = v
+        .symbols
+        .iter()
+        .map(|s| {
+            crate::typegraph::TYPE_KINDS
+                .contains(&s.kind.as_str())
+                .then(|| {
+                    let nth = types_seen.entry(s.name.as_str()).or_default();
+                    *nth += 1;
+                    *nth - 1
+                })
+        })
+        .collect();
     let keys = crate::notes::note_keys(&v.symbols);
     let mut notes: std::collections::HashMap<&str, &crate::notes::Note> =
         std::collections::HashMap::new();
@@ -3775,43 +3857,45 @@ pub(crate) fn outline_content(app: &App) -> Element<'_, Message> {
         let is_fn = matches!(symbol.kind.as_str(), "function" | "method");
         let is_current = is_fn && current == Some((symbol.name.as_str(), ordinal));
 
-        // Annotate each function/method with its one-line explanation, turning
-        // the outline into a table of contents that says what each symbol does.
-        // Same toggle and error-filter as the inline code summaries.
-        let summary = if app.show_inline_summaries && is_fn {
-            let node = crate::explain::Node::Function {
+        // Annotate each function, method and type with its one-line
+        // explanation, turning the outline into a table of contents that
+        // says what each symbol does. Same toggle and error-filter as the
+        // inline code summaries. (A type had none here: Explain All writes
+        // one for each, and a class stood bare among its explained methods.)
+        let node = match type_ordinals[index] {
+            _ if is_fn => Some(crate::explain::Node::Function {
                 file: v.abs.clone(),
                 name: symbol.name.clone(),
                 ordinal,
-            };
+            }),
+            Some(ordinal) => Some(crate::explain::Node::Type {
+                file: v.abs.clone(),
+                name: symbol.name.clone(),
+                ordinal,
+            }),
+            None => None,
+        };
+        let summary = node.filter(|_| app.show_inline_summaries).and_then(|node| {
             app.proj
                 .explain
                 .cache
                 .get(&node)
                 .filter(|c| !crate::explain::is_error_summary(&c.summary))
                 .map(|c| crate::app::shown_summary(c).into_owned())
-        } else {
-            None
-        };
+        });
 
-        // What is said under the name — its summary — starting a little
-        // past where the name does. (The reader's note on it stood here
+        // What is said under the name — its summary — beginning where the
+        // name does and ending where it may: it stood a few pixels further
+        // in, two left edges in one row. (The reader's note on it stood here
         // too, and its pencil at the row's end: notes are the Notes view's,
         // written where the code is.)
         let mut under: Vec<Element<'_, Message>> = Vec::new();
-        let under_left = indent + OUTLINE_TOGGLE_W + 2.0 + 44.0;
-        let under_right = 6.0;
-        // What a row's second line has, beside its indent and the list's
-        // scrollbar: its words cut to it with an ellipsis — cut at 52
-        // characters, then at the panel's edge, they ended mid-word.
-        let line_room = (app.sidebar_width
-            - 2.0 * super::sidebar::SIDE_PAD
-            - 44.0
-            - 6.0
-            - SCROLLBAR_W
-            - 12.0
-            - indent)
-            .max(40.0);
+        let room = app.sidebar_width - 2.0 * super::sidebar::SIDE_PAD;
+        // What a row's second line has: its words cut to it with an
+        // ellipsis — cut at 52 characters, then at the panel's edge, they
+        // ended mid-word; cut to more than the line had, the ellipsis
+        // itself was sliced to two dots.
+        let line_room = outline_words_room(room, indent);
         let fit = |s: &str| super::steady::cut(s, line_room, ts::CAPTION, crate::fonts::UI);
         if let Some(full) = summary {
             // A one-line table-of-contents entry: the first sentence, truncated
@@ -3827,12 +3911,7 @@ pub(crate) fn outline_content(app: &App) -> Element<'_, Message> {
             )
             .clip(true)
             .width(Fill)
-            .padding(Padding {
-                top: 0.0,
-                right: under_right,
-                bottom: 0.0,
-                left: under_left,
-            });
+            .padding(iced::padding::left(outline_name_x(indent)));
             // In the tooltip every control's is drawn in.
             under.push(super::toolbar::tip_wrapped(
                 line,
@@ -3852,6 +3931,7 @@ pub(crate) fn outline_content(app: &App) -> Element<'_, Message> {
                 symbol: key.clone(),
             }),
             press: Message::Editor(EditorMsg::OutlineJump(symbol.line)),
+            room,
             under,
         }));
     }
@@ -3885,6 +3965,32 @@ const OUTLINE_INDENT_STEP: f32 = 12.0;
 
 /// The room an outline row's understood circle takes.
 const OUTLINE_TOGGLE_W: f32 = 21.0;
+/// The gap between an outline row's circle and its words.
+const OUTLINE_ROW_GAP: f32 = 2.0;
+/// The room an outline row's kind takes ("fn"), and the gap before the
+/// name after it.
+const OUTLINE_KIND_W: f32 = 34.0;
+const OUTLINE_KIND_GAP: f32 = 4.0;
+/// The room an outline row keeps after its words, inside its band.
+const OUTLINE_ROW_END: f32 = 8.0;
+/// The room over and under an outline row's name and what is said under
+/// it, inside its band: the name where a row of one line has it, the
+/// sentence close under it, and as much under the two as over them — the
+/// row as tall as it was with the name alone in a tree row's height.
+const OUTLINE_PAIR_OVER: f32 = 4.0;
+const OUTLINE_PAIR_UNDER: f32 = 6.0;
+
+/// Where an outline row's name begins, from the row's left edge, `indent`
+/// in: what is said under the name begins there too.
+fn outline_name_x(indent: f32) -> f32 {
+    indent + OUTLINE_TOGGLE_W + OUTLINE_ROW_GAP + OUTLINE_KIND_W + OUTLINE_KIND_GAP
+}
+
+/// What a row `room` wide has for its name, and for the line under it:
+/// from where the name begins to where the row's words end.
+fn outline_words_room(room: f32, indent: f32) -> f32 {
+    (room - outline_name_x(indent) - OUTLINE_ROW_END).max(40.0)
+}
 
 /// The outline's row heading a Rust `impl` block's items — `impl Display
 /// for Point` — as deep as what holds it, and as tall as an item's row: a
@@ -3934,16 +4040,7 @@ fn outline_group_row<'a>(
     empty: bool,
 ) -> Element<'a, Message> {
     let indent = outline_indent(depth);
-    let room = (app.sidebar_width
-        - 2.0 * super::sidebar::SIDE_PAD
-        - indent
-        - OUTLINE_TOGGLE_W
-        - 34.0
-        - 4.0
-        - 6.0
-        - SCROLLBAR_W
-        - 12.0)
-        .max(40.0);
+    let room = outline_words_room(app.sidebar_width - 2.0 * super::sidebar::SIDE_PAD, indent);
     let shown = super::steady::cut(&group.label, room, ts::BASE, crate::fonts::UI);
     // Cut ("From<HashMap<…") — the whole of it where the pointer rests.
     let cut = shown != group.label;
@@ -3957,7 +4054,7 @@ fn outline_group_row<'a>(
             } else {
                 theme::kind_color(group.kind)
             })
-            .width(34),
+            .width(OUTLINE_KIND_W),
         text(shown)
             .size(ts::BASE)
             .color(if empty {
@@ -3967,15 +4064,15 @@ fn outline_group_row<'a>(
             })
             .wrapping(Wrapping::None),
     ]
-    .spacing(4)
+    .spacing(OUTLINE_KIND_GAP)
     .align_y(iced::Center);
     // As tall as an item's line: a tree row's.
     let face = row![
-        space().width(indent),
         space().width(OUTLINE_TOGGLE_W).height(OUTLINE_TOGGLE_W),
         container(label).width(Fill),
     ]
-    .spacing(2)
+    .spacing(OUTLINE_ROW_GAP)
+    .padding(iced::padding::left(indent))
     .height(super::sidebar::TREE_ROW_H)
     .align_y(iced::Center);
     let word = match group.kind {
@@ -3987,12 +4084,7 @@ fn outline_group_row<'a>(
     let row = button(face)
         .style(theme::list_row(false))
         .width(Fill)
-        .padding(Padding {
-            top: 0.0,
-            right: 2.0,
-            bottom: 0.0,
-            left: 0.0,
-        })
+        .padding(iced::padding::right(OUTLINE_ROW_END))
         .on_press(super::heard::row(
             move || name.clone(),
             Message::Editor(EditorMsg::OutlineJump(group.line)),

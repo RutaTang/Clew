@@ -504,6 +504,7 @@ fn git_op_index(op: &GitOp) -> usize {
         GitOp::Head => 13,
         GitOp::Log { .. } => 14,
         GitOp::CommitDetail { .. } => 15,
+        GitOp::Tip => 16,
     }
 }
 
@@ -525,6 +526,7 @@ fn git_result_index(r: &GitResult) -> usize {
         GitResult::Head(_) => 13,
         GitResult::Log(_) => 14,
         GitResult::CommitDetail(_) => 15,
+        GitResult::Tip(_) => 16,
     }
 }
 
@@ -714,10 +716,21 @@ fn git_ops() -> Vec<GitOp> {
             rel: Some("src".into()),
             author: Some("ada".into()),
             grep: Some("fix".into()),
+            find: None,
             skip: 100,
             limit: 100,
         },
+        GitOp::Log {
+            all: false,
+            rel: None,
+            author: None,
+            grep: None,
+            find: Some("ada".into()),
+            skip: 0,
+            limit: 100,
+        },
         GitOp::CommitDetail { sha: "abc".into() },
+        GitOp::Tip,
     ]
 }
 
@@ -806,7 +819,15 @@ fn git_results() -> Vec<GitResult> {
                 .collect(),
             }],
             more: true,
+            elsewhere: Some(true),
         }),
+        GitResult::Log(LogPage {
+            commits: Vec::new(),
+            more: false,
+            elsewhere: None,
+        }),
+        GitResult::Tip(Some("abc 0123456789abcdef".into())),
+        GitResult::Tip(None),
         GitResult::CommitDetail(Some(CommitDetail {
             sha: "abc".into(),
             parents: vec!["def".into()],
@@ -2173,6 +2194,7 @@ fn only_the_pinned_fields_may_be_left_out() {
         "Reply.event.GitResult.result.CommitDetail.files[].added",
         "Reply.event.GitResult.result.CommitDetail.files[].old",
         "Reply.event.GitResult.result.CommitDetail.files[].removed",
+        "Reply.event.GitResult.result.Log.elsewhere",
         "Reply.event.LanguageOptions.options.c",
         "Reply.event.LanguageOptions.options.go",
         "Reply.event.LanguageOptions.options.python",
@@ -2240,6 +2262,7 @@ fn only_the_pinned_fields_may_be_left_out() {
         "request.DebugTask.choices.zig",
         "request.EditState.merge.edit.Patch.insert",
         "request.Git.op.Log.author",
+        "request.Git.op.Log.find",
         "request.Git.op.Log.grep",
         "request.Git.op.Log.rel",
         "request.Hello.fingerprint",

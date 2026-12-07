@@ -848,17 +848,17 @@ impl App {
         }
     }
 
-    /// Kick off a stats computation off the UI thread when it's stale (or
-    /// `force`d). Single-flight: never launches a second run while one is in
-    /// flight. Stamps `stats_rev` with the registry revision so a later file
-    /// change (which bumps the revision) marks the result stale.
-    pub(crate) fn start_stats(&mut self, force: bool) -> Task<Message> {
+    /// Kick off a stats computation off the UI thread when it's stale.
+    /// Single-flight: never launches a second run while one is in flight.
+    /// Stamps `stats_rev` with the registry revision so a later file change
+    /// (which bumps the revision) marks the result stale.
+    pub(crate) fn start_stats(&mut self) -> Task<Message> {
         let Some(root) = self.proj.project.as_ref().map(|p| p.root.clone()) else {
             return Task::none();
         };
         let rev = self.proj.registry.revision();
         let fresh = self.proj.stats.report.is_some() && self.proj.stats.rev == rev;
-        if self.proj.stats.building || (!force && fresh) {
+        if self.proj.stats.building || fresh {
             return Task::none();
         }
         self.proj.stats.building = true;
@@ -1015,9 +1015,8 @@ impl App {
                 self.proj.plugin_page = None;
                 // Compute on entry when there's nothing to show or the file set
                 // changed since the last run; otherwise the cached report stays.
-                self.start_stats(false)
+                self.start_stats()
             }
-            OverviewMsg::RefreshStats => self.start_stats(true),
             OverviewMsg::ToggleAllLanguages => {
                 self.proj.stats.all_langs = !self.proj.stats.all_langs;
                 Task::none()

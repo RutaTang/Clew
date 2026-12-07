@@ -572,6 +572,8 @@ impl App {
         } else {
             Task::none()
         };
+        // Its API index, so the views read from it open onto it.
+        self.read_docs_ahead();
         // No auto-explain on startup: warm-start from the persisted cache and
         // show what's there. Explanations (re)generate only on an explicit
         // request (whole project / one function) or when a file's hash changes.

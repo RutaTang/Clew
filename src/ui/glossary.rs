@@ -305,30 +305,27 @@ pub(crate) fn glossary_home(app: &App) -> Element<'_, Message> {
     .align_y(iced::Center);
 
     if glossary.is_empty() {
-        let (title, subtitle, action) = if app.docs_loading() {
+        let coming = super::docs_stats::docs_coming(app);
+        let (title, subtitle, action) = if coming {
             (tr!("Building The Glossary…"), "", None)
         } else if let Some(why) = docs_unbuildable(app) {
             (tr!("The Glossary Needs clew-server"), why, None)
         } else if app.proj.docs.generation > 0 {
-            (
-                tr!("No Terms Found"),
-                "",
-                Some((tr!("Scan again"), Message::Docs(DocsMsg::Refresh))),
-            )
+            // Read again by itself when the project's files change: a
+            // "Scan again" stood under it.
+            (tr!("No Terms Found"), "", None)
         } else {
-            (
-                tr!("No Terms"),
-                "",
-                Some((tr!("Scan again"), Message::Docs(DocsMsg::Refresh))),
-            )
+            (tr!("No Terms"), "", None)
         };
-        return page_frame(
-            column![
-                on_page_edge(header),
-                on_page_edge(empty_state(Glyph::Book, title, subtitle, action))
-            ]
-            .spacing(14),
-        );
+        let said = empty_state(Glyph::Book, title, subtitle, action);
+        // Built from the API index, which is mostly there before this
+        // could be read: said once the wait has lasted.
+        let said = if coming {
+            super::late::late(title, said)
+        } else {
+            said
+        };
+        return page_frame(column![on_page_edge(header), on_page_edge(said)].spacing(14));
     }
 
     // A search, as a graph's list has: a glossary is where a word is
