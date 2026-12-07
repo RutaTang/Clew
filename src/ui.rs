@@ -71,6 +71,8 @@ mod fresh;
 mod late;
 // A height held while what is under it is asked about.
 mod held;
+// The margin's notes, each level with its function.
+mod note_stack;
 pub(crate) mod placed;
 mod reader_scroll;
 pub(crate) use reader_scroll::*;
@@ -132,7 +134,7 @@ pub(crate) use askfloat::*;
 mod voice;
 pub(crate) use voice::*;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Text sizes by typographic role: the `theme::ui_size` table under short
 /// names, so a view reads `.size(ts::SMALL)` and the scale lives in one place.
@@ -299,6 +301,12 @@ pub fn finder_input_id() -> iced::widget::Id {
     iced::widget::Id::new("finder-input")
 }
 
+/// What scrolls on the page over the code, whichever page it is: scrolled
+/// by a command, said or run by the agent ([`WindowMsg::ScrollPage`]).
+pub fn page_scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("page-scroll")
+}
+
 /// The Glossary page's list, found again where it was left and begun at
 /// its top by a search.
 pub fn glossary_scroll_id() -> iced::widget::Id {
@@ -405,6 +413,12 @@ pub fn trail_scroll_id() -> iced::widget::Id {
 
 /// The Value Flow view's list, so what a search of it finds is read from
 /// its top.
+/// The diff's own scroller: what the reading keys scroll while it stands
+/// in the code's place.
+pub fn diff_scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("diff-view")
+}
+
 pub fn flow_scroll_id() -> iced::widget::Id {
     iced::widget::Id::new("flow-list")
 }
@@ -412,6 +426,12 @@ pub fn flow_scroll_id() -> iced::widget::Id {
 /// The outline scrollable, so it can follow the caret's current symbol.
 pub fn outline_scroll_id() -> iced::widget::Id {
     iced::widget::Id::new("outline-list")
+}
+
+/// What the margin's raised note says: what scrolls where it is longer than
+/// the margin.
+pub fn note_said_id() -> iced::widget::Id {
+    iced::widget::Id::new("note-said")
 }
 
 /// The Settings page's scroll: each page opens at its top.
@@ -575,7 +595,14 @@ pub(crate) fn active_overlay(app: &App) -> Option<ActiveOverlay<'_>> {
         O::ContextMenu(menu)
     } else if let Some(menu) = &app.proj.tree_menu {
         O::TreeMenu(menu)
-    } else if let Some(hover) = app.proj.hover.as_ref().filter(|h| h.says_something()) {
+    } else if let Some(hover) = app
+        .proj
+        .hover
+        .as_ref()
+        // Over the code it is of, and not over a page that covers the
+        // panes (Statistics, a doc page): open when one came, it stayed.
+        .filter(|h| h.says_something() && pane_cover(app).is_none())
+    {
         O::Hover(hover)
     } else {
         return None;

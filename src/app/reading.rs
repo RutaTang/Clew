@@ -1033,6 +1033,16 @@ impl App {
                     false => Task::none(),
                 }
             }
+            // Inside a part on the Architecture page, Back is out of it, a
+            // level at a time: it put the whole page away, from however far
+            // in ("go back", said there, left the page).
+            ReadingMsg::GoBack
+                if matches!(ui::pane_cover(self), Some(ui::PaneCover::Architecture))
+                    && !self.proj.arch.path.is_empty() =>
+            {
+                let up = self.proj.arch.path.len() - 1;
+                self.update(Message::Arch(ArchMsg::Up(up)))
+            }
             // Back from a page over the file being read is to that file —
             // it went to the one read before it, skipping this one.
             ReadingMsg::GoBack if self.active_viewer().is_some() && self.put_away_page() => {

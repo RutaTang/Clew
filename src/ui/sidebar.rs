@@ -2549,7 +2549,7 @@ const TRAIL_FOLD_GAP: f32 = 3.0;
 pub(crate) fn trail_tab(app: &App) -> Element<'_, Message> {
     // No project: nowhere to have been.
     if app.proj.project.is_none() {
-        return empty_state(Glyph::Minimap, tr!("No Reading Trail"), "", None);
+        return empty_state(Glyph::Route, tr!("No Reading Trail"), "", None);
     }
     let search = search_box(
         tr!("Search Trail"),
@@ -2572,7 +2572,7 @@ pub(crate) fn trail_tab(app: &App) -> Element<'_, Message> {
     };
     let stops = trail_stops(app, visits);
     if stops.is_empty() {
-        return record_empty(head, Glyph::Minimap, tr!("No Reading Trail"));
+        return record_empty(head, Glyph::Route, tr!("No Reading Trail"));
     }
     let jump = |stop: &TrailStop| {
         let said = stop.name.clone();
@@ -3288,15 +3288,11 @@ fn note_row<'a>(note: NoteRow<'a>, room: f32) -> Element<'a, Message> {
 /// the pointer rests: the circle beside each name was never explained.
 /// Its words end where the rows' counts do.
 fn ticked_count<'a>(ticked: crate::app::Ticked) -> Element<'a, Message> {
-    super::toolbar::tip_at(
-        text(ticked_words(ticked))
-            .size(ts::SMALL)
-            .color(theme::fg_muted())
-            .wrapping(Wrapping::None),
-        tr!("Tick the circle beside a function once you've read it to count it here"),
-        None,
-        tooltip::Position::Bottom,
-    )
+    text(ticked_words(ticked))
+        .size(ts::SMALL)
+        .color(theme::fg_muted())
+        .wrapping(Wrapping::None)
+        .into()
 }
 
 /// "3/14": what is ticked, of what there is.

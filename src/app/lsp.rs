@@ -1065,7 +1065,11 @@ impl App {
     /// both the local rehash path and the remote refresh path — the whole
     /// reason it lives here rather than inline in one of them.
     pub(crate) fn resync_open_doc(&mut self, path: &Path, source: &str) {
-        let Some(lang) = highlight::detect(path) else {
+        // Under the key its server goes by (`slot_language`): a `.tsx` or
+        // `.js` file's is TypeScript's, a `.scss` file's CSS's. Looked up
+        // under its own, no server was found, and none heard of the change.
+        let Some(lang) = highlight::detect(path).map(clew_core::lsp::registry::slot_language)
+        else {
             return;
         };
         // The main server, and the one beside it: each holds its own copy.
@@ -1376,18 +1380,22 @@ impl App {
         let tag = path.clone();
         let hint_gen = self.inlay_gen;
         let stamp = self.stamp();
+        // A request that failed says nothing, and what is shown stays.
         Task::perform(
             async move { client.inlay_hints(&path, 0, lines).await },
             move |hints| {
-                Message::Lsp(LspMsg::InlayHintsLoaded {
-                    stamp: stamp.clone(),
-                    abs: tag.clone(),
-                    hint_gen,
-                    src_hash,
-                    hints,
+                hints.map(|hints| {
+                    Message::Lsp(LspMsg::InlayHintsLoaded {
+                        stamp: stamp.clone(),
+                        abs: tag.clone(),
+                        hint_gen,
+                        src_hash,
+                        hints,
+                    })
                 })
             },
         )
+        .and_then(Task::done)
     }
 
     /// Request inlay hints for `abs`, looking its language's server up in the
@@ -1399,7 +1407,13 @@ impl App {
             .iter()
             .flatten()
             .find(|v| v.abs == *abs)
-            .and_then(|v| v.lang_key)
+            // A notebook's script shows none (`open_docs_for_language`).
+            .filter(|v| v.notebook.is_none())
+            // Under the key its server goes by: a `.tsx` file's is
+            // TypeScript's. Looked up under its own, no server was found:
+            // its hints came once, as it was opened, and never again —
+            // not after a change, nor when switched off and on.
+            .and_then(|v| v.lsp_lang())
         else {
             return Task::none();
         };
@@ -1432,7 +1446,7 @@ impl App {
             .iter()
             .flatten()
             .find(|v| v.abs == abs)
-            .and_then(|v| v.lang_key)
+            .and_then(|v| v.lsp_lang())
             .and_then(|l| match self.proj.link.lsp.get(l) {
                 Some(LspSlot::Ready(c)) => Some(c.encoding),
                 _ => None,

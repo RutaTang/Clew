@@ -431,116 +431,111 @@ pub(crate) fn fake_panel(app: &App) -> Element<'_, Message> {
     // No Close of its own: its run's tab has the × that closes it.
     let edit = || control(tr!("Edit Inputs"), Message::Fake(FakeMsg::EditInputs), true);
 
-    let (header, body): (Element<'_, Message>, Element<'_, Message>) =
-        if let Some(w) = fake.working.as_ref() {
-            let header = row![
-                container(lead(&w.target.name, None)).width(Fill).clip(true),
-                super::panels::step_control(
-                    Glyph::Stop,
-                    tr!("Stop"),
-                    None,
-                    Message::Fake(FakeMsg::Stop),
-                    None
-                ),
-            ]
-            .spacing(8)
-            .align_y(iced::Center);
-            let mut rows: Vec<Element<'_, Message>> = Vec::new();
-            for read in &w.reading {
-                rows.push(
-                    text(read.clone())
-                        .size(ts::SMALL)
-                        .color(theme::dim())
-                        .wrapping(Wrapping::None)
-                        .into(),
-                );
-            }
-            (header.into(), debug_col(rows))
-        } else if let Some(why) = fake.failed.as_ref() {
-            let name = fake.last.as_ref().map_or("", |s| s.target.name.as_str());
-            let mut header = row![
-                container(lead(name, Some(tr!("failed").to_string())))
-                    .width(Fill)
-                    .clip(true),
-                // Its inputs first, to change or run as they were: asked,
-                // so said with "…".
-                control(tr!("Try Again…"), Message::Fake(FakeMsg::EditInputs), true),
-            ]
-            .spacing(4)
-            .align_y(iced::Center);
-            // Where it points at a setting (the base URL, the key), the
-            // way there: it said "in Settings" with only Try again and
-            // Close beside it. The Settings every failure has, as the
-            // fake run's sheet has it.
-            if let Some(field) = crate::app::tasks::setting_to_fix(why) {
-                header = header.push(super::panes::settings_fix_button(field));
-            }
-            let rows = vec![
-                text(crate::app::fakerun::fake_failed(
-                    fake.last.as_ref().is_some_and(|s| s.debug),
-                    why,
-                ))
-                .size(ts::SMALL)
-                .color(theme::danger())
-                .into(),
-            ];
-            (header.into(), debug_col(rows))
-        } else if let Some(sim) = fake.sim.as_ref() {
-            let total = sim.trace.steps.len();
-            let status = if sim.ended {
-                tr!("finished").to_string()
-            } else {
-                tr!("step {n} of {total}", n = sim.at + 1, total = total).to_string()
-            };
-            let live = !sim.ended;
-            // The real debugger's controls, drawn as it draws them and in
-            // its order — then what only a worked-out run can do: a step
-            // back, and back to its start.
-            let ended = (!live).then_some(tr!("The run has ended"));
-            let step = |glyph, name, cmd, why_not| {
-                super::panels::step_control(
-                    glyph,
-                    name,
-                    None,
-                    Message::Fake(FakeMsg::Step(cmd)),
-                    why_not,
-                )
-            };
-            let steps = row![
-                step(Glyph::Continue, tr!("Continue"), SimCmd::Continue, ended),
-                step(Glyph::StepOver, tr!("Step Over"), SimCmd::Over, ended),
-                step(Glyph::StepInto, tr!("Step Into"), SimCmd::Into, ended),
-                step(Glyph::StepOut, tr!("Step Out"), SimCmd::Out, ended),
-                step(
-                    Glyph::StepBack,
-                    tr!("Step Back"),
-                    SimCmd::Back,
-                    (!sim.ended && sim.at == 0).then_some(tr!("This is the first step")),
-                ),
-                step(Glyph::Restart, tr!("Start Over"), SimCmd::Restart, None),
-            ]
-            .spacing(super::panels::CONTROL_GAP)
-            .align_y(iced::Center);
-            let controls = row![
-                control(tr!("Ask Why"), Message::Fake(FakeMsg::AskWhy), live),
-                edit(),
-            ]
-            .spacing(4)
-            .align_y(iced::Center);
-            let header = row![
-                container(lead(&sim.target.name, Some(status)))
-                    .width(Fill)
-                    .clip(true),
-                controls,
-                rule(),
-                steps,
-            ]
-            .spacing(8)
-            .align_y(iced::Center);
-            (header.into(), sim_columns(sim))
+    let (header, body): (Element<'_, Message>, Element<'_, Message>) = if let Some(w) =
+        fake.working.as_ref()
+    {
+        let header = row![
+            container(lead(&w.target.name, None)).width(Fill).clip(true),
+            super::panels::step_control(
+                Glyph::Stop,
+                tr!("Stop"),
+                None,
+                Message::Fake(FakeMsg::Stop),
+                true
+            ),
+        ]
+        .spacing(8)
+        .align_y(iced::Center);
+        let mut rows: Vec<Element<'_, Message>> = Vec::new();
+        for read in &w.reading {
+            rows.push(
+                text(read.clone())
+                    .size(ts::SMALL)
+                    .color(theme::dim())
+                    .wrapping(Wrapping::None)
+                    .into(),
+            );
+        }
+        (header.into(), debug_col(rows))
+    } else if let Some(why) = fake.failed.as_ref() {
+        let name = fake.last.as_ref().map_or("", |s| s.target.name.as_str());
+        let mut header = row![
+            container(lead(name, Some(tr!("failed").to_string())))
+                .width(Fill)
+                .clip(true),
+            // Its inputs first, to change or run as they were: asked,
+            // so said with "…".
+            control(tr!("Try Again…"), Message::Fake(FakeMsg::EditInputs), true),
+        ]
+        .spacing(4)
+        .align_y(iced::Center);
+        // Where it points at a setting (the base URL, the key), the
+        // way there: it said "in Settings" with only Try again and
+        // Close beside it. The Settings every failure has, as the
+        // fake run's sheet has it.
+        if let Some(field) = crate::app::tasks::setting_to_fix(why) {
+            header = header.push(super::panes::settings_fix_button(field));
+        }
+        let rows = vec![
+            text(crate::app::fakerun::fake_failed(
+                fake.last.as_ref().is_some_and(|s| s.debug),
+                why,
+            ))
+            .size(ts::SMALL)
+            .color(theme::danger())
+            .into(),
+        ];
+        (header.into(), debug_col(rows))
+    } else if let Some(sim) = fake.sim.as_ref() {
+        let total = sim.trace.steps.len();
+        let status = if sim.ended {
+            tr!("finished").to_string()
         } else {
-            (space().into(), space().into())
+            tr!("step {n} of {total}", n = sim.at + 1, total = total).to_string()
         };
+        let live = !sim.ended;
+        // The real debugger's controls, drawn as it draws them and in
+        // its order — then what only a worked-out run can do: a step
+        // back, and back to its start.
+        let step = |glyph, name, cmd, able| {
+            super::panels::step_control(glyph, name, None, Message::Fake(FakeMsg::Step(cmd)), able)
+        };
+        // Ended, there is no step on; at its first, none back.
+        let steps = row![
+            step(Glyph::Continue, tr!("Continue"), SimCmd::Continue, live),
+            step(Glyph::StepOver, tr!("Step Over"), SimCmd::Over, live),
+            step(Glyph::StepInto, tr!("Step Into"), SimCmd::Into, live),
+            step(Glyph::StepOut, tr!("Step Out"), SimCmd::Out, live),
+            step(
+                Glyph::StepBack,
+                tr!("Step Back"),
+                SimCmd::Back,
+                sim.ended || sim.at > 0,
+            ),
+            step(Glyph::Restart, tr!("Start Over"), SimCmd::Restart, true),
+        ]
+        .spacing(super::panels::CONTROL_GAP)
+        .align_y(iced::Center);
+        let controls = row![
+            control(tr!("Ask Why"), Message::Fake(FakeMsg::AskWhy), live),
+            edit(),
+        ]
+        .spacing(4)
+        .align_y(iced::Center);
+        let header = row![
+            container(lead(&sim.target.name, Some(status)))
+                .width(Fill)
+                .clip(true),
+            controls,
+            rule(),
+            steps,
+        ]
+        .spacing(8)
+        .align_y(iced::Center);
+        (header.into(), sim_columns(sim))
+    } else {
+        (space().into(), space().into())
+    };
     container(column![header, body].spacing(6).padding([8, 12]))
         .width(Fill)
         .height(Fill)

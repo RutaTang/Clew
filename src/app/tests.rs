@@ -1299,7 +1299,7 @@ fn rehashed(app: &App, events: Vec<watch::FileEvent>) -> Message {
         .iter()
         .map(|e| {
             let path = match e {
-                watch::FileEvent::Modified(c) => c.path.clone(),
+                watch::FileEvent::Modified(c) | watch::FileEvent::Outside(c) => c.path.clone(),
                 watch::FileEvent::Deleted(p) => p.clone(),
             };
             let version = app.proj.registry.version(&path).unwrap_or(0);
@@ -1365,6 +1365,203 @@ fn a_change_where_the_scan_does_not_walk_is_not_read() {
     assert_eq!(read(&mut app, built.to_vec()), 0, "build output was read");
     std::fs::write(root.join("src/made.rs"), "pub fn made() {}\n").unwrap();
     assert!(read(&mut app, vec![root.join("src/made.rs")]) > 0);
+}
+
+/// A change to a file a rule ignores, in a folder the scan walks — a log
+/// appended to, a local database, a compiler's output beside its source — is
+/// no change to the tree or the index. Unlisted, it was taken for a file just
+/// made on every batch it was written in: the project was walked again each
+/// time, and an ignored source file's symbols joined the index the tree
+/// leaves it out of. A file made that no rule ignores is still read, and
+/// still tells the tree.
+#[test]
+fn a_change_to_a_file_a_rule_ignores_is_not_read() {
+    let root = fixture_project("watch-ignored-file");
+    std::fs::write(root.join(".ignore"), "*.log\n*.gen.rs\n").unwrap();
+    std::fs::write(root.join("server.log"), "started\n").unwrap();
+    std::fs::write(root.join("src/out.gen.rs"), "pub fn generated() {}\n").unwrap();
+    let mut app = blank_app();
+    scan_synchronously(&mut app, root);
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let listed = |app: &App, rel: &str| {
+        let files = &app.proj.project.as_ref().unwrap().files;
+        files.iter().any(|f| f.rel == rel)
+    };
+    assert!(!listed(&app, "server.log") && !listed(&app, "src/out.gen.rs"));
+    // What a batch read, and whether it says the tree changed.
+    let batch = |app: &mut App, paths: Vec<PathBuf>| {
+        let task = app.on_files_changed(paths);
+        let (mut read, mut structural) = (0, false);
+        for msg in run_task(task) {
+            if let Message::Watch(WatchMsg::FilesRehashed {
+                events,
+                fs_structural,
+                ..
+            }) = &msg
+            {
+                read += events.len();
+                structural |= *fs_structural;
+            }
+            let _ = app.update(msg);
+        }
+        (read, structural)
+    };
+    std::fs::write(root.join("server.log"), "started\nserving\n").unwrap();
+    std::fs::write(root.join("src/out.gen.rs"), "pub fn generated_again() {}\n").unwrap();
+    assert_eq!(
+        batch(
+            &mut app,
+            vec![root.join("server.log"), root.join("src/out.gen.rs")]
+        ),
+        (0, false),
+        "an ignored file was read, or taken for one just made"
+    );
+    assert!(!app.proj.registry.is_tracked(&root.join("src/out.gen.rs")));
+    // Made where the scan walks, and ignored by no rule: read, and the tree
+    // is told of a file that is no source too.
+    std::fs::write(root.join("src/made.rs"), "pub fn made() {}\n").unwrap();
+    assert_eq!(batch(&mut app, vec![root.join("src/made.rs")]).0, 1);
+    std::fs::write(root.join("todo.txt"), "one\n").unwrap();
+    assert_eq!(batch(&mut app, vec![root.join("todo.txt")]), (0, true));
+}
+
+/// Apply a watcher batch naming `paths` as the runtime would, through the
+/// parse of what it modified: the events it read, and whether it says the
+/// tree changed.
+fn watched(app: &mut App, paths: Vec<PathBuf>) -> (Vec<watch::FileEvent>, bool) {
+    let task = app.on_files_changed(paths);
+    let (mut read, mut structural) = (Vec::new(), false);
+    for msg in run_task(task) {
+        if let Message::Watch(WatchMsg::FilesRehashed {
+            events,
+            fs_structural,
+            ..
+        }) = &msg
+        {
+            read.extend(events.iter().cloned());
+            structural |= *fs_structural;
+        }
+        apply_rehash(app, msg);
+    }
+    (read, structural)
+}
+
+/// A file the index holds leaves the project when a rule comes to ignore it,
+/// as a deleted one does — its symbols with it. Its bytes are as they were,
+/// so the batch naming it read nothing new of it, and nothing dropped it:
+/// the tree stopped showing a file whose functions Go to Symbol still
+/// offered and the call graph still drew.
+#[test]
+fn a_file_a_rule_comes_to_ignore_leaves_the_index() {
+    let root = fixture_project("watch-newly-ignored");
+    std::fs::write(root.join("src/gen.rs"), "pub fn generated() {}\n").unwrap();
+    let mut app = indexed_app(&root);
+    let made = root.join("src/gen.rs");
+    assert!(app.proj.symbol_index_by_file.contains_key(&made));
+    assert!(app.proj.registry.is_tracked(&made));
+
+    // The rule, and the tree the watcher's rescan finds under it.
+    std::fs::write(root.join(".ignore"), "gen.rs\n").unwrap();
+    let (result, report) = fs_scan::scan_with_report(root.clone());
+    assert!(!result.files.iter().any(|f| f.abs == made));
+    let _ = app.update(Message::Project(ProjectMsg::TreeUpdated {
+        stamp: app.stamp(),
+        seq: 0,
+        result,
+        report,
+    }));
+    let (read, _) = watched(&mut app, vec![made.clone(), root.join(".ignore")]);
+    assert!(
+        matches!(read.as_slice(), [watch::FileEvent::Deleted(p)] if *p == made),
+        "{read:?}"
+    );
+    assert!(
+        !app.proj.symbol_index_by_file.contains_key(&made),
+        "an ignored file's symbols stayed in the index"
+    );
+    assert!(!app.proj.registry.is_tracked(&made));
+    assert!(
+        !app.fresh_symbol_index()
+            .iter()
+            .any(|e| e.name == "generated")
+    );
+    // What the tree still lists is as it was.
+    assert!(app.fresh_symbol_index().iter().any(|e| e.name == "origin"));
+    // Written again, it is none of the project's: not read.
+    std::fs::write(&made, "pub fn generated_again() {}\n").unwrap();
+    assert!(watched(&mut app, vec![made.clone()]).0.is_empty());
+
+    // The rule taken back: listed again, and read as a file just made.
+    std::fs::remove_file(root.join(".ignore")).unwrap();
+    let (result, report) = fs_scan::scan_with_report(root.clone());
+    let _ = app.update(Message::Project(ProjectMsg::TreeUpdated {
+        stamp: app.stamp(),
+        seq: 0,
+        result,
+        report,
+    }));
+    let (read, _) = watched(&mut app, vec![made.clone()]);
+    assert!(
+        matches!(read.as_slice(), [watch::FileEvent::Modified(c)] if c.path == made),
+        "{read:?}"
+    );
+    assert!(
+        app.fresh_symbol_index()
+            .iter()
+            .any(|e| e.name == "generated_again")
+    );
+}
+
+/// A file a rule ignores, open in a pane — generated code a definition was
+/// followed into — is shown anew when it is written again, and stays out of
+/// the index: read as any file of the project, its symbols joined it the
+/// first time a build wrote the file again, and its change asked for the
+/// explanations to be brought up to date. Its pane closed, it is followed
+/// no longer.
+#[test]
+fn an_open_file_a_rule_ignores_is_shown_anew_and_not_indexed() {
+    let root = fixture_project("watch-open-ignored");
+    std::fs::write(root.join(".ignore"), "*.gen.rs\n").unwrap();
+    let made = root.join("src/out.gen.rs");
+    std::fs::write(&made, "pub fn generated() {}\n").unwrap();
+    let mut app = indexed_app(&root);
+    assert!(!app.proj.symbol_index_by_file.contains_key(&made));
+    open_synchronously(&mut app, "src/out.gen.rs", None);
+    assert_eq!(
+        app.active_viewer().map(|v| v.abs.clone()),
+        Some(made.clone())
+    );
+
+    std::fs::write(&made, "pub fn generated_again() {}\n").unwrap();
+    let (read, structural) = watched(&mut app, vec![made.clone()]);
+    assert!(
+        matches!(read.as_slice(), [watch::FileEvent::Outside(c)] if c.path == made),
+        "{read:?}"
+    );
+    assert!(!structural);
+    let shown = app.active_viewer().unwrap().source.to_string();
+    assert!(
+        shown.contains("generated_again"),
+        "its view is stale: {shown}"
+    );
+    assert!(
+        !app.proj.symbol_index_by_file.contains_key(&made),
+        "an ignored file was indexed"
+    );
+    assert!(
+        !app.proj.explain.changed_sources.contains(&made),
+        "an ignored file asks for explanations"
+    );
+
+    // Closed: the registry alone follows it, and lets go of it at its next
+    // change.
+    for slot in &mut app.proj.panes {
+        *slot = None;
+    }
+    std::fs::write(&made, "pub fn generated_once_more() {}\n").unwrap();
+    let _ = watched(&mut app, vec![made.clone()]);
+    assert!(!app.proj.registry.is_tracked(&made));
+    assert!(!app.proj.symbol_index_by_file.contains_key(&made));
 }
 
 /// `FilesRehashed` handling drops the chunk's ack, and a batch dropped as stale
@@ -1636,30 +1833,30 @@ fn a_file_loaded_into_a_pane_closes_the_peek_over_the_last() {
     );
 }
 
+/// A note asked for again that is not there (gone since its control was
+/// drawn) is written as its first Explain writes it: that node alone,
+/// never the whole project (thousands of calls) — and not "Nothing to
+/// re-explain. Run Explain All…", a press that did nothing.
 #[test]
-fn reexplain_on_unexplained_node_does_not_start_a_project_pass() {
-    // Fix: a single "Re-explain" click on a never-explained node must NOT
-    // kick off the whole-project pass (thousands of LLM calls) — it should
-    // point the user at the explicit Explain-All instead.
+fn explaining_again_what_has_no_note_explains_it_alone() {
     let mut app = scanned_app("reexplain-guard");
     app.llm_available = true; // else it returns early on a missing key
     app.llm_config_cache = Some(Some(unreachable_llm()));
-    app.proj.explain.view = Some(explain::Node::Function {
+    let node = explain::Node::Function {
         file: app.proj.project.as_ref().unwrap().root.join("src/lib.rs"),
         name: "origin".into(),
         ordinal: 0,
-    });
+    };
+    app.proj.explain.view = Some(node.clone());
     assert!(app.proj.explain.cache.is_empty());
     let _ = app.update(Message::Explain(ExplainMsg::ReexplainNode));
-    assert!(
-        !app.proj.explain.running,
-        "must not start a project pass on an unexplained node"
+    assert!(app.proj.explain.running, "it is being explained");
+    assert_eq!(
+        app.proj.explain.pass_target.as_ref(),
+        Some(&node),
+        "it alone, not the project"
     );
-    assert!(
-        app.status.contains("Nothing to re-explain"),
-        "status: {}",
-        app.status
-    );
+    assert!(!app.status.contains("re-explain"), "{}", app.status);
 }
 
 /// The file's Explain writes the explanation a file does not have yet —
@@ -1766,7 +1963,7 @@ fn cancel_explain_stops_and_clears_progress() {
     let _ = app.update(Message::Explain(ExplainMsg::Cancel));
     assert!(!app.proj.explain.running);
     assert_eq!(app.proj.explain.progress, None);
-    assert!(app.status.contains("cancelled"), "status: {}", app.status);
+    assert_eq!(app.status, "Explaining stopped");
 }
 
 /// The reader's Cancel keeps what the pass has paid for, as its × says:
@@ -1787,7 +1984,7 @@ fn cancelling_a_pass_keeps_what_it_paid_for() {
     let _ = app.update(Message::Explain(ExplainMsg::Cancel));
     assert!(stop.asked(), "the pass was not told to stop");
     assert!(!app.proj.explain.running && app.proj.explain.progress.is_none());
-    assert_eq!(app.status, "Explain cancelled");
+    assert_eq!(app.status, "Explaining stopped");
     assert!(!app.proj.refresh_pending, "a refresh starts in its place");
     assert_eq!(
         app.proj.explain.generation, generation,
@@ -1841,7 +2038,7 @@ fn cancelling_a_pass_keeps_what_it_paid_for() {
         before.len() + 1,
         "and nothing it had is lost"
     );
-    assert_eq!(app.status, "Explain cancelled", "said as a failure");
+    assert_eq!(app.status, "Explaining stopped", "said as a failure");
     assert!(
         !after.iter().any(|m| matches!(
             m,
@@ -14992,6 +15189,8 @@ fn a_project_switch_drops_every_anchor_into_the_old_project() {
         why_pending: HashSet::new(),
         story: None,
         story_loading: false,
+        reading: Default::default(),
+        shown: None,
     });
     let (a_stamp, a_time_gen) = (app.stamp(), app.proj.time_gen);
     app.proj.diff = Some(DiffState::new(
@@ -16686,6 +16885,8 @@ fn notes_and_traces_wait_out_a_past_revision_on_screen() {
         why_pending: HashSet::new(),
         story: None,
         story_loading: false,
+        reading: Default::default(),
+        shown: None,
     });
     assert!(crate::ui::time_travel_pane(&app).is_some(), "precondition");
     let _ = app.update(Message::Reading(ReadingMsg::NoteAtCaret));
@@ -16899,6 +17100,9 @@ fn the_margin_history_lists_commits_and_opens_time_travel_on_the_one_picked() {
     let _ = app.update(Message::Window(WindowMsg::MarginTabPicked(
         crate::MarginTab::Calls,
     )));
+    // Kept meanwhile, to stand until the new ones come: dropped, the tab
+    // blinked empty each time it was picked.
+    assert_eq!(subjects(&app), ["three", "two", "one"]);
     std::fs::write(root.join("src/lib.rs"), "pub fn f() -> u8 { 9 }\n").unwrap();
     git(&["commit", "-q", "-a", "-m", "four"]);
     show(&mut app);
@@ -26823,8 +27027,10 @@ fn the_view_memos_are_keyed_by_real_generations() {
 
 /// The menu and the chords share ONE dispatch table: a click on Explain All
 /// (or ⌘⇧E, which the menu now owns as its key equivalent) arrives as
-/// `EditorMsg::RunAction`, and while a pass runs that cancels it — the old
-/// state-blind menu message started a second, billed pass instead.
+/// `EditorMsg::RunAction`, and while a pass runs that does nothing — the
+/// old state-blind menu message started a second, billed pass instead, and
+/// the table after it ended the pass under way at a second press of its
+/// keys. A pass is stopped at its count, on the status bar.
 #[test]
 fn a_menu_action_runs_the_same_table_as_its_chord() {
     let mut app = scanned_app("run-action-explain");
@@ -26832,18 +27038,14 @@ fn a_menu_action_runs_the_same_table_as_its_chord() {
     app.proj.explain.running = true;
     app.proj.explain.progress = Some((1, 9));
     let generation = app.proj.explain.generation;
-    let _ = app.update(Message::Editor(EditorMsg::RunAction(
+    let started = run_task(app.update(Message::Editor(EditorMsg::RunAction(
         keymap::Action::ExplainAll,
-    )));
-    assert!(
-        !app.proj.explain.running,
-        "the running pass was not cancelled"
-    );
-    assert!(app.status.contains("cancelled"), "{}", app.status);
-    assert!(
-        app.proj.explain.generation > generation,
-        "the cancelled pass's late progress must be ignored"
-    );
+    ))));
+    assert!(started.is_empty(), "{started:?}");
+    assert!(app.proj.explain.running, "the pass under way was ended");
+    assert_eq!(app.proj.explain.generation, generation);
+    assert!(app.setup.is_none(), "a second pass was offered");
+    app.proj.explain.running = false;
 
     // A context-dependent decline (⌘C while the finder holds the text) is a
     // no-op from the menu: nothing is copied from the code behind it — while
@@ -27204,9 +27406,12 @@ fn bindable(port: u16) -> bool {
 
 /// The messages that carry an explain pass: what starts one, and its end.
 fn explain_flow(m: &Message) -> bool {
+    // The tree walked again lands too, as it does in the app: an automatic
+    // pass waits for it (`App::changes_landing`).
     matches!(
         m,
         Message::Explain(ExplainMsg::Done { .. } | ExplainMsg::Refresh | ExplainMsg::Project)
+            | Message::Project(ProjectMsg::TreeUpdated { .. })
     )
 }
 
@@ -27845,7 +28050,7 @@ fn a_second_explain_pass_is_refused_while_one_runs() {
         app.proj.explain.cache.contains_key(&node),
         "re-explain dropped the node while a pass that will restore it runs"
     );
-    assert!(app.status.contains("once it finishes"), "{}", app.status);
+    assert_eq!(app.status, "Another explanation is being written");
 }
 
 /// `src/lib.rs`: `top`, which calls `helper`.
@@ -27937,13 +28142,15 @@ fn a_local_file_that_could_not_be_read_keeps_every_summary() {
     );
     assert!(
         app.status
-            .starts_with("Nothing re-explained. 1 file could not be read"),
+            .starts_with("Nothing explained. 1 file could not be read"),
         "{}",
         app.status
     );
     assert!(returned, "the next refresh is not told to read it again");
 
     app.proj.explain.view = None;
+    // The pause after the refresh above, over.
+    app.proj.last_auto_refresh = None;
     let refresh = save_watched(&mut app, &root, "src/util/helper.rs", HELPER_EDITED);
     drive(&mut app, refresh, explain_and_save);
     assert_ne!(
@@ -29116,7 +29323,7 @@ fn a_summary_waits_once_a_session_whatever_passes_come_between() {
     app.proj.explain.view = Some(explain::Node::File(root.join("src/lib.rs")));
     let reexplain = app.update(Message::Explain(ExplainMsg::ReexplainNode));
     drive(&mut app, reexplain, explain_and_save);
-    assert!(app.status.starts_with("Re-explained"), "{}", app.status);
+    assert!(app.status.starts_with("Explained"), "{}", app.status);
 
     let refresh = app.update(Message::Explain(ExplainMsg::Refresh));
     drive(&mut app, refresh, explain_and_save);
@@ -29691,6 +29898,8 @@ fn time_travel_steps_with_the_arrow_chords_only() {
         why_pending: HashSet::new(),
         story: None,
         story_loading: false,
+        reading: Default::default(),
+        shown: None,
     });
     let idx = |app: &App| app.proj.time_travel.as_ref().unwrap().idx;
     let key = |app: &mut App, key: keyboard::Key| {
@@ -39471,27 +39680,25 @@ fn code_info_shows_when_asked_for() {
     let _ = app.update(Message::Editor(EditorMsg::ModifiersChanged(
         keyboard::Modifiers::empty(),
     )));
-    // Show Info: the caret's word, then put away.
+    // Show Info: the caret's word. Nothing is known of this one and no
+    // server runs to ask, which it says — a peek with nothing in it was
+    // held open, unseen, and the next press put that away
+    // (`a_peek_the_keys_asked_for_says_and_goes` has the rest).
     app.proj.hover = None;
+    app.status.clear();
     let _ = app.update(Message::Editor(EditorMsg::RunAction(
         crate::keymap::Action::ShowInfo,
     )));
-    let caret = app.active_viewer().and_then(|v| v.caret).unwrap();
-    assert_eq!(
-        app.proj.hover.as_ref().map(|h| (h.line, h.col)),
-        Some(caret)
-    );
-    let _ = app.update(Message::Editor(EditorMsg::RunAction(
-        crate::keymap::Action::ShowInfo,
-    )));
-    assert!(app.proj.hover.is_none(), "pressed again, put away");
+    assert!(app.proj.hover.is_none());
+    assert_eq!(app.status, "No info for this word");
     // Vim's `K` in the code: the same.
+    app.status.clear();
     app.code_focused = true;
     let _ = app.update(key_press(
         keyboard::Key::Character("K".into()),
         keyboard::Modifiers::SHIFT,
     ));
-    assert!(app.proj.hover.is_some(), "K shows it");
+    assert_eq!(app.status, "No info for this word", "K asks too");
     app.invalidate_hover();
     // Info when the pointer rests: a pause starts its wait again.
     let _ = app.update(Message::Window(WindowMsg::TogglePeekOnRest));
@@ -44565,9 +44772,7 @@ fn an_unreadable_plugin_list_is_said_and_runs_and_deletes_nothing() {
         app.plugins.get("views").is_some(),
         "the list read last stands"
     );
-    let said = format!(
-        "Clew could not read its list of plugins, so it shows what it read last and runs none of them: {why}"
-    );
+    let said = format!("Couldn't read the plugin list, so no plugin runs: {why}");
     assert!(
         iced_test::simulator(crate::ui::plugins_settings(&app))
             .find(said.as_str())
@@ -44582,15 +44787,12 @@ fn an_unreadable_plugin_list_is_said_and_runs_and_deletes_nothing() {
     // Having read nothing, it shows nothing it read last.
     assert!(
         iced_test::simulator(crate::ui::plugins_settings(&opened))
-            .find(
-                format!("Clew could not read its list of plugins, so none of them run: {why}")
-                    .as_str()
-            )
+            .find(format!("Couldn't read the plugin list, so no plugin runs: {why}").as_str())
             .is_ok()
     );
     assert!(
         iced_test::simulator(crate::ui::plugins_settings(&opened))
-            .find("Have a plugin file?")
+            .find("Install from a File…")
             .is_ok(),
         "where a file is installed from stays, for once it is read again"
     );
@@ -44618,8 +44820,9 @@ fn an_unreadable_plugin_list_is_said_and_runs_and_deletes_nothing() {
     assert!(offered(&app).is_empty(), "nor for the plugins it read last");
     assert!(
         iced_test::simulator(crate::ui::plugins_settings(&opened))
-            .find("A plugin adds what you need to Clew. Ask your agent for one in your own words, for example “make a plugin that lists the TODOs by who wrote them”. It writes the plugin, and Clew asks you before installing it.")
-            .is_err()
+            .find("None")
+            .is_err(),
+        "unread, its list is not said to be empty"
     );
 
     // Not run: refused, and nothing failed.
@@ -45181,17 +45384,13 @@ fn a_plugin_this_clew_cannot_read_is_listed_and_can_be_removed() {
         _ => panic!("the install is asked"),
     }
     app.plugins.install = Default::default();
-    let said = "Clew can't read this plugin, so it doesn't run. A later version of Clew may have installed it. Update Clew to use it, or remove it.";
+    let said = "Clew can't read this plugin. Update Clew, or remove it.";
     // Named as its manifest names it, with its id: an installed plugin may
     // have its name.
     let mut page = iced_test::simulator(crate::ui::plugins_settings(&app));
     assert!(page.find(format!("{name} (from-later)").as_str()).is_ok());
     assert!(page.find(said).is_ok(), "{said}");
-    assert!(
-        page.find("A plugin adds what you need to Clew. Ask your agent for one in your own words, for example “make a plugin that lists the TODOs by who wrote them”. It writes the plugin, and Clew asks you before installing it.")
-            .is_err(),
-        "not shown as no plugins at all"
-    );
+    assert!(page.find("None").is_err(), "not shown as no plugins at all");
     // Its Remove, pressed, asks to remove it by that name.
     let _ = page.click("Remove").expect("its Remove");
     let pressed: Vec<Message> = page.into_messages().collect();
@@ -45240,8 +45439,7 @@ fn rust_changed_in_another_window_is_waited_for() {
             .find(words)
             .is_ok()
     };
-    let elsewhere =
-        "Another Clew window is setting up Rust or removing it. This updates when it is done.";
+    let elsewhere = "Another Clew window is setting up or removing Rust.";
     let own = clew_plugin::toolchain::managed_dir(data.path());
     std::fs::create_dir_all(own.join("bin")).unwrap();
     app.plugins.own_rust = true;
@@ -45409,7 +45607,9 @@ fn settings_say_whether_plugins_can_be_built_and_offer_the_fix() {
         matches!(app.plugins.building, Building::Checking),
         "looked at as the page opens"
     );
-    assert!(says(&app, "Checking…"));
+    // The look is the app's busy mark, once it has lasted: no word of
+    // it under the name, come and gone each time the page opens.
+    assert!(says(&app, "Rust") && !says(&app, "Checking…"));
 
     let checked = |app: &mut App, found, own_installed| {
         let _ = app.update(Message::Plugin(PluginMsg::ToolchainChecked(Checked {
@@ -45464,7 +45664,7 @@ fn settings_say_whether_plugins_can_be_built_and_offer_the_fix() {
     ));
     assert!(says(
         &app,
-        "Run “rustup update”, then check again. Or install Rust into Clew's own folder (about 700 MB). Nothing else on this computer changes."
+        "Run “rustup update”, or install a separate Rust for Clew (about 700 MB)."
     ));
     // A package manager's Rust has no rustup: no `rustup update` said.
     checked(
@@ -45482,11 +45682,11 @@ fn settings_say_whether_plugins_can_be_built_and_offer_the_fix() {
     ));
     assert!(!says(
         &app,
-        "Run “rustup update”, then check again. Or install Rust into Clew's own folder (about 700 MB). Nothing else on this computer changes."
+        "Run “rustup update”, or install a separate Rust for Clew (about 700 MB)."
     ));
     assert!(says(
         &app,
-        "Installs Rust from rust-lang.org into Clew's own folder (about 700 MB). Nothing else on this computer changes."
+        "Downloads Rust from rust-lang.org into Clew's own folder (about 700 MB)."
     ));
 
     // Clew's own Rust that could not be removed says why, where it is.
@@ -46879,4 +47079,944 @@ fn a_remote_projects_api_index_waits_for_a_view() {
         SidebarTab::Docs,
     )));
     assert!(took_build_docs(&mut rx));
+}
+
+/// Skim with nothing to fold does nothing: it put the file's other views
+/// away all the same — a diff closed for a file with no function in it.
+/// With a body to fold it is a toggle, lit only with every one folded.
+#[test]
+fn skim_with_nothing_to_fold_leaves_the_files_other_views() {
+    let mut app = scanned_app("skim-nothing");
+    open_synchronously(&mut app, "notes.txt", None);
+    let notes = app.active_viewer().unwrap().abs.clone();
+    assert_eq!(app.skim_state(), None, "a file with no function in it");
+    app.proj.diff = Some(crate::DiffState::new(notes, "notes.txt".into(), Vec::new()));
+    let _ = app.update(Message::Editor(EditorMsg::SkimFile));
+    assert!(
+        app.proj.diff.is_some(),
+        "Skim, folding nothing, closed the diff"
+    );
+
+    open_synchronously(&mut app, "src/lib.rs", None);
+    let abs = app.active_viewer().unwrap().abs.clone();
+    app.proj.symbol_index_by_file.insert(
+        abs.clone(),
+        Arc::new(vec![SymbolEntry {
+            owner: None,
+            name: "origin".into(),
+            kind: "function".into(),
+            rel: "src/lib.rs".into(),
+            abs: abs.clone(),
+            line: 3,
+            end_line: 0,
+            is_test: false,
+            entry: None,
+        }]),
+    );
+    app.proj.diff = Some(crate::DiffState::new(abs, "src/lib.rs".into(), Vec::new()));
+    assert_eq!(app.skim_state(), Some(false));
+    let _ = app.update(Message::Editor(EditorMsg::SkimFile));
+    assert_eq!(app.skim_state(), Some(true));
+    assert!(
+        app.proj.diff.is_none(),
+        "the diff stayed over a skimmed file"
+    );
+}
+
+/// The diff takes the keys of the code it stands in for: Esc puts it away,
+/// a reading key reads it — it moved the caret, the folds and the place of
+/// the code behind, found changed once the diff was closed — and Find is
+/// not opened over it, where its bar is not drawn.
+#[test]
+fn the_diff_takes_the_keys_of_the_code_it_stands_in_for() {
+    use iced::keyboard::{Key, Modifiers, key::Named};
+    let mut app = scanned_app("diff-keys");
+    open_synchronously(&mut app, "src/lib.rs", None);
+    let abs = app.active_viewer().unwrap().abs.clone();
+    // The offer of a language server, put away: it holds the keys.
+    let _ = app.update(Message::Editor(EditorMsg::KeyPressed(
+        Key::Named(Named::Escape),
+        Modifiers::default(),
+    )));
+    assert!(crate::ui::active_overlay(&app).is_none());
+    app.code_focused = true;
+    app.proj.diff = Some(crate::DiffState::new(abs, "src/lib.rs".into(), Vec::new()));
+    assert!(crate::ui::diff_on_screen(&app));
+    let behind = |app: &App| {
+        let v = app.active_viewer().unwrap();
+        (v.caret, v.scroll_y, v.collapsed.len())
+    };
+    let before = behind(&app);
+    for key in [
+        Key::Character("j".into()),
+        Key::Named(Named::PageDown),
+        Key::Named(Named::ArrowDown),
+        Key::Character("z".into()),
+        Key::Character("M".into()),
+    ] {
+        let _ = app.update(Message::Editor(EditorMsg::KeyPressed(
+            key,
+            Modifiers::default(),
+        )));
+    }
+    assert_eq!(
+        behind(&app),
+        before,
+        "a key reached the code behind the diff"
+    );
+    let _ = app.update(Message::Editor(EditorMsg::FindOpened));
+    assert!(!app.proj.find.open, "Find opened under the diff");
+    let _ = app.update(Message::Editor(EditorMsg::KeyPressed(
+        Key::Named(Named::Escape),
+        Modifiers::default(),
+    )));
+    assert!(app.proj.diff.is_none(), "Esc left the diff up");
+}
+
+/// A diff goes with its file: going to another file puts it away — it
+/// stayed, unseen, and stood over the code again on the way back — and a
+/// press of Diff gives up another file's diff still on its way for this
+/// file's, where it cancelled that one and showed neither.
+#[test]
+fn a_diff_goes_with_its_file() {
+    let mut app = scanned_app("diff-leaves");
+    open_synchronously(&mut app, "src/lib.rs", None);
+    let lib = app.active_viewer().unwrap().abs.clone();
+    app.proj.diff = Some(crate::DiffState::new(
+        lib.clone(),
+        "src/lib.rs".into(),
+        Vec::new(),
+    ));
+    open_synchronously(&mut app, "notes.txt", None);
+    assert_ne!(app.active_viewer().unwrap().abs, lib);
+    assert!(app.proj.diff.is_none(), "the diff outlived its file");
+
+    app.proj.diff_pending = Some((7, lib.clone()));
+    app.status = "Computing the diff of src/lib.rs…".into();
+    let _ = app.update(Message::Editor(EditorMsg::ToggleDiff));
+    let (_, asked) = app.proj.diff_pending.clone().expect("this file's diff");
+    assert_eq!(asked, app.active_viewer().unwrap().abs);
+    assert_ne!(app.status, "Diff cancelled");
+    // A second press, on the file whose diff is on its way, cancels it.
+    let _ = app.update(Message::Editor(EditorMsg::ToggleDiff));
+    assert!(app.proj.diff_pending.is_none());
+    assert_eq!(app.status, "Diff cancelled");
+
+    // Given up for another view, it is no longer said to be computed.
+    app.proj.diff_pending = Some((9, lib.clone()));
+    app.status = "Computing the diff of src/lib.rs…".into();
+    app.forget_diff_pending();
+    assert!(app.status.is_empty(), "{}", app.status);
+}
+
+/// A diff on screen is against the last commit: computed again when the
+/// repository moves (a commit made elsewhere). It went on listing what had
+/// just been committed, beside a gutter that showed none of it.
+#[test]
+fn an_open_diff_follows_the_repository() {
+    let mut app = scanned_app("diff-follows-head");
+    open_synchronously(&mut app, "src/lib.rs", None);
+    let abs = app.active_viewer().unwrap().abs.clone();
+    app.proj.diff = Some(crate::DiffState::new(abs, "src/lib.rs".into(), Vec::new()));
+    app.proj.repo_tip = Some("aaaa".into());
+    let stamp = app.stamp();
+    let _ = app.update(Message::History(HistoryMsg::TipRead {
+        stamp,
+        result: Ok(Some("bbbb".into())),
+    }));
+    assert!(
+        app.proj.diff_refresh.is_some(),
+        "the diff was left as it was"
+    );
+}
+
+/// A Time Travel session on `src/lib.rs` in `scope`, over the commits
+/// `shas` (newest first; `aaaa…` the newest there is, `bbbb…` older,
+/// `cccc…` older still, whatever list they stand in) — entered, or, with
+/// `rescope`, the session on screen taking another scope. Its id.
+fn time_travel_over(app: &mut App, scope: TimeScope, shas: &[&str], rescope: bool) -> u64 {
+    let abs = app.proj.project.as_ref().unwrap().root.join("src/lib.rs");
+    let asked = app.await_history(abs.clone(), app.proj.active, rescope, "");
+    let commits = shas
+        .iter()
+        .map(|sha| git::HistCommit {
+            sha: (*sha).into(),
+            author: "a".into(),
+            time: match sha.as_bytes()[0] {
+                b'a' => 300,
+                b'b' => 200,
+                _ => 100,
+            },
+            subject: format!("subject {sha}"),
+            path: "src/lib.rs".into(),
+        })
+        .collect();
+    let _ = app.update(Message::TimeTravel(TimeTravelMsg::Ready {
+        stamp: app.stamp(),
+        generation: asked,
+        abs,
+        rel: "src/lib.rs".into(),
+        lang: None,
+        scope,
+        commits: Ok(commits),
+    }));
+    app.proj.time_travel.as_ref().expect("a session").session
+}
+
+/// Scrub the session to commit `idx`, its revision landing — or failing to.
+fn land_revision(app: &mut App, idx: usize, lands: bool) {
+    let _ = app.update(Message::TimeTravel(TimeTravelMsg::Goto(idx)));
+    let content = "pub fn origin() {}\n".to_string();
+    let step = if lands {
+        Ok(Box::new(TimeStep {
+            lines: highlight::plain_lines(&content),
+            content,
+            symbols: Vec::new(),
+            added: HashSet::new(),
+            focus_line: None,
+        }))
+    } else {
+        Err("git could not read it".to_string())
+    };
+    let _ = app.update(Message::TimeTravel(TimeTravelMsg::Step {
+        stamp: app.stamp(),
+        generation: app.proj.time_gen,
+        idx,
+        step,
+    }));
+}
+
+/// The block `origin` of the fixture's `src/lib.rs`, as a scope.
+fn origin_scope() -> TimeScope {
+    TimeScope::Symbol {
+        name: "origin".into(),
+        kind: "function".into(),
+        start: 3,
+        end: 5,
+        ordinal: 0,
+    }
+}
+
+/// The Time Travel key leaves a session on screen, as the button over the
+/// file does while lit: it only ever started one — again, from the newest
+/// commit, whatever was being read.
+#[test]
+fn the_time_travel_key_leaves_the_session_on_screen() {
+    let mut app = scanned_app("tt-key-toggles");
+    open_synchronously(&mut app, "src/lib.rs", None);
+    let _ = time_travel_over(&mut app, TimeScope::File, &["aaaa1111", "bbbb2222"], false);
+    land_revision(&mut app, 1, true);
+    assert!(crate::ui::time_travel_on_screen(&app).is_some());
+    let _ = app.run_command_action(keymap::Action::TimeTravel);
+    assert!(app.proj.time_travel.is_none(), "the key started it again");
+}
+
+/// A scope toggle stays at the commit being read — or, that commit not
+/// among the new scope's, at the newest before it — and keeps that
+/// revision's code on screen until the new one lands. It threw the reader
+/// back to the newest commit, the file as it is now showing through first.
+#[test]
+fn a_new_scope_stays_at_the_commit_read() {
+    let mut app = scanned_app("tt-rescope-stays");
+    open_synchronously(&mut app, "src/lib.rs", None);
+    let whole = ["aaaa1111", "bbbb2222", "cccc3333"];
+    let session = time_travel_over(&mut app, TimeScope::File, &whole, false);
+    land_revision(&mut app, 1, true);
+    let at = |app: &App| {
+        let tt = app.proj.time_travel.as_ref().unwrap();
+        (tt.idx, tt.commits[tt.idx].sha.clone())
+    };
+    assert_eq!(at(&app), (1, "bbbb2222".to_string()));
+
+    // The block's history has no bbbb2222: the block as that commit found
+    // it is cccc3333's.
+    let again = time_travel_over(&mut app, origin_scope(), &["aaaa1111", "cccc3333"], true);
+    assert_eq!(again, session, "a re-scope is the same session");
+    assert_eq!(at(&app), (1, "cccc3333".to_string()), "back at the newest");
+    assert!(
+        app.proj.time_travel.as_ref().unwrap().viewer.is_some(),
+        "the file as it is now showed through"
+    );
+
+    // Back in the whole file, where the commit read is one of its own.
+    land_revision(&mut app, 1, true);
+    let _ = time_travel_over(&mut app, TimeScope::File, &whole, true);
+    assert_eq!(at(&app), (2, "cccc3333".to_string()));
+
+    // Older than every commit of the new scope: its oldest.
+    land_revision(&mut app, 2, true);
+    let _ = time_travel_over(&mut app, origin_scope(), &["aaaa1111", "bbbb2222"], true);
+    assert_eq!(at(&app), (1, "bbbb2222".to_string()));
+
+    // A session entered anew starts at the newest, as it did.
+    let _ = app.update(Message::TimeTravel(TimeTravelMsg::Exit));
+    let _ = time_travel_over(&mut app, TimeScope::File, &whole, false);
+    assert_eq!(at(&app).0, 0);
+}
+
+/// A revision git could not produce leaves the session at the commit whose
+/// code is on screen: the slider and the commit's band stood at the one
+/// that never came, and What & Why there was asked of it.
+#[test]
+fn a_revision_that_fails_to_load_leaves_the_session_where_it_shows() {
+    let mut app = scanned_app("tt-step-failed");
+    open_synchronously(&mut app, "src/lib.rs", None);
+    let _ = time_travel_over(
+        &mut app,
+        TimeScope::File,
+        &["aaaa1111", "bbbb2222", "cccc3333"],
+        false,
+    );
+    land_revision(&mut app, 1, true);
+    land_revision(&mut app, 2, false);
+    let tt = app.proj.time_travel.as_ref().unwrap();
+    assert_eq!((tt.idx, tt.shown, tt.loading), (1, Some(1), false));
+    assert!(
+        app.status.contains("Couldn't load this revision"),
+        "{}",
+        app.status
+    );
+}
+
+/// A commit's What & Why is read under the code and put away from the same
+/// word, and is kept for the file: leaving Time Travel — even before the
+/// answer landed — and coming back asks for none of it again.
+#[test]
+fn what_and_why_is_kept_for_the_file_past_its_session() {
+    let mut app = scanned_app("tt-why-kept");
+    open_synchronously(&mut app, "src/lib.rs", None);
+    app.llm_config_cache = Some(Some(unreachable_llm()));
+    let commits = ["aaaa1111", "bbbb2222"];
+    let session = time_travel_over(&mut app, TimeScope::File, &commits, false);
+    let tt = |app: &App| {
+        let t = app.proj.time_travel.as_ref().expect("the session");
+        (t.reading, t.why_pending.len(), t.why.len())
+    };
+    let _asked = app.update(Message::TimeTravel(TimeTravelMsg::Why));
+    assert_eq!(tt(&app), (crate::TimeReading::Why, 1, 0));
+
+    // Left before it landed: kept all the same.
+    let _ = app.update(Message::TimeTravel(TimeTravelMsg::Exit));
+    let _ = app.update(Message::TimeTravel(TimeTravelMsg::WhyDone {
+        stamp: app.stamp(),
+        session,
+        sha: "aaaa1111".into(),
+        result: Ok(" because \n".into()),
+    }));
+    let _ = time_travel_over(&mut app, TimeScope::File, &commits, false);
+    let t = app.proj.time_travel.as_ref().unwrap();
+    assert_eq!(
+        t.why.get("aaaa1111").and_then(|r| r.as_deref().ok()),
+        Some("because"),
+        "paid for, and dropped with the session"
+    );
+    assert_eq!(t.reading, crate::TimeReading::None, "read unasked");
+
+    // Its word: read — nothing asked of the model — then put away, kept.
+    let _ = app.update(Message::TimeTravel(TimeTravelMsg::Why));
+    assert_eq!(tt(&app), (crate::TimeReading::Why, 0, 1));
+    let _ = app.update(Message::TimeTravel(TimeTravelMsg::Why));
+    assert_eq!(tt(&app), (crate::TimeReading::None, 0, 1));
+    // Its ×, the same.
+    let _ = app.update(Message::TimeTravel(TimeTravelMsg::Why));
+    let _ = app.update(Message::TimeTravel(TimeTravelMsg::HideReading));
+    assert_eq!(tt(&app), (crate::TimeReading::None, 0, 1));
+
+    // A failure read under the code is asked again from the same word.
+    let session = app.proj.time_travel.as_ref().unwrap().session;
+    land_revision(&mut app, 1, true);
+    let _asked = app.update(Message::TimeTravel(TimeTravelMsg::Why));
+    let _ = app.update(Message::TimeTravel(TimeTravelMsg::WhyDone {
+        stamp: app.stamp(),
+        session,
+        sha: "bbbb2222".into(),
+        result: Err("rate limited".into()),
+    }));
+    assert!(app.failure_shown().is_none(), "said twice");
+    let _again = app.update(Message::TimeTravel(TimeTravelMsg::Why));
+    assert_eq!(tt(&app), (crate::TimeReading::Why, 1, 2));
+    // With the story read in its place, a failure is said on the status
+    // bar: under the code it would be said to no one.
+    app.proj.time_travel.as_mut().unwrap().reading = crate::TimeReading::Story;
+    let _ = app.update(Message::TimeTravel(TimeTravelMsg::WhyDone {
+        stamp: app.stamp(),
+        session,
+        sha: "bbbb2222".into(),
+        result: Err("rate limited".into()),
+    }));
+    assert!(app.failure_shown().is_some());
+}
+
+/// A story put away is kept, and a block's story is kept for the block: the
+/// scope left and taken up again, it is there to be read, not written (and
+/// paid for) again. Hide Story threw it away.
+#[test]
+fn a_story_put_away_is_kept_and_a_block_keeps_its_story() {
+    let mut app = scanned_app("tt-story-kept");
+    open_synchronously(&mut app, "src/lib.rs", None);
+    app.llm_config_cache = Some(Some(unreachable_llm()));
+    let commits = ["aaaa1111", "bbbb2222"];
+    let _ = time_travel_over(&mut app, origin_scope(), &commits, false);
+    let tt = |app: &App| {
+        let t = app.proj.time_travel.as_ref().expect("the session");
+        (t.reading, t.story.is_some(), t.story_loading)
+    };
+    let _asked = app.update(Message::TimeTravel(TimeTravelMsg::Story));
+    assert_eq!(tt(&app), (crate::TimeReading::Story, false, true));
+    let scoped = app.proj.time_travel.as_ref().unwrap().scoped;
+    let _ = app.update(Message::TimeTravel(TimeTravelMsg::StoryDone {
+        stamp: app.stamp(),
+        session: scoped,
+        result: Ok("It began small.".into()),
+    }));
+    assert_eq!(tt(&app), (crate::TimeReading::Story, true, false));
+    // Put away and read again, from its word: nothing written anew.
+    let _ = app.update(Message::TimeTravel(TimeTravelMsg::Story));
+    assert_eq!(tt(&app), (crate::TimeReading::None, true, false));
+    let _ = app.update(Message::TimeTravel(TimeTravelMsg::Story));
+    assert_eq!(tt(&app), (crate::TimeReading::Story, true, false));
+
+    // The whole file has none; the block taken up again has its own.
+    let _ = time_travel_over(&mut app, TimeScope::File, &commits, true);
+    assert_eq!(tt(&app), (crate::TimeReading::None, false, false));
+    let _ = time_travel_over(&mut app, origin_scope(), &commits, true);
+    assert_eq!(tt(&app), (crate::TimeReading::None, true, false));
+    // And after Time Travel was left.
+    let _ = app.update(Message::TimeTravel(TimeTravelMsg::Exit));
+    let _ = time_travel_over(&mut app, origin_scope(), &commits, false);
+    assert_eq!(tt(&app), (crate::TimeReading::None, true, false));
+    // One more commit: another story, to be asked for.
+    let _ = app.update(Message::TimeTravel(TimeTravelMsg::Exit));
+    let _ = time_travel_over(&mut app, origin_scope(), &["dddd4444", "aaaa1111"], false);
+    assert_eq!(tt(&app), (crate::TimeReading::None, false, false));
+}
+
+/// What acts at the caret is not run at one hidden behind a past revision:
+/// the hover card, a fake run and the caret's test acted at the live
+/// file's caret, a line the reader was not on.
+#[test]
+fn what_acts_at_the_caret_waits_for_time_travel_to_be_left() {
+    use keymap::Action;
+    let mut app = scanned_app("tt-caret-hidden");
+    open_synchronously(&mut app, "src/lib.rs", None);
+    let at_caret = [
+        Action::ShowInfo,
+        Action::FakeRun,
+        Action::FakeDebug,
+        Action::RunTest,
+        Action::DebugTest,
+    ];
+    let _ = time_travel_over(&mut app, TimeScope::File, &["aaaa1111"], false);
+    land_revision(&mut app, 0, true);
+    assert!(crate::ui::time_travel_pane(&app).is_some(), "precondition");
+    for action in at_caret {
+        app.status.clear();
+        let _ = app.run_command_action(action);
+        assert_eq!(
+            app.status,
+            format!("Exit Time Travel to use {}", action.label()),
+            "{action:?}"
+        );
+    }
+    assert!(app.proj.hover.is_none() && app.proj.fake.sheet.is_none());
+    // Left: they are the reader's again.
+    let _ = app.update(Message::TimeTravel(TimeTravelMsg::Exit));
+    app.status.clear();
+    assert!(!app.caret_is_hidden("Show Info") && app.status.is_empty());
+}
+
+/// Each pane of a split closes by its own ×, the other staying — whichever
+/// the reader was in. Nothing on screen closed a split: only its key and
+/// the View menu did, and those keep the pane being read.
+#[test]
+fn a_split_pane_closes_by_its_own_button() {
+    let mut app = scanned_app("split-close-pane");
+    open_synchronously(&mut app, "src/lib.rs", None);
+    let shown = |app: &App| -> Vec<Option<String>> {
+        app.proj
+            .panes
+            .iter()
+            .map(|p| p.as_ref().map(|v| v.rel.clone()))
+            .collect()
+    };
+    let close = |app: &mut App, pane: usize| {
+        let _ = app.update(Message::Editor(EditorMsg::ClosePane(pane)));
+    };
+    let split_with_notes = |app: &mut App| {
+        let _ = app.update(Message::Editor(EditorMsg::ToggleSplit));
+        assert!(app.proj.split && app.proj.active == 1);
+        open_synchronously(app, "notes.txt", None);
+    };
+
+    // Not split: there is nothing to close.
+    close(&mut app, 0);
+    assert_eq!(shown(&app), [Some("src/lib.rs".to_string()), None]);
+
+    // The pane being read, closed: the other stays.
+    split_with_notes(&mut app);
+    assert_eq!(
+        shown(&app),
+        [
+            Some("src/lib.rs".to_string()),
+            Some("notes.txt".to_string())
+        ]
+    );
+    close(&mut app, 1);
+    assert!(!app.proj.split && app.proj.active == 0);
+    assert_eq!(shown(&app), [Some("src/lib.rs".to_string()), None]);
+
+    // The other pane, closed: the one being read stays, as the only one.
+    split_with_notes(&mut app);
+    close(&mut app, 0);
+    assert!(!app.proj.split && app.proj.active == 0);
+    assert_eq!(shown(&app), [Some("notes.txt".to_string()), None]);
+
+    // The first pane, closed while it is the one read.
+    let _ = app.update(Message::Editor(EditorMsg::ToggleSplit));
+    open_synchronously(&mut app, "src/lib.rs", None);
+    let _ = app.update(Message::Editor(EditorMsg::PaneFocused(0)));
+    close(&mut app, 0);
+    assert_eq!(shown(&app), [Some("src/lib.rs".to_string()), None]);
+}
+
+/// What stood in a closed pane's place goes with it: a past revision, a
+/// diff or the find bar there would show again in the pane kept — which
+/// reads the same file, as a split first does.
+#[test]
+fn a_closed_pane_takes_what_stood_in_its_place() {
+    let mut app = scanned_app("split-close-takes");
+    open_synchronously(&mut app, "src/lib.rs", None);
+    let abs = app.proj.panes[0].as_ref().unwrap().abs.clone();
+
+    // A past revision, in the pane closed.
+    let _ = app.update(Message::Editor(EditorMsg::ToggleSplit));
+    let _ = time_travel_over(&mut app, TimeScope::File, &["aaaa1111"], false);
+    assert_eq!(crate::ui::time_travel_pane(&app), Some(1));
+    let _ = app.update(Message::Editor(EditorMsg::ClosePane(1)));
+    assert!(app.proj.time_travel.is_none(), "it showed in the pane kept");
+
+    // In the pane kept, it goes on: closed, the other pane took it away.
+    let _ = app.update(Message::Editor(EditorMsg::ToggleSplit));
+    let _ = time_travel_over(&mut app, TimeScope::File, &["aaaa1111"], false);
+    let _ = app.update(Message::Editor(EditorMsg::ClosePane(0)));
+    assert!(!app.proj.split);
+    assert_eq!(crate::ui::time_travel_pane(&app), Some(0));
+    let _ = app.update(Message::TimeTravel(TimeTravelMsg::Exit));
+
+    // A diff and the find bar, the same.
+    let _ = app.update(Message::Editor(EditorMsg::ToggleSplit));
+    app.proj.diff = Some(crate::DiffState::new(
+        abs.clone(),
+        "src/lib.rs".into(),
+        vec![git::DiffLine {
+            kind: git::DiffKind::Add,
+            text: "+a line".into(),
+        }],
+    ));
+    app.proj.find.open = true;
+    assert!(crate::ui::diff_on_screen(&app));
+    let _ = app.update(Message::Editor(EditorMsg::ClosePane(1)));
+    assert!(app.proj.diff.is_none() && !app.proj.find.open);
+    assert!(!app.proj.split);
+}
+
+/// What a call tree's row has under it is asked ahead of the reader: the
+/// answer is kept and the row left folded — one with nothing under it with
+/// no arrow — and the reader's press opens it with nothing more to ask.
+/// Every row had an arrow until it was pressed, and the press of one with
+/// nothing under it did nothing but take the arrow away.
+#[test]
+fn a_call_trees_rows_learn_ahead_whether_they_open() {
+    let mut app = scanned_app("calls-ahead");
+    let path = app.proj.project.as_ref().unwrap().root.join("src/lib.rs");
+    let item = move |name: &str, line: usize| lsp::client::CallItem {
+        name: name.into(),
+        detail: String::new(),
+        kind: 12,
+        path: path.clone(),
+        line,
+        character: 0,
+        raw: serde_json::json!({}),
+        site: None,
+    };
+    app.call_token += 1;
+    let token = app.call_token;
+    app.proj.call_pending = Some(token);
+    let _ = app.update(Message::Calls(CallsMsg::Prepared {
+        stamp: app.stamp(),
+        token,
+        direction: callgraph::Direction::Outgoing,
+        lang: "rust",
+        items: vec![item("root", 1)],
+        again: false,
+        followed: false,
+    }));
+    let told = |app: &mut App, id: usize, items: Vec<lsp::client::CallItem>| {
+        let stamp = app.stamp();
+        let _ = app.update(Message::Calls(CallsMsg::Children {
+            stamp,
+            token,
+            id,
+            items,
+        }));
+    };
+    // The root's own rows: it was waiting to open.
+    told(&mut app, 0, vec![item("leaf", 2), item("hub", 3)]);
+    assert_eq!(app.proj.call_graph.as_ref().unwrap().visible().len(), 3);
+    // What those have, told ahead of any press: kept, and folded.
+    told(&mut app, 1, Vec::new());
+    told(&mut app, 2, vec![item("inner", 4)]);
+    {
+        let tree = app.proj.call_graph.as_ref().unwrap();
+        assert!(!tree.node(1).opens(), "nothing under it: no arrow");
+        assert!(tree.node(2).opens() && !tree.node(2).expanded);
+        assert_eq!(tree.visible().len(), 3, "nothing opened unasked");
+    }
+    // Pressed, it opens at once: nothing is asked, and no row waits.
+    let _ = app.update(Message::Calls(CallsMsg::ExpandNode { token, id: 2 }));
+    let tree = app.proj.call_graph.as_ref().unwrap();
+    assert!(tree.node(2).expanded && !tree.node(2).loading);
+    assert_eq!(tree.visible().len(), 4);
+}
+
+/// A changed `.tsx` file is told to its server — TypeScript's, the key its
+/// server goes by. Looked up under the file's own (`tsx`), no server was
+/// found: the server kept the text it was opened with, and every answer of
+/// it (hints, definitions, info) was of that.
+#[tokio::test]
+async fn a_changed_tsx_file_reaches_typescripts_server() {
+    let mut app = scanned_app("lsp-tsx-resync");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    std::fs::write(root.join("view.tsx"), "export const a = 1;\n").unwrap();
+    open_synchronously(&mut app, "view.tsx", None);
+    let file = root.join("view.tsx");
+    assert_eq!(app.active_viewer().unwrap().lsp_lang(), Some("typescript"));
+    let (client, wire) = recording_lsp_client(&root).await;
+    app.proj
+        .link
+        .lsp
+        .insert("typescript".into(), LspSlot::Ready(client));
+    app.proj.link.lsp_opened.insert(file.clone());
+    app.resync_open_doc(&file, "export const a = 2; // changed\n");
+    let seen = wire_containing(&wire, "textDocument/didChange").await;
+    assert!(seen.contains("changed"), "{seen:?}");
+}
+
+/// Show Info on a word nothing is known of, with no one to ask, says so —
+/// the keys showed nothing, and pressed again put that nothing away. A
+/// peek the keys asked for goes when the code scrolls from under it, and
+/// one ⌥ opened goes when a key makes the ⌥ a chord.
+#[test]
+fn a_peek_the_keys_asked_for_says_and_goes() {
+    let mut app = scanned_app("info-by-keys");
+    open_synchronously(&mut app, "src/lib.rs", Some(3));
+    if crate::ui::escape_message(&app).is_some() {
+        let _ = app.update(esc_press());
+    }
+    app.proj.link.lsp.clear();
+    let show_info = |app: &mut App| {
+        app.update(Message::Editor(EditorMsg::RunAction(
+            crate::keymap::Action::ShowInfo,
+        )))
+    };
+    // A card that says something: put away by the keys, as before.
+    app.proj.hover = Some(crate::HoverState {
+        line: 2,
+        col: 0,
+        x: 0.0,
+        y: 0.0,
+        text: Some("known".into()),
+        prepared: Vec::new(),
+        summary: None,
+        diagnostic: None,
+    });
+    let _ = show_info(&mut app);
+    assert!(app.proj.hover.is_none(), "put away");
+    // One that says nothing is not on screen: the keys ask again.
+    let said_nothing = || crate::HoverState {
+        line: 2,
+        col: 0,
+        x: 0.0,
+        y: 0.0,
+        text: None,
+        prepared: Vec::new(),
+        summary: None,
+        diagnostic: None,
+    };
+    app.proj.hover = Some(said_nothing());
+    app.status.clear();
+    let _ = show_info(&mut app);
+    let shown = app
+        .proj
+        .hover
+        .as_ref()
+        .is_some_and(crate::HoverState::says_something);
+    assert!(
+        shown || app.status == "No info for this word",
+        "asked again: shown, or said there is nothing ({:?})",
+        app.status
+    );
+    // Scrolled from under it: gone.
+    app.proj.hover = Some(crate::HoverState {
+        text: Some("known".into()),
+        ..said_nothing()
+    });
+    app.proj.hover_keyed = Some(app.proj.hover_gen);
+    let caret = app.active_viewer().and_then(|v| v.caret).unwrap();
+    if let Some(h) = &mut app.proj.hover {
+        (h.line, h.col) = caret;
+    }
+    let _ = app.sync_reading_context();
+    assert!(app.proj.hover.is_some(), "the caret on its word: it stays");
+    app.proj.panes[0].as_mut().unwrap().caret = Some((caret.0 + 1, 0));
+    let _ = app.sync_reading_context();
+    assert!(app.proj.hover.is_none(), "the caret gone from its word");
+    // ⌥ over a word, then a key with ⌥ down: a chord, and the card goes.
+    let _ = app.update(Message::Hover(HoverMsg::Requested {
+        pane: 0,
+        line: 2,
+        col: 8,
+        x: 40.0,
+        y: 30.0,
+    }));
+    // With ⌘ down already, ⌥ asks for nothing.
+    app.modifiers = keyboard::Modifiers::COMMAND;
+    let _ = app.update(Message::Editor(EditorMsg::ModifiersChanged(
+        keyboard::Modifiers::COMMAND | keyboard::Modifiers::ALT,
+    )));
+    assert!(app.proj.hover.is_none(), "⌘⌥ is a chord on its way");
+    app.modifiers = keyboard::Modifiers::empty();
+    let _ = app.update(Message::Editor(EditorMsg::ModifiersChanged(
+        keyboard::Modifiers::ALT,
+    )));
+    assert!(app.proj.hover.is_some(), "⌥ alone asks");
+    assert_eq!(app.proj.hover_alt, Some(app.proj.hover_gen));
+    let _ = app.update(key_press(
+        keyboard::Key::Character("x".into()),
+        keyboard::Modifiers::ALT,
+    ));
+    assert!(app.proj.hover.is_none(), "a key with ⌥ down: a chord");
+    // Switched off, what was on its way for a resting pointer is called off.
+    app.peek_on_rest = true;
+    let before = app.proj.hover_gen;
+    let _ = app.update(Message::Window(WindowMsg::TogglePeekOnRest));
+    assert!(!app.peek_on_rest);
+    assert_ne!(app.proj.hover_gen, before);
+}
+
+/// The note on screen follows the explanations: one that comes in under it
+/// — read from the store after the file was opened, written by another
+/// window — is laid out in its place at the next update. It stood as "Not
+/// explained." until the caret left its function. And a folder's card is
+/// put away by its ×, back to the note on what the caret is in.
+#[test]
+fn the_shown_note_follows_the_cache_and_goes_back_to_the_caret() {
+    let mut app = scanned_app("shown-note-follows");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    open_synchronously(&mut app, "src/lib.rs", None);
+    let file = explain::Node::File(root.join("src/lib.rs"));
+    let _ = app.show_explanation(file.clone());
+    let unexplained = app.proj.explain.shown_said;
+    app.explain_cache_mut().insert(
+        file.clone(),
+        explain::Cached {
+            calls: Vec::new(),
+            summary: "Reads the lines.".into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    let _ = app.update(Message::Window(WindowMsg::ToggleLeftSidebar));
+    assert_ne!(app.proj.explain.shown_said, unexplained, "laid out again");
+    assert_eq!(
+        app.proj.explain.shown_said,
+        crate::incremental::content_hash(b"Reads the lines."),
+        "as what is written of it now"
+    );
+    assert_eq!(app.proj.explain.shown_seq, app.proj.explain.cache_seq);
+
+    // A folder's card over it, then its ×.
+    let _ = app.show_explanation(explain::Node::Folder(root.join("src")));
+    let caret = app.cursor_target().expect("a caret in the open file");
+    let _ = app.update(Message::Explain(ExplainMsg::Caret));
+    assert_eq!(app.proj.explain.view.as_ref(), Some(&caret));
+}
+
+/// An automatic pass waits for the change that asked for it to land: a
+/// batch is read a chunk at a time, and a file just made is the project's
+/// once the tree is walked again. Begun at the first chunk, it paid for
+/// that chunk's code and a second pass for the rest; begun before the walk
+/// was back, it left a new file's code to whatever changed next.
+#[test]
+fn an_automatic_pass_waits_for_the_change_to_land() {
+    let mut app = blank_app();
+    app.llm_available = true;
+    app.llm_config_cache = Some(Some(unreachable_llm()));
+    app.proj.explain.cache.insert(
+        explain::Node::File(PathBuf::from("a.rs")),
+        explain::Cached {
+            calls: Vec::new(),
+            summary: "s".into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    let begun = |msgs: Vec<Message>| {
+        msgs.iter()
+            .filter(|m| matches!(m, Message::Explain(ExplainMsg::Refresh)))
+            .count()
+    };
+    // A chunk of the batch still being read.
+    let reading = PathBuf::from("/nonexistent/clew-landing/b.rs");
+    app.proj.registry.begin_read([reading.clone()]);
+    assert_eq!(begun(run_task(app.request_auto_refresh())), 0);
+    assert!(app.proj.refresh_pending, "held, not dropped");
+    assert!(app.proj.last_auto_refresh.is_none());
+    assert_eq!(begun(run_task(app.on_tick())), 0, "begun over the read");
+    // Read, and the tree being walked again for what the batch made.
+    app.proj.registry.end_read([reading.as_path()]);
+    app.proj.tree_rescans = (1, 0);
+    assert_eq!(begun(run_task(app.on_tick())), 0, "begun before the walk");
+    assert!(app.proj.refresh_pending);
+    // Landed: the next tick begins it.
+    app.proj.tree_rescans = (1, 1);
+    assert_eq!(begun(run_task(app.on_tick())), 1);
+    assert!(!app.proj.refresh_pending);
+    // With no key to pay for it, a queued one is dropped by the tick, not
+    // begun: it asked for a key, unprompted.
+    app.proj.refresh_pending = true;
+    app.proj.last_auto_refresh = None;
+    app.llm_available = false;
+    assert!(run_task(app.on_tick()).is_empty());
+    assert!(!app.proj.refresh_pending && !app.settings.open);
+}
+
+/// The pause between automatic passes runs from the end of one. Counted
+/// from its start alone, a pass longer than the pause was followed at once
+/// by the next, for as long as code was being written.
+#[test]
+fn the_pause_between_automatic_passes_runs_from_the_end_of_one() {
+    use std::time::{Duration, Instant};
+    let mut app = scanned_app("auto-pass-pause");
+    app.llm_available = true;
+    app.llm_config_cache = Some(Some(unreachable_llm()));
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let mut cache = explain::Cache::new();
+    cache.insert(
+        explain::Node::File(root.join("src/lib.rs")),
+        explain::Cached {
+            calls: Vec::new(),
+            summary: "s".into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    app.set_explain_cache(cache.clone());
+    // An automatic pass begun two minutes ago, a change queued behind it.
+    app.proj.last_auto_refresh = Some(Instant::now() - Duration::from_secs(120));
+    app.proj.explain.running = true;
+    app.proj.explain.pass_automatic = true;
+    app.proj.refresh_pending = true;
+    let done = app.update(Message::Explain(ExplainMsg::Done {
+        stamp: app.stamp(),
+        generation: app.proj.explain.generation,
+        cache,
+        failures: PassFailures::default(),
+        tally: Default::default(),
+        written: Default::default(),
+    }));
+    let after = run_task(done);
+    assert!(
+        !after
+            .iter()
+            .any(|m| matches!(m, Message::Explain(ExplainMsg::Refresh))),
+        "the next pass began as this one ended: {after:?}"
+    );
+    assert!(app.proj.refresh_pending, "the change behind it still waits");
+    assert!(
+        app.proj
+            .last_auto_refresh
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(30)),
+        "the pause is still counted from the pass's start"
+    );
+}
+
+/// Code that changed while clew was closed is out of date as a change the
+/// watcher reports is: said by the status bar, and explained again where
+/// that is done unasked. It waited for the session's first edit to be
+/// either, under "No changes to explain".
+#[test]
+fn code_changed_while_closed_is_out_of_date_as_a_change_seen_is() {
+    let root = fixture_project("changed-while-closed");
+    let lib = root.join("src/lib.rs");
+    let opened = |kept_fresh: bool| {
+        let mut app = blank_app();
+        scan_synchronously(&mut app, root.clone());
+        app.llm_available = true;
+        app.llm_config_cache = Some(Some(unreachable_llm()));
+        app.keep_explanations_fresh = kept_fresh;
+        let mut cache = explain::Cache::new();
+        cache.insert(
+            explain::Node::File(lib.clone()),
+            explain::Cached {
+                calls: Vec::new(),
+                summary: "s".into(),
+                prompt_hash: 1,
+                detail: None,
+                basis: None,
+            },
+        );
+        app.set_explain_cache(cache);
+        let files = app.proj.project.as_ref().unwrap().files.clone();
+        let mut indexed = index::build_indexed(&root, files);
+        // A source file, a file that is not code, and one no longer there.
+        indexed.changed = vec![
+            lib.clone(),
+            root.join("notes.txt"),
+            root.join("src/gone.rs"),
+        ];
+        let task = app.update(Message::Watch(WatchMsg::SymbolIndexDone {
+            stamp: app.stamp(),
+            indexed,
+        }));
+        let begun = run_task(task)
+            .iter()
+            .any(|m| matches!(m, Message::Explain(ExplainMsg::Refresh)));
+        (app, begun)
+    };
+    let only_lib: HashSet<PathBuf> = [lib.clone()].into_iter().collect();
+    // Not kept fresh by itself: said, and nothing begun.
+    let (app, begun) = opened(false);
+    assert_eq!(app.proj.explain.changed_sources, only_lib);
+    assert!(!begun && !app.proj.refresh_pending);
+    // Kept fresh: a pass over it begins.
+    let (app, begun) = opened(true);
+    assert_eq!(app.proj.explain.changed_sources, only_lib);
+    assert!(begun, "nothing explained it again");
+}
+
+/// A commit or a checkout made beside clew reads git anew — the status, the
+/// branch, the tip — and no file: what the server tells of it is under
+/// `.git`, which is none of the project's.
+#[test]
+fn a_commit_made_beside_clew_reads_git_anew_and_no_file() {
+    let root = fixture_project("watch-repo-state");
+    std::fs::create_dir_all(root.join(".git/refs/heads")).unwrap();
+    std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(root.join(".git/refs/heads/main"), "0".repeat(40)).unwrap();
+    let mut app = indexed_app(&root);
+    app.proj.git_status_stale = false;
+    app.proj.head_stale = false;
+    app.proj.repo_tip_stale = false;
+    let (read, structural) = watched(
+        &mut app,
+        vec![root.join(".git/HEAD"), root.join(".git/refs/heads/main")],
+    );
+    assert!(read.is_empty() && !structural, "{read:?}");
+    assert!(app.proj.git_status_stale && app.proj.head_stale && app.proj.repo_tip_stale);
+    assert!(!app.proj.registry.reading_any());
+    assert!(!app.changes_landing());
 }

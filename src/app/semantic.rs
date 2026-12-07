@@ -582,10 +582,12 @@ impl App {
                     ordinal,
                 } => {
                     // The node names the nth same-name function; jump to that
-                    // one, not blindly the first.
+                    // one, not blindly the first — counted among what can be
+                    // called, as its ordinal is: with a struct of its name
+                    // before it, `Cart` the constructor opened the struct.
                     let line = self.proj.symbol_index_by_file.get(&file).and_then(|syms| {
                         syms.iter()
-                            .filter(|s| s.name == name)
+                            .filter(|s| s.name == name && crate::outline::is_callable(&s.kind))
                             .nth(ordinal as usize)
                             .or_else(|| syms.iter().find(|s| s.name == name))
                             .map(|s| s.line)

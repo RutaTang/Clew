@@ -40,6 +40,9 @@ pub enum Glyph {
     /// The arrow of the pointer: what is shown where it rests (the View
     /// menu's Info when the pointer rests).
     Pointer,
+    /// A commit on its line: which one last changed the line the caret is
+    /// on (the View menu's Inline Blame).
+    Blame,
     Lightbulb,
     Minimap,
     Sparkle,
@@ -320,6 +323,10 @@ fn body(g: Glyph) -> &'static str {
         }
         // The pointer's arrow, its tail down and right.
         Pointer => "<path d='M6.5 3 V18 L10.1 14.6 L12.8 20.3 L15.3 19.2 L12.6 13.5 H17.5 Z'/>",
+        // A commit's ring on its line, 20 across as the rows' marks about
+        // it are. (It wore Time Travel's clock, the header's tool two rows
+        // up: one mark for two things.)
+        Blame => "<circle cx='12' cy='12' r='5'/><path d='M1.5 12 H7'/><path d='M17 12 H22.5'/>",
         Lightbulb => {
             "<path d='M12 4 A5 5 0 0 1 15 13 C14.4 13.8 14 14.4 14 15.5 H10 C10 14.4 9.6 13.8 9 13 A5 5 0 0 1 12 4 Z'/>\
              <path d='M10 18 H14'/><path d='M10.7 20 H13.3'/>"
@@ -723,6 +730,25 @@ pub fn window_icon<'a, M: 'a>(glyph: WindowGlyph, color: Color, size: f32) -> El
         .into()
 }
 
+/// A ring in `color`, faint but for a quarter of it: what turns round a
+/// mark at work that cannot turn itself (see `ui::meter::ringed`). Drawn in
+/// the glyphs' 24-unit grid, its line as wide as theirs at [`RING_GLYPH`]
+/// of its width.
+pub fn ring(color: Color) -> svg::Handle {
+    let stroke = hex(color);
+    let width = STROKE * RING_GLYPH;
+    let doc = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='{stroke}' \
+         stroke-width='{width}' stroke-linecap='round'>\
+         <circle cx='12' cy='12' r='11' stroke-opacity='0.3'/>\
+         <path d='M12 1a11 11 0 0 1 11 11'/></svg>",
+    );
+    svg::Handle::from_memory(doc.into_bytes())
+}
+
+/// How wide a glyph is drawn in a [`ring`], as a part of the ring's width.
+pub const RING_GLYPH: f32 = 2.0 / 3.0;
+
 /// `iced::Color` → `#rrggbb`.
 fn hex(c: Color) -> String {
     let u = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -739,6 +765,17 @@ pub fn icon_framed<'a, M: 'a>(
     size: f32,
     view: [f32; 3],
 ) -> Element<'a, M> {
+    icon_framed_faded(glyph, color, size, view, 1.0)
+}
+
+/// [`icon_framed`] faded to `opacity`, as [`icon_faded`] fades [`icon`].
+pub fn icon_framed_faded<'a, M: 'a>(
+    glyph: Glyph,
+    color: Color,
+    size: f32,
+    view: [f32; 3],
+    opacity: f32,
+) -> Element<'a, M> {
     let stroke = hex(color);
     let [x, y, side] = view;
     let doc = format!(
@@ -750,6 +787,7 @@ pub fn icon_framed<'a, M: 'a>(
     svg(svg::Handle::from_memory(doc.into_bytes()))
         .width(size)
         .height(size)
+        .opacity(opacity)
         .into()
 }
 

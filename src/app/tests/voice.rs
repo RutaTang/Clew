@@ -1856,7 +1856,6 @@ fn what_is_named_is_found_and_opened() {
     for question in [
         "Open it.",
         "Show me.",
-        "Go to the end.",
         "Find where the origin is worked out.",
     ] {
         say_words(&mut app, &script, question);
@@ -4385,18 +4384,12 @@ fn listening_with_nothing_said_waits_for_the_name_again() {
     assert!(wait_step(&mut app));
     let _ = app.update(Message::Voice(VoiceMsg::Tick));
     assert!(app.voice.is_listening(), "a moment is no while");
-    // A command waiting for a yes keeps it listening.
-    app.voice.confirm = Some(crate::app::voice::Waiting::Command("Settings".into()));
-    app.voice.wake.last_said = long_ago();
-    let _ = app.update(Message::Voice(VoiceMsg::Tick));
-    assert!(app.voice.is_listening());
-    assert!(app.voice.wake.last_said.elapsed() < IDLE, "kept from now");
-    app.voice.confirm = None;
-    // So does speech being heard.
+    // Speech being heard keeps it listening.
     app.voice.wake.last_said = long_ago();
     script.lock().unwrap().silence = Some(0.2);
     let _ = app.update(Message::Voice(VoiceMsg::Tick));
     assert!(app.voice.is_listening());
+    assert!(app.voice.wake.last_said.elapsed() < IDLE, "kept from now");
     script.lock().unwrap().silence = None;
     // So does Clew speaking, and an answer being written.
     app.voice.speech.speak_for_test(Box::new(Playing), 0.3);
@@ -6059,7 +6052,16 @@ fn a_waiting_that_fails_says_why() {
     install_wake(&store);
     let _ = app.update(Message::Voice(VoiceMsg::SetWake(true)));
     assert!(app.voice.wake.is_waiting());
+    // The microphone lost — unplugged, the system's changed to another: it
+    // waits on, on one opened anew. ("Hey, Clew" was over until turned on
+    // again in Settings, headphones taken off.)
+    let opened = script.lock().unwrap().opened;
     script.lock().unwrap().error = Some("the microphone was unplugged".into());
+    assert!(wait_step(&mut app));
+    assert!(app.voice.wake.is_waiting(), "{}", app.status);
+    assert!(app.voice.wake.failed.is_none());
+    assert_eq!(script.lock().unwrap().opened, opened + 1, "opened anew");
+    // Lost again at once, there is none to wait on: it ends, saying why.
     assert!(wait_step(&mut app));
     assert!(!app.voice.wake.is_waiting());
     assert!(app.status.contains("unplugged"), "{}", app.status);
@@ -6478,4 +6480,436 @@ fn where_heard_words_go_is_the_proven_model() {
             .collect();
         assert_eq!(got, want, "route({f:?})");
     }
+}
+
+// ------------------------------------------------ told what to do
+
+/// The project's symbols and imports, read as the runtime reads them in a
+/// task.
+fn index_synchronously(app: &mut App) {
+    let files = app.proj.project.as_ref().unwrap().files.clone();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let indexed = app.update(Message::Watch(WatchMsg::SymbolIndexDone {
+        stamp: app.stamp(),
+        indexed: index::build_indexed(&root, files),
+    }));
+    settle_imports(app, indexed);
+}
+
+/// Two packages added under `src`, `web` using `data`: parts the
+/// Architecture page can be gone inside.
+fn with_packages(app: &mut App) {
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    for dir in ["src/web", "src/data"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    for (rel, text) in [
+        ("src/web/__init__.py", ""),
+        (
+            "src/web/views.py",
+            "from ..data import orders\nfrom . import forms\n",
+        ),
+        ("src/web/forms.py", "from ..data import users\n"),
+        ("src/data/__init__.py", ""),
+        ("src/data/orders.py", "from . import users\nX = 1\n"),
+        ("src/data/users.py", "Y = 2\n"),
+    ] {
+        std::fs::write(root.join(rel), text).unwrap();
+    }
+    scan_synchronously(app, root);
+    index_synchronously(app);
+}
+
+/// A file of 120 small functions, `f0` … `f119`, three lines each, open
+/// with twenty lines in view.
+fn with_a_long_file(app: &mut App) {
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let body: String = (0..120)
+        .map(|i| format!("fn f{i}() {{\n    let x = {i};\n}}\n"))
+        .collect();
+    std::fs::write(root.join("src/long.rs"), body).unwrap();
+    scan_synchronously(app, root);
+    index_synchronously(app);
+    open_synchronously(app, "src/long.rs", None);
+    let line_height = app.line_height();
+    app.active_viewer_mut().unwrap().viewport_h = 20.0 * line_height;
+}
+
+/// Whether what was heard last went to Ask.
+fn asked(app: &App) -> bool {
+    app.voice
+        .heard
+        .as_ref()
+        .is_some_and(|h| h.outcome == HeardOutcome::Asked)
+}
+
+/// The title of the Architecture level shown.
+fn arch_level(app: &App) -> String {
+    app.proj
+        .arch
+        .level
+        .as_ref()
+        .map(|l| l.title.clone())
+        .unwrap_or_default()
+}
+
+/// "Go to architecture and go inside web": the page, then the part — and
+/// out of it again by Back, or up a level; a part that is not there is
+/// said to be none, not asked of the model; the page is put away by its
+/// name; and said over the code, the page is opened for the part.
+#[test]
+fn a_part_of_the_architecture_is_gone_inside_when_said() {
+    let (mut app, script, _) = voice_app("told-arch", "");
+    with_packages(&mut app);
+    say_words(&mut app, &script, "Go to architecture and go inside web.");
+    assert!(app.proj.arch.showing, "{}", app.status);
+    assert_eq!(arch_level(&app), "web", "{}", app.status);
+    assert_eq!(app.proj.arch.path.len(), 1);
+    assert_eq!(ran(&app), Some("web"));
+
+    // Back is out of the part, the page still up.
+    say_words(&mut app, &script, "Go back.");
+    assert!(app.proj.arch.showing, "{}", app.status);
+    assert!(app.proj.arch.path.is_empty(), "{}", app.status);
+
+    // "Open" with the page up is a part of it, not a file with the word in
+    // its path; and up a level by the command of the name.
+    say_words(&mut app, &script, "Open data.");
+    assert_eq!(arch_level(&app), "data", "{}", app.status);
+    say_words(&mut app, &script, "go up");
+    assert_eq!(ran(&app), Some("Go Up a Level"), "{}", app.status);
+    assert!(app.proj.arch.path.is_empty());
+
+    // From inside one part, another of the whole project's.
+    say_words(&mut app, &script, "go inside web");
+    say_words(&mut app, &script, "Now go into the data package, please.");
+    assert_eq!(arch_level(&app), "data", "{}", app.status);
+    assert_eq!(app.proj.arch.path.len(), 1);
+
+    // No part of the name: said so, where the page was, and nothing asked.
+    say_words(&mut app, &script, "go inside billing");
+    assert!(
+        matches!(
+            app.voice.heard.as_ref().map(|h| &h.outcome),
+            Some(HeardOutcome::Failed(why)) if why.contains("billing")
+        ),
+        "{:?}",
+        app.voice.heard
+    );
+    assert_eq!(arch_level(&app), "data", "left where it was");
+    assert!(app.proj.ask_input.is_empty() && app.proj.ask_turns.is_empty());
+
+    // Put away by its name.
+    say_words(&mut app, &script, "Close the architecture.");
+    assert!(!app.proj.arch.showing, "{}", app.status);
+    assert_eq!(ran(&app), Some("Closed"));
+
+    // Over the code, the page is opened for the part asked for.
+    open_synchronously(&mut app, "src/lib.rs", None);
+    say_words(&mut app, &script, "Can you go inside the web folder?");
+    assert!(app.proj.arch.showing, "{}", app.status);
+    assert_eq!(arch_level(&app), "web", "{}", app.status);
+}
+
+/// A page over the code is what scrolls while it is there — the code
+/// under it stays where it was — and is put away by its name; then the
+/// file scrolls: by the screen, to either end, to a line, to a function
+/// by its name.
+#[test]
+fn what_is_read_is_what_scrolls_when_said() {
+    let (mut app, script, _) = voice_app("told-scroll", "");
+    with_a_long_file(&mut app);
+    let line_height = app.line_height();
+    let scroll = |app: &App| app.active_viewer().unwrap().scroll_y;
+    let _ = app.update(Message::Overview(OverviewMsg::Show));
+    assert!(app.proj.overview.showing);
+    let caret = caret_line(&app);
+
+    for (said, did) in [
+        ("Scroll down.", "Scroll Down"),
+        ("scroll down 10 lines", "Scroll Down"),
+        ("Scroll down a bit.", "Scroll Down"),
+        ("page up", "Scroll Up"),
+        ("Page down.", "Scroll Down"),
+        ("Scroll to the bottom.", "Scroll to Bottom"),
+        ("scroll down to the bottom of the page", "Scroll to Bottom"),
+        ("Go to the top.", "Scroll to Top"),
+    ] {
+        say_words(&mut app, &script, said);
+        assert_eq!(ran(&app), Some(did), "{said}: {}", app.status);
+        assert!(app.proj.overview.showing, "{said}");
+        assert_eq!(scroll(&app), 0.0, "{said}: the code under the page");
+        assert_eq!(caret_line(&app), caret, "{said}");
+    }
+    say_words(&mut app, &script, "Close the overview.");
+    assert!(!app.proj.overview.showing, "{}", app.status);
+    assert_eq!(ran(&app), Some("Closed"));
+    // Or by asking for the code under it.
+    let _ = app.update(Message::Overview(OverviewMsg::Show));
+    say_words(&mut app, &script, "Back to the code.");
+    assert!(!app.proj.overview.showing, "{}", app.status);
+
+    // The file, now that it is what is read.
+    say_words(&mut app, &script, "scroll down a bit");
+    assert_eq!(scroll(&app), 19.0 * line_height, "{}", app.status);
+    say_words(&mut app, &script, "Scroll to the bottom.");
+    assert_eq!(ran(&app), Some("Go to End of File"), "{}", app.status);
+    assert_eq!(
+        caret_line(&app),
+        Some(app.active_viewer().unwrap().lines.len())
+    );
+    say_words(&mut app, &script, "scroll up to the top");
+    assert_eq!(caret_line(&app), Some(1), "{}", app.status);
+    say_words(&mut app, &script, "Go to the end.");
+    assert_eq!(ran(&app), Some("Go to End of File"), "{}", app.status);
+
+    // To a function by its name, said as people say it.
+    say_words(&mut app, &script, "Scroll down to function f3.");
+    assert_eq!(ran(&app), Some("f3"), "{}", app.status);
+    assert_eq!(caret_line(&app), Some(10));
+    say_words(&mut app, &script, "go to the f7 function");
+    assert_eq!(ran(&app), Some("f7"), "{}", app.status);
+    assert_eq!(caret_line(&app), Some(22));
+    say_words(&mut app, &script, "Show me f11.");
+    assert_eq!(caret_line(&app), Some(34), "{}", app.status);
+    // To a line, with what is only said around a request.
+    say_words(&mut app, &script, "Can you go to line 3, please?");
+    assert_eq!(caret_line(&app), Some(3), "{}", app.status);
+    say_words(&mut app, &script, "scroll to line 40");
+    assert_eq!(caret_line(&app), Some(40), "{}", app.status);
+
+    // A line said with a page up: the page put away for it.
+    let _ = app.update(Message::Overview(OverviewMsg::Show));
+    say_words(&mut app, &script, "go to line 12");
+    assert!(!app.proj.overview.showing, "{}", app.status);
+    assert_eq!(caret_line(&app), Some(12));
+}
+
+/// Things asked one after another are done in turn, the second of the
+/// file the first opens; a question that only has an "and" in it is still
+/// one question.
+#[test]
+fn things_asked_one_after_another_are_done_in_turn() {
+    let (mut app, script, _) = voice_app("told-chain", "");
+    index_synchronously(&mut app);
+    open_synchronously(&mut app, "notes.txt", None);
+    say_words(&mut app, &script, "Open lib.rs and go to line 4.");
+    assert_eq!(
+        app.active_viewer().map(|v| v.rel.as_str()),
+        Some("src/lib.rs"),
+        "{}",
+        app.status
+    );
+    assert_eq!(caret_line(&app), Some(4), "{}", app.status);
+    assert!(app.voice.then.is_none(), "nothing left to do");
+
+    say_words(
+        &mut app,
+        &script,
+        "Show the overview, then close the overview.",
+    );
+    assert!(!app.proj.overview.showing, "{}", app.status);
+    assert_eq!(ran(&app), Some("Closed"));
+
+    for question in [
+        "Find where the x and y are added.",
+        "What does origin return, and who calls it?",
+    ] {
+        say_words(&mut app, &script, question);
+        assert!(asked(&app), "{question}: {}", app.status);
+        assert!(app.voice.then.is_none(), "{question}");
+        app.proj.ask_input.clear();
+    }
+}
+
+/// A word said to no one, with no conversation it could answer in, is not
+/// sent to the model as a question.
+#[test]
+fn a_word_to_no_one_is_not_asked() {
+    let (mut app, script, _) = voice_app("told-nothing", "");
+    // Nothing on screen for "never mind" to put away.
+    app.ask_view = AskView::Hidden;
+    app.put_away_page();
+    app.tutorial = None;
+    for said in ["Never mind.", "Okay, thanks.", "Yes.", "Thank you!"] {
+        say_words(&mut app, &script, said);
+        assert!(app.voice.heard.is_none(), "{said}: {:?}", app.voice.heard);
+        assert!(app.proj.ask_input.is_empty(), "{said}");
+        assert!(app.proj.ask_turns.is_empty() && app.proj.ask_queue.is_empty());
+    }
+    // Something asked is.
+    say_words(&mut app, &script, "Thanks, and what does origin return?");
+    assert!(asked(&app), "{}", app.status);
+}
+
+/// "Explain All" said while a pass runs is said to be running: it is not
+/// offered then, and was sent to the model as a question.
+#[test]
+fn explain_all_said_while_it_runs_is_not_asked() {
+    let (mut app, script, _) = voice_app("told-explaining", "");
+    app.proj.explain.running = true;
+    say_words(&mut app, &script, "Explain all.");
+    assert!(
+        matches!(
+            app.voice.heard.as_ref().map(|h| &h.outcome),
+            Some(HeardOutcome::Failed(_))
+        ),
+        "{:?}",
+        app.voice.heard
+    );
+    assert!(app.proj.ask_input.is_empty() && app.proj.ask_turns.is_empty());
+}
+
+/// Typed into Ask, what is plainly a thing to do in the window is done,
+/// not asked: a command by its name, a phrase with a value, several
+/// joined. What costs something, spends on a model, or is Ask's own is
+/// left to the conversation, and a question is still a question.
+#[test]
+fn a_command_typed_into_ask_is_done() {
+    let mut app = scanned_app("told-typed");
+    with_packages(&mut app);
+    let typed = |app: &mut App, text: &str| {
+        app.proj.ask_input = text.into();
+        let task = app.update(Message::Ask(AskMsg::Submit));
+        let pane = app.proj.active;
+        if let Some(req) = app.proj.link.pane_pending[pane] {
+            let open = app.proj.link.pane_opening[pane]
+                .clone()
+                .filter(|o| o.req == req)
+                .expect("the pane's open is kept");
+            land_active_load(app, open.abs, open.target);
+        }
+        drop(task);
+    };
+    typed(&mut app, "go to overview");
+    assert!(app.proj.overview.showing, "{}", app.status);
+    assert!(app.proj.ask_input.is_empty(), "the field is cleared");
+    assert!(app.proj.ask_turns.is_empty(), "and nothing was asked");
+    typed(&mut app, "close the overview");
+    assert!(!app.proj.overview.showing, "{}", app.status);
+
+    typed(&mut app, "open lib.rs and go to line 4");
+    assert_eq!(
+        app.active_viewer().map(|v| v.rel.as_str()),
+        Some("src/lib.rs"),
+        "{}",
+        app.status
+    );
+    assert_eq!(
+        app.active_viewer().and_then(|v| v.caret).map(|c| c.0 + 1),
+        Some(4),
+        "{}",
+        app.status
+    );
+
+    typed(&mut app, "go to architecture and go inside web");
+    assert!(app.proj.arch.showing, "{}", app.status);
+    assert_eq!(arch_level(&app), "web", "{}", app.status);
+    assert!(app.proj.ask_turns.is_empty() && app.proj.ask_input.is_empty());
+    typed(&mut app, "go back");
+    assert!(app.proj.arch.path.is_empty() && app.proj.arch.showing);
+
+    // Left to the conversation.
+    for text in [
+        "explain all",
+        "what does origin return?",
+        "new session",
+        "search for where the settings are loaded and parsed",
+        "go inside billing",
+        "why is the overview empty",
+    ] {
+        assert!(app.typed_command(text).is_none(), "{text}");
+    }
+    assert!(!app.proj.explain.running);
+}
+
+/// A command waiting for its yes does not keep the microphone listening
+/// for good: with nothing said for as long as ends any listening Clew was
+/// called to, it waits for its name again — and the command is not run
+/// for a yes said to something else, later.
+#[test]
+fn a_yes_never_said_does_not_keep_the_microphone_open() {
+    use crate::app::wake::IDLE;
+    let (_turn, mut app, _script, _, _) =
+        wake_app("wake-idle-confirm", "Hey, Clew, open settings", 1);
+    assert!(!wait_step(&mut app));
+    assert!(wait_step(&mut app));
+    app.voice.confirm = Some(crate::app::voice::Waiting::Command("Settings".into()));
+    // A moment is no while: listening, the question still open.
+    let _ = app.update(Message::Voice(VoiceMsg::Tick));
+    assert!(app.voice.is_listening() && app.voice.confirm.is_some());
+    app.voice.wake.last_said = std::time::Instant::now() - IDLE - std::time::Duration::from_secs(1);
+    let _ = app.update(Message::Voice(VoiceMsg::Tick));
+    assert!(
+        !app.voice.mic_on && app.voice.wake.is_waiting(),
+        "{}",
+        app.status
+    );
+    assert!(app.voice.confirm.is_none(), "not run for a later yes");
+}
+
+/// The voice key listening for one thing said, and "Hey, Clew" turned on
+/// meanwhile: once what was said ends the listening, the microphone waits
+/// for the name. (It waited only after the microphone was next turned on
+/// and off.)
+#[test]
+fn one_thing_said_then_it_waits_for_hey_clew_turned_on_meanwhile() {
+    let _turn = wake_turn();
+    let (mut app, script, _) = voice_app("wake-after-once", "open settings");
+    install_wake(app.voice.store.as_ref().unwrap());
+    app.voice.wake.spotters = Some(Arc::new(Spots::default()));
+    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
+    assert!(app.voice.once && app.voice.is_listening(), "{}", app.status);
+    let _ = app.update(Message::Voice(VoiceMsg::SetWake(true)));
+    assert!(!app.voice.wake.is_waiting(), "listening: it waits after");
+    script.lock().unwrap().silence = Some(END_SILENCE + 0.1);
+    let task = app.update(Message::Voice(VoiceMsg::Tick));
+    script.lock().unwrap().silence = None;
+    assert!(!app.voice.mic_on, "what was said ends it");
+    assert!(app.voice.wake.is_waiting(), "{}", app.status);
+    for message in run_task(task) {
+        let _ = app.update(message);
+    }
+    assert!(app.settings.open, "and what was said is done");
+    assert!(app.voice.wake.is_waiting());
+}
+
+/// The Architecture page's boxes — drawn on a canvas, where no code of
+/// jump mode's reached — have one each: typed, the part is gone inside, as
+/// a click on its box goes. (With `JUMP_SHOT` set, the page is saved there
+/// with its codes, to look at.)
+#[test]
+fn a_box_of_the_architecture_is_gone_inside_by_its_code() {
+    let (mut app, script, _) = voice_app("jump-arch", "");
+    with_packages(&mut app);
+    app.window_width = 1280.0;
+    app.window_height = 860.0;
+    app.ask_view = AskView::Hidden;
+    say_words(&mut app, &script, "Go to architecture.");
+    assert!(app.proj.arch.showing, "{}", app.status);
+    assert!(app.proj.arch.path.is_empty());
+    let _ = app.update(Message::Editor(EditorMsg::RunAction(
+        crate::keymap::Action::Jump,
+    )));
+    assert!(app.jump.is_some(), "{}", app.status);
+    if let Some(shots) = std::env::var_os("JUMP_SHOT").map(PathBuf::from) {
+        crate::ui::tests::shoot_window(&app, &shots, "j06-the-architecture");
+    }
+    crate::ui::tests::draw_window(&app);
+    let dealt = crate::ui::jump::dealt(app.main_window);
+    let codes: std::collections::HashSet<&str> = dealt.iter().map(|(c, _)| c.as_str()).collect();
+    assert_eq!(codes.len(), dealt.len(), "each code is another");
+    let (code, _) = dealt
+        .iter()
+        .find(|(_, m)| matches!(m, Message::Arch(ArchMsg::Enter(_))))
+        .unwrap_or_else(|| panic!("a box to go inside: {dealt:?}"))
+        .clone();
+    for c in code.chars() {
+        let _ = app.handle_key(
+            iced::keyboard::Key::Character(c.to_string().into()),
+            iced::keyboard::Modifiers::empty(),
+        );
+    }
+    assert!(app.jump.is_none(), "{}", app.status);
+    assert_eq!(app.proj.arch.path.len(), 1, "gone inside: {}", app.status);
 }

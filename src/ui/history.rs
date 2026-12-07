@@ -767,7 +767,7 @@ fn changes_rows<'a>(app: &'a App, h: &'a HistoryView, lanes_w: f32) -> Element<'
         let gone = *letter == 'D';
         // A compiled or packed file (`__pycache__/*.pyc`, an image) has no
         // text to show: pressed, it closed what was open for "binary file"
-        // and became a stop on the trail. Quiet and inert, it says why.
+        // and became a stop on the trail. Quiet and inert.
         let binary = binary_name(rel);
         // Its name, then its folder quieter — as a commit's files read —
         // each cut with an ellipsis.
@@ -817,17 +817,7 @@ fn changes_rows<'a>(app: &'a App, h: &'a HistoryView, lanes_w: f32) -> Element<'
         .on_press_maybe((!gone && !binary).then(|| {
             super::heard::said(rel, Message::History(HistoryMsg::OpenChanged(rel.clone())))
         }));
-        col = col.push(if binary {
-            // Why it opens nothing, in the tooltip every control's is
-            // drawn in.
-            super::toolbar::tip_wrapped(
-                row,
-                tr!("Binary file. Clew shows only text files.").to_string(),
-                iced::widget::tooltip::Position::Bottom,
-            )
-        } else {
-            row.into()
-        });
+        col = col.push(row);
     }
     col.into()
 }

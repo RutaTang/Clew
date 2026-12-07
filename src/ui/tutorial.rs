@@ -729,16 +729,12 @@ pub(crate) fn tour_prep_sheet<'a>(
                 // One tiny call, as Settings' Test connection makes; and
                 // the settings it may be about.
                 vec![
-                    super::toolbar::tip_at(
-                        super::form::ai_action(
-                            tr!("Test Connection"),
-                            (!matches!(tested, ConnectionTest::Testing(_)))
-                                .then_some(Message::Settings(SettingsMsg::TestSavedConnection)),
-                        ),
-                        tr!("Sends one tiny AI request to check the key (a fraction of a cent)"),
-                        None,
-                        iced::widget::tooltip::Position::Top,
-                    ),
+                    super::form::ai_action(
+                        tr!("Test Connection"),
+                        (!matches!(tested, ConnectionTest::Testing(_)))
+                            .then_some(Message::Settings(SettingsMsg::TestSavedConnection)),
+                    )
+                    .into(),
                     button(text(tr!("Settings…")).size(ts::BODY))
                         .style(theme::toolbar_button)
                         .padding([4, 12])

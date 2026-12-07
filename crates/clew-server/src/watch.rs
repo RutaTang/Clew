@@ -333,6 +333,17 @@ pub(crate) fn on_watch_batch(
             if is_ignore_rules(rel) {
                 structural = true;
             }
+            // What is checked out, or where a branch points, moved: a
+            // commit, a checkout, a fetch, made in a terminal beside clew.
+            // Told as a change, so that the client reads the branch and the
+            // status anew, and no more than told — nothing under `.git` is
+            // in the file set. Dropped with the rest of `.git`, the branch
+            // on the status bar and the marks in the tree stayed as they
+            // were until the window was next brought to the front.
+            if clew_core::git::is_repo_state(rel) {
+                rels.push(clew_core::rel_string(rel));
+                continue;
+            }
             if is_noise(rel) && !listed_below_the_top(rel, &mut listed, files, cb_root) {
                 continue;
             }
@@ -1018,6 +1029,77 @@ mod tests {
         assert!(
             files.iter().any(|f| f.rel == "a.rs"),
             "and it must carry the project's symbols"
+        );
+    }
+
+    /// A commit, a checkout or a fetch made beside clew is told to the
+    /// client — the files of `.git` that say so, and those alone — and walks
+    /// nothing: no file of the set is under `.git`.
+    #[test]
+    fn a_commit_or_a_checkout_is_told_and_rescans_nothing() {
+        use notify_debouncer_full::DebouncedEvent;
+        use notify_debouncer_full::notify::event::{
+            CreateKind, DataChange, ModifyKind, RenameMode,
+        };
+        use notify_debouncer_full::notify::{Event as FsEvent, EventKind};
+
+        let root = crate::test_support::Scratch::new("server-watch-repo-state");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "pub fn a() {}\n").unwrap();
+        // Deliberately stale: an EMPTY file list, so any rescan shows.
+        let files: SharedFiles = Arc::new(Mutex::new(Some(ProjectFiles {
+            root: root.to_path_buf(),
+            files: Arc::new(Vec::new()),
+            listing: None,
+        })));
+        let event = |kind: EventKind, rel: &str| {
+            DebouncedEvent::new(
+                FsEvent::new(kind).add_path(root.join(rel)),
+                std::time::Instant::now(),
+            )
+        };
+        let renamed = EventKind::Modify(ModifyKind::Name(RenameMode::Both));
+        let made = EventKind::Create(CreateKind::File);
+        let written = EventKind::Modify(ModifyKind::Data(DataChange::Content));
+        let events = [
+            // A commit on a branch, a checkout, a fetch that packed refs…
+            event(renamed, ".git/refs/heads/main"),
+            event(renamed, ".git/HEAD"),
+            event(written, ".git/packed-refs"),
+            // …and what git writes around them.
+            event(made, ".git/HEAD.lock"),
+            event(made, ".git/refs/heads/main.lock"),
+            event(written, ".git/index"),
+            event(made, ".git/index.lock"),
+            event(made, ".git/objects/ab/cdef0123"),
+            event(written, ".git/logs/HEAD"),
+        ];
+        let (out, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        on_watch_batch(
+            &events,
+            &root,
+            &out,
+            &files,
+            &Mutex::new(0),
+            &AtomicU64::new(0),
+            &OutputBudget::new(),
+        );
+        drop(out);
+        let told = rx.try_recv().expect("the client is told");
+        let ServerMessage::Notification {
+            event: Event::FilesChanged { rels, .. },
+        } = told
+        else {
+            panic!("not a change: {told:?}");
+        };
+        assert_eq!(
+            rels,
+            [".git/HEAD", ".git/packed-refs", ".git/refs/heads/main"]
+        );
+        assert!(rx.try_recv().is_err(), "more than the change was sent");
+        assert!(
+            files.lock().unwrap().as_ref().unwrap().files.is_empty(),
+            "a commit walked the project again"
         );
     }
 

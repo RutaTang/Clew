@@ -550,20 +550,6 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
         .map(|r| (r.label.as_ref(), key_w(&r.keys)))
         .collect();
     let width = super::toolbar::menu_w(MENU_W, &widths, &[]);
-    // Why what only the language server answers is not on offer: as it
-    // is — its download declined, its start failed — and where that is
-    // changed; "isn't ready" said of a server that would never be.
-    let not_served = match lang.and_then(|l| app.proj.link.lsp.get(l)) {
-        Some(crate::LspSlot::Declined(why) | crate::LspSlot::Unsupported(why)) => format!(
-            "{}\n{}",
-            crate::i18n::message(why),
-            tr!("Open Settings → Language Servers")
-        ),
-        Some(crate::LspSlot::Failed(error)) => {
-            format!("{error}\n{}", tr!("Open Settings → Language Servers"))
-        }
-        _ => tr!("The language server isn't ready").to_string(),
-    };
     // Its rows as every menu's are (`toolbar::menu_item`): what spends an
     // AI call led by its own mark in the accent, as in the ☰ and Run menus
     // — at their ends, the sparkles stood apart from the rows' marks
@@ -593,15 +579,10 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
                 None,
                 iced::widget::tooltip::Position::Right,
             )
-        } else if r.able {
-            item
         } else {
-            super::toolbar::tip_at(
-                item,
-                not_served.clone(),
-                None,
-                iced::widget::tooltip::Position::Right,
-            )
+            // One the language server would answer, with none to ask:
+            // faded, as it is named.
+            item
         }
     };
     let mut items: Vec<Element<'a, Message>> = Vec::new();
@@ -709,7 +690,9 @@ pub(crate) fn tree_menu<'a>(
 
 /// The first sentence of a summary, capped, for a compact inline annotation.
 pub fn first_sentence(s: &str) -> String {
-    let s = s.trim();
+    // Its first line: a summary that breaks before its first full stop —
+    // a heading, a list — put the break in a line drawn as one.
+    let s = s.trim().lines().next().unwrap_or("").trim_end();
     let sentence = match s.split_once(". ") {
         Some((first, _)) => first,
         None => s.strip_suffix('.').unwrap_or(s),

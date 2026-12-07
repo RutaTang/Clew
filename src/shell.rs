@@ -1630,6 +1630,69 @@ fn typed_key(
     }
 }
 
+/// The Latin letter of each letter typed on a keyboard of another script,
+/// by the key it is on: learned as keys are pressed ([`learn_latin`]).
+static LATIN: std::sync::Mutex<Vec<(char, char)>> = std::sync::Mutex::new(Vec::new());
+
+/// The Latin letter on the key that types `c`, a letter of another script
+/// — as an American keyboard has them — once that key has been pressed:
+/// jump mode's codes are spelled in Latin letters, and a Russian, Greek or
+/// Hebrew keyboard types none.
+pub(crate) fn latin_of(c: char) -> Option<char> {
+    let c = c.to_lowercase().next().unwrap_or(c);
+    let known = LATIN.lock().unwrap_or_else(|e| e.into_inner());
+    known.iter().find(|(typed, _)| *typed == c).map(|(_, l)| *l)
+}
+
+/// `key`, a letter of another script, is typed by the key at `physical`:
+/// kept for [`latin_of`].
+pub(crate) fn learn_latin(key: &keyboard::Key, physical: keyboard::key::Physical) {
+    use keyboard::key::{Code, Physical};
+    let keyboard::Key::Character(typed) = key else {
+        return;
+    };
+    let Some(c) = typed.chars().next().filter(|c| !c.is_ascii()) else {
+        return;
+    };
+    let Physical::Code(code) = physical else {
+        return;
+    };
+    let latin = match code {
+        Code::KeyA => 'a',
+        Code::KeyB => 'b',
+        Code::KeyC => 'c',
+        Code::KeyD => 'd',
+        Code::KeyE => 'e',
+        Code::KeyF => 'f',
+        Code::KeyG => 'g',
+        Code::KeyH => 'h',
+        Code::KeyI => 'i',
+        Code::KeyJ => 'j',
+        Code::KeyK => 'k',
+        Code::KeyL => 'l',
+        Code::KeyM => 'm',
+        Code::KeyN => 'n',
+        Code::KeyO => 'o',
+        Code::KeyP => 'p',
+        Code::KeyQ => 'q',
+        Code::KeyR => 'r',
+        Code::KeyS => 's',
+        Code::KeyT => 't',
+        Code::KeyU => 'u',
+        Code::KeyV => 'v',
+        Code::KeyW => 'w',
+        Code::KeyX => 'x',
+        Code::KeyY => 'y',
+        Code::KeyZ => 'z',
+        _ => return,
+    };
+    let c = c.to_lowercase().next().unwrap_or(c);
+    let mut known = LATIN.lock().unwrap_or_else(|e| e.into_inner());
+    if !known.iter().any(|(typed, _)| *typed == c) {
+        known.push((c, latin));
+    }
+}
+
 /// Route a global runtime event to the shell message for the window it
 /// occurred in. A named `fn` because `listen_with` takes a non-capturing one.
 fn route(event: iced::Event, status: iced::event::Status, window: window::Id) -> Option<Shell> {
@@ -1637,10 +1700,13 @@ fn route(event: iced::Event, status: iced::event::Status, window: window::Id) ->
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             modified_key,
+            physical_key,
             modifiers,
             repeat,
             ..
         }) => {
+            learn_latin(&key, physical_key);
+            learn_latin(&modified_key, physical_key);
             // A held Enter presses once: its repeats pressed again what the
             // first had just put up — the sheet a command opened, its main
             // button, unread — or the ring's control over and over.

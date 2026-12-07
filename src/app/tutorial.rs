@@ -311,7 +311,7 @@ pub(crate) fn steps(app: &App) -> Vec<TutStep> {
         TutStep::new(
             C::Read,
             tr!("Reading Aids"),
-            tr!("Turn on what helps you read, such as a summary above each function, the type of each name, or a map of the file."),
+            tr!("Turn on what helps you read, such as the type of each name, who last changed a line, or a map of the file."),
             Anchor::ViewMenu,
         )
         .at(PRICING, "def total(", "total"),

@@ -40,10 +40,10 @@ impl App {
         // paying for — and overwriting `explain.abort` below would orphan the
         // first (an iced abort handle does not abort on drop), leaving it
         // running with nothing able to stop it. Every user path that can meet
-        // a running pass — the chord, the menu item, the ⋯ row — cancels it
-        // instead (`run_command_action`, the toolbar's Cancel row); what still
-        // gets here is a refresh or a re-explain racing it, which the running
-        // pass covers.
+        // a running pass — the chord, the menu item, the ⋯ row — does
+        // nothing while it runs (`run_command_action`, `tools_row`); what
+        // still gets here is a refresh or a re-explain racing it, which the
+        // running pass covers.
         if self.proj.explain.running {
             self.status = tr!("Explain All is already running").into();
             return Task::none();
@@ -226,7 +226,7 @@ impl App {
         // Stopped, and nothing starts in its place: a refresh that waited
         // for the pass began a paid one of its own on the next tick.
         self.proj.refresh_pending = false;
-        self.status = tr!("Explain cancelled").into();
+        self.status = tr!("Explaining stopped").into();
         // What this window changed before the pass, saved now — merged into
         // what is on disk, never written over it: the derived store is
         // shared by every window and every clew process on the project, and
@@ -452,6 +452,12 @@ impl App {
         let cancelled = std::mem::take(&mut self.proj.explain.cancel_asked);
         self.proj.explain.failed = failures.failed;
         let automatic = std::mem::take(&mut self.proj.explain.pass_automatic);
+        // The pause between automatic passes runs from the end of one.
+        // Counted from its start alone, a pass longer than the pause was
+        // followed at once by the next, for as long as code was written.
+        if automatic {
+            self.proj.last_auto_refresh = Some(std::time::Instant::now());
+        }
         let reexplained = self.proj.explain.pass_target.take();
         // Whether the node asked for was written: only what builds on it may
         // have failed — said of the pass then, not of the node, which "Couldn't
@@ -576,7 +582,6 @@ impl App {
             failures: failures.clone(),
             target: reexplained.clone(),
             target_written,
-            target_new: self.proj.explain.pass_target_new,
             not_read: reexplained.as_ref().is_some_and(|target| {
                 let file = target.path();
                 tally.unread.iter().any(|p| p == file)
@@ -604,7 +609,7 @@ impl App {
         // A pass that fell short stands on the status line until it is
         // read, with a way to try it again: the same pass, asked for again.
         if cancelled && failures.stopped == Some(ExplainFailure::Cancelled) {
-            self.status = tr!("Explain cancelled").into();
+            self.status = tr!("Explaining stopped").into();
         } else if failures.stopped.is_some() || failures.failed > 0 {
             // A re-explain is asked for again from its note, which may no
             // longer be the one shown: no way back to it from here.
@@ -767,6 +772,16 @@ impl App {
             self.proj.refresh_pending = true;
             return Task::none();
         }
+        // Nor over a change still landing: a batch is read a chunk at a
+        // time, and a file just made is the project's once the tree has
+        // been walked again. Begun at the first chunk, the pass paid for
+        // what that chunk held and a second pass for the rest; begun before
+        // the walk was back, it left a new file's code to whatever changed
+        // next.
+        if self.changes_landing() {
+            self.proj.refresh_pending = true;
+            return Task::none();
+        }
         let cooled = self
             .proj
             .last_auto_refresh
@@ -778,6 +793,12 @@ impl App {
             self.proj.refresh_pending = true;
             Task::none()
         }
+    }
+
+    /// Whether a change the watcher reported is still being applied: files
+    /// of a batch not read yet, or the tree walked again and not back.
+    pub(crate) fn changes_landing(&self) -> bool {
+        self.proj.registry.reading_any() || self.proj.tree_rescans.0 > self.proj.tree_rescans.1
     }
 
     /// Begin a refresh pass now, resetting the cooldown. Shared by the auto path
@@ -814,7 +835,7 @@ impl App {
 
     /// The name of the function the caret is in when no commit has it yet:
     /// every line of it added since HEAD. Its History has nothing of its own
-    /// — the file's commits are not its — and "This Function Through Time"
+    /// — the file's commits are not its — and "Travel Function"
     /// only answered that git had no history for it.
     pub(crate) fn caret_function_uncommitted(&self) -> Option<String> {
         let v = self.active_viewer()?;
@@ -940,16 +961,48 @@ impl App {
         self.proj.explain.prepared = prepared;
         self.proj.explain.view = Some(node);
         self.proj.explain.showing_detail = detail;
-        // The call-flow strip needs the project call graph; build it lazily while
-        // the reader is actually looking at a function in the context panel.
-        let build = if self.show_right_panel
+        self.proj.explain.shown_seq = self.proj.explain.cache_seq;
+        self.proj.explain.shown_said = crate::incremental::content_hash(content.as_bytes());
+        let build = self.margin_calls_wanted();
+        Task::batch([task, build])
+    }
+
+    /// The project's call graph, built once the margin shows a function:
+    /// its note counts who calls it, and its Calls lists them. Built only
+    /// as a note was laid out with the margin showing, a margin opened
+    /// afterwards said "Calls" with no count, and its Calls tab stood
+    /// blank until the caret moved.
+    pub(crate) fn margin_calls_wanted(&mut self) -> Task<Message> {
+        if self.show_right_panel
             && matches!(self.proj.explain.view, Some(explain::Node::Function { .. }))
         {
             self.ensure_call_graph()
         } else {
             Task::none()
-        };
-        Task::batch([task, build])
+        }
+    }
+
+    /// The note on screen, laid out again when the explanations changed
+    /// under it and it would say something else. Read from the store after
+    /// the file was opened, or written by another window, a note stood as
+    /// "Not explained." — set as an explanation, with no Explain under it —
+    /// until the caret left its function. `None` when it says the same: an
+    /// update that asks for nothing returns no task.
+    pub(crate) fn sync_shown_note(&mut self) -> Option<Task<Message>> {
+        let explain = &mut self.proj.explain;
+        if explain.shown_seq == explain.cache_seq {
+            return None;
+        }
+        explain.shown_seq = explain.cache_seq;
+        // The blocks are shown as they were written; the pass that writes
+        // them again shows them itself.
+        if explain.showing_detail {
+            return None;
+        }
+        let node = explain.view.clone()?;
+        let said = explanation_text(explain.cache.get(&node));
+        let changed = crate::incremental::content_hash(said.as_bytes()) != explain.shown_said;
+        changed.then(|| self.show_explanation(node))
     }
 
     pub(crate) fn on_explain_from_menu(&mut self) -> Task<Message> {
@@ -1010,9 +1063,17 @@ impl App {
         if let Err(ask_for_key) = self.require_llm() {
             return Task::batch([shown, ask_for_key]);
         }
-        // One pass at a time: the one running writes it, if it is due.
+        // One pass at a time: Explain All writes it along its way. A pass
+        // on one note, or the refresh after a change, does not: "Explain
+        // All is running" was said over a single function being explained.
         if self.proj.explain.running {
-            self.status = tr!("Explain All is running and will explain this along the way").into();
+            let explain = &self.proj.explain;
+            self.status = if explain.pass_target.is_none() && !explain.pass_automatic {
+                tr!("Explain All is running and will explain this along the way")
+            } else {
+                tr!("Another explanation is being written")
+            }
+            .into();
             return shown;
         }
         // Its chip says "Explaining pricing.py…" while it runs: the status
@@ -1021,36 +1082,32 @@ impl App {
         Task::batch([shown, pass])
     }
 
-    /// Re-explain the node in the open panel: a pass that pays for this node
-    /// and for what quotes its summary, and keeps every other entry as it is
-    /// (`explain::Reuse::Node`) — it used to run Explain All, which re-billed
-    /// every summary an older prompt wrote. Only when the node is already
-    /// explained: point the user at the explicit Explain All otherwise.
+    /// The note in the open panel, written again: a pass that pays for this
+    /// node and for what quotes its summary, and keeps every other entry as
+    /// it is (`explain::Reuse::Node`) — it used to run Explain All, which
+    /// re-billed every summary an older prompt wrote. One name with the
+    /// first writing, "Explain": said as "Re-explain", "Re-explaining…" and
+    /// "Re-explained", it was a second tool to learn.
     pub(crate) fn on_reexplain_node(&mut self) -> Task<Message> {
         let Some(node) = self.proj.explain.view.clone() else {
             return Task::none();
         };
+        // Its note gone since the control was drawn: explained as its first
+        // Explain would — this node alone, never the project. (It said
+        // "Nothing to re-explain. Run Explain All…" and did nothing.)
+        if !self.proj.explain.cache.contains_key(&node) {
+            return self.on_explain_node(node);
+        }
         if let Err(ask_for_key) = self.require_llm() {
             return ask_for_key;
         }
-        if !self.proj.explain.cache.contains_key(&node) {
-            self.status = tr!(
-                "Nothing to re-explain. Run Explain All from the ⋯ menu to explain the project first."
-            )
-            .into();
+        // A second pass is refused while one runs (`start_explain_pass`).
+        if self.proj.explain.running {
+            self.status = tr!("Another explanation is being written").into();
             return Task::none();
         }
-        // A second pass is refused while one runs (`start_explain_pass`):
-        // said in this flow's own words, to ask again afterwards.
-        if self.proj.explain.running {
-            self.status = tr!("Explain All is running. Re-explain once it finishes.").into();
-            return Task::none();
-        }
-        let pass = self.start_explain_pass(PassKind::Node(node));
-        if self.proj.explain.running {
-            self.status = tr!("Re-explaining…").into();
-        }
-        pass
+        // Its chip names it while it runs, as a first Explain's does.
+        self.start_explain_pass(PassKind::Node(node))
     }
 
     /// Generate (or show the cached) block-by-block walkthrough for a function.
@@ -1065,13 +1122,7 @@ impl App {
             return Task::none(); // block detail only applies to functions
         };
         // Already generated? Show the cached walkthrough immediately.
-        if let Some(detail) = self
-            .proj
-            .explain
-            .cache
-            .get(&node)
-            .and_then(|c| c.detail.clone())
-        {
+        if let Some(detail) = self.blocks_written(&node) {
             return self.show_detail(node, detail);
         }
         let cfg = match self.require_llm() {
@@ -1193,7 +1244,15 @@ impl App {
                             .or_insert(Some(identity));
                         self.persist_explain()
                     }
-                    None => Task::none(),
+                    // No summary to keep them with: kept for the session.
+                    None => {
+                        let kept = &mut self.proj.explain.loose_blocks;
+                        if kept.len() >= MAX_LOOSE_BLOCKS {
+                            kept.clear();
+                        }
+                        kept.insert(node.clone(), md.clone());
+                        Task::none()
+                    }
                 };
                 self.status = tr!("Explained blocks").into();
                 // Only swap the view if the user is still on this node.
@@ -1207,6 +1266,77 @@ impl App {
                 Task::none()
             }
         }
+    }
+}
+
+/// Most functions whose blocks are kept without a summary
+/// (`ExplainState::loose_blocks`).
+const MAX_LOOSE_BLOCKS: usize = 256;
+
+impl App {
+    /// The function whose explanation the View menu's "Explanation in
+    /// Blocks" is of: the one the margin's note is on and, with the margin
+    /// away, the one the caret is in. (Read off the note alone, which
+    /// follows the caret only while the margin shows, the row was faded
+    /// with the caret in a function, or acted on the one read before.)
+    pub(crate) fn blocks_node(&self) -> Option<explain::Node> {
+        if ui::right_panel_shown(self) {
+            return self
+                .proj
+                .explain
+                .view
+                .clone()
+                .filter(|n| matches!(n, explain::Node::Function { .. }));
+        }
+        self.caret_fn_node()
+    }
+
+    /// Whether a function's explanation can be shown in blocks now: the
+    /// margin it is read in has a place, and the caret is in a function.
+    pub(crate) fn blocks_able(&self) -> bool {
+        ui::right_panel_fits(self) && self.blocks_node().is_some()
+    }
+
+    /// Whether the margin's note is shown block by block.
+    pub(crate) fn blocks_shown(&self) -> bool {
+        ui::right_panel_shown(self)
+            && self.proj.explain.showing_detail
+            && matches!(self.proj.explain.view, Some(explain::Node::Function { .. }))
+    }
+
+    /// Whether asking for the blocks now spends an AI call: none are
+    /// written of the function they would be of.
+    pub(crate) fn blocks_cost(&self) -> bool {
+        !self.blocks_shown()
+            && self.blocks_able()
+            && self
+                .blocks_node()
+                .is_some_and(|node| self.blocks_written(&node).is_none())
+    }
+
+    /// Whether the blocks asked for are being written.
+    pub(crate) fn blocks_busy(&self) -> bool {
+        self.blocks_node()
+            .is_some_and(|node| self.proj.explain.blocks_in_flight.contains(&node))
+    }
+
+    /// The blocks written of `node`: kept with its summary, or — of a
+    /// function not explained — for this session.
+    pub(crate) fn blocks_written(&self, node: &explain::Node) -> Option<String> {
+        let explain = &self.proj.explain;
+        explain
+            .cache
+            .get(node)
+            .and_then(|c| c.detail.clone())
+            .or_else(|| explain.loose_blocks.get(node).cloned())
+    }
+
+    /// The blocks kept without a summary are of `file` as it was: changed,
+    /// they go.
+    pub(crate) fn forget_loose_blocks(&mut self, file: &Path) {
+        self.proj.explain.loose_blocks.retain(
+            |node, _| !matches!(node, explain::Node::Function { file: of, .. } if of == file),
+        );
     }
 }
 
@@ -1482,18 +1612,30 @@ impl App {
             }
             ExplainMsg::Explain(node) => self.on_explain_node(node),
             ExplainMsg::ReexplainNode => self.on_reexplain_node(),
+            ExplainMsg::Caret => self.follow_caret(Task::none()),
             ExplainMsg::Blocks(node) => self.on_explain_blocks(node),
-            ExplainMsg::ToggleBlocks => match self.proj.explain.view.clone() {
-                Some(node @ explain::Node::Function { .. }) => {
-                    if self.proj.explain.showing_detail {
-                        self.show_right_panel = true;
-                        self.show_explanation(node)
-                    } else {
-                        self.on_explain_blocks(node)
-                    }
+            ExplainMsg::ToggleBlocks => {
+                let Some(node) = self.blocks_node().filter(|_| self.blocks_able()) else {
+                    return Task::none();
+                };
+                let shown = self.blocks_shown();
+                // Read in the margin, on its notes: asked for with the
+                // margin away, or on its calls, the blocks were written
+                // and nothing on screen changed.
+                self.show_right_panel = true;
+                self.margin_tab = MarginTab::Notes;
+                if shown {
+                    return self.show_explanation(node);
                 }
-                _ => Task::none(),
-            },
+                // The note on that function first, where the margin had
+                // not followed the caret: its blocks come under its name.
+                let note = if self.proj.explain.view.as_ref() == Some(&node) {
+                    Task::none()
+                } else {
+                    self.show_explanation(node.clone())
+                };
+                Task::batch([note, self.on_explain_blocks(node)])
+            }
             ExplainMsg::BlocksExplained { node, detail, .. } => {
                 self.on_blocks_explained(node, detail)
             }
@@ -1549,7 +1691,6 @@ struct PassSaid {
     /// The node asked for on its own, if it was.
     target: Option<explain::Node>,
     target_written: bool,
-    target_new: bool,
     /// Its file could not be read, or can no longer be explained.
     not_read: bool,
     regenerated: usize,
@@ -1606,14 +1747,14 @@ fn pass_said(said: &PassSaid) -> String {
         match said.regenerated {
             // Its file could not be read, or can no longer be explained:
             // the note below says so.
-            0 if said.not_read => tr!("Nothing re-explained").to_string(),
-            0 => tr!("It's no longer part of the project, so there's nothing to re-explain")
-                .to_string(),
-            1 if said.target_new => tr!("Explained").to_string(),
-            1 => tr!("Re-explained").to_string(),
+            0 if said.not_read => tr!("Nothing explained").to_string(),
+            0 => {
+                tr!("It's no longer part of the project, so there's nothing to explain").to_string()
+            }
+            1 => tr!("Explained").to_string(),
             paid => trn!(
-                "Re-explained, along with 1 summary built on it",
-                "Re-explained, along with {n} summaries built on it",
+                "Explained, along with 1 summary built on it",
+                "Explained, along with {n} summaries built on it",
                 paid - 1
             ),
         }

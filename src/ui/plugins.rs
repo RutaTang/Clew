@@ -898,12 +898,10 @@ fn building_group(app: &App) -> Element<'_, Message> {
     let none = || -> Element<'_, Message> { space().width(0).into() };
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
     match &app.plugins.building {
+        // Being looked for: the app's busy mark, once the look has lasted —
+        // "Checking…" came and went under the name each time the page opened.
         Building::Unknown | Building::Checking => {
-            rows.push(form::item(
-                tr!("Rust"),
-                Some(tr!("Checking…").into()),
-                none(),
-            ));
+            rows.push(form::item(tr!("Rust"), None, super::late::working("rust")));
         }
         Building::Removing => {
             rows.push(form::item(
@@ -916,7 +914,7 @@ fn building_group(app: &App) -> Element<'_, Message> {
         Building::Elsewhere => {
             rows.push(form::item(
                 tr!("Rust"),
-                Some(tr!("Another Clew window is setting up Rust or removing it. This updates when it is done.").into()),
+                Some(tr!("Another Clew window is setting up or removing Rust.").into()),
                 none(),
             ));
         }
@@ -941,28 +939,22 @@ fn building_group(app: &App) -> Element<'_, Message> {
             let (action, about) = match &missing.setup {
                 Some(Setup::AddTarget { .. }) => (
                     Some(tr!("Add the WebAssembly Target")),
-                    tr!(
-                        "Runs “rustup target add wasm32-wasip2”, which adds about 100 MB to your Rust."
-                    ),
+                    tr!("Runs “rustup target add wasm32-wasip2” (about 100 MB)."),
                 ),
                 // Their own Rust, updated, is the lighter way: said first.
                 Some(Setup::Install) if too_old => (
                     Some(tr!("Install Rust for Clew")),
-                    tr!(
-                        "Run “rustup update”, then check again. Or install Rust into Clew's own folder (about 700 MB). Nothing else on this computer changes."
-                    ),
+                    tr!("Run “rustup update”, or install a separate Rust for Clew (about 700 MB)."),
                 ),
                 Some(Setup::Install) if no_default => (
                     Some(tr!("Install Rust for Clew")),
                     tr!(
-                        "Run “rustup default stable”, then check again. Or install Rust into Clew's own folder (about 700 MB). Nothing else on this computer changes."
+                        "Run “rustup default stable”, or install a separate Rust for Clew (about 700 MB)."
                     ),
                 ),
                 Some(Setup::Install) => (
                     Some(tr!("Install Rust for Clew")),
-                    tr!(
-                        "Installs Rust from rust-lang.org into Clew's own folder (about 700 MB). Nothing else on this computer changes."
-                    ),
+                    tr!("Downloads Rust from rust-lang.org into Clew's own folder (about 700 MB)."),
                 ),
                 None => (None, tr!("Install Rust from rustup.rs, then check again.")),
             };
@@ -1051,13 +1043,11 @@ fn building_group(app: &App) -> Element<'_, Message> {
         )
     {
         let said = match &app.plugins.building {
-            Building::Ready { own: true, .. } => tr!(
-                "Removing it frees about 700 MB. Installed plugins keep working, but building new ones needs Rust again."
-            ),
-            Building::Ready { own: false, .. } => {
-                tr!("Not in use because your own Rust is ready. Removing it frees about 700 MB.")
+            Building::Ready { own: true, .. } => {
+                tr!("About 700 MB. Installed plugins run without it.")
             }
-            _ => tr!("It doesn't work. Removing it frees about 700 MB."),
+            Building::Ready { own: false, .. } => tr!("Not in use. About 700 MB."),
+            _ => tr!("It doesn't work. About 700 MB."),
         };
         rows.push(form::item(
             tr!("Clew's Own Rust"),
@@ -1071,7 +1061,7 @@ fn building_group(app: &App) -> Element<'_, Message> {
     }
     form::group(
         tr!("Building Plugins"),
-        Some(tr!("Agents write plugins in Rust, and Clew builds them on this computer. Installed plugins run without Rust.").into()),
+        Some(tr!("Building a plugin needs Rust. Installed plugins run without it.").into()),
         None,
         rows,
     )
@@ -1093,82 +1083,67 @@ pub(crate) fn plugins_settings(app: &App) -> Element<'_, Message> {
     // not offered as a first one to make.
     if let Some(why) = &app.plugins.list_error {
         // Nothing read before it (as the window opened): nothing to show.
-        let said = match app.plugins.installed.is_empty() && app.plugins.unreadable.is_empty() {
-            true => tr!(
-                "Clew could not read its list of plugins, so none of them run: {reason}",
-                reason = why.clone()
-            ),
-            false => tr!(
-                "Clew could not read its list of plugins, so it shows what it read last and runs none of them: {reason}",
-                reason = why.clone()
-            ),
-        };
+        let said = tr!(
+            "Couldn't read the plugin list, so no plugin runs: {reason}",
+            reason = why.clone()
+        );
         groups.push(form::note(said).color(theme::danger()).into());
     }
-    if app.plugins.installed.is_empty()
-        && app.plugins.unreadable.is_empty()
-        && app.plugins.list_error.is_none()
+    // What a plugin is, how to get one and what it may do, behind the ⓘ:
+    // a paragraph over the list and another under the page said it to
+    // every reader each time. Installing from a file beside the title, as
+    // what acts on a whole group is.
+    let about = tr!(
+        "Ask your agent to make one. A plugin does only what you allow when you install it, and can't reach the network or your keys."
+    );
     {
-        groups.push(form::group(
-            "",
-            Some(
-                tr!(
-                    "A plugin adds what you need to Clew. Ask your agent for one in your own words, for example “make a plugin that lists the TODOs by who wrote them”. It writes the plugin, and Clew asks you before installing it."
+        let rows: Vec<Element<'_, Message>> = app
+            .plugins
+            .installed
+            .iter()
+            .map(|p| {
+                container(installed_row(app, p))
+                    .id(plugin_settings_row_id(&p.id))
+                    .into()
+            })
+            // Those this Clew cannot read: said, and removable — not
+            // gone from the list while still installed.
+            // Named as much as its manifest reads; what is wrong with it
+            // is in the log, as the reader can do nothing with a
+            // parser's words.
+            .chain(app.plugins.unreadable.iter().map(|(id, name)| {
+                // With its id: an installed plugin may have its name.
+                let name = match name == id {
+                    true => id.clone(),
+                    false => format!("{name} ({id})"),
+                };
+                form::item_saying(
+                    name.clone(),
+                    Some(
+                        tr!("Clew can't read this plugin. Update Clew, or remove it.").to_string(),
+                    ),
+                    true,
+                    form::action_to(
+                        tr!("Remove"),
+                        &name,
+                        app.plugins
+                            .list_error
+                            .is_none()
+                            .then(|| Message::Plugin(PluginMsg::AskRemove(id.clone()))),
+                    ),
                 )
-                .to_string(),
-            ),
-            None,
-            vec![form::item(tr!("Have a plugin file?"), None, install)],
-        ));
-    } else {
+            }))
+            .collect();
         groups.push(form::group(
-            "",
-            None,
-            None,
-            app.plugins
-                .installed
-                .iter()
-                .map(|p| {
-                    container(installed_row(app, p))
-                        .id(plugin_settings_row_id(&p.id))
-                        .into()
-                })
-                // Those this Clew cannot read: said, and removable — not
-                // gone from the list while still installed.
-                // Named as much as its manifest reads; what is wrong with it
-                // is in the log, as the reader can do nothing with a
-                // parser's words.
-                .chain(app.plugins.unreadable.iter().map(|(id, name)| {
-                    // With its id: an installed plugin may have its name.
-                    let name = match name == id {
-                        true => id.clone(),
-                        false => format!("{name} ({id})"),
-                    };
-                    form::item_saying(
-                        name.clone(),
-                        Some(
-                            tr!(
-                                "Clew can't read this plugin, so it doesn't run. A later version of Clew may have installed it. Update Clew to use it, or remove it."
-                            )
-                            .to_string(),
-                        ),
-                        true,
-                        form::action_to(
-                            tr!("Remove"),
-                            &name,
-                            app.plugins
-                                .list_error
-                                .is_none()
-                                .then(|| Message::Plugin(PluginMsg::AskRemove(id.clone()))),
-                        ),
-                    )
-                }))
-                .chain(std::iter::once(form::item(
-                    tr!("Have a plugin file?"),
-                    None,
-                    install,
-                )))
-                .collect(),
+            tr!("Installed"),
+            Some(about.to_string()),
+            Some(install.into()),
+            // Unread, its list is not said to be empty.
+            if app.plugins.list_error.is_some() {
+                rows
+            } else {
+                form::or_none(rows)
+            },
         ));
     }
     if let Some(why) = &app.plugins.failure {
@@ -1180,12 +1155,6 @@ pub(crate) fn plugins_settings(app: &App) -> Element<'_, Message> {
                 &crate::app::plugins::SettingsSpot::Rust,
             ))
             .into(),
-    );
-    groups.push(
-        form::note(tr!(
-            "Plugins run inside Clew, isolated from everything else. Each can do only what you allowed when you installed it, and can never reach the network, other files, programs or your keys."
-        ))
-        .into(),
     );
     form::page(groups)
 }

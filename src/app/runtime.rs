@@ -148,7 +148,6 @@ impl App {
             keymap: keymap::Keymap::load(),
             rebinding: None,
             keymap_notice: None,
-            show_inline_summaries: view_pref(VIEW_SUMMARIES, true),
             show_inlay_hints: view_pref(VIEW_INLAY_HINTS, true),
             show_minimap: view_pref(VIEW_MINIMAP, false),
             show_inline_blame: view_pref(VIEW_BLAME, false),
@@ -773,29 +772,20 @@ impl App {
                 .panes
                 .iter()
                 .flatten()
-                .filter(|v| v.lang_key == Some(lang.as_str()))
+                .filter(|v| v.lsp_lang() == Some(lang.as_str()))
                 .map(|v| v.abs.clone())
                 .collect();
             for abs in files {
                 inlay_tasks.push(self.inlay_request_lookup(&abs));
             }
         }
-        // A change queued during the auto-refresh cooldown: fire it once
-        // the window has lifted and nothing is running.
-        // Not once switched off (Settings → Usage and cost): a change queued
-        // before then spends nothing after.
-        let refresh = if self.proj.refresh_pending
-            && self.keep_explanations_fresh
-            && !self.proj.explain.running
-            && !self.proj.overview.generating
-            && !self.proj.building_embeddings
-            && self
-                .proj
-                .last_auto_refresh
-                .map(|t| t.elapsed() >= AUTO_REFRESH_MIN_INTERVAL)
-                .unwrap_or(true)
-        {
-            self.begin_refresh(true)
+        // A change queued — during the pause between automatic passes,
+        // behind a pass, or while it was still landing: asked for again,
+        // under the one set of rules (`request_auto_refresh`). The tick had
+        // rules of its own, and by them began a pass with no key to pay
+        // for it, which asked for one unprompted.
+        let refresh = if self.proj.refresh_pending {
+            self.request_auto_refresh()
         } else {
             Task::none()
         };
@@ -809,13 +799,33 @@ impl App {
     pub(crate) fn update_window(&mut self, message: WindowMsg) -> Task<Message> {
         match message {
             WindowMsg::SidebarTabPicked(tab) => self.on_sidebar_tab_picked(tab),
+            WindowMsg::ScrollPage(to) => {
+                use crate::app::message::PageScroll;
+                let id = match ui::pane_cover(self) {
+                    Some(ui::PaneCover::Glossary) => ui::glossary_scroll_id(),
+                    Some(cover) if cover.is_page() => ui::page_scroll_id(),
+                    _ => return Task::none(),
+                };
+                // A screen, less what stays in view to read on from.
+                let screen = (self.window_height - 200.0).max(120.0);
+                match to {
+                    PageScroll::Down => {
+                        operation::scroll_by(id, AbsoluteOffset { x: 0.0, y: screen })
+                    }
+                    PageScroll::Up => {
+                        operation::scroll_by(id, AbsoluteOffset { x: 0.0, y: -screen })
+                    }
+                    PageScroll::Top => operation::snap_to(id, scrollable::RelativeOffset::START),
+                    PageScroll::Bottom => operation::snap_to_end(id),
+                }
+            }
             WindowMsg::ToggleLeftSidebar => {
                 self.show_left_sidebar = !self.show_left_sidebar;
                 Task::none()
             }
             WindowMsg::ToggleRightPanel => {
                 self.show_right_panel = !self.show_right_panel;
-                Task::none()
+                self.margin_calls_wanted()
             }
             // Drag *this* window — not `window::latest()`, which would drag the
             // most-recently-opened window no matter which one you grabbed.
@@ -1108,6 +1118,24 @@ impl App {
                 self.on_ring_moved(press.map(|p| *p), name);
                 Task::none()
             }
+            // The pointer has the window: what it pressed says what comes
+            // next, in the status line too.
+            WindowMsg::JumpEnd => {
+                if self.jump.is_some() {
+                    self.status.clear();
+                    let _ = self.end_jump(false);
+                }
+                Task::none()
+            }
+            WindowMsg::JumpField(index) => {
+                ui::jump::focus_field(self.main_window, index);
+                self.code_focused = false;
+                Task::none()
+            }
+            WindowMsg::JumpFocus(id) => {
+                self.code_focused = false;
+                operation::focus(id)
+            }
             // Enter takes what the search found first, as a click on its
             // row would — a file opened, a folder shown in the tree: typing
             // a file's name and pressing Enter did nothing.
@@ -1144,7 +1172,7 @@ impl App {
             WindowMsg::MarginTabPicked(tab) => {
                 self.margin_tab = tab;
                 self.show_right_panel = true;
-                Task::none()
+                self.margin_calls_wanted()
             }
             WindowMsg::MaximizedIs(now) => {
                 self.maximized = now;
@@ -1174,8 +1202,11 @@ impl App {
             WindowMsg::RebindReset(action) => {
                 self.rebinding = None;
                 if let Err(other) = self.keymap.reset(action) {
+                    // Said in its own row, which then waits for other keys
+                    // (or Cancel): the way on from a default that is taken.
+                    self.rebinding = Some(action);
                     self.keymap_notice = Some(tr!(
-                        "Its default shortcut is now used by “{action}”. Change that shortcut first.",
+                        "Its default is used by “{action}”",
                         action = crate::i18n::lookup(other.label())
                     ));
                     return Task::none();
@@ -1193,11 +1224,6 @@ impl App {
                 if let Err(e) = self.keymap.save() {
                     self.status = tr!("Could not save shortcuts: {error}", error = e);
                 }
-                Task::none()
-            }
-            WindowMsg::ToggleInlineSummaries => {
-                self.show_inline_summaries = !self.show_inline_summaries;
-                self.keep_view_pref(VIEW_SUMMARIES, self.show_inline_summaries);
                 Task::none()
             }
             WindowMsg::ToggleMinimap => {
@@ -1218,6 +1244,11 @@ impl App {
             WindowMsg::TogglePeekOnRest => {
                 self.peek_on_rest = !self.peek_on_rest;
                 self.keep_view_pref(VIEW_PEEK_ON_REST, self.peek_on_rest);
+                // What was on its way for a pointer at rest is called off:
+                // switched off, its card opened a moment later all the same.
+                if !self.peek_on_rest {
+                    self.proj.hover_gen = self.proj.hover_gen.wrapping_add(1);
+                }
                 Task::none()
             }
             WindowMsg::NoFileDialog => {
@@ -1244,7 +1275,6 @@ pub(crate) const STATUS_LIFETIME: std::time::Duration = std::time::Duration::fro
 /// time is up.
 const STATUS_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
 
-pub(crate) const VIEW_SUMMARIES: &str = "view_inline_summaries";
 pub(crate) const VIEW_INLAY_HINTS: &str = "view_inlay_hints";
 pub(crate) const VIEW_MINIMAP: &str = "view_minimap";
 pub(crate) const VIEW_BLAME: &str = "view_inline_blame";

@@ -1313,7 +1313,7 @@ pub(crate) async fn fetch_explain_sources(
 /// Read the project and assemble the explain engine's inputs: every function's
 /// body + signature + call-graph callees, each file's functions + structure, and
 /// the folder tree. `recorded` is the cache the pass starts from (see
-/// [`gather_explain_inputs_from`]). `Err` when the project's folder could
+/// `gather_explain_inputs_from`). `Err` when the project's folder could
 /// not be read ([`read_explain_sources`]). LOCAL projects only; blocking, run
 /// off the UI thread.
 pub(crate) fn gather_explain_inputs(
@@ -2365,7 +2365,7 @@ pub(crate) fn read_launch_config(root: &Path, file: Option<&Path>) -> Result<Lau
     read_launch_config_at(root, file, None)
 }
 
-/// [`read_launch_config`], the configuration run being the `pick`th of
+/// `read_launch_config`, the configuration run being the `pick`th of
 /// those that launch a program — a row of Run's menu — where one is picked.
 pub(crate) fn read_launch_config_at(
     root: &Path,

@@ -298,6 +298,73 @@ pub(crate) fn sideways_scroll() -> Direction {
     )
 }
 
+/// The size of a tab's icon, and of the box round it — which a run's mark
+/// of how it is doing sits in a corner of.
+pub(crate) const TAB_ICON: f32 = 13.0;
+pub(crate) const TAB_ICON_BOX: f32 = 15.0;
+/// A [`closable_tab`]'s measures: the room at its ends, between its parts,
+/// and its ×, with the room round that.
+const TAB_PAD_LEFT: f32 = 7.0;
+const TAB_PAD_RIGHT: f32 = 3.0;
+const TAB_PAD_Y: f32 = 2.0;
+const TAB_GAP: f32 = 5.0;
+const TAB_CLOSE: f32 = 10.0;
+const TAB_CLOSE_PAD: f32 = 3.0;
+
+/// What a [`closable_tab`] is wide beside its words: its icon's box, its
+/// ×, and the room round and between them.
+pub(crate) fn tab_chrome_w() -> f32 {
+    TAB_PAD_LEFT + TAB_ICON_BOX + 2.0 * TAB_GAP + TAB_CLOSE + 2.0 * TAB_CLOSE_PAD + TAB_PAD_RIGHT
+}
+
+/// One tab that can be closed: its `icon`, its `words`, and a × inside it
+/// at its end — a run's, a terminal's and a split pane's file's alike, the
+/// `shown` one raised. `said`: what its press is offered as, where it is;
+/// `close`: what its × is called and does; `tips`: the side that name
+/// comes up on.
+pub(crate) fn closable_tab<'a>(
+    icon: Element<'a, Message>,
+    words: Element<'a, Message>,
+    said: Option<&str>,
+    shown: bool,
+    show: Message,
+    close: (String, Message),
+    tips: tooltip::Position,
+) -> Element<'a, Message> {
+    let (close_said, close) = close;
+    // Inside the tab, at its end, as a tab's × is; its own press, washed a
+    // shade more than the tab under the pointer.
+    let close = super::toolbar::tip_at(
+        button(glyph::icon(Glyph::Close, theme::fg_muted(), TAB_CLOSE))
+            .style(theme::icon_button(false))
+            .padding(TAB_CLOSE_PAD)
+            .on_press(super::heard::said(&close_said, close)),
+        close_said.clone(),
+        None,
+        tips,
+    );
+    let show = match said {
+        Some(said) => super::heard::said(said, show),
+        None => show,
+    };
+    button(
+        iced::widget::row![icon, words, close]
+            .spacing(TAB_GAP)
+            .align_y(iced::Center),
+    )
+    .style(theme::segment(shown))
+    // The icon's box gives it a point of room on its left: 7 and the ×'s
+    // own 3 set both ends 8 from the tab's edge, as the words were.
+    .padding(Padding {
+        top: TAB_PAD_Y,
+        right: TAB_PAD_RIGHT,
+        bottom: TAB_PAD_Y,
+        left: TAB_PAD_LEFT,
+    })
+    .on_press(show)
+    .into()
+}
+
 /// Side of a [`remove_button`] and a [`row_action`].
 pub(crate) const REMOVE_SIDE: f32 = 20.0;
 

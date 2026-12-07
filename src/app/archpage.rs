@@ -218,7 +218,7 @@ impl App {
     }
 
     /// Go to the level at `path`: drawn whole, nothing pointed at.
-    fn go_to_arch_level(&mut self, path: Vec<Step>) {
+    pub(crate) fn go_to_arch_level(&mut self, path: Vec<Step>) {
         self.proj.arch.path = path;
         self.proj.arch.pointed = None;
         self.proj.arch.zoom = ArchZoom::default();

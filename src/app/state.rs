@@ -1056,6 +1056,16 @@ pub struct ExplainState {
     /// True when the overlay is showing a function's per-block detail rather than
     /// its summary (toggled by the `Explain blocks` / `Summary` button).
     pub showing_detail: bool,
+    /// The cache generation (`cache_seq`) the note on screen was laid out
+    /// at, and what it said then, hashed: the cache changed under it, the
+    /// note is laid out again where it would say something else
+    /// (`App::sync_shown_note`).
+    pub shown_seq: u64,
+    pub shown_said: u64,
+    /// The blocks written of a function that has no summary to keep them
+    /// with (`Cached::detail`), for this session: asked for again, they were
+    /// paid for again. Dropped when their file changes.
+    pub loose_blocks: HashMap<explain::Node, String>,
 }
 
 /// What the Language model page's Test connection found, for the fields as
@@ -1353,6 +1363,9 @@ pub struct SettingsDraft {
     pub models: ModelList,
     /// The number of the last model list asked for.
     pub model_lists: u64,
+    /// The list asked for opens as it comes: asked from its well, and
+    /// nothing typed in the field since.
+    pub models_open: bool,
 }
 
 /// The models a key can call ([`SettingsDraft::models`]).
@@ -1496,6 +1509,7 @@ impl Default for SettingsDraft {
             shortcuts_filter: String::new(),
             models: ModelList::Unasked,
             model_lists: 0,
+            models_open: false,
         }
     }
 }
@@ -1937,8 +1951,6 @@ pub struct App {
     pub rebinding: Option<keymap::Action>,
     /// Transient message in the shortcuts modal (conflict / invalid key).
     pub keymap_notice: Option<String>,
-    /// Show each function's one-line summary inline past its signature.
-    pub show_inline_summaries: bool,
     /// Show LSP inlay hints (inferred types, parameter names) inline.
     pub show_inlay_hints: bool,
     /// Show the code minimap on the right edge of the editor.
@@ -2644,6 +2656,14 @@ pub struct ProjectSession {
     /// The cursor is inside the hover tooltip — keep it open (so you can move into
     /// it and scroll it) and ignore code-view hover events until it leaves.
     pub hover_pinned: bool,
+    /// The peek Show Info asked for, by its `hover_gen`: the caret's word's,
+    /// which goes when the caret leaves the word or the code scrolls from
+    /// under it, and says so when there is nothing to show. The pointer's is
+    /// the code view's own to move and put away.
+    pub hover_keyed: Option<u64>,
+    /// The peek ⌥ pressed over a word asked for, by its `hover_gen`: a key
+    /// pressed with ⌥ still down makes it a chord, and the peek goes.
+    pub hover_alt: Option<u64>,
     /// The pointer has left the open peek's word for elsewhere in the code:
     /// the peek goes once [`HoverMsg::Left`] says the grace is over, unless
     /// the pointer is back on the word (or in the peek) by then.
@@ -2711,6 +2731,21 @@ pub struct ProjectSession {
     /// The commit the next Time Travel session lands on (the margin's
     /// History, a commit picked), and not the newest.
     pub time_travel_at: Option<String>,
+    /// The "what & why" each commit of a file was given, by the file: kept
+    /// past the session that asked, so leaving Time Travel and coming back
+    /// asks (and pays for) none of them again.
+    pub time_why: HashMap<PathBuf, HashMap<String, String>>,
+    /// The file of each "what & why" being written, by the session and the
+    /// commit it was asked of: its answer is kept for the file even where
+    /// the session is gone as it lands.
+    pub time_why_asked: HashMap<(u64, String), PathBuf>,
+    /// The stories told, by block and newest commit
+    /// ([`crate::StoryKey`]): a scope left and taken up again, or Time
+    /// Travel left and entered again, has its story still.
+    pub time_stories: HashMap<crate::StoryKey, String>,
+    /// What each story being written is of, by the scope it was asked in
+    /// (`TimeTravel::scoped`).
+    pub time_story_asked: HashMap<u64, crate::StoryKey>,
     /// A file asked for from the History view, opened to be read as a
     /// commit left it: Time Travel starts at that commit once it opens.
     pub time_travel_after_open: Option<(PathBuf, String)>,
@@ -2732,6 +2767,11 @@ pub struct ProjectSession {
     /// The commits that touched the file being read, for the margin's
     /// History: its file, and them once they come.
     pub margin_history: Option<(PathBuf, Option<FileHistory>)>,
+    /// They are to be read again when the margin's History next shows: a
+    /// commit may have come while it did not. Kept meanwhile, and shown
+    /// until the new ones come: dropped, the tab blinked empty each time it
+    /// was picked, and its rows came in under the pointer.
+    pub margin_history_stale: bool,
     /// The file the Files view's tree was last opened and scrolled to, so
     /// it is revealed once a file, as it comes on the sheet.
     pub tree_revealed: Option<String>,
@@ -3304,6 +3344,8 @@ impl Default for ProjectSession {
             hover: Default::default(),
             hover_gen: Default::default(),
             hover_pinned: Default::default(),
+            hover_keyed: None,
+            hover_alt: None,
             hover_leaving: Default::default(),
             hover_leave: Default::default(),
             hover_seen: None,
@@ -3323,6 +3365,10 @@ impl Default for ProjectSession {
             insight: Default::default(),
             time_travel: Default::default(),
             time_travel_at: None,
+            time_why: Default::default(),
+            time_why_asked: Default::default(),
+            time_stories: Default::default(),
+            time_story_asked: Default::default(),
             time_travel_after_open: None,
             diff_after_open: None,
             git_log: Default::default(),
@@ -3330,6 +3376,7 @@ impl Default for ProjectSession {
             repo_tip_stale: true,
             repo_tip_loading: false,
             margin_history: None,
+            margin_history_stale: false,
             tree_revealed: None,
             tree_scroll: None,
             git_status: HashMap::new(),

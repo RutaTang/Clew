@@ -421,19 +421,56 @@ fn also_called(title: &str) -> &'static str {
     }
 }
 
-/// The name the command titled `title` had before it took that title,
+/// The other names the command titled `title` is said by — the name it
+/// had before it took that title, the words people say for it — each
 /// heard as a title of its own when the words said name no command by its
-/// title: "show the stats" still opens Code Statistics.
-fn formerly(title: &str) -> Option<&'static str> {
+/// title, or name two as well as each other: "show the stats" still opens
+/// Code Statistics, "scroll to the bottom" goes to the end of the file,
+/// and "history" is the History view, not the margin's tab as well.
+fn said_as(title: &str) -> &'static [&'static str] {
     match title {
-        "Project Graphs" => Some("Project Maps"),
-        "Type Graph" => Some("Type Map"),
-        "Code Statistics" => Some("Stats"),
-        "Overview" => Some("Architecture Overview"),
-        "Diff with Last Commit" => Some("Diff vs HEAD"),
-        "Run" => Some("Run Without Debugging"),
-        "Debug" => Some("Start Debugging"),
-        _ => None,
+        "Project Graphs" => &["Project Maps"],
+        "Type Graph" => &["Type Map"],
+        "Code Statistics" => &["Stats"],
+        "Overview" => &["Architecture Overview"],
+        "Diff with Last Commit" => &["Diff vs HEAD"],
+        "Run" => &["Run Without Debugging"],
+        "Debug" => &["Start Debugging"],
+        "Value Flow" => &["Trace Value"],
+        "Sidebar: History" => &["History"],
+        "Go to Top of File" => &[
+            "Go to Top",
+            "Scroll to Top",
+            "Scroll Up to Top",
+            "Top of File",
+        ],
+        "Go to End of File" => &[
+            "Go to Bottom",
+            "Go to End",
+            "Scroll to Bottom",
+            "Scroll to End",
+            "Scroll Down to Bottom",
+            "Scroll Down to End",
+            "Bottom of File",
+            "End of File",
+        ],
+        "Scroll to Top" => &["Go to Top", "Scroll Up to Top", "Top of Page"],
+        "Scroll to Bottom" => &[
+            "Go to Bottom",
+            "Go to End",
+            "Scroll to End",
+            "Scroll Down to Bottom",
+            "Scroll Down to End",
+            "Bottom of Page",
+            "End of Page",
+        ],
+        "Scroll Down" => &["Page Down", "Go Down", "Scroll Down More"],
+        "Scroll Up" => &["Page Up", "Scroll Up More", "Scroll Back Up"],
+        "Go Up a Level" => &["Go Up", "Up One Level", "Go Out", "Back Out", "Leave"],
+        "Zoom In" => &["Bigger Text", "Larger Text", "Bigger"],
+        "Zoom Out" => &["Smaller Text", "Smaller"],
+        "Other Pane" => &["Next Pane", "Switch Pane", "Other Side"],
+        _ => &[],
     }
 }
 
@@ -451,7 +488,8 @@ pub(crate) enum Named {
 }
 
 /// The index in `commands` of the command `said` plainly names: by its
-/// title, or, when no title is named, by the name it had ([`formerly`]).
+/// title, or, when no title is named, by another name it goes by
+/// ([`said_as`]).
 #[cfg(test)]
 pub(crate) fn command_said(said: &str, commands: &[PaletteCommand]) -> Option<usize> {
     match command_named(said, commands) {
@@ -460,8 +498,8 @@ pub(crate) fn command_said(said: &str, commands: &[PaletteCommand]) -> Option<us
     }
 }
 
-/// What `said` names among `commands`: the title it plainly names, or the
-/// name a command had ([`formerly`]); of commands named alike — each
+/// What `said` names among `commands`: the title it plainly names, or
+/// another name a command goes by ([`said_as`]); of commands named alike — each
 /// plugin's titled with its id after the name they share ("Word count:
 /// Count words (word-count)") — the one the words name best
 /// ([`told_apart`]), or all those they name as well, so the one saying
@@ -510,15 +548,17 @@ pub(crate) fn command_named(said: &str, commands: &[PaletteCommand]) -> Named {
             }
         }
     }
-    // None named: by the name one had, which only Clew's own had.
+    // None named: by another name one goes by, which only Clew's own do.
     let (names, at): (Vec<&str>, Vec<usize>) = commands
         .iter()
         .enumerate()
-        .filter_map(|(i, c)| formerly(&c.title).map(|name| (name, i)))
+        .flat_map(|(i, c)| said_as(&c.title).iter().map(move |name| (*name, i)))
         .unzip();
-    match clew_voice::intent::command(said, &names) {
-        Some(k) => Named::One(at[k]),
-        None => Named::Nothing,
+    // Two names of one command said as well as each other name it still.
+    let tied = clew_voice::intent::command_ties(said, &names);
+    match tied.first() {
+        Some(&first) if tied.iter().all(|&k| at[k] == at[first]) => Named::One(at[first]),
+        _ => Named::Nothing,
     }
 }
 
@@ -1012,6 +1052,13 @@ impl App {
         self.palette_recent.retain(|r| *r != recent);
         self.palette_recent.insert(0, recent);
         self.palette_recent.truncate(MAX_RECENT);
+        // What acts at the caret is not run at one hidden behind a past
+        // revision (`caret_is_hidden`).
+        if !matches!(command.action, PaletteAction::Send(_))
+            && self.caret_is_hidden(crate::i18n::lookup(&command.title))
+        {
+            return Task::none();
+        }
         match command.action {
             PaletteAction::Send(message) => self.update(message),
             PaletteAction::AtCaret(message) => {
@@ -1124,6 +1171,11 @@ impl App {
                     | keymap::Action::Tutorial
             );
             if !(project || global) {
+                continue;
+            }
+            // A pass under way is not started again: not offered, as its
+            // control cannot be pressed.
+            if action == keymap::Action::ExplainAll && self.proj.explain.running {
                 continue;
             }
             add(
@@ -1331,10 +1383,71 @@ impl App {
             }
         }
 
+        // A page over the code is what scrolls while it is there: by a
+        // screen, to either end. ("Scroll down", said on the Overview,
+        // moved the code under it.) Inside a part on the Architecture page,
+        // the way back out.
+        let covered = ui::pane_cover(self).is_some();
+        if ui::pane_cover(self).is_some_and(|c| c.is_page()) {
+            use crate::app::message::PageScroll;
+            for (title, to) in [
+                (tr_noop!("Scroll Down"), PageScroll::Down),
+                (tr_noop!("Scroll Up"), PageScroll::Up),
+                (tr_noop!("Scroll to Top"), PageScroll::Top),
+                (tr_noop!("Scroll to Bottom"), PageScroll::Bottom),
+            ] {
+                add(
+                    title.into(),
+                    None,
+                    send(Message::Window(WindowMsg::ScrollPage(to))),
+                );
+            }
+        }
+        if matches!(ui::pane_cover(self), Some(ui::PaneCover::Architecture))
+            && !self.proj.arch.path.is_empty()
+        {
+            add(
+                tr_noop!("Go Up a Level").into(),
+                None,
+                send(Message::Arch(ArchMsg::Up(self.proj.arch.path.len() - 1))),
+            );
+        }
+        // The function the caret is in through its commits: the margin's
+        // History tab offers it, and nothing else did.
+        if project
+            && !covered
+            && ui::time_travel_on_screen(self).is_none()
+            && self.caret_fn_node().is_some()
+            && self.caret_function_uncommitted().is_none()
+        {
+            add(
+                tr_noop!("Travel Function").into(),
+                None,
+                send(Message::TimeTravel(TimeTravelMsg::Start { symbol: true })),
+            );
+        }
+        // The two panes of a split: the one being read closed, the other
+        // read. (Each pane's own × is "Close Pane" too, and said, the name
+        // was two things.)
+        if project && self.proj.split && !covered {
+            add(
+                tr_noop!("Close Pane").into(),
+                None,
+                send(Message::Editor(EditorMsg::ClosePane(self.proj.active))),
+            );
+            add(
+                tr_noop!("Other Pane").into(),
+                None,
+                send(Message::Editor(EditorMsg::PaneFocused(
+                    1 - self.proj.active.min(1),
+                ))),
+            );
+        }
+
         // Moving through the open file, as its keys do: by a screen, to
         // either end, folding — for voice above all, which has no keys.
         if project && self.active_viewer().is_some() {
-            for (title, keys, message) in [
+            let moves = [
                 (tr_noop!("Scroll Down"), None, EditorMsg::ScrollPages(1)),
                 (tr_noop!("Scroll Up"), None, EditorMsg::ScrollPages(-1)),
                 (
@@ -1347,6 +1460,16 @@ impl App {
                     Some("G"),
                     EditorMsg::MoveCaret(viewer::Motion::LastLine),
                 ),
+            ];
+            // Not of the code under a page.
+            for (title, keys, message) in moves.into_iter().filter(|_| !covered) {
+                add(
+                    title.into(),
+                    keys.map(String::from),
+                    send(Message::Editor(message)),
+                );
+            }
+            for (title, keys, message) in [
                 (tr_noop!("Fold All"), Some("zM"), EditorMsg::FoldAll(true)),
                 (
                     tr_noop!("Unfold All"),
@@ -1493,14 +1616,8 @@ impl App {
                     send(Message::Terminal(crate::TerminalMsg::New)),
                 );
             }
-            // The ⋯ menu's view toggles.
+            // The View menu's aids, each by its row's name.
             for (shown, hide, show, message) in [
-                (
-                    self.show_inline_summaries,
-                    tr_noop!("View: Hide Outline Summaries"),
-                    tr_noop!("View: Show Outline Summaries"),
-                    Message::Window(WindowMsg::ToggleInlineSummaries),
-                ),
                 (
                     self.show_inlay_hints,
                     tr_noop!("View: Hide Inlay Hints"),
@@ -1527,8 +1644,8 @@ impl App {
                 ),
                 (
                     self.peek_on_rest,
-                    tr_noop!("View: Show Code Info Only When Asked"),
-                    tr_noop!("View: Show Code Info When the Pointer Rests"),
+                    tr_noop!("View: Hide Info When the Pointer Rests"),
+                    tr_noop!("View: Show Info When the Pointer Rests"),
                     Message::Window(WindowMsg::TogglePeekOnRest),
                 ),
             ] {
@@ -1551,15 +1668,14 @@ impl App {
                 );
             }
             // The note on the function the caret is in, block by block or
-            // summed up.
-            if matches!(
-                self.proj.explain.view,
-                Some(crate::explain::Node::Function { .. })
-            ) {
-                let title = if self.proj.explain.showing_detail {
-                    tr_noop!("Explain: Summary")
+            // summed up: the View menu's row, by its name, where the row
+            // can be pressed ("Explain: In Blocks" and "Explain: Summary",
+            // two more names for it).
+            if self.blocks_able() {
+                let title = if self.blocks_shown() {
+                    tr_noop!("View: Hide Explanation in Blocks")
                 } else {
-                    tr_noop!("Explain: In Blocks")
+                    tr_noop!("View: Show Explanation in Blocks")
                 };
                 add(
                     title.into(),

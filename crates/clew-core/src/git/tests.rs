@@ -2949,3 +2949,126 @@ fn a_repository_is_known_by_its_git_folder() {
     assert!(in_a_repository(&dir.join("web")));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A commit that moves a file is read against the path the file had: what
+/// it changed in the file is what it added — one line, or none — and its
+/// diff is the move's. Read at the new path alone, the file was new at
+/// that commit: every line marked, and the whole of it handed on as the
+/// change to explain.
+#[test]
+fn a_commit_that_moves_a_file_adds_only_what_it_changed() {
+    let dir = repo_dir("git-rename-added");
+    let body: String = (0..12).map(|i| format!("fn f{i}() {{}}\n")).collect();
+    std::fs::write(dir.join("old.rs"), format!("fn a() {{}}\n{body}")).unwrap();
+    std::fs::write(dir.join("still.rs"), "fn s() {}\n").unwrap();
+    commit_all(&dir, "first");
+    let first = sh_git_out(&dir, &["rev-parse", "HEAD"]);
+    // Moved with one line changed; then moved again with none.
+    sh_git(&dir, &["mv", "old.rs", "new.rs"]);
+    std::fs::write(dir.join("new.rs"), format!("fn a() {{ 1 }}\n{body}")).unwrap();
+    commit_all(&dir, "move and edit");
+    let edited = sh_git_out(&dir, &["rev-parse", "HEAD"]);
+    std::fs::create_dir_all(dir.join("deep")).unwrap();
+    sh_git(&dir, &["mv", "new.rs", "deep/new.rs"]);
+    commit_all(&dir, "move only");
+    let moved = sh_git_out(&dir, &["rev-parse", "HEAD"]);
+
+    assert_eq!(
+        commit_added_lines(&dir, &edited, "new.rs").unwrap(),
+        HashSet::from([1])
+    );
+    assert_eq!(
+        commit_added_lines(&dir, &moved, "deep/new.rs").unwrap(),
+        HashSet::new()
+    );
+    let diff = commit_file_diff(&dir, &edited, "new.rs", 10_000).unwrap();
+    assert!(diff.contains("rename from old.rs"), "{diff}");
+    assert!(diff.contains("+fn a() { 1 }"), "{diff}");
+    assert!(
+        !diff.contains("+fn f3() {}"),
+        "a line it left alone: {diff}"
+    );
+    let diff = commit_file_diff(&dir, &moved, "deep/new.rs", 10_000).unwrap();
+    assert!(diff.contains("rename from new.rs"), "{diff}");
+    assert!(!diff.contains("@@"), "a move alone changes no line: {diff}");
+
+    // The commit that made the file still adds all of it, and a file a
+    // commit only made is not taken for one it moved.
+    assert_eq!(
+        commit_added_lines(&dir, &first, "old.rs").unwrap().len(),
+        13
+    );
+    let diff = commit_file_diff(&dir, &first, "still.rs", 10_000).unwrap();
+    assert!(diff.contains("new file mode"), "{diff}");
+}
+
+/// A project that is a subdirectory of its repository follows a move
+/// inside it, in its own paths; a file moved in from the rest of the
+/// repository is new to it — where that came from is not the project's to
+/// read, and its diff does not name the place.
+#[test]
+fn a_move_is_followed_inside_the_project_only() {
+    let dir = repo_dir("git-rename-outside");
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let body: String = (0..12).map(|i| format!("fn f{i}() {{}}\n")).collect();
+    std::fs::write(dir.join("outside.rs"), &body).unwrap();
+    std::fs::write(sub.join("keep.rs"), "fn k() {}\n").unwrap();
+    commit_all(&dir, "first");
+    sh_git(&dir, &["mv", "outside.rs", "sub/inside.rs"]);
+    commit_all(&dir, "move in");
+    let head = sh_git_out(&dir, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        commit_added_lines(&sub, &head, "inside.rs").unwrap().len(),
+        12
+    );
+    let diff = commit_file_diff(&sub, &head, "inside.rs", 10_000).unwrap();
+    assert!(diff.contains("new file mode"), "{diff}");
+    assert!(!diff.contains("outside.rs"), "{diff}");
+
+    sh_git(&dir, &["mv", "sub/inside.rs", "sub/again.rs"]);
+    commit_all(&dir, "move within");
+    let head = sh_git_out(&dir, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        commit_added_lines(&sub, &head, "again.rs").unwrap(),
+        HashSet::new()
+    );
+    let diff = commit_file_diff(&sub, &head, "again.rs", 10_000).unwrap();
+    assert!(diff.contains("rename from sub/inside.rs"), "{diff}");
+}
+
+/// What says a repository moved — its HEAD, its refs — is told from the
+/// rest of `.git`: the index a status read rewrites, the locks around every
+/// write, the objects and the logs.
+#[test]
+fn what_says_a_repository_moved_is_told_from_its_churn() {
+    for rel in [
+        ".git/HEAD",
+        ".git/packed-refs",
+        ".git/refs/heads/main",
+        ".git/refs/heads/feature/x",
+        ".git/refs/remotes/origin/main",
+        ".git/refs/tags/v1",
+        ".git/refs/stash",
+    ] {
+        assert!(is_repo_state(Path::new(rel)), "{rel}");
+    }
+    for rel in [
+        ".git/index",
+        ".git/index.lock",
+        ".git/HEAD.lock",
+        ".git/packed-refs.lock",
+        ".git/refs/heads/main.lock",
+        ".git/objects/ab/cdef0123",
+        ".git/logs/HEAD",
+        ".git/logs/refs/heads/main",
+        ".git/ORIG_HEAD",
+        ".git/info/exclude",
+        "vendor/lib/.git/HEAD",
+        "HEAD",
+        "refs/heads/main",
+        ".github/refs/x",
+    ] {
+        assert!(!is_repo_state(Path::new(rel)), "{rel}");
+    }
+}

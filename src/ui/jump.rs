@@ -2,7 +2,11 @@
 //! letters on each button, switch and row the window offers — of the layer
 //! on top, as a click reaches — and typing a code presses it, sending the
 //! very message its click sends. Esc, or a letter no code goes on with,
-//! puts the codes away.
+//! puts the codes away. A field has a code too, which gives it the keys;
+//! a menu dropped from a control has them on its rows, alone, while it is
+//! down; and what lies under Ask's card has none, as no click reaches it.
+//! The keys the codes take from a field go back to it when the codes are
+//! put away with nothing pressed.
 //!
 //! A control is marked where it is built: [`crate::ui::button()`]'s press is,
 //! and [`mark`] wraps any other (a row a pointer presses). The codes are
@@ -19,7 +23,7 @@
 //! [`heard::gather`]: crate::ui::heard::gather
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::text::Renderer as _;
@@ -79,6 +83,34 @@ struct Dealing {
     /// The controls marked so far, as seen: a badge keeps off them where
     /// it can.
     controls: Vec<Rectangle>,
+    /// A menu is dropped over the window: its rows alone are dealt codes.
+    menu: bool,
+    /// What the window draws over itself — that menu — is being drawn.
+    over: bool,
+    /// The marks under what floats over the window (`ring::Covering`).
+    covered: HashSet<usize>,
+    /// Where each thing floating over the window is: a place on a canvas
+    /// under one has no code ([`spot`]).
+    covers: Vec<Rectangle>,
+    /// The badges of the places on canvases, drawn once the window is:
+    /// a canvas draws shapes, not this.
+    late: Vec<(Rectangle, String)>,
+}
+
+/// The field a window gives the keys to as it is next laid out: by its
+/// own id, or with none by its place among the window's fields.
+#[derive(Debug, Clone)]
+enum Give {
+    Nth(usize),
+    Named(iced::widget::Id),
+}
+
+/// The field that held the keys when a window's codes came up: one of the
+/// window's, or one of a menu dropped over it (its search), by its id.
+#[derive(Debug, Clone)]
+enum Held {
+    Field(Give),
+    Over(iced::widget::Id),
 }
 
 /// The layers a press reaches: the one on top only, when it holds the
@@ -124,6 +156,113 @@ thread_local! {
         RefCell::new(HashMap::new());
     /// The mark the ring is on in the window being drawn.
     static RINGED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// The field that held the keys in each window when its codes came up
+    /// (none, where none did): kept while they are up.
+    static HELD: RefCell<HashMap<Option<window::Id>, Option<Held>>> =
+        RefCell::new(HashMap::new());
+    /// The field each window gives the keys to as it is next laid out.
+    static GIVE: RefCell<HashMap<Option<window::Id>, Give>> = RefCell::new(HashMap::new());
+    /// The layer of the canvas being drawn whose places are offered to
+    /// the codes ([`spots`]).
+    static SPOTTING: std::cell::Cell<Option<Layer>> = const { std::cell::Cell::new(None) };
+}
+
+/// `content`, a widget drawn as one — a canvas — with `count` places in it
+/// a click presses (a diagram's boxes, a graph's nodes): each is offered
+/// to the codes as it is drawn ([`spot`]), and all are counted here, for
+/// the codes to be long enough.
+pub(crate) fn spots<'a>(
+    content: impl Into<Element<'a, Message>>,
+    count: usize,
+) -> Element<'a, Message> {
+    let content = content.into();
+    let Some(layer) = BUILD.with(|b| {
+        let b = b.borrow();
+        b.on.then(|| b.layer.unwrap_or(Layer::Window))
+    }) else {
+        return content;
+    };
+    Element::new(Spots {
+        content,
+        count,
+        layer,
+    })
+}
+
+/// Whether the canvas being drawn offers its places to the codes now
+/// ([`spot`]): the codes are up, and it is one of [`spots`].
+pub(crate) fn spotting() -> bool {
+    SPOTTING.with(std::cell::Cell::get).is_some() && DEALING.with(|d| d.borrow().is_some())
+}
+
+/// A place on the canvas being drawn that a click presses, sending
+/// `message` — `seen`, what shows of it in the window, within `room`, the
+/// canvas: dealt a code, as a mark is, its badge drawn once the window is.
+pub(crate) fn spot(seen: Rectangle, room: Rectangle, message: Message) {
+    let Some(layer) = SPOTTING.with(std::cell::Cell::get) else {
+        return;
+    };
+    DEALING.with(|d| {
+        let mut d = d.borrow_mut();
+        let Some(d) = d.as_mut() else {
+            return;
+        };
+        if d.menu || d.over || !d.reach.reaches(layer) {
+            return;
+        }
+        // Under what floats over the window, no click reaches it.
+        if layer == Layer::Window && d.covers.iter().any(|c| c.contains(seen.center())) {
+            return;
+        }
+        if d.dealt.len() >= codes_of(d.len) {
+            return;
+        }
+        let code = code(d.dealt.len(), d.len);
+        d.dealt.push((code.clone(), message));
+        let at = place(seen, room, code.len(), &d.badges, &d.controls);
+        d.badges.push(at);
+        d.controls.push(seen);
+        if code.starts_with(&d.typed) {
+            d.late.push((at, code));
+        }
+    });
+}
+
+/// Whether a row a drop-down builds now is marked for a code alone: the
+/// codes (or the ring) are up, and the window is not being read for what
+/// a word presses — each of its choices is said by its name already.
+pub(crate) fn coding() -> bool {
+    BUILD.with(|b| b.borrow().on) && !heard::gathering()
+}
+
+/// `window`'s field at `index` among its fields takes the keys as the
+/// window is next laid out: its code was typed.
+pub(crate) fn focus_field(window: Option<window::Id>, index: usize) {
+    GIVE.with(|g| g.borrow_mut().insert(window, Give::Nth(index)));
+}
+
+/// `window`'s codes are put away with nothing pressed: the field that held
+/// the keys when they came up has them again, as the window is next laid
+/// out — if it is still in reach, not under a dialog come up since. One of
+/// a menu dropped over the window is given back by its id, for the app to
+/// give the keys to.
+pub(crate) fn give_back(window: Option<window::Id>) -> Option<iced::widget::Id> {
+    match HELD.with(|h| h.borrow_mut().remove(&window)).flatten()? {
+        Held::Field(from) => {
+            GIVE.with(|g| g.borrow_mut().insert(window, from));
+            None
+        }
+        Held::Over(id) => Some(id),
+    }
+}
+
+/// `content`, said to float over the window and take its clicks — Ask's
+/// card in its corner, voice's pill: what lies under it has no code, as no
+/// click reaches it.
+pub(crate) fn cover<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    Element::new(Cover {
+        content: content.into(),
+    })
 }
 
 /// The view is built afresh: with the codes up (`on`) or not.
@@ -310,6 +449,11 @@ pub(crate) fn root<'a>(
         reach,
         len: code_len(marks),
         choosing: super::picker::is_open(),
+        menu: false,
+        covered: HashSet::new(),
+        covers: Vec::new(),
+        fields: Vec::new(),
+        over_fields: Vec::new(),
     })
 }
 
@@ -390,14 +534,15 @@ pub(crate) enum Typed {
 }
 
 /// `typed` against the codes dealt when `window` was last drawn. Before
-/// any is dealt, every letter waits (the codes are on their way).
+/// it is drawn with them, every letter waits (the codes are on their way);
+/// drawn with nothing to put one on, no code goes on from any letter — it
+/// waited for ever, every key taken and nothing said.
 pub(crate) fn pressed(window: Option<window::Id>, typed: &str) -> Typed {
     DEALT.with(|d| {
         let all = d.borrow();
-        let dealt = all.get(&window).map(Vec::as_slice).unwrap_or_default();
-        if dealt.is_empty() {
+        let Some(dealt) = all.get(&window) else {
             return Typed::More;
-        }
+        };
         if let Some((_, message)) = dealt.iter().find(|(code, _)| code == typed) {
             return Typed::Press(Box::new(message.clone()));
         }
@@ -413,6 +558,7 @@ pub(crate) fn pressed(window: Option<window::Id>, typed: &str) -> Typed {
 pub(crate) fn forget(window: Option<window::Id>) {
     DEALT.with(|d| d.borrow_mut().remove(&window));
     PLACED.with(|p| p.borrow_mut().remove(&window));
+    HELD.with(|h| h.borrow_mut().remove(&window));
 }
 
 /// The codes dealt when `window` was last drawn, in the order drawn.
@@ -440,6 +586,42 @@ struct Root<'a> {
     /// A drop-down is open: the arrows walk its rows, not the ring; Tab
     /// puts it away as the ring moves on.
     choosing: bool,
+    /// Jump mode's: a menu is dropped over the window, whose rows alone
+    /// have the codes (read as the window is laid out).
+    menu: bool,
+    /// Jump mode's: the marks under what floats over the window, and
+    /// where each such thing is.
+    covered: HashSet<usize>,
+    covers: Vec<Rectangle>,
+    /// Jump mode's: the fields in reach, each by its place among the
+    /// window's and what shows of it — a code each.
+    fields: Vec<(usize, Rectangle)>,
+    /// Jump mode's: the fields of the menu dropped over the window (its
+    /// search), each by its id.
+    over_fields: Vec<(iced::widget::Id, Rectangle)>,
+}
+
+/// What floats over the window ([`cover`]).
+struct Cover<'a> {
+    content: Element<'a, Message>,
+}
+
+/// A canvas whose places are offered to the codes ([`spots`]).
+struct Spots<'a> {
+    content: Element<'a, Message>,
+    count: usize,
+    layer: Layer,
+}
+
+/// What the window draws over itself — a menu dropped from a control, a
+/// tip — while the codes are up: a menu's rows are dealt theirs as it is
+/// drawn, after the window; and a press of the pointer on it puts the
+/// codes away, as one on the window does.
+struct Over<'a> {
+    inner: overlay::Element<'a, Message, iced::Theme, iced::Renderer>,
+    window: Option<window::Id>,
+    /// The menu's own fields ([`Root::over_fields`]).
+    fields: Vec<(iced::widget::Id, Rectangle)>,
 }
 
 /// A control marked with its press.
@@ -469,9 +651,8 @@ struct Scope<'a> {
     tag: ring::ScopeTag,
 }
 
-/// Both widgets are the content they wrap to everything but drawing: the
-/// same tree, the same layout, the same events.
-macro_rules! transparent {
+/// `transparent!`, but for what the content draws over the window.
+macro_rules! transparent_base {
     () => {
         fn tag(&self) -> tree::Tag {
             self.content.as_widget().tag()
@@ -509,7 +690,12 @@ macro_rules! transparent {
                 .as_widget()
                 .mouse_interaction(tree, layout, cursor, viewport, renderer)
         }
+    };
+}
 
+/// `transparent!`'s overlay: the content's own.
+macro_rules! transparent_overlay {
+    () => {
         fn overlay<'b>(
             &'b mut self,
             tree: &'b mut Tree,
@@ -525,7 +711,16 @@ macro_rules! transparent {
     };
 }
 
-/// [`transparent!`]'s layout: the content's own.
+/// Both widgets are the content they wrap to everything but drawing: the
+/// same tree, the same layout, the same events.
+macro_rules! transparent {
+    () => {
+        transparent_base!();
+        transparent_overlay!();
+    };
+}
+
+/// `transparent!`'s layout: the content's own.
 macro_rules! transparent_layout {
     () => {
         fn layout(
@@ -539,7 +734,7 @@ macro_rules! transparent_layout {
     };
 }
 
-/// [`transparent!`]'s drawing: the content's own.
+/// `transparent!`'s drawing: the content's own.
 macro_rules! transparent_draw {
     () => {
         fn draw(
@@ -559,7 +754,7 @@ macro_rules! transparent_draw {
     };
 }
 
-/// [`transparent!`]'s events: the content's own.
+/// `transparent!`'s events: the content's own.
 macro_rules! transparent_update {
     () => {
         fn update(
@@ -656,7 +851,31 @@ impl Root<'_> {
 }
 
 impl Widget<Message, iced::Theme, iced::Renderer> for Root<'_> {
-    transparent!();
+    transparent_base!();
+
+    /// What the content draws over the window, taken in hand while the
+    /// codes are up ([`Over`]).
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        let inner =
+            self.content
+                .as_widget_mut()
+                .overlay(tree, layout, renderer, viewport, translation)?;
+        if self.typed.is_none() {
+            return Some(inner);
+        }
+        Some(overlay::Element::new(Box::new(Over {
+            inner,
+            window: self.window,
+            fields: self.over_fields.clone(),
+        })))
+    }
 
     fn operate(
         &mut self,
@@ -688,16 +907,148 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Root<'_> {
         });
         let node = self.content.as_widget_mut().layout(tree, renderer, limits);
         let at = Layout::new(&node);
-        // The codes dealt are as long as tell apart every mark there is,
-        // those built as the window was laid out too.
-        if self.typed.is_some() {
+        // A field given the keys: its code typed, or the codes put away
+        // with nothing pressed and the keys given back — to a field in
+        // reach still, not one a dialog has come up over since.
+        if let Some(give) = GIVE.with(|g| g.borrow_mut().remove(&self.window)) {
             let mut census = ring::Census::default();
             self.content
                 .as_widget_mut()
                 .operate(tree, at, renderer, &mut census);
             let reach = self.reach;
-            let marks = census.marks.iter().filter(|l| reach.reaches(**l)).count();
+            let index = census.stops.iter().find_map(|s| match (s.kind, &give) {
+                (StopKind::Field { index, .. }, Give::Nth(nth)) if index == *nth => {
+                    Some((index, s.layer))
+                }
+                (StopKind::Field { index, .. }, Give::Named(id)) if s.id.as_ref() == Some(id) => {
+                    Some((index, s.layer))
+                }
+                _ => None,
+            });
+            if let Some((index, layer)) = index
+                && reach.reaches(layer)
+            {
+                let mut focus = ring::FocusNth {
+                    target: Some(index),
+                    seen: 0,
+                };
+                self.content
+                    .as_widget_mut()
+                    .operate(tree, at, renderer, &mut focus);
+            }
+        }
+        if self.typed.is_some() {
+            let mut census = ring::Census::default();
+            self.content
+                .as_widget_mut()
+                .operate(tree, at, renderer, &mut census);
+            // A menu dropped over the window — drawn over it, not laid out
+            // with it — has marks of its own: its rows.
+            let window = node.size();
+            let mut rows = ring::Census::default();
+            if let Some(mut over) = self.content.as_widget_mut().overlay(
+                tree,
+                at,
+                renderer,
+                &Rectangle::with_size(window),
+                Vector::ZERO,
+            ) {
+                let laid = over.as_overlay_mut().layout(renderer, window);
+                over.as_overlay_mut()
+                    .operate(Layout::new(&laid), renderer, &mut rows);
+            }
+            self.menu = !rows.marks.is_empty();
+            // The keys are the codes' as they come up: taken from the field
+            // that held them, which is kept to give them back to — a field
+            // of the menu's (the app takes them from it, `start_jump`).
+            if HELD.with(|h| !h.borrow().contains_key(&self.window)) {
+                let held = |s: &ring::Stop| matches!(s.kind, StopKind::Field { focused: true, .. });
+                let from = census
+                    .stops
+                    .iter()
+                    .find(|s| held(s))
+                    .and_then(|s| match (s.kind, s.id.clone()) {
+                        (_, Some(id)) => Some(Held::Field(Give::Named(id))),
+                        (StopKind::Field { index, .. }, None) => {
+                            Some(Held::Field(Give::Nth(index)))
+                        }
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        rows.stops
+                            .iter()
+                            .find(|s| held(s))
+                            .and_then(|s| s.id.clone())
+                            .map(Held::Over)
+                    });
+                HELD.with(|h| h.borrow_mut().insert(self.window, from));
+                let mut none = ring::FocusNth {
+                    target: None,
+                    seen: 0,
+                };
+                self.content
+                    .as_widget_mut()
+                    .operate(tree, at, renderer, &mut none);
+            }
+            self.over_fields = if self.menu {
+                rows.stops
+                    .iter()
+                    .filter_map(|s| match (s.kind, s.id.clone(), s.seen) {
+                        (StopKind::Field { .. }, Some(id), Some(seen))
+                            if seen.width >= 1.0 && seen.height >= 1.0 =>
+                        {
+                            Some((id, seen))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let reach = self.reach;
+            let tree_keys = super::files_tree_keys_id();
+            self.fields = if self.menu {
+                Vec::new()
+            } else {
+                census
+                    .stops
+                    .iter()
+                    .filter(|s| reach.reaches(s.layer))
+                    // Not the Files view's tree, which takes keys as a
+                    // field does: its rows have the codes, and one for all
+                    // of it stood over the first of them, a badge on
+                    // nothing.
+                    .filter(|s| s.id.as_ref() != Some(&tree_keys))
+                    .filter_map(|s| match (s.kind, s.seen) {
+                        (StopKind::Field { index, .. }, Some(seen))
+                            if seen.width >= 1.0
+                                && seen.height >= 1.0
+                                && !census.covered_fields.contains(&index) =>
+                        {
+                            Some((index, seen))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            };
+            // The codes dealt are as long as tell apart every mark there
+            // is, those built as the window was laid out too — the menu's
+            // rows, while one is down; else all a click reaches, and the
+            // fields.
+            let marks = if self.menu {
+                rows.marks.len() + self.over_fields.len()
+            } else {
+                census
+                    .marks
+                    .iter()
+                    .zip(&census.ids)
+                    .filter(|(layer, id)| reach.reaches(**layer) && !census.covered.contains(id))
+                    .count()
+                    + self.fields.len()
+            };
             self.len = code_len(marks);
+            self.covered = census.covered;
+            self.covers = census.covers;
         }
         let Some(ask) = self.ring else {
             return node;
@@ -829,6 +1180,12 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Root<'_> {
                     }
                 }
             }
+            // A press of the pointer puts the codes away, as it does the
+            // ring: left up, the keys stayed the codes' after a click had
+            // done what one of them was for.
+            Event::Mouse(mouse::Event::ButtonPressed(_)) if self.typed.is_some() => {
+                shell.publish(Message::Window(crate::WindowMsg::JumpEnd));
+            }
             // A press of the pointer puts the ring away: the pointer has
             // the window now.
             Event::Mouse(mouse::Event::ButtonPressed(_)) if self.ring.is_some() => {
@@ -885,29 +1242,226 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Root<'_> {
             })
         });
         RINGED.with(|r| r.set(ringed));
-        if let Some(typed) = &self.typed {
-            DEALING.with(|d| {
-                *d.borrow_mut() = Some(Dealing {
-                    typed: typed.clone(),
-                    reach: self.reach,
-                    len: self.len,
-                    dealt: Vec::new(),
-                    badges: Vec::new(),
-                    controls: Vec::new(),
-                });
+        // None left over from a window whose menu was never drawn.
+        DEALING.with(|d| {
+            *d.borrow_mut() = self.typed.as_ref().map(|typed| Dealing {
+                typed: typed.clone(),
+                reach: self.reach,
+                len: self.len,
+                dealt: Vec::new(),
+                badges: Vec::new(),
+                controls: Vec::new(),
+                menu: self.menu,
+                over: false,
+                covered: self.covered.clone(),
+                covers: self.covers.clone(),
+                late: Vec::new(),
             });
-        }
+        });
         self.content
             .as_widget()
             .draw(tree, renderer, theme, style, layout, cursor, viewport);
         RINGED.with(|r| r.set(None));
-        if self.typed.is_some() {
-            let dealt = DEALING
-                .with(|d| d.borrow_mut().take())
-                .map(|d| d.dealt)
-                .unwrap_or_default();
-            DEALT.with(|d| d.borrow_mut().insert(self.window, dealt));
+        if self.typed.is_none() {
+            return;
         }
+        // The fields, after the controls: a code each, which gives it the
+        // keys.
+        let mut badges = Vec::new();
+        let dealt = DEALING.with(|d| {
+            let mut dealing = d.borrow_mut();
+            let Some(d) = dealing.as_mut() else {
+                return Vec::new();
+            };
+            // The places on canvases, dealt as each was drawn.
+            let typed = d.typed.len();
+            badges.extend(d.late.drain(..).map(|(at, code)| (at, code, typed)));
+            for (index, seen) in &self.fields {
+                if d.dealt.len() >= codes_of(d.len) {
+                    break;
+                }
+                let code = code(d.dealt.len(), d.len);
+                let press = Message::Window(crate::WindowMsg::JumpField(*index));
+                d.dealt.push((code.clone(), press));
+                let at = place_field(*seen, *viewport, code.len(), &d.badges);
+                d.badges.push(at);
+                d.controls.push(*seen);
+                if code.starts_with(&d.typed) {
+                    badges.push((at, code, d.typed.len()));
+                }
+            }
+            let dealt = d.dealt.clone();
+            // A menu's rows are dealt theirs as it is drawn, after this
+            // ([`Over`]).
+            if !d.menu {
+                *dealing = None;
+            }
+            dealt
+        });
+        for (at, code, typed) in badges {
+            badge(renderer, at, &code, typed);
+        }
+        DEALT.with(|d| d.borrow_mut().insert(self.window, dealt));
+    }
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for Spots<'_> {
+    transparent!();
+    transparent_layout!();
+    transparent_update!();
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operation.custom(
+            None,
+            layout.bounds(),
+            &mut ring::Spots {
+                count: self.count,
+                layer: self.layer,
+            },
+        );
+        self.content
+            .as_widget_mut()
+            .operate(tree, layout, renderer, operation);
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let outer = SPOTTING.with(|s| s.replace(Some(self.layer)));
+        self.content
+            .as_widget()
+            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+        SPOTTING.with(|s| s.set(outer));
+    }
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for Cover<'_> {
+    transparent!();
+    transparent_layout!();
+    transparent_update!();
+    transparent_draw!();
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operation.custom(None, layout.bounds(), &mut ring::Covering);
+        self.content
+            .as_widget_mut()
+            .operate(tree, layout, renderer, operation);
+    }
+}
+
+impl overlay::Overlay<Message, iced::Theme, iced::Renderer> for Over<'_> {
+    fn layout(&mut self, renderer: &iced::Renderer, bounds: Size) -> layout::Node {
+        self.inner.as_overlay_mut().layout(renderer, bounds)
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        DEALING.with(|d| {
+            if let Some(d) = d.borrow_mut().as_mut() {
+                d.over = true;
+            }
+        });
+        self.inner
+            .as_overlay()
+            .draw(renderer, theme, style, layout, cursor);
+        // A menu's rows dealt, and its own fields after them: the window's
+        // codes are theirs.
+        let Some(mut d) = DEALING.with(|d| d.borrow_mut().take()) else {
+            return;
+        };
+        let room = layout.bounds();
+        for (id, seen) in &self.fields {
+            if d.dealt.len() >= codes_of(d.len) {
+                break;
+            }
+            let code = code(d.dealt.len(), d.len);
+            let press = Message::Window(crate::WindowMsg::JumpFocus(id.clone()));
+            d.dealt.push((code.clone(), press));
+            let at = place_field(*seen, room, code.len(), &d.badges);
+            d.badges.push(at);
+            if code.starts_with(&d.typed) {
+                badge(renderer, at, &code, d.typed.len());
+            }
+        }
+        DEALT.with(|all| all.borrow_mut().insert(self.window, d.dealt));
+    }
+
+    fn operate(
+        &mut self,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.inner
+            .as_overlay_mut()
+            .operate(layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        // A press on it puts the codes away, as one on the window does:
+        // taken by the menu, it never reaches the window.
+        if matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_))) {
+            shell.publish(Message::Window(crate::WindowMsg::JumpEnd));
+        }
+        self.inner
+            .as_overlay_mut()
+            .update(event, layout, cursor, renderer, clipboard, shell);
+    }
+
+    fn mouse_interaction(
+        &self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.inner
+            .as_overlay()
+            .mouse_interaction(layout, cursor, renderer)
+    }
+
+    fn overlay<'c>(
+        &'c mut self,
+        layout: Layout<'c>,
+        renderer: &iced::Renderer,
+    ) -> Option<overlay::Element<'c, Message, iced::Theme, iced::Renderer>> {
+        self.inner.as_overlay_mut().overlay(layout, renderer)
+    }
+
+    fn index(&self) -> f32 {
+        self.inner.as_overlay().index()
     }
 }
 
@@ -1027,7 +1581,13 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Mark<'_> {
         let shown = DEALING.with(|d| {
             let mut d = d.borrow_mut();
             let d = d.as_mut()?;
-            if !d.reach.reaches(self.layer) {
+            // A menu down, its rows alone — drawn over the window — are
+            // dealt codes; else what a click reaches: of the layer on top,
+            // and not under what floats over the window.
+            if d.menu != d.over {
+                return None;
+            }
+            if !d.over && (!d.reach.reaches(self.layer) || d.covered.contains(&self.id)) {
                 return None;
             }
             // Past the last code, a mark goes without (see `code_len`).
@@ -1277,6 +1837,30 @@ fn place(
         .or_else(|| tries.iter().find(|b| clear_of_badges(b)))
         .copied()
         .unwrap_or(first)
+}
+
+/// Where the badge of a field's `letters`-long code goes: on its top-left
+/// corner, as a button's — never on its first line, where a row's goes and
+/// what is typed in it begins — along its top past a badge in the way.
+fn place_field(at: Rectangle, room: Rectangle, letters: usize, badges: &[Rectangle]) -> Rectangle {
+    let corner = badge_bounds(at, room, letters);
+    // Above the field, all but its edge: a field has little room over its
+    // words, and as far down over it as over a button the badge touched
+    // the first letters of what it asks for ("Search Files").
+    let above = (at.y + BAR_OVER - corner.height).round();
+    let first = if above >= room.y {
+        Rectangle { y: above, ..corner }
+    } else {
+        corner
+    };
+    let mut along = first;
+    while let Some(o) = badges.iter().find(|o| o.intersects(&along.expand(1.0))) {
+        along.x = (o.x + o.width + 2.0).round();
+        if along.x + along.width > at.x + at.width {
+            return first;
+        }
+    }
+    along
 }
 
 /// A code's badge at `bounds` (see [`place`]), the letters already typed

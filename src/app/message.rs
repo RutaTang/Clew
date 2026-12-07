@@ -528,6 +528,9 @@ pub enum EditorMsg {
     },
     PaneFocused(usize),
     ToggleSplit,
+    /// Close this pane of a split (its ×): the other is kept, whichever
+    /// was being read.
+    ClosePane(usize),
     SelectStart {
         pane: usize,
         line: usize,
@@ -1239,10 +1242,14 @@ pub enum ExplainMsg {
     /// Re-explain the node in the open explanation modal: it, and what quotes
     /// its summary (`explain::Reuse::Node`).
     ReexplainNode,
+    /// The margin's note back on what the caret is in: the × of a folder's
+    /// card, or another file's.
+    Caret,
     /// Show (or generate on demand) a function's block-by-block walkthrough.
     Blocks(explain::Node),
-    /// The function explained now, block by block — or, so shown, its
-    /// summary again (the View menu's "Explanation in Blocks").
+    /// The function the caret is in, explained block by block in the
+    /// margin — or, so shown, its summary again (the View menu's
+    /// "Explanation in Blocks").
     ToggleBlocks,
     /// The block walkthrough for `node` finished (or failed).
     BlocksExplained {
@@ -1666,6 +1673,8 @@ pub enum IntegrationsMsg {
     McpAdd,
     /// The MCP registry search's words.
     RegistryQuery(String),
+    /// Esc in the registry search: its words cleared, if it had any.
+    RegistryEscaped,
     /// Search the MCP registry for them.
     RegistrySearch,
     /// What search `seq` found.
@@ -1715,6 +1724,7 @@ impl IntegrationsMsg {
             | IntegrationsMsg::McpExtra(..)
             | IntegrationsMsg::McpAdd
             | IntegrationsMsg::RegistryQuery(..)
+            | IntegrationsMsg::RegistryEscaped
             | IntegrationsMsg::RegistrySearch
             | IntegrationsMsg::RegistryFound { .. }
             | IntegrationsMsg::RegistryUse(..)
@@ -1901,8 +1911,13 @@ pub enum TimeTravelMsg {
     SelectDrag { line: usize, col: usize },
     /// Switch a session between whole-file and the current function's scope.
     ToggleScope,
-    /// Generate the LLM "what & why" summary of the current commit's diff.
+    /// The scrubber's What & Why: the summary of what the commit on screen
+    /// changed and why, read under the code — asked of the model where the
+    /// commit has none (or one that failed), and, shown, put away.
     Why,
+    /// Put away what is read under the code (its ×). What was written is
+    /// kept.
+    HideReading,
     /// Ask again for the summary of commit `sha` in session `session`, the
     /// one whose summary failed: the status bar's Try again. It asked about
     /// the commit on screen — another, scrubbed to meanwhile, paid for
@@ -2532,10 +2547,25 @@ pub enum TreeKey {
     Type(char),
 }
 
+/// Where a page over the code is scrolled ([`WindowMsg::ScrollPage`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageScroll {
+    /// A screen down.
+    Down,
+    /// A screen up.
+    Up,
+    Top,
+    Bottom,
+}
+
 /// The window and its chrome: controls, layout, panels, menus, the shortcuts modal.
 #[derive(Debug, Clone)]
 pub enum WindowMsg {
     SidebarTabPicked(SidebarTab),
+    /// Scroll the page over the code — the Overview, the statistics, a
+    /// docs page, the Architecture page's side — as a voice or the agent
+    /// asks: its keys are the wheel's.
+    ScrollPage(PageScroll),
     /// Show / hide the left sidebar.
     ToggleLeftSidebar,
     /// Show / hide the right sidebar (Outline / Explain tabs).
@@ -2598,8 +2628,6 @@ pub enum WindowMsg {
     RebindReset(keymap::Action),
     /// Reset every binding to its default.
     RebindResetAll,
-    /// Toggle inline function summaries in the code view.
-    ToggleInlineSummaries,
     /// Toggle the code minimap.
     ToggleMinimap,
     /// Toggle the caret line's blame, past its end.
@@ -2645,6 +2673,15 @@ pub enum WindowMsg {
     /// for a control (none for a field, which holds the keys), and what the
     /// control is called, as it said when built.
     RingMoved(Option<Box<Message>>, Option<String>),
+    /// The pointer pressed while jump mode's codes are up: they are put
+    /// away, the pointer having the window now.
+    JumpEnd,
+    /// The code of a field typed (`ui::jump`): the field — by its place
+    /// among the window's — takes the keys, as a click on it gives them.
+    JumpField(usize),
+    /// The code typed of a field of a menu dropped over the window (its
+    /// search), by its id: it takes the keys.
+    JumpFocus(iced::widget::Id),
     /// A key the Files view's tree took, while it has the keyboard
     /// (`ui::tree_keys`).
     TreeKey(TreeKey),
@@ -2866,6 +2903,7 @@ impl EditorMsg {
             | EditorMsg::ViewMeasured { .. }
             | EditorMsg::PaneFocused(..)
             | EditorMsg::ToggleSplit
+            | EditorMsg::ClosePane(..)
             | EditorMsg::SelectStart { .. }
             | EditorMsg::SelectDrag { .. }
             | EditorMsg::SelectEnd
@@ -3097,6 +3135,7 @@ impl ExplainMsg {
             | ExplainMsg::Show(..)
             | ExplainMsg::Explain(..)
             | ExplainMsg::ReexplainNode
+            | ExplainMsg::Caret
             | ExplainMsg::ToggleBlocks
             | ExplainMsg::Blocks(..) => None,
         }
@@ -3331,6 +3370,7 @@ impl TimeTravelMsg {
             | TimeTravelMsg::SelectDrag { .. }
             | TimeTravelMsg::ToggleScope
             | TimeTravelMsg::Why
+            | TimeTravelMsg::HideReading
             | TimeTravelMsg::WhyOf { .. }
             | TimeTravelMsg::Story
             | TimeTravelMsg::Exit => None,
@@ -3606,6 +3646,7 @@ impl WindowMsg {
     pub fn origin(&self) -> Option<Origin<'_>> {
         match self {
             WindowMsg::SidebarTabPicked(..)
+            | WindowMsg::ScrollPage(..)
             | WindowMsg::ToggleLeftSidebar
             | WindowMsg::ToggleRightPanel
             | WindowMsg::Resized(..)
@@ -3635,7 +3676,6 @@ impl WindowMsg {
             | WindowMsg::RebindCancel
             | WindowMsg::RebindReset(..)
             | WindowMsg::RebindResetAll
-            | WindowMsg::ToggleInlineSummaries
             | WindowMsg::ToggleMinimap
             | WindowMsg::ToggleInlineBlame
             | WindowMsg::ToggleIndentGuides
@@ -3651,6 +3691,9 @@ impl WindowMsg {
             | WindowMsg::TabPressed { .. }
             | WindowMsg::RingEnd
             | WindowMsg::RingMoved(..)
+            | WindowMsg::JumpEnd
+            | WindowMsg::JumpField(..)
+            | WindowMsg::JumpFocus(..)
             | WindowMsg::TreeKey(..)
             | WindowMsg::TreeFocused(..)
             | WindowMsg::TreePointed

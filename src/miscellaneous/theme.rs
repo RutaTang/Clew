@@ -2698,6 +2698,16 @@ pub fn pane_header(_theme: &Theme) -> container::Style {
     }
 }
 
+/// The band a split pane's tab stands in: a wash, the lines over and under
+/// it the strip's own to draw (a border all round met the other pane's in
+/// a double line).
+pub fn pane_strip(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(wash(0.025).into()),
+        ..container::Style::default()
+    }
+}
+
 /// Flat list-row button (file tree, search results, outline, finder).
 pub fn list_row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {

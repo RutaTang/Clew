@@ -138,6 +138,17 @@ pub(crate) fn held_together<L>(
     mut span: iced::widget::text::Span<'static, L>,
     code: iced::Font,
 ) -> iced::widget::text::Span<'static, L> {
+    // Bold in the interface's face is its semibold, the heaviest Clew
+    // carries, as a document's is (`document::words`): asked for bold, the
+    // shaper fell back to the code face's, and a note's **words** — the
+    // name of each block of an explanation in blocks — stood in JetBrains
+    // Mono among Inter.
+    if let Some(font) = span.font.as_mut()
+        && font.family == crate::fonts::UI.family
+        && font.weight == iced::font::Weight::Bold
+    {
+        font.weight = iced::font::Weight::Semibold;
+    }
     if span.link.is_some() && span.font == Some(code) && span.text.contains(['/', '\\', ':']) {
         let mut held = String::with_capacity(span.text.len() + 12);
         for c in span.text.chars() {
@@ -679,11 +690,9 @@ pub(crate) fn call_flow_rows<'a>(
         // No node for this function yet: the mark of work under way, only
         // while the graph builds.
         if app.proj.project_calls.building {
-            // Once the wait has lasted, as every view's is said.
-            out.push(super::late::late(
-                "call-flow",
-                section_header(tr!("Call Flow")),
-            ));
+            // Once the wait has lasted, as every view's is said — the mark
+            // alone: under a "Call Flow" heading it read as a section the
+            // tab has, and it has none of that name.
             out.push(super::late::late(
                 "call-flow",
                 container(super::meter::working()).padding([1.0, SECTION_INSET]),
@@ -715,6 +724,31 @@ pub(crate) fn call_flow_rows<'a>(
         .partition(|(_, n)| app.is_test_symbol(&n.file, &n.name));
     let callees = sorted(g.callees_of(id));
     let green = theme::success();
+    // The calls to it at the top of its own file, in no function — a
+    // script's own steps, Python's `if __name__ == "__main__": main()`.
+    // The note counts them ("Called once"), and no row here showed them: a
+    // function so called had a count on its card and an empty tab.
+    let top_calls: Vec<usize> = if g.node(id).kind == "function" {
+        let sites = app.proj.calls_by_file.get(file).map_or(0, |calls| {
+            calls
+                .calls
+                .iter()
+                .filter(|s| s.callee == *name && s.caller.is_none() && !s.method)
+                .count()
+        });
+        app.proj
+            .panes
+            .iter()
+            .flatten()
+            .find(|v| v.abs == *file)
+            .map(|v| top_level_calls(v, name))
+            .unwrap_or_default()
+            .into_iter()
+            .take(sites)
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     // (header, arrow, nodes, jump-to-call-site, name colour). Tests and callees
     // open the symbol's definition; a plain caller jumps to the actual call line.
@@ -723,7 +757,8 @@ pub(crate) fn call_flow_rows<'a>(
         (tr!("Called By"), "←", callers, true, theme::accent()),
         (tr!("Calls"), "→", callees, false, theme::accent()),
     ] {
-        if items.is_empty() {
+        let top_calls: &[usize] = if to_call { &top_calls } else { &[] };
+        if items.is_empty() && top_calls.is_empty() {
             continue;
         }
         out.push(section_header(label));
@@ -743,10 +778,15 @@ pub(crate) fn call_flow_rows<'a>(
                     .get(j)
                     .is_some_and(|(_, m)| m.name == n.name && m.file == n.file)
             };
-            let place = if (k > 0 && twin(k - 1)) || twin(k + 1) {
-                format!("{}:{}", rel_of(app, &n.file), n.line)
-            } else {
-                rel_of(app, &n.file)
+            // Its place only where that says something: in the function's
+            // own file a row is by its name alone — "src/lib.rs" stood on
+            // every row of a file's own calls, the one path seven times.
+            let twins = (k > 0 && twin(k - 1)) || twin(k + 1);
+            let place = match (n.file == *file, twins) {
+                (true, true) => tr!("line {n}", n = n.line).to_string(),
+                (true, false) => String::new(),
+                (false, true) => format!("{}:{}", rel_of(app, &n.file), n.line),
+                (false, false) => rel_of(app, &n.file),
             };
             let summary = app
                 .proj
@@ -776,9 +816,11 @@ pub(crate) fn call_flow_rows<'a>(
                     .size(ts::BODY)
                     .color(name_color)
                     .wrapping(iced::widget::text::Wrapping::None),
-                text(place).size(ts::CAPTION).color(theme::dim()),
             ]
             .spacing(6);
+            if !place.is_empty() {
+                said = said.push(text(place).size(ts::CAPTION).color(theme::dim()));
+            }
             if is_live {
                 said = said.push(text(tr!("● live")).size(ts::CAPTION).color(live));
             }
@@ -826,8 +868,68 @@ pub(crate) fn call_flow_rows<'a>(
                 row_button.into()
             });
         }
+        // The calls from no function, each a jump to its line.
+        for &line in top_calls {
+            let name_line = iced::widget::text::LineHeight::default().to_absolute(ts::BODY.into());
+            out.push(
+                button(
+                    row![
+                        container(text("←").size(ts::SMALL).color(theme::dim()))
+                            .height(Length::Fixed(name_line.0))
+                            .align_y(iced::Center),
+                        row![
+                            text(tr!("Top Level"))
+                                .size(ts::BODY)
+                                .color(name_color)
+                                .wrapping(iced::widget::text::Wrapping::None),
+                            text(tr!("line {n}", n = line).to_string())
+                                .size(ts::CAPTION)
+                                .color(theme::dim()),
+                        ]
+                        .spacing(6),
+                    ]
+                    .spacing(6),
+                )
+                .style(theme::list_row(false))
+                .width(Fill)
+                .padding([3.0, SECTION_INSET])
+                .on_press(heard::said(
+                    tr!("Top Level"),
+                    Message::Editor(EditorMsg::OutlineJump(line)),
+                ))
+                .into(),
+            );
+        }
     }
     out
+}
+
+/// The lines (1-based) of `v` that call `name` outside every function: a
+/// bare `name(` that is no method call (`x.name(`) and no part of a longer
+/// name.
+pub(crate) fn top_level_calls(v: &Viewer, name: &str) -> Vec<usize> {
+    let inside = |line1: usize| {
+        v.symbols.iter().any(|s| {
+            matches!(s.kind.as_str(), "function" | "method")
+                && s.line <= line1
+                && line1 <= s.end_line
+        })
+    };
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    (0..v.line_count())
+        .filter(|&l| !inside(l + 1))
+        .filter(|&l| {
+            let Some(line) = v.source_line(l) else {
+                return false;
+            };
+            line.match_indices(name).any(|(at, _)| {
+                let before = line[..at].chars().next_back();
+                let after = line[at + name.len()..].trim_start();
+                after.starts_with('(') && before.is_none_or(|c| !word(c) && c != '.')
+            })
+        })
+        .map(|l| l + 1)
+        .collect()
 }
 
 /// The room a call-flow row's name has: the margin, less its padding, the
@@ -1054,9 +1156,10 @@ fn reached_from_rows<'a>(
 /// the Cmd+clicked file/folder) — its summary or block detail, the action
 /// buttons, and a drill-down into the summaries it contains.
 pub(crate) fn explain_content(app: &App) -> Element<'_, Message> {
+    use super::panes::{Explains, NOTE_ACTION_PAD_X, note_action, note_explain};
     use crate::explain::Node;
     let Some(node) = app.proj.explain.view.as_ref() else {
-        return compact_empty_state(Glyph::Lightbulb, tr!("Move the Cursor Into a Function"));
+        return compact_empty_state(Glyph::Explanations, tr!("Move the Cursor Into a Function"));
     };
     // The note's head: what it is about, in the face it is written in (a
     // function's name as code), and what kind of thing that is.
@@ -1076,10 +1179,15 @@ pub(crate) fn explain_content(app: &App) -> Element<'_, Message> {
         Node::Type { file, name, .. } => (name.clone(), rel_of(app, file), true),
     };
 
-    // Call-flow navigation first (callers/callees), then the explanation
-    // prose — in a note's type, as the raised card beside the code sets it.
-    let mut rows: Vec<Element<'_, Message>> = call_flow_rows(app, node);
-    rows.extend(note_said(app));
+    // What is written of it, then what it holds — in a note's type, as the
+    // raised card beside the code sets it. A function's calls are the
+    // margin's Calls, one tab over: listed here too, over its note, the
+    // note began halfway down its card.
+    let mut rows: Vec<Element<'_, Message>> = vec![
+        container(Column::with_children(note_said(app)).spacing(6).width(Fill))
+            .padding([0.0, SECTION_INSET])
+            .into(),
+    ];
 
     // The children come from a scan of the WHOLE cache, sorted by label —
     // memoized per cache generation (`cache_seq`, bumped by every change to
@@ -1122,142 +1230,164 @@ pub(crate) fn explain_content(app: &App) -> Element<'_, Message> {
         }
     }
 
-    let act = |label: &str, msg: Message| {
-        button(text(label.to_string()).size(ts::SMALL))
-            .style(theme::toolbar_button)
-            .padding([2, 8])
-            .on_press(heard::said(label, msg))
+    // What to do with it, under what it says, as on the raised card:
+    // Explain, and Ask. Explain under one name in every state — it was
+    // "Explain All" for a function with no note, "Re-explain" for one with
+    // a note, and gone with no AI set up; over the note, with "Summary" and
+    // "Explain Blocks", which are the View menu's Explanation in Blocks.
+    let explain = &app.proj.explain;
+    let explained = explain.cache.contains_key(node);
+    // Code is explained by itself, in one call. A folder's note is written
+    // from the notes on what it holds: Explain All writes those first.
+    let alone = explained || matches!(node, Node::Function { .. } | Node::File(_));
+    let one_call = Some(tr!("Explain This with AI (One AI Call)"));
+    let state = if explain.running && explain.pass_target.as_ref() == Some(node) {
+        Explains::Busy
+    } else if explain.running {
+        Explains::Not
+    } else if explained {
+        Explains::Now(
+            Box::new(Message::Explain(ExplainMsg::ReexplainNode)),
+            one_call,
+        )
+    } else if matches!(node, Node::File(abs) if crate::highlight::detect(abs).is_none()) {
+        Explains::Not
+    } else if alone {
+        Explains::Now(
+            Box::new(Message::Explain(ExplainMsg::Explain(node.clone()))),
+            one_call,
+        )
+    } else {
+        Explains::Now(Box::new(super::toolbar::explain_all_message(app)), None)
     };
-    // What spends an AI call is marked as every such control is: the
-    // sparkle before its words, and — where it is one call — a tip that
-    // says so. Beside Summary they read as the same free links.
-    let ai_act = |label: &str, msg: Message| {
-        button(super::toolbar::ai_words(label, ts::SMALL, theme::fg()))
-            .style(theme::toolbar_button)
-            .padding([2, 8])
-            .on_press(heard::said(label, msg))
-    };
-    let mut actions: Vec<Element<'_, Message>> = Vec::new();
-    // Functions get a summary ⇄ per-block-detail toggle.
-    if matches!(node, Node::Function { .. }) {
-        // Blocks written once are shown again for nothing.
-        let blocks_cost = app
-            .proj
-            .explain
-            .cache
-            .get(node)
-            .is_none_or(|c| c.detail.is_none());
-        actions.push(if app.proj.explain.showing_detail {
-            act(
-                tr!("Summary"),
-                Message::Explain(ExplainMsg::Show(node.clone())),
-            )
-            .into()
-        } else if blocks_cost {
-            super::toolbar::chrome_tip(
-                ai_act(
-                    tr!("Explain Blocks"),
-                    Message::Explain(ExplainMsg::Blocks(node.clone())),
-                ),
-                tr!("Explain It Block by Block with AI (One AI Call)"),
-                None,
-            )
+    let explain = note_explain(
+        if alone {
+            tr!("Explain")
         } else {
-            act(
-                tr!("Explain Blocks"),
-                Message::Explain(ExplainMsg::Blocks(node.clone())),
-            )
-            .into()
-        });
-    }
-    // Not explained: what explains it, where the note says so (it asks
-    // first, and says what it will cost).
-    // While a pass runs it is what explains it: the action stays, faded.
-    // Re-explain stood in its place, live, and pressed said "Nothing to
-    // re-explain yet. Run Explain All…" over an Explain All running.
-    if !app.proj.explain.cache.contains_key(node) {
-        actions.push(if app.proj.explain.running {
-            button(super::toolbar::ai_words(
-                tr!("Explain All"),
-                ts::SMALL,
-                theme::dim(),
-            ))
-            .style(theme::toolbar_button)
-            .padding([2, 8])
-            .into()
-        } else {
-            ai_act(tr!("Explain All"), super::toolbar::explain_all_message(app)).into()
-        });
-    } else if app.llm_available {
-        actions.push(super::toolbar::chrome_tip(
-            ai_act(
-                tr!("Re-explain"),
-                Message::Explain(ExplainMsg::ReexplainNode),
+            tr!("Explain All")
+        },
+        state,
+        None,
+    );
+    let ask = note_action(
+        Glyph::AskAi,
+        tr!("Ask").into(),
+        true,
+        None,
+        true,
+        Message::Ask(AskMsg::Suggested(match node {
+            Node::Function { file, name, .. } | Node::Type { file, name, .. } => tr!(
+                "What does `{name}` in {file} do, and why is it written this way?",
+                name = name,
+                file = rel_of(app, file)
             ),
-            tr!("Explain It Again with AI (One AI Call)"),
-            None,
-        ));
-    }
+            Node::File(p) | Node::Folder(p) => tr!(
+                "What does {file} do, and why is it written this way?",
+                file = rel_of(app, p)
+            ),
+        })),
+    );
+    let foot = row![explain, ask]
+        .spacing(2)
+        .align_y(iced::Center)
+        .wrap()
+        .vertical_spacing(2);
 
-    // The header is padded, but the scrollable itself reaches the panel's right
-    // edge so its scrollbar lines up with the outline's below (content is padded
-    // inside instead). A thin bar keeps both looking tidy.
-    let pad = |l, r| Padding {
-        top: 0.0,
-        right: r as f32,
-        bottom: 0.0,
-        left: l as f32,
-    };
+    // What opens here has its × here: back to the note on what the caret
+    // is in. (Only moving the caret brought it back.)
+    let close = app.cursor_target().filter(|caret| caret != node).map(|_| {
+        let said = tr!("Close");
+        super::toolbar::tip_at(
+            button(
+                container(crate::glyph::icon(Glyph::Close, theme::fg_muted(), 14.0)).center(Fill),
+            )
+            .style(theme::icon_button(false))
+            .width(CARD_CLOSE)
+            .height(CARD_CLOSE)
+            .padding(0)
+            .on_press(heard::said(said, Message::Explain(ExplainMsg::Caret))),
+            said,
+            None,
+            tooltip::Position::Bottom,
+        )
+    });
+    // Its name as every note's head sets it: a card raised. One left edge
+    // for its name, what it says, its headings and its rows' words: they
+    // stood at 14, 12 and 22.
+    let edge = CARD_EDGE;
+    let head = row![
+        super::panes::note_name(title, code, true),
+        space().width(Fill),
+        text(meta)
+            .size(ts::SMALL)
+            .line_height(ts::normal_line(ts::SMALL))
+            .color(theme::dim())
+            .wrapping(Wrapping::None),
+    ]
+    .push(close)
+    .spacing(8)
+    .height(CARD_CLOSE)
+    .align_y(iced::Center);
     container(
         column![
-            container(
-                row![
-                    // Its name as every note's head sets it: a card raised.
-                    super::panes::note_name(title, code, true),
-                    space().width(Fill),
-                    text(meta)
-                        .size(ts::SMALL)
-                        .line_height(ts::normal_line(ts::SMALL))
-                        .color(theme::dim())
-                        .wrapping(Wrapping::None),
-                ]
-                .spacing(8)
-                .align_y(iced::Center)
-            )
-            .padding(Padding {
-                top: 12.0,
-                right: 14.0,
-                bottom: 0.0,
-                left: 14.0,
-            }),
-            // left 4 so the button's own inner padding lands its text at ~12,
-            // aligned with the title above (not indented past it).
-            container(Row::with_children(actions).spacing(4)).padding(pad(4, 12)),
-            // From its top for each node it follows: one widget for all of
-            // them kept where the last was scrolled to, and the next one's
-            // text, when it came, opened partway down.
-            crate::ui::fresh::fresh_for(
-                node,
-                scrollable(
-                    Column::with_children(rows)
-                        .spacing(8)
-                        .width(Fill)
-                        .padding(Padding {
-                            top: 2.0,
-                            right: 10.0,
-                            bottom: 8.0,
-                            left: 12.0
-                        }),
-                )
-                .direction(thin_scroll())
-                .style(theme::overlay_scrollbar)
-                .height(iced::Length::Shrink),
-            ),
+            column![
+                container(head).padding(Padding {
+                    top: 0.0,
+                    right: if close_shown(app, node) {
+                        edge - (CARD_CLOSE - 14.0) / 2.0
+                    } else {
+                        edge
+                    },
+                    bottom: 0.0,
+                    left: edge,
+                }),
+                // From its top for each node it follows: one widget for all
+                // of them kept where the last was scrolled to, and the next
+                // one's text, when it came, opened partway down.
+                crate::ui::fresh::fresh_for(
+                    node,
+                    scrollable(
+                        Column::with_children(rows)
+                            .spacing(8)
+                            .width(Fill)
+                            .padding([0.0, edge - SECTION_INSET]),
+                    )
+                    .direction(thin_scroll())
+                    .style(theme::overlay_scrollbar)
+                    .height(Fill),
+                ),
+            ]
+            .spacing(6)
+            .height(Fill),
+            // Their icons under the words' edge: the buttons reach out
+            // into the card's padding by their own.
+            container(foot).padding([0.0, edge - NOTE_ACTION_PAD_X]),
         ]
-        .spacing(8),
+        .spacing(10),
     )
+    .width(Fill)
+    .height(Fill)
+    .padding(Padding {
+        top: 9.0,
+        right: 1.0,
+        bottom: 13.0,
+        left: 1.0,
+    })
+    .style(theme::note_card)
     .into()
 }
+
+/// Whether the card of what is elsewhere has its ×: the caret is in
+/// something else.
+fn close_shown(app: &App, node: &crate::explain::Node) -> bool {
+    app.cursor_target().is_some_and(|caret| &caret != node)
+}
+
+/// The side of the ×'s square on the card of what is elsewhere, and how far
+/// in from the card's edge its words stand: the raised card's 14, and the
+/// pixel of its edge.
+const CARD_CLOSE: f32 = 24.0;
+const CARD_EDGE: f32 = 15.0;
 
 /// The explained nodes directly inside `node` (a folder's files and folders,
 /// a file's functions) as `(label, node)`, sorted by label. The label is both

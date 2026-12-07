@@ -45,6 +45,12 @@ const PRESS: &str = tr_noop!("click, click on, press, tap, hit, select, choose, 
 
 /// What puts away what is on top — a dialog, a menu, Time Travel, the find
 /// bar, Ask — as Esc does: the English words, and each language's.
+/// What asks for the code under a page: the page put away. The English
+/// words, and each language's.
+const BACK_TO_CODE: &str = tr_noop!(
+    "back to the code, back to code, go back to the code, show the code, show code, back to the file, show the file"
+);
+
 const DISMISS: &str = tr_noop!(
     "close, close it, close this, close that, cancel, never mind, dismiss, escape, exit, go away, hide it, hide this"
 );
@@ -528,6 +534,11 @@ impl App {
                 let task = self.update(message);
                 return Some(self.closed_as_said(said, task));
             }
+            // The page over the code put away by its name, or as the page
+            // it is: "close the overview" was a question about it too.
+            if self.put_away_page_named(said) {
+                return Some(self.closed_as_said(said, Task::none()));
+            }
             // A field on top — a note, a condition, the command bar's
             // query — takes what else is said, as its words.
             if let Some((value, on_input)) = targets
@@ -726,8 +737,8 @@ impl App {
     /// while anything Esc takes first still goes first, the card's answer
     /// left alone.
     fn dismiss_heard(&mut self, said: &str, targets: &[Target]) -> Option<Task<Message>> {
-        let task = if self.jump.take().is_some() {
-            Task::none()
+        let task = if self.jump.is_some() {
+            self.end_jump(true)
         } else if self.picker.is_some() {
             self.picker = None;
             Task::none()
@@ -813,6 +824,18 @@ impl App {
         } else {
             self.hold_for_question(said.to_string(), ToQuestion::Answer(Box::new(answer)))
         }
+    }
+
+    /// Put away the page over the code where `said` asks it by the page's
+    /// name ("close the overview", "hide the page") or asks for the code
+    /// under it ([`BACK_TO_CODE`]), and say whether it did.
+    pub(crate) fn put_away_page_named(&mut self, said: &str) -> bool {
+        ui::pane_cover(self).is_some_and(|cover| {
+            let names = cover.names();
+            names.iter().any(|name| dismisses_named(said, name))
+                || (!names.is_empty()
+                    && only_one_of(said, BACK_TO_CODE, crate::app::choices::units))
+        }) && self.put_away_page()
     }
 
     /// `said` put something away, by `task`: said so on the status line and

@@ -409,3 +409,50 @@ fn a_stopped_turns_calls_are_not_run() {
     let sent = results(&mut rx);
     assert!(sent.iter().any(|(c, _, err)| *c == 1 && *err), "{sent:?}");
 }
+
+/// The agent runs what the user would say with a value in it — a line, a
+/// place to scroll to — by the same tool as a command's title: there was
+/// no way for it to go to a line, or to the end of what is read.
+#[test]
+fn the_agent_runs_a_phrase_with_a_value() {
+    let (mut app, stream, mut rx) = turn_app("wt-phrase");
+    open_synchronously(&mut app, "src/lib.rs", None);
+    let _ = results(&mut rx);
+    let _ = call(
+        &mut app,
+        stream,
+        1,
+        RUN_COMMAND,
+        json!({"title": "go to line 4"}),
+    );
+    assert_eq!(
+        app.active_viewer().and_then(|v| v.caret).map(|c| c.0 + 1),
+        Some(4)
+    );
+    let sent = results(&mut rx);
+    assert!(!sent[0].2, "{sent:?}");
+    assert!(sent[0].1.contains("Line 4"), "{}", sent[0].1);
+    let _ = call(
+        &mut app,
+        stream,
+        2,
+        RUN_COMMAND,
+        json!({"title": "scroll to the bottom"}),
+    );
+    assert_eq!(
+        app.active_viewer().and_then(|v| v.caret).map(|c| c.0 + 1),
+        Some(app.active_viewer().unwrap().lines.len())
+    );
+    assert!(!results(&mut rx)[0].2);
+    // What spends on a model is not run by a phrase: the turn's own to do.
+    let _ = call(
+        &mut app,
+        stream,
+        3,
+        RUN_COMMAND,
+        json!({"title": "walk me through the origin"}),
+    );
+    let sent = results(&mut rx);
+    assert!(sent[0].2, "{sent:?}");
+    assert!(app.proj.walk.generating.is_none());
+}

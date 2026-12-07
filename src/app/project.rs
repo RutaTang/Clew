@@ -951,6 +951,11 @@ impl App {
         if !state.explain.is_empty() {
             if self.proj.explain.cache.is_empty() {
                 self.set_explain_cache(state.explain);
+                // Code the index found changed since the last session,
+                // before there were explanations here to bring up to date.
+                if !self.proj.explain.changed_sources.is_empty() {
+                    tasks.push(self.request_auto_refresh());
+                }
             } else {
                 let cache = self.explain_cache_mut();
                 for (node, cached) in state.explain {
@@ -1068,11 +1073,18 @@ impl App {
                 None => size,
             };
         }
+        // An automatic pass that waited for this walk (`changes_landing`)
+        // begins now, with the file just made among the project's.
+        let refresh = if self.proj.refresh_pending {
+            self.request_auto_refresh()
+        } else {
+            Task::none()
+        };
         // This is the first point at which a created or deleted Rust file
         // is part of the file set, so it is where the structure index can
         // learn its `impl` blocks — the watcher batch that saw the creation
         // ran against the tree as it was before it (see `on_files_rehashed`).
-        Task::batch([cycles, self.request_structure_build(), look])
+        Task::batch([cycles, self.request_structure_build(), look, refresh])
     }
 
     /// Swap a server-sent file list into the project that is already open,

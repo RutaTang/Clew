@@ -93,7 +93,34 @@ where
         padding: Padding::from([6, 10]),
         width: Length::Shrink,
         height: None,
+        bare: false,
         _life: std::marker::PhantomData,
+    }
+}
+
+/// The drop-down of `options` as it stands open: for one opened unasked,
+/// as its choices come (the models a key can call, listed on a press).
+/// The same rows and sends as [`picker()`] builds, so it is that one.
+pub(crate) fn open_of<T>(
+    options: &[T],
+    selected: Option<&T>,
+    on_select: impl Fn(T) -> Message,
+) -> Picker
+where
+    T: ToString + PartialEq + Clone,
+{
+    let picks: Vec<(String, Message)> = options
+        .iter()
+        .map(|c| (c.to_string(), on_select(c.clone())))
+        .collect();
+    let at = selected.and_then(|v| options.iter().position(|c| c == v));
+    Picker {
+        key: key_of(&picks),
+        picks,
+        at: at.unwrap_or(0),
+        chosen: at,
+        owner: None,
+        built: 0,
     }
 }
 
@@ -131,6 +158,9 @@ pub(crate) struct Pick<'a> {
     /// How tall its well stands, where it is set beside a field of that
     /// height: its words in the middle of it.
     height: Option<f32>,
+    /// Its well the mark alone, beside a field its picks fill
+    /// ([`Pick::bare`]).
+    bare: bool,
     _life: std::marker::PhantomData<&'a ()>,
 }
 
@@ -168,6 +198,16 @@ impl Pick<'_> {
         self.height = Some(height);
         self
     }
+
+    /// A well `side` wide showing its mark alone, at the end of a typed
+    /// field a pick fills: the field says the value. Its list ends at the
+    /// well's right edge, under the field, not past it.
+    pub(crate) fn bare(mut self, side: f32) -> Self {
+        self.bare = true;
+        self.width = Length::Fixed(side);
+        self.padding = Padding::ZERO;
+        self
+    }
 }
 
 /// Which drop-down `picks` is: the same list with the same sends is the
@@ -192,6 +232,7 @@ impl<'a> From<Pick<'a>> for Element<'a, Message> {
             padding,
             width,
             height,
+            bare,
             ..
         } = pick;
         // A well of a set height has its words in the middle of it.
@@ -212,7 +253,14 @@ impl<'a> From<Pick<'a>> for Element<'a, Message> {
                     text(placeholder.unwrap_or_default())
                         .size(size)
                         .color(theme::dim())
-                        .wrapping(Wrapping::None),
+                        .wrapping(Wrapping::None)
+                        // Its mark at the well's end, as a live one's is: it
+                        // sat against the placeholder, mid-well.
+                        .width(if matches!(width, Length::Shrink) {
+                            Length::Shrink
+                        } else {
+                            Length::Fill
+                        }),
                     glyph::icon(Glyph::ChevronDown, theme::dim(), size),
                 ]
                 .spacing(WELL_GAP)
@@ -251,7 +299,9 @@ impl<'a> From<Pick<'a>> for Element<'a, Message> {
         } else {
             Length::Fill
         };
-        let well = tall(
+        let well = if bare {
+            row![container(glyph::icon(Glyph::ChevronDown, theme::fg_muted(), size)).center(Fill)]
+        } else {
             row![
                 text(shown.clone().or(placeholder).unwrap_or_default())
                     .size(size)
@@ -267,8 +317,9 @@ impl<'a> From<Pick<'a>> for Element<'a, Message> {
                 glyph::icon(Glyph::ChevronDown, theme::fg_muted(), size),
             ]
             .spacing(WELL_GAP)
-            .align_y(iced::Center),
-        );
+            .align_y(iced::Center)
+        };
+        let well = tall(well);
         let press = if open.is_some() {
             Message::Picker(PickerMsg::Close)
         } else {
@@ -297,7 +348,12 @@ impl<'a> From<Pick<'a>> for Element<'a, Message> {
         // English") — not by the value pressing it gave next.
         let well = super::jump::mark_field(well, press, shown.unwrap_or_default(), label);
         let list = open.map(|(_, row_at)| list(&picks, row_at, at, size, width));
-        super::dropdown::dropdown(well, list, iced::Vector::new(0.0, 4.0))
+        // A bare well's list ends at the well's right edge.
+        let across = match (bare, width) {
+            (true, Length::Fixed(side)) => side - list_width(&picks, size, width),
+            _ => 0.0,
+        };
+        super::dropdown::dropdown(well, list, iced::Vector::new(across, 4.0))
             .dismiss(Message::Picker(PickerMsg::Close))
             .into()
     }
@@ -320,20 +376,25 @@ fn list<'a>(
             space().width(Length::Fixed(size)).into()
         };
         // Its rows are the keys' (`App::picker_key`) and the pointer's: no
-        // ring stops or codes of their own.
-        rows = rows.push(
-            iced::widget::button(
-                row![
-                    container(tick).width(Length::Fixed(size + 6.0)),
-                    text(said.clone()).size(size).wrapping(Wrapping::None),
-                ]
-                .align_y(iced::Center),
-            )
-            .width(Length::Fill)
-            .padding(Padding::from([5.0, ROW_PAD_X]))
-            .style(theme::pick_row(i == row_at))
-            .on_press(Message::Picker(PickerMsg::Pick(i))),
-        );
+        // stops of the ring — and a code each while jump mode's are up, as
+        // every row a pointer presses has.
+        let pick = Message::Picker(PickerMsg::Pick(i));
+        let choice = iced::widget::button(
+            row![
+                container(tick).width(Length::Fixed(size + 6.0)),
+                text(said.clone()).size(size).wrapping(Wrapping::None),
+            ]
+            .align_y(iced::Center),
+        )
+        .width(Length::Fill)
+        .padding(Padding::from([5.0, ROW_PAD_X]))
+        .style(theme::pick_row(i == row_at))
+        .on_press(pick.clone());
+        rows = rows.push(if super::jump::coding() {
+            super::jump::mark(choice, pick)
+        } else {
+            choice.into()
+        });
     }
     container(
         scrollable(rows)

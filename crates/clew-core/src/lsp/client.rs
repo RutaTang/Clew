@@ -1137,13 +1137,15 @@ impl LspClient {
     }
 
     /// Request inlay hints for the 0-based line range `[start_line, end_line)`.
-    /// Empty when the server lacks the capability or the request fails.
+    /// `None` when the request fails, for the caller to keep what it shows:
+    /// read as "no hints", a request the server dropped wiped every chip on
+    /// screen.
     pub async fn inlay_hints(
         &self,
         path: &Path,
         start_line: usize,
         end_line: usize,
-    ) -> Vec<InlayHint> {
+    ) -> Option<Vec<InlayHint>> {
         let params = json!({
             "textDocument": { "uri": path_to_uri(path) },
             "range": {
@@ -1151,10 +1153,10 @@ impl LspClient {
                 "end": { "line": end_line, "character": 0 }
             }
         });
-        match self.call("textDocument/inlayHint", params).await {
-            Ok(result) => parse_inlay_hints(&result),
-            Err(_) => Vec::new(),
-        }
+        self.call("textDocument/inlayHint", params)
+            .await
+            .ok()
+            .map(|result| parse_inlay_hints(&result))
     }
 
     /// Resolve the call-hierarchy item(s) at a position (the anchor for

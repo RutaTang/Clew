@@ -232,10 +232,9 @@ fn branch_item(app: &App) -> Option<Element<'_, Message>> {
     ]
     .spacing(5)
     .align_y(iced::Center);
-    // Pressed, the branch's history: its commits, in the History view —
-    // which its tooltip says, as it named only the branch. Padded as the
-    // bar's other chips are; the rule kept as far from its mark as the
-    // state before it is from the rule.
+    // Pressed, the branch's history: its commits, in the History view.
+    // Padded as the bar's other chips are; the rule kept as far from its
+    // mark as the state before it is from the rule.
     let shown = button(shown)
         .style(theme::icon_button(false))
         .padding([2, 8])
@@ -243,18 +242,11 @@ fn branch_item(app: &App) -> Option<Element<'_, Message>> {
             tr!("History"),
             Message::History(crate::HistoryMsg::Show { path: None }),
         ));
-    // In the bar's own bubble, as its other tips are: what HEAD is, and
-    // under it what a click does.
+    // In the bar's own bubble, as its other tips are: what HEAD is.
     Some(
         row![
             rule,
-            super::toolbar::tip_at_why(
-                shown,
-                about,
-                None,
-                Some(tr!("Click for its history")),
-                tooltip::Position::Top,
-            ),
+            super::toolbar::tip_at(shown, about, None, tooltip::Position::Top),
         ]
         .spacing(2)
         .align_y(iced::Center)
@@ -714,13 +706,7 @@ fn panel_toggle(app: &App) -> Element<'_, Message> {
     .style(theme::icon_button(false))
     .padding([0.0, PANEL_TOGGLE_PAD_X])
     .on_press_maybe(able.then(|| super::heard::said(said, Message::Window(message))));
-    super::toolbar::tip_at_why(
-        face,
-        said,
-        None,
-        (!able).then_some(tr!("Open a folder first")),
-        tooltip::Position::Top,
-    )
+    super::toolbar::tip_at(face, said, None, tooltip::Position::Top)
 }
 
 /// Where the panel's toggle is drawn, in window coordinates.
@@ -1517,7 +1503,7 @@ fn explain_chip(app: &App, short: bool) -> Option<(Element<'_, Message>, f32)> {
                 tr!("Stop Explaining"),
                 Message::Explain(ExplainMsg::Cancel),
             )),
-        tr!("Stop Explaining and Keep the Explanations So Far"),
+        tr!("Stop Explaining"),
         None,
         tooltip::Position::Top,
     ));
@@ -1566,9 +1552,11 @@ pub(crate) fn refresh_chip(app: &App) -> Option<Element<'_, Message>> {
             theme::accent(),
             true,
         )
-    } else if !app.keep_explanations_fresh && !app.proj.explain.changed_sources.is_empty() {
-        // Code changed, and nothing refreshes it by itself (Settings →
-        // Usage and cost): said, not claimed up to date.
+    } else if !app.proj.explain.changed_sources.is_empty() {
+        // Code changed, and no pass has taken it: none runs by itself
+        // (Settings → Usage and cost), or the one that did was stopped
+        // short — stopped, refused, out of reach. Said, not claimed up to
+        // date: "No changes to explain" stood over a pass just stopped.
         (
             tr!("Explanations out of date").to_string(),
             theme::accent(),
@@ -1620,11 +1608,11 @@ pub(crate) fn refresh_chip(app: &App) -> Option<Element<'_, Message>> {
             tr!("Explain All"),
             super::toolbar::explain_all_message(app),
         ));
+        // Named where the pointer rests by what a press does: its words
+        // are the state it shows.
         return Some(super::toolbar::tip_at(
             b,
-            tr!(
-                "Explain what's new, changed or not explained. Shows the cost before anything runs."
-            ),
+            tr!("Explain All"),
             None,
             tooltip::Position::Top,
         ));

@@ -1635,6 +1635,25 @@ impl canvas::Program<Message> for LevelCanvas<'_> {
                 draw_box(frame, b, lit == Some(i), dim);
             }
         });
+        // Jump mode's codes: each box a click does something on, by what
+        // shows of it in the window.
+        if super::jump::spotting() {
+            for (i, b) in laid.boxes.iter().enumerate() {
+                let in_window = Rectangle {
+                    x: bounds.x + pan.x + b.rect.x * self.zoom,
+                    y: bounds.y + pan.y + b.rect.y * self.zoom,
+                    width: b.rect.width * self.zoom,
+                    height: b.rect.height * self.zoom,
+                };
+                if let Some(seen) = in_window.intersection(&bounds)
+                    && seen.width >= 8.0
+                    && seen.height >= 8.0
+                    && let Some(message) = self.click(i)
+                {
+                    super::jump::spot(seen, bounds, message);
+                }
+            }
+        }
         let mut marks = Frame::new(renderer, size);
         marks.with_save(|frame| {
             placing(frame);
@@ -2289,6 +2308,9 @@ pub(crate) fn arch_home(app: &App) -> Element<'_, Message> {
         })
         .width(Fill)
         .height(Fill);
+        // Its boxes have a code of jump mode's each: drawn on a canvas,
+        // they were the one thing on the page a code did not reach.
+        let canvas = super::jump::spots(canvas, level.nodes.len());
         let framed = container(canvas)
             .padding(1)
             .width(Fill)
@@ -2685,6 +2707,7 @@ pub(super) fn panel_frame<'a>(
             .scroller_width(super::chrome::SCROLLBAR_W)
             .margin(PANEL_BAR_INSET),
     ))
+    .id(crate::ui::page_scroll_id())
     .style(theme::overlay_scrollbar)
     .height(Fill);
     let said = container(said).padding(iced::Padding {

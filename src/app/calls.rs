@@ -546,6 +546,20 @@ impl App {
                 .collect(),
             None => items,
         };
+        // Asked ahead of the reader ([`App::look_ahead`]) — its row is not
+        // one waiting to open: what it has is kept, and it stays folded.
+        let opening = self
+            .proj
+            .call_graph
+            .as_ref()
+            .and_then(|t| t.get(id))
+            .is_some_and(|n| n.loading);
+        if !opening {
+            if let Some(t) = &mut self.proj.call_graph {
+                t.know_children(id, items);
+            }
+            return Task::none();
+        }
         let new_ids = match &mut self.proj.call_graph {
             Some(t) => t.set_children(id, items),
             None => return Task::none(),
@@ -561,10 +575,37 @@ impl App {
             .into_iter()
             .filter(|&cid| tree.needs_fetch(cid) && (all || tree.was_open(cid)))
             .collect();
+        let mut tasks: Vec<Task<Message>> = to_fetch
+            .into_iter()
+            .map(|cid| self.fetch_children(cid))
+            .collect();
+        tasks.push(self.look_ahead(id));
+        Task::batch(tasks)
+    }
+
+    /// Ask, ahead of the reader, what each row under `id` — now open — has
+    /// under it, so a row with nothing to open is not given an arrow: every
+    /// row had one, and the press of one with nothing under it did nothing
+    /// but take it away. With no server to ask, no row is marked as asked,
+    /// and each keeps its arrow.
+    fn look_ahead(&mut self, id: usize) -> Task<Message> {
+        let Some(tree) = &self.proj.call_graph else {
+            return Task::none();
+        };
+        if !matches!(self.proj.link.lsp.get(tree.lang), Some(LspSlot::Ready(_)))
+            || !tree.get(id).is_some_and(|n| n.expanded)
+        {
+            return Task::none();
+        }
+        let ids = self
+            .proj
+            .call_graph
+            .as_mut()
+            .map(|t| t.ask_ahead(id))
+            .unwrap_or_default();
         Task::batch(
-            to_fetch
-                .into_iter()
-                .map(|cid| self.fetch_children(cid))
+            ids.into_iter()
+                .map(|cid| self.call_fetch_task(cid))
                 .collect::<Vec<_>>(),
         )
     }
@@ -594,7 +635,8 @@ impl App {
             if let Some(t) = &mut self.proj.call_graph {
                 t.toggle(id);
             }
-            Task::none()
+            // Opened on rows it already had: those are asked about in turn.
+            self.look_ahead(id)
         }
     }
 

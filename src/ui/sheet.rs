@@ -121,13 +121,30 @@ pub(crate) fn sheet_room(app: &App) -> f32 {
 fn header_right(app: &App) -> f32 {
     let tabs = if super::panes::right_panel_shown(app) {
         super::panes::margin_w(app)
-    } else if super::panes::right_panel_fits(app) {
+    } else if margin_toggle_alone(app) {
         // The margin hidden: its toggle, kept where it was.
         MARGIN_TOGGLE_W + MARGIN_TABS_PAD_RIGHT
     } else {
         0.0
     };
     sheet_content_right(app.window_width) - tabs
+}
+
+/// Whether the margin's toggle stands at the header's end with no margin
+/// under it: the margin hidden, or with no place to be shown beside this
+/// file ([`margin_has_no_place`]).
+fn margin_toggle_alone(app: &App) -> bool {
+    !super::panes::right_panel_shown(app)
+        && (super::panes::right_panel_fits(app) || margin_has_no_place(app))
+}
+
+/// Whether the margin has no place beside the open file now: the code
+/// split in two, or a window too narrow for both. Its toggle stays,
+/// faded, and says no more than its name.
+pub(crate) fn margin_has_no_place(app: &App) -> bool {
+    app.active_viewer().is_some()
+        && super::docs_stats::pane_cover(app).is_none()
+        && (app.proj.split || app.window_width < super::panes::RIGHT_PANEL_MIN_WINDOW_W)
 }
 
 /// The margin's toggle's width, and the room right of it and left of the
@@ -387,32 +404,60 @@ pub(crate) fn sheet(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// A labelled tool of the sheet's header.
+/// What a tool of the sheet's header shows of itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    /// At rest.
+    Off,
+    /// Its view is the one on screen: lit.
+    On,
+    /// At work: its glyph turning.
+    Busy,
+    /// Nothing in this file for it to do: faded, and not pressed.
+    Faded,
+}
+
+/// A tool of the sheet's header: its glyph, named — with its shortcut —
+/// where the pointer rests (`short`), or its name beside it. Its name and
+/// no more: under it each said what it does in a line of its own ("Fold
+/// Every Body to Its Signature"), read once and in the way ever after.
 fn file_tool<'a>(
     glyph: Glyph,
     label: &'a str,
-    about: Option<&'a str>,
-    on: bool,
+    shows: Tool,
     shortcut: Option<String>,
     msg: Message,
     short: bool,
 ) -> Element<'a, Message> {
+    let on = shows == Tool::On;
+    let able = shows != Tool::Faded;
     let tint = if on { theme::fg() } else { theme::fg_muted() };
     // What spends an AI call carries its mark in the accent, as everywhere.
-    let mark = if glyph == Glyph::Sparkle {
-        theme::accent()
+    let ai = glyph == Glyph::Sparkle;
+    let mark = if ai { theme::accent() } else { tint };
+    let opacity = if able {
+        1.0
     } else {
-        tint
+        super::toolbar::DISABLED_OPACITY
     };
     // The sparkle in nine tenths of its box: its points reach the grid's
     // edge, where the tools beside it keep to 20 of 24, and at their size
     // it stood a quarter wider than they.
-    let drawn = if glyph == Glyph::Sparkle {
+    let drawn: Element<'a, Message> = if shows == Tool::Busy {
+        let size = if ai {
+            FILE_TOOL_GLYPH * 0.9
+        } else {
+            FILE_TOOL_GLYPH
+        };
+        container(super::meter::spinning(glyph, mark, size))
+            .center(FILE_TOOL_GLYPH)
+            .into()
+    } else if ai {
         let side = 24.0 / 0.9;
-        let off = (24.0 - side) / 2.0;
-        glyph::icon_framed(glyph, mark, FILE_TOOL_GLYPH, [off, off, side])
+        let at = (24.0 - side) / 2.0;
+        glyph::icon_framed_faded(glyph, mark, FILE_TOOL_GLYPH, [at, at, side], opacity)
     } else {
-        glyph::icon(glyph, mark, FILE_TOOL_GLYPH)
+        glyph::icon_faded(glyph, mark, FILE_TOOL_GLYPH, opacity)
     };
     let mut face = row![drawn].spacing(FILE_TOOL_SPACING).align_y(iced::Center);
     if !short {
@@ -426,24 +471,22 @@ fn file_tool<'a>(
             ts::BODY,
         ));
     }
-    let face = button(
+    let mut face = button(
         container(face)
             .height(Length::Fixed(HEADER_CONTROL_H))
             .align_y(iced::Center),
     )
     .style(theme::icon_button(on))
-    .padding([0.0, FILE_TOOL_PAD_X])
-    .on_press(super::heard::said(label, msg));
-    // Its tooltip says what it does (`about`) where its name alone does
-    // not, with its shortcut; said short, the tooltip is where its name
-    // is, over what it does.
-    match (short, about, shortcut) {
-        (true, about, shortcut) => {
-            tip_at_why(face, label, shortcut, about, tooltip::Position::Bottom)
-        }
-        (false, Some(about), shortcut) => tip_at(face, about, shortcut, tooltip::Position::Bottom),
-        (false, None, Some(sc)) => tip_at(face, label, Some(sc), tooltip::Position::Bottom),
-        (false, None, None) => face.into(),
+    .padding([0.0, FILE_TOOL_PAD_X]);
+    if able {
+        face = face.on_press(super::heard::said(label, msg));
+    }
+    // Its name where the pointer rests, with its shortcut — which a tool
+    // that can do nothing now does not answer to.
+    match (short, shortcut.filter(|_| able)) {
+        (true, keys) => tip_at(face, label, keys, tooltip::Position::Bottom),
+        (false, Some(keys)) => tip_at(face, label, Some(keys), tooltip::Position::Bottom),
+        (false, None) => face.into(),
     }
 }
 
@@ -459,46 +502,28 @@ pub(crate) fn margin_tabs(app: &App) -> Element<'_, Message> {
     use crate::MarginTab;
     // A Lean file's goals last, in a slot of their own: first, they moved
     // every other tab one place along whenever a Lean file was open.
-    let goals = app.reading_lean().then_some((
-        Glyph::Turnstile,
-        tr!("Goals"),
-        tr!("What is left to prove where the cursor is"),
-        MarginTab::Goals,
-    ));
-    let tabs: Vec<(Glyph, &'static str, &'static str, MarginTab)> = [
-        (
-            Glyph::Explanations,
-            tr!("Explanations"),
-            tr!("Explanations of this code, shown beside it"),
-            MarginTab::Notes,
-        ),
-        (
-            Glyph::Network,
-            tr!("Calls"),
-            tr!("Who calls the function at the cursor, and what it calls"),
-            MarginTab::Calls,
-        ),
-        (
-            Glyph::Branch,
-            tr!("History"),
-            tr!("The commits that changed this file"),
-            MarginTab::History,
-        ),
+    let goals = app
+        .reading_lean()
+        .then_some((Glyph::Turnstile, tr!("Goals"), MarginTab::Goals));
+    // Each named where the pointer rests, and no more: under its name each
+    // said what it shows ("Explanations of this code, shown beside it").
+    let tabs: Vec<(Glyph, &'static str, MarginTab)> = [
+        (Glyph::Explanations, tr!("Explanations"), MarginTab::Notes),
+        (Glyph::Network, tr!("Calls"), MarginTab::Calls),
+        (Glyph::Branch, tr!("History"), MarginTab::History),
     ]
     .into_iter()
     .chain(goals)
     .collect();
     let shown = app.margin_tab_shown();
     let tabs = glyph_trough(
-        tabs.into_iter()
-            .map(|(glyph, label, why, this)| GlyphSegment {
-                glyph,
-                label,
-                keys: None,
-                why: Some(why),
-                chosen: shown == this,
-                press: Some(Message::Window(WindowMsg::MarginTabPicked(this))),
-            }),
+        tabs.into_iter().map(|(glyph, label, this)| GlyphSegment {
+            glyph,
+            label,
+            keys: None,
+            chosen: shown == this,
+            press: Some(Message::Window(WindowMsg::MarginTabPicked(this))),
+        }),
         tooltip::Position::Bottom,
     );
     row![tabs, space().width(Fill), margin_toggle(app)]
@@ -507,14 +532,13 @@ pub(crate) fn margin_tabs(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-/// One choice of a [`glyph_trough`]: its glyph, its name, the keys that
-/// pick it where it has some, and under the name what it shows — or,
-/// where `press` is `None`, why it cannot be picked now.
+/// One choice of a [`glyph_trough`]: its glyph, its name, and the keys
+/// that pick it where it has some. Where `press` is `None` it cannot be
+/// picked now: it stays, faded.
 pub(crate) struct GlyphSegment<'a> {
     pub glyph: Glyph,
     pub label: &'a str,
     pub keys: Option<String>,
-    pub why: Option<&'a str>,
     pub chosen: bool,
     pub press: Option<Message>,
 }
@@ -555,7 +579,7 @@ pub(crate) fn glyph_trough<'a>(
                 .on_press(super::heard::said(s.label, press)),
             None => face.style(theme::segment_off(s.chosen, off)),
         };
-        super::toolbar::tip_at_why(face, s.label, s.keys, s.why, tips)
+        super::toolbar::tip_at(face, s.label, s.keys, tips)
     };
     container(
         iced::widget::Row::with_children(segments.into_iter().map(segment)).spacing(TOOLS_SPACING),
@@ -570,34 +594,46 @@ pub(crate) fn glyph_trough<'a>(
 const MARGIN_TABS_TROUGH_PAD: f32 = 2.0;
 
 /// The margin's own way to be hidden, at its header's right end — and, at
-/// the same place while it is hidden, the way to bring it back: it was
-/// hidden and shown only from the View menu and the palette.
+/// the same place while it is hidden, the way to bring it back: the one
+/// switch for it on screen. With no place for the margin (a split, a
+/// narrow window) it stays, faded, and says what to do first where the
+/// pointer rests.
 pub(crate) fn margin_toggle(app: &App) -> Element<'_, Message> {
-    let shown = app.show_right_panel;
+    let no_place = margin_has_no_place(app);
+    let shown = app.show_right_panel && !no_place;
     let said = if shown {
         tr!("Hide the Margin")
     } else {
         tr!("Show the Margin")
     };
-    let face = button(
-        container(glyph::icon(
+    let tint = if shown {
+        theme::fg_muted()
+    } else {
+        theme::fg()
+    };
+    let mark = match no_place {
+        false => glyph::icon(Glyph::PanelRight, tint, FILE_TOOL_GLYPH),
+        true => glyph::icon_faded(
             Glyph::PanelRight,
-            if shown {
-                theme::fg_muted()
-            } else {
-                theme::fg()
-            },
+            tint,
             FILE_TOOL_GLYPH,
-        ))
-        .height(Length::Fixed(HEADER_CONTROL_H))
-        .align_y(iced::Center),
+            super::toolbar::DISABLED_OPACITY,
+        ),
+    };
+    let face = button(
+        container(mark)
+            .height(Length::Fixed(HEADER_CONTROL_H))
+            .align_y(iced::Center),
     )
     .style(theme::icon_button(false))
-    .padding([0.0, FILE_TOOL_PAD_X])
-    .on_press(super::heard::said(
-        said,
-        Message::Window(WindowMsg::ToggleRightPanel),
-    ));
+    .padding([0.0, FILE_TOOL_PAD_X]);
+    let face = match no_place {
+        false => face.on_press(super::heard::said(
+            said,
+            Message::Window(WindowMsg::ToggleRightPanel),
+        )),
+        true => face,
+    };
     super::toolbar::tip_at(face, said, None, tooltip::Position::Bottom)
 }
 
@@ -657,8 +693,7 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
         title = title.push(file_tool(
             glyph,
             label,
-            None,
-            false,
+            Tool::Off,
             None,
             Message::Editor(EditorMsg::ToggleMarkdownSource(app.proj.active)),
             false,
@@ -679,8 +714,7 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
             file_tool(
                 Glyph::ExpandAll,
                 label,
-                None,
-                all,
+                if all { Tool::On } else { Tool::Off },
                 None,
                 Message::Editor(EditorMsg::NbExpandAll {
                     pane: app.proj.active,
@@ -690,7 +724,7 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
             )
         } else {
             let off = super::toolbar::DISABLED_OPACITY;
-            tip_at_why(
+            tip_at(
                 container(glyph::icon_faded(
                     Glyph::ExpandAll,
                     theme::fg_muted(),
@@ -701,7 +735,6 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
                 .align_y(iced::Center)
                 .padding([0.0, FILE_TOOL_PAD_X]),
                 label,
-                None,
                 None,
                 tooltip::Position::Bottom,
             )
@@ -730,53 +763,74 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
         tr!("View"),
         Message::Window(WindowMsg::ToggleViewMenu),
     ));
-    let view_menu = tip_at_why(
-        view_menu,
-        tr!("View"),
-        None,
-        Some(tr!("Reading Aids")),
-        tooltip::Position::Bottom,
-    );
+    let view_menu = tip_at(view_menu, tr!("View"), None, tooltip::Position::Bottom);
+    // The file's own note: shown — and, already shown, written again. A
+    // press over a note on screen did nothing to see. One name in every
+    // state, for what it explains: the file, not what is in it ("Explain"
+    // alone left that open, and "Re-explain" over a shown note was a
+    // second name for the one tool). While it is being written the
+    // sparkle turns, and a press only shows where it will stand.
+    let file_node = crate::explain::Node::File(v.abs.clone());
+    let explain = &app.proj.explain;
+    let explaining = explain.running && explain.pass_target.as_ref() == Some(&file_node);
+    let again = !explaining
+        && explain.cache.contains_key(&file_node)
+        && explain.view.as_ref() == Some(&file_node)
+        && app.margin_tab_shown() == crate::MarginTab::Notes
+        && right_panel_shown(app);
+    // Nothing in it to explain: none of it code Clew reads, or no line.
+    let no_code = v.source.is_empty() || crate::highlight::detect(&v.abs).is_none();
+    // Nothing changed since the last commit: nothing for Diff to show.
     let unchanged = !diffing
         && v.git
             .as_ref()
             .is_some_and(|g| g.status.iter().all(Option::is_none) && g.deleted_at.is_empty());
+    // A file no commit holds has no history to go back through.
+    let no_history = !time_travel && matches!(app.proj.git_status.get(&v.rel), Some('U' | 'A'));
+    let lit = |on: bool, nothing: bool| match (on, nothing) {
+        (true, _) => Tool::On,
+        (false, true) => Tool::Faded,
+        (false, false) => Tool::Off,
+    };
     let tools = row![
         // The sparkle, as every control that spends an AI call has: with
         // lines for its mark, the one most likely to cost looked free.
         file_tool(
             Glyph::Sparkle,
-            tr!("Explain"),
-            Some(tr!(
-                "Explain this file with AI (an AI call for each part not explained)"
-            )),
-            false,
+            tr!("Explain File"),
+            if explaining {
+                Tool::Busy
+            } else {
+                lit(false, no_code)
+            },
             None,
-            Message::Explain(ExplainMsg::Explain(crate::explain::Node::File(
-                v.abs.clone(),
-            ))),
+            Message::Explain(if explaining {
+                ExplainMsg::Show(file_node)
+            } else if again {
+                ExplainMsg::ReexplainNode
+            } else {
+                ExplainMsg::Explain(file_node)
+            }),
             short,
         ),
-        file_tool(
-            Glyph::Skim,
-            tr!("Skim"),
-            Some(tr!("Fold Every Body to Its Signature")),
-            v.skimmed(&app.skim_lines(&v.abs)),
-            None,
-            Message::Editor(EditorMsg::SkimFile),
-            short,
-        ),
-        // Said before it is pressed when there is nothing to show: on an
-        // unchanged file, Diff replaced the code with one line saying so.
+        // With no body to fold it stays, faded: pressed, it did nothing.
+        {
+            let skim = app.skim_state();
+            file_tool(
+                Glyph::Skim,
+                tr!("Skim"),
+                lit(skim == Some(true), skim.is_none()),
+                None,
+                Message::Editor(EditorMsg::SkimFile),
+                short,
+            )
+        },
+        // Faded with nothing to show: on an unchanged file, Diff replaced
+        // the code with one line saying so.
         file_tool(
             Glyph::Diff,
             tr!("Diff"),
-            Some(if unchanged {
-                tr!("No changes since the last commit")
-            } else {
-                tr!("Changes Since the Last Commit")
-            }),
-            diffing,
+            lit(diffing, unchanged),
             caps(Action::ToggleDiff),
             Message::Editor(EditorMsg::ToggleDiff),
             short,
@@ -786,8 +840,7 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
         file_tool(
             Glyph::TimeTravel,
             tr!("Time Travel"),
-            Some(tr!("Step Back Through the File's History")),
-            time_travel,
+            lit(time_travel, no_history),
             caps(Action::TimeTravel),
             if time_travel {
                 Message::TimeTravel(TimeTravelMsg::Exit)
@@ -831,7 +884,7 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
                 ..HEADER_ROW_PAD
             })
             .into()
-    } else if super::panes::right_panel_fits(app) {
+    } else if margin_toggle_alone(app) {
         // Hidden, the margin's toggle stays where it was, to bring it back.
         container(margin_toggle(app))
             .height(Length::Fixed(SHEET_HEADER_ROW_H))

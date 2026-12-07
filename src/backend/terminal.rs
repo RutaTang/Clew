@@ -235,9 +235,7 @@ impl Session {
         Ok((session, told))
     }
 
-    /// A session with no shell: a screen, written on only by [`feed`].
-    ///
-    /// [`feed`]: Session::feed
+    /// A session with no shell: a screen, written on only by `feed`.
     fn unstarted(size: Size) -> (Session, mpsc::UnboundedReceiver<Told>) {
         let (tx, told) = mpsc::unbounded();
         let listener = Listener {

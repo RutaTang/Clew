@@ -3007,6 +3007,8 @@ pub(crate) fn graph_map_view(app: &App) -> Element<'_, Message> {
     // Clipped to its frame: a canvas draws where its geometry says, and a
     // map zoomed in drew its edges over the header above it.
     let map = super::clipped::Clipped::new(map);
+    // Its nodes have a code of jump mode's each, those whose names show.
+    let map = super::jump::spots(map, layout.nodes.len());
     match failed {
         // The last build that worked, drawn under why the next did not.
         Some(why) => column![
@@ -3014,7 +3016,7 @@ pub(crate) fn graph_map_view(app: &App) -> Element<'_, Message> {
             map
         ]
         .into(),
-        None => map.into(),
+        None => map,
     }
 }
 
@@ -5127,6 +5129,28 @@ impl iced::widget::canvas::Program<Message> for GraphCanvas<'_> {
         let scene = state.scene.draw(renderer, bounds.size(), |frame| {
             self.draw_scene(frame, state, &proj, hovered);
         });
+        // Jump mode's codes: each node whose name shows — a code on a dot
+        // with no name says nothing of what it picks — as a click picks
+        // it.
+        if super::jump::spotting() {
+            for (i, &(x, y, _, persp)) in proj.iter().enumerate() {
+                if state.label_alpha.get(i).copied().unwrap_or(0.0) < 0.5 {
+                    continue;
+                }
+                let r = node_radius(self.layout.nodes[i].weight, persp);
+                let disc = iced::Rectangle {
+                    x: bounds.x + x - r,
+                    y: bounds.y + y - r,
+                    width: 2.0 * r,
+                    height: 2.0 * r,
+                };
+                if bounds.contains(disc.center())
+                    && let Some(message) = self.pick_message(i)
+                {
+                    super::jump::spot(disc, bounds, message);
+                }
+            }
+        }
         // The hovered node and its label, on top.
         let mut top = Frame::new(renderer, bounds.size());
         if let Some(i) = hovered.filter(|&i| i < proj.len()) {

@@ -1281,6 +1281,16 @@ impl App {
                 if !self.owns_server_event(&changed_root) {
                     return Task::none();
                 }
+                // What the working tree changes is read anew, and what a
+                // commit or a checkout does — told as the files of `.git`
+                // that say so: the status, the branch, the tip. A project on
+                // this machine does so in `on_files_changed`; one on another
+                // waited for the window to come to the front.
+                if !rels.is_empty() {
+                    self.proj.git_status_stale = true;
+                    self.proj.head_stale = true;
+                    self.proj.repo_tip_stale = true;
+                }
                 // The API docs shown are built again once the registry has
                 // learned of this change — locally the hash lands with
                 // `FilesRehashed`, remotely with the next `ProjectSymbols` —

@@ -228,24 +228,14 @@ pub(crate) fn busy_action_tip<'a>(
     )
 }
 
-/// [`chrome_tip`], on a given side of the control.
+/// [`chrome_tip`], on a given side of the control: its name and its keys,
+/// and no more. A control that can do nothing now is faded, and named as
+/// it ever is: a second line saying why, or what to do first, was the app
+/// explaining itself where the pointer rested.
 pub(crate) fn tip_at<'a>(
     control: impl Into<Element<'a, Message>>,
     name: impl iced::widget::text::IntoFragment<'a>,
     shortcut: Option<String>,
-    side: tooltip::Position,
-) -> Element<'a, Message> {
-    tip_at_why(control, name, shortcut, None, side)
-}
-
-/// [`tip_at`] for a control that can do nothing now, with `why` under its
-/// name where it says why: a dimmed tool that named only itself was
-/// inert with nothing said.
-pub(crate) fn tip_at_why<'a>(
-    control: impl Into<Element<'a, Message>>,
-    name: impl iced::widget::text::IntoFragment<'a>,
-    shortcut: Option<String>,
-    why: Option<&'a str>,
     side: tooltip::Position,
 ) -> Element<'a, Message> {
     // Its words centred on its keys' row, as the design's flex row sets
@@ -268,19 +258,6 @@ pub(crate) fn tip_at_why<'a>(
     if let Some(sc) = shortcut {
         body = body.push(tip_keys(&sc));
     }
-    let body: Element<'a, Message> = match why {
-        Some(why) => iced::widget::column![
-            body,
-            text(why)
-                .size(TIP_SIZE)
-                .color(theme::dim())
-                .wrapping(iced::widget::text::Wrapping::Word),
-        ]
-        .spacing(4)
-        .max_width(TIP_WRAP_W)
-        .into(),
-        None => body.into(),
-    };
     // The design's padding, inside the border drawn over the bubble's edge.
     let bubble = container(body)
         .padding(Padding {
@@ -1197,32 +1174,6 @@ pub(crate) fn strip_tool_able(app: &App, tool: StripTool) -> bool {
     }
 }
 
-/// Why a tool of the strip can do nothing now ([`strip_tool_able`]), said
-/// where the pointer rests on it.
-pub(crate) fn strip_tool_why(app: &App, tool: StripTool) -> Option<&'static str> {
-    if strip_tool_able(app, tool) {
-        return None;
-    }
-    match tool {
-        StripTool::FakeRun | StripTool::FakeDebug => fake_why(app),
-        _ => Some(tr!("Open a folder first")),
-    }
-}
-
-/// What a faded Fake Run or Fake Debug says, on the strip and in a menu.
-/// A file open, nothing: it is named only — a sentence on where to put
-/// the cursor was the app explaining itself where the pointer rested.
-/// With no folder or no file open, what the tools beside it say.
-fn fake_why(app: &App) -> Option<&'static str> {
-    if app.proj.project.is_none() {
-        Some(tr!("Open a folder first"))
-    } else if app.active_viewer().is_none() {
-        Some(tr!("Open a file first"))
-    } else {
-        None
-    }
-}
-
 /// The tool strip: the project's tools down the window's right edge, each
 /// naming itself (and its shortcut) to the left on hover.
 pub(crate) fn tool_strip(app: &App) -> Element<'_, Message> {
@@ -1240,12 +1191,11 @@ pub(crate) fn tool_strip(app: &App) -> Element<'_, Message> {
             || (tool == StripTool::Debug && choosing == Some(true));
         let tint = if on { theme::fg() } else { strip_tint(glyph) };
         let able = strip_tool_able(app, tool);
-        tip_at_why(
+        tip_at(
             strip_button(glyph, tint, on, able)
                 .on_press_maybe(able.then(|| super::heard::said(label, msg))),
             label,
             shortcut,
-            strip_tool_why(app, tool),
             tooltip::Position::Left,
         )
     };
@@ -1267,14 +1217,31 @@ pub(crate) fn tool_strip(app: &App) -> Element<'_, Message> {
             StripSlot::Tool(t) => tool(t),
             StripSlot::Row(row) => {
                 let (glyph, label, msg) = tools_row(app, row);
-                // Greyed, it says why, as the strip's own tools do.
-                let why = msg.is_none().then_some(tr!("Open a folder first"));
-                tip_at_why(
+                // A pass under way: Explain All's own icon where it stands
+                // at rest, in a ring that turns round it — in the accent, as
+                // the AI at work is marked everywhere. Nothing to press
+                // (`tools_row`): the pass is stopped at its count, on the
+                // status bar. Its stop here was a ×, then a square, and
+                // neither said what was running.
+                let face = if row == ToolsRow::ExplainAll && app.proj.explain.running {
+                    button(super::meter::ringed(
+                        glyph,
+                        theme::accent(),
+                        ICON,
+                        EXPLAIN_ALL_INK,
+                        ICON_BTN,
+                    ))
+                    .style(theme::icon_button(false))
+                    .padding(0)
+                    .width(Length::Fixed(ICON_BTN))
+                    .height(Length::Fixed(ICON_BTN))
+                } else {
                     strip_button(glyph, strip_tint(glyph), false, msg.is_some())
-                        .on_press_maybe(msg.map(|m| super::heard::said(&label, m))),
+                };
+                tip_at(
+                    face.on_press_maybe(msg.map(|m| super::heard::said(&label, m))),
                     label,
                     caps(tools_row_action(row)),
-                    why,
                     tooltip::Position::Left,
                 )
             }
@@ -1298,6 +1265,12 @@ pub(crate) fn tool_strip(app: &App) -> Element<'_, Message> {
     .style(theme::strip)
     .into()
 }
+
+/// The middle of the ink of Explain All's icon, from the middle of its
+/// box: its lines and spark are drawn high in the glyph's grid, a little
+/// over a pixel above the centre at the strip's size — where its ring is
+/// centred, the icon staying where it stands at rest.
+const EXPLAIN_ALL_INK: iced::Vector = iced::Vector::new(0.0, -1.2);
 
 /// A strip tool's colour at rest: the accent for the AI's own mark
 /// ([`Glyph::marks_ai`]), as Ask at the strip's foot is; the chrome's
@@ -1420,31 +1393,8 @@ pub(crate) fn tools_row_label(row: ToolsRow) -> &'static str {
     }
 }
 
-/// What the ⋯ menu's Explain All row says while a pass runs, `progress`
-/// being how far it has got (done, of total).
-fn cancel_explaining_label(progress: Option<(usize, usize)>) -> String {
-    match progress {
-        Some((done, total)) if total > 0 => tr!(
-            "Cancel Explaining ({done}/{total})",
-            done = done,
-            total = total
-        ),
-        _ => tr!("Cancel Explaining").to_string(),
-    }
-}
-
 /// Width of the ⋯ menu's panel, in the reader's language.
 pub(crate) fn tools_menu_w(app: &App) -> f32 {
-    // The Explain All row as it reads while a pass runs: with its count
-    // once there is one, at the most it says — as many done as the total —
-    // so the menu does not widen as the count climbs.
-    let cancel = cancel_explaining_label(
-        app.proj
-            .explain
-            .progress
-            .filter(|_| app.proj.explain.running && app.proj.explain.pass_target.is_none())
-            .map(|(_, total)| (total, total)),
-    );
     let chord = |r: ToolsRow| {
         super::sheet::text_width(
             &app.keymap.chord(tools_row_action(r)).caps(),
@@ -1455,7 +1405,6 @@ pub(crate) fn tools_menu_w(app: &App) -> f32 {
     let rows: Vec<(&str, f32)> = TOOLS_MENU_ROWS
         .iter()
         .map(|&r| (tools_row_label(r), chord(r)))
-        .chain([(cancel.as_str(), chord(ToolsRow::ExplainAll))])
         .collect();
     let headings: Vec<&str> = TOOLS_MENU_HEADINGS
         .iter()
@@ -1706,8 +1655,7 @@ pub(crate) fn tools_menu(app: &App) -> Element<'_, Message> {
         }
         let (glyph, label, msg) = tools_row(app, r);
         let keys = menu_chord(app, tools_row_action(r));
-        let why = msg.is_none().then_some(tr!("Open a folder first"));
-        items.push(said_why(menu_item(Some(glyph), label, keys, msg), why));
+        items.push(menu_item(Some(glyph), label, keys, msg));
     }
     let rows = Column::with_children(items).spacing(MENU_ROW_SPACING);
     let room = tools_menu_room(app);
@@ -1868,14 +1816,7 @@ pub(crate) fn run_menu(app: &App) -> Element<'_, Message> {
         }
         let (glyph, label, msg) = run_row(app, r);
         let keys = menu_chord(app, run_row_action(r));
-        let why = msg
-            .is_none()
-            .then(|| menu_action_why(app, run_row_action(r)))
-            .flatten();
-        items.push(said_why(
-            menu_item(Some(glyph), label.to_string(), keys, msg),
-            why,
-        ));
+        items.push(menu_item(Some(glyph), label.to_string(), keys, msg));
     }
     let panel = container(Column::with_children(items).spacing(MENU_ROW_SPACING))
         .width(run_menu_w(app))
@@ -1910,14 +1851,8 @@ const RUN_CHOOSER_ROW_PAD: Padding = Padding {
 
 /// A control of a menu's own — a row's settings, the + beside its heading
 /// — drawn as its glyph alone and named where the pointer rests; one that
-/// can do nothing now faded, with why.
-fn menu_control<'a>(
-    glyph: Glyph,
-    name: &'a str,
-    msg: Message,
-    why_not: Option<&'a str>,
-) -> Element<'a, Message> {
-    let able = why_not.is_none();
+/// can do nothing now faded.
+fn menu_control<'a>(glyph: Glyph, name: &'a str, msg: Message, able: bool) -> Element<'a, Message> {
     let mark = match able {
         true => glyph::icon(glyph, theme::fg_muted(), 15.0),
         false => glyph::icon_faded(glyph, theme::fg_muted(), 15.0, DISABLED_OPACITY),
@@ -1928,7 +1863,7 @@ fn menu_control<'a>(
         .width(MENU_CONTROL)
         .height(MENU_CONTROL)
         .on_press_maybe(able.then(|| super::heard::said(name, msg)));
-    tip_at_why(control, name, None, why_not, tooltip::Position::Top)
+    tip_at(control, name, None, tooltip::Position::Top)
 }
 
 /// What a row's settings control is called: what it opens.
@@ -2016,7 +1951,7 @@ fn run_chooser_w(app: &App, chooser: &crate::app::runchoice::RunChooser) -> f32 
 /// gives it — first the test the caret is in, with the keys that run a
 /// test, then the one the shortcut runs, with its keys; at each row's end
 /// its settings, and beside the heading a + adding a configuration. A row
-/// Debug cannot debug stays in its menu, off, with why. Opens to the left
+/// Debug cannot debug stays in its menu, off. Opens to the left
 /// of its button, as the strip's other menus do.
 pub(crate) fn run_chooser<'a>(
     app: &'a App,
@@ -2024,10 +1959,7 @@ pub(crate) fn run_chooser<'a>(
 ) -> Element<'a, Message> {
     let debug = chooser.debug;
     let w = run_chooser_w(app, chooser);
-    let add_why = app
-        .new_config_row(&chooser.rows)
-        .is_none()
-        .then_some(tr!("Open a file that runs to add a configuration for it"));
+    let can_add = app.new_config_row(&chooser.rows).is_some();
     let heading = container(
         row![
             ts::set_in(
@@ -2043,7 +1975,7 @@ pub(crate) fn run_chooser<'a>(
                 Glyph::Plus,
                 tr!("New Configuration"),
                 Message::Debug(DebugMsg::ConfigNew),
-                add_why,
+                can_add,
             ),
         ]
         .align_y(iced::Center),
@@ -2076,7 +2008,7 @@ pub(crate) fn run_chooser<'a>(
                 target: r.target.clone(),
                 config: r.config,
             }),
-            None,
+            true,
         );
         let said = match &given {
             Some(given) => format!("{} {given}", r.label),
@@ -2117,10 +2049,7 @@ pub(crate) fn run_chooser<'a>(
                     }),
                 )
             }));
-        items.push(said_why(
-            pick.into(),
-            (!able).then_some(tr!("No debugger runs this. Use Run.")),
-        ));
+        items.push(pick.into());
     }
     // Level with the button it opened from — the bug, where the four ways
     // to run are folded into it — or raised to end above the window's
@@ -2178,29 +2107,18 @@ pub(crate) fn explain_all_message(app: &App) -> Message {
 pub(crate) fn tools_row(app: &App, row: ToolsRow) -> (Glyph, String, Option<Message>) {
     let has_project = app.proj.project.is_some();
     match row {
-        // While a pass runs the row cancels it — the bottom-up pass is
-        // thousands of model calls on a big repo, so it must be
-        // stoppable; with no key configured it routes to Settings.
-        // One function or file asked for is not counted against the whole
-        // project, here as on the status bar's chip: "Cancel explaining
-        // (12/45)" beside "Explaining subtotal()…".
-        ToolsRow::ExplainAll if app.proj.explain.running => (
-            Glyph::Close,
-            cancel_explaining_label(
-                app.proj
-                    .explain
-                    .progress
-                    .filter(|_| app.proj.explain.pass_target.is_none()),
-            ),
-            Some(Message::Explain(ExplainMsg::Cancel)),
-        ),
         // With no folder open, nothing to explain: drawn so, as the
         // strip's other tools and the ☰ menu's row are — it stood lit,
-        // and pressed, did nothing.
+        // and pressed, did nothing. Nor while a pass runs: the row is
+        // Explain All still, with nothing to press, and on the strip its
+        // icon in a turning ring. The pass is stopped where its count is,
+        // on the status bar — the one stop it has. The row was its stop
+        // too: a × that read as closing something, then a square that
+        // said nothing of what ran.
         ToolsRow::ExplainAll => (
             Glyph::TextLines,
             tr!("Explain All").into(),
-            has_project.then(|| explain_all_message(app)),
+            (has_project && !app.proj.explain.running).then(|| explain_all_message(app)),
         ),
         // Not Settings' gear: on the strip it stood over Settings itself.
         ToolsRow::SetUp => (
@@ -2224,7 +2142,6 @@ pub(crate) fn tools_row(app: &App, row: ToolsRow) -> (Glyph, String, Option<Mess
 /// A row of the reader's View menu: a reading aid, on or off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ViewRow {
-    OutlineSummaries,
     /// The note on the function the caret is in, block by block.
     Blocks,
     InlayHints,
@@ -2233,34 +2150,35 @@ pub(crate) enum ViewRow {
     /// Code info as the pointer rests on a word, not only when asked.
     PeekOnRest,
     Minimap,
-    /// The margin beside the code: its notes, calls and history.
-    Margin,
 }
 
-/// The View menu's rows, top to bottom.
-pub(crate) const VIEW_MENU_ROWS: [ViewRow; 8] = [
-    ViewRow::OutlineSummaries,
+/// The View menu's rows, top to bottom: the aids drawn in the code and
+/// beside it. Not the margin itself, which is shown and hidden by its own
+/// toggle at the header's end ([`super::sheet::margin_toggle`]): a row for
+/// it here was a second switch for the one thing. Nor the summaries under
+/// the Progress list's names ("Outline Summaries"): a switch left from
+/// summaries once drawn in the code, which changed nothing on screen unless
+/// that list was up — they are the list's own, as every list's second line
+/// is.
+pub(crate) const VIEW_MENU_ROWS: [ViewRow; 6] = [
     ViewRow::Blocks,
     ViewRow::InlayHints,
     ViewRow::InlineBlame,
     ViewRow::IndentGuides,
     ViewRow::PeekOnRest,
     ViewRow::Minimap,
-    ViewRow::Margin,
 ];
 
 impl ViewRow {
     /// What the row toggles.
     pub(crate) fn message(self) -> Message {
         match self {
-            ViewRow::OutlineSummaries => Message::Window(WindowMsg::ToggleInlineSummaries),
             ViewRow::Blocks => Message::Explain(ExplainMsg::ToggleBlocks),
             ViewRow::InlayHints => Message::Lsp(LspMsg::ToggleInlayHints),
             ViewRow::InlineBlame => Message::Window(WindowMsg::ToggleInlineBlame),
             ViewRow::IndentGuides => Message::Window(WindowMsg::ToggleIndentGuides),
             ViewRow::PeekOnRest => Message::Window(WindowMsg::TogglePeekOnRest),
             ViewRow::Minimap => Message::Window(WindowMsg::ToggleMinimap),
-            ViewRow::Margin => Message::Window(WindowMsg::ToggleRightPanel),
         }
     }
 }
@@ -2280,10 +2198,9 @@ pub(crate) fn view_menu_left(app: &App) -> f32 {
 }
 
 /// Width of the View menu, in the reader's language (its rows end in a
-/// check, the margin's with why it is not shown, where it is not).
-pub(crate) fn view_menu_w(app: &App) -> f32 {
-    let mut rows: Vec<(&str, f32)> = [
-        tr!("Outline Summaries"),
+/// check).
+pub(crate) fn view_menu_w(_app: &App) -> f32 {
+    let rows: Vec<(&str, f32)> = [
         tr!("Explanation in Blocks"),
         tr!("Inlay Hints"),
         tr!("Inline Blame"),
@@ -2294,30 +2211,7 @@ pub(crate) fn view_menu_w(app: &App) -> f32 {
     .into_iter()
     .map(|l| (l, 14.0))
     .collect();
-    let hidden_w = margin_hidden_why(app).map_or(0.0, |why| {
-        super::sheet::text_width(why, ts::SMALL, crate::fonts::UI) + MARGIN_WHY_GAP
-    });
-    rows.push((tr!("Margin"), 14.0 + hidden_w));
     menu_w(220.0, &rows, &[])
-}
-
-/// Room between the margin row's reason and its check.
-const MARGIN_WHY_GAP: f32 = 8.0;
-
-/// Why the margin, asked for, is not beside the code: the code split in
-/// two, or a window too narrow for it. Said on its View menu row: the
-/// margin went with no word, its row still ticked.
-pub(crate) fn margin_hidden_why(app: &App) -> Option<&'static str> {
-    if !app.show_right_panel || super::docs_stats::pane_cover(app).is_some() {
-        return None;
-    }
-    if app.proj.split {
-        Some(tr!("hidden while split"))
-    } else if app.window_width < super::panes::RIGHT_PANEL_MIN_WINDOW_W {
-        Some(tr!("hidden (window too narrow)"))
-    } else {
-        None
-    }
 }
 
 /// Height of the View menu's panel.
@@ -2338,25 +2232,28 @@ pub(crate) fn view_menu(app: &App) -> Element<'_, Message> {
     let items: Vec<Element<'_, Message>> = VIEW_MENU_ROWS
         .iter()
         .map(|&r| {
-            let (glyph, label, on) = match r {
-                ViewRow::OutlineSummaries => (
-                    Glyph::Note,
-                    tr!("Outline Summaries"),
-                    app.show_inline_summaries,
-                ),
+            // Its mark, its name, whether it is on. No row says, where the
+            // pointer rests, why it can do nothing now or why its tick
+            // shows nothing in this file: a hint over a menu's row was the
+            // app explaining itself.
+            let (glyph, label, on): (Glyph, &str, bool) = match r {
                 ViewRow::Blocks => (
-                    Glyph::List,
+                    // What a press spends is marked as everywhere: blocks
+                    // not written are one AI call, and the row read as a
+                    // free switch among free switches.
+                    if app.blocks_cost() {
+                        Glyph::Sparkle
+                    } else {
+                        Glyph::List
+                    },
                     tr!("Explanation in Blocks"),
-                    app.proj.explain.showing_detail,
+                    app.blocks_shown(),
                 ),
                 ViewRow::InlayHints => (Glyph::Lightbulb, tr!("Inlay Hints"), app.show_inlay_hints),
-                ViewRow::InlineBlame => (
-                    Glyph::TimeTravel,
-                    tr!("Inline Blame"),
-                    app.show_inline_blame,
-                ),
                 // Each row its own mark: Indent guides wore Explain All's
-                // lines and spark, and the pointer's info an ⓘ.
+                // lines and spark, the pointer's info an ⓘ, and the blame
+                // Time Travel's clock.
+                ViewRow::InlineBlame => (Glyph::Blame, tr!("Inline Blame"), app.show_inline_blame),
                 ViewRow::IndentGuides => (
                     Glyph::IndentGuides,
                     tr!("Indent Guides"),
@@ -2368,66 +2265,39 @@ pub(crate) fn view_menu(app: &App) -> Element<'_, Message> {
                     app.peek_on_rest,
                 ),
                 ViewRow::Minimap => (Glyph::Minimap, tr!("Minimap"), app.show_minimap),
-                ViewRow::Margin => (Glyph::PanelRight, tr!("Margin"), app.show_right_panel),
             };
-            // Blocks are a function's: with no function explained, the row
-            // is there, inert.
-            let enabled = r != ViewRow::Blocks
-                || matches!(
-                    app.proj.explain.view,
-                    Some(crate::explain::Node::Function { .. })
-                );
-            // The margin asked for and not shown: why, beside its tick.
-            let trailing = match (r, margin_hidden_why(app)) {
-                (ViewRow::Margin, Some(why)) => row![
-                    text(why)
-                        .size(ts::SMALL)
-                        .color(theme::dim())
-                        .wrapping(iced::widget::text::Wrapping::None),
-                    check(on)
-                ]
-                .spacing(MARGIN_WHY_GAP)
-                .align_y(iced::Center)
-                .into(),
-                _ => check(on),
-            };
-            let item = menu_item(
-                Some(glyph),
-                label.into(),
-                trailing,
-                enabled.then(|| r.message()),
-            );
-            // The minimap on, on a file too short for one: said why there is
-            // none, where the tick alone looked broken.
-            let short_file = r == ViewRow::Minimap
-                && app.show_minimap
-                && app
-                    .active_viewer()
-                    .is_some_and(|v| v.content_rows() < crate::codeview::MINIMAP_MIN_ROWS);
-            // Inert, it says why where the pointer rests.
-            if short_file {
-                tip_at(
-                    item,
-                    trn!(
-                        "Shown for files of 1 line or more (folded lines don't count)",
-                        "Shown for files of {n} lines or more (folded lines don't count)",
-                        crate::codeview::MINIMAP_MIN_ROWS
-                    ),
+            // Blocks are a function's, read in the margin: with the caret
+            // in none, or no place for the margin, the row is there, inert.
+            let enabled = r != ViewRow::Blocks || app.blocks_able();
+            // Being written: its mark turns, and a second press waits.
+            let busy = r == ViewRow::Blocks && app.blocks_busy();
+            let item = if busy {
+                menu_row(
+                    Some(super::meter::spinning(
+                        Glyph::Sparkle,
+                        theme::accent(),
+                        15.0,
+                    )),
+                    label.into(),
+                    check(on),
                     None,
-                    tooltip::Position::Left,
                 )
-            } else if enabled {
-                item
             } else {
-                // To its left, over the code: the menu stands by the
-                // strip, and on its right a tip was pushed back over the
-                // rows under it.
-                tip_at(
-                    item,
-                    tr!("Explain a function to read its explanation in blocks"),
-                    None,
-                    tooltip::Position::Left,
+                menu_item(
+                    Some(glyph),
+                    label.into(),
+                    check(on),
+                    enabled.then(|| r.message()),
                 )
+            };
+            // What a press of it would spend, to its left, over the code:
+            // the menu stands by the strip, and on its right a tip was
+            // pushed back over the rows under it.
+            match (r == ViewRow::Blocks && !busy && app.blocks_cost())
+                .then(|| tr!("Explain It Block by Block with AI (One AI Call)"))
+            {
+                Some(cost) => tip_at(item, cost, None, tooltip::Position::Left),
+                None => item,
             }
         })
         .collect();
@@ -2576,7 +2446,6 @@ pub(crate) fn menu_action_able(app: &App, action: Action) -> bool {
         | Action::ImportGraph
         | Action::TypeGraph
         | Action::ProjectMaps
-        | Action::ExplainAll
         | Action::Walkthrough
         | Action::Overview
         | Action::Architecture
@@ -2584,29 +2453,13 @@ pub(crate) fn menu_action_able(app: &App, action: Action) -> bool {
         | Action::WeakSpots
         | Action::Glossary
         | Action::SetUpProject => project,
+        // And not while a pass of it runs (`tools_row`).
+        Action::ExplainAll => project && !app.proj.explain.running,
         // As the top bar's arrows: somewhere to go back or on to.
         Action::GoBack => app.can_go_back(),
         Action::GoForward => app.can_go_forward(),
         Action::Terminal => app.terminal_why_not().is_none(),
         _ => true,
-    }
-}
-
-/// Why the ☰ menu's (or the Run menu's) row for `action` can do nothing
-/// now, said on it as the strip's dimmed tools say it: greyed alone, a row
-/// left the reader to guess what it waited for. `None` while it can, and
-/// for Back and Forward, dimmed as the top bar's arrows are.
-pub(crate) fn menu_action_why(app: &App, action: Action) -> Option<&'static str> {
-    if menu_action_able(app, action) {
-        return None;
-    }
-    match action {
-        Action::FakeRun => strip_tool_why(app, StripTool::FakeRun),
-        Action::FakeDebug => strip_tool_why(app, StripTool::FakeDebug),
-        Action::GoBack | Action::GoForward => None,
-        Action::Terminal => app.terminal_why_not(),
-        _ if app.proj.project.is_none() => Some(tr!("Open a folder first")),
-        _ => Some(tr!("Open a file first")),
     }
 }
 
@@ -2619,14 +2472,6 @@ fn ai_mark(action: Action) -> Glyph {
         Action::FakeRun => Glyph::FakeRun,
         Action::FakeDebug => Glyph::FakeDebug,
         _ => Glyph::Sparkle,
-    }
-}
-
-/// A menu row that can do nothing now, with why on its tooltip.
-fn said_why<'a>(row: Element<'a, Message>, why: Option<&'static str>) -> Element<'a, Message> {
-    match why {
-        Some(why) => tip_wrapped(row, why.to_string(), tooltip::Position::Bottom),
-        None => row,
     }
 }
 
@@ -2675,14 +2520,11 @@ pub(crate) fn app_menu(app: &App) -> Element<'_, Message> {
             // as in every menu: Explain All and the fake runs looked like
             // the free rows around them.
             let mark = crate::app::palette::spends_ai(&msg).then(|| ai_mark(action));
-            items.push(said_why(
-                menu_item(
-                    mark,
-                    crate::i18n::lookup(placed.title).to_string(),
-                    menu_chord(app, action),
-                    menu_action_able(app, action).then_some(msg),
-                ),
-                menu_action_why(app, action),
+            items.push(menu_item(
+                mark,
+                crate::i18n::lookup(placed.title).to_string(),
+                menu_chord(app, action),
+                menu_action_able(app, action).then_some(msg),
             ));
         }
     }

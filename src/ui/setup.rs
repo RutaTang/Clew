@@ -10,7 +10,7 @@ use iced::{Element, Fill, Padding};
 use super::chrome::{Backdrop, CONFIRM_PAD, DIALOG_W, Placement, modal};
 use super::ts;
 use crate::app::message::{Message, ProjectMsg};
-use crate::app::setup::{ProjectSetup, SetupMode, SetupServer, explain_line, servers_line};
+use crate::app::setup::{ProjectSetup, SetupMode, SetupServer, explain_line, servers_listed};
 use crate::app::state::App;
 use crate::theme;
 use crate::{tr, tr_noop, trn};
@@ -26,12 +26,18 @@ const INFO_H: f32 = 17.0;
 const FIGURE_GAP: f32 = 2.0;
 /// The bar that keeps a figure's place while the project is counted.
 const FIGURE_WAIT: iced::Size = iced::Size::new(44.0, 12.0);
+/// The bar that keeps a tick's line while the project is looked at.
+const LINE_WAIT: iced::Size = iced::Size::new(72.0, 8.0);
 
 /// The sheet's language-servers row, as `(ticked, changeable, line)`, or
-/// none. Listed once the look is in; the row stands from the first frame,
+/// none: its line each server on a line of its own, and `None` while the
+/// project is still looked at — a quiet bar in its place, where "Checking
+/// the project…" stood for an instant.
+/// Listed once the look is in; the row stands from the first frame,
 /// ticked as it will be (they are set up unless the reader says not), and
-/// its line keeps its room — on a first open, two lines' — so the look
-/// landing neither ticks it nor grows the sheet under Open. ("Set Up"
+/// its line keeps its room — on a first open, two lines', which two
+/// servers fill — so the look landing neither ticks it nor grows the
+/// sheet under Open. ("Set Up"
 /// keeps one: its Apply answers no question, and the second stood empty
 /// under every "Ready".) Nothing to set up is done, not declined. A
 /// project on another machine has nothing to say of them, from the first
@@ -39,12 +45,12 @@ const FIGURE_WAIT: iced::Size = iced::Size::new(44.0, 12.0);
 pub(crate) fn servers_row(
     setup: Option<&ProjectSetup>,
     remote: bool,
-) -> Option<(bool, bool, String)> {
+) -> Option<(bool, bool, Option<String>)> {
     match setup
         .and_then(|s| s.census.as_ref())
         .map(|c| c.servers.as_slice())
     {
-        None => Some((true, false, tr!("Checking the project…").to_string())),
+        None => Some((true, false, None)),
         // Nothing was looked at from here: no row, on a first open or in
         // "Set Up" — which said "Ready" of servers no one had checked.
         Some([]) if remote => None,
@@ -52,16 +58,20 @@ pub(crate) fn servers_row(
         Some([]) if setup.is_some_and(|s| s.no_code) => Some((
             false,
             false,
-            tr!("No code here for them to read.").to_string(),
+            Some(tr!("No code here for them to read.").to_string()),
         )),
-        Some([]) => Some((true, false, tr!("Ready").to_string())),
+        Some([]) => Some((true, false, Some(tr!("Ready").to_string()))),
         // Only servers whose toolchain is not installed: how to get it is
         // said, and there is nothing to tick — ticked, Apply was lit and
         // set nothing up.
         Some(list) if !list.iter().any(SetupServer::settable) => {
-            Some((false, false, servers_line(list)))
+            Some((false, false, Some(servers_listed(list))))
         }
-        Some(list) => Some((setup.is_some_and(|s| s.servers), true, servers_line(list))),
+        Some(list) => Some((
+            setup.is_some_and(|s| s.servers),
+            true,
+            Some(servers_listed(list)),
+        )),
     }
 }
 
@@ -123,10 +133,14 @@ pub(crate) fn setup_sheet<'a>(
     // The look at the project still on its way.
     let looking = setup.is_some() && census.is_none();
 
+    // Each asked for by its own name, as its tool on the strip and its
+    // row in every menu have it: "Explain {name}?" and "Set Up {name}"
+    // were second names for them. A first open names the folder it asks
+    // about, which is not open.
     let title = match mode {
         SetupMode::Open => tr!("Open {name}", name = name),
-        SetupMode::Manage => tr!("Set Up {name}", name = name),
-        SetupMode::Explain => tr!("Explain {name}?", name = name),
+        SetupMode::Manage => tr!("Set Up Project").to_string(),
+        SetupMode::Explain => tr!("Explain All").to_string(),
     };
     let title = text(title).size(ts::TITLE).color(theme::fg());
     // A first open's ×, as Escape: the project is not opened — said in its
@@ -201,7 +215,7 @@ pub(crate) fn setup_sheet<'a>(
     let choice = |label: &'a str,
                   on: bool,
                   toggle: Option<fn(bool) -> Message>,
-                  detail: Option<(String, f32)>,
+                  detail: Option<(Option<String>, f32)>,
                   ai: bool,
                   link: Option<Element<'a, Message>>|
      -> Element<'a, Message> {
@@ -244,15 +258,27 @@ pub(crate) fn setup_sheet<'a>(
             },
         ];
         if let Some((detail, lines)) = detail {
+            let line = text::LineHeight::default().to_absolute(ts::SMALL.into()).0;
+            let said: Element<'a, Message> = match detail {
+                Some(detail) => text(detail).size(ts::SMALL).color(theme::dim()).into(),
+                // Still looked for: a quiet bar in its line, as a figure's
+                // place is kept on Explain All's sheet. Words for it were
+                // read for an instant, and gone.
+                None => container(
+                    container(space().width(LINE_WAIT.width).height(LINE_WAIT.height))
+                        .style(theme::chip),
+                )
+                .height(line)
+                .align_y(iced::Center)
+                .into(),
+            };
             col = col.push(
                 container(row![
                     // The room the line keeps, whatever it says for now: a
                     // pixel wide (a row drops what has no width), taken off
                     // the indent.
-                    space().width(1).height(
-                        lines * text::LineHeight::default().to_absolute(ts::SMALL.into()).0
-                    ),
-                    text(detail).size(ts::SMALL).color(theme::dim()),
+                    space().width(1).height(lines * line),
+                    said,
                 ])
                 .padding(Padding {
                     left: DETAIL_INDENT - 1.0,
@@ -307,11 +333,16 @@ pub(crate) fn setup_sheet<'a>(
                     ))
                     .into()
             });
+            // By the name it has everywhere: "Explain the Project" was a
+            // second one for Explain All. What it takes still counted: a
+            // quiet bar in the line's place.
+            let counted_yet = calls.flatten().is_some();
             body = body.push(choice(
-                tr!("Explain the Project"),
+                tr!("Explain All"),
                 setup.is_some_and(|s| s.explain),
                 can_explain.then_some(|on| Message::Project(ProjectMsg::SetupExplain(on))),
-                app.llm_available.then_some((explain_says, 1.0)),
+                app.llm_available
+                    .then_some((counted_yet.then_some(explain_says), 1.0)),
                 true,
                 add_key,
             ));
@@ -476,31 +507,45 @@ pub(crate) fn setup_sheet<'a>(
         (SetupMode::Explain, Some(s)) if s.explain => NOTHING_TO_EXPLAIN,
         _ => TICK_SOMETHING,
     });
-    let accept_button = button(text(accept).size(ts::BASE))
+    // A first open's Open answers its question: waiting for the project
+    // to be looked at, or for the sheet to be read, what is said for it
+    // waits too, told which ([`super::heard::answer_unless`]). Apply and
+    // Explain answer none: pressed once there is something to do — said
+    // before, told why not (the look still on its way, or nothing ticked
+    // to do), and not sent on to Ask behind the sheet.
+    let accept_press = if gated {
+        let why = if looking {
+            Some(LOOKING)
+        } else {
+            (!asked.ready).then_some(crate::app::onscreen::TOO_SOON)
+        };
+        super::heard::answer_unless(why, accept, super::heard::Answer::Yes, accept_msg)
+    } else if let Some(why) = if looking { Some(LOOKING) } else { idle } {
+        super::heard::answer_held(why, accept, super::heard::Answer::Yes, accept_msg)
+    } else {
+        Some(super::heard::answer(
+            accept,
+            super::heard::Answer::Yes,
+            accept_msg,
+        ))
+    };
+    // Explain spends AI calls: marked so, as every such control is — Fake
+    // Run's own sheet's Run among them. It stood bare, under figures that
+    // said what it would cost.
+    let accept_face: Element<'a, Message> = if mode == SetupMode::Explain {
+        let ink = if accept_press.is_some() {
+            theme::on_accent()
+        } else {
+            theme::with_alpha(theme::on_accent(), 0.7)
+        };
+        super::toolbar::ai_words(accept, ts::BASE, ink)
+    } else {
+        text(accept).size(ts::BASE).into()
+    };
+    let accept_button = button(accept_face)
         .style(theme::primary_button)
         .padding([6, 16])
-        // A first open's Open answers its question: waiting for the
-        // project to be looked at, or for the sheet to be read, what is said
-        // for it waits too, told which ([`super::heard::answer_unless`]).
-        // Apply and Explain answer none: pressed once there is something to
-        // do — said before, told why not (the look still on its way, or
-        // nothing ticked to do), and not sent on to Ask behind the sheet.
-        .on_press_maybe(if gated {
-            let why = if looking {
-                Some(LOOKING)
-            } else {
-                (!asked.ready).then_some(crate::app::onscreen::TOO_SOON)
-            };
-            super::heard::answer_unless(why, accept, super::heard::Answer::Yes, accept_msg)
-        } else if let Some(why) = if looking { Some(LOOKING) } else { idle } {
-            super::heard::answer_held(why, accept, super::heard::Answer::Yes, accept_msg)
-        } else {
-            Some(super::heard::answer(
-                accept,
-                super::heard::Answer::Yes,
-                accept_msg,
-            ))
-        });
+        .on_press_maybe(accept_press);
     // Nothing it could do — every server already set up, nothing left to
     // explain: "Cancel" had nothing to cancel — the sheet only closes.
     let decline_label = if matches!(
@@ -545,29 +590,10 @@ pub(crate) fn setup_sheet<'a>(
     } else {
         decline_button.into()
     };
-    // Held while the look is on its way, it says why where the pointer
-    // rests: inert with nothing said, it read as broken (L24).
+    // Held while the look is on its way, and a moment so that it is not
+    // pressed before the sheet is read: it says nothing of why where the
+    // pointer rests.
     let accept_button = crate::ui::fresh::allow(ready, accept_button);
-    let accept_button = if looking {
-        super::toolbar::tip_at(
-            accept_button,
-            crate::i18n::lookup(LOOKING),
-            None,
-            iced::widget::tooltip::Position::Top,
-        )
-    } else if gated && !asked.ready {
-        // Held a moment, so it is not pressed before the sheet is read —
-        // or while the window is behind another: a press then did nothing,
-        // with no word why.
-        super::toolbar::tip_at(
-            accept_button,
-            tr!("Ready in a moment, once this window is in front"),
-            None,
-            iced::widget::tooltip::Position::Top,
-        )
-    } else {
-        accept_button
-    };
     // Nothing said beside a faded Apply: the ticks over it show what there
     // is to apply — "The language servers are already set up." stood here,
     // under "Ready".

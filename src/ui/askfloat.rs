@@ -191,17 +191,21 @@ pub(crate) fn ask_corner_rect(app: &App) -> iced::Rectangle {
 /// `what`, in the window's corner where Ask lives.
 fn in_corner<'a>(app: &App, what: Element<'a, Message>) -> Element<'a, Message> {
     let (right, bottom) = corner(app);
-    container(super::corner_safe::CornerSafe::new(what))
-        .width(Fill)
-        .height(Fill)
-        .align_x(iced::alignment::Horizontal::Right)
-        .align_y(iced::alignment::Vertical::Bottom)
-        .padding(Padding {
-            right,
-            bottom,
-            ..Padding::ZERO
-        })
-        .into()
+    // Over the window, taking its clicks: what is under it has no code of
+    // jump mode's.
+    container(super::corner_safe::CornerSafe::new(super::jump::cover(
+        what,
+    )))
+    .width(Fill)
+    .height(Fill)
+    .align_x(iced::alignment::Horizontal::Right)
+    .align_y(iced::alignment::Vertical::Bottom)
+    .padding(Padding {
+        right,
+        bottom,
+        ..Padding::ZERO
+    })
+    .into()
 }
 
 /// The floating Ask layer of the window: its card in the corner, or its
@@ -565,7 +569,7 @@ fn character_name(literal: &str) -> Option<&'static str> {
 }
 
 /// The pill's level meter: its bars' heights at the loudest.
-const PILL_BARS: [f32; 7] = [5.0, 9.0, 13.0, 8.0, 11.0, 6.0, 9.0];
+pub(crate) const PILL_BARS: [f32; 7] = [5.0, 9.0, 13.0, 8.0, 11.0, 6.0, 9.0];
 
 /// A small borderless control of the card's header.
 fn header_button<'a>(g: Glyph, tip: &'a str, msg: Message) -> Element<'a, Message> {

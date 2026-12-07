@@ -56,6 +56,12 @@ impl App {
             Some(jump) => Task::batch([task, jump]),
             None => task,
         };
+        // Things asked one after another, the next waiting on the file the
+        // last one opened (see `said_next`).
+        let task = match self.said_next() {
+            Some(next) => Task::batch([task, next]),
+            None => task,
+        };
         // The first-run question about updates, once nothing else asks.
         let task = match self.ask_update_consent() {
             Some(ask) => Task::batch([task, ask]),
@@ -103,6 +109,11 @@ impl App {
         // update that asks for nothing returns none.
         let task = match self.sync_margin_history() {
             Some(history) => Task::batch([task, history]),
+            None => task,
+        };
+        // The margin's note says what is explained of it now.
+        let task = match self.sync_shown_note() {
+            Some(note) => Task::batch([task, note]),
             None => task,
         };
         // The Imports view is of the file being read.

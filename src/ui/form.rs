@@ -13,7 +13,7 @@ const ROW_PAD_X: f32 = 14.0;
 /// Room above and below a row's words.
 const ROW_PAD_Y: f32 = 10.0;
 /// The column a [`field`] row's label takes.
-pub(crate) const LABEL_W: f32 = 128.0;
+pub(crate) const LABEL_W: f32 = 148.0;
 /// Room between a page's groups.
 const GROUP_GAP: f32 = 24.0;
 /// Width of a picker at a row's right.
@@ -276,6 +276,28 @@ pub(crate) fn field<'a>(
     .into()
 }
 
+/// [`field`], what goes in it behind an ⓘ beside its name.
+pub(crate) fn field_info<'a>(
+    name: impl Into<String>,
+    info: impl Into<String>,
+    control: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let name = name.into();
+    let control = super::jump::field_named(control, &name);
+    row![
+        container(label_full(name, Some(info.into()), None, false))
+            .width(LABEL_W)
+            .padding(Padding {
+                top: VALUE_TOP,
+                ..Padding::ZERO
+            }),
+        at_end(control),
+    ]
+    .spacing(12)
+    .padding([ROW_PAD_Y - 2.0, ROW_PAD_X])
+    .into()
+}
+
 /// `control` in the rest of a [`field`]'s row, at its right end: a picker
 /// or a button there ends at the card's edge, as Appearance's pickers and
 /// Test connection do; a typed field, as wide as the column, fills it. Set
@@ -481,6 +503,66 @@ pub(crate) fn toggle<'a>(
     let name = name.into();
     super::heard::switch(&name, on, msg);
     item(name, about, switch(on, msg(!on)))
+}
+
+/// [`toggle`], what it does behind an ⓘ beside its name: a line under
+/// every switch was read once and then stood in the way.
+pub(crate) fn toggle_info<'a>(
+    name: impl Into<String>,
+    info: impl Into<String>,
+    on: bool,
+    msg: fn(bool) -> Message,
+) -> Element<'a, Message> {
+    let name = name.into();
+    super::heard::switch(&name, on, msg);
+    item_info(name, info, None, switch(on, msg(!on)))
+}
+
+/// A group with nothing in it: one dim row in its card, as a list with
+/// no rows says so.
+pub(crate) fn none<'a>() -> Element<'a, Message> {
+    plain(note(tr!("None")))
+}
+
+/// A group's `rows`, or [`none`] where it has none.
+pub(crate) fn or_none<'a>(rows: Vec<Element<'a, Message>>) -> Vec<Element<'a, Message>> {
+    if rows.is_empty() { vec![none()] } else { rows }
+}
+
+/// Nothing matches what a page's list was searched for: the app's empty
+/// state — its icon over "No Matches" — at the top of the room the list
+/// had (a page scrolls, and has no middle to stand in).
+pub(crate) fn no_matches<'a>() -> Element<'a, Message> {
+    container(
+        column![
+            glyph::icon(Glyph::Search, theme::empty_state_icon(), 42.0),
+            space().height(6),
+            text(tr!("No Matches"))
+                .size(ts::EMPHASIS)
+                .color(theme::fg()),
+        ]
+        .spacing(4)
+        .align_x(iced::Center),
+    )
+    .center_x(Fill)
+    .padding([40, 20])
+    .into()
+}
+
+/// [`no_matches`] in a card, under the search that found nothing: small,
+/// as an empty part of a panel says it.
+pub(crate) fn no_matches_row<'a>() -> Element<'a, Message> {
+    container(
+        column![
+            glyph::icon(Glyph::Search, theme::empty_state_icon(), 22.0),
+            text(tr!("No Matches")).size(ts::SMALL).color(theme::dim()),
+        ]
+        .spacing(8)
+        .align_x(iced::Center),
+    )
+    .center_x(Fill)
+    .padding(16)
+    .into()
 }
 
 /// A button of a row: the fields' rounded well, a shade deeper.

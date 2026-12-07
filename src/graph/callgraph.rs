@@ -74,6 +74,24 @@ pub struct Node {
     /// tree reached [`MAX_NODES`]. Non-zero means "more exist" — without it a
     /// node fetched once the arena was full read as "no callers".
     pub hidden: usize,
+    /// Asked, ahead of the reader, what it has under it
+    /// ([`CallTree::ask_ahead`]): until that is known it has no arrow.
+    pub asked_ahead: bool,
+}
+
+impl Node {
+    /// Whether the row has an arrow to open or fold it by: something under
+    /// it, or — never asked ahead — maybe something. A row asked ahead has
+    /// none until it is known to have rows: every row had an arrow until it
+    /// was pressed, and the press of one with nothing under it only took
+    /// its arrow away.
+    pub fn opens(&self) -> bool {
+        !self.cyclic
+            && match &self.children {
+                Some(children) => !children.is_empty(),
+                None => !self.asked_ahead,
+            }
+    }
 }
 
 impl TreeNode for Node {
@@ -112,6 +130,15 @@ pub struct CallTree {
 
 /// Cap on tree size so "Expand All" on a hub symbol can't fan out unboundedly.
 pub const MAX_NODES: usize = 800;
+
+/// How many of a row's rows are asked about ahead of the reader at a time
+/// ([`CallTree::ask_ahead`]): a hub's hundreds of callers are not each asked
+/// what calls them.
+pub const AHEAD_MAX: usize = 40;
+
+/// How full the tree may be with what was asked ahead kept in it: the rest
+/// of [`MAX_NODES`] is for the rows the reader opens.
+const AHEAD_ROOM: usize = MAX_NODES / 2;
 
 impl CallTree {
     pub fn new(token: u64, direction: Direction, lang: &'static str, roots: Vec<CallItem>) -> Self {
@@ -219,8 +246,56 @@ impl CallTree {
             loading: false,
             cyclic,
             hidden: 0,
+            asked_ahead: false,
         });
         id
+    }
+
+    /// The rows under `id` to ask about ahead of the reader — the first
+    /// [`AHEAD_MAX`] of them not asked — marked as asked: whether each has
+    /// anything under it is known before it is given an arrow
+    /// ([`Node::opens`]).
+    pub fn ask_ahead(&mut self, id: usize) -> Vec<usize> {
+        let Some(children) = self.nodes.get(id).and_then(|n| n.children.clone()) else {
+            return Vec::new();
+        };
+        let ids: Vec<usize> = children
+            .into_iter()
+            .filter(|&c| {
+                let n = &self.nodes[c];
+                n.children.is_none() && !n.cyclic && !n.loading && !n.asked_ahead
+            })
+            .take(AHEAD_MAX)
+            .collect();
+        for &c in &ids {
+            self.nodes[c].asked_ahead = true;
+        }
+        ids
+    }
+
+    /// What row `id` has under it, learnt ahead of the reader opening it
+    /// ([`CallTree::ask_ahead`]): kept, the row left folded — opened, it
+    /// has its rows at once. A no-op for a row that has its answer, or
+    /// that the reader has asked to open meanwhile (that answer opens it).
+    /// With no room to keep what it has, the row is one not asked ahead
+    /// again: it has its arrow, and is asked when opened.
+    pub fn know_children(&mut self, id: usize, items: Vec<CallItem>) {
+        let Some(node) = self.nodes.get(id) else {
+            return;
+        };
+        if node.children.is_some() || node.loading {
+            return;
+        }
+        if !items.is_empty() && self.nodes.len() + items.len() > AHEAD_ROOM {
+            self.nodes[id].asked_ahead = false;
+            return;
+        }
+        let depth = node.depth + 1;
+        let child_ids: Vec<usize> = items
+            .into_iter()
+            .map(|item| self.push(item, depth, Some(id)))
+            .collect();
+        self.nodes[id].children = Some(child_ids);
     }
 
     /// Attach freshly fetched children to a node and expand it. A no-op (beyond
@@ -402,6 +477,64 @@ mod tests {
         let kids = t.set_children(root, many);
         assert!(t.node_count() <= MAX_NODES, "count {}", t.node_count());
         assert_eq!(kids.len(), MAX_NODES - 1); // root already occupied one slot
+    }
+
+    /// What is asked ahead of the reader is known and left folded: a row
+    /// with nothing under it has no arrow, one with rows opens at once, and
+    /// one asked and not answered has none to press in the meantime.
+    #[test]
+    fn what_is_asked_ahead_is_known_and_left_folded() {
+        let mut t = CallTree::new(1, Direction::Outgoing, "rust", vec![item("root", 1)]);
+        let root = t.roots()[0];
+        let kids = t.set_children(root, vec![item("leaf", 2), item("hub", 3), item("slow", 4)]);
+        assert!(
+            kids.iter().all(|&k| t.node(k).opens()),
+            "not asked: an arrow"
+        );
+        assert_eq!(t.ask_ahead(root), kids);
+        assert!(t.ask_ahead(root).is_empty(), "asked once");
+        assert!(
+            kids.iter().all(|&k| !t.node(k).opens()),
+            "asked: none until known"
+        );
+
+        t.know_children(kids[0], Vec::new());
+        t.know_children(kids[1], vec![item("inner", 5)]);
+        assert!(!t.node(kids[0]).opens(), "nothing under it");
+        assert!(t.node(kids[1]).opens());
+        assert!(!t.node(kids[1]).expanded, "left folded");
+        assert_eq!(t.visible().len(), 4, "its rows are not on screen");
+        assert!(!t.node(kids[2]).opens(), "not answered");
+        // Opened, it has its rows at once, with nothing to ask.
+        assert!(!t.needs_fetch(kids[1]));
+        t.toggle(kids[1]);
+        assert_eq!(t.visible().len(), 5);
+        // The reader's own asking wins over what was asked ahead.
+        t.set_loading(kids[2]);
+        t.know_children(kids[2], vec![item("late", 6)]);
+        assert!(t.node(kids[2]).children.is_none());
+        assert_eq!(t.set_children(kids[2], vec![item("late", 6)]).len(), 1);
+        assert!(t.node(kids[2]).expanded);
+    }
+
+    /// With no room to keep what a row asked ahead has, it is a row not
+    /// asked again: it keeps its arrow, and is asked when it is opened.
+    #[test]
+    fn a_full_tree_keeps_nothing_asked_ahead() {
+        let mut t = CallTree::new(1, Direction::Outgoing, "rust", vec![item("root", 1)]);
+        let root = t.roots()[0];
+        let many: Vec<CallItem> = (0..AHEAD_ROOM)
+            .map(|i| item(&format!("f{i}"), i + 2))
+            .collect();
+        let kids = t.set_children(root, many);
+        assert_eq!(t.ask_ahead(root).len(), AHEAD_MAX);
+        let before = t.node_count();
+        t.know_children(kids[0], vec![item("inner", 9000)]);
+        assert_eq!(t.node_count(), before);
+        assert!(t.node(kids[0]).opens() && t.needs_fetch(kids[0]));
+        // One with nothing under it is still known to have nothing.
+        t.know_children(kids[1], Vec::new());
+        assert!(!t.node(kids[1]).opens());
     }
 
     /// Whatever the cap cuts is counted on the node, and a node fetched once

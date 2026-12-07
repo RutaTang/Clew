@@ -61,6 +61,27 @@ impl PaneCover<'_> {
     pub(crate) fn is_page(&self) -> bool {
         !matches!(self, PaneCover::Scanning | PaneCover::Welcome)
     }
+
+    /// What the page goes by where it is opened, in English, and what any
+    /// of them is — as it is put away by voice: "close the overview", "hide
+    /// the page". None for what is no page of the reader's.
+    pub(crate) fn names(&self) -> &'static [&'static str] {
+        match self {
+            PaneCover::Scanning | PaneCover::Welcome => &[],
+            PaneCover::Docs(_) => &[tr_noop!("Docs"), tr_noop!("Page")],
+            PaneCover::Overview => &[tr_noop!("Overview"), tr_noop!("Page")],
+            PaneCover::Architecture => &[tr_noop!("Architecture"), tr_noop!("Page")],
+            PaneCover::Stats => &[
+                tr_noop!("Code Statistics"),
+                "Statistics",
+                "Stats",
+                tr_noop!("Page"),
+            ],
+            PaneCover::WeakSpots => &[tr_noop!("Weak Spots"), tr_noop!("Page")],
+            PaneCover::Glossary => &[tr_noop!("Glossary"), tr_noop!("Page")],
+            PaneCover::Plugin(_) => &[tr_noop!("Page")],
+        }
+    }
 }
 
 /// What covers the code panes right now, if anything (see [`PaneCover`]).
@@ -124,14 +145,15 @@ pub(crate) fn pane_area(app: &App) -> Element<'_, Message> {
     }
     // Always two slots, so toggling the split never moves pane 0's subtree
     // (and with it the state of its code view) to another place in the tree.
-    let second = if app.proj.split {
-        pane_view(app, 1)
+    // Three, with the line between the panes: one line from the top of
+    // their tabs to the foot of their code, where a point of bare ground
+    // was, edged in each strip by that strip's own border.
+    let (divider, second) = if app.proj.split {
+        (super::panes::pane_divider(), pane_view(app, 1))
     } else {
-        slot()
+        (slot(), slot())
     };
-    row![pane_view(app, 0), second]
-        .spacing(if app.proj.split { 1 } else { 0 })
-        .into()
+    row![pane_view(app, 0), divider, second].into()
 }
 
 /// Map a file rel to a module/package label for the "Modules" grouping — a
@@ -1056,6 +1078,7 @@ pub(crate) fn page_scroll<'a>(
     content: impl Into<Element<'a, Message>>,
 ) -> iced::widget::Scrollable<'a, Message> {
     scrollable(content)
+        .id(crate::ui::page_scroll_id())
         .direction(thin_scroll())
         .style(theme::overlay_scrollbar)
         .height(Fill)

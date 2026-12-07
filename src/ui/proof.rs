@@ -54,41 +54,24 @@ pub(crate) fn proof_panel(app: &App) -> Element<'_, Message> {
     // The steps as the debuggers step, each its glyph alone, named where
     // the pointer rests, and in the fake debugger's order: on, then back.
     // Words led by arrows ("◀ Back") were a second way of drawing them.
-    let asking = if walk.failed.is_some() {
-        Some(tr!("The Lean server gave no goals for this proof"))
-    } else {
-        (!ready).then_some(tr!("Asking the Lean server…"))
-    };
-    let at_first = asking.or((walk.at == 0).then_some(tr!("This is the first step")));
-    let at_last = asking.or((walk.at >= last).then_some(tr!("This is the last step")));
-    let step = |glyph, name, msg, why_not| {
-        super::panels::step_control(glyph, name, None, Message::Proof(msg), why_not)
+    // With no goals to walk — the server still asked, or giving none —
+    // every step is off; at an end of the proof, the steps past it.
+    let answered = walk.failed.is_none() && ready;
+    let back = answered && walk.at > 0;
+    let on = answered && walk.at < last;
+    let step = |glyph, name, msg, able| {
+        super::panels::step_control(glyph, name, None, Message::Proof(msg), able)
     };
     let steps = row![
-        step(
-            Glyph::Continue,
-            tr!("Last Step"),
-            ProofMsg::Goto(last),
-            at_last
-        ),
-        step(
-            Glyph::StepOver,
-            tr!("Next Step"),
-            ProofMsg::Step(true),
-            at_last
-        ),
+        step(Glyph::Continue, tr!("Last Step"), ProofMsg::Goto(last), on),
+        step(Glyph::StepOver, tr!("Next Step"), ProofMsg::Step(true), on),
         step(
             Glyph::StepBack,
             tr!("Previous Step"),
             ProofMsg::Step(false),
-            at_first
+            back
         ),
-        step(
-            Glyph::Restart,
-            tr!("Start Over"),
-            ProofMsg::Goto(0),
-            at_first
-        ),
+        step(Glyph::Restart, tr!("Start Over"), ProofMsg::Goto(0), back),
     ]
     .spacing(super::panels::CONTROL_GAP)
     .align_y(iced::Center);

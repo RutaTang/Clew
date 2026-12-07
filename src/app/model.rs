@@ -986,6 +986,22 @@ pub struct BlameWhy {
     pub failed: bool,
 }
 
+/// What is read under a past revision, between the code and the scrubber
+/// that asks for it: nothing, the "what & why" of the commit on screen, or
+/// the story of the block followed. One at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TimeReading {
+    #[default]
+    None,
+    Why,
+    Story,
+}
+
+/// What a story is kept under: the file, the block (its name, and which of
+/// that name) and the newest commit it tells — one more commit makes it
+/// another story.
+pub type StoryKey = (PathBuf, String, usize, String);
+
 /// A time-travel session: scrub the active file (or one function's line range)
 /// through its git history, viewing each past revision read-only, with the lines
 /// that revision changed highlighted in the gutter.
@@ -1032,10 +1048,11 @@ pub struct TimeTravel {
     /// of the scope it was asked in, so one asked before a re-scope is
     /// dropped as it lands, not shown under the new scope's name.
     pub scoped: u64,
-    /// LLM "what & why" summary per commit sha (cached across steps) — or,
-    /// where it failed, why: said in the commit's band with a way to try
-    /// again. Said only on the status line, the failure was gone in ten
-    /// seconds and the band offered "What & why?" as if never asked.
+    /// LLM "what & why" summary per commit sha (cached across steps, and
+    /// for the file past the session: `ProjectSession::time_why`) — or, where
+    /// it failed, why: said under the code, where the answer would be read,
+    /// with a way to try again. Said only on the status line, the failure
+    /// was gone in ten seconds, as if never asked.
     pub why: HashMap<String, Result<String, String>>,
     /// Whether a "what & why" for the commit ON SCREEN is being generated
     /// (derived from `why_pending`; the view reads this).
@@ -1046,9 +1063,31 @@ pub struct TimeTravel {
     /// The "story of this function" narrative (symbol scope), prepared markdown.
     pub story: Option<Vec<PreparedSeg>>,
     pub story_loading: bool,
+    /// Which of the two is read under the code. A story put away is kept
+    /// (`story`), as an answer is (`why`): hiding one used to throw it away,
+    /// to be paid for again.
+    pub reading: TimeReading,
+    /// The commit whose revision `viewer` holds — `idx` moves on as soon as
+    /// another is asked for. Where a revision that could not be loaded
+    /// leaves the session: the slider and the commit's band stood at one
+    /// that never came, over the code of another.
+    pub shown: Option<usize>,
 }
 
 impl TimeTravel {
+    /// What a story of this session's scope is kept under
+    /// ([`StoryKey`]); `None` in the whole file's scope, which has none.
+    pub(crate) fn story_key(&self) -> Option<StoryKey> {
+        let (name, ordinal) = self.scope.symbol_key()?;
+        let newest = self.commits.first()?;
+        Some((
+            self.abs.clone(),
+            name.to_string(),
+            ordinal,
+            newest.sha.clone(),
+        ))
+    }
+
     /// Re-derive `why_loading` for the commit now on screen.
     pub(crate) fn sync_why_loading(&mut self) {
         self.why_loading = self

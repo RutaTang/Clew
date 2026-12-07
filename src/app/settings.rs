@@ -145,6 +145,7 @@ impl App {
     fn forget_model_list(&mut self) {
         self.settings.models = crate::app::state::ModelList::Unasked;
         self.settings.model_lists += 1;
+        self.settings.models_open = false;
     }
 
     /// Ask the provider the form names which models its key can call: a
@@ -168,6 +169,8 @@ impl App {
         self.settings.model_lists += 1;
         let number = self.settings.model_lists;
         self.settings.models = ModelList::Listing(number);
+        // Pressed for the list: it opens as it comes.
+        self.settings.models_open = true;
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
@@ -752,6 +755,8 @@ impl App {
                 self.keymap_notice = None;
                 if other {
                     self.settings.shortcuts_filter.clear();
+                    // A list still on its way opens on no other page.
+                    self.settings.models_open = false;
                 }
                 // Another page opens at its top: the scroll is one for
                 // every page, and kept where the last page was left — the
@@ -840,6 +845,9 @@ impl App {
             SettingsMsg::ModelChanged(s) => {
                 self.settings.model = s;
                 self.forget_connection_test();
+                // Typed in while its list is on its way: the list does not
+                // open under the typing, and take the keys.
+                self.settings.models_open = false;
                 Task::none()
             }
             SettingsMsg::BaseUrlChanged(s) => {
@@ -851,16 +859,40 @@ impl App {
             SettingsMsg::ListModels => self.on_list_models(),
             SettingsMsg::ModelsListed { number, result } => {
                 use crate::app::state::ModelList;
-                if self.settings.models == ModelList::Listing(number) {
-                    self.settings.models = match result {
-                        Ok(models) if models.is_empty() => {
-                            ModelList::Failed(tr!("The provider listed no models.").into())
+                if self.settings.models != ModelList::Listing(number) {
+                    return Task::none();
+                }
+                // Not over another list opened meanwhile.
+                let open = std::mem::take(&mut self.settings.models_open)
+                    && self.settings.open
+                    && self.settings.page == SettingsPage::LanguageModel
+                    && self.picker.is_none();
+                match result {
+                    Ok(models) if models.is_empty() => {
+                        self.settings.models =
+                            ModelList::Failed(tr!("The provider listed no models.").into());
+                    }
+                    Ok(models) => {
+                        // The press that asked for them opens them: the one
+                        // press listed, and a second was needed to see what.
+                        let current = self.settings.model.trim().to_string();
+                        let picker = open.then(|| {
+                            crate::ui::picker::open_of(
+                                &models,
+                                models.iter().find(|m| **m == current),
+                                crate::ui::model_picked,
+                            )
+                        });
+                        self.settings.models = ModelList::Listed(models);
+                        if let Some(picker) = picker {
+                            return self
+                                .update_picker(crate::app::pickers::PickerMsg::Open(picker));
                         }
-                        Ok(models) => ModelList::Listed(models),
-                        Err(e) => {
-                            ModelList::Failed(tr!("Couldn't list the models: {error}", error = e))
-                        }
-                    };
+                    }
+                    Err(e) => {
+                        self.settings.models =
+                            ModelList::Failed(tr!("Couldn't list the models: {error}", error = e));
+                    }
                 }
                 Task::none()
             }

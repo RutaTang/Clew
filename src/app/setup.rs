@@ -172,14 +172,14 @@ pub(crate) fn estimate_calls(files: &[fs_scan::FileEntry]) -> usize {
 /// What a look at a project's files counts of an Explain All of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Units {
-    /// The pass's own AI calls ([`estimate_calls`]).
+    /// The pass's own AI calls (`estimate_calls`).
     pub calls: usize,
     /// Of what they explain, the files and the folders: the summaries the
     /// Overview is written from.
     pub nodes: usize,
 }
 
-/// [`estimate_calls`], and with it how many of those calls are a file's or
+/// `estimate_calls`, and with it how many of those calls are a file's or
 /// a folder's.
 pub(crate) fn estimate_units(files: &[fs_scan::FileEntry]) -> Units {
     let code: Vec<(&fs_scan::FileEntry, &'static str)> = files
@@ -491,34 +491,46 @@ fn explain_calls_left(
 /// apart by a stronger mark than what each takes ("a: x, y; b: z",
 /// 「a：x、y；b：z」), so the list reads as one server after another.
 pub(crate) fn servers_line(servers: &[SetupServer]) -> String {
-    let servers = servers
-        .iter()
-        .map(|s| {
-            let mut takes: Vec<String> = Vec::new();
-            match &s.fetch {
-                Fetch::Nothing => {}
-                Fetch::Download => takes.push(tr!("download").into()),
-                Fetch::Install(tool) => takes.push(tr!("install with {tool}", tool = tool)),
-                Fetch::OnPath(_) => takes.push(tr!("already installed").into()),
-                Fetch::Missing(how) => takes.push(tr!(
-                    "not installed — {how}",
-                    how = crate::i18n::message(how)
-                )),
-            }
-            if s.builds {
-                takes.push(tr!("builds the project (runs its code)").into());
-            }
-            if takes.is_empty() {
-                s.name.clone()
-            } else {
-                tr!("{server}: {needs}", server = s.name, needs = listed(takes))
-            }
-        })
-        .collect::<Vec<_>>();
     servers
-        .into_iter()
+        .iter()
+        .map(server_said)
         .reduce(|list, item| tr!("{list}; {item}", list = list, item = item))
         .unwrap_or_default()
+}
+
+/// [`servers_line`] with each server on a line of its own, as the sheet
+/// lists them: four of them run together on one wrapped line — "a: x, y;
+/// b: z; c: …" — had to be picked apart to be read.
+pub(crate) fn servers_listed(servers: &[SetupServer]) -> String {
+    servers
+        .iter()
+        .map(server_said)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A server with what setting it up takes: "rust-analyzer: download,
+/// builds the project (runs its code)".
+fn server_said(s: &SetupServer) -> String {
+    let mut takes: Vec<String> = Vec::new();
+    match &s.fetch {
+        Fetch::Nothing => {}
+        Fetch::Download => takes.push(tr!("download").into()),
+        Fetch::Install(tool) => takes.push(tr!("install with {tool}", tool = tool)),
+        Fetch::OnPath(_) => takes.push(tr!("already installed").into()),
+        Fetch::Missing(how) => takes.push(tr!(
+            "not installed — {how}",
+            how = crate::i18n::message(how)
+        )),
+    }
+    if s.builds {
+        takes.push(tr!("builds the project (runs its code)").into());
+    }
+    if takes.is_empty() {
+        s.name.clone()
+    } else {
+        tr!("{server}: {needs}", server = s.name, needs = listed(takes))
+    }
 }
 
 /// Items in a list as the reader's language writes one: "a, b, c" in
@@ -543,13 +555,15 @@ pub(crate) fn about(n: usize) -> String {
 }
 
 /// What explaining costs, as the sheet says it where it has no estimate:
-/// `calls` from the look at the project (`None` while it looks,
-/// `Some(None)` where it cannot be told). That the search index is built
-/// after was said with it: how the app works, not what the reader chooses.
+/// `calls` from the look at the project (`None` while it looks, which
+/// has no words: a quiet bar keeps the line's place — "Counting…" stood
+/// there for an instant; `Some(None)` where it cannot be told). That the
+/// search index is built after was said with it: how the app works, not
+/// what the reader chooses.
 pub(crate) fn explain_line(llm: bool, calls: Option<Option<usize>>) -> String {
     match calls {
         _ if !llm => tr!("Needs an API key in Settings.").into(),
-        None => tr!("Counting…").into(),
+        None => String::new(),
         Some(Some(0)) => tr!("Nothing left to explain.").into(),
         Some(Some(n)) => {
             let n = calls_in_all(n);
@@ -1259,7 +1273,7 @@ mod tests {
         // The pass's own calls and the Overview's, written when it is done.
         assert_eq!(explain_line(true, Some(Some(12))), "About 13 AI calls.");
         assert_eq!(explain_line(true, Some(Some(1))), "About 2 AI calls.");
-        assert_eq!(explain_line(true, None), "Counting…");
+        assert_eq!(explain_line(true, None), "");
         assert_eq!(explain_line(true, Some(None)), "Paid AI calls.");
         assert_eq!(
             explain_line(false, Some(Some(5))),

@@ -76,17 +76,16 @@ pub(crate) fn step_controls_w(n: usize) -> f32 {
 /// A debugger control — Continue, a step, Stop — drawn as its glyph alone,
 /// the way the IDEs draw them, so a reader who has stepped through code
 /// anywhere knows it on sight; its `name` and `key` where the pointer
-/// rests. One that can do nothing now (`why_not` says why) is faded, and
-/// its tip says why instead of offering a key that would do nothing too.
+/// rests. One that can do nothing now is faded, and named with no key
+/// that would do nothing too, and no line saying why.
 /// Voice knows it by its name, as a reader would say it.
 pub(crate) fn step_control<'a>(
     glyph: Glyph,
     name: &'a str,
     key: Option<&str>,
     msg: Message,
-    why_not: Option<&'a str>,
+    able: bool,
 ) -> Element<'a, Message> {
-    let able = why_not.is_none();
     let mark = if able {
         glyph::icon(glyph, theme::fg(), CONTROL_GLYPH)
     } else {
@@ -111,11 +110,10 @@ pub(crate) fn step_control<'a>(
     if able {
         b = b.on_press(super::heard::said(name, msg));
     }
-    super::toolbar::tip_at_why(
+    super::toolbar::tip_at(
         b,
         name,
         key.filter(|_| able).map(crate::keymap::local_keys),
-        why_not,
         tooltip::Position::Top,
     )
 }
@@ -140,7 +138,7 @@ fn output_col(rows: Vec<Element<'_, Message>>) -> Element<'_, Message> {
 }
 
 /// Room right of the panel's ×, at its head's right end. The status bar's
-/// toggle stands under that × ([`super::statusbar`]).
+/// toggle stands under that × ([`super::statusbar()`]).
 pub(crate) const HEAD_PAD_RIGHT: f32 = 6.0;
 
 /// The collapsible bottom panel: a tab for every run — of the program (Run,
@@ -354,7 +352,6 @@ fn panel_kinds(app: &App, kind: crate::app::state::PanelKind) -> Element<'_, Mes
                 glyph: Glyph::Debug,
                 label: tr!("Run and Debug"),
                 keys: None,
-                why: None,
                 chosen: kind == PanelKind::Runs,
                 press: Some(pick(PanelKind::Runs)),
             },
@@ -366,7 +363,6 @@ fn panel_kinds(app: &App, kind: crate::app::state::PanelKind) -> Element<'_, Mes
                 keys: why
                     .is_none()
                     .then(|| app.keymap.chord(crate::keymap::Action::Terminal).caps()),
-                why,
                 chosen: kind == PanelKind::Terminals,
                 press: why.is_none().then(|| pick(PanelKind::Terminals)),
             },
@@ -374,7 +370,6 @@ fn panel_kinds(app: &App, kind: crate::app::state::PanelKind) -> Element<'_, Mes
                 glyph: Glyph::Compass,
                 label: tr!("Walkthrough"),
                 keys: None,
-                why: None,
                 chosen: kind == PanelKind::Walk,
                 press: app.walk_panel_able().then(|| pick(PanelKind::Walk)),
             },
@@ -444,7 +439,7 @@ fn terminal_tab<'a>(
 /// title, its way on under them — with the four ways where that has its
 /// one: a title alone, in no mark, read as a second style.
 fn nothing_running(app: &App) -> Element<'_, Message> {
-    use super::toolbar::{StripTool, strip_tool_able, strip_tool_why};
+    use super::toolbar::{StripTool, strip_tool_able};
     // What the model works out (Fake Run, Fake Debug) marked as every AI
     // command is: its own glyph, in the accent. One that can do nothing
     // now stays, faded, and says why where the pointer rests, as its
@@ -462,19 +457,15 @@ fn nothing_running(app: &App) -> Element<'_, Message> {
         } else {
             glyph::icon_faded(g, tint, 13.0, super::toolbar::DISABLED_OPACITY)
         };
-        let way: Element<'_, Message> = button(
+        let way = button(
             row![mark, text(label).size(ts::BODY).wrapping(Wrapping::None),]
                 .spacing(6)
                 .align_y(iced::Center),
         )
         .style(theme::toolbar_button)
         .padding([4, 10])
-        .on_press_maybe(able.then(|| super::heard::said(label, msg)))
-        .into();
-        match strip_tool_why(app, tool) {
-            Some(why) => super::toolbar::tip_at(way, why, None, tooltip::Position::Top),
-            None => way,
-        }
+        .on_press_maybe(able.then(|| super::heard::said(label, msg)));
+        Element::from(way)
     };
     center(
         column![
@@ -553,10 +544,7 @@ pub(crate) fn run_tab_said(face: &crate::app::runs::TabFace, label: &str) -> Str
     }
 }
 
-/// The size of a run tab's icon, and of the box round it that its mark of
-/// how the run is doing sits in a corner of.
-const TAB_ICON: f32 = 13.0;
-const TAB_ICON_BOX: f32 = 15.0;
+use super::chrome::{TAB_ICON, TAB_ICON_BOX};
 /// The mark's size, its ring in the panel's ground included.
 const TAB_MARK: f32 = 8.0;
 
@@ -652,43 +640,22 @@ fn panel_tab<'a>(
     } else {
         theme::fg_muted()
     };
-    let close_said = tr!("Close {name}", name = said.clone());
-    // Inside the tab, at its end, as a tab's × is; its own press, washed a
-    // shade more than the tab under the pointer.
-    let close = super::toolbar::tip_at(
-        button(glyph::icon(Glyph::Close, theme::fg_muted(), 10.0))
-            .style(theme::icon_button(false))
-            .padding(3)
-            .on_press(super::heard::said(&close_said, close)),
-        close_said.clone(),
-        None,
+    let pick = super::chrome::closable_tab(
+        icon,
+        text(said.clone())
+            .size(ts::SMALL)
+            .color(color)
+            .wrapping(Wrapping::None)
+            .into(),
+        Some(&said),
+        shown,
+        show,
+        (tr!("Close {name}", name = said.clone()), close),
         tooltip::Position::Top,
     );
-    let pick = button(
-        row![
-            icon,
-            text(said.clone())
-                .size(ts::SMALL)
-                .color(color)
-                .wrapping(Wrapping::None),
-            close,
-        ]
-        .spacing(5)
-        .align_y(iced::Center),
-    )
-    .style(theme::segment(shown))
-    // The icon's box gives it a point of room on its left: 7 and the ×'s
-    // own 3 set both ends 8 from the tab's edge, as the words were.
-    .padding(Padding {
-        top: 2.0,
-        right: 3.0,
-        bottom: 2.0,
-        left: 7.0,
-    })
-    .on_press(super::heard::said(&said, show));
     match tip {
         Some(tip) => super::toolbar::tip_at(pick, tip, None, tooltip::Position::Top),
-        None => pick.into(),
+        None => pick,
     }
 }
 
@@ -752,14 +719,13 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
     // Each control its glyph alone, as the IDEs draw a debugger's: its
     // name and key where the pointer rests. Read as words ("▶ Continue",
     // "↪ Over"), they took a row of their own under the header.
-    let paused_only = (!stopped).then_some(tr!("Only while the program is paused"));
     let step = |glyph: Glyph, name: &'static str, key: &'static str, cmd: DebugCmd| {
         step_control(
             glyph,
             name,
             Some(key),
             Message::Debug(DebugMsg::Control(cmd)),
-            paused_only,
+            stopped,
         )
     };
     // Ended, Stop gives way to running it again, as it was, in its tab:
@@ -774,7 +740,7 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
             },
             None,
             Message::Debug(DebugMsg::Again),
-            None,
+            true,
         )
     } else {
         step_control(
@@ -782,7 +748,7 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
             tr!("Stop"),
             Some("⇧F5"),
             Message::Debug(DebugMsg::Stop),
-            None,
+            true,
         )
     };
     // What this run was given, where it is set: its row's settings, at
@@ -798,9 +764,7 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
         settings_name,
         None,
         Message::Debug(DebugMsg::ConfigureRan),
-        ran_row
-            .is_none()
-            .then_some(tr!("This run has no configuration of its own")),
+        ran_row.is_some(),
     );
     let controls = if output_only {
         row![stop, settings]
@@ -1378,13 +1342,10 @@ pub(crate) fn trace_control(app: &App) -> Element<'_, Message> {
             Message::Walk(WalkMsg::GenerateTrace),
         ));
     }
-    super::toolbar::tip_at_why(
+    super::toolbar::tip_at(
         face,
         trace_count(app),
         None,
-        Some(tr!(
-            "Tell the story of this run, stop by stop, with AI (one AI call)"
-        )),
         iced::widget::tooltip::Position::Top,
     )
 }
@@ -1515,34 +1476,10 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
     if app.proj.ask_turns.is_empty() && !app.proj.asking {
         // An empty conversation shows what to ask, not a paragraph about
         // asking: the box below says what it is for, and "Add to Ask" is in
-        // the code's own context menu. The one thing worth saying is when
-        // answers would have nothing to stand on — Ask in retrieval mode (no
-        // server to run an agent on) with no index and nothing pinned — and
-        // it is said quietly, as a hint, not as an error.
-        if app.proj.project.is_some()
-            && !app.server.is_up()
-            && app.proj.embed_index.entries.is_empty()
-            && app.proj.ask_pins.is_empty()
-            && app.proj.ask_notice.is_none()
-        {
-            // What answers stand on: the open file, without more. The
-            // command's name held on one line: it broke between "Explain"
-            // and "All", the quotation split over two.
-            convo.push(
-                text(if app.active_viewer().is_some() {
-                    tr!(
-                        "Answers draw on the open file. To ask about the whole project, run “Explain\u{a0}All”."
-                    )
-                } else {
-                    tr!(
-                        "Open a file to ask about it, or run “Explain\u{a0}All” to ask about the whole project."
-                    )
-                })
-                .size(ts::CAPTION)
-                .color(theme::dim())
-                .into(),
-            );
-        }
+        // the code's own context menu. Nothing is said of what answers
+        // draw on before a question is asked ("Answers draw on the open
+        // file. To ask about the whole project, run …" stood here): one
+        // that cannot be answered says why, where it was asked.
         // While voice listens: what can be said, and what comes of it.
         if app.voice.is_listening() {
             convo.push(
@@ -1606,15 +1543,25 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
                     )
                 })
                 .collect();
+            let offered = chips.len();
             // Their words under "Try Asking", not a button's padding in from
             // it: the wash out in the card's padding.
             if !chips.is_empty() {
                 reach_out.push(convo.len());
-                convo.push(Row::with_children(chips).spacing(4).wrap().into());
+                convo.push(
+                    Row::with_children(chips)
+                        .spacing(QUESTION_GAP)
+                        .wrap()
+                        .into(),
+                );
             }
-            // On their way: the mark where they will stand, no words.
+            // On their way: the lines they will stand on, a quiet bar on
+            // each. The busy mark stood there alone — two arrows going
+            // round under "Try Asking", which read as a button to press,
+            // and the card grew under the pointer as the questions landed.
             if coming {
-                convo.push(super::meter::working_line((ts::SMALL * 1.3).ceil()));
+                let lines = crate::app::suggest::SHOWN.saturating_sub(offered).max(1);
+                convo.push(questions_coming(lines, conversation_width(app)));
             }
         }
     }
@@ -1803,7 +1750,7 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
                 // "Waiting for your answer…" stood here; the steps over
                 // it and that card say as much.)
                 if turn.extras.approvals.is_empty() {
-                    convo.push(super::meter::working_line((theme::PROSE_SIZE * 1.6).ceil()));
+                    convo.push(answer_coming());
                 }
             } else {
                 convo.extend(super::explain_view::render_answer(app, &turn.answer));
@@ -1879,9 +1826,10 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
         convo.push(notice);
     }
     // Retrieval phase (before the answer turn exists): the same mark, as
-    // the answer's own wait is shown.
-    if app.proj.asking {
-        convo.push(super::meter::working_line((theme::PROSE_SIZE * 1.6).ceil()));
+    // the answer's own wait is shown — and one of them, not this under a
+    // turn that already shows its own.
+    if app.proj.asking && !app.proj.ask_turns.last().is_some_and(|t| t.streaming) {
+        convo.push(answer_coming());
     }
     // Laid out from the card's padding less [`CONVO_REACH`]: everything set
     // in by that, but what reaches out into it.
@@ -3748,7 +3696,9 @@ pub(crate) fn calls_tab(app: &App) -> Element<'_, Message> {
                 tree_waiting()
             } else if node.cyclic {
                 tree_mark(Glyph::Restart, tr!("Recursion"))
-            } else if node.children.as_ref().is_some_and(|c| c.is_empty()) {
+            } else if !node.opens() {
+                // Nothing under it — or not known to have anything: asked
+                // ahead, it gets its arrow once there is something to open.
                 space().width(super::sidebar::CHEVRON_W).into()
             } else {
                 // Names the tree it was drawn from: node ids are bare
@@ -4145,6 +4095,56 @@ fn output_text<'a>(chunk: &str, color: iced::Color) -> Element<'a, Message> {
         .font(crate::fonts::CODE)
         .wrapping(Wrapping::WordOrGlyph)
         .into()
+}
+
+/// An answer on its way, where its first line will stand and as tall as
+/// it, so nothing moves as the words land: the wave the pill shows for the
+/// same wait with the card put away. The app's busy mark stood here — two
+/// arrows going round alone under the question, which read as a button to
+/// ask it again.
+fn answer_coming<'a>() -> Element<'a, Message> {
+    container(super::meter::ripple(&crate::ui::askfloat::PILL_BARS))
+        .height((theme::PROSE_SIZE * 1.6).ceil())
+        .align_y(iced::Center)
+        .into()
+}
+
+/// How wide the bar for each of [`questions_coming`] is: a question's
+/// width, uneven as theirs are. Each takes a line of the card to itself,
+/// and they stand two to a line in the large window, as the questions do.
+const QUESTION_WAIT: [f32; crate::app::suggest::SHOWN] = [296.0, 248.0, 322.0, 268.0];
+/// How tall each is: the bar that keeps a line on the setup sheet.
+const QUESTION_WAIT_H: f32 = 8.0;
+/// Between the lines questions to try wrap onto.
+const QUESTION_GAP: f32 = 4.0;
+
+/// The height of a question to try: its words' line and the 3 over and
+/// under them.
+fn question_line() -> f32 {
+    iced::widget::text::LineHeight::default()
+        .to_absolute(ts::SMALL.into())
+        .0
+        + 6.0
+}
+
+/// The room `count` questions to try will stand in, the column `width`
+/// wide, with a quiet bar for each once the wait has lasted
+/// ([`super::late`]): nothing turns, and nothing moves as they land. Laid
+/// out as the questions are, wrapping onto the lines they will.
+fn questions_coming<'a>(count: usize, width: f32) -> Element<'a, Message> {
+    let line = question_line();
+    let bars = QUESTION_WAIT.iter().take(count).map(|across| {
+        container(
+            container(space().width(across.min(width)).height(QUESTION_WAIT_H)).style(theme::chip),
+        )
+        .height(line)
+        .align_y(iced::Center)
+        .into()
+    });
+    super::late::late(
+        "questions to try",
+        Row::with_children(bars).spacing(QUESTION_GAP).wrap(),
+    )
 }
 
 /// A question to try, as the reader reads it: names from the code set in

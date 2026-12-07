@@ -572,13 +572,20 @@ impl App {
     fn repo_moved(&mut self) -> Task<Message> {
         self.proj.git_status_stale = true;
         self.proj.head_stale = true;
-        self.proj.margin_history = None;
+        self.proj.margin_history_stale = self.proj.margin_history.is_some();
         // A commit's detail never changes: only what failed to read is
         // read again.
         self.proj.git_log.details.retain(|_, d| d.is_ok());
         let open = self.refresh_git_of_open_files();
         let margin = self.sync_margin_history().unwrap_or_else(Task::none);
-        Task::batch([open, margin, self.refresh_history()])
+        // The diff on screen is against the last commit, which is another
+        // now: it went on listing what had just been committed, beside a
+        // gutter that showed none of it.
+        let diff = match self.proj.diff.as_ref().map(|d| d.abs.clone()) {
+            Some(abs) => self.refresh_open_diff(&abs),
+            None => Task::none(),
+        };
+        Task::batch([open, margin, self.refresh_history(), diff])
     }
 
     /// The first page read, when the view shows and has not asked for what

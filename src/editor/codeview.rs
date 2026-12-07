@@ -1244,9 +1244,14 @@ impl<'a, Message> CodeView<'a, Message> {
     }
 
     /// The minimap band rectangle pinned to the right of the viewport, or `None`
-    /// when there is no minimap callback or the file is too short to warrant one.
+    /// when there is no minimap callback, the file is too short to warrant
+    /// one, or all of it is in view: a map of what is all on screen showed
+    /// nothing more, and a press on it moved nothing.
     fn minimap_band(&self, viewport: &Rectangle) -> Option<Rectangle> {
-        if self.on_minimap.is_none() || self.row_count() < MINIMAP_MIN_ROWS {
+        if self.on_minimap.is_none()
+            || self.row_count() < MINIMAP_MIN_ROWS
+            || self.row_count() as f32 * self.line_height <= viewport.height
+        {
             return None;
         }
         let w = MINIMAP_WIDTH.min(viewport.width * 0.4);
@@ -1796,6 +1801,12 @@ where
                         && abs.y < bottom
                         && abs.x >= viewport.x
                         && abs.x < viewport.x + viewport.width
+                        // The minimap is drawn over the pinned lines, and a
+                        // press on its top is the minimap's: swallowed
+                        // here, the top of the file could not be pressed.
+                        && !self
+                            .minimap_band(viewport)
+                            .is_some_and(|band| band.contains(abs))
                 })
             });
         if let Event::Mouse(mouse::Event::ButtonPressed(_)) = event
@@ -1965,9 +1976,14 @@ where
                         shell.publish(on_gutter(gutter, at));
                     }
                     let in_gutter = gutter.is_some() && self.on_gutter.is_some();
+                    // Over the minimap is over no word: the code under it
+                    // was asked about, and a card opened beside the map.
+                    let over_map = self.minimap_band(viewport).is_some_and(|band| {
+                        cursor.position().is_some_and(|abs| band.contains(abs))
+                    });
                     match cursor
                         .position_in(bounds)
-                        .filter(|_| !over_sticky && !in_gutter)
+                        .filter(|_| !over_sticky && !in_gutter && !over_map)
                     {
                         Some(point) => {
                             if let Some(on_hover) = &self.on_hover {
@@ -2798,7 +2814,21 @@ where
         // A layer of its own, over the code: within one, iced draws every
         // quad before any text, so a long line ran across the minimap.
         if let Some(band) = self.minimap_band(viewport) {
-            renderer.with_layer(band, |renderer| {
+            // Its ground under the scrollbar's lane too: the caret line's
+            // wash, and a selection's, ran on under the lane — a lit stub
+            // at the right of the map.
+            let ground = Rectangle {
+                width: band.width + MINIMAP_LANE,
+                ..band
+            };
+            renderer.with_layer(ground, |renderer| {
+                renderer.fill_quad(
+                    renderer::Quad {
+                        bounds: ground,
+                        ..renderer::Quad::default()
+                    },
+                    theme::bg(),
+                );
                 self.draw_minimap(renderer, band, bounds, viewport, lh)
             });
         }
@@ -3065,11 +3095,17 @@ impl<Message> CodeView<'_, Message> {
                 row += layout.step;
             }
 
-            // Visible-range indicator.
-            let first_row = ((viewport.y - bounds.y) / lh).max(0.0);
-            let vis_rows = viewport.height / lh;
-            let iy = band.y + (first_row / total as f32) * band.height;
-            let ih = ((vis_rows / total as f32) * band.height).max(6.0);
+            // Visible-range indicator: the rows of the file in view, and
+            // no more. Scrolled on past the last line the view holds fewer
+            // of them; drawn a view tall all the same, the box ran out under
+            // the band's foot, a sliver of it left.
+            let rows = total as f32;
+            let first_row = ((viewport.y - bounds.y) / lh).clamp(0.0, rows);
+            let last_row = (first_row + viewport.height / lh).min(rows);
+            let ih = (((last_row - first_row) / rows) * band.height)
+                .max(6.0)
+                .min(band.height);
+            let iy = (band.y + (first_row / rows) * band.height).min(band.y + band.height - ih);
             renderer.fill_quad(
                 renderer::Quad {
                     bounds: Rectangle {

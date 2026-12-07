@@ -77,12 +77,10 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
         Message::Settings(SettingsMsg::ModelChanged(v))
     })
     .id(super::settings_model_id());
-    // Show available models at the card's right edge under the field, as
-    // Test connection is under it: at the column's start, the two buttons
-    // of one card stood at its two ends.
-    let model = column![model, model_list(app)]
-        .spacing(6)
-        .align_x(iced::alignment::Horizontal::Right);
+    // The models the key can call, from a well at the field's end, as a
+    // combo box has one: a button under the field, and then a second list
+    // of what the field already said, were two controls for one value.
+    let model = model_with_list(app, model);
     let base = input(base_hint, &app.settings.base_url, |v| {
         Message::Settings(SettingsMsg::BaseUrlChanged(v))
     })
@@ -90,7 +88,10 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
     // What Test connection found, under its button.
     let tested = match &app.settings.connection_test {
         crate::app::state::ConnectionTest::Untried => None,
-        crate::app::state::ConnectionTest::Testing(_) => Some(tr!("Testing…").to_string()),
+        // On its way: a mark turning beside its button, as a check for
+        // updates has. "Testing…" under the name made the row a line taller
+        // at the press, and moved what stood under it.
+        crate::app::state::ConnectionTest::Testing(_) => None,
         crate::app::state::ConnectionTest::Answered(model) => {
             Some(tr!("Connected. {model} answered.", model = model))
         }
@@ -100,8 +101,9 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
         app.settings.connection_test,
         crate::app::state::ConnectionTest::Testing(_)
     );
-    // What it costs, said where the pointer rests: it is an AI call, as
-    // the Usage page then lists it.
+    // An AI call, marked as every one is; what it cost is on the Usage
+    // page. A sentence about it where the pointer rests was the app
+    // explaining itself.
     let failed = matches!(
         app.settings.connection_test,
         crate::app::state::ConnectionTest::Failed(_)
@@ -110,15 +112,20 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
         tr!("Connection"),
         tested,
         failed,
-        super::toolbar::tip_at(
+        row![
+            // Its place kept while nothing turns, so the button stays put.
+            if testing {
+                super::meter::spinning(Glyph::Refresh, theme::accent(), 13.0)
+            } else {
+                space().width(13).height(13).into()
+            },
             form::ai_action(
                 tr!("Test Connection"),
                 (!testing).then_some(Message::Settings(SettingsMsg::TestConnection)),
             ),
-            tr!("Sends one tiny AI request to check the key (a fraction of a cent)"),
-            None,
-            iced::widget::tooltip::Position::Top,
-        ),
+        ]
+        .spacing(6)
+        .align_y(iced::Center),
     );
 
     // Embeddings (semantic search) — an OpenAI-compatible endpoint.
@@ -189,7 +196,7 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
     let unsaved = || {
         app.settings_drafts_changed().then(|| {
             form::item_info(
-                tr!("Not saved"),
+                tr!("Not Saved"),
                 tr!("Saved when Settings closes."),
                 None,
                 form::action(
@@ -210,9 +217,7 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
                 if cfg!(target_os = "macos") {
                     form::item_info(
                         tr!("Display Language"),
-                        tr!(
-                            "The Open dialog and system alerts switch language the next time you start Clew."
-                        ),
+                        tr!("System dialogs change after you restart Clew."),
                         None,
                         language,
                     )
@@ -227,12 +232,9 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
         )]),
         SettingsPage::Updates => {
             let mut rows = vec![
-                form::toggle(
+                form::toggle_info(
                     tr!("Check for Updates Automatically"),
-                    Some(
-                        tr!("Each time Clew starts, it asks GitHub for a newer release and its latest model prices. Nothing about your projects is sent.")
-                            .to_string(),
-                    ),
+                    tr!("Checks GitHub when Clew starts, and updates model prices."),
                     app.update.auto_check,
                     |v| Message::Updater(UpdaterMsg::SetAuto(v)),
                 ),
@@ -249,9 +251,8 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
             "",
             // Opened by an AI action asked without a key: why, above the
             // field it needs — it opened on the form with no word of it.
-            (app.settings.key_asked && app.settings.key.trim().is_empty()).then(|| {
-                tr!("That needs an AI model. Add an API key below, then try again.").to_string()
-            }),
+            (app.settings.key_asked && app.settings.key.trim().is_empty())
+                .then(|| tr!("This needs an API key.").to_string()),
             None,
             [
                 form::field(tr!("Provider"), None, provider),
@@ -289,12 +290,16 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
             } else {
                 form::group(
                     "",
-                    Some(tr!("Any OpenAI-compatible /embeddings endpoint.").into()),
+                    None,
                     None,
                     vec![
                         form::field(tr!("API Key"), None, embed_key),
                         form::field(tr!("Model"), None, embed_model),
-                        form::field(tr!("Base URL"), None, embed_base),
+                        form::field_info(
+                            tr!("Base URL"),
+                            tr!("Any OpenAI-compatible endpoint."),
+                            embed_base,
+                        ),
                     ],
                 )
             };
@@ -322,15 +327,17 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
     ]
     .spacing(6)
     .align_y(iced::Center);
-    if page == SettingsPage::Shortcuts && app.keymap.any_overridden() {
+    // There whether or not a shortcut was changed, faded while none was:
+    // coming in with the first change, it moved nothing but was one more
+    // control to find.
+    if page == SettingsPage::Shortcuts {
         header = header.push(
             button(text(tr!("Reset All")).size(ts::BODY))
                 .style(theme::toolbar_button)
                 .padding([3, 12])
-                .on_press(super::heard::said(
-                    tr!("Reset All"),
-                    Message::Window(WindowMsg::RebindResetAll),
-                )),
+                .on_press_maybe(app.keymap.any_overridden().then(|| {
+                    super::heard::said(tr!("Reset All"), Message::Window(WindowMsg::RebindResetAll))
+                })),
         );
     }
     // No Save: what is changed here is kept — as it changes, or (a typed
@@ -603,47 +610,68 @@ pub(crate) fn model_field_hints(provider: crate::llm::Provider) -> (&'static str
     }
 }
 
-/// Under the Model field, the models the key can call, to pick from: asked
-/// of the provider on a click — a read of the account, which spends
-/// nothing — then a list whose pick fills the field. A name typed by hand
-/// still goes, for a model the list leaves out.
-fn model_list(app: &App) -> Element<'_, Message> {
+/// The Model field with, at its end, the models the key can call: asked of
+/// the provider on a press — a read of the account, which spends nothing —
+/// and listed under the field as they come; a pick fills it. A name typed
+/// by hand still goes, for a model the list leaves out.
+fn model_with_list<'a>(
+    app: &'a App,
+    field: iced::widget::TextInput<'a, Message>,
+) -> Element<'a, Message> {
     use crate::app::state::ModelList;
-    let ask = |label: &str, on: bool| {
-        super::toolbar::tip_at(
-            form::action(
-                label,
-                on.then_some(Message::Settings(SettingsMsg::ListModels)),
-            ),
-            tr!("Asks the provider which models your key can use. Costs nothing."),
-            None,
-            iced::widget::tooltip::Position::Top,
-        )
+    let name = tr!("Available Models");
+    let side = form::field_h();
+    let well = |mark: Element<'a, Message>, msg: Option<Message>| -> Element<'a, Message> {
+        iced::widget::button(container(mark).center(Fill))
+            .padding(0)
+            .width(Length::Fixed(side))
+            .height(Length::Fixed(side))
+            .style(theme::pick_well(false))
+            .on_press_maybe(msg.map(|m| super::heard::said(name, m)))
+            .into()
     };
-    match &app.settings.models {
-        ModelList::Unasked => ask(tr!("Show Available Models"), true),
-        ModelList::Listing(_) => ask(tr!("Listing models…"), false),
+    let list: Element<'a, Message> = match &app.settings.models {
+        ModelList::Unasked | ModelList::Failed(_) => well(
+            glyph::icon(Glyph::ChevronDown, theme::fg_muted(), ts::BASE),
+            Some(Message::Settings(SettingsMsg::ListModels)),
+        ),
+        // Its mark turning while the provider answers, as a check's is.
+        ModelList::Listing(_) => well(
+            super::meter::spinning(Glyph::Refresh, theme::accent(), ts::BASE),
+            None,
+        ),
         ModelList::Listed(models) => {
             let current = app.settings.model.trim().to_string();
             let selected = models.iter().find(|m| **m == current).cloned();
-            form::pick_with(
-                tr!("Model"),
-                models.clone(),
-                selected,
-                |m: String| Message::Settings(SettingsMsg::ModelChanged(m)),
-                Some(tr!("Pick a Model").to_string()),
-            )
-            .width(Length::Fill)
-            .into()
+            super::picker::picker(models.clone(), selected, model_picked)
+                .label(name)
+                .text_size(ts::BASE)
+                .height(side)
+                .bare(side)
+                .into()
         }
+    };
+    let list = super::toolbar::tip_at(list, name, None, iced::widget::tooltip::Position::Top);
+    let line = row![field, list].spacing(6).align_y(iced::Center);
+    match &app.settings.models {
+        // Why the list did not come, under the field it was asked for.
         ModelList::Failed(why) => column![
-            ask(tr!("Show Available Models"), true),
-            text(why.clone()).size(ts::SMALL).color(theme::danger()),
+            line,
+            text(why.clone())
+                .size(ts::SMALL)
+                .color(theme::danger())
+                .wrapping(Wrapping::WordOrGlyph),
         ]
         .spacing(4)
-        .align_x(iced::alignment::Horizontal::Right)
         .into(),
+        _ => line.into(),
     }
+}
+
+/// What picking a listed model sends: the same from the list drawn here
+/// and from the one opened as the models come (`App::update_settings`).
+pub(crate) fn model_picked(model: String) -> Message {
+    Message::Settings(SettingsMsg::ModelChanged(model))
 }
 
 /// The code's text size, a size smaller or larger, and back to as shipped:
@@ -655,8 +683,19 @@ pub(crate) fn code_size(app: &App) -> Element<'_, Message> {
     let size = app.font_size;
     let step = |glyph: Glyph, action: Action, msg: Option<Message>| {
         let label = action.label();
+        // With nothing to do, faded: an icon's colour is its own, and the
+        // button's disabled look never reached it.
+        let mark = match msg {
+            Some(_) => glyph::icon(glyph, theme::fg_muted(), 13.0),
+            None => glyph::icon_faded(
+                glyph,
+                theme::fg_muted(),
+                13.0,
+                super::toolbar::DISABLED_OPACITY,
+            ),
+        };
         super::toolbar::tip_at(
-            button(glyph::icon(glyph, theme::fg_muted(), 13.0))
+            button(mark)
                 .style(theme::secondary_button)
                 .padding([5, 7])
                 .on_press_maybe(msg.map(|m| super::heard::said(label, m))),
@@ -685,17 +724,17 @@ pub(crate) fn code_size(app: &App) -> Element<'_, Message> {
     )
     .width(Length::Fixed(28.0))
     .align_x(iced::Center);
-    let mut row = row![].spacing(4).align_y(iced::Center);
-    // Back to as shipped, before the steps where it comes and goes: the
-    // steps stay put at the row's end.
-    if size != DEFAULT_FONT_SIZE {
-        row = row.push(step(
-            Glyph::Refresh,
-            Action::ZoomReset,
-            Some(Message::Editor(EditorMsg::FontSizeReset)),
-        ));
-    }
-    row.push(smaller).push(now).push(larger).into()
+    // Back to as shipped, before the steps: there at the shipped size
+    // too, faded, as a step at its limit is — it came and went.
+    let reset = step(
+        Glyph::Refresh,
+        Action::ZoomReset,
+        (size != DEFAULT_FONT_SIZE).then_some(Message::Editor(EditorMsg::FontSizeReset)),
+    );
+    row![reset, smaller, now, larger]
+        .spacing(4)
+        .align_y(iced::Center)
+        .into()
 }
 
 /// `s` begun with a capital, as a line of its own begins.
@@ -785,10 +824,8 @@ pub(crate) fn languages_section(app: &App) -> Element<'_, Message> {
                 error = why
             )),
         ),
-        None => (
-            None,
-            listed.then(|| tr!("Checking the project's options…").to_string()),
-        ),
+        // Being read: Check Again turns beside the title, and says so.
+        None => (None, None),
     };
     // Under the page's own title, "Language Servers": its first group is
     // each language's, not the page's name again.
@@ -951,13 +988,11 @@ pub(crate) fn installed_servers(app: &App) -> Element<'_, Message> {
             )
         })
         .collect::<Vec<_>>();
-    form::group_with(
+    form::group(
         tr!("Downloaded Servers"),
         Some(tr!("Shared by all projects.").to_string()),
-        rows.is_empty()
-            .then(|| tr!("No servers downloaded.").to_string()),
         None,
-        rows,
+        form::or_none(rows),
     )
 }
 
@@ -1073,7 +1108,7 @@ fn python_block<'a>(
         if let Some(bad) = &effect.unusable_choice {
             rows.push(form::plain(
                 text(tr!(
-                    "The interpreter you chose ({path}) can't be used because it no longer exists or is a program inside the repository. Clew uses the interpreter above until you pick another.",
+                    "{path} can't be used: it's gone, or it's inside the repository. Clew uses the one above.",
                     path = bad
                 ))
                 .size(ts::SMALL)
@@ -1711,14 +1746,9 @@ fn servers_block(app: &App) -> Vec<Element<'_, Message>> {
     ));
     // In place of the language's server, or beside it: a linter (ruff)
     // adds its warnings to pyright's, and pyright still answers the rest.
-    rows.push(form::toggle(
+    rows.push(form::toggle_info(
         tr!("Run Beside the Language's Server"),
-        Some(
-            tr!(
-                "Adds its warnings to those of the language's server, as a linter such as ruff does, instead of replacing it."
-            )
-            .into(),
-        ),
+        tr!("Adds its warnings to the main server's, as a linter like ruff does."),
         drafts.server_beside,
         |on| Message::Languages(L::ServerBeside(on)),
     ));
@@ -1735,12 +1765,7 @@ fn servers_block(app: &App) -> Vec<Element<'_, Message>> {
     ));
     groups.push(form::group(
         tr!("Add a Server Program"),
-        Some(
-            tr!(
-                "Your own server program for a language, such as a different build or a server Clew doesn't support."
-            )
-            .into(),
-        ),
+        Some(tr!("Another build of a server, or one Clew doesn't have.").into()),
         None,
         rows,
     ));
@@ -1777,7 +1802,8 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
         // Each server's controls said with its name: "Remove: github".
         let row = super::heard::about(&server.name, || {
             let (status, color) = match draft.statuses.get(&server.name) {
-                _ if !server.enabled => (tr!("Off").to_string(), theme::dim()),
+                // Off: its switch says so.
+                _ if !server.enabled => (String::new(), theme::dim()),
                 Some(Status::Connected { info, tools }) => (
                     if info.name.is_empty() {
                         trn!("Connected, 1 tool", "Connected, {n} tools", *tools)
@@ -1846,19 +1872,26 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
             form::plain(
                 column![
                     row![
-                        column![
-                            text(server.name.clone())
-                                .size(ts::BASE)
-                                .font(crate::fonts::UI_MEDIUM)
-                                .color(theme::fg()),
-                            form::path(server.summary()),
-                            text(status)
-                                .size(ts::SMALL)
-                                .color(color)
-                                .wrapping(Wrapping::WordOrGlyph),
-                        ]
-                        .spacing(3)
-                        .width(Fill),
+                        {
+                            let mut said = column![
+                                text(server.name.clone())
+                                    .size(ts::BASE)
+                                    .font(crate::fonts::UI_MEDIUM)
+                                    .color(theme::fg()),
+                                form::path(server.summary()),
+                            ]
+                            .spacing(3)
+                            .width(Fill);
+                            if !status.is_empty() {
+                                said = said.push(
+                                    text(status)
+                                        .size(ts::SMALL)
+                                        .color(color)
+                                        .wrapping(Wrapping::WordOrGlyph),
+                                );
+                            }
+                            said
+                        },
                         {
                             super::heard::switch(&server.name, on, |v| {
                                 Message::Integrations(M::McpEnable(server.name.clone(), v))
@@ -1939,9 +1972,9 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
                     Message::Integrations(M::McpAdd),
                 ),
             ),
-            form::field(
+            form::field_info(
                 tr!("Command or URL"),
-                Some(tr!("Or paste an mcpServers snippet.").into()),
+                tr!("Or paste an mcpServers snippet."),
                 field(
                     tr!("npx -y … or https://…"),
                     &draft.new_mcp_target,
@@ -1949,9 +1982,9 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
                     Message::Integrations(M::McpAdd),
                 ),
             ),
-            form::field(
+            form::field_info(
                 tr!("Environment"),
-                Some(tr!("Environment variables, or headers for a URL.").into()),
+                tr!("Environment variables, or headers for a URL."),
                 field(
                     "KEY=value; Authorization: Bearer …",
                     &draft.new_mcp_extra,
@@ -2055,9 +2088,9 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
             Message::Integrations(M::AcpAdd),
         ),
     ));
-    add_acp.push(form::field(
+    add_acp.push(form::field_info(
         tr!("Command"),
-        Some(tr!("Starts the agent in ACP mode.").into()),
+        tr!("Starts the agent in ACP mode."),
         field(
             "my-agent --acp",
             &draft.new_acp_command,
@@ -2095,32 +2128,23 @@ fn integrations_section(app: &App) -> Element<'_, Message> {
                 .into(),
         );
     }
-    parts.push(form::group_note(
+    // What each list is for behind its ⓘ; with nothing in it, a row
+    // saying so — not a sentence under the title telling what to do.
+    parts.push(form::group(
         tr!("MCP Servers"),
-        servers
-            .is_empty()
-            .then(|| tr!("No MCP servers. Add one to use its tools in Ask.").to_string()),
+        Some(tr!("Ask can use their tools.").into()),
         None,
-        servers,
+        form::or_none(servers),
     ));
     parts.push(registry);
     parts.push(add_mcp);
-    parts.push(form::group_note(
+    parts.push(form::group(
         tr!("ACP Agents"),
-        agents
-            .is_empty()
-            .then(|| tr!("No agents. An agent can answer in Ask instead of Clew.").to_string()),
+        Some(tr!("An agent can answer in Ask instead of Clew.").into()),
         None,
-        agents,
+        form::or_none(agents),
     ));
     parts.push(form::group(tr!("Add an ACP Agent"), None, None, add_acp));
-    parts.push(
-        form::note(tr!(
-            "More options in {path}",
-            path = crate::llm::config_hint()
-        ))
-        .into(),
-    );
     form::page(parts)
 }
 
@@ -2863,12 +2887,6 @@ pub(crate) fn remote_browser_view(browser: &crate::RemoteBrowser) -> Element<'_,
 pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
     use crate::keymap::Action;
 
-    // A one-line hint, replaced by a warning when a rebind is rejected —
-    // the same line, in the warning's colour.
-    let notice: Element<'_, Message> = match &app.keymap_notice {
-        Some(msg) => form::note(msg.clone()).color(theme::warning()).into(),
-        None => form::note(tr!("Click a shortcut, then press new keys.")).into(),
-    };
     // Some sixty rows: the ones whose name or keys hold what is typed in
     // the search ("fold", "F5"), as every other long list is searched.
     let filter = app.settings.shortcuts_filter.trim().to_lowercase();
@@ -2899,13 +2917,19 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
             continue;
         }
         let binding: Element<'_, Message> = if app.rebinding == Some(action) {
+            // What was wrong with the keys just pressed, said in the row
+            // they were pressed for, where "Press New Keys…" stood: on a
+            // line over the list it was far from the row, and a hint stood
+            // there the rest of the time.
+            let (said, color) = match &app.keymap_notice {
+                Some(notice) => (notice.clone(), theme::warning()),
+                None => (tr!("Press New Keys…").to_string(), theme::accent()),
+            };
+            // As tall as the keys it stands in for (their caps' 20 and
+            // the 2 round them): a point shorter, the rows under it moved up
+            // at the press.
             row![
-                container(
-                    text(tr!("Press New Keys…"))
-                        .size(ts::BODY)
-                        .color(theme::accent()),
-                )
-                .padding([3, 8]),
+                container(text(said).size(ts::BODY).color(color)).padding([3, 8]),
                 button(text(tr!("Cancel")).size(ts::BODY))
                     .style(theme::toolbar_button)
                     .padding([3, 8])
@@ -2915,20 +2939,28 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
                     )),
             ]
             .spacing(4)
+            .height(Length::Fixed(24.0))
             .align_y(iced::Center)
             .into()
         } else {
             // Its keys as caps, as the command bar draws them: here, where
             // shortcuts are learned, they were one pill of words ("Ctrl+L")
             // and its other keys plain text beside it.
-            let pill = button(super::toolbar::row_keycap(app.keymap.chord(action).caps()))
-                .style(theme::secondary_button)
-                .padding([2, 4])
-                .on_press(super::heard::said_to_with(
-                    tr!("Change Shortcut"),
-                    || action.label().to_string(),
-                    Message::Window(WindowMsg::RebindStart(action)),
-                ));
+            // Named where the pointer rests, as every control without
+            // words is: a line over the list said to click one.
+            let pill = super::toolbar::tip_at(
+                button(super::toolbar::row_keycap(app.keymap.chord(action).caps()))
+                    .style(theme::secondary_button)
+                    .padding([2, 4])
+                    .on_press(super::heard::said_to_with(
+                        tr!("Change Shortcut"),
+                        || action.label().to_string(),
+                        Message::Window(WindowMsg::RebindStart(action)),
+                    )),
+                tr!("Change Shortcut"),
+                None,
+                iced::widget::tooltip::Position::Top,
+            );
             // The chord other editors use for it, where it reaches it too:
             // said beside the one a click rebinds.
             let pill: Element<'_, Message> = match app.keymap.alias(action) {
@@ -2940,7 +2972,7 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
                 .spacing(6)
                 .align_y(iced::Center)
                 .into(),
-                None => pill.into(),
+                None => pill,
             };
             if app.keymap.is_overridden(action) {
                 // Back to as shipped, as Appearance's code text size goes
@@ -2995,7 +3027,7 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
         (tr!("Activate the Focused Control"), press_keys),
         (tr!("Code / Sidebar / File Tree / Ask"), "F6   ⇧F6"),
         (
-            tr!("Move up / down in the file tree, open / close a folder"),
+            tr!("Move Up / Down in the File Tree, Open / Close a Folder"),
             "↑ ↓ → ←   j k l h",
         ),
         (tr!("Close the Top Panel / Clear Selection"), "Esc"),
@@ -3011,15 +3043,9 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
         .map(|(label, keys)| slim(label.to_string(), motion_caps(keys)))
         .collect();
 
-    let mut parts = vec![column![field, notice].spacing(10).into()];
+    let mut parts = vec![field];
     if cmds.is_empty() && vim.is_empty() {
-        parts.push(
-            form::note(tr!(
-                "No shortcut matches “{filter}”",
-                filter = app.settings.shortcuts_filter.trim()
-            ))
-            .into(),
-        );
+        parts.push(form::no_matches());
     }
     // A group none of whose rows is wanted goes, title and all.
     if !cmds.is_empty() {
@@ -3033,7 +3059,6 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
             vim,
         ));
     }
-    parts.push(form::note(tr!("Saved to {path}", path = crate::llm::config_hint())).into());
     form::page(parts)
 }
 
@@ -3121,9 +3146,7 @@ fn embed_model_rows(app: &App) -> Vec<Element<'_, Message>> {
     };
     let mut rows = vec![form::item_info(
         MODEL.name,
-        tr!(
-            "Made by Google DeepMind and run by Clew. Nothing leaves this computer, and no key is needed."
-        ),
+        tr!("Runs on this computer. No key needed."),
         None,
         state,
     )];
@@ -3164,28 +3187,26 @@ fn registry_group(draft: &crate::app::integrations::IntegrationsDraft) -> Elemen
     use clew_core::mcp::registry::Install;
     let reg = &draft.registry;
     let searching = reg.searching.is_some();
-    let search = row![
-        super::jump::field_named(
-            form::input(tr!("Search, e.g. github, postgres, browser"), &reg.query)
-                .on_input(|v| Message::Integrations(M::RegistryQuery(v)))
-                .on_submit(Message::Integrations(M::RegistrySearch)),
-            tr!("Search, e.g. github, postgres, browser"),
-        ),
-        form::field_action(
-            if searching {
-                tr!("Searching…")
-            } else {
-                tr!("Search")
-            },
-            (!searching && !reg.query.trim().is_empty())
-                .then_some(Message::Integrations(M::RegistrySearch)),
-        ),
-    ]
-    .spacing(8)
-    .align_y(iced::Center);
+    // Searched as every list is: the magnifier's field, Enter looking. A
+    // "Search" button beside it was a second way to press Enter.
+    let search = super::sidebar::search_box(
+        tr!("Search the MCP Registry"),
+        &reg.query,
+        None,
+        |v| Message::Integrations(M::RegistryQuery(v)),
+        (!searching && !reg.query.trim().is_empty())
+            .then_some(Message::Integrations(M::RegistrySearch)),
+        Message::Integrations(M::RegistryEscaped),
+        None,
+    );
     super::heard::field(&reg.query, |v| Message::Integrations(M::RegistryQuery(v)));
     let mut rows: Vec<Element<'_, Message>> = vec![form::plain(search)];
     match &reg.found {
+        // The registry answering: the app's busy mark where its answer
+        // goes, once the wait has lasted.
+        _ if searching => rows.push(form::plain(
+            container(super::late::working("registry")).center_x(Fill),
+        )),
         None => {}
         Some(Err(why)) => rows.push(form::plain(
             form::note(tr!(
@@ -3194,9 +3215,7 @@ fn registry_group(draft: &crate::app::integrations::IntegrationsDraft) -> Elemen
             ))
             .color(theme::danger()),
         )),
-        Some(Ok(entries)) if entries.is_empty() => {
-            rows.push(form::plain(form::note(tr!("Nothing found"))))
-        }
+        Some(Ok(entries)) if entries.is_empty() => rows.push(form::no_matches_row()),
         Some(Ok(entries)) => {
             for (i, entry) in entries.iter().enumerate() {
                 let how = match &entry.install {
@@ -3215,34 +3234,39 @@ fn registry_group(draft: &crate::app::integrations::IntegrationsDraft) -> Elemen
                 } else {
                     space().into()
                 };
+                let mut said = column![
+                    text(entry.name.clone())
+                        .size(ts::BASE)
+                        .font(crate::fonts::UI_MEDIUM)
+                        .color(theme::fg())
+                        .wrapping(Wrapping::WordOrGlyph),
+                ]
+                .spacing(2)
+                .width(Fill);
+                // One that says nothing of itself has no empty line for it.
+                if !entry.description.trim().is_empty() {
+                    said = said.push(
+                        text(entry.description.clone())
+                            .size(ts::SMALL)
+                            .color(theme::fg())
+                            .wrapping(Wrapping::WordOrGlyph),
+                    );
+                }
+                said = said.push(text(how).size(ts::SMALL).color(theme::dim()));
                 rows.push(form::plain(
-                    row![
-                        column![
-                            text(entry.name.clone())
-                                .size(ts::BASE)
-                                .font(crate::fonts::UI_MEDIUM)
-                                .color(theme::fg())
-                                .wrapping(Wrapping::WordOrGlyph),
-                            text(entry.description.clone())
-                                .size(ts::SMALL)
-                                .color(theme::fg())
-                                .wrapping(Wrapping::WordOrGlyph),
-                            text(how).size(ts::SMALL).color(theme::dim()),
-                        ]
-                        .spacing(2)
-                        .width(Fill),
-                        use_button,
-                    ]
-                    .spacing(10)
-                    .align_y(iced::Center),
+                    row![said, use_button].spacing(10).align_y(iced::Center),
                 ));
             }
-            rows.push(form::plain(form::note(tr!(
-                "The registry lists what publishers say about their servers but doesn't check them. Read the command before you add one."
-            ))));
         }
     }
-    form::group(tr!("Find in the MCP Registry"), None, None, rows)
+    // What to know of the registry behind its ⓘ, not a paragraph under
+    // every search.
+    form::group(
+        tr!("Find in the MCP Registry"),
+        Some(tr!("Nobody checks these listings. Read the command before you add one.").into()),
+        None,
+        rows,
+    )
 }
 
 /// How a registry package is said: its ecosystem's own name.
