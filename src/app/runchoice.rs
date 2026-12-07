@@ -1,9 +1,9 @@
 //! What Run and Debug can run in a project, each a row of the menu they
 //! open ([`App::run_choices`]): the file being read, the configurations of
-//! the project's launch file, the package's programs and scripts — and the
-//! reader's own: what a row is given when it runs (its arguments, the
-//! folder it runs in, its environment), and configurations added beside a
-//! row to run it another way.
+//! the project's launch file, the package's programs and scripts, the
+//! test the caret is in — and the reader's own: what a row is given when
+//! it runs (its arguments, the folder it runs in, its environment), and
+//! configurations added beside a program's row to run it another way.
 //!
 //! What the reader sets is the reader's, not the repository's: it is kept
 //! with the project's other derived files in clew's own data directory
@@ -37,14 +37,56 @@ pub enum RunTarget {
     /// A script of a package (`npm run dev`): the package's folder in the
     /// project, nothing for its root.
     Script { dir: String, script: String },
+    /// One of the tests of the file being read, as its margin ▶ runs it
+    /// alone: the test the caret is in, one case of it, a group's (a
+    /// class's, a module's), or a doc comment's example. By its file's
+    /// path in the project, what it is named through (the modules or
+    /// classes around it), and what its run is called — and the 1-based
+    /// line it was found on, which is not kept: what the reader sets for a
+    /// test is the test's by its name, wherever its lines move to
+    /// ([`RunTarget::kept_as`]).
+    Test {
+        rel: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        within: Vec<String>,
+        name: String,
+        #[serde(default, skip_serializing)]
+        line: usize,
+    },
 }
 
 impl RunTarget {
-    /// Whether the reader sets what it is given here: a file's program and
-    /// a Cargo one. A launch file's configuration is set in its file, and
-    /// a package's script in its `package.json`.
-    pub(crate) fn takes_settings(&self) -> bool {
+    /// Whether configurations are added beside its row: a program's. A
+    /// test's row is there while the caret is in the test, and has its own
+    /// settings alone.
+    pub(crate) fn takes_configurations(&self) -> bool {
         matches!(self, RunTarget::File { .. } | RunTarget::Cargo { .. })
+    }
+
+    /// Whether a test's folder is the reader's to set: it runs where its
+    /// tool runs it (its package's folder, its project's), so only a
+    /// program's is.
+    pub(crate) fn takes_folder(&self) -> bool {
+        self.takes_configurations()
+    }
+
+    /// Whether `kept`, a target something is kept for, is this one: a
+    /// test by its file and its name, whatever line it is on by now.
+    pub(crate) fn kept_as(&self, kept: &RunTarget) -> bool {
+        match (self, kept) {
+            (
+                RunTarget::Test {
+                    rel, within, name, ..
+                },
+                RunTarget::Test {
+                    rel: kept_rel,
+                    within: kept_within,
+                    name: kept_name,
+                    ..
+                },
+            ) => rel == kept_rel && within == kept_within && name == kept_name,
+            _ => self == kept,
+        }
     }
 }
 
@@ -206,8 +248,12 @@ pub(crate) fn load(dir: &Path) -> std::io::Result<Vec<Kept>> {
         .kept
         .into_iter()
         .filter(|k| match &k.target {
-            RunTarget::File { rel } => clew_core::statefile::safe_rel(rel),
+            RunTarget::File { rel } | RunTarget::Test { rel, .. } => {
+                clew_core::statefile::safe_rel(rel)
+            }
             RunTarget::Cargo { manifest, .. } => clew_core::statefile::safe_rel(manifest),
+            // Nothing is kept for these: one written into the file is
+            // not read out of it.
             RunTarget::Launch { .. } | RunTarget::Script { .. } => false,
         })
         .collect())
@@ -388,20 +434,26 @@ impl App {
     }
 
     /// What is kept for `target`: its own row's (`config` none), or the
-    /// configuration's.
+    /// configuration's. No folder for a test, whatever the file says: it
+    /// runs where its tool runs it.
     pub(crate) fn given_for(&self, target: &RunTarget, config: Option<u64>) -> Given {
         if !self.runs_take_settings() {
             return Given::default();
         }
-        self.proj
+        let mut given = self
+            .proj
             .run_kept
             .iter()
             .find(|k| match config {
                 Some(id) => k.id == id,
-                None => k.name.is_none() && k.target == *target,
+                None => k.name.is_none() && target.kept_as(&k.target),
             })
             .map(|k| k.given.clone())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if !target.takes_folder() {
+            given.cwd.clear();
+        }
+        given
     }
 
     /// Read again what is kept for the project just opened.
@@ -455,7 +507,7 @@ impl App {
                 name,
                 ..
             } => tr!("{name} example", name = name),
-            RunTarget::Launch { name, .. } => name.clone(),
+            RunTarget::Launch { name, .. } | RunTarget::Test { name, .. } => name.clone(),
             RunTarget::Script { dir, script } => {
                 let pm = self
                     .proj
@@ -520,6 +572,56 @@ impl App {
         }
     }
 
+    /// The test the caret is in, as a row, and whether a debugger runs
+    /// it ([`Self::test_target_at`]).
+    pub(crate) fn caret_test(&self) -> Option<(RunTarget, bool)> {
+        let line = self.active_viewer()?.caret?.0 + 1;
+        self.test_target_at(line)
+    }
+
+    /// The test 1-based `line` of the file being read is in, as a row, and
+    /// whether a debugger runs it: what Run Test runs from there
+    /// ([`App::test_at`]) — a test, one case of it, a class's or a
+    /// module's tests, a doc comment's example — called as its run is.
+    /// `None` on a line in no test, and in a test that has no ▶ in the
+    /// margin: a Rust file in no Cargo package. The tests of the whole
+    /// file are the file's own row's, not this one.
+    pub(crate) fn test_target_at(&self, line: usize) -> Option<(RunTarget, bool)> {
+        let viewer = self.active_viewer()?;
+        if viewer.lang_key == Some("rust") && !viewer.in_cargo_package() {
+            return None;
+        }
+        let found = viewer.runnables();
+        let test = clew_core::runnables::runnable_at(&found, line)?;
+        if test.name.is_empty() {
+            return None;
+        }
+        let (name, debugs) = match self.test_at(self.proj.active, line)? {
+            crate::TestAt::One => (test.name.clone(), true),
+            crate::TestAt::Case(name) | crate::TestAt::Group(name) => (name, true),
+            // rustdoc builds and runs an example itself.
+            crate::TestAt::Doctest(name) => (name, false),
+        };
+        Some((
+            RunTarget::Test {
+                rel: self.project_rel(&viewer.abs)?,
+                within: test.scopes.clone(),
+                name,
+                line,
+            },
+            debugs,
+        ))
+    }
+
+    /// The one row of `rows`, where it is the caret's test: with no
+    /// program to run, the test being read is what there is to run.
+    fn only_test(rows: &[Choice]) -> Option<RunTarget> {
+        match rows {
+            [only] if matches!(only.target, RunTarget::Test { .. }) => Some(only.target.clone()),
+            _ => None,
+        }
+    }
+
     /// The configurations of the project's launch file that launch a
     /// program, by name, and which of them Run runs with nothing chosen.
     /// None for a project with no launch file — or on another computer,
@@ -533,11 +635,14 @@ impl App {
         crate::app::tasks::launch_names(root, reading.as_deref())
     }
 
-    /// The menu's rows, the one Run runs with nothing chosen first: the
-    /// launch file's configurations, the file being read, the package's
-    /// other programs, the reader's configurations of files not being
-    /// read, then the package's scripts — each configuration under the row
-    /// of what it runs.
+    /// The menu's rows: the test the caret is in, where it is in one —
+    /// the menu listed the file and the package's programs, and the test
+    /// being read was run from its margin or the code's own menu alone —
+    /// then the one Run runs with nothing chosen: the launch file's
+    /// configurations, the file being read, the package's other programs,
+    /// the reader's configurations of files not being read, then the
+    /// package's scripts — each configuration under the row of what it
+    /// runs.
     pub(crate) fn run_choices(&self) -> Vec<Choice> {
         let Some(project) = self.proj.project.as_ref() else {
             return Vec::new();
@@ -591,7 +696,18 @@ impl App {
                 });
             }
         };
-        if let Some((names, chosen)) = self.launch_rows() {
+        let launch = self.launch_rows().filter(|(names, _)| !names.is_empty());
+        // With the file's own row, where no launch file's configurations
+        // stand between them; a group of its own over those.
+        if let Some((target, debugs)) = self.caret_test() {
+            let group = match launch.is_some() {
+                true => u8::MAX,
+                false => 0,
+            };
+            push(&mut rows, target, group, debugs);
+        }
+        let before = rows.len();
+        if let Some((names, chosen)) = launch {
             let mut order: Vec<usize> = (0..names.len()).collect();
             if chosen < order.len() {
                 order.remove(chosen);
@@ -602,7 +718,7 @@ impl App {
                 push(&mut rows, RunTarget::Launch { index, name }, 0, true);
             }
         }
-        let reading_group = u8::from(!rows.is_empty());
+        let reading_group = u8::from(rows.len() > before);
         if let Some(target) = self.reading_target() {
             // Lean has no debugger. A program out of its debugger's reach
             // is still Debug's to run, saying so.
@@ -711,6 +827,11 @@ impl App {
     /// being read — given what the reader set for it.
     pub(crate) fn run_default(&mut self, no_debug: bool) -> Task<Message> {
         self.proj.run_chooser = None;
+        // No program here, and the caret in a test: that test. Run said
+        // there was nothing to run, and to right-click the test for it.
+        if let Some(test) = Self::only_test(&self.run_choices()) {
+            return self.run_choice(test, None, no_debug);
+        }
         // A project on another computer runs what its host names: nothing
         // of it is named or set here.
         if self.runs_take_settings() {
@@ -794,6 +915,21 @@ impl App {
                 };
                 self.debug.asking = Some(asked);
                 self.start_session(no_debug, Some(RunPlan::Cargo { target, test: None }))
+            }
+            // The file being read's, where the caret was as the menu
+            // opened: run as its margin ▶ runs it, given what the reader
+            // set for it.
+            RunTarget::Test { rel, line, .. } => {
+                let reading = self
+                    .active_viewer()
+                    .is_some_and(|v| v.abs == root.join(&rel));
+                match reading {
+                    true => {
+                        self.debug.asking = Some(asked);
+                        self.run_test_at(Some(line), no_debug)
+                    }
+                    false => Task::none(),
+                }
             }
             RunTarget::File { rel } => {
                 let abs = root.join(&rel);
@@ -902,9 +1038,10 @@ impl App {
         })
     }
 
-    /// Open the settings sheet for a row: what its target is given, or the
-    /// configuration beside it. A launch file's configuration is set in
-    /// its file, and a package's script in its `package.json`: shown. The
+    /// Open the settings sheet for a row: what its target is given — a
+    /// file's program, a Cargo one, a test — or the configuration beside
+    /// it. A launch file's configuration is set in its file, and a
+    /// package's script in its `package.json`: shown. The
     /// menu the gear was in is put away, and stays away as the sheet
     /// closes: what was asked of it was these settings, not a run.
     pub(crate) fn on_run_configure(
@@ -928,7 +1065,7 @@ impl App {
                 };
                 self.open_file(manifest, None, true)
             }
-            RunTarget::File { .. } | RunTarget::Cargo { .. } => {
+            RunTarget::File { .. } | RunTarget::Cargo { .. } | RunTarget::Test { .. } => {
                 if !self.runs_take_settings() {
                     return Task::none();
                 }
@@ -969,10 +1106,11 @@ impl App {
     }
 
     /// The row the menu's + adds a configuration beside: the first whose
-    /// target takes settings, its own row.
+    /// target takes one, its own row — the file's, not the caret's test's
+    /// above it.
     pub(crate) fn new_config_row<'a>(&self, rows: &'a [Choice]) -> Option<&'a Choice> {
         rows.iter()
-            .find(|r| r.config.is_none() && r.target.takes_settings())
+            .find(|r| r.config.is_none() && r.target.takes_configurations())
             .filter(|_| self.runs_take_settings())
     }
 
@@ -991,7 +1129,9 @@ impl App {
         let target = asked.target.clone()?;
         let shown = match &target {
             RunTarget::Launch { .. } | RunTarget::Script { .. } => true,
-            RunTarget::File { .. } | RunTarget::Cargo { .. } => self.runs_take_settings(),
+            RunTarget::File { .. } | RunTarget::Cargo { .. } | RunTarget::Test { .. } => {
+                self.runs_take_settings()
+            }
         };
         // A configuration removed since is no row any more.
         let config = asked
@@ -1009,7 +1149,10 @@ impl App {
         };
         let given = Given {
             args: edit.given.args.trim().to_string(),
-            cwd: edit.given.cwd.trim().to_string(),
+            cwd: match edit.target.takes_folder() {
+                true => edit.given.cwd.trim().to_string(),
+                false => String::new(),
+            },
             env: edit.given.env.trim().to_string(),
         };
         let name = edit.name.trim().to_string();
@@ -1018,7 +1161,7 @@ impl App {
             EditOf::Own => self.keep_runs(|kept| {
                 let at = kept
                     .iter()
-                    .position(|k| k.name.is_none() && k.target == target);
+                    .position(|k| k.name.is_none() && target.kept_as(&k.target));
                 match (at, given.is_empty()) {
                     (Some(at), true) => {
                         kept.remove(at);

@@ -1929,6 +1929,161 @@ pub fn debug_test(
     }
 }
 
+/// `go test`'s flags of its own that the test binary takes under
+/// `-test.` (`go help testflag`).
+const GO_TEST_FLAGS: &[&str] = &[
+    "bench",
+    "benchmem",
+    "benchtime",
+    "blockprofile",
+    "blockprofilerate",
+    "count",
+    "coverprofile",
+    "cpu",
+    "cpuprofile",
+    "failfast",
+    "fullpath",
+    "fuzz",
+    "fuzzminimizetime",
+    "fuzztime",
+    "list",
+    "memprofile",
+    "memprofilerate",
+    "mutexprofile",
+    "mutexprofilefraction",
+    "outputdir",
+    "parallel",
+    "run",
+    "short",
+    "shuffle",
+    "skip",
+    "timeout",
+    "trace",
+    "v",
+];
+
+/// The build's flags that stand alone (`go help build`).
+const GO_BUILD_SWITCHES: &[&str] = &[
+    "a",
+    "asan",
+    "cover",
+    "linkshared",
+    "modcacherw",
+    "msan",
+    "n",
+    "race",
+    "trimpath",
+    "work",
+    "x",
+];
+
+/// The build's flags that take a value, in the same word (`-tags=e2e`) or
+/// the next.
+const GO_BUILD_VALUES: &[&str] = &[
+    "C",
+    "asmflags",
+    "buildmode",
+    "buildvcs",
+    "compiler",
+    "covermode",
+    "coverpkg",
+    "gccgoflags",
+    "gcflags",
+    "installsuffix",
+    "ldflags",
+    "mod",
+    "modfile",
+    "overlay",
+    "p",
+    "pgo",
+    "pkgdir",
+    "tags",
+    "toolexec",
+];
+
+/// What the reader gives `go test`, as Delve's test mode takes it: the
+/// test binary's words — a flag of `go test`'s own in the binary's form
+/// (`-v` as `-test.v`), what follows `-args` as it is, and whatever `go
+/// test` does not know, which it hands the binary too — and the build's
+/// flags (`-race`, `-tags e2e`), which Delve builds the tests with.
+fn go_test_given(given: &[String]) -> (Vec<String>, Vec<String>) {
+    let (mut args, mut build) = (Vec::new(), Vec::new());
+    let mut words = given.iter();
+    while let Some(word) = words.next() {
+        if matches!(word.as_str(), "-args" | "--args") {
+            args.extend(words.by_ref().cloned());
+            break;
+        }
+        let Some(flag) = word.strip_prefix("--").or_else(|| word.strip_prefix('-')) else {
+            args.push(word.clone());
+            continue;
+        };
+        let (name, valued) = match flag.split_once('=') {
+            Some((name, _)) => (name, true),
+            None => (flag, false),
+        };
+        if GO_TEST_FLAGS.contains(&name) {
+            args.push(format!("-test.{flag}"));
+        } else if GO_BUILD_SWITCHES.contains(&name) {
+            build.push(word.clone());
+        } else if GO_BUILD_VALUES.contains(&name) {
+            build.push(word.clone());
+            if !valued {
+                build.extend(words.next().cloned());
+            }
+        } else {
+            args.push(word.clone());
+        }
+    }
+    (args, build)
+}
+
+/// `debug`, a test's ([`debug_test`]), given the arguments the reader set
+/// for the test — where its debugger runs the command Run Test runs, they
+/// follow that command's own, as they do there: Ruby's under rdbg, `dotnet
+/// test`, a JVM build's; Go's in Delve's words ([`go_test_given`]). A
+/// debugger that starts the test another way (Dart's and Flutter's test
+/// adapters, Elixir's and Erlang's calls, a CTest or Zig test's own
+/// program, GHCi) has no such command to add them to: nothing is added.
+pub fn test_given(debug: &mut DebugTest, given: &[String]) {
+    if given.is_empty() {
+        return;
+    }
+    let delve_tests = debug.launch.get("mode").and_then(|m| m.as_str()) == Some("test");
+    match debug.adapter {
+        "go" if delve_tests => {
+            let (args, build) = go_test_given(given);
+            debug.args.extend(args);
+            if !build.is_empty() {
+                // One line, as Delve reads it: a word with a blank in it
+                // in single quotes.
+                let line: Vec<String> = build
+                    .iter()
+                    .map(|w| match w.contains(char::is_whitespace) {
+                        true => format!("'{w}'"),
+                        false => w.clone(),
+                    })
+                    .collect();
+                debug
+                    .launch
+                    .insert("buildFlags".into(), line.join(" ").into());
+            }
+        }
+        "ruby" => debug.args.extend(given.iter().cloned()),
+        "csharp" | "java" => {
+            debug.args.extend(given.iter().cloned());
+            if let Some(command) = debug
+                .launch
+                .get_mut("command")
+                .and_then(|c| c.as_array_mut())
+            {
+                command.extend(given.iter().cloned().map(serde_json::Value::from));
+            }
+        }
+        _ => {}
+    }
+}
+
 /// EUnit's `test` held as long as it is read: EUnit cancels a test after
 /// five seconds, and a test paused at a breakpoint was cancelled under the
 /// person reading its frame ("*timed out*"). A day, as EUnit takes no
@@ -3703,6 +3858,34 @@ mod tests {
         assert_eq!(d.cwd, root.join("svc/cart"));
         assert_eq!(d.args, ["-test.v", "-test.run", "^TestAdd$"]);
         assert_eq!(d.launch["mode"], "test");
+        // Given the reader's arguments: `go test`'s own in the test
+        // binary's words, the build's to Delve's build, what follows
+        // `-args` and what `go test` does not know as they are.
+        let mut given = d.clone();
+        let words = |line: &str| -> Vec<String> { line.split(' ').map(str::to_string).collect() };
+        test_given(
+            &mut given,
+            &words("-count=1 -race -tags e2e -timeout 30s --short -mine -args -v x"),
+        );
+        assert_eq!(
+            given.args,
+            [
+                "-test.v",
+                "-test.run",
+                "^TestAdd$",
+                "-test.count=1",
+                "-test.timeout",
+                "30s",
+                "-test.short",
+                "-mine",
+                "-v",
+                "x"
+            ]
+        );
+        assert_eq!(given.launch["buildFlags"], "-race -tags e2e");
+        let mut none = d.clone();
+        test_given(&mut none, &[]);
+        assert_eq!(none, d, "given nothing, nothing is changed");
         let d = debug("go", &go, 6);
         assert_eq!(
             d.args,
@@ -3724,6 +3907,13 @@ mod tests {
         assert_eq!((d.adapter, &d.start), ("ruby", &DebugStart::RubyCommand));
         assert_eq!(d.program, bin.join("bundle"));
         assert_eq!(d.args, ["exec", "rspec", "spec/cart_spec.rb:2"]);
+        // Ruby's command runs under rdbg as it is: the reader's after it.
+        let mut given = d.clone();
+        test_given(&mut given, &["--format".to_string(), "doc".to_string()]);
+        assert_eq!(
+            given.args,
+            ["exec", "rspec", "spec/cart_spec.rb:2", "--format", "doc"]
+        );
 
         write(
             "fl/pubspec.yaml",
@@ -3736,6 +3926,10 @@ mod tests {
         let d = debug("dart", &dart, 2);
         assert_eq!(d.program, dart);
         assert_eq!(d.args, ["--plain-name", "adds"]);
+        // Its test adapter starts the test its own way: nothing added.
+        let mut given = d.clone();
+        test_given(&mut given, &["--reporter".to_string()]);
+        assert_eq!(given, d);
         assert_eq!(
             d.start,
             DebugStart::DartTests {

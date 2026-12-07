@@ -54,11 +54,13 @@ impl Given<'_> {
     }
 }
 
-/// [`run`], the program it runs given what the reader set for it
-/// ([`Given`]): a JavaScript or TypeScript program's, and one of any
-/// language its project runs ([`crate::langtests::main_command_given`]). A
-/// test, a script of a package and a Lean or Rust task run as their
-/// project runs them, with nothing added.
+/// [`run`], what it runs given what the reader set for it ([`Given`]): a
+/// JavaScript or TypeScript program's, one of any language its project
+/// runs ([`crate::langtests::main_command_given`]) — and a test's, its
+/// arguments after its command's own (`vitest run cart.test.ts -t adds`,
+/// then the reader's) and its variables; a test runs in the folder its
+/// tool runs it in, whatever folder is given. A script of a package and a
+/// Lean or Rust task run as their project runs them, with nothing added.
 pub fn run_given(
     root: &Path,
     task: &ProjectTask,
@@ -136,9 +138,10 @@ fn run_task(
             let lang = crate::highlight::detect(&file)
                 .filter(|l| matches!(*l, "javascript" | "typescript" | "tsx"))
                 .ok_or_else(|| format!("{rel} is not JavaScript or TypeScript"))?;
-            let (command, _) =
+            let (mut command, _) =
                 crate::jsrun::test_command(&root, &file, lang, &source, *line, search)?;
-            crate::jsrun::run(&command, said, cancel)
+            command.args.extend(given.args.iter().cloned());
+            crate::jsrun::run(&given.env_onto(command), said, cancel)
         }
         ProjectTask::JsMain { .. } => {
             let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
@@ -157,9 +160,10 @@ fn run_task(
             let test = crate::runnables::runnable_at(&found, *line)
                 .filter(|r| r.kind != crate::runnables::RunnableKind::Main)
                 .ok_or_else(|| format!("{rel} has no tests to run"))?;
-            let command =
+            let mut command =
                 crate::langtests::test_command(&root, &file, lang, &source, test, search)?;
-            crate::jsrun::run(&command, said, cancel)
+            command.args.extend(given.args.iter().cloned());
+            crate::jsrun::run(&given.env_onto(command), said, cancel)
         }
         ProjectTask::Main { .. } => {
             let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());

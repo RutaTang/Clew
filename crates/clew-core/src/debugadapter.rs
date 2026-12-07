@@ -720,13 +720,58 @@ fn python_for(
 /// `lldb-dap-18` a Linux distribution installs beside other LLVMs, newest
 /// first; and `lldb-vscode`, its name before LLVM 18.
 /// The debugger of this computer's own programs (lldb-dap), where one is
-/// installed: on the PATH under one of its names, or Xcode's. Blocking: it
-/// may run `xcrun`.
+/// installed: on the PATH under one of its names, or Apple's. Blocking: it
+/// may run `xcrun`, and each of Apple's `lldb` for its version.
 fn native_debugger() -> Option<PathBuf> {
+    debugger_on_path().or_else(|| newest_debugger(apples_debuggers(), apple_lldb_beside))
+}
+
+fn debugger_on_path() -> Option<PathBuf> {
     lldb_dap_names()
         .iter()
         .find_map(|name| store::find_on_path_unresolved(name))
-        .or_else(|| xcrun_find("lldb-dap"))
+}
+
+/// Where the Command Line Tools keep their lldb-dap, whichever developer
+/// directory `xcode-select` has made the active one.
+const COMMAND_LINE_TOOLS_LLDB_DAP: &str = "/Library/Developer/CommandLineTools/usr/bin/lldb-dap";
+
+/// Apple's lldb-dap, each one installed: the active developer directory's
+/// (`xcrun`'s answer) first, then the Command Line Tools' where that is
+/// another. A Mac has both once Xcode.app is installed, and the two are
+/// updated apart: macOS's Software Update brings the Command Line Tools
+/// along with the system, Xcode.app waits for the App Store. An
+/// environment that names its developer directory (`DEVELOPER_DIR`) has
+/// chosen: that one's alone is taken, as Apple's own tools take it.
+fn apples_debuggers() -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = xcrun_find("lldb-dap").into_iter().collect();
+    let chosen = std::env::var_os("DEVELOPER_DIR").is_some_and(|dir| !dir.is_empty());
+    let tools = PathBuf::from(COMMAND_LINE_TOOLS_LLDB_DAP);
+    if cfg!(target_os = "macos") && !chosen && tools.is_file() && !found.contains(&tools) {
+        found.push(tools);
+    }
+    found
+}
+
+/// Of the debuggers `found`, the one with the newest lldb (`version`, as
+/// [`apple_lldb_beside`] tells it), the earlier of two as new. Asking
+/// `xcrun` alone gave Xcode 16.2's on a Mac updated to macOS 27, where it
+/// crashed before any program started — "Debug did not start" — with the
+/// Command Line Tools' lldb of that system's own release, which debugs
+/// there, installed beside it and never tried. One found alone is taken
+/// unasked.
+fn newest_debugger(found: Vec<PathBuf>, version: impl Fn(&Path) -> Option<u32>) -> Option<PathBuf> {
+    if found.len() < 2 {
+        return found.into_iter().next();
+    }
+    let mut newest: Option<(u32, PathBuf)> = None;
+    for debugger in found {
+        let its = version(&debugger).unwrap_or(0);
+        if newest.as_ref().is_none_or(|(best, _)| its > *best) {
+            newest = Some((its, debugger));
+        }
+    }
+    newest.map(|(_, debugger)| debugger)
 }
 
 /// Whether a plain Run of `program`, built for this computer, has no
@@ -736,7 +781,7 @@ fn native_debugger() -> Option<PathBuf> {
 /// debug. Not a Zig source, which is no program until the debugger's
 /// set-up has built it. Blocking, as [`resolve`] is.
 pub fn runs_with_no_debugger(program: &str) -> bool {
-    !is_zig_source(program) && native_debugger().is_none()
+    !is_zig_source(program) && debugger_on_path().is_none() && apples_debuggers().is_empty()
 }
 
 fn lldb_dap_names() -> Vec<String> {
@@ -4899,6 +4944,85 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("Erlang/OTP"), "{err}");
+    }
+
+    /// Of Apple's debuggers the one with the newest lldb is run: Xcode.app's
+    /// is the active developer directory's, and stays an old release while
+    /// macOS updates the Command Line Tools' along with itself.
+    #[test]
+    fn the_newest_of_apples_debuggers_is_the_one_run() {
+        let xcode = PathBuf::from("/Applications/Xcode.app/Contents/Developer/usr/bin/lldb-dap");
+        let tools = PathBuf::from(COMMAND_LINE_TOOLS_LLDB_DAP);
+        let versions = |of_xcode: Option<u32>, of_tools: Option<u32>| {
+            let xcode = xcode.clone();
+            move |debugger: &Path| match debugger == xcode {
+                true => of_xcode,
+                false => of_tools,
+            }
+        };
+        let both = || vec![xcode.clone(), tools.clone()];
+        // Xcode 16.2 beside the Command Line Tools of macOS 27.2.
+        assert_eq!(
+            newest_debugger(both(), versions(Some(1600), Some(2103))),
+            Some(tools.clone())
+        );
+        // The active one where it is the newer, or as new.
+        assert_eq!(
+            newest_debugger(both(), versions(Some(2103), Some(1703))),
+            Some(xcode.clone())
+        );
+        assert_eq!(
+            newest_debugger(both(), versions(Some(2103), Some(2103))),
+            Some(xcode.clone())
+        );
+        // One whose lldb says no version is older than one that does.
+        assert_eq!(
+            newest_debugger(both(), versions(None, Some(1703))),
+            Some(tools.clone())
+        );
+        assert_eq!(
+            newest_debugger(both(), versions(None, None)),
+            Some(xcode.clone())
+        );
+        // One alone is not asked its version.
+        let unasked = |_: &Path| -> Option<u32> { panic!("asked the only debugger its version") };
+        assert_eq!(
+            newest_debugger(vec![tools.clone()], unasked),
+            Some(tools.clone())
+        );
+        assert_eq!(newest_debugger(Vec::new(), |_: &Path| None), None);
+    }
+
+    /// A developer directory named by the environment is the only one
+    /// asked for a debugger: one with none in it leaves none, whatever the
+    /// Command Line Tools have.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_named_developer_directory_is_the_only_one_asked() {
+        let dir = TempDir::new("debug-developer-dir");
+        let _env = EnvVars::new().set("DEVELOPER_DIR", dir.path().as_os_str());
+        assert_eq!(apples_debuggers(), Vec::<PathBuf>::new());
+    }
+
+    /// On a Mac with Apple's debuggers, the one a native program is debugged
+    /// by is none older than the Command Line Tools'.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn live_the_debugger_run_is_no_older_than_the_command_line_tools() {
+        let found = apples_debuggers();
+        if found.is_empty() {
+            return;
+        }
+        let run = newest_debugger(found.clone(), apple_lldb_beside).expect("one of those found");
+        let its = apple_lldb_beside(&run).unwrap_or(0);
+        for debugger in &found {
+            assert!(
+                its >= apple_lldb_beside(debugger).unwrap_or(0),
+                "{} is run, {} is newer",
+                run.display(),
+                debugger.display()
+            );
+        }
     }
 
     /// LLVM's adapter is found by its plain name, a distribution's versioned

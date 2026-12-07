@@ -221,6 +221,35 @@ impl std::fmt::Display for Failure {
     }
 }
 
+/// An engine, made with every signal held back on this thread while it is
+/// made. The first engine of a process starts wasmtime's own thread, the
+/// one that hears a trap in a plugin's code, and on macOS that thread ends
+/// the whole process ("mach_msg failed", then an abort) the moment a
+/// signal's handler runs on it and interrupts its wait. A thread begins
+/// with the mask of the thread that started it: started under this one, it
+/// is never the thread a signal (a child process that ended, say) is given
+/// to.
+fn engine_unsignalled(config: &Config) -> wasmtime::Result<Engine> {
+    #[cfg(unix)]
+    {
+        // SAFETY: the two sets are plain memory the calls fill, and the
+        // mask put back is the one this same thread had.
+        unsafe {
+            let mut all: libc::sigset_t = std::mem::zeroed();
+            let mut before: libc::sigset_t = std::mem::zeroed();
+            libc::sigfillset(&mut all);
+            let held = libc::pthread_sigmask(libc::SIG_SETMASK, &all, &mut before) == 0;
+            let engine = Engine::new(config);
+            if held {
+                libc::pthread_sigmask(libc::SIG_SETMASK, &before, std::ptr::null_mut());
+            }
+            engine
+        }
+    }
+    #[cfg(not(unix))]
+    Engine::new(config)
+}
+
 /// The plugin runtime: one per Clew window, made when it first runs a
 /// plugin.
 pub struct Runtime {
@@ -237,7 +266,7 @@ impl Runtime {
         config.epoch_interruption(true);
         config.max_wasm_stack(1024 * 1024);
         config.parallel_compilation(true);
-        let engine = Engine::new(&config).map_err(|e| format!("the plugin engine: {e}"))?;
+        let engine = engine_unsignalled(&config).map_err(|e| format!("the plugin engine: {e}"))?;
         // Without its clock no deadline would ever come, and a plugin that
         // never ends would run on: no runtime then, and why.
         start_ticker(&engine)

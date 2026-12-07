@@ -1937,7 +1937,9 @@ pub(crate) fn run_settings_name(target: &crate::app::runchoice::RunTarget) -> &'
     match target {
         RunTarget::Launch { .. } => tr!("Open launch.json"),
         RunTarget::Script { .. } => tr!("Open package.json"),
-        RunTarget::File { .. } | RunTarget::Cargo { .. } => tr!("Edit configuration"),
+        RunTarget::File { .. } | RunTarget::Cargo { .. } | RunTarget::Test { .. } => {
+            tr!("Edit configuration")
+        }
     }
 }
 
@@ -1949,16 +1951,34 @@ fn run_chooser_keys(app: &App, debug: bool) -> String {
     })
 }
 
+/// The keys that run row `i` of the menu, where keys do: the test the
+/// caret is in by Run Test's — Debug Test's, in Debug's menu — and the
+/// first row after it by the menu's own, as the one Run runs with nothing
+/// chosen.
+fn run_chooser_row_keys(
+    app: &App,
+    chooser: &crate::app::runchoice::RunChooser,
+    i: usize,
+) -> Option<String> {
+    use crate::app::runchoice::RunTarget;
+    let test = |r: &crate::app::runchoice::Choice| matches!(r.target, RunTarget::Test { .. });
+    if test(chooser.rows.get(i)?) {
+        return Some(app.keymap.shown(match chooser.debug {
+            true => Action::DebugTest,
+            false => Action::RunTest,
+        }));
+    }
+    (chooser.rows.iter().position(|r| !test(r)) == Some(i))
+        .then(|| run_chooser_keys(app, chooser.debug))
+}
+
 /// What a row of the menu takes beside its label and what it is given: its
-/// padding, its settings, the gaps between its parts, and — its first row
-/// — the keys that run it.
-fn run_chooser_row_chrome(app: &App, debug: bool, first: bool) -> f32 {
-    let keys = match first {
-        true => {
-            super::sheet::text_width(&run_chooser_keys(app, debug), ts::SMALL, crate::fonts::UI)
-                + 10.0
-        }
-        false => 0.0,
+/// padding, its settings, the gaps between its parts, and the keys that
+/// run it, where keys do.
+fn run_chooser_row_chrome(keys: Option<&str>) -> f32 {
+    let keys = match keys {
+        Some(keys) => super::sheet::text_width(keys, ts::SMALL, crate::fonts::UI) + 10.0,
+        None => 0.0,
     };
     RUN_CHOOSER_ROW_PAD.left + RUN_CHOOSER_ROW_PAD.right + MENU_CONTROL + 2.0 * 10.0 + keys
 }
@@ -1966,7 +1986,10 @@ fn run_chooser_row_chrome(app: &App, debug: bool, first: bool) -> f32 {
 /// Width of the menu of what there is to run: as designed, or wider for a
 /// row's name and what it is given, up to [`RUN_CHOOSER_MAX_W`].
 fn run_chooser_w(app: &App, chooser: &crate::app::runchoice::RunChooser) -> f32 {
-    let width = |words: &str, size: f32, font| super::sheet::text_width(words, size, font);
+    // As what cuts a row's words measures them, to the whole pixel above:
+    // measured finer, the widest row's own words were a hair too wide for
+    // the menu made to fit them, and lost their last letters.
+    let width = |words: &str, size: f32, font| super::steady::width_of(words, size, font);
     let widest = chooser
         .rows
         .iter()
@@ -1978,7 +2001,7 @@ fn run_chooser_w(app: &App, chooser: &crate::app::runchoice::RunChooser) -> f32 
             };
             width(&r.label, ts::BASE, crate::fonts::UI)
                 + given
-                + run_chooser_row_chrome(app, chooser.debug, i == 0)
+                + run_chooser_row_chrome(run_chooser_row_keys(app, chooser, i).as_deref())
                 + 2.0 * MENU_PAD
         })
         .fold(0.0, f32::max);
@@ -1990,10 +2013,11 @@ fn run_chooser_w(app: &App, chooser: &crate::app::runchoice::RunChooser) -> f32 
 
 /// The menu of what there is to run, opened by Run — or Debug — where
 /// there is more than one thing: each row what it runs and what the reader
-/// gives it, the first the one the shortcut runs, with its keys; at each
-/// row's end its settings, and beside the heading a + adding a
-/// configuration. A row Debug cannot debug stays in its menu, off, with
-/// why. Opens to the left of its button, as the strip's other menus do.
+/// gives it — first the test the caret is in, with the keys that run a
+/// test, then the one the shortcut runs, with its keys; at each row's end
+/// its settings, and beside the heading a + adding a configuration. A row
+/// Debug cannot debug stays in its menu, off, with why. Opens to the left
+/// of its button, as the strip's other menus do.
 pub(crate) fn run_chooser<'a>(
     app: &'a App,
     chooser: &'a crate::app::runchoice::RunChooser,
@@ -2037,17 +2061,14 @@ pub(crate) fn run_chooser<'a>(
         let able = !debug || r.debugs;
         // Its name whole where there is room for it, then what it is
         // given in what is left: each cut short at its end past that.
-        let room = w - 2.0 * MENU_PAD - run_chooser_row_chrome(app, debug, i == 0);
+        let row_keys = run_chooser_row_keys(app, chooser, i);
+        let room = w - 2.0 * MENU_PAD - run_chooser_row_chrome(row_keys.as_deref());
         let label = super::steady::elide_end(&r.label, ts::BASE, crate::fonts::UI, room);
         let left = room - super::sheet::text_width(&label, ts::BASE, crate::fonts::UI) - 10.0;
         // A command line's words, in the code's face.
         let given = (!r.detail.is_empty() && left > 24.0)
             .then(|| super::steady::elide_end(&r.detail, ts::SMALL, crate::fonts::CODE, left));
-        let keys = (i == 0).then(|| {
-            text(run_chooser_keys(app, debug))
-                .size(ts::SMALL)
-                .color(theme::dim())
-        });
+        let keys = row_keys.map(|keys| text(keys).size(ts::SMALL).color(theme::dim()));
         let settings = menu_control(
             Glyph::Settings,
             run_settings_name(&r.target),

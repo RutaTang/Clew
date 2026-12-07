@@ -30548,3 +30548,239 @@ fn probe_the_waits() {
     shoot(&app, "w03-stats-first-frame", false);
     shoot(&app, "w04-stats-wait-lasted", true);
 }
+
+/// What Run's menu lists with the caret in a test of a file of tests: the
+/// test, its file, the package's programs.
+#[cfg(test)]
+fn run_rows_in_a_test() -> (
+    Vec<crate::app::runchoice::Choice>,
+    crate::app::runchoice::RunTarget,
+) {
+    use crate::app::runchoice::{Choice, RunTarget};
+    let test = RunTarget::Test {
+        rel: "tests/integration_tests.rs".into(),
+        within: Vec::new(),
+        name: "test_large_dataset".into(),
+        line: 17,
+    };
+    let file = RunTarget::File {
+        rel: "tests/integration_tests.rs".into(),
+    };
+    let program = |name: &str, example| RunTarget::Cargo {
+        manifest: "Cargo.toml".into(),
+        package: "nano".into(),
+        example,
+        name: name.into(),
+    };
+    let choice = |target: RunTarget, label: &str, group| Choice {
+        target,
+        config: None,
+        label: label.into(),
+        detail: String::new(),
+        group,
+        debugs: true,
+    };
+    let rows = vec![
+        choice(test.clone(), "test_large_dataset", 0),
+        choice(file, "integration_tests.rs", 0),
+        choice(program("benchmark", false), "benchmark", 1),
+        choice(program("basic_usage", true), "basic_usage example", 1),
+    ];
+    (rows, test)
+}
+
+/// The test the caret is in leads Run's menu, and Debug's: over its
+/// file's row, with the keys that run a test at its end — the menu's own
+/// keys stay with the row Run runs with nothing chosen, the next. Pressed,
+/// it runs that test; its settings control opens what the test is given,
+/// as every row's does.
+#[test]
+fn the_run_menu_leads_with_the_carets_test() {
+    use crate::app::runchoice::RunChooser;
+    use crate::keymap::Action;
+    let mut app = reader_app();
+    let (rows, test) = run_rows_in_a_test();
+    for debug in [false, true] {
+        app.proj.run_chooser = Some(RunChooser {
+            debug,
+            rows: rows.clone(),
+        });
+        let (test_keys, own_keys) = match debug {
+            true => (Action::DebugTest, Action::StartDebug),
+            false => (Action::RunTest, Action::Run),
+        };
+        let (test_keys, own_keys) = (app.keymap.shown(test_keys), app.keymap.shown(own_keys));
+        let mut sim = sim_of(&app);
+        let at = |sim: &mut Sim<'_>, words: &str| {
+            let words = words.to_string();
+            text_at(sim, move |t| t == words, 0)
+        };
+        let name = at(&mut sim, "test_large_dataset").expect("the test's row");
+        let file = at(&mut sim, "integration_tests.rs").expect("its file's row");
+        assert!(name.y < file.y, "the test first");
+        assert!(
+            (name.x - file.x).abs() < 0.5,
+            "on the rows' one edge: {name:?} {file:?}"
+        );
+        let keys = at(&mut sim, &test_keys).expect("the keys that run a test");
+        assert!(
+            (keys.center().y - name.center().y).abs() < 2.0,
+            "on the test's row: {keys:?} {name:?}"
+        );
+        let own = at(&mut sim, &own_keys).expect("the menu's own keys");
+        assert!(
+            (own.center().y - file.center().y).abs() < 2.0,
+            "on the row Run runs with nothing chosen: {own:?} {file:?}"
+        );
+        assert!(
+            (keys.x + keys.width - own.x - own.width).abs() < 0.5,
+            "the two rows' keys end together: {keys:?} {own:?}"
+        );
+        drop(sim);
+        let sent = click(sim_of(&app), "test_large_dataset");
+        assert!(
+            sent.iter().any(|m| matches!(m,
+                Message::Debug(DebugMsg::RunChoice { target, config: None, no_debug })
+                    if *target == test && *no_debug != debug)),
+            "{sent:?}"
+        );
+        // Its own gear, on its row: what the test is given.
+        let gear = {
+            let mut sim = sim_of(&app);
+            let name = at(&mut sim, "test_large_dataset").expect("the test's row");
+            let keys = at(&mut sim, &test_keys).expect("its keys");
+            Point::new(keys.x + keys.width + 10.0 + 12.0, name.center().y)
+        };
+        let mut sim = sim_of(&app);
+        sim.point_at(gear);
+        sim.simulate(iced_test::simulator::click());
+        let sent: Vec<Message> = sim.into_messages().collect();
+        assert!(
+            sent.iter().any(|m| matches!(m,
+                Message::Debug(DebugMsg::Configure { target, config: None }) if *target == test)),
+            "{sent:?}"
+        );
+        // A gear for each row, the test's too.
+        let offered = crate::ui::heard::gather_of(|| super::view(&app));
+        let gears = offered
+            .iter()
+            .filter(|t| t.title == "Edit configuration")
+            .count();
+        assert_eq!(gears, 4, "each row's settings, the test's too");
+    }
+}
+
+/// Run's menu with the caret in a test, and Debug's, to PNGs in
+/// `RUNMENU_SHOT`. Not a test of anything: a way to look at them. Without
+/// `RUNMENU_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to RUNMENU_SHOT"]
+fn probe_the_run_menu() {
+    use crate::app::runchoice::RunChooser;
+    let Some(shots) = std::env::var_os("RUNMENU_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: RUNMENU_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let size = Size::new(900.0, 520.0);
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let mut app = reader_app();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    let (rows, _) = run_rows_in_a_test();
+    app.proj.run_chooser = Some(RunChooser {
+        debug: false,
+        rows: rows.clone(),
+    });
+    shoot(&app, "r01-run-in-a-test");
+    app.proj.run_chooser = Some(RunChooser {
+        debug: true,
+        rows: rows.clone(),
+    });
+    shoot(&app, "r02-debug-in-a-test");
+    // In no test: as it was.
+    app.proj.run_chooser = Some(RunChooser {
+        debug: false,
+        rows: rows[1..].to_vec(),
+    });
+    shoot(&app, "r03-run-in-no-test");
+    // The test given something: said after its name.
+    let mut given = rows.clone();
+    given[0].detail = "--nocapture".into();
+    app.proj.run_chooser = Some(RunChooser {
+        debug: false,
+        rows: given,
+    });
+    shoot(&app, "r04-run-a-test-given");
+    // Its settings: no folder.
+    app.proj.run_chooser = None;
+    app.proj.run_edit = Some(run_edit_of_a_test());
+    shoot(&app, "r05-a-tests-settings");
+}
+
+/// The settings sheet of the test [`run_rows_in_a_test`] leads with, with
+/// something typed in it.
+#[cfg(test)]
+fn run_edit_of_a_test() -> crate::app::runchoice::RunEdit {
+    use crate::app::runchoice::{EditOf, Given, RunEdit};
+    let (_, test) = run_rows_in_a_test();
+    RunEdit {
+        target: test,
+        of: EditOf::Own,
+        label: "test_large_dataset".into(),
+        name: String::new(),
+        given: Given {
+            args: "--nocapture".into(),
+            cwd: String::new(),
+            env: "RUST_LOG=debug".into(),
+        },
+    }
+}
+
+/// A test's settings sheet: named for the test, its arguments and its
+/// variables — and no folder, which is its tool's to choose — nor a name
+/// or Remove, which a configuration's alone has.
+#[test]
+fn a_tests_settings_sheet_has_no_folder() {
+    let mut app = reader_app();
+    app.proj.run_edit = Some(run_edit_of_a_test());
+    let has =
+        |app: &App, said: &'static str| text_at(&mut sim_of(app), move |t| t == said, 0).is_some();
+    assert!(has(&app, "Configuration for test_large_dataset"));
+    for field in ["Arguments", "Environment", "Cancel", "Save"] {
+        assert!(has(&app, field), "{field}");
+    }
+    for absent in ["Working Folder", "Name", "Remove"] {
+        assert!(!has(&app, absent), "{absent}");
+    }
+    let sent = click(sim_of(&app), "Save");
+    assert!(
+        matches!(sent.as_slice(), [Message::Debug(DebugMsg::ConfigSave)]),
+        "{sent:?}"
+    );
+}

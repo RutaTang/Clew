@@ -13,7 +13,7 @@ publish = false
 
 [features]
 default = ["runtime"]
-runtime = ["dep:wasmtime", "dep:wasmtime-wasi", "dep:tokio", "dep:bytes"]
+runtime = ["dep:wasmtime", "dep:wasmtime-wasi", "dep:tokio", "dep:bytes", "dep:libc"]
 
 [dependencies]
 clew-core = { path = "../clew-core" }
@@ -40,3 +40,5 @@ tokio = { version = "1.52.3", optional = true, default-features = false, feature
 # What WASI hands a write to standard output as (`runtime::Capture`), the
 # version wasmtime-wasi uses.
 bytes = { version = "1.12.1", optional = true, default-features = false }
+# The signal mask the engine is made under (`runtime::engine_unsignalled`).
+libc = { version = "0.2", optional = true }

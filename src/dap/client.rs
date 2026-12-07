@@ -2119,7 +2119,7 @@ mod tests {
             .status()
             .unwrap();
         assert!(built.success());
-        let spec = match clew_core::debugadapter::resolve(
+        let mut spec = match clew_core::debugadapter::resolve(
             "native",
             &binary.to_string_lossy(),
             &[],
@@ -2131,6 +2131,9 @@ mod tests {
             Ok(clew_core::debugadapter::Resolution::Ready(spec)) => spec,
             other => panic!("{other:?}"),
         };
+        // What a program Cargo built is given where its file does not say
+        // it is Rust's (a Mach-O one, a PE one); nothing over an ELF one's.
+        clew_core::debugadapter::set_up_for_rust(&mut spec.launch, &spec.command, &dir);
         let (client, mut events) =
             DapClient::start(&spec.command, &spec.args, &dir, Transport::Stdio)
                 .await

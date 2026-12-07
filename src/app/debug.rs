@@ -1903,7 +1903,35 @@ impl App {
     /// active file — the code menu's line — or, `None`, the one the cursor
     /// is in: a Rust test built by Cargo and run alone, a Python one by
     /// pytest. Anywhere else, it is said that there is no test there.
+    ///
+    /// Given what the reader set for the test, however it is started: its
+    /// row of Run's menu, its margin ▶, the code's menu, the shortcut.
     pub(crate) fn run_test_at(&mut self, line: Option<usize>, no_debug: bool) -> Task<Message> {
+        // Asked from the menu's row, what it was asked for is set already.
+        let own = self.debug.asking.is_none();
+        if own {
+            let at = line.or_else(|| {
+                self.active_viewer()
+                    .and_then(|v| v.caret)
+                    .map(|(line, _)| line + 1)
+            });
+            self.debug.asking = at
+                .and_then(|line| self.test_target_at(line))
+                .map(|(target, _)| crate::app::runchoice::Asked {
+                    given: self.given_for(&target, None),
+                    target: Some(target),
+                    ..Default::default()
+                });
+        }
+        let task = self.run_test_here(line, no_debug);
+        if own {
+            self.debug.asking = None;
+        }
+        task
+    }
+
+    /// [`Self::run_test_at`], what the run was asked for set.
+    fn run_test_here(&mut self, line: Option<usize>, no_debug: bool) -> Task<Message> {
         let Some(viewer) = self.active_viewer() else {
             self.status = tr!("Open a test file first, then put the cursor in a test.").into();
             return Task::none();
@@ -3107,8 +3135,19 @@ impl App {
                             .to_string());
                         };
                         use clew_core::cargorun::DoctestEnd;
-                        match clew_core::cargorun::run_doctest(
-                            &cargo, &target, &features, &file, line, said, cancel,
+                        let given = clew_core::tasks::Given {
+                            args: &given_args,
+                            cwd: None,
+                            env: &given_env,
+                        };
+                        match clew_core::cargorun::run_doctest_given(
+                            &cargo,
+                            &target,
+                            &features,
+                            (&file, line),
+                            &given,
+                            said,
+                            cancel,
                         ) {
                             Ok(DoctestEnd::Ran(end)) => Ok(end),
                             Ok(DoctestEnd::NotListed) => Err(tr!(
@@ -3222,7 +3261,10 @@ impl App {
                             .await
                             .unwrap_or_else(|e| Err(e.to_string()));
                             match worked {
-                                Ok(debug) => {
+                                Ok(mut debug) => {
+                                    // Given what the reader gives the
+                                    // test, where its command runs.
+                                    clew_core::langtests::test_given(&mut debug, &given_args);
                                     let ran = (
                                         debug.program.clone(),
                                         debug.args.clone(),

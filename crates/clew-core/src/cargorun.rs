@@ -1090,10 +1090,28 @@ pub fn run_doctest(
     features: &Features,
     file: &Path,
     line: usize,
+    said: impl FnMut(&str, bool),
+    cancel: &AtomicBool,
+) -> Result<DoctestEnd, String> {
+    let given = crate::tasks::Given::default();
+    run_doctest_given(cargo, target, features, (file, line), &given, said, cancel)
+}
+
+/// [`run_doctest`] of the example at `at` (its file, its 1-based line),
+/// given what the reader set for it: its arguments after the example's
+/// name, as after `cargo test --doc --` (`--quiet`), and its variables.
+/// It runs in its package's folder, whatever folder is given.
+pub fn run_doctest_given(
+    cargo: &Path,
+    target: &CargoTarget,
+    features: &Features,
+    at: (&Path, usize),
+    given: &crate::tasks::Given<'_>,
     mut said: impl FnMut(&str, bool),
     cancel: &AtomicBool,
 ) -> Result<DoctestEnd, String> {
     use crate::spawn::RunEnd;
+    let (file, line) = at;
     let rel = file
         .strip_prefix(target.package_dir())
         .map_err(|_| "the file is not in its package's folder".to_string())?
@@ -1105,6 +1123,9 @@ pub fn run_doctest(
             .args(doctest_args(target, features, harness))
             .current_dir(target.package_dir())
             .env("PATH", crate::linerpc::child_path());
+        for (name, value) in given.env {
+            command.env(name, value);
+        }
         command
     };
     let mut list = String::new();
@@ -1126,7 +1147,8 @@ pub fn run_doctest(
         return Ok(DoctestEnd::NotListed);
     };
     let filter = doctest_filter(&list, &name);
-    let filter: Vec<&str> = filter.iter().map(String::as_str).collect();
+    let mut filter: Vec<&str> = filter.iter().map(String::as_str).collect();
+    filter.extend(given.args.iter().map(String::as_str));
     let ran = crate::spawn::run_streaming(command(&filter), said, cancel)?;
     Ok(DoctestEnd::Ran(ran))
 }
@@ -2366,6 +2388,54 @@ mod tests {
             "{out}"
         );
         assert_eq!(run(5).0, Ok(DoctestEnd::NotListed));
+        // Given a variable and an argument: the example passes with the
+        // one alone, and the other has the harness name no test.
+        let said = write(
+            root,
+            "src/lib.rs",
+            "/// Says.\n/// ```\n/// assert_eq!(std::env::var(\"MODE\").unwrap_or_default(), \"ci\");\n/// ```\npub fn says() {}\n",
+        );
+        let run_given = |args: &[String], env: &[(String, String)]| {
+            let mut out = String::new();
+            let given = crate::tasks::Given {
+                args,
+                cwd: None,
+                env,
+            };
+            let end = run_doctest_given(
+                &cargo,
+                &target,
+                &Features::default(),
+                (&said, 2),
+                &given,
+                |l, _| {
+                    out.push_str(l);
+                    out.push('\n');
+                },
+                &AtomicBool::new(false),
+            );
+            (end, out)
+        };
+        let (end, out) = run_given(&[], &[]);
+        assert_eq!(
+            end,
+            Ok(DoctestEnd::Ran(crate::spawn::RunEnd::Exited(101))),
+            "{out}"
+        );
+        assert!(out.contains("says (line 2) ... FAILED"), "{out}");
+        let (end, out) = run_given(
+            &["--quiet".to_string()],
+            &[("MODE".to_string(), "ci".to_string())],
+        );
+        assert_eq!(
+            end,
+            Ok(DoctestEnd::Ran(crate::spawn::RunEnd::Exited(0))),
+            "{out}"
+        );
+        assert!(
+            out.contains("1 passed") && !out.contains("says (line 2) ... ok"),
+            "{out}"
+        );
     }
 
     /// With Cargo on this machine: a crate's tests are built, the test

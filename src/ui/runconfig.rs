@@ -1,6 +1,7 @@
 //! The sheet setting what a run is given ([`crate::app::runchoice`]): its
 //! arguments, the folder it runs in, its environment — and, for a
-//! configuration added beside a row of Run's menu, its name.
+//! configuration added beside a row of Run's menu, its name. A test's has
+//! no folder: it runs where its tool runs it.
 
 use super::*;
 
@@ -91,14 +92,16 @@ pub(crate) fn run_config_sheet<'a>(edit: &'a RunEdit) -> Element<'a, Message> {
         args_typed,
         true,
     ));
-    fields.push(field(
-        tr!("Working Folder"),
-        "",
-        &edit.given.cwd,
-        RunField::Cwd,
-        cwd_typed,
-        true,
-    ));
+    if edit.target.takes_folder() {
+        fields.push(field(
+            tr!("Working Folder"),
+            "",
+            &edit.given.cwd,
+            RunField::Cwd,
+            cwd_typed,
+            true,
+        ));
+    }
     fields.push(field(
         tr!("Environment"),
         "NAME=value OTHER=value",
