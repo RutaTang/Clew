@@ -307,11 +307,26 @@ pub fn target_of(file: &Path) -> Option<CargoTarget> {
             }
         }
         "examples" | "tests" | "benches" => {
-            let make = match first {
-                "examples" => TargetKind::Example,
-                "tests" => TargetKind::Test,
-                _ => TargetKind::Bench,
+            let (make, table) = match first {
+                "examples" => (TargetKind::Example as fn(String) -> TargetKind, "example"),
+                "tests" => (TargetKind::Test as fn(String) -> TargetKind, "test"),
+                _ => (TargetKind::Bench as fn(String) -> TargetKind, "bench"),
             };
+            // A module of a target the manifest names in this folder: just's
+            // `[[test]] name = "integration" path = "tests/lib.rs"` declares
+            // `mod misc;`, and `tests/misc.rs` is that target's module
+            // `misc` (with `autotests = false`, no target of its own). Taken
+            // for a target `misc`, its tests ran `cargo test --test misc`,
+            // which Cargo has not.
+            let named = declared(table).into_iter().find_map(|(name, root)| {
+                let below = parts_below(file, root.parent()?)?;
+                let module = module_of(&below);
+                let top = module.first()?;
+                declares_mod(&root, top).then(|| (name.unwrap_or_else(|| stem(&root)), module))
+            });
+            if let Some((name, module)) = named {
+                return target(make(name), module);
+            }
             match &parts[1..] {
                 [f] if f.ends_with(".rs") => target(make(stem_of(f)), Vec::new()),
                 // `tests/api/main.rs` is the target `api`; its other files
@@ -1677,6 +1692,49 @@ mod tests {
             at("tests/it.rs"),
             Some((TargetKind::Test("it".into()), String::new()))
         );
+    }
+
+    /// just's integration tests: one `[[test]]` at `tests/lib.rs` (and
+    /// `autotests = false`) whose root declares a module per file. A test in
+    /// `tests/misc.rs` is the `integration` target's `misc::…`, not a target
+    /// `misc` Cargo does not have.
+    #[test]
+    fn a_module_of_a_named_test_target_is_in_that_target() {
+        let dir = TempDir::new("cargorun-named-tests");
+        let root = dir.path();
+        write(
+            root,
+            "Cargo.toml",
+            "[package]\nname = \"just\"\nautotests = false\n\n\
+             [[test]]\nname = \"integration\"\npath = \"tests/lib.rs\"\n",
+        );
+        write(root, "src/lib.rs", "");
+        write(root, "tests/lib.rs", "mod test;\n\nmod misc;\nmod shell;\n");
+        let misc = write(
+            root,
+            "tests/misc.rs",
+            "use super::*;\n\n#[test]\nfn alias() {}\n",
+        );
+        write(root, "tests/shell/mod.rs", "");
+        write(root, "tests/shell/posix.rs", "");
+        let at = |rel: &str| target_of(&root.join(rel)).map(|t| (t.kind, t.module.join("::")));
+        let integration = TargetKind::Test("integration".into());
+        assert_eq!(
+            at("tests/lib.rs"),
+            Some((integration.clone(), String::new()))
+        );
+        assert_eq!(
+            at("tests/misc.rs"),
+            Some((integration.clone(), "misc".into()))
+        );
+        assert_eq!(
+            at("tests/shell/posix.rs"),
+            Some((integration.clone(), "shell::posix".into()))
+        );
+        let (target, runs, _) =
+            tests_at(&misc, &std::fs::read_to_string(&misc).unwrap(), 4).unwrap();
+        assert_eq!(target.kind, integration);
+        assert_eq!(runs, CargoTests::One("misc::alias".into()));
     }
 
     #[test]

@@ -61,6 +61,9 @@ pub(crate) fn commands(source: &str) -> Vec<Range<usize>> {
     // A string literal left open at the end of the line above: the next
     // line is its text, whatever its first column holds.
     let mut in_string = false;
+    // Whether the last line with code on it ends where its command cannot
+    // (see [`runs_on`]).
+    let mut runs_on_above = false;
     let mut offset = 0;
     for line in source.split_inclusive('\n') {
         let text = line.trim_end_matches(['\n', '\r']);
@@ -69,7 +72,11 @@ pub(crate) fn commands(source: &str) -> Vec<Range<usize>> {
         let free = depth == 0 && !in_string;
         if offset == 0 {
             enter(&mut blocks, text, 0);
-        } else if free && !attributes_above && starts_command(text) {
+        } else if free
+            && !attributes_above
+            && (!runs_on_above || declares(text))
+            && starts_command(text)
+        {
             starts.push(offset);
             open = 0;
             lead = None;
@@ -123,6 +130,7 @@ pub(crate) fn commands(source: &str) -> Vec<Range<usize>> {
         open += brackets;
         if !text.trim().is_empty() {
             attributes_above = opened && depth == 0 && only_attributes(text);
+            runs_on_above = opened && depth == 0 && !in_string && runs_on(text);
         }
         offset += line.len();
     }
@@ -325,6 +333,19 @@ fn starts_command(line: &str) -> bool {
     !CONTINUATIONS.contains(&word)
 }
 
+/// Whether a line's code ends where no command can — after `extends` or a
+/// comma — so the line under it goes on with it, at the first column too:
+/// `structure OrderPresMonoidHom … extends` over `MonoidHom₁ M N, …` (as
+/// Mathematics in Lean writes it) was cut in two there, and the structure
+/// lost what it extends.
+fn runs_on(line: &str) -> bool {
+    let code = line.split("--").next().unwrap_or_default().trim_end();
+    code.ends_with(',')
+        || code
+            .strip_suffix("extends")
+            .is_some_and(|before| before.is_empty() || before.ends_with(char::is_whitespace))
+}
+
 /// How many `/- … -/` comments are open after `line`, `depth` being open
 /// before it, and whether a string literal is still open at its end (a
 /// string runs on over lines), the line starting inside one (`in_string`)
@@ -388,7 +409,8 @@ fn scan_line(line: &str, mut depth: usize, mut in_string: bool) -> (usize, bool,
 /// attributes (`@[to_additive (attr := simp)]`, `@[inherit_doc A.b]`) and an
 /// instance's priority (`instance (priority := 100) foo`) blanked, as the
 /// grammar takes neither and reads a declaration carrying one as an
-/// expression. Blanked to spaces of the same byte length, so every position
+/// expression; and the marks of a comment nested in another (see
+/// [`nested_comment_marks`]). Blanked to spaces of the same byte length, so every position
 /// in it is the command's own; nothing else is changed, and the names, the
 /// signatures and the docs read from it are the command's.
 pub(crate) fn readable(command: &str) -> std::borrow::Cow<'_, str> {
@@ -442,10 +464,13 @@ pub(crate) fn readable(command: &str) -> std::borrow::Cow<'_, str> {
         at += word_end + skipped;
         rest = &after[skipped..];
     }
+    blank.extend(nested_comment_marks(command));
     blank.retain(|r| r.start < r.end);
     if blank.is_empty() {
         return std::borrow::Cow::Borrowed(command);
     }
+    blank.sort_by_key(|r| r.start);
+    blank.dedup_by(|later, earlier| later.start < earlier.end);
     let mut out = String::with_capacity(command.len());
     let mut from = 0;
     for r in blank {
@@ -460,6 +485,178 @@ pub(crate) fn readable(command: &str) -> std::borrow::Cow<'_, str> {
     }
     out.push_str(&command[from..]);
     std::borrow::Cow::Owned(out)
+}
+
+/// [`readable`] for the highlighter: besides, each notation the grammar
+/// does not know given a stand-in of the same byte width that it reads as
+/// the same shape of term ([`notation_stand_in`]), outside comments,
+/// strings and character literals. Read as written, `fun x ↦ x` drew `x`
+/// as a constructor and the rest of the line as an error, and Mathlib's
+/// `a ∈ s`, `↑n`, `Type*` cost their whole term its colours. Only the
+/// highlighter reads it: the outline's reading of a command is unchanged,
+/// and the text drawn is the command's own.
+pub(crate) fn highlightable(command: &str) -> std::borrow::Cow<'_, str> {
+    let read = readable(command);
+    let swaps: Vec<(usize, &str)> = code_chars(&read)
+        .into_iter()
+        .filter_map(|(at, c)| {
+            let stand_in = notation_stand_in(c, &read[..at])?;
+            (stand_in.len() == c.len_utf8()).then_some((at, stand_in))
+        })
+        .collect();
+    if swaps.is_empty() {
+        return read;
+    }
+    let mut out = read.into_owned();
+    for (at, stand_in) in swaps {
+        let width = stand_in.len();
+        out.replace_range(at..at + width, stand_in);
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// What the grammar reads in place of the notation character `c` (`before`
+/// is the command's text up to it): `↦` is `=>`; a relation or a binary
+/// operator it does not know (`∈`, `⊆`, `≃`, `•`, `⟶`) a `==`; a prefix
+/// coercion (`↑`, `⇑`, `↥`) a `!`; the `*` of `Type*` a space. Each as wide
+/// as the character, its operator at the character's first byte, so the
+/// style the grammar gives the stand-in is the character's.
+fn notation_stand_in(c: char, before: &str) -> Option<&'static str> {
+    Some(match c {
+        '↦' => "=> ",
+        '∈' | '∉' | '⊆' | '⊂' | '⊇' | '⊃' | '⊊' | '⊋' | '≃' | '≅' | '⊓' | '⊔' | '•' | '⟶' | '≈'
+        | '≡' | '∆' | '⊕' | '⊗' | '∖' | '≪' | '≫' | '⋆' | '⊑' | '⊒' | '≺' | '≼' | '⊣' | '⥤'
+        | '⤳' | '≌' => "== ",
+        '↑' | '⇑' | '↥' => "!  ",
+        '*' if ["Type", "Sort"].iter().any(|universe| {
+            before.strip_suffix(universe).is_some_and(|rest| {
+                !rest
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| starts_name(c) || c.is_numeric() || c == '.')
+            })
+        }) =>
+        {
+            " "
+        }
+        _ => return None,
+    })
+}
+
+/// The characters of `text` that are code — outside comments (they nest),
+/// strings and character literals — with their byte positions.
+fn code_chars(text: &str) -> Vec<(usize, char)> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let (mut depth, mut in_string) = (0usize, false);
+    let mut i = 0;
+    while i < b.len() {
+        let pair = |x: u8, y: u8| b[i] == x && b.get(i + 1) == Some(&y);
+        if depth > 0 {
+            if pair(b'/', b'-') {
+                depth += 1;
+                i += 2;
+            } else if pair(b'-', b'/') {
+                depth -= 1;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if in_string {
+            match b[i] {
+                b'\\' => i += 1,
+                b'"' => in_string = false,
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        if pair(b'-', b'-') {
+            i = text[i..].find('\n').map_or(b.len(), |n| i + n);
+            continue;
+        }
+        if let Some(end) = char_literal_end(b, i) {
+            i = end;
+            continue;
+        }
+        if pair(b'/', b'-') {
+            depth = 1;
+            i += 2;
+            continue;
+        }
+        if b[i] == b'"' {
+            in_string = true;
+            i += 1;
+            continue;
+        }
+        let Some(c) = text[i..].chars().next() else {
+            break;
+        };
+        out.push((i, c));
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// The `/-` and `-/` of the comments nested in another of `command`'s
+/// (`/-! … /-- doc -/ … -/`, a commented-out block of old code holding
+/// its docs): Lean's comments nest, the grammar's end at the first `-/`,
+/// and the rest of the outer comment was read as code — Mathlib's
+/// `SetLike` module doc gave the outline a `copy` from its example, drawn
+/// as code. Blanked, the outer comment is one comment to the grammar.
+fn nested_comment_marks(command: &str) -> Vec<Range<usize>> {
+    let b = command.as_bytes();
+    let mut marks = Vec::new();
+    let (mut depth, mut in_string) = (0usize, false);
+    let mut i = 0;
+    while i < b.len() {
+        let pair = |x: u8, y: u8| b[i] == x && b.get(i + 1) == Some(&y);
+        if depth > 0 {
+            if pair(b'/', b'-') {
+                depth += 1;
+                marks.push(i..i + 2);
+                i += 2;
+            } else if pair(b'-', b'/') {
+                depth -= 1;
+                if depth > 0 {
+                    marks.push(i..i + 2);
+                }
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if in_string {
+            match b[i] {
+                b'\\' => i += 1,
+                b'"' => in_string = false,
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        if pair(b'-', b'-') {
+            i = command[i..].find('\n').map_or(b.len(), |n| i + n);
+            continue;
+        }
+        if let Some(end) = char_literal_end(b, i) {
+            i = end;
+            continue;
+        }
+        if pair(b'/', b'-') {
+            depth = 1;
+            i += 2;
+            continue;
+        }
+        if b[i] == b'"' {
+            in_string = true;
+        }
+        i += 1;
+    }
+    marks
 }
 
 /// The keywords a declaration (or a namespace) starts with, past its

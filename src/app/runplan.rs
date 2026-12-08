@@ -490,7 +490,11 @@ pub(crate) fn cargo_plan_for(file: &Path) -> Result<RunPlan, NoProgram> {
 /// `lang`), as the run that runs it alone: a Rust test through Cargo, a
 /// Python one by pytest. `None` where the line is in no test.
 pub(crate) fn test_plan_at(lang: &str, file: &Path, source: &str, line: usize) -> Option<RunPlan> {
-    let found = runnables(lang, source);
+    let found = match lang {
+        // Read when a test is run, not before.
+        "python" => clew_core::runnables::runnables_given(lang, source, &conftest_fixtures(file)),
+        _ => runnables(lang, source),
+    };
     let mut test = runnable_at(&found, line).filter(|r| {
         matches!(
             r.kind,
@@ -595,6 +599,39 @@ pub(crate) fn renames_cases(file: &Path) -> bool {
             clew_core::statefile::read_capped(&dir.join("conftest.py"), MAX_CONFIG_BYTES)
         })
         .any(|text| text.contains("pytest_make_parametrize_id"))
+}
+
+/// The parametrized fixtures of the `conftest.py` files pytest reads for
+/// the test file `file`: its folder's and those above it, up to its
+/// project's root — the nearest folder with pytest's or the project's
+/// configuration (`pyproject.toml`, `pytest.ini`, …) or a `.git` — and no
+/// further than [`MAX_MANAGE_DEPTH`] folders. A test that takes one has
+/// case ids its file cannot say ([`clew_core::runnables::runnables_given`]).
+/// Read from this computer's files, as [`renames_cases`] reads its hook: a
+/// remote project's conftests are on its host, and none is read here.
+pub(crate) fn conftest_fixtures(file: &Path) -> clew_core::runnables::Fixtures {
+    let mut fixtures = clew_core::runnables::Fixtures::default();
+    for dir in file.ancestors().skip(1).take(MAX_MANAGE_DEPTH) {
+        if let Some(text) =
+            clew_core::statefile::read_capped(&dir.join("conftest.py"), MAX_CONFIG_BYTES)
+        {
+            fixtures.add_conftest(&text);
+        }
+        let root = [
+            "pyproject.toml",
+            "pytest.ini",
+            "setup.cfg",
+            "setup.py",
+            "tox.ini",
+            ".git",
+        ]
+        .iter()
+        .any(|marker| dir.join(marker).exists());
+        if root {
+            break;
+        }
+    }
+    fixtures
 }
 
 /// Most folders above a test file looked in for its project's `manage.py`.

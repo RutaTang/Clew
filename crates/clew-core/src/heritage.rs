@@ -51,8 +51,14 @@ pub fn inherited_names(signature: &str, lang: Option<&str>) -> Vec<String> {
             if let Some(open) = flat.find('(')
                 && let Some(close) = flat[open..].find(')')
             {
+                // A string is no base: the name a `TypeVar` or `NewType`
+                // is given (`T_after_request = t.TypeVar("T_after_request",
+                // bound=…)`, flask's) read as one, and the type extended
+                // itself in the type graph.
                 for part in flat[open + 1..open + close].split(',') {
-                    push(part);
+                    if !part.trim_start().starts_with(['"', '\'']) {
+                        push(part);
+                    }
                 }
             }
         }

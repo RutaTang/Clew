@@ -26,7 +26,11 @@ pub struct ProofStep {
 /// `decl_end`: its start, then each tactic of the first `by` block in it.
 /// Empty when the declaration has no `by` (a term proof, a definition).
 pub fn proof_steps(source: &str, decl: usize, decl_end: usize) -> Vec<ProofStep> {
-    let lines: Vec<&str> = source.lines().collect();
+    // Read with its block comments blanked: a `/- … -/` between tactics
+    // (Mathematics in Lean explains its proofs so) is no step, and its
+    // prose lines were each stepped as a tactic.
+    let blanked = without_block_comments(source);
+    let lines: Vec<&str> = blanked.lines().collect();
     let decl_end = decl_end.min(lines.len().saturating_sub(1));
     let Some((by_line, after_by)) = (decl..=decl_end).find_map(|i| {
         let code = code_of(lines.get(i)?);
@@ -90,6 +94,66 @@ pub fn proof_steps(source: &str, decl: usize, decl_end: usize) -> Vec<ProofStep>
     steps
 }
 
+/// `source` with its `/- … -/` comments (they nest) blanked to spaces of
+/// the same width, so every line and column is the source's.
+fn without_block_comments(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let (mut depth, mut in_string, mut in_line_comment) = (0usize, false, false);
+    let mut chars = source.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let next = source[i + c.len_utf8()..].chars().next();
+        if c == '\n' {
+            in_line_comment = false;
+            out.push(c);
+            continue;
+        }
+        if depth == 0 && !in_line_comment {
+            if in_string {
+                match c {
+                    '\\' => {
+                        out.push(c);
+                        if let Some((_, escaped)) = chars.next() {
+                            out.push(escaped);
+                        }
+                        continue;
+                    }
+                    '"' => in_string = false,
+                    _ => {}
+                }
+            } else if c == '"' {
+                in_string = true;
+            } else if c == '-' && next == Some('-') {
+                in_line_comment = true;
+            } else if c == '/' && next == Some('-') {
+                depth = 1;
+                chars.next();
+                out.push_str("  ");
+                continue;
+            }
+            out.push(c);
+            continue;
+        }
+        if depth > 0 {
+            if c == '/' && next == Some('-') {
+                depth += 1;
+                chars.next();
+                out.push_str("  ");
+                continue;
+            }
+            if c == '-' && next == Some('/') {
+                depth -= 1;
+                chars.next();
+                out.push_str("  ");
+                continue;
+            }
+            out.extend(std::iter::repeat_n(' ', c.len_utf8()));
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// A line without its trailing `--` comment (one outside a string).
 fn code_of(line: &str) -> &str {
     let mut in_string = false;
@@ -139,10 +203,20 @@ fn carries_on(text: &str) -> bool {
         }
     }
     let t = text.trim_end();
+    // `simp at *` is done: its `*` is every hypothesis, no product's
+    // left side, and the next tactic was read as the rest of it.
+    let everywhere = t.strip_suffix('*').is_some_and(|before| {
+        before
+            .trim_end()
+            .rsplit(char::is_whitespace)
+            .next()
+            .is_some_and(|word| word == "at")
+    });
     depth > 0
-        || [":=", ",", "<|", "$", "←", "→", "∧", "∨", "↔", "=", "+", "*"]
-            .iter()
-            .any(|end| t.ends_with(end))
+        || (!everywhere
+            && [":=", ",", "<|", "$", "←", "→", "∧", "∨", "↔", "=", "+", "*"]
+                .iter()
+                .any(|end| t.ends_with(end)))
 }
 
 /// One goal as the Lean server writes it: its case name, its hypotheses
@@ -274,6 +348,27 @@ theorem next : True := trivial
         assert_eq!(steps[1].end, one.trim_end().len());
         // `by` inside a name, or a comment, is no `by`.
         assert!(proof_steps("def standby := 1 -- by hand\n", 0, 0).is_empty());
+    }
+
+    /// As Mathematics in Lean writes its proofs: `dsimp at *` is a step of
+    /// its own (its `*` is no product carried on), and a `/- … -/` between
+    /// tactics is no step, its prose lines none either.
+    #[test]
+    fn a_proof_steps_past_at_star_and_its_block_comments() {
+        let src = "example : P := by\n  dsimp at *\n  intro x\n  /- Translate the assumption into two functions,\n    to any n, x, δ. -/\n  simp only [a] at *\n  exact x\n";
+        let shown: Vec<(usize, usize, String)> = proof_steps(src, 0, 6)
+            .into_iter()
+            .map(|s| (s.first, s.last, s.text))
+            .collect();
+        let want = [
+            (0, 0, "by"),
+            (1, 1, "dsimp at *"),
+            (2, 2, "intro x"),
+            (5, 5, "simp only [a] at *"),
+            (6, 6, "exact x"),
+        ]
+        .map(|(f, l, t)| (f, l, t.to_string()));
+        assert_eq!(shown, want);
     }
 
     #[test]

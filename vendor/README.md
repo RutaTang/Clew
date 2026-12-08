@@ -146,3 +146,12 @@ license file; its manifest declares MIT, and `LICENSE` is that of the grammar
 it continues, Julian Berman's tree-sitter-lean. When a release depends on
 `tree-sitter-language` and ships its queries, delete this copy and the patch
 entry.
+
+A second patch widens the letters a name is made of
+(`sym_identifier_character_set_1` and `_2` in `src/parser.c`, and their
+lengths where the lexer reads them) to Lean's own: Greek and Coptic, every
+letter-like symbol (U+2100–U+214F), the mathematical script and
+double-struck letters (`𝒪`, `𝕜`), and after a name's first letter its
+subscripts (`h₁`, `Group₂`, `xᵢ`). The release took a handful of these, and
+a name with a subscript was an error. When a release reads Lean's names
+whole, drop this patch with the rest.

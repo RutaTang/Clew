@@ -1034,10 +1034,18 @@ fn lean_located(source: &str) -> Vec<Located> {
             });
             let at = match main {
                 Some(l) => {
-                    // The grammar's name with universe parameters ends in
-                    // their dot (`div.inductionOn.` of `.{u}`).
-                    let grammar = l.symbol.name.trim_end_matches('.');
-                    if l.symbol.name != name && name.ends_with(grammar) {
+                    // The name is the one the text writes, whatever part of
+                    // it the grammar read: the last part of a dotted name
+                    // (`b` of `instance A.b`), its first (`NeZero` of
+                    // `instance NeZero.one`, the rest an error), the part
+                    // before a subscript (`Group` of `Group₁`), its
+                    // universe parameters' dot (`div.inductionOn.` of
+                    // `.{u}`), or, for a name of letters it does not know
+                    // (`def 𝒪 : Sheaf …`), its type's (`Sheaf`). Only a
+                    // name ending the grammar's was taken, and the outline
+                    // listed `NeZero.one` as `NeZero`, and three structures
+                    // `Group₁`, `Group₂`, `Group₁Cat` all as `Group`.
+                    if l.symbol.name != name {
                         l.symbol.name = name.to_string();
                     }
                     found
@@ -5024,6 +5032,28 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "a look at what the outline makes of a file (OUTLINE_LANG, OUTLINE_FILE)"]
+    fn probe_the_outline_of_a_file() {
+        let (Ok(lang), Ok(file)) = (std::env::var("OUTLINE_LANG"), std::env::var("OUTLINE_FILE"))
+        else {
+            return;
+        };
+        let source = std::fs::read_to_string(file).unwrap();
+        for l in extract_located(&source, &lang) {
+            let s = &l.symbol;
+            println!(
+                "{} {} [{}] lines {}-{} decl {}",
+                s.line, s.name, s.kind, s.line, s.end_line, l.decl_line
+            );
+        }
+        if lang == "rust" {
+            for b in rust_impl_blocks(&source) {
+                println!("impl {} lines {}-{}", b.label, b.line, b.end_line);
+            }
+        }
+    }
+
+    #[test]
     fn extracts_rust_symbols() {
         let src =
             "pub struct Point { x: f64 }\n\npub fn origin() -> Point {\n    Point { x: 0.0 }\n}\n";
@@ -6074,6 +6104,220 @@ def stub_only(x: str) -> str: ...
             &src[last.declaration.0..last.declaration.1],
             "theorem last : True := trivial"
         );
+    }
+
+    /// Names as Mathlib and Mathematics in Lean write them: a dotted
+    /// instance name, a name of a script letter, names with subscripts —
+    /// each listed whole, and a structure's fields read past them.
+    #[test]
+    fn lean_names_are_listed_as_written_whatever_the_grammar_reads() {
+        let src = "instance NeZero.one : NeZero (1 : Ordinal) :=\n  ⟨Ordinal.one_ne_zero⟩\n\n\
+                   def 𝒪 : Sheaf CommRingCat X.toTopCat :=\n  X.sheaf\n\n\
+                   instance (priority := 100) ContinuousSup.measurableSup₂ [Sup γ] : MeasurableSup₂ γ :=\n  ⟨x⟩\n\n\
+                   structure Group₁ (α : Type*) where\n  mul : α → α → α\n\n\
+                   structure Group₁Cat where\n  α : Type*\n  str : Group₁ α\n\n\
+                   def iso₁ (h₁ : 𝕜 = 𝕜) : Nat := by\n  exact 1\n";
+        let items = extract_located(src, "lean");
+        let got: Vec<(&str, &str, usize)> = items
+            .iter()
+            .map(|l| {
+                (
+                    l.symbol.name.as_str(),
+                    l.symbol.kind.as_str(),
+                    l.symbol.line,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("NeZero.one", "instance", 1),
+                ("𝒪", "function", 4),
+                ("ContinuousSup.measurableSup₂", "instance", 7),
+                ("Group₁", "struct", 10),
+                ("mul", "field", 11),
+                ("Group₁Cat", "struct", 13),
+                ("α", "field", 14),
+                ("str", "field", 15),
+                ("iso₁", "function", 17),
+            ],
+            "{items:#?}"
+        );
+    }
+
+    /// Lean's comments nest: a module doc holding an example's doc, and a
+    /// block of old code commented out with its docs, are comments to their
+    /// end, and nothing in them is outlined. A structure whose `extends`
+    /// ends its line goes on at the first column below it.
+    #[test]
+    fn lean_nested_comments_and_a_parent_below_extends_are_read_whole() {
+        let src = "/-!\n# Set-like\n```\n/-- Copy. -/\nprotected def copy (p : X) : X := p\n```\n-/\n\n\
+                   /-\n/-! ### Old prover -/\n/-- A helper. -/\ndef Helper (n : ℕ) : Prop := True\n-/\n\n\
+                   structure OrderPresMonoidHom (M N : Type) extends\nMonoidHom₁ M N, OrderPresHom M N\n\n\
+                   def after : Nat := 1\n";
+        let items = extract_located(src, "lean");
+        let got: Vec<(&str, usize, usize)> = items
+            .iter()
+            .map(|l| (l.symbol.name.as_str(), l.symbol.line, l.symbol.end_line))
+            .collect();
+        assert_eq!(
+            got,
+            [("OrderPresMonoidHom", 15, 16), ("after", 18, 18)],
+            "{items:#?}"
+        );
+    }
+
+    /// A real folder of Lean, its outlines set against what its lines
+    /// declare (LEAN_PROBE_DIR): each declaration line the outline lists
+    /// nothing at, each file slower than a second, and with LEAN_PROBE_DUMP
+    /// every entry.
+    #[test]
+    #[ignore = "a look at the outlines of a real folder of Lean (LEAN_PROBE_DIR)"]
+    fn probe_the_lean_outlines_of_a_folder() {
+        let Ok(dir) = std::env::var("LEAN_PROBE_DIR") else {
+            return;
+        };
+        let dump = std::env::var("LEAN_PROBE_DUMP").is_ok();
+        let mut stack = vec![std::path::PathBuf::from(dir)];
+        let (mut files, mut declared, mut missed) = (0, 0, 0);
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("lean") {
+                    continue;
+                }
+                let Ok(src) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                files += 1;
+                if let Ok(needle) = std::env::var("LEAN_PROBE_ERRORS") {
+                    // How many commands the grammar cannot read, and how
+                    // many of those hold `needle`.
+                    let mut parser = tree_sitter::Parser::new();
+                    parser.set_language(&Lang::Lean.grammar()).unwrap();
+                    for range in crate::lean::commands(&src) {
+                        // As the highlighter reads it with LEAN_PROBE_HIGHLIGHTABLE.
+                        let command = match std::env::var("LEAN_PROBE_HIGHLIGHTABLE") {
+                            Ok(_) => crate::lean::highlightable(&src[range]),
+                            Err(_) => crate::lean::readable(&src[range]),
+                        };
+                        let tree = parser.parse(command.as_bytes(), None).unwrap();
+                        let holds = !needle.is_empty() && command.contains(needle.as_str());
+                        // The first error's text, to tell what the grammar
+                        // misses most.
+                        let mut cursor = tree.walk();
+                        let mut first = None;
+                        'walk: loop {
+                            let node = cursor.node();
+                            if node.is_error() || node.is_missing() {
+                                let text = &command[node.byte_range()];
+                                let cut: String = text.chars().take(24).collect();
+                                first = Some(cut.replace('\n', "⏎"));
+                                break;
+                            }
+                            if node.has_error() && cursor.goto_first_child() {
+                                continue;
+                            }
+                            while !cursor.goto_next_sibling() {
+                                if !cursor.goto_parent() {
+                                    break 'walk;
+                                }
+                            }
+                        }
+                        println!(
+                            "command error={} holds={holds} first={}",
+                            tree.root_node().has_error(),
+                            first.unwrap_or_default()
+                        );
+                    }
+                }
+                let started = std::time::Instant::now();
+                let items = extract_located(&src, "lean");
+                if started.elapsed().as_secs_f64() > 1.0 {
+                    println!("slow {:?} {}", started.elapsed(), path.display());
+                }
+                // Each declaration with a `/-- … -/` right above it (its
+                // attributes aside) has that doc.
+                let docs = crate::docs::extract_located(&src, "lean", &items);
+                let lines: Vec<&str> = src.lines().collect();
+                for l in &items {
+                    if matches!(l.symbol.kind.as_str(), "field" | "constructor" | "module") {
+                        continue;
+                    }
+                    let mut at = l.decl_line.saturating_sub(1);
+                    while at > 0 && lines[at - 1].trim().is_empty() {
+                        at -= 1;
+                    }
+                    if at == 0 || !lines[at - 1].trim_end().ends_with("-/") {
+                        continue;
+                    }
+                    let mut open = at - 1;
+                    while open > 0 && !lines[open].trim_start().starts_with("/-") {
+                        open -= 1;
+                    }
+                    if lines[open].trim_start().starts_with("/--")
+                        && !docs.contains_key(&l.symbol.line)
+                    {
+                        println!(
+                            "undocumented {}:{} {}",
+                            path.display(),
+                            l.symbol.line,
+                            l.symbol.name
+                        );
+                    }
+                }
+                if dump {
+                    for l in &items {
+                        println!(
+                            "{}:{}-{} {} [{}] decl {}",
+                            path.display(),
+                            l.symbol.line,
+                            l.symbol.end_line,
+                            l.symbol.name,
+                            l.symbol.kind,
+                            l.decl_line
+                        );
+                    }
+                }
+                let mut depth = 0usize;
+                for (i, line) in src.lines().enumerate() {
+                    let opened = depth;
+                    for (j, _) in line.match_indices("/-") {
+                        if !line[..j].contains("--") {
+                            depth += 1;
+                        }
+                    }
+                    depth = depth.saturating_sub(line.matches("-/").count());
+                    if opened > 0 {
+                        continue;
+                    }
+                    let Some(head) = crate::lean::head(line) else {
+                        continue;
+                    };
+                    if head.kind == "macro" || head.kind == "example" {
+                        continue;
+                    }
+                    declared += 1;
+                    let name = &line[head.name.clone()];
+                    let listed = items.iter().any(|l| {
+                        l.symbol.line == i + 1
+                            && (l.symbol.name.ends_with(name) || name.ends_with(&l.symbol.name))
+                    });
+                    if !listed {
+                        missed += 1;
+                        println!("missed {}:{} {}", path.display(), i + 1, line.trim());
+                    }
+                }
+            }
+        }
+        println!("files {files} declarations {declared} missed {missed}");
     }
 
     #[test]

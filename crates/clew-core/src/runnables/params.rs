@@ -50,6 +50,106 @@ pub(super) fn cases(decorated: Node, source: &str) -> Vec<Case> {
     cases_of(call, source)
 }
 
+/// The fixtures `block` (a module, a class's body) defines with `params=`
+/// (`@pytest.fixture(params=["min", "max"])`), by the name a test takes
+/// them by (their `name=`, else their function's); and whether one of them
+/// is `autouse=True`, which every test in the block takes. A test that
+/// takes one has its fixture's ids in its cases' too (pandas'
+/// `test_rank_inf_nans_na_option[average-top-True-expected0]`): the ids read
+/// from its `parametrize` alone named no test pytest has, and Run Test on
+/// a case's line ran nothing.
+pub(super) fn parametrized_fixtures(block: Node, source: &str) -> (Vec<String>, bool) {
+    let text = |node: Node| source.get(node.byte_range()).unwrap_or("");
+    let mut names = Vec::new();
+    let mut autouse = false;
+    for statement in elements(block) {
+        if statement.kind() != "decorated_definition" {
+            continue;
+        }
+        let Some(def) = statement
+            .child_by_field_name("definition")
+            .filter(|d| d.kind() == "function_definition")
+        else {
+            continue;
+        };
+        for decorator in elements(statement)
+            .into_iter()
+            .filter(|c| c.kind() == "decorator")
+        {
+            let Some(call) = decorator.named_child(0).filter(|c| c.kind() == "call") else {
+                continue;
+            };
+            let function: String = call
+                .child_by_field_name("function")
+                .map(|f| text(f).split_whitespace().collect())
+                .unwrap_or_default();
+            if function != "pytest.fixture" && function != "fixture" {
+                continue;
+            }
+            let Some(arguments) = call.child_by_field_name("arguments") else {
+                continue;
+            };
+            let (_, keywords) = split_arguments(arguments, source);
+            if !keywords.iter().any(|(n, _)| n == "params") {
+                continue;
+            }
+            autouse |= keywords
+                .iter()
+                .any(|(n, v)| n == "autouse" && v.kind() == "true");
+            let named = keywords
+                .iter()
+                .find(|(n, _)| n == "name")
+                .and_then(|(_, v)| string_value(*v, source));
+            match named.or_else(|| def.child_by_field_name("name").map(|n| text(n).to_string())) {
+                Some(name) => names.push(name),
+                None => continue,
+            }
+        }
+    }
+    (names, autouse)
+}
+
+/// Whether `statement` (a module's or a class's) is a function decorated
+/// as a pytest fixture: `@pytest.fixture`, `@fixture(…)`,
+/// `@pytest_asyncio.fixture`.
+pub(super) fn is_fixture(statement: Node, source: &str) -> bool {
+    if statement.kind() != "decorated_definition" {
+        return false;
+    }
+    elements(statement)
+        .into_iter()
+        .filter(|c| c.kind() == "decorator")
+        .filter_map(|d| d.named_child(0))
+        .any(|expression| {
+            let called = match expression.kind() {
+                "call" => expression.child_by_field_name("function"),
+                _ => Some(expression),
+            };
+            called
+                .and_then(|f| source.get(f.byte_range()))
+                .map(|f| f.split_whitespace().collect::<String>())
+                .is_some_and(|f| f == "fixture" || f.ends_with(".fixture"))
+        })
+}
+
+/// Whether the function `def` takes a parameter named one of `names`.
+pub(super) fn takes_any(def: Node, names: &[String], source: &str) -> bool {
+    let Some(parameters) = def.child_by_field_name("parameters") else {
+        return false;
+    };
+    elements(parameters).into_iter().any(|parameter| {
+        // `x`, `x: int`, `x=1`, `x: int = 1`: the name is the first identifier.
+        let name = match parameter.kind() {
+            "identifier" => Some(parameter),
+            _ => parameter
+                .named_child(0)
+                .filter(|n| n.kind() == "identifier"),
+        };
+        name.and_then(|n| source.get(n.byte_range()))
+            .is_some_and(|n| names.iter().any(|f| f == n))
+    })
+}
+
 /// Whether `call` is `pytest.mark.parametrize(…)` or `mark.parametrize(…)`.
 fn is_parametrize(call: &Node, source: &str) -> bool {
     call.child_by_field_name("function")

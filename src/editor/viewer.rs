@@ -255,6 +255,10 @@ pub struct Viewer {
     /// Whether the file is in a Cargo package (read once): a Rust file's
     /// tests and `main` run through Cargo, and none run outside one.
     in_cargo: std::cell::OnceCell<bool>,
+    /// The parametrized fixtures of the `conftest.py` files above a Python
+    /// file (read once, when its runnables are first asked for): a test
+    /// that takes one is offered whole ([`Viewer::runnables`]).
+    conftest_fixtures: std::cell::OnceCell<clew_core::runnables::Fixtures>,
 }
 
 /// Read `.md`-family files as documents, so a readme renders as GitHub
@@ -376,6 +380,7 @@ impl Viewer {
             git: None,
             runnables_cache: std::cell::RefCell::new(None),
             in_cargo: std::cell::OnceCell::new(),
+            conftest_fixtures: std::cell::OnceCell::new(),
         }
     }
 
@@ -411,7 +416,26 @@ impl Viewer {
             return found.clone();
         }
         let found: Arc<[clew_core::runnables::Runnable]> = match self.lang_key {
-            Some(lang @ ("rust" | "python" | "lean" | "javascript" | "typescript" | "tsx"))
+            // A Python file's tests, with the parametrized fixtures of the
+            // conftests above it: read only for a file with tests, once per
+            // viewer, not per edit.
+            Some("python") if self.notebook.is_none() => {
+                use clew_core::runnables::{RunnableKind, runnables, runnables_given};
+                let alone = runnables("python", &self.source);
+                match alone.iter().any(|r| r.kind == RunnableKind::Test) {
+                    true => {
+                        let outer = self
+                            .conftest_fixtures
+                            .get_or_init(|| crate::app::runplan::conftest_fixtures(&self.abs));
+                        match outer.names.is_empty() && !outer.autouse {
+                            true => alone.into(),
+                            false => runnables_given("python", &self.source, outer).into(),
+                        }
+                    }
+                    false => alone.into(),
+                }
+            }
+            Some(lang @ ("rust" | "lean" | "javascript" | "typescript" | "tsx"))
                 if self.notebook.is_none() =>
             {
                 clew_core::runnables::runnables(lang, &self.source).into()

@@ -180,6 +180,11 @@ pub struct Resolver {
     /// use one another's items through these. What the project's manifests
     /// say ([`Resolver::with_manifests`]); empty without them.
     rust_libs: HashMap<String, PathBuf>,
+    /// The crate roots the project's manifests name by path (`[[test]] path
+    /// = "tests/lib.rs"`): a file beside one in `tests/`, `examples/` or
+    /// `benches/` that it declares as a module is its module, not a target
+    /// of its own ([`Resolver::rust_is_crate_root`]).
+    rust_named_roots: Vec<PathBuf>,
     /// The modules each `build.zig` names, by the folder it is in (the
     /// deepest first): a file `@import`s one its nearest build.zig names by
     /// that name (`@import("greet")`), the module's root file — a nested
@@ -542,6 +547,14 @@ impl RustCtx {
             .get(file)
             .is_some_and(|f| f.items.contains(&name_key(name)))
     }
+
+    /// Whether the symbol index lists `name` as a module or type `file`
+    /// defines: what a path may begin with.
+    fn defines_path_head(&self, file: &Path, name: &str) -> bool {
+        self.files
+            .get(file)
+            .is_some_and(|f| f.items.contains(&type_namespace_key(name)))
+    }
 }
 
 /// A [`RustCtx`] as ONE file's resolution reads it: every file whose facts it
@@ -588,6 +601,11 @@ impl<'a> Consulted<'a> {
         self.ctx.defines(file, name)
     }
 
+    fn defines_path_head(&self, file: &Path, name: &str) -> bool {
+        self.note(file);
+        self.ctx.defines_path_head(file, name)
+    }
+
     /// The files read, sorted.
     fn into_read(self) -> Vec<PathBuf> {
         let mut read: Vec<PathBuf> = self.read.into_inner().into_iter().collect();
@@ -608,11 +626,29 @@ pub fn rust_item_keys(path: &Path, symbols: &[crate::index::SymbolEntry]) -> Rus
     if path.extension().is_none_or(|e| e != "rs") {
         return RustItems::new();
     }
-    symbols
-        .iter()
-        .filter(|s| is_importable_rust_item(&s.kind))
-        .map(|s| name_key(&s.name))
-        .collect()
+    let mut keys = RustItems::new();
+    for s in symbols.iter().filter(|s| is_importable_rust_item(&s.kind)) {
+        keys.insert(name_key(&s.name));
+        if is_rust_type_namespace_item(&s.kind) {
+            keys.insert(type_namespace_key(&s.name));
+        }
+    }
+    keys
+}
+
+/// Kinds a path's first segment can name (Rust's type namespace): a
+/// `use name::…` may start at one, never at a function, constant or macro.
+fn is_rust_type_namespace_item(kind: &str) -> bool {
+    matches!(
+        kind,
+        "module" | "struct" | "enum" | "union" | "type" | "trait"
+    )
+}
+
+/// The key that says a file defines `name` in the type namespace, beside its
+/// [`name_key`]: `::` ends no identifier, so the two never meet.
+fn type_namespace_key(name: &str) -> u64 {
+    name_key(&format!("{}::", rust_identifier(name)))
 }
 
 /// A process-stable 64-bit key for a name (std's SipHash with fixed keys).
@@ -816,6 +852,7 @@ impl Resolver {
             full.starts_with(&self.root).then_some(full)
         };
         let mut libs = HashMap::new();
+        let mut named = Vec::new();
         let mut roots = std::mem::take(&mut self.rust_crate_roots);
         for (rel, package) in &manifests.cargo {
             let Some(base) = self.root.join(rel).parent().map(Path::to_path_buf) else {
@@ -828,7 +865,7 @@ impl Resolver {
                 // certain, so the shallowest (read first) stands.
                 libs.entry(package.lib_name.clone()).or_insert(lib);
             }
-            roots.extend(
+            named.extend(
                 package
                     .target_paths
                     .iter()
@@ -836,9 +873,13 @@ impl Resolver {
                     .filter(|file| self.has_file(file)),
             );
         }
+        roots.extend(named.iter().cloned());
         roots.sort();
         roots.dedup();
+        named.sort();
+        named.dedup();
         self.rust_crate_roots = roots;
+        self.rust_named_roots = named;
         self.rust_libs = libs;
         let mut zig: Vec<(PathBuf, HashMap<String, PathBuf>)> = Vec::new();
         for (rel, modules) in &manifests.zig {
@@ -1074,6 +1115,7 @@ impl Resolver {
             php_psr4: Vec::new(),
             haskell_roots,
             rust_libs: HashMap::new(),
+            rust_named_roots: Vec::new(),
             zig_modules: Vec::new(),
             dart_packages: HashMap::new(),
             python_roots: Vec::new(),
@@ -1090,14 +1132,15 @@ impl Resolver {
     /// directory of the innermost crate root that owns it. In a workspace
     /// each member resolves against its own crate, never a sibling's; within
     /// a package, `src/bin/x.rs` resolves against `src/bin/`, not `src/`.
-    fn rust_crate_src_for(&self, from: &Path) -> Option<PathBuf> {
+    fn rust_crate_src_for(&self, from: &Path, ctx: &Consulted<'_>) -> Option<PathBuf> {
         self.rust_crate_roots
             .iter()
+            .filter(|r| self.rust_is_crate_root(r, ctx))
             .filter(|r| {
                 // The crate root file itself, or anything under its modules.
-                *r == from || from.starts_with(self.rust_mod_dir(r))
+                *r == from || from.starts_with(self.rust_mod_dir(r, ctx))
             })
-            .map(|r| self.rust_mod_dir(r))
+            .map(|r| self.rust_mod_dir(r, ctx))
             .max_by_key(|d| d.components().count())
     }
 
@@ -2238,7 +2281,7 @@ impl Resolver {
             // written inside inline `mod a { … }` (see
             // `clew_core::rustscope::scope_rust_imports`): its file lives one
             // directory further down, `a/b.rs`.
-            let dir = self.rust_mod_dir(from);
+            let dir = self.rust_mod_dir(from, ctx);
             let (name, path) = clew_core::rustscope::mod_decl_parts(&raw.module);
             let segs = rust_path_segments(name);
             // `#[path = "…"]` names the file: from the declaring file's
@@ -2259,7 +2302,7 @@ impl Resolver {
                 return (target, false);
             }
             let target = self
-                .rust_child_module_file(from, &dir, &segs)
+                .rust_child_module_file(from, &dir, &segs, ctx)
                 .map(Target::Internal)
                 .unwrap_or_else(|| Target::Unresolved(raw.module.clone()));
             return (target, false);
@@ -2288,7 +2331,7 @@ impl Resolver {
             return (Target::Unresolved(path.to_string()), false);
         };
         let (base, rest): (PathBuf, &[&str]) = match head {
-            "crate" => match self.rust_crate_src_for(from) {
+            "crate" => match self.rust_crate_src_for(from, ctx) {
                 Some(d) => (d, rest),
                 None => return (Target::External(path.to_string()), false),
             },
@@ -2298,7 +2341,7 @@ impl Resolver {
             // dir is `dir`, so `super` must be `dir`'s parent — hence go via
             // `rust_mod_dir`. Every further `super` climbs one more level.
             "super" => {
-                let mut dir = self.rust_mod_dir(from);
+                let mut dir = self.rust_mod_dir(from, ctx);
                 let mut rest = rest;
                 loop {
                     dir = dir.parent().unwrap_or(&self.root).to_path_buf();
@@ -2311,9 +2354,9 @@ impl Resolver {
             }
             // `self::x` → a child module of the current one.
             "self" => {
-                let dir = self.rust_mod_dir(from);
+                let dir = self.rust_mod_dir(from, ctx);
                 for k in (1..=rest.len()).rev() {
-                    if let Some(file) = self.rust_child_module_file(from, &dir, &rest[..k]) {
+                    if let Some(file) = self.rust_child_module_file(from, &dir, &rest[..k], ctx) {
                         return (Target::Internal(file), false);
                     }
                 }
@@ -2327,12 +2370,43 @@ impl Resolver {
                 if name.starts_with(char::is_uppercase) {
                     return (Target::Internal(from.to_path_buf()), false);
                 }
-                let dir = self.rust_mod_dir(from);
-                let local = match ctx.declares(from, name) {
-                    Some(declared) => declared,
-                    // No facts about `from`: fall back to the file existing.
-                    None => self.rust_child_module_file(from, &dir, &[name]).is_some(),
-                };
+                // `::image::ColorType` names the extern crate whatever this
+                // file calls `image` (iced's screenshot example also imports
+                // its widget `image`): nothing local is looked at.
+                let extern_only = path.starts_with("::");
+                let dir = self.rust_mod_dir(from, ctx);
+                let local = !extern_only
+                    && match ctx.declares(from, name) {
+                        Some(declared) => declared,
+                        // No facts about `from`: fall back to the file existing.
+                        None => self
+                            .rust_child_module_file(from, &dir, &[name], ctx)
+                            .is_some(),
+                    };
+                // A module written inline in this file (`mod full { … }`,
+                // then `use full::Expression::*;`) is a module the symbol
+                // index lists for it: the path stays in the file. Taking
+                // it for a crate listed `full` among the libraries. A
+                // function of the crate's name (`fn log`) is no path head.
+                if !local
+                    && !extern_only
+                    && ctx.defines_path_head(from, name)
+                    && !self.rust_libs.contains_key(name)
+                {
+                    return (Target::Internal(from.to_path_buf()), false);
+                }
+                // A name an earlier `use` of this file brought in (`use
+                // crate::text;` then `pub use text::{LineHeight, Shaping};`,
+                // iced's shape) is where that `use` points; so is a module
+                // a glob brings in (`use super::*;` then `use
+                // testing::compile;`, just's). Both were taken for crates.
+                if !local
+                    && !extern_only
+                    && hops < MAX_REEXPORT_HOPS
+                    && let Some(found) = self.rust_name_in_scope(from, &segs, ctx, hops)
+                {
+                    return found;
+                }
                 if !local {
                     // Another crate of the project's own (a workspace's
                     // member, or the package's library from its binary or
@@ -2345,11 +2419,11 @@ impl Resolver {
                         return (Target::Internal(lib.clone()), false);
                     }
                     return self
-                        .rust_resolve_in(&self.rust_mod_dir(lib), rest, ctx, hops)
+                        .rust_resolve_in(&self.rust_mod_dir(lib, ctx), rest, ctx, hops)
                         .unwrap_or_else(|| (Target::Internal(lib.clone()), true));
                 }
                 for k in (1..=segs.len()).rev() {
-                    if let Some(file) = self.rust_child_module_file(from, &dir, &segs[..k]) {
+                    if let Some(file) = self.rust_child_module_file(from, &dir, &segs[..k], ctx) {
                         return (Target::Internal(file), false);
                     }
                 }
@@ -2381,7 +2455,7 @@ impl Resolver {
                 return Some((Target::Internal(p), false));
             }
         }
-        let owner = self.rust_dir_owner(base)?;
+        let owner = self.rust_dir_owner(base, ctx)?;
         if hops < MAX_REEXPORT_HOPS
             && let Some(found) = self.rust_reexport(&owner, path, ctx, hops, false)
         {
@@ -2461,7 +2535,7 @@ impl Resolver {
             if pfile == owner {
                 continue;
             }
-            let dir = self.rust_mod_dir(&pfile);
+            let dir = self.rust_mod_dir(&pfile, ctx);
             if self.rust_module_file(&dir, &[name]).is_some() {
                 return self
                     .rust_resolve_in(&dir, path, ctx, hops + 1)
@@ -2480,6 +2554,58 @@ impl Resolver {
         None
     }
 
+    /// Where a 2018 path whose head `segs[0]` is neither a module `from`
+    /// declares nor one of its items leads, when a `use` of `from` put the
+    /// head in scope: an explicit `use a::b::name;` (the path read through
+    /// it), or a glob `use p::*;` whose module `p` has a module FILE called
+    /// `name`. Only modules are taken from a glob: what else it brings in
+    /// may share a crate's name in another namespace (`fn log`). `None`
+    /// when no `use` says.
+    fn rust_name_in_scope(
+        &self,
+        from: &Path,
+        segs: &[&str],
+        ctx: &Consulted<'_>,
+        hops: usize,
+    ) -> Option<(Target, bool)> {
+        let (&name, rest) = segs.split_first()?;
+        let uses = ctx.uses_of(from);
+        for u in uses.iter().filter(|u| !u.glob) {
+            let useg = rust_path_segments(&u.path);
+            if useg.len() > 1 && useg.last() == Some(&name) && useg[0] != name {
+                let mut full = useg.join("::");
+                for s in rest {
+                    full.push_str("::");
+                    full.push_str(s);
+                }
+                match self.rust_path_inferred(&full, from, ctx, hops + 1) {
+                    found @ (Target::Internal(_) | Target::External(_), _) => return Some(found),
+                    (Target::Unresolved(_), _) => continue,
+                }
+            }
+        }
+        for u in uses.iter().filter(|u| u.glob) {
+            if rust_path_segments(&u.path).first() == Some(&name) {
+                continue;
+            }
+            let (Target::Internal(pfile), guessed) =
+                self.rust_path_inferred(&u.path, from, ctx, hops + 1)
+            else {
+                continue;
+            };
+            if pfile == from {
+                continue;
+            }
+            let dir = self.rust_mod_dir(&pfile, ctx);
+            if self.rust_module_file(&dir, &[name]).is_some() {
+                return self
+                    .rust_resolve_in(&dir, segs, ctx, hops + 1)
+                    .map(|(target, inferred)| (target, inferred || guessed));
+            }
+        }
+        None
+    }
+
     /// What a resolved Rust `use` edge from `from` means (see [`EdgeKind`]):
     /// a re-export, a use of an enclosing module, a guess (`inferred`: the
     /// name was found nowhere), or a dependency. A guess is said to be one
@@ -2491,6 +2617,7 @@ impl Resolver {
         from: &Path,
         target: &Target,
         inferred: bool,
+        ctx: &Consulted<'_>,
     ) -> EdgeKind {
         let u = RustUse::parse(&raw.module);
         if u.reexport {
@@ -2498,7 +2625,7 @@ impl Resolver {
         }
         let namespace = u.glob || u.names_an_enclosing_module();
         match target {
-            Target::Internal(t) if self.is_rust_ancestor(t, from) => {
+            Target::Internal(t) if self.is_rust_ancestor(t, from, ctx) => {
                 if inferred && !namespace {
                     EdgeKind::Inferred
                 } else {
@@ -2512,14 +2639,14 @@ impl Resolver {
 
     /// Whether module file `module` encloses `file` in the module tree: `file`
     /// lives in `module`'s directory of submodules, at any depth.
-    fn is_rust_ancestor(&self, module: &Path, file: &Path) -> bool {
-        module != file && file.starts_with(self.rust_mod_dir(module))
+    fn is_rust_ancestor(&self, module: &Path, file: &Path, ctx: &Consulted<'_>) -> bool {
+        module != file && file.starts_with(self.rust_mod_dir(module, ctx))
     }
 
     /// The module FILE whose submodules live in `dir`: `dir/mod.rs`, the
     /// sibling `dir.rs`, or a crate root (`lib.rs` preferred over `main.rs`
     /// when a package has both: shared modules are normally the library's).
-    fn rust_dir_owner(&self, dir: &Path) -> Option<PathBuf> {
+    fn rust_dir_owner(&self, dir: &Path, ctx: &Consulted<'_>) -> Option<PathBuf> {
         let mod_rs = dir.join("mod.rs");
         if self.has_file(&mod_rs) {
             return Some(mod_rs);
@@ -2540,15 +2667,49 @@ impl Resolver {
         }
         self.rust_crate_roots
             .iter()
-            .find(|r| self.rust_mod_dir(r) == dir)
+            .filter(|r| self.rust_is_crate_root(r, ctx))
+            .find(|r| self.rust_mod_dir(r, ctx) == dir)
             .cloned()
     }
 
+    /// Whether `file` starts a crate of its own. A file Cargo's layout
+    /// would take for a target is not one when a root the manifest names
+    /// beside it declares it as a module: just's `[[test]] path =
+    /// "tests/lib.rs"` (with `autotests = false`) says `mod misc;`, and
+    /// `tests/misc.rs` is that crate's module `misc` — taken for a crate,
+    /// its `use super::*;` led above the crate and stayed unresolved.
+    fn rust_is_crate_root(&self, file: &Path, ctx: &Consulted<'_>) -> bool {
+        if !self.rust_crate_roots.iter().any(|r| r == file) {
+            return false;
+        }
+        if self.rust_named_roots.iter().any(|r| r == file) {
+            return true;
+        }
+        // The module's name and the folder its declaring root sits in:
+        // `tests/misc.rs` is `misc`, declared by a root in `tests/`.
+        let Some(parent) = file.parent() else {
+            return true;
+        };
+        let Some(stem) = file.file_stem().and_then(|s| s.to_str()) else {
+            return true;
+        };
+        let in_target_folder = parent
+            .file_name()
+            .is_some_and(|n| matches!(n.to_str(), Some("tests" | "examples" | "benches")));
+        if !in_target_folder {
+            return true;
+        }
+        !self
+            .rust_named_roots
+            .iter()
+            .any(|root| root.parent() == Some(parent) && ctx.declares(root, stem) == Some(true))
+    }
+
     /// Directory that `from`'s submodules live in.
-    fn rust_mod_dir(&self, from: &Path) -> PathBuf {
+    fn rust_mod_dir(&self, from: &Path, ctx: &Consulted<'_>) -> PathBuf {
         let stem = from.file_stem().and_then(|s| s.to_str()).unwrap_or("");
         let parent = from.parent().unwrap_or(&self.root);
-        if stem == "mod" || self.rust_crate_roots.iter().any(|r| r == from) {
+        if stem == "mod" || self.rust_is_crate_root(from, ctx) {
             parent.to_path_buf()
         } else {
             parent.join(stem)
@@ -2559,10 +2720,16 @@ impl Resolver {
     /// auto-discovered locations. Without manifest contents its identity is
     /// unknown: prefer ordinary-module children, retaining the historical
     /// sibling lookup only when that produces no child and a sibling exists.
-    fn rust_child_module_file(&self, from: &Path, dir: &Path, segs: &[&str]) -> Option<PathBuf> {
+    fn rust_child_module_file(
+        &self,
+        from: &Path,
+        dir: &Path,
+        segs: &[&str],
+        ctx: &Consulted<'_>,
+    ) -> Option<PathBuf> {
         self.rust_module_file(dir, segs).or_else(|| {
             let stem = from.file_stem().and_then(|s| s.to_str())?;
-            if !matches!(stem, "lib" | "main") || self.rust_crate_roots.iter().any(|r| r == from) {
+            if !matches!(stem, "lib" | "main") || self.rust_is_crate_root(from, ctx) {
                 return None;
             }
             self.rust_module_file(from.parent()?, segs)
@@ -4547,7 +4714,7 @@ impl ImportGraph {
                 let kind = if r.is_mod_decl {
                     EdgeKind::ModDecl
                 } else if lang == "rust" {
-                    resolver.rust_use_kind(r, file, &target, inferred)
+                    resolver.rust_use_kind(r, file, &target, inferred, &consulted)
                 } else if lang == "dart" && r.module.starts_with(DART_PART_OF) {
                     // A part reaching its own library: inside the library,
                     // no dependency (with the library's `part`, no cycle).
@@ -7635,6 +7802,170 @@ mod resolution_tests {
         assert_eq!(
             g.cycles(),
             vec![vec![p("src/handler.rs"), p("src/routing.rs")]]
+        );
+    }
+
+    /// A 2018 path whose head is a module written inline in the same file
+    /// (just's `summary.rs`: `mod full { … }`, then `use
+    /// full::Expression::*;`) names that module, not a crate called `full`.
+    #[test]
+    fn a_use_of_an_inline_module_of_the_file_is_no_library() {
+        let root = Path::new("/just");
+        let sources: &[(&str, &str)] = &[
+            ("src/lib.rs", "mod summary;\n"),
+            (
+                "src/summary.rs",
+                "mod full {\n    pub enum Expression { Call }\n}\n\
+                 fn new(e: &full::Expression) {\n    use full::Expression::*;\n}\n",
+            ),
+        ];
+        let g = graph_from_sources(root, sources);
+        let external: Vec<&Target> = g
+            .imports(&root.join("src/summary.rs"))
+            .iter()
+            .map(|e| &e.target)
+            .filter(|t| matches!(t, Target::External(_)))
+            .collect();
+        assert!(external.is_empty(), "{external:?}");
+    }
+
+    /// just's integration tests: `Cargo.toml` names one `[[test]]` at
+    /// `tests/lib.rs` (with `autotests = false`), which declares `mod misc;`
+    /// for `tests/misc.rs`. That file is the test crate's module: its `use
+    /// super::*;` is `tests/lib.rs`, and its own `mod` lives below it. A
+    /// file beside it that the root does not declare stays a test target.
+    #[test]
+    fn a_module_a_named_test_root_declares_is_no_crate_of_its_own() {
+        let root = Path::new("/just");
+        let sources: &[(&str, &str)] = &[
+            ("Cargo.toml", ""),
+            ("src/lib.rs", "pub mod misc;\n"),
+            ("src/misc.rs", ""),
+            (
+                "tests/lib.rs",
+                "mod test;\nmod misc;\npub use test::Test;\n",
+            ),
+            ("tests/test.rs", "pub struct Test;\n"),
+            (
+                "tests/misc.rs",
+                "use super::*;\nuse crate::test::Test;\nmod deep;\n",
+            ),
+            ("tests/misc/deep.rs", "use super::super::Test;\n"),
+            ("tests/alone.rs", "use super::*;\n"),
+        ];
+        let mut batch = ImportBatch::default();
+        for (f, src) in sources {
+            let Some(lang) = lang_of(Path::new(f)) else {
+                continue;
+            };
+            let abs = root.join(f);
+            let facts = crate::index::analyze_file(&abs, f, src, lang);
+            let items = rust_item_keys(&abs, &facts.symbols);
+            batch.set(
+                abs,
+                FileImports {
+                    raw: facts.imports,
+                    items,
+                },
+            );
+        }
+        let names: Vec<&str> = sources.iter().map(|(f, _)| *f).collect();
+        let manifests = clew_protocol::SourceManifests {
+            cargo: vec![(
+                "Cargo.toml".into(),
+                clew_protocol::CargoTargets {
+                    lib_name: "just".into(),
+                    lib_path: "src/lib.rs".into(),
+                    target_paths: vec!["tests/lib.rs".into()],
+                },
+            )],
+            ..Default::default()
+        };
+        let r = resolver(root, &names).with_manifests(&manifests);
+        let mut g = ImportGraph::default();
+        g.apply(&batch, &r, lang_of);
+        let targets = |f: &str| -> Vec<Target> {
+            g.imports(&root.join(f))
+                .iter()
+                .map(|e| e.target.clone())
+                .collect()
+        };
+        let lib = Target::Internal(root.join("tests/lib.rs"));
+        let misc = targets("tests/misc.rs");
+        assert_eq!(
+            misc,
+            [
+                lib.clone(),
+                Target::Internal(root.join("tests/test.rs")),
+                Target::Internal(root.join("tests/misc/deep.rs")),
+            ]
+        );
+        assert_eq!(
+            targets("tests/misc/deep.rs"),
+            [Target::Internal(root.join("tests/test.rs"))]
+        );
+        // Not declared by the named root: a test target of its own, whose
+        // `super` leads above its crate.
+        assert_eq!(
+            targets("tests/alone.rs"),
+            [Target::Unresolved("super".into())]
+        );
+    }
+
+    /// A 2018 path may begin at a name an earlier `use` brought in: iced's
+    /// `core/src/widget/text.rs` writes `use crate::text;` then `pub use
+    /// text::{LineHeight, Shaping};`, and just's `justfile.rs` reaches the
+    /// crate root's `mod testing` through `use super::*;` and writes `use
+    /// testing::compile;`. Both were listed as libraries `text` and
+    /// `testing`; an extern crate's path stays the crate's.
+    #[test]
+    fn a_path_from_a_name_a_use_brought_in_is_the_projects() {
+        let root = Path::new("/w");
+        let sources: &[(&str, &str)] = &[
+            (
+                "src/lib.rs",
+                "pub mod text;\npub mod widget;\npub mod testing;\nmod justfile;\n",
+            ),
+            (
+                "src/text.rs",
+                "pub mod paragraph;\npub struct LineHeight;\n",
+            ),
+            ("src/text/paragraph.rs", "pub struct Paragraph;\n"),
+            ("src/testing.rs", "pub fn compile() {}\n"),
+            ("src/widget.rs", "pub mod text;\n"),
+            (
+                "src/widget/text.rs",
+                "use crate::text;\nuse std::fmt;\n\
+                 pub use text::LineHeight;\nuse text::paragraph::Paragraph;\n\
+                 use fmt::Write;\nuse text::paragraph;\nuse ::paragraph::Lines;\n",
+            ),
+            (
+                "src/justfile.rs",
+                "use super::*;\n\
+                 #[cfg(test)]\nmod tests {\n    use super::*;\n    use testing::compile;\n}\n",
+            ),
+        ];
+        let g = graph_from_sources(root, sources);
+        let targets = |f: &str| -> Vec<Target> {
+            g.imports(&root.join(f))
+                .iter()
+                .map(|e| e.target.clone())
+                .collect()
+        };
+        let text = targets("src/widget/text.rs");
+        assert!(text.contains(&Target::Internal(root.join("src/text.rs"))));
+        assert!(text.contains(&Target::Internal(root.join("src/text/paragraph.rs"))));
+        assert!(!text.contains(&Target::External("text".into())), "{text:?}");
+        assert!(text.contains(&Target::External("std".into())), "{text:?}");
+        // A leading `::` names the extern crate, whatever is in scope.
+        assert!(
+            text.contains(&Target::External("paragraph".into())),
+            "{text:?}"
+        );
+        let justfile = targets("src/justfile.rs");
+        assert!(
+            justfile.contains(&Target::Internal(root.join("src/testing.rs"))),
+            "{justfile:?}"
         );
     }
 

@@ -590,6 +590,73 @@ def test_add(a, b):
     assert_eq!(app.status, "Running TestCart…");
 }
 
+/// A test that takes a parametrized fixture of a `conftest.py` above its
+/// file (pandas' `frame_or_series`) has the fixture's ids in its cases'
+/// too: the case read from its `parametrize` alone named no test pytest
+/// has, and Run Test on its line ran nothing. It is offered and run whole;
+/// a test that does not take the fixture keeps its cases. A conftest above
+/// the project's root is not pytest's, nor read.
+#[test]
+fn a_test_taking_a_conftests_parametrized_fixture_runs_whole() {
+    let mut app = scanned_app("runplan-conftest-fixture");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    write(&root, "pkg/pyproject.toml", "[project]\nname = \"shop\"\n");
+    // Above the package's root: not pytest's for its tests.
+    write(
+        &root,
+        "conftest.py",
+        "import pytest\n\n\n@pytest.fixture(params=[1], autouse=True)\ndef outside(request):\n    pass\n",
+    );
+    write(
+        &root,
+        "pkg/tests/conftest.py",
+        "import pytest\n\n\n@pytest.fixture(params=[list, tuple])\ndef box(request):\n    return request.param\n",
+    );
+    let source = "\
+import pytest
+
+
+@pytest.mark.parametrize(\"n\", [
+    1,
+    2,
+])
+def test_boxed(box, n):
+    assert box([n])
+
+
+@pytest.mark.parametrize(\"n\", [
+    1,
+    2,
+])
+def test_plain(n):
+    assert n
+";
+    write(&root, "pkg/tests/frame/test_cart.py", source);
+    open_synchronously(&mut app, "pkg/tests/frame/test_cart.py", None);
+    let pane = app.proj.active;
+    let file = root.join("pkg/tests/frame/test_cart.py");
+    let at = |line| crate::app::runplan::test_plan_at("python", &file, source, line).unwrap();
+    // On a case's line of the test that takes the fixture: the whole test.
+    assert_eq!(app.test_at(pane, 5), Some(crate::TestAt::One));
+    let RunPlan::Pytest { node, .. } = at(5) else {
+        panic!();
+    };
+    assert_eq!(node, format!("{}::test_boxed", file.display()));
+    // The other test's case, alone.
+    assert_eq!(
+        app.test_at(pane, 13),
+        Some(crate::TestAt::Case("test_plain[1]".into()))
+    );
+    let RunPlan::Pytest { node, .. } = at(13) else {
+        panic!();
+    };
+    assert_eq!(node, format!("{}::test_plain[1]", file.display()));
+    // The package's root ends the search: the conftest above it is not read.
+    let fixtures = crate::app::runplan::conftest_fixtures(&file);
+    assert_eq!(fixtures.names, ["box"]);
+    assert!(!fixtures.autouse);
+}
+
 /// In a Django project, a test class and a test module run by Django's
 /// runner too, by their dotted labels; a module with no test class has
 /// nothing Django's runner runs, and pytest runs it.
