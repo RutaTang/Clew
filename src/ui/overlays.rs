@@ -809,9 +809,14 @@ pub(crate) fn tree_menu<'a>(
         .width(Length::Fixed(width))
         .padding(super::toolbar::MENU_PAD)
         .style(theme::modal_panel);
+    // The click is told in the window's coordinates, and the menu is laid
+    // out inside the window's own frame (a pixel, where Clew draws it: on
+    // Linux and Windows): that much back, or it opens a pixel off the
+    // pointer.
+    let frame = app.window_frame;
     let placed = Anchored::new(
         opaque(panel),
-        iced::Point::new(menu.x, menu.y),
+        iced::Point::new(menu.x - frame, menu.y - frame),
         Anchoring::Corner,
     );
     super::MenuBackdrop::new(

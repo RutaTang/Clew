@@ -28084,6 +28084,37 @@ fn the_tree_menu_is_in_two_groups() {
     assert!(shows(&mut sim, reveal_row()));
 }
 
+/// The tree's menu opens at the pointer where Clew draws the window's own
+/// frame too (Linux, Windows): the click is told in the window's
+/// coordinates and the menu laid out inside the frame, and it opened the
+/// frame's pixel right of and under the pointer.
+#[test]
+fn the_tree_menu_opens_at_the_pointer_inside_the_windows_frame() {
+    let size = iced::Size::new(1000.0, 640.0);
+    let mut app = sidebar_app(size);
+    app.proj.project.as_mut().unwrap().tree = crate::fs_scan::DirNode {
+        dirs: Vec::new(),
+        files: vec!["README.md".into()],
+    };
+    app.proj.tree_menu = Some(crate::app::state::TreeMenu {
+        rel: "README.md".into(),
+        dir: false,
+        opens: true,
+        x: 120.0,
+        y: 120.0,
+    });
+    let first_row = |app: &App| {
+        text_at(&mut sim_sized(app, size), |t| t == "Open", 0).expect("the menu's first row")
+    };
+    app.window_frame = 0.0;
+    let unframed = first_row(&app);
+    app.window_frame = 1.0;
+    let framed = first_row(&app);
+    assert_eq!((framed.x, framed.y), (unframed.x, unframed.y));
+    // Its words at every menu's inset from the pointer: 40.
+    assert!((framed.x - 160.0).abs() < 0.5, "{framed:?}");
+}
+
 /// The file tree menu's last row: showing the file where this platform's
 /// own file manager is named.
 fn reveal_row() -> &'static str {
