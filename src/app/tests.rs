@@ -41493,7 +41493,7 @@ fn ctrl_home_goes_to_the_start_and_ctrl_g_to_a_line() {
 /// again and says so.
 #[test]
 fn only_what_would_not_run_is_opened_in_its_app() {
-    use crate::app::content::{default_app_command, open_in_default_app, opens_in_its_app};
+    use crate::app::content::{open_in_default_app, opens_in_its_app};
     use crate::app::state::TreeAct;
     let mut app = scanned_app("tree-menu-default-app");
     let root = app.proj.project.as_ref().unwrap().root.clone();
@@ -41541,7 +41541,7 @@ fn only_what_would_not_run_is_opened_in_its_app() {
     // The system's opener, given the file and nothing more.
     #[cfg(target_os = "macos")]
     {
-        let open = default_app_command(&root.join("notes.txt")).unwrap();
+        let open = crate::app::content::default_app_command(&root.join("notes.txt")).unwrap();
         assert_eq!(open.get_program(), "/usr/bin/open");
         assert_eq!(
             open.get_args().collect::<Vec<_>>(),
