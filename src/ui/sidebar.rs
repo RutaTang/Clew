@@ -1,4 +1,4 @@
-//! Left sidebar and its tabs (files/search/trail/marks/notes/semantic/walk).
+//! Left sidebar and its tabs (files/search/trail/notes/progress/semantic/walk).
 
 use super::*;
 // Explicit macro imports shadow the glob from `super`, disambiguating
@@ -12,21 +12,22 @@ pub(crate) const SIDEBAR_TABS: [(&str, SidebarTab); 12] = [
     ("SEARCH", SidebarTab::Search),
     ("FIND", SidebarTab::Semantic),
     ("WALK", SidebarTab::Walk),
-    ("MARKS", SidebarTab::Marks),
+    ("NOTES", SidebarTab::Notes),
     ("TRAIL", SidebarTab::Trail),
+    ("PROGRESS", SidebarTab::Progress),
     ("HISTORY", SidebarTab::History),
     ("CALLS", SidebarTab::Calls),
     ("FLOW", SidebarTab::Flow),
     ("IMPORTS", SidebarTab::Imports),
-    ("NOTES", SidebarTab::Notes),
     ("DOCS", SidebarTab::Docs),
 ];
 
 /// How many of [`SIDEBAR_TABS`] stand on the strip itself: the reader's
-/// everyday views, walkthroughs among them. The rest open from what shows
+/// everyday views, walkthroughs and their notes among them (where the
+/// bookmarks were, which the notes took in). The rest open from what shows
 /// them — a function's calls, tracing a value, the import graph, a symbol's
-/// docs — from the overflow, and from the command palette, each under a
-/// title of its own.
+/// docs — from the overflow, the reader's progress first there, and from
+/// the command palette; the strip's last button then wears the view's icon.
 pub(crate) const STRIP_VIEWS: usize = 6;
 
 /// Where the strip's views stand: their top edge below the top bar, and
@@ -40,15 +41,15 @@ pub(crate) const VIEWS_ROW_H: f32 = 28.0 + 2.0 * 2.0;
 pub(crate) fn tab_glyph(tab: SidebarTab) -> Glyph {
     match tab {
         SidebarTab::Files => Glyph::Folder,
-        SidebarTab::Search => Glyph::TextSearch,
+        SidebarTab::Search => Glyph::SearchCode,
         SidebarTab::Semantic => Glyph::FindMeaning,
-        SidebarTab::Marks => Glyph::Bookmark,
         SidebarTab::Trail => Glyph::Route,
         SidebarTab::Calls => Glyph::Network,
         SidebarTab::Flow => Glyph::Flow,
         SidebarTab::Imports => Glyph::ImportGraph,
         SidebarTab::Walk => Glyph::Compass,
         SidebarTab::Notes => Glyph::Note,
+        SidebarTab::Progress => Glyph::ListChecks,
         SidebarTab::Docs => Glyph::Book,
         SidebarTab::History => Glyph::Branch,
     }
@@ -68,17 +69,34 @@ pub(crate) fn tab_action(tab: SidebarTab) -> Option<crate::keymap::Action> {
 pub(crate) fn tab_name(tab: SidebarTab) -> &'static str {
     match tab {
         SidebarTab::Files => tr!("Files"),
-        SidebarTab::Search => tr!("Search text"),
-        SidebarTab::Semantic => tr!("Find by meaning"),
-        SidebarTab::Marks => tr!("Bookmarks"),
-        SidebarTab::Trail => tr!("Reading trail"),
-        SidebarTab::Calls => tr!("Call hierarchy"),
-        SidebarTab::Flow => tr!("Value flow"),
+        SidebarTab::Search => tr!("Search Text"),
+        SidebarTab::Semantic => tr!("Semantic Search"),
+        SidebarTab::Trail => tr!("Reading Trail"),
+        SidebarTab::Calls => tr!("Call Hierarchy"),
+        SidebarTab::Flow => tr!("Value Flow"),
         SidebarTab::Imports => tr!("Imports"),
         SidebarTab::Walk => tr!("Walkthroughs"),
-        SidebarTab::Notes => tr!("Your notes"),
-        SidebarTab::Docs => tr!("API docs"),
+        SidebarTab::Notes => tr!("Notes"),
+        SidebarTab::Progress => tr!("Progress"),
+        SidebarTab::Docs => tr!("API Docs"),
         SidebarTab::History => tr!("History"),
+    }
+}
+
+/// What the strip's last button wears, and is named where the pointer
+/// rests: the view showing, when it is one of its menu's — its icon and
+/// its name, as the strip's own views have theirs — or, with none of them
+/// showing, three dots and "More Views". The dots, raised, said only that
+/// the view was one of the others.
+pub(crate) fn more_views_face(showing: SidebarTab) -> (Glyph, &'static str) {
+    let elsewhere = SIDEBAR_TABS
+        .iter()
+        .skip(STRIP_VIEWS)
+        .any(|(_, tab)| *tab == showing);
+    if elsewhere {
+        (tab_glyph(showing), tab_name(showing))
+    } else {
+        (Glyph::More, tr!("More Views"))
     }
 }
 
@@ -132,10 +150,11 @@ pub(crate) fn sidebar(app: &App) -> Element<'_, Message> {
     }
     // The views not on the strip, from a menu: raised while one of them
     // shows, or the menu is open.
+    let (more_glyph, more_name) = more_views_face(app.sidebar);
     let more = tip_at(
         button(
             container(glyph::icon(
-                Glyph::More,
+                more_glyph,
                 if elsewhere || app.show_views_menu {
                     theme::fg_bright()
                 } else {
@@ -155,51 +174,32 @@ pub(crate) fn sidebar(app: &App) -> Element<'_, Message> {
         .width(Fill)
         .height(Length::Fixed(28.0))
         .on_press(super::heard::said(
-            tr!("More views"),
+            tr!("More Views"),
             Message::Window(WindowMsg::ToggleViewsMenu),
         )),
-        tr!("More views"),
+        more_name,
         None,
         tooltip::Position::Bottom,
     );
     let tabs = container(tabs_row.push(more))
         .padding(2)
         .style(theme::trough);
-    // A view not on the strip, opened by what shows it, is named over it:
-    // the ⋯ it was chosen from, raised, does not say which it is. Left as
-    // the views on the strip are, by choosing another there — a × beside
-    // its name, "back to the files", read as closing something, and was a
-    // way out the other views do not have.
-    let titled: Element<'_, Message> = if elsewhere {
-        container(
-            row![
-                glyph::icon(tab_glyph(app.sidebar), theme::fg_muted(), 14.0),
-                text(tab_name(app.sidebar))
-                    .size(ts::BASE)
-                    .font(crate::fonts::UI_SEMIBOLD)
-                    .color(theme::fg()),
-            ]
-            .spacing(8)
-            .align_y(iced::Center),
-        )
-        .padding(Padding {
-            top: 0.0,
-            right: SIDE_PAD,
-            bottom: SIDEBAR_GAP,
-            left: SIDE_TEXT_X,
-        })
-        .into()
-    } else {
-        slot()
-    };
+    // A view not on the strip has no name over it: the strip's last button
+    // wears its icon, and says its name where the pointer rests, as the
+    // strip's own views are told apart. Each begins with what acts on its
+    // list — a search, a switch, what its tree is of — as they do; its name
+    // stood over that, a heading where the view begins.
 
-    // The Files view narrows to what its filter matches. Escape in the
-    // field, or its ×, empties it: it stayed filled however often Escape
-    // was pressed, and only deleting every letter brought the tree back.
+    // The Files view's search: what is typed takes the tree's place with
+    // the files and folders it finds, best first — a search, and marked as
+    // one: named a filter under a funnel, it read as narrowing the tree it
+    // replaces. Escape in the field, or its ×, empties it: it stayed filled
+    // however often Escape was pressed, and only deleting every letter
+    // brought the tree back.
     let filter: Element<'_, Message> =
         if app.sidebar == SidebarTab::Files && app.proj.project.is_some() {
-            filter_field(
-                tr!("Filter files"),
+            search_field(
+                tr!("Search Files"),
                 &app.file_filter,
                 Some(super::file_filter_id()),
                 |s| Message::Window(WindowMsg::FileFilterChanged(s)),
@@ -216,13 +216,13 @@ pub(crate) fn sidebar(app: &App) -> Element<'_, Message> {
         SidebarTab::Files => files_tab(app),
         SidebarTab::Search => search_tab(app),
         SidebarTab::Semantic => semantic_tab(app),
-        SidebarTab::Marks => marks_tab(app),
         SidebarTab::Trail => trail_tab(app),
         SidebarTab::Calls => calls_tab(app),
         SidebarTab::Flow => flow_tab(app),
         SidebarTab::Imports => imports_tab(app),
         SidebarTab::Walk => walk_tab(app),
         SidebarTab::Notes => notes_tab(app),
+        SidebarTab::Progress => progress_tab(app),
         SidebarTab::Docs => docs_tab(app),
         SidebarTab::History => super::history::history_tab(app),
     };
@@ -236,7 +236,6 @@ pub(crate) fn sidebar(app: &App) -> Element<'_, Message> {
             bottom: SIDEBAR_GAP,
             left: 10.0,
         }),
-        titled,
         filter,
         crate::ui::fresh::fresh_for(&app.sidebar, content)
     ])
@@ -252,68 +251,20 @@ pub(crate) fn sidebar(app: &App) -> Element<'_, Message> {
 /// lives next to its title.
 pub(crate) fn walk_tab(app: &App) -> Element<'_, Message> {
     let header = walk_header(app);
-    // A quick action to review the current branch/PR changes as a narrated tour.
-    // Where to start reading: the guide, opened when there is one, else
-    // written.
-    let guide = crate::walkthrough::GUIDE_SCOPE;
-    let has_guide = app.proj.walk.library.iter().any(|w| w.scope == guide);
-    let guide_msg = if has_guide {
-        Message::Walk(WalkMsg::Open(guide.to_string()))
-    } else {
-        Message::Walk(WalkMsg::Generate(guide.to_string()))
-    };
-    let mut actions = column![
-        walk_action(
-            Glyph::Compass,
-            tr!("Where to start reading").to_string(),
-            None,
-            tr!("The AI writes a tour of where to start, what to read next, and where to end"),
-            (app.proj.walk.generating.as_deref() != Some(guide)).then_some(guide_msg),
-            !has_guide,
-        ),
-        // What it reviews is what its tour is then called: a branch's
-        // changes, or the last commit where the branch has none — said
-        // "Review branch changes", it made "Review changes (last commit)".
-        walk_action(
-            Glyph::Diff,
-            tr!("Review changes").to_string(),
-            None,
-            tr!("The AI writes a tour of this branch's changes, or of the last commit when there are none"),
-            Some(Message::Walk(WalkMsg::GenerateDiff)),
-            true,
-        ),
-    ]
-    .spacing(4);
-    // The last debug run, once it stopped somewhere: a tour of the path it
-    // actually took.
-    if !app.debug.trace.is_empty() {
-        actions = actions.push(walk_action(
-            Glyph::Play,
-            trn!(
-                "Walk the last run (1 stop)",
-                "Walk the last run ({n} stops)",
-                app.debug.trace.len()
-            )
-            .to_string(),
-            Some(tr!("Walk the last run").to_string()),
-            tr!("The AI writes a tour of the path the last run took"),
-            Some(Message::Walk(WalkMsg::GenerateTrace)),
-            true,
-        ));
-    }
-    let review = container(actions).padding(Padding {
-        top: 0.0,
-        right: SIDE_PAD,
-        bottom: 6.0,
-        left: SIDE_PAD,
-    });
+    // Nothing stands over the tours to write another: "Where to start
+    // reading", "Review Changes" and, after a debug run, "Walk the last
+    // run" did — tours yet to be written, set over the ones there are.
+    // A run is walked from its own panel's head (`panels::trace_control`,
+    // "Walk This Run"), which the last of them said again here.
 
     // The library list is always shown under the input; selecting a tour expands
     // its steps inline (accordion) and its narration into the bottom pane — no
     // separate "back to library" navigation. Generation is shown per-row, so the
     // rest of the library stays usable while a tour is being built.
-    let Some(wt) = app.proj.walk.open_tour() else {
-        return column![header, review, hairline(), walk_library(app)]
+    // Nor is there a pane for it while the step is read in the bottom
+    // panel (`App::walk_in_panel`): the tour's steps have the sidebar.
+    let Some(wt) = app.proj.walk.open_tour().filter(|_| !app.walk_in_panel()) else {
+        return column![header, hairline(), walk_library(app)]
             .height(Fill)
             .into();
     };
@@ -341,9 +292,7 @@ pub(crate) fn walk_tab(app: &App) -> Element<'_, Message> {
         .height(Fill)
         .into()
     });
-    column![header, review, hairline(), lower]
-        .height(Fill)
-        .into()
+    column![header, hairline(), lower].height(Fill).into()
 }
 
 /// The most the open tour's narration takes until the reader sets it.
@@ -372,7 +321,7 @@ pub(crate) fn narration_room(set: Option<f32>, room: f32) -> f32 {
 /// over "Debug run (main.py)" said it two ways.
 pub(crate) fn walk_title(wt: &crate::walkthrough::Walkthrough) -> String {
     match plain_run_of(wt) {
-        Some(program) => tr!("Debug run of {program}", program = program),
+        Some(program) => tr!("Debug Run of {program}", program = program),
         None => wt.title.clone(),
     }
 }
@@ -439,35 +388,49 @@ pub(crate) fn walk_subtitle(wt: &crate::walkthrough::Walkthrough) -> String {
     }
 }
 
+/// Where a tour was left, of its stops — "3/12", as its narration counts
+/// them — once it was walked on (`Walkthrough::walked_on`): one opened
+/// and left at its first stop is taken up where any tour starts, and says
+/// nothing of it.
+pub(crate) fn walk_left(wt: &crate::walkthrough::Walkthrough) -> Option<String> {
+    let n = wt.steps.len();
+    wt.walked
+        .as_ref()
+        .filter(|walked| walked.at < n && wt.walked_on())
+        .map(|walked| format!("{}/{}", walked.at + 1, n))
+}
+
 /// A human label for a walkthrough's scope: the whole codebase, a change review,
 /// a debug run, or the user's feature prompt — each named as the action
 /// that makes it is, in the language spoken now.
 pub(crate) fn scope_label(scope: &str) -> String {
     if scope.is_empty() {
-        tr!("Whole codebase").to_string()
+        tr!("Whole Codebase").to_string()
     } else if scope == crate::walkthrough::GUIDE_SCOPE {
-        // As its action says: "Reading guide" under "Where to start
-        // reading" read as another thing.
-        tr!("Where to start reading").to_string()
+        tr!("Where to Start Reading").to_string()
+    } else if crate::overview::is_overview_scope(scope) {
+        // One of the overview's: said so, as the page that wrote it is
+        // named. Its row said the key it is kept under, "@overview/main".
+        tr!("Overview").to_string()
     } else if let Some(rest) = scope.strip_prefix("@trace") {
         match rest.trim() {
-            "" => tr!("Debug run").to_string(),
-            program => tr!("Debug run ({program})", program = program),
+            "" => tr!("Debug Run").to_string(),
+            program => tr!("Debug Run ({program})", program = program),
         }
     } else if let Some(rest) = scope.strip_prefix("@diff") {
         match rest.trim() {
             // The review on its way, before its branch is known: titled
             // "Change review (changes)", it said "changes" twice.
             // Named as the button that makes it: "Change review" under
-            // "Review changes" read as another thing.
-            _ if scope == crate::app::DIFF_SCOPE_PENDING => tr!("Review changes").to_string(),
-            "" => tr!("Review changes").to_string(),
+            // "Review Changes" read as another thing.
+            _ if scope == crate::app::DIFF_SCOPE_PENDING => tr!("Review Changes").to_string(),
+            "" => tr!("Review Changes").to_string(),
             // What it was against, as git's side wrote it in English:
             // said in the language spoken now.
-            "last commit" => tr!("Review changes (last commit)").to_string(),
+            "last commit" => tr!("Review Changes (Last Commit)").to_string(),
             label => match label.strip_prefix("vs ") {
-                Some(base) => tr!("Review changes (vs {base})", base = base),
-                None => tr!("Review changes ({label})", label = label),
+                Some(base) => tr!("Review Changes (vs {base})", base = base),
+                None => tr!("Review Changes ({label})", label = label),
             },
         }
     } else {
@@ -484,58 +447,60 @@ pub(crate) fn walk_header(app: &App) -> Element<'_, Message> {
     let is_search = app.walk_ui.mode == crate::WalkMode::Search && !empty;
     // Two segments, the mode in use raised; only the other is pressable (it
     // flips mode). On a line of its own — beside the field it left the field
-    // too narrow to say what it is for — and across it, in halves, as tall
-    // as a field: two small chips at its start sat cramped against its edge
-    // with the line's room empty beside them.
-    let seg = |label: &str, active: bool| {
-        button(
-            container(text(label.to_string()).size(ts::BODY))
-                .width(Fill)
-                .align_x(iced::Center),
-        )
-        .style(theme::segment(active))
-        .padding([5, 0])
-        .width(Fill)
-        .on_press_maybe(
-            // With no tour, Search has nothing to search: not offered.
-            (!(active || (empty && label == tr!("Search"))))
-                .then(|| super::heard::said(label, Message::Walk(WalkMsg::ToggleMode))),
-        )
+    // too narrow to say what it is for — and across it, in halves: two
+    // small chips at its start sat cramped against its edge with the line's
+    // room empty beside them. Drawn as every switch of the sidebar is
+    // (`form::segmented_across`): built by hand, it stood taller than
+    // they do, its words a size larger.
+    let flip = |label: &str| {
+        // With no tour, Search has nothing to search: pressed, it does
+        // nothing (the header shows New until the first tour lands).
+        if empty && label == tr!("Search") {
+            Message::Noop
+        } else {
+            Message::Walk(WalkMsg::ToggleMode)
+        }
     };
-    let toggle =
-        container(row![seg(tr!("Search"), is_search), seg(tr!("New"), !is_search)].spacing(2))
-            .padding(2)
-            .width(Fill)
-            .style(theme::trough);
+    let toggle = super::form::segmented_across([
+        (tr!("Search").to_string(), is_search, flip(tr!("Search"))),
+        (tr!("New").to_string(), !is_search, flip(tr!("New"))),
+    ]);
 
+    // Short enough to be read whole beside Generate: "A feature (optional)"
+    // was cut at "(optiona". Generate's tip says an empty field tours the
+    // whole codebase.
     let placeholder = if is_search {
-        tr!("Search walkthroughs…")
+        tr!("Search Walkthroughs")
     } else {
-        tr!("A feature (optional)")
+        tr!("A Feature")
     };
     let mut input = text_input(placeholder, &app.walk_ui.input)
-        .style(theme::input)
-        .on_input(|v| Message::Walk(WalkMsg::InputChanged(v)))
-        .size(ts::BODY)
-        .padding(6);
+        .on_input(|v| Message::Walk(WalkMsg::InputChanged(v)));
     if !is_search {
         // Enter submits the same way the Generate button does ("" = whole codebase).
         input = input.on_submit(Message::Walk(WalkMsg::Generate(app.walk_ui.input.clone())));
     }
-    let mut field = row![super::jump::field_named(input, placeholder)]
+    let mut field = row![side_field(input, &app.walk_ui.input, placeholder)]
         .spacing(6)
         .align_y(iced::Center);
     if !is_search {
         // It writes with the model: marked so, and said so where the
-        // pointer rests — Enter in the field does the same.
+        // pointer rests — Enter in the field does the same. As tall as the
+        // field it stands beside, its words centred on the field's: it
+        // stood 6 shorter, its top and foot off the field's.
         field = field.push(super::toolbar::tip_at(
-            button(super::toolbar::ai_words(
-                tr!("Generate"),
-                ts::SMALL,
-                theme::fg(),
-            ))
+            button(
+                container(super::toolbar::ai_words(
+                    tr!("Generate"),
+                    ts::BODY,
+                    theme::fg(),
+                ))
+                .height(Fill)
+                .align_y(iced::Center),
+            )
             .style(theme::secondary_button)
-            .padding([5, 10])
+            .height(Length::Fixed(FILTER_H))
+            .padding([0, 10])
             .on_press(super::heard::said(
                 tr!("Generate"),
                 Message::Walk(WalkMsg::Generate(app.walk_ui.input.clone())),
@@ -569,7 +534,9 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
     let matches = |wt: &crate::walkthrough::Walkthrough| {
         query.is_empty()
             || walk_title(wt).to_lowercase().contains(&query)
-            || wt.scope.to_lowercase().contains(&query)
+            // By what its row says under its title, not the key it is
+            // kept under: "main" found every overview's main tour.
+            || scope_label(&wt.scope).to_lowercase().contains(&query)
     };
 
     let visible: Vec<(usize, &crate::walkthrough::Walkthrough)> = app
@@ -605,10 +572,10 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
     });
 
     if app.proj.walk.library.is_empty() && pending_new.is_none() && failed_new.is_none() {
-        return empty_state(Glyph::Compass, tr!("No walkthroughs yet"), "", None);
+        return empty_state(Glyph::Compass, tr!("No Walkthroughs"), "", None);
     }
     if visible.is_empty() && pending_new.is_none() && failed_new.is_none() {
-        return empty_state(Glyph::Search, tr!("No matches"), "", None);
+        return empty_state(Glyph::Search, tr!("No Matches"), "", None);
     }
 
     // The current step of the open tour (for highlighting the expanded steps).
@@ -618,46 +585,43 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
         .open_tour()
         .map(|w| app.proj.walk.step.min(w.steps.len().saturating_sub(1)));
 
-    let mut list = Column::new().spacing(2).padding(8);
+    // In from the view's edges as its fields and the other views' rows are.
+    let mut list = Column::new().spacing(2).padding(Padding {
+        top: 8.0,
+        right: SIDE_PAD,
+        bottom: 8.0,
+        left: SIDE_PAD,
+    });
 
     // A new tour being generated shows a pending row until it lands in the library.
     // Stoppable as a regenerated row is: a first tour, a change review and a
     // first narration are made here, and had no control at all.
     if let Some(scope) = pending_new {
         let label = scope_label(scope);
-        let stop = super::toolbar::tip_at(
-            button(glyph::icon(Glyph::Close, theme::fg_muted(), 12.0))
-                .style(theme::toolbar_button)
-                .padding([7, 9])
-                .on_press(super::heard::said_to(
-                    tr!("Stop"),
-                    &label,
-                    Message::Walk(WalkMsg::Cancel),
-                )),
-            tr!("Stop generating it"),
-            None,
-            tooltip::Position::Bottom,
+        // Said "Stop: …" by what it stops, as each row's are.
+        let stop = super::chrome::remove_button(
+            tr!("Stop Generating It"),
+            super::heard::said_to(tr!("Stop"), &label, Message::Walk(WalkMsg::Cancel)),
         );
+        // Being made: Regenerate's own mark turning where a tour's
+        // stands, and no words under its name ("Generating…" stood
+        // there). As tall as the row it becomes, name and line under it.
         list = list.push(
             container(
                 row![
-                    column![
-                        text(label).size(ts::BASE).color(theme::fg()),
-                        text(tr!("Generating…"))
-                            .size(ts::CAPTION)
-                            .color(theme::accent()),
-                    ]
-                    .spacing(1)
-                    .width(Fill),
+                    text(label).size(ts::BODY).color(theme::fg()).width(Fill),
+                    walk_being_made(),
                     stop,
                 ]
-                .spacing(4)
+                .spacing(2)
+                .height(ts::BODY * 1.3 + 1.0 + ts::CAPTION * 1.3)
                 .align_y(iced::Center),
             )
             .width(Fill)
+            // Its × where the tours' own are.
             .padding(Padding {
                 top: 6.0,
-                right: 0.0,
+                right: WALK_CONTROLS_PAD,
                 bottom: 6.0,
                 left: 8.0,
             }),
@@ -666,37 +630,34 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
 
     if let Some((scope, why)) = failed_new {
         let label = scope_label(scope);
-        let retry = button(
-            text(tr!("Try again"))
-                .size(ts::SMALL)
-                .color(theme::accent()),
-        )
-        .style(theme::toolbar_button)
-        .padding([4, 8])
-        .on_press(super::heard::said_to(
-            tr!("Try again"),
-            &label,
-            Message::Walk(WalkMsg::again(scope)),
-        ));
-        let forget = button(glyph::icon(Glyph::Close, theme::fg_muted(), 12.0))
-            .style(theme::toolbar_button)
-            .padding([7, 9])
-            .on_press(super::heard::said_to(
+        // The ways on from it as the status line's failure offers its own.
+        let retry = super::statusbar::failure_link(
+            tr!("Try Again"),
+            super::heard::said_to(
+                tr!("Try Again"),
+                &label,
+                Message::Walk(WalkMsg::again(scope)),
+            ),
+        );
+        let forget = super::chrome::remove_button(
+            tr!("Dismiss"),
+            super::heard::said_to(
                 tr!("Dismiss"),
                 &label,
                 Message::Walk(WalkMsg::ForgetFailure),
-            ));
+            ),
+        );
         // Where it points at a setting (the base URL, the key), the way
         // there: beside Try again and as it is, not plain words on a line
         // of their own.
         let settings = crate::app::tasks::setting_to_fix(why).map(|field| {
-            button(text(tr!("Settings")).size(ts::SMALL).color(theme::accent()))
-                .style(theme::toolbar_button)
-                .padding([4, 8])
-                .on_press(super::heard::said(
+            super::statusbar::failure_link(
+                tr!("Settings"),
+                super::heard::said(
                     tr!("Settings"),
                     Message::Settings(crate::SettingsMsg::Fix(field)),
-                ))
+                ),
+            )
         });
         // Its title across the row, with only its × beside it; why it
         // failed under that, and the ways forward under that, as Time
@@ -707,11 +668,11 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
         let body = column![
             row![
                 text(label)
-                    .size(ts::BASE)
+                    .size(ts::BODY)
                     .color(theme::fg())
                     .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
                     .width(Fill),
-                super::toolbar::tip_at(forget, tr!("Dismiss"), None, tooltip::Position::Bottom),
+                forget,
             ]
             .spacing(2)
             .align_y(iced::Center),
@@ -725,12 +686,17 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
             .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
             .width(Fill),
             row![retry]
-                .extend(settings.map(Element::from))
+                .extend(settings)
                 .spacing(2)
                 .align_y(iced::Center),
         ]
         .spacing(2);
-        list = list.push(container(body).width(Fill).padding([6, 8]));
+        list = list.push(container(body).width(Fill).padding(Padding {
+            top: 6.0,
+            right: WALK_CONTROLS_PAD,
+            bottom: 6.0,
+            left: 8.0,
+        }));
     }
 
     for (_, wt) in visible {
@@ -741,9 +707,9 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
         let failed_here = failed
             .filter(|(scope, _)| scope.as_str() == wt.scope.as_str())
             .map(|(_, why)| why);
-        let (subtitle, sub_color) = if busy {
-            (tr!("Generating…").to_string(), theme::accent())
-        } else if let Some(why) = failed_here {
+        // Made again, it says what it said: its Regenerate turns beside
+        // it. ("Generating…" stood under its title, in the accent.)
+        let (subtitle, sub_color) = if let Some(why) = failed_here.filter(|_| !busy) {
             (
                 tr!(
                     "Couldn't regenerate it: {reason}",
@@ -752,7 +718,15 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
                 theme::danger(),
             )
         } else {
-            (walk_subtitle(wt), theme::dim())
+            // Where it was left, after what it is of: it is taken up
+            // there. Not on the one open, whose count beside its ‹ and ›
+            // says where it is.
+            let said = walk_subtitle(wt);
+            let said = match walk_left(wt).filter(|_| !is_open) {
+                Some(place) => tr!("{what}, {when}", what = said, when = place),
+                None => said,
+            };
+            (said, theme::dim())
         };
         // The tour row: a full-width clickable title (so its selected highlight
         // spans the whole row) with the regenerate/delete controls layered on top
@@ -760,7 +734,7 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
         // text never runs under the controls.
         let title = button(
             column![
-                text(walk_title(wt)).size(ts::BASE).color(if is_open {
+                text(walk_title(wt)).size(ts::BODY).color(if is_open {
                     theme::fg_bright()
                 } else {
                     theme::fg()
@@ -773,7 +747,7 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
         .width(Fill)
         .padding(Padding {
             top: 6.0,
-            right: if busy { 36.0 } else { 62.0 },
+            right: WALK_CONTROLS_PAD + 2.0 * REMOVE_SIDE + 2.0 + 8.0,
             bottom: 6.0,
             left: 8.0,
         })
@@ -786,68 +760,59 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
             },
         ));
         // Each control says what it does where the pointer rests: ↻ (paid)
-        // and × (gone for good) looked alike, and said nothing.
-        let tip = |control: Element<'static, Message>, words: &'static str| {
-            super::toolbar::tip_at(control, words, None, tooltip::Position::Bottom)
-        };
+        // and × (gone for good) looked alike, and said nothing. Each is
+        // said by the tour it is done to ("Delete: …"), as well as by its
+        // tip.
         let controls: Element<'_, Message> = if busy {
             // Stoppable while it is made: the row had no control at all.
-            tip(
-                button(glyph::icon(Glyph::Close, theme::fg_muted(), 12.0))
-                    .style(theme::toolbar_button)
-                    .padding([7, 9])
-                    .on_press(super::heard::said_to_with(
+            // Regenerate's mark turns where it stands at rest.
+            row![
+                walk_being_made(),
+                super::chrome::remove_button(
+                    tr!("Stop Generating It"),
+                    super::heard::said_to_with(
                         tr!("Stop"),
                         || walk_title(wt),
                         Message::Walk(WalkMsg::Cancel),
-                    ))
-                    .into(),
-                tr!("Stop generating it"),
-            )
+                    ),
+                ),
+            ]
+            .spacing(2)
+            .into()
         } else {
             // A debug run's tour is made again only from the run it records.
             let again = app.can_regenerate(&wt.scope);
-            let regenerate = button(glyph::icon(
+            let regenerate = super::chrome::row_action(
                 Glyph::Refresh,
-                if again { theme::accent() } else { theme::dim() },
-                13.0,
-            ))
-            .style(theme::toolbar_button)
-            .padding([6, 9])
-            .on_press_maybe(again.then(|| {
-                super::heard::said_to_with(
-                    tr!("Regenerate"),
-                    || walk_title(wt),
-                    Message::Walk(WalkMsg::Regenerate(wt.scope.clone())),
-                )
-            }));
+                if !again {
+                    tr!(
+                        "This walkthrough records a debug run. Debug the program again to record a new one"
+                    )
+                } else if wt.scope.starts_with("@trace ") {
+                    // It takes the last run of the program, which may
+                    // not be the one this tour records: said, as it
+                    // replaces this one.
+                    tr!("Replace with the last run, narrated with AI (one AI call)")
+                } else {
+                    tr!("Regenerate with AI (One AI Call)")
+                },
+                again.then(|| {
+                    super::heard::said_to_with(
+                        tr!("Regenerate"),
+                        || walk_title(wt),
+                        Message::Walk(WalkMsg::Regenerate(wt.scope.clone())),
+                    )
+                }),
+            );
             row![
-                tip(
-                    regenerate.into(),
-                    if !again {
-                        tr!(
-                            "This walkthrough records a debug run. Debug the program again to record a new one"
-                        )
-                    } else if wt.scope.starts_with("@trace ") {
-                        // It takes the last run of the program, which may
-                        // not be the one this tour records: said, as it
-                        // replaces this one.
-                        tr!("Replace with the last run, narrated with AI (one AI call)")
-                    } else {
-                        tr!("Regenerate with AI (one AI call)")
-                    },
-                ),
-                tip(
-                    button(glyph::icon(Glyph::Close, theme::fg_muted(), 12.0))
-                        .style(theme::toolbar_button)
-                        .padding([7, 9])
-                        .on_press(super::heard::said_to_with(
-                            tr!("Delete"),
-                            || walk_title(wt),
-                            Message::Walk(WalkMsg::Delete(wt.scope.clone())),
-                        ))
-                        .into(),
-                    tr!("Delete this walkthrough"),
+                regenerate,
+                super::chrome::remove_button(
+                    tr!("Delete This Walkthrough"),
+                    super::heard::said_to_with(
+                        tr!("Delete"),
+                        || walk_title(wt),
+                        Message::Walk(WalkMsg::Delete(wt.scope.clone())),
+                    ),
                 ),
             ]
             .spacing(2)
@@ -861,7 +826,7 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
                 .align_y(iced::Center)
                 .padding(Padding {
                     top: 0.0,
-                    right: 6.0,
+                    right: WALK_CONTROLS_PAD,
                     bottom: 0.0,
                     left: 0.0,
                 });
@@ -873,7 +838,7 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
         if is_open {
             // A run's tour has fewer steps than the run had stops: said
             // why, above them — "Stop 1" then "Stop 4" said nothing of 2
-            // and 3, under "Walk the last run (4 stops)".
+            // and 3, of a run that stopped four times.
             if let Some(why) = folded_stops(wt) {
                 list = list.push(
                     container(
@@ -890,69 +855,17 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
                     }),
                 );
             }
-            // A walkthrough that forks and joins: drawn as the graph it
-            // is, each way in its lane, the stop being walked lit.
-            if crate::walkthrough::is_graph(wt) {
-                list = list.push(
-                    container(super::walkgraph::walk_graph(
-                        wt,
-                        super::walkgraph::Rows::Compact,
-                        cur,
-                    ))
-                    .padding(Padding {
-                        top: 0.0,
-                        right: 8.0,
-                        bottom: 4.0,
-                        left: 0.0,
-                    }),
-                );
-                continue;
-            }
-            // A reading guide is a tree: each step under the one it is read
-            // from, by its depth, with a branch mark where a tour numbers it.
-            let tree = crate::walkthrough::is_guide(wt);
-            for (si, step) in wt.steps.iter().enumerate() {
-                let is_cur = cur == Some(si);
-                let (mark, indent) = if tree {
-                    let mark = if step.depth == 0 {
-                        "\u{25C9}"
-                    } else {
-                        "\u{2514}"
-                    };
-                    (mark.to_string(), 14.0 * step.depth as f32)
-                } else {
-                    (format!("{}", si + 1), 0.0)
-                };
-                list = list.push(
-                    button(
-                        row![
-                            text(mark).size(ts::CAPTION).color(theme::dim()).width(18),
-                            text(step_title(step)).size(ts::BODY).color(if is_cur {
-                                theme::fg()
-                            } else {
-                                theme::dim()
-                            }),
-                        ]
-                        .spacing(6)
-                        .align_y(iced::Center),
-                    )
-                    .style(theme::list_row(is_cur))
-                    .width(Fill)
-                    .padding(Padding {
-                        top: 4.0,
-                        right: 8.0,
-                        bottom: 4.0,
-                        left: 22.0 + indent,
-                    })
-                    .on_press(super::heard::row(
-                        || step_title(step),
-                        Message::Walk(WalkMsg::Goto {
-                            scope: wt.scope.clone(),
-                            step: si,
-                        }),
-                    )),
-                );
-            }
+            // Its stops as the graph they are (`walkgraph`): a path one
+            // rail of dots, a reading guide its tree, one that forks each
+            // way in its lane — the stop being walked lit, those walked
+            // filled. A path's were rows numbered 1, 2, 3 (a tick where
+            // one was walked) and a guide's a list of marks, beside the
+            // dots of one that forks: three looks for one thing. As wide
+            // as the tour's own row over it, so the stop being walked is
+            // lit to the edge its tour's row is.
+            list = list.push(
+                container(super::walkgraph::walk_graph(wt, cur)).padding(iced::padding::bottom(4)),
+            );
         }
     }
 
@@ -963,9 +876,22 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
         .into()
 }
 
+/// How far a walkthrough row's controls stand in from its right edge.
+const WALK_CONTROLS_PAD: f32 = 6.0;
+
+/// The gap between the walk's nav row's controls: each an icon in a
+/// square with air round it. As far apart as the row's file is from them
+/// (6), the five took the file's room — in a sidebar as wide as it opens,
+/// "teashop/delta.py" was cut to its last letters.
+const NAV_GAP: f32 = 2.0;
+
 /// The room the walk's nav row keeps besides its file and its count: its
-/// padding, the ‹, › and × buttons and the gaps between the five.
-const NAV_FIXED_W: f32 = 16.0 + 24.0 + 24.0 + 22.0 + 5.0 * 6.0 + 6.0;
+/// padding, the Start over, ‹, ›, Expand and × buttons, the gap after the
+/// file and the gaps between the controls.
+const NAV_FIXED_W: f32 = 16.0 + 5.0 * super::chrome::REMOVE_SIDE + 6.0 + 5.0 * NAV_GAP + 6.0;
+
+/// How far in from the pane's left edge the narration's words stand.
+const NARRATION_EDGE: f32 = 8.0;
 
 /// The bottom pane for the open tour, `width` wide: a compact nav row
 /// (file + step counter + prev/next) over the current step's rendered
@@ -987,29 +913,30 @@ pub(crate) fn walk_narration<'a>(
     // pane.
     let count_w = super::steady::width_of(&format!("{n}/{n}"), ts::SMALL, crate::fonts::UI);
     let room = width - NAV_FIXED_W - count_w;
-    let nav = row![
-        text(super::steady::elide_start(
-            &step.file,
-            ts::CAPTION,
-            crate::fonts::UI,
-            room.max(0.0),
-        ))
-        .size(ts::CAPTION)
-        .color(theme::accent())
-        .wrapping(iced::widget::text::Wrapping::None)
-        .width(Fill),
+    let file = step_file(
+        app,
+        super::steady::elide_start(&step.file, ts::CAPTION, crate::fonts::UI, room.max(0.0)),
+        iced::widget::text::Wrapping::None,
+    );
+    let controls = row![
+        // What was walked of the tour, cleared: back at its first stop,
+        // no other ticked (`WalkMsg::ClearRecord`). With the steps it
+        // goes back over, as a fake run's Start over is; faded on a tour
+        // still at its first stop with no other walked.
+        super::chrome::row_action(
+            Glyph::Restart,
+            tr!("Start Over"),
+            wt.walked_on()
+                .then(|| Message::Walk(WalkMsg::ClearRecord(wt.scope.clone()))),
+        ),
         // Named where the pointer rests, and nothing to press at either
-        // end: at "1/1" both stayed lit, and did nothing.
-        super::toolbar::tip_at(
-            button(text("‹").size(ts::EMPHASIS))
-                .style(theme::toolbar_button)
-                .padding([1, 8])
-                .on_press_maybe((cur > 0).then(|| {
-                    super::heard::said(tr!("Previous step"), Message::Walk(WalkMsg::Step(-1)))
-                })),
-            tr!("Previous step"),
-            None,
-            iced::widget::tooltip::Position::Top,
+        // end: at "1/1" both stayed lit, and did nothing. Drawn as the
+        // chevrons they are, in the square of a row's other icons: typed
+        // as "‹" and "›" they stood a size over the words beside them.
+        super::chrome::row_action(
+            Glyph::ChevronLeft,
+            tr!("Previous Step"),
+            (cur > 0).then_some(Message::Walk(WalkMsg::Step(-1))),
         ),
         // As wide as it reads at the last step: the ‹ before it moved as
         // the count gained a digit, under the pointer stepping through.
@@ -1022,96 +949,200 @@ pub(crate) fn walk_narration<'a>(
                 ts::SMALL,
             )
         },
-        super::toolbar::tip_at(
-            button(text("›").size(ts::EMPHASIS))
-                .style(theme::toolbar_button)
-                .padding([1, 8])
-                .on_press_maybe((cur + 1 < n).then(|| {
-                    super::heard::said(tr!("Next step"), Message::Walk(WalkMsg::Step(1)))
-                })),
-            tr!("Next step"),
-            None,
-            iced::widget::tooltip::Position::Top,
+        super::chrome::row_action(
+            Glyph::ChevronRight,
+            tr!("Next Step"),
+            (cur + 1 < n).then_some(Message::Walk(WalkMsg::Step(1))),
+        ),
+        // The step read in the bottom panel, under the code and as wide
+        // as it (`PanelKind::Walk`): in a pane as narrow as the sidebar a
+        // figure is too small to read, and a long step a few words a
+        // line. Not in a dialog over the window, which hid the code the
+        // step is about.
+        super::chrome::row_action(
+            Glyph::Expand,
+            tr!("Expand"),
+            app.walk_panel_able().then(|| {
+                Message::Window(WindowMsg::ShowPanel(crate::app::state::PanelKind::Walk))
+            }),
         ),
         // The tour put away, back to the list of them: only a second
         // click on its row in the list did that.
-        super::toolbar::tip_at(
-            button(crate::glyph::icon(
-                crate::glyph::Glyph::Close,
-                theme::fg_muted(),
-                10.0
-            ))
-            .style(theme::toolbar_button)
-            .padding([4, 6])
-            .on_press(super::heard::said(
-                tr!("Close"),
-                Message::Walk(WalkMsg::Back)
-            )),
-            tr!("Close"),
-            None,
-            iced::widget::tooltip::Position::Top,
-        ),
+        super::chrome::remove_button(tr!("Close"), Message::Walk(WalkMsg::Back)),
     ]
-    .spacing(6)
-    .align_y(iced::Center)
-    .padding([4, 8]);
+    .spacing(NAV_GAP)
+    .align_y(iced::Center);
+    let nav = row![container(file).width(Fill), controls]
+        .spacing(6)
+        .align_y(iced::Center)
+        .padding([4, 8]);
 
-    // Where the step landed when that is not where it meant to (its symbol
-    // is missing): kept with the step, in a slot that is always present so
-    // the narration's scroll state survives the note coming and going.
-    let note: Element<'_, Message> = match &app.proj.walk.anchor_note {
-        Some(note) => container(
-            text(note.clone())
-                .size(ts::SMALL)
-                .color(theme::warning())
-                .wrapping(iced::widget::text::Wrapping::Word),
-        )
-        .padding([0, 8])
-        .width(Fill)
-        .into(),
-        None => slot(),
-    };
-
+    // Before it is laid out (`prepared`), its words as they are, in the
+    // size and lines they come in (`render_prepared`'s), fainter. A figure
+    // as wide as the pane's words run, its height following: held to the
+    // width it was drawn for, it stood small between two blank bands.
+    let inner = (width - NARRATION_EDGE - super::chrome::BAR_GUTTER).max(1.0);
     let body: Element<'_, Message> = if app.proj.walk.prepared.is_empty() {
         text(step.said().into_owned())
-            .size(ts::BODY)
-            .color(theme::fg())
+            .size(theme::PROSE_SIZE)
+            .color(theme::dim())
             .width(Fill)
             .into()
     } else {
-        Column::with_children(render_prepared(app, &app.proj.walk.prepared))
+        Column::with_children(render_prepared_in(app, &app.proj.walk.prepared, inner))
             .spacing(8)
             .width(Fill)
             .into()
     };
     // From its top for each step and tour (`fresh`), not where the last
-    // step's narration was scrolled to.
+    // step's narration was scrolled to. Where the tour goes on from here
+    // comes after what the stop says, as it is read: over it, the ways
+    // on stood before the words that say what they are ways on from.
     let narration = crate::ui::fresh::fresh_for(
         &(&wt.title, &wt.scope, cur),
-        scrollable(container(body).padding(Padding {
-            top: 0.0,
-            right: 8.0,
-            bottom: 8.0,
-            left: 8.0,
-        }))
+        scrollable(column![
+            container(body).padding(Padding {
+                top: 0.0,
+                right: super::chrome::BAR_GUTTER,
+                bottom: 8.0,
+                left: NARRATION_EDGE,
+            }),
+            ways(app, wt, cur, NARRATION_EDGE, super::chrome::BAR_GUTTER),
+        ])
         .direction(thin_scroll())
         .style(theme::overlay_scrollbar)
         .height(Fill),
     );
 
-    container(column![nav, note, ways(app, wt, cur), narration])
+    container(column![nav, narration])
         .height(Length::Fixed(height))
         .into()
 }
 
-/// Where a walkthrough that forks goes on from the stop being walked: each
-/// way, in words and to the stop it leads to — and, where ways join, the
-/// stops it is also reached from that the reader has not walked. Nothing
-/// for a tour that is a path.
+/// A step's file, as `shown`: in the accent — or, where the step did not
+/// land where it meant to (its file is not in the project, its symbol is
+/// not in the file: `WalkState::anchor_note`), in the warning's colour,
+/// with why where the pointer rests on it.
+///
+/// Why stood as a sentence in that colour over the narration, two lines
+/// of a pane a few lines tall, saying again what the status line says as
+/// the step is opened.
+pub(crate) fn step_file<'a>(
+    app: &'a App,
+    shown: String,
+    wrapping: iced::widget::text::Wrapping,
+) -> Element<'a, Message> {
+    let lost = app.proj.walk.anchor_note.as_deref();
+    let file = text(shown)
+        .size(ts::CAPTION)
+        .color(if lost.is_some() {
+            theme::warning()
+        } else {
+            theme::accent()
+        })
+        .wrapping(wrapping);
+    match lost {
+        Some(why) => super::toolbar::tip_at(
+            file,
+            why.to_string(),
+            None,
+            iced::widget::tooltip::Position::Bottom,
+        ),
+        None => file.into(),
+    }
+}
+
+/// How far in from the bottom panel's edges a step's words stand: under
+/// its head's title.
+const PANEL_EDGE: f32 = 18.0;
+
+/// The step being walked, read in the bottom panel (`PanelKind::Walk`):
+/// under the code it is about, which stays in sight over it, and as wide
+/// as the panel — a figure as wide as it was drawn, up to that. What the
+/// panel's head says of it, and its ‹ and ›, are the head's
+/// (`panels::bottom_panel`).
+pub(crate) fn walk_panel<'a>(
+    app: &'a App,
+    wt: &'a crate::walkthrough::Walkthrough,
+) -> Element<'a, Message> {
+    // Built only when laid out, which a gathering of what voice can press
+    // never does: built once more for it, here ([`walk_tab`]).
+    if super::heard::gathering() {
+        drop(walk_panel_page(app, wt, app.window_width));
+    }
+    iced::widget::responsive(move |room| walk_panel_page(app, wt, room.width)).into()
+}
+
+/// [`walk_panel`]'s page, `width` wide.
+fn walk_panel_page<'a>(
+    app: &'a App,
+    wt: &'a crate::walkthrough::Walkthrough,
+    width: f32,
+) -> Element<'a, Message> {
+    let cur = app.proj.walk.step.min(wt.steps.len().saturating_sub(1));
+    let Some(step) = wt.steps.get(cur) else {
+        return space().into();
+    };
+    let inner = (width - 2.0 * PANEL_EDGE).max(1.0);
+    // As a page of Clew's own prose is read (`render_page`): the lines
+    // run the panel's width, and are set apart for it.
+    let body: Element<'_, Message> = if app.proj.walk.prepared.is_empty() {
+        text(step.said().into_owned())
+            .size(theme::PROSE_SIZE)
+            .line_height(1.6)
+            .color(theme::dim())
+            .width(Fill)
+            .into()
+    } else {
+        Column::with_children(render_page_in(app, &app.proj.walk.prepared, inner))
+            .spacing(10)
+            .width(Fill)
+            .into()
+    };
+    // From its top for each step, and apart from where the sidebar's pane
+    // was scrolled to.
+    crate::ui::fresh::fresh_for(
+        &(&wt.title, &wt.scope, cur, "panel"),
+        scrollable(
+            column![
+                container(body).padding(Padding {
+                    top: 12.0,
+                    right: PANEL_EDGE,
+                    bottom: 12.0,
+                    left: PANEL_EDGE,
+                }),
+                ways(app, wt, cur, PANEL_EDGE, PANEL_EDGE),
+            ]
+            .width(Fill),
+        )
+        .direction(thin_scroll())
+        .style(theme::overlay_scrollbar)
+        .width(Fill)
+        .height(Fill),
+    )
+}
+
+/// How far a way's row is padded each side: its wash runs that far past
+/// its words, which stand on the edge of the words over them.
+const WAY_PAD: f32 = 6.0;
+
+/// Where a walkthrough that forks goes on from the stop being walked,
+/// under what the stop says: each way a row — the stop it leads to and,
+/// under that, when it is taken — lit and pressed as a whole; and, where
+/// ways join, the stops it is also reached from that the reader has not
+/// walked. Its words `near` in from the left and `far` from the right, as
+/// the words over it are. Nothing for a tour that is a path.
+///
+/// They were a line of bordered pills after a small "Next:", each as wide
+/// as its words: with a condition in it a pill ran the pane's width, and
+/// the two stood stacked like a form's buttons, over the words they are
+/// ways on from.
 fn ways<'a>(
     app: &'a App,
     wt: &'a crate::walkthrough::Walkthrough,
     cur: usize,
+    near: f32,
+    far: f32,
 ) -> Element<'a, Message> {
     if !crate::walkthrough::is_graph(wt) {
         return slot();
@@ -1121,77 +1152,107 @@ fn ways<'a>(
         let step = &wt.steps[i];
         step.symbol.clone().unwrap_or_else(|| step.title.clone())
     };
-    let go = |i: usize, words: String| -> Element<'a, Message> {
-        button(
-            text(words)
-                .size(ts::SMALL)
+    // The arrow keeps a column of its own, on the name's line: when it is
+    // taken starts under the name, not under the arrow.
+    let name_line = iced::widget::text::LineHeight::default()
+        .to_absolute(ts::BODY.into())
+        .0;
+    let way = |arrow: &'static str, to: usize, when: Option<&str>| -> Element<'a, Message> {
+        let name = name(to);
+        let msg = super::heard::said(
+            &name,
+            Message::Walk(WalkMsg::Goto {
+                scope: wt.scope.clone(),
+                step: to,
+            }),
+        );
+        let mut said = column![
+            text(name)
+                .size(ts::BODY)
                 .color(theme::fg())
-                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+        ]
+        .spacing(1)
+        .width(Fill);
+        if let Some(when) = when {
+            said = said.push(
+                text(when.to_string())
+                    .size(ts::SMALL)
+                    .color(theme::dim())
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            );
+        }
+        button(
+            row![
+                container(text(arrow).size(ts::SMALL).color(theme::dim()))
+                    .height(Length::Fixed(name_line))
+                    .align_y(iced::Center),
+                said,
+            ]
+            .spacing(6),
         )
-        .style(theme::secondary_button)
-        .padding([4, 10])
-        .on_press(Message::Walk(WalkMsg::Goto {
-            scope: wt.scope.clone(),
-            step: i,
-        }))
+        .style(theme::list_row(false))
+        .width(Fill)
+        .padding([4.0, WAY_PAD])
+        .on_press(msg)
         .into()
     };
-    let mut lines = column![].spacing(6);
+    // A group's heading, in the one style every panel's are set in.
+    let head = |label: &str| -> Element<'a, Message> {
+        container(super::explain_view::section_label(label))
+            .padding(Padding {
+                top: 8.0,
+                right: WAY_PAD,
+                bottom: 3.0,
+                left: WAY_PAD,
+            })
+            .into()
+    };
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
     let out: Vec<&crate::walkthrough::Link> = all.iter().filter(|l| l.from == cur).collect();
     if out.len() > 1 {
-        let mut choices: Vec<Element<'a, Message>> = vec![
-            text(tr!("Next:"))
-                .size(ts::SMALL)
-                .color(theme::dim())
-                .into(),
-        ];
-        for way in out {
-            let words = match &way.when {
-                Some(when) => format!("{} ({when})", name(way.to)),
-                None => name(way.to),
-            };
-            choices.push(go(way.to, words));
+        rows.push(head(tr!("Next")));
+        for link in out {
+            rows.push(way("→", link.to, link.when.as_deref()));
         }
-        lines = lines.push(
-            iced::widget::Row::with_children(choices)
-                .spacing(6)
-                .align_y(iced::Center)
-                .wrap(),
-        );
     }
-    let walked = &app.proj.walk.trail;
-    let missed: Vec<usize> = all
-        .iter()
-        .filter(|l| l.to == cur && !walked.contains(&l.from))
-        .map(|l| l.from)
-        .collect();
-    let into = all.iter().filter(|l| l.to == cur).count();
-    if into > 1 && !missed.is_empty() {
-        let mut also: Vec<Element<'a, Message>> = vec![
-            text(tr!("Also reached from:"))
-                .size(ts::SMALL)
-                .color(theme::dim())
-                .into(),
-        ];
-        for from in missed {
-            also.push(go(from, name(from)));
+    // Walked: in this sitting (the trail) or an earlier one (its record).
+    let walked = |i: usize| app.proj.walk.trail.contains(&i) || wt.has_walked(i);
+    let into: Vec<&crate::walkthrough::Link> = all.iter().filter(|l| l.to == cur).collect();
+    let missed: Vec<&&crate::walkthrough::Link> = into.iter().filter(|l| !walked(l.from)).collect();
+    if into.len() > 1 && !missed.is_empty() {
+        rows.push(head(tr!("Also Reached From")));
+        for link in missed {
+            rows.push(way("←", link.from, link.when.as_deref()));
         }
-        lines = lines.push(
-            iced::widget::Row::with_children(also)
-                .spacing(6)
-                .align_y(iced::Center)
-                .wrap(),
-        );
     }
-    container(lines)
+    if rows.is_empty() {
+        return slot();
+    }
+    container(Column::with_children(rows).spacing(1))
         .padding(Padding {
             top: 0.0,
-            right: 8.0,
+            right: (far - WAY_PAD).max(0.0),
             bottom: 8.0,
-            left: 8.0,
+            left: (near - WAY_PAD).max(0.0),
         })
         .width(Fill)
         .into()
+}
+
+/// A walkthrough being made: Regenerate's glyph turning, in the square and
+/// at the size that control has on a tour's row.
+fn walk_being_made<'a>() -> Element<'a, Message> {
+    container(super::meter::spinning(
+        Glyph::Refresh,
+        theme::accent(),
+        12.0,
+    ))
+    .width(REMOVE_SIDE)
+    .height(REMOVE_SIDE)
+    .align_x(iced::Center)
+    .align_y(iced::Center)
+    .into()
 }
 
 pub(crate) fn files_tab(app: &App) -> Element<'_, Message> {
@@ -1200,7 +1261,7 @@ pub(crate) fn files_tab(app: &App) -> Element<'_, Message> {
         // No action button here: the open/connect actions live in the centered
         // welcome hero, so the sidebar just states what's going on.
         return if app.scanning {
-            empty_state(Glyph::Search, tr!("Scanning…"), "", None)
+            loading_state(Glyph::Search, tr!("Scanning…"))
         } else if let Some(root) = &app.pending_consent {
             // The first-open sheet is up for it: "No folder open / Open a
             // folder to start reading" behind "Open teashop" said the
@@ -1216,17 +1277,12 @@ pub(crate) fn files_tab(app: &App) -> Element<'_, Message> {
                 None,
             )
         } else if app.connection.is_remote() {
-            empty_state(
-                Glyph::Remote,
-                tr!("No folder open"),
-                tr!("Browse the host to open a folder."),
-                None,
-            )
+            empty_state(Glyph::Remote, tr!("No Folder Open"), "", None)
         } else {
             // The welcome page beside it offers the folder to open: "Open a
             // folder to start reading" under this said it again, and the
             // status bar a third time.
-            empty_state(Glyph::Folder, tr!("No folder open"), "", None)
+            empty_state(Glyph::Folder, tr!("No Folder Open"), "", None)
         };
     };
 
@@ -1235,7 +1291,7 @@ pub(crate) fn files_tab(app: &App) -> Element<'_, Message> {
     // In a line: the pane beside it says why, with the way to another
     // folder — the same words in both was noise.
     if project.tree.dirs.is_empty() && project.tree.files.is_empty() {
-        return compact_empty_state(Glyph::Folder, tr!("Nothing here to read"));
+        return compact_empty_state(Glyph::Folder, tr!("Nothing Here to Read"));
     }
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
     let filter = app.file_filter.trim();
@@ -1245,9 +1301,9 @@ pub(crate) fn files_tab(app: &App) -> Element<'_, Message> {
     if filter.is_empty() {
         append_tree_rows(&mut rows, &project.tree, "", 0, app, cursor);
     } else {
-        filtered_file_rows(&mut rows, project, filter, app, cursor);
+        found_rows(&mut rows, project, filter, app, cursor);
         if rows.is_empty() {
-            return empty_state(Glyph::Filter, tr!("No matching files"), "", None);
+            return empty_state(Glyph::Search, tr!("No Matches"), "", None);
         }
     }
     let tree = scrollable(
@@ -1313,27 +1369,34 @@ pub(crate) fn file_change_mark<'a>(app: &App, rel: &str) -> Element<'a, Message>
     }
 }
 
-/// A folder holding a change: a dot, as editors mark one. `node` is the
-/// folder as the tree lays it out.
-fn dir_change_mark<'a>(app: &App, rel: &str, node: &DirNode) -> Element<'a, Message> {
+/// How many changed files the folder `rel` holds, of those its tree shows:
+/// a `__pycache__/*.pyc`, which the tree hides, or a file deleted, would
+/// have marked a folder that led nowhere when opened. `node` is the folder
+/// as the tree lays it out.
+pub(crate) fn changed_inside(app: &App, rel: &str, node: &DirNode) -> usize {
     let inside = format!("{rel}/");
-    // Only what the tree shows inside: a dot for `__pycache__/*.pyc`, which
-    // the tree hides, or for a file deleted, led nowhere when the folder was
-    // opened.
-    let changed = app
-        .proj
+    app.proj
         .git_status
         .keys()
         .filter_map(|changed| changed.strip_prefix(&inside))
         .filter(|under| tree_holds(node, under))
-        .count();
+        .count()
+}
+
+/// A folder holding a change: a dot, as editors mark one. `node` is the
+/// folder as the tree lays it out.
+fn dir_change_mark<'a>(app: &App, rel: &str, node: &DirNode) -> Element<'a, Message> {
+    let changed = changed_inside(app, rel, node);
     if changed == 0 {
         return space().width(0).into();
     }
+    // A drawn dot, as the trail's and the status bar's are: a "●" set in
+    // text sat on the line's baseline, off its middle. Centred in the room
+    // the glyph took, for the pointer to find.
     super::toolbar::tip_at(
-        text("●")
-            .size(ts::CAPTION)
-            .color(theme::with_alpha(theme::warning(), 0.8)),
+        container(trail_dot(theme::with_alpha(theme::warning(), 0.8)))
+            .center_x(Length::Fixed(8.0))
+            .center_y(Length::Fixed(14.0)),
         trn!("1 changed file inside", "{n} changed files inside", changed),
         None,
         iced::widget::tooltip::Position::Right,
@@ -1373,18 +1436,19 @@ pub(crate) struct TreeRow {
 }
 
 /// The rows the Files view shows, in its order: the tree with its open
-/// folders' rows (as [`append_tree_rows`] lays them out), or, filtered, the
-/// files the filter lists.
+/// folders' rows (as [`append_tree_rows`] lays them out), or, searched, the
+/// files and folders the search found.
 pub(crate) fn tree_rows(app: &App) -> Vec<TreeRow> {
     let Some(project) = &app.proj.project else {
         return Vec::new();
     };
     let filter = app.file_filter.trim();
     if !filter.is_empty() {
-        return filtered_files(project, filter)
+        return files_found(project, filter)
+            .into_iter()
             .map(|f| TreeRow {
-                rel: f.rel.clone(),
-                dir: false,
+                dir: f.dir.is_some(),
+                rel: f.rel.into_owned(),
             })
             .collect();
     }
@@ -1417,8 +1481,9 @@ pub(crate) fn tree_rows(app: &App) -> Vec<TreeRow> {
     rows
 }
 
-/// Whether the Files view shows any row for the keyboard to rest on: a
-/// file the filter lists, or, unfiltered, anything in the project.
+/// Whether the Files view shows any row for the keyboard to rest on:
+/// something its search found, or, with nothing searched for, anything in
+/// the project.
 pub(crate) fn tree_has_rows(app: &App) -> bool {
     let Some(project) = &app.proj.project else {
         return false;
@@ -1427,7 +1492,7 @@ pub(crate) fn tree_has_rows(app: &App) -> bool {
     if filter.is_empty() {
         !project.tree.dirs.is_empty() || !project.tree.files.is_empty()
     } else {
-        filtered_files(project, filter).next().is_some()
+        !files_found(project, filter).is_empty()
     }
 }
 
@@ -1467,23 +1532,82 @@ pub(crate) fn tree_row_index(
     walk(tree, "", expanded, rel, &mut 0)
 }
 
-/// Most files the filter lists: a filter as short as one letter matches
-/// most of a large project, and the list is for picking, not browsing.
-const FILTER_LIMIT: usize = 400;
+/// Most rows the search lists: one letter is in most paths of a large
+/// project, and the list is for picking, not browsing.
+const SEARCH_LIMIT: usize = 400;
 
-/// The files the Files view's filter lists, in its order: every file whose
-/// path holds the filter (any case, its ends trimmed), at most
-/// [`FILTER_LIMIT`]. Enter in the filter opens the first.
-pub(crate) fn filtered_files<'a>(
-    project: &'a crate::Project,
-    filter: &str,
-) -> impl Iterator<Item = &'a crate::fs_scan::FileEntry> {
-    let needle = filter.trim().to_lowercase();
-    project
-        .files
-        .iter()
-        .filter(move |f| !needle.is_empty() && f.rel.to_lowercase().contains(&needle))
-        .take(FILTER_LIMIT)
+/// A file or a folder the Files view's search found.
+#[derive(Debug, Clone)]
+pub(crate) struct Found<'a> {
+    pub rel: std::borrow::Cow<'a, str>,
+    /// A folder's own node of the tree; `None` for a file.
+    pub dir: Option<&'a DirNode>,
+}
+
+/// What the Files view's search lists: every file and every folder whose
+/// path holds what was typed (any case, its ends trimmed), at most
+/// [`SEARCH_LIMIT`], best first — the one named exactly so (or at exactly
+/// that path), then those whose name begins with it, those whose name
+/// holds it, and last those that only a folder over them answers for. In
+/// each, folders before files, as the tree sets them, the folders nearest
+/// the project's own first (`src` before `docs/src`), and otherwise in the
+/// tree's order. Enter in the field takes the first.
+///
+/// Folders were not found at all: "src" listed the hundred files under it
+/// in the order they came, and the folder itself nowhere.
+pub(crate) fn files_found<'a>(project: &'a crate::Project, typed: &str) -> Vec<Found<'a>> {
+    let needle = typed.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    // How well a path answers: 0 to 3 as above, `None` where it does not.
+    let rank = |rel: &str| -> Option<usize> {
+        let rel = rel.to_lowercase();
+        if !rel.contains(&needle) {
+            return None;
+        }
+        let name = rel.rsplit('/').next().unwrap_or(&rel);
+        Some(if name == needle || rel == needle {
+            0
+        } else if name.starts_with(&needle) {
+            1
+        } else if name.contains(&needle) {
+            2
+        } else {
+            3
+        })
+    };
+    fn folders<'a>(
+        node: &'a DirNode,
+        prefix: &str,
+        rank: &impl Fn(&str) -> Option<usize>,
+        found: &mut [Vec<Found<'a>>; 4],
+    ) {
+        for (name, child) in &node.dirs {
+            let rel = join_rel(prefix, name);
+            if let Some(at) = rank(&rel) {
+                found[at].push(Found {
+                    rel: rel.clone().into(),
+                    dir: Some(child),
+                });
+            }
+            folders(child, &rel, rank, found);
+        }
+    }
+    let mut found: [Vec<Found<'a>>; 4] = Default::default();
+    folders(&project.tree, "", &rank, &mut found);
+    for ranked in &mut found {
+        ranked.sort_by_key(|folder| folder.rel.matches('/').count());
+    }
+    for file in project.files.iter() {
+        if let Some(at) = rank(&file.rel) {
+            found[at].push(Found {
+                rel: file.rel.as_str().into(),
+                dir: None,
+            });
+        }
+    }
+    found.into_iter().flatten().take(SEARCH_LIMIT).collect()
 }
 
 /// Whether the file tree's menu is open on the row for `rel`: that row is
@@ -1493,28 +1617,46 @@ fn menu_on(app: &App, rel: &str) -> bool {
     app.proj.tree_menu.as_ref().is_some_and(|m| m.rel == rel)
 }
 
-/// The Files view narrowed by its filter: every file whose path holds it
-/// (any case), as its name with its folder beside it.
-fn filtered_file_rows<'a>(
+/// What the Files view's search found ([`files_found`]), a row each: its
+/// name with the folder it is in beside it, a folder under the tree's own
+/// folder mark. A file's row opens it; a folder's shows it in the tree
+/// ([`ProjectMsg::FolderFound`]).
+fn found_rows<'a>(
     rows: &mut Vec<Element<'a, Message>>,
     project: &'a crate::Project,
-    filter: &str,
+    typed: &str,
     app: &'a App,
     cursor: Option<&str>,
 ) {
-    for f in filtered_files(project, filter) {
-        let (folder, name) = f.rel.rsplit_once('/').unwrap_or(("", f.rel.as_str()));
-        let is_current = app.active_viewer().is_some_and(|v| v.rel == f.rel);
+    for found in files_found(project, typed) {
+        let rel: &str = &found.rel;
+        let (folder, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+        let is_current = found.dir.is_none() && app.active_viewer().is_some_and(|v| v.rel == rel);
         let menu = Message::Project(ProjectMsg::TreeMenuFor {
-            rel: f.rel.clone(),
-            dir: false,
+            rel: rel.to_string(),
+            dir: found.dir.is_some(),
         });
+        let (icon, mark, press) = match found.dir {
+            Some(node) => (
+                quiet_icon(Glyph::Folder, theme::fg_muted()),
+                dir_change_mark(app, rel, node),
+                Message::Project(ProjectMsg::FolderFound(rel.to_string())),
+            ),
+            None => (
+                super::file_icon::file_icon(name, 14.0, theme::dim()),
+                file_change_mark(app, rel),
+                Message::Editor(EditorMsg::OpenRel {
+                    rel: rel.to_string(),
+                    line: None,
+                }),
+            ),
+        };
         rows.push(
             mouse_area(
                 button(
                     row![
-                        super::file_icon::file_icon(name, 14.0, theme::dim()),
-                        text(crate::highlight::in_order(name))
+                        icon,
+                        text(crate::highlight::in_order(name).into_owned())
                             .size(ts::BASE)
                             .color(if is_current {
                                 theme::fg_bright()
@@ -1522,30 +1664,28 @@ fn filtered_file_rows<'a>(
                                 theme::fg()
                             })
                             .wrapping(Wrapping::None),
-                        text(crate::highlight::in_order(folder))
+                        text(crate::highlight::in_order(folder).into_owned())
                             .size(ts::SMALL)
                             .color(theme::dim())
                             .wrapping(Wrapping::None),
                         space().width(Fill),
-                        file_change_mark(app, &f.rel),
+                        mark,
                     ]
                     .spacing(6)
+                    // In the middle of the row's height, as the tree's rows
+                    // are: left as tall as its words, it stood at the top
+                    // of the row's ring and of its lit ground.
+                    .height(Fill)
                     .align_y(iced::Center),
                 )
                 .style(theme::tree_row(
                     is_current,
-                    cursor == Some(f.rel.as_str()) || menu_on(app, &f.rel),
+                    cursor == Some(rel) || menu_on(app, rel),
                 ))
                 .width(Fill)
                 .height(Length::Fixed(TREE_ROW_H))
                 .padding([0, 8])
-                .on_press(super::heard::row(
-                    || f.rel.clone(),
-                    Message::Editor(EditorMsg::OpenRel {
-                        rel: f.rel.clone(),
-                        line: None,
-                    }),
-                )),
+                .on_press(super::heard::row(|| rel.to_string(), press)),
             )
             .on_right_press(menu)
             .into(),
@@ -1562,8 +1702,12 @@ fn quiet_icon(glyph: Glyph, color: iced::Color) -> Element<'static, Message> {
 /// Height of a row of the file tree, and the gap between rows.
 pub(crate) const TREE_ROW_H: f32 = 28.0;
 pub(crate) const TREE_ROW_GAP: f32 = 1.0;
-/// Height of the Files view's filter field.
+/// Height of the Files view's filter field, and of every field atop a
+/// sidebar view ([`side_field`]).
 const FILTER_H: f32 = 30.0;
+/// The size what is typed in a sidebar view's field is set at: the
+/// inputs' (`TextRole::Base`).
+const FIELD_SIZE: f32 = ts::BASE;
 /// The room between the sidebar's views, its filter and its list.
 const SIDEBAR_GAP: f32 = 12.0;
 
@@ -1782,6 +1926,33 @@ pub(crate) fn empty_state_saying<'a>(
     subtitle: &str,
     action: Option<(String, Message)>,
 ) -> Element<'a, Message> {
+    empty_state_within(g, title, subtitle, action, 260.0)
+}
+
+/// [`empty_state`] for a page as wide as the window — a dialog over it, not
+/// a side panel: what stands under its title has a longer line's room. A
+/// reason in the server's words broke into six lines at a panel's measure.
+pub(crate) fn page_empty_state<'a>(g: Glyph, title: &str, subtitle: &str) -> Element<'a, Message> {
+    empty_state_within(g, title, subtitle, None, 440.0)
+}
+
+/// [`empty_state`] of a wait — what a view is being read or built from,
+/// said in its middle — drawn only once the wait has lasted
+/// ([`super::late::late`]): most are over before it could be read, and its
+/// icon came and went in the middle of a view opened for the first time.
+pub(crate) fn loading_state<'a>(g: Glyph, title: &str) -> Element<'a, Message> {
+    super::late::late(title, empty_state(g, title, "", None))
+}
+
+/// [`empty_state_saying`], what stands under its title no wider than
+/// `measure`.
+fn empty_state_within<'a>(
+    g: Glyph,
+    title: &str,
+    subtitle: &str,
+    action: Option<(String, Message)>,
+    measure: f32,
+) -> Element<'a, Message> {
     let mut col = column![
         glyph::icon(g, theme::empty_state_icon(), 42.0),
         space().height(6),
@@ -1799,7 +1970,7 @@ pub(crate) fn empty_state_saying<'a>(
                     .color(theme::dim())
                     .align_x(iced::Center),
             )
-            .max_width(260),
+            .max_width(measure),
         );
     }
     if let Some((label, msg)) = action {
@@ -1848,14 +2019,21 @@ const OPTION_SIDE: f32 = 30.0;
 pub(crate) fn search_tab(app: &App) -> Element<'_, Message> {
     use crate::SearchOpt;
 
-    let input = text_input(tr!("Search text…"), &app.proj.search.query)
-        .style(theme::input)
+    let input = text_input(tr!("Search Text"), &app.proj.search.query)
         .id(search_input_id())
         .on_input(|v| Message::Nav(NavMsg::SearchQueryChanged(v)))
-        .on_submit(Message::Nav(NavMsg::SearchSubmitted))
-        .size(ts::BASE)
-        .padding(7);
-    let input = super::jump::field_named(input, tr!("Search text…"));
+        .on_submit(Message::Nav(NavMsg::SearchSubmitted));
+    // A search under way: a mark turning inside the field, at its end —
+    // as Semantic search says it, with no line of the view for it.
+    let input = side_field_marked(
+        input,
+        &app.proj.search.query,
+        tr!("Search Text"),
+        app.proj
+            .search
+            .running
+            .then(|| super::meter::spinning(Glyph::Refresh, theme::accent(), 13.0)),
+    );
 
     // Match-option toggles: case-sensitive, whole-word, regex — as round as
     // the fields, outlined while off, filled in the accent while on. Beside
@@ -1881,64 +2059,58 @@ pub(crate) fn search_tab(app: &App) -> Element<'_, Message> {
     let options = row![
         chip(
             "Aa",
-            tr!("Match case"),
+            tr!("Match Case"),
             app.proj.search.case_sensitive,
             SearchOpt::Case
         ),
         chip(
             "W",
-            tr!("Whole word"),
+            tr!("Whole Word"),
             app.proj.search.whole_word,
             SearchOpt::WholeWord
         ),
         chip(
             ".*",
-            tr!("Regular expression"),
+            tr!("Regular Expression"),
             app.proj.search.regex,
             SearchOpt::Regex
         ),
     ]
     .spacing(4);
 
-    // Include / exclude glob filters.
+    // Include / exclude glob filters: fields as the query's is, their
+    // words in sentence case as every field's are.
     let include = text_input(
-        tr!("files to include (e.g. src/**)"),
+        tr!("Files to include (e.g. src/**)"),
         &app.proj.search.include,
     )
-    .style(theme::input)
     .on_input(|v| Message::Nav(NavMsg::SearchIncludeChanged(v)))
-    .on_submit(Message::Nav(NavMsg::SearchSubmitted))
-    .size(ts::BODY)
-    .padding(5);
-    let include = super::jump::field_named(include, tr!("files to include (e.g. src/**)"));
-    let exclude = text_input(tr!("files to exclude"), &app.proj.search.exclude)
-        .style(theme::input)
+    .on_submit(Message::Nav(NavMsg::SearchSubmitted));
+    let include = side_field(
+        include,
+        &app.proj.search.include,
+        tr!("Files to include (e.g. src/**)"),
+    );
+    let exclude = text_input(tr!("Files to Exclude"), &app.proj.search.exclude)
         .on_input(|v| Message::Nav(NavMsg::SearchExcludeChanged(v)))
-        .on_submit(Message::Nav(NavMsg::SearchSubmitted))
-        .size(ts::BODY)
-        .padding(5);
-    let exclude = super::jump::field_named(exclude, tr!("files to exclude"));
+        .on_submit(Message::Nav(NavMsg::SearchSubmitted));
+    let exclude = side_field(exclude, &app.proj.search.exclude, tr!("Files to Exclude"));
 
-    let status_line = if let Some(err) = &app.proj.search.error {
-        // As clew-core, or the host, said it: in the reader's language.
-        Some((crate::i18n::message(err), theme::danger()))
-    } else if app.proj.search.running {
-        Some((tr!("Searching…").to_string(), theme::dim()))
-    } else if app.proj.search.ran {
-        let n = app.proj.search.hits.len();
-        let msg = if n >= crate::search::MAX_HITS {
-            tr!("{n}+ matches (capped)", n = n)
-        } else {
-            crate::app::count_matches(n)
-        };
-        Some((msg, theme::dim()))
-    } else if app.proj.search.query.trim().chars().count() == 1 {
-        // One character, which matches most of a project, is searched for
-        // only when asked (see `search_when_typing_pauses`).
-        Some((tr!("Keep typing to search").to_string(), theme::dim()))
-    } else {
-        None
-    };
+    // A search that found nothing: said as every view says it has nothing
+    // to show, in its middle — "0 matches" in small print under the fields
+    // read as a count, and the Files search beside it said "No Matches".
+    let nothing_found = app.proj.search.ran
+        && !app.proj.search.running
+        && app.proj.search.error.is_none()
+        && app.proj.search.hits.is_empty();
+    // Why a search could not be made (a pattern that is not one), as
+    // clew-core or the host said it, in the reader's language: said in the
+    // results' place, below. Nothing stands between the fields and the
+    // list: a line of small grey print did — "Searching…", then how many
+    // matches (the status bar says it), "Keep typing to search" after one
+    // letter, an error in red — the view talking about itself over what it
+    // found.
+    let failed = app.proj.search.error.as_deref().map(crate::i18n::message);
 
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
     let mut last_rel: Option<&str> = None;
@@ -1946,8 +2118,7 @@ pub(crate) fn search_tab(app: &App) -> Element<'_, Message> {
     // row's padding and clear of the scrollbar: a longer line is cut there
     // with an ellipsis, not clipped mid-letter at the panel's edge.
     let preview_room =
-        (app.sidebar_width - 2.0 * 8.0 - (8.0 + 6.0) - (36.0 + 4.0) - crate::ui::SCROLLBAR_W - 2.0)
-            .max(0.0);
+        (app.sidebar_width - 2.0 * SIDE_PAD - (8.0 + 6.0) - (36.0 + 4.0) - 2.0).max(0.0);
     for (i, hit) in app.proj.search.hits.iter().enumerate() {
         if last_rel != Some(hit.rel.as_str()) {
             last_rel = Some(hit.rel.as_str());
@@ -1988,7 +2159,7 @@ pub(crate) fn search_tab(app: &App) -> Element<'_, Message> {
     // definitions) is a list of its own, headed by what it lists, with a way
     // back to the search: it took the search's place under the search's
     // own empty fields, "(references)" the only word of what it was.
-    let mut col = match &app.proj.search.listing {
+    let col = match &app.proj.search.listing {
         // Named when it was made, maybe in another language: said in the
         // reader's ("References to “cents”" stayed English in French).
         Some(list) => column![
@@ -2010,22 +2181,45 @@ pub(crate) fn search_tab(app: &App) -> Element<'_, Message> {
         ],
     }
     .spacing(6)
-    .padding(Padding {
-        top: 0.0,
-        right: SIDE_PAD,
-        bottom: 8.0,
-        left: SIDE_PAD,
-    });
-    if let Some((status, color)) = status_line {
-        col = col.push(text(status).size(ts::SMALL).color(color));
-    }
-    col.push(
-        scrollable(Column::with_children(rows).width(Fill))
-            .direction(thin_scroll())
-            .style(theme::overlay_scrollbar)
-            .height(Fill),
-    )
-    .into()
+    .padding(iced::padding::right(SIDE_PAD));
+    let body: Element<'_, Message> = if let Some(why) = &failed {
+        container(empty_state(
+            Glyph::Search,
+            tr!("Could Not Search"),
+            why,
+            None,
+        ))
+        .padding(iced::padding::right(SIDE_PAD))
+        .height(Fill)
+        .into()
+    } else if nothing_found {
+        container(empty_state(Glyph::Search, tr!("No Matches"), "", None))
+            .padding(iced::padding::right(SIDE_PAD))
+            .height(Fill)
+            .into()
+    } else {
+        // What is found scrolls to the sidebar's own edge, its bar where
+        // Semantic search's is and every view's: inside the view's room,
+        // it lay on the end of each row's ground.
+        scrollable(
+            Column::with_children(rows)
+                .width(Fill)
+                .padding(iced::padding::right(SIDE_PAD)),
+        )
+        .direction(thin_scroll())
+        .style(theme::overlay_scrollbar)
+        .height(Fill)
+        .into()
+    };
+    column![col, body]
+        .spacing(6)
+        .padding(Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: 8.0,
+            left: SIDE_PAD,
+        })
+        .into()
 }
 
 /// A result's preview: in its language's colours once they have come
@@ -2210,223 +2404,332 @@ fn file_stop_label(loc: &crate::history::Loc) -> String {
     }
 }
 
-/// The TRAIL tab: the navigation history as a tree. Backtracking then exploring
-/// elsewhere branches (the old path is kept), so this is the full reading trail.
-/// Indentation follows the tree depth; nodes with children can be collapsed;
-/// click a node to jump. Rows are the panel's width, as the file tree's are;
-/// a name too long for it is cut at the edge.
-pub(crate) fn trail_tab(app: &App) -> Element<'_, Message> {
-    // Files found no longer there are left out of it, as the sheet's trail
-    // row leaves them: listed here, a press on one said only the system's
-    // error.
-    let visits: Vec<_> = app
-        .proj
-        .history
-        .flatten_with(&app.proj.trail_collapsed)
-        .into_iter()
-        .filter(|v| !app.proj.gone_files.contains(&v.loc.path))
-        .collect();
-    if visits.is_empty() {
-        return empty_state(Glyph::Minimap, tr!("No reading trail yet"), "", None);
-    }
+/// One stop of the trail as its view lists it.
+struct TrailStop {
+    visit: crate::history::Visit,
+    /// Its name ([`stop_label`]).
+    name: String,
+    /// Its file, by its path in the project.
+    rel: String,
+    /// Whether it is a place in its file — a function, a type, a line in
+    /// one — and not the file itself.
+    inside: bool,
+    /// Whether the row over it is the stop it was reached from, in its own
+    /// lane: the rail runs up to that one.
+    follows: bool,
+    /// Whether the stop it was reached from is in the same file: it need
+    /// not say its own.
+    same_file: bool,
+    /// Whether the rail runs on down from it: to the stop reached from it,
+    /// or, from a fork, to its branches.
+    leads: bool,
+}
 
-    let header = row![
-        text(tr!("Reading trail"))
-            .size(ts::SMALL)
-            .color(theme::dim()),
-        space().width(Fill),
-        button(text(tr!("Clear")).size(ts::CAPTION).color(theme::dim()))
-            .style(theme::list_row(false))
-            .padding([1, 6])
-            .on_press(super::heard::said(
-                tr!("Clear the trail"),
-                Message::Reading(ReadingMsg::HistoryClear)
-            )),
-    ]
-    .align_y(iced::Center)
-    // Its name at the line for words, its Clear's word ending where the
-    // rows' bands do less their padding.
-    .padding(Padding {
-        top: 0.0,
-        right: SIDE_PAD,
-        bottom: 4.0,
-        left: SIDE_TEXT_X,
-    });
+/// The trail's stops for its view, in the tree's order: those of `visits`
+/// whose file is still there.
+fn trail_stops(app: &App, visits: Vec<crate::history::Visit>) -> Vec<TrailStop> {
+    use crate::history::Guide;
+    let mut stops: Vec<TrailStop> = Vec::with_capacity(visits.len());
+    // The file of the last stop at each depth: a stop was reached from the
+    // last one a level up.
+    let mut files: Vec<String> = Vec::new();
+    for visit in visits {
+        let rel = rel_of(app, &visit.loc.path);
+        let same_file = visit.depth > 0 && files.get(visit.depth - 1) == Some(&rel);
+        files.truncate(visit.depth);
+        files.push(rel.clone());
+        // Files found no longer there are left out of it, as the sheet's
+        // trail row leaves them: listed here, a press on one said only the
+        // system's error.
+        if app.proj.gone_files.contains(&visit.loc.path) {
+            continue;
+        }
+        // A fork's branch begins a lane in: its way comes from the fork's.
+        let begins_branch = matches!(visit.guides.last(), Some(Guide::Tee | Guide::Elbow));
+        let over = stops.last().map(|s| &s.visit);
+        let follows =
+            !begins_branch && over.is_some_and(|over| !over.forks && over.depth + 1 == visit.depth);
+        if let Some(last) = stops.last_mut() {
+            last.leads = follows || (last.visit.forks && last.visit.depth + 1 == visit.depth);
+        }
+        let inside = visit.label.is_some()
+            || visit
+                .loc
+                .line
+                .is_some_and(|line| app.function_around(&visit.loc.path, line).is_some());
+        stops.push(TrailStop {
+            name: stop_label(app, &visit.loc, visit.label.as_deref()),
+            rel,
+            inside,
+            follows,
+            same_file,
+            leads: false,
+            visit,
+        });
+    }
+    stops
+}
+
+/// What a trail row says beside its name, dimmer: for a file, the folder it
+/// is in; for a place in a file, the file. ("pricing.py" over
+/// "teashop/pricing.py" said its name twice.)
+fn trail_where(stop: &TrailStop) -> &str {
+    if stop.inside {
+        return &stop.rel;
+    }
+    stop.rel.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+/// A trail row's words in `room`: its name, and where it is beside it,
+/// when that is to be said (`place`) — after its file's icon in the list
+/// of what a search found (`icon`), as a file found is listed. On one line,
+/// a tree row's: each stop took two, its file's path under its name, the
+/// same path down a whole run of stops in one file, and every one the same
+/// sheet-of-paper icon, a file or not. The name first, cut with an ellipsis
+/// where the line ends; where it is in what room the name leaves, its
+/// middle let go, or not at all in next to none — clipped, a narrow panel
+/// left two letters of a path before the row's end.
+fn trail_words<'a>(stop: &TrailStop, icon: bool, place: bool, room: f32) -> Element<'a, Message> {
+    // The place being read is the row lit as the open file is: its name
+    // darker, in the medium weight, the others' as the file tree's.
+    let (face, color) = if stop.visit.is_current {
+        (crate::fonts::UI_MEDIUM, theme::fg())
+    } else {
+        (crate::fonts::UI, theme::fg_muted())
+    };
+    let mut room = room;
+    let mut words = Row::new().spacing(TRAIL_GAP).align_y(iced::Center);
+    if icon {
+        let file = stop.rel.rsplit('/').next().unwrap_or(&stop.rel);
+        words = words.push(super::file_icon::file_icon(file, TRAIL_ICON, theme::dim()));
+        room -= TRAIL_ICON + TRAIL_GAP;
+    }
+    let name = super::steady::cut(&stop.name, room.max(0.0), ts::BASE, face);
+    let left = room - super::steady::width_of(&name, ts::BASE, face) - TRAIL_GAP;
+    words = words.push(
+        text(name)
+            .size(ts::BASE)
+            .font(face)
+            .color(color)
+            .wrapping(Wrapping::None),
+    );
+    let said = trail_where(stop);
+    if place && !said.is_empty() && left >= FOUND_PLACE_MIN {
+        words = words.push(
+            text(super::steady::cut_middle(said, left, ts::SMALL))
+                .size(ts::SMALL)
+                .color(theme::dim())
+                .wrapping(Wrapping::None),
+        );
+    }
+    container(words).clip(true).width(Fill).into()
+}
+
+/// A found stop's file icon, and the gap between the parts of a trail
+/// row's words.
+const TRAIL_ICON: f32 = 14.0;
+const TRAIL_GAP: f32 = 6.0;
+/// What a trail row keeps each side of its words, inside its band.
+const TRAIL_PAD_END: f32 = 4.0;
+/// A fork's fold: its chevron, and the room round it.
+const TRAIL_FOLD_ICON: f32 = 10.0;
+const TRAIL_FOLD_PAD: f32 = 5.0;
+/// Between a folded fork's count and its chevron.
+const TRAIL_FOLD_GAP: f32 = 3.0;
+
+/// The Reading trail: where the reader has been, under a search of it.
+/// Backtracking then exploring elsewhere branches (the old path is kept),
+/// so this is the whole trail, drawn as a walkthrough's stops are: a dot
+/// for each on a rail, one to a row, a fork's branches each a lane in from
+/// it. A stop is pressed to go back to it. With something typed, the stops
+/// it names in the trail's place, the newest first, each place once.
+///
+/// No name stands over it, nor a "Clear" beside one: the strip says which
+/// view this is, and the trail is emptied from the command palette.
+pub(crate) fn trail_tab(app: &App) -> Element<'_, Message> {
+    // No project: nowhere to have been.
+    if app.proj.project.is_none() {
+        return empty_state(Glyph::Route, tr!("No Reading Trail"), "", None);
+    }
+    let search = search_box(
+        tr!("Search Trail"),
+        &app.proj.trail_query,
+        Some(super::trail_search_id()),
+        |query| Message::Reading(ReadingMsg::TrailSearch(query)),
+        None,
+        Message::Reading(ReadingMsg::TrailSearch(String::new())),
+        None,
+    );
+    // The field, and beside it what empties the trail.
+    let head = search_row(search, trail_clear(app));
+    let words = search_words(&app.proj.trail_query);
+    let searching = !words.is_empty();
+    // A search looks through the folded branches too.
+    let visits = if searching {
+        app.proj.history.flatten()
+    } else {
+        app.proj.history.flatten_with(&app.proj.trail_collapsed)
+    };
+    let stops = trail_stops(app, visits);
+    if stops.is_empty() {
+        return record_empty(head, Glyph::Route, tr!("No Reading Trail"));
+    }
+    let jump = |stop: &TrailStop| {
+        let said = stop.name.clone();
+        super::heard::row(
+            move || said,
+            Message::Reading(ReadingMsg::HistoryJump {
+                id: stop.visit.id,
+                loc: stop.visit.loc.clone(),
+            }),
+        )
+    };
+    // The row's band is as wide as the file tree's, and as tall; its first
+    // mark at the sidebar's line for words.
+    let band = |words: Element<'static, Message>, current: bool, press: Message| {
+        button(words)
+            .style(theme::list_row(current))
+            .width(Fill)
+            .height(Length::Fixed(TREE_ROW_H))
+            .padding(Padding {
+                top: 0.0,
+                right: TRAIL_PAD_END,
+                bottom: 0.0,
+                left: SIDE_TEXT_X - SIDE_PAD,
+            })
+            .on_press(press)
+    };
+    // What a row's words have, inside the list's inset and the band's own,
+    // a little clear of the band's end.
+    let room = app.sidebar_width - 2.0 * SIDE_PAD - (SIDE_TEXT_X - SIDE_PAD) - TRAIL_PAD_END - 2.0;
+    // The stops the place being read was reached through: a folded fork
+    // that holds it is marked as it is.
+    let through = app.proj.history.current_path();
 
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
-    for v in &visits {
-        // Indented under each fork above it — a hop that just followed the
-        // one before stays in line — and capped: past ~8 branches a deep one
-        // would push the node off the panel's right edge. The steps are the
-        // forks' lines: where each branch begins, and which branch a row is
-        // on. Without them a fork's branches sat one under another at one
-        // indent and read as a single path.
+    if searching {
+        // Each place once — a file gone back to six times is six stops —
+        // by the stop being read, else its newest; the newest first.
+        let mut found: Vec<&TrailStop> = stops
+            .iter()
+            .filter(|stop| {
+                let (name, rel) = (stop.name.to_lowercase(), stop.rel.to_lowercase());
+                words
+                    .iter()
+                    .all(|word| name.contains(word.as_str()) || rel.contains(word.as_str()))
+            })
+            .collect();
+        found.sort_by_key(|stop| std::cmp::Reverse((stop.visit.is_current, stop.visit.id)));
+        let mut seen: std::collections::HashSet<(&str, &str)> = Default::default();
+        found.retain(|stop| seen.insert((stop.rel.as_str(), stop.name.as_str())));
+        found.sort_by_key(|stop| std::cmp::Reverse(stop.visit.id));
+        if found.is_empty() {
+            return record_empty(head, Glyph::Search, tr!("No Matches"));
+        }
+        for stop in found {
+            rows.push(
+                band(
+                    row![trail_words(stop, true, true, room)]
+                        .height(Fill)
+                        .align_y(iced::Center)
+                        .into(),
+                    stop.visit.is_current,
+                    jump(stop),
+                )
+                .into(),
+            );
+        }
+    }
+    for stop in stops.iter().filter(|_| !searching) {
+        let v = &stop.visit;
+        // A lane in for each fork above it — a hop that just followed the
+        // one before stays in its lane — and capped: past ~8 branches a
+        // deep one would push its name off the panel's right edge.
         let shown = v.indent.min(TRAIL_MAX_STEPS);
         let lead_w = (shown + 1) as f32 * TRAIL_STEP;
-        // What is left for its name and file after the row's lines, mark
-        // and icon: cut with an ellipsis, where they were cut bare.
-        // A folded fork's count of what it hides, at the row's end: its
-        // fold said only that something was under it, not how much.
+        // Its dot on the rail, the ways to and from it, and the lanes of
+        // the forks above it running by: the dots stood apart, a list of
+        // bullets, with lines only where the trail forked.
+        let lead = iced::widget::canvas(TrailLead {
+            guides: v.guides[..shown].to_vec(),
+            follows: stop.follows,
+            leads: stop.leads,
+            // Folded over the place being read, it stands for it.
+            current: v.is_current || (v.collapsed && through.contains(&v.id)),
+        })
+        .width(Length::Fixed(lead_w))
+        .height(Fill);
+        // A fork's fold, at the row's end, so every stop keeps its dot: it
+        // stood in the dot's place, the one stop of the rail with none.
+        // Folded, it says how many stops it hides: a fold alone said only
+        // that something was under it.
         let hides = (v.collapsed && v.hidden > 0).then(|| format!("+{}", v.hidden));
-        let hides_w = hides.as_deref().map_or(0.0, |n| {
-            super::steady::width_of(n, ts::CAPTION, crate::fonts::UI) + 6.0
-        });
-        let room = (app.sidebar_width
-            - 2.0 * SIDE_PAD
-            - lead_w
-            - 12.0
-            - 2.0 * 6.0
-            - (SIDE_TEXT_X - SIDE_PAD)
-            - 8.0
-            - hides_w
-            - crate::ui::SCROLLBAR_W)
-            .max(0.0);
-
-        // Its mark: where the trail forks, the fork's fold — its line
-        // running on down to its branches while they are shown — and
-        // elsewhere a dot. Either is the accent for where the reader is,
-        // and the tree's grey elsewhere. The dots are drawn shapes rather
-        // than a tiny "●" glyph (text stays at or above the type scale's
-        // floor). The fold was a column of its own left of the marks, with
-        // a ⋔ beside it: the marks of a forked trail stood 18 further in
-        // than a straight one's.
-        let mark_color = if v.is_current {
-            theme::accent()
-        } else {
-            theme::dim()
-        };
-        let mark: Element<'_, Message> = if v.has_children && (v.forks || v.collapsed) {
+        let mut words_room = room - lead_w - TRAIL_WORDS_GAP;
+        let fold = (v.has_children && (v.forks || v.collapsed)).then(|| {
             let does = if v.collapsed {
-                tr!("Show its branches")
+                tr!("Show Its Branches")
             } else {
-                tr!("Hide its branches")
+                tr!("Hide Its Branches")
             };
-            let fold = button(
-                container(glyph::icon(
+            words_room -= TRAIL_WORDS_GAP + TRAIL_FOLD_ICON + 2.0 * TRAIL_FOLD_PAD;
+            if let Some(hides) = &hides {
+                words_room -=
+                    super::steady::width_of(hides, ts::SMALL, crate::fonts::UI) + TRAIL_FOLD_GAP;
+            }
+            let face = Row::new()
+                .extend(hides.map(|hides| {
+                    text(hides)
+                        .size(ts::SMALL)
+                        .color(theme::dim())
+                        .wrapping(Wrapping::None)
+                        .into()
+                }))
+                .push(glyph::icon(
                     if v.collapsed {
                         Glyph::ChevronRight
                     } else {
                         Glyph::ChevronDown
                     },
-                    mark_color,
-                    10.0,
+                    theme::dim(),
+                    TRAIL_FOLD_ICON,
                 ))
-                .center(Fill),
+                .spacing(TRAIL_FOLD_GAP)
+                .align_y(iced::Center);
+            let fold = button(face)
+                .style(theme::list_row(false))
+                .padding([3.0, TRAIL_FOLD_PAD])
+                .on_press(super::heard::said_to(
+                    does,
+                    &stop.name,
+                    Message::Reading(ReadingMsg::TrailToggleCollapse {
+                        id: v.id,
+                        loc: v.loc.clone(),
+                    }),
+                ));
+            super::toolbar::tip_at(fold, does, None, tooltip::Position::Bottom)
+        });
+        rows.push(
+            band(
+                Row::new()
+                    .push(lead)
+                    // A place in a file says its file only where the trail
+                    // comes to it from another.
+                    .push(trail_words(stop, false, !stop.same_file, words_room))
+                    .extend(fold)
+                    .spacing(TRAIL_WORDS_GAP)
+                    .height(Fill)
+                    .align_y(iced::Center)
+                    .into(),
+                v.is_current,
+                jump(stop),
             )
-            .style(theme::list_row(false))
-            .width(Length::Fixed(TRAIL_STEP))
-            .height(Length::Fixed(TRAIL_STEP))
-            .padding(0)
-            .on_press(super::heard::said_to_with(
-                does,
-                || stop_label(app, &v.loc, v.label.as_deref()),
-                Message::Reading(ReadingMsg::TrailToggleCollapse {
-                    id: v.id,
-                    loc: v.loc.clone(),
-                }),
-            ));
-            let fold = super::toolbar::tip_at(fold, does, None, tooltip::Position::Bottom);
-            let below: Element<'_, Message> = if v.collapsed {
-                space().height(Fill).into()
-            } else {
-                iced::widget::canvas(TrailStub)
-                    .width(Length::Fixed(TRAIL_STEP))
-                    .height(Fill)
-                    .into()
-            };
-            column![space().height(Fill), fold, below]
-                .width(Length::Fixed(TRAIL_STEP))
-                .height(Fill)
-                .into()
-        } else {
-            container(trail_dot(mark_color))
-                .center_x(Length::Fixed(TRAIL_STEP))
-                .center_y(Fill)
-                .into()
-        };
-        // The lines and the mark, side by side with no gap: a fork's line
-        // runs under its mark, and a branch's ├ reaches its first mark.
-        let lead = Row::new()
-            .extend((shown > 0).then(|| {
-                iced::widget::canvas(TrailGuides(v.guides[..shown].to_vec()))
-                    .width(Length::Fixed(shown as f32 * TRAIL_STEP))
-                    .height(Fill)
-                    .into()
-            }))
-            .push(mark)
-            .width(Length::Fixed(lead_w))
-            .height(Fill);
-        // The row's band is as wide as the file tree's — its depth indents
-        // what is in it, not the band — and the place being read is the
-        // row lit as the open file is, its name in the medium weight.
-        let name_font = if v.is_current {
-            crate::fonts::UI_MEDIUM
-        } else {
-            crate::fonts::UI
-        };
-        let jump = button(
-            Row::new()
-                .push(lead)
-                .push(container(glyph::icon(Glyph::File, theme::dim(), 12.0)).width(12))
-                .push(
-                    container(column![
-                        text(super::steady::elide_end(
-                            &stop_label(app, &v.loc, v.label.as_deref()),
-                            ts::BODY,
-                            name_font,
-                            room,
-                        ))
-                        .size(ts::BODY)
-                        .font(name_font)
-                        .color(theme::fg())
-                        .wrapping(Wrapping::None),
-                        text(super::steady::elide_start(
-                            &trail_caption(app, v),
-                            ts::CAPTION,
-                            crate::fonts::UI,
-                            room,
-                        ))
-                        .size(ts::CAPTION)
-                        .color(theme::dim())
-                        .wrapping(Wrapping::None),
-                    ])
-                    .padding([3, 0])
-                    .width(Fill)
-                    .clip(true),
-                )
-                .extend(hides.map(|n| {
-                    text(n)
-                        .size(ts::CAPTION)
-                        .color(theme::dim())
-                        .wrapping(Wrapping::None)
-                        .into()
-                }))
-                .spacing(6)
-                .align_y(iced::Center),
-        )
-        .style(theme::list_row(v.is_current))
-        .width(Fill)
-        // Its first mark at the line for words, under the trail's name;
-        // no room above or below, so the forks' lines run on unbroken from
-        // row to row (the words keep theirs).
-        .padding(Padding {
-            top: 0.0,
-            right: 8.0,
-            bottom: 0.0,
-            left: SIDE_TEXT_X - SIDE_PAD,
-        })
-        .on_press(super::heard::row(
-            || stop_label(app, &v.loc, v.label.as_deref()),
-            Message::Reading(ReadingMsg::HistoryJump {
-                id: v.id,
-                loc: v.loc.clone(),
-            }),
-        ));
-
-        rows.push(jump.into());
+            .into(),
+        );
     }
+    // No room between the rows, so the rail runs on unbroken from one to
+    // the next.
     column![
-        header,
+        head,
         scrollable(Column::with_children(rows).padding(Padding {
             top: 0.0,
             right: SIDE_PAD,
@@ -2441,27 +2744,106 @@ pub(crate) fn trail_tab(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// A step of the trail's indent: one fork's column, its line down the
-/// middle; a row's mark is one step wide too, so a fork's line runs on
-/// under its fold.
-const TRAIL_STEP: f32 = 14.0;
-/// The most steps the trail indents: past ~8 branches a deep one would push
-/// the row off the panel's right edge.
-const TRAIL_MAX_STEPS: usize = 8;
-
-/// The colour of the forks' lines: quieter than the marks they join.
-fn trail_line_color() -> iced::Color {
-    iced::Color {
-        a: 0.45,
-        ..theme::dim()
+/// The trail emptied, from beside its search: a bin in a square the
+/// field's height, as Search's options are beside theirs. One press, with
+/// nothing asked first — and in the bin's place, until a new trail begins,
+/// the way to bring back the one just cleared. With no stop to clear it
+/// stays, faded. ("Clear" stood as a word over the list, beside the view's
+/// name; then only among the commands, where it was not looked for.)
+fn trail_clear<'a>(app: &App) -> Element<'a, Message> {
+    let stops = app.proj.history.current_loc().is_some();
+    if !stops && app.proj.trail_cleared.is_some() {
+        return beside_search(
+            Glyph::Undo,
+            tr!("Bring the Trail Back"),
+            Some(Message::Reading(ReadingMsg::HistoryRestore)),
+        );
     }
+    beside_search(
+        Glyph::Bin,
+        tr!("Clear the Trail"),
+        stops.then_some(Message::Reading(ReadingMsg::HistoryClear)),
+    )
 }
 
-/// The forks' lines across a trail row ([`crate::history::Guide`]), one
-/// [`TRAIL_STEP`] for each fork above it.
-struct TrailGuides(Vec<crate::history::Guide>);
+/// A view's search with what acts on its list beside it, as Search's
+/// options stand beside its field: at the sidebar's line for boxes, with
+/// the room under it the views keep before their lists. The Reading
+/// Trail's and Value Flow's, each from the one place.
+pub(crate) fn search_row<'a>(
+    search: Element<'a, Message>,
+    beside: Element<'a, Message>,
+) -> Element<'a, Message> {
+    container(row![search, beside].spacing(6).align_y(iced::Center))
+        .padding(Padding {
+            top: 0.0,
+            right: SIDE_PAD,
+            bottom: SIDEBAR_GAP,
+            left: SIDE_PAD,
+        })
+        .into()
+}
 
-impl iced::widget::canvas::Program<Message> for TrailGuides {
+/// What acts on a view's list, beside its search ([`search_row`]): `glyph`
+/// in a square the field's height, as Search's options are beside theirs,
+/// named `does` where the pointer rests. One press, with nothing asked
+/// first; with nothing to act on (no `msg`) it stays, faded.
+pub(crate) fn beside_search<'a>(
+    glyph: Glyph,
+    does: &'static str,
+    msg: Option<Message>,
+) -> Element<'a, Message> {
+    let mark = if msg.is_some() {
+        glyph::icon(glyph, theme::fg_muted(), BESIDE_ICON)
+    } else {
+        glyph::icon_faded(
+            glyph,
+            theme::fg_muted(),
+            BESIDE_ICON,
+            super::toolbar::DISABLED_OPACITY,
+        )
+    };
+    super::toolbar::tip_at(
+        button(container(mark).center(Fill))
+            .style(theme::toggle(false))
+            .padding(0)
+            .width(Length::Fixed(OPTION_SIDE))
+            .height(Length::Fixed(OPTION_SIDE))
+            .on_press_maybe(msg.map(|msg| super::heard::said(does, msg))),
+        does,
+        None,
+        tooltip::Position::Bottom,
+    )
+}
+
+/// The mark of what stands beside a view's search: a bin, and the arrow
+/// that takes the trail's place.
+const BESIDE_ICON: f32 = 14.0;
+
+/// A lane of the trail: a fork's branches are each one in from it, as a
+/// walkthrough's are.
+const TRAIL_STEP: f32 = 14.0;
+/// From a stop's lane to its words.
+const TRAIL_WORDS_GAP: f32 = 7.0;
+/// The most lanes the trail steps in: past ~8 branches a deep one would
+/// push the row off the panel's right edge.
+const TRAIL_MAX_STEPS: usize = 8;
+
+/// A trail row's part of the rail, drawn as a walkthrough's is
+/// ([`super::walkgraph`]): the lanes of the forks above it
+/// ([`crate::history::Guide`], a [`TRAIL_STEP`] each), the way into its
+/// dot, its dot, and the way on from it.
+struct TrailLead {
+    guides: Vec<crate::history::Guide>,
+    /// The rail runs up from its dot, to the stop over it.
+    follows: bool,
+    /// The rail runs down from its dot.
+    leads: bool,
+    /// The place being read: its dot in the accent.
+    current: bool,
+}
+
+impl iced::widget::canvas::Program<Message> for TrailLead {
     type State = ();
 
     fn draw(
@@ -2472,295 +2854,747 @@ impl iced::widget::canvas::Program<Message> for TrailGuides {
         bounds: iced::Rectangle,
         _cursor: iced::advanced::mouse::Cursor,
     ) -> Vec<iced::widget::canvas::Geometry> {
+        use super::walkgraph::{BEND, DOT_CLEAR, DOT_R, RAIL_W, rail_color};
         use crate::history::Guide;
         use iced::widget::canvas::{Frame, Path, Stroke};
         let mut frame = Frame::new(renderer, bounds.size());
         let pen = Stroke::default()
-            .with_width(1.0)
-            .with_color(trail_line_color());
+            .with_width(RAIL_W)
+            .with_color(rail_color());
         let (h, mid) = (bounds.height, (bounds.height / 2.0).round());
         let p = iced::Point::new;
-        for (step, guide) in self.0.iter().enumerate() {
-            // On the pixel grid, so a 1 px line is one pixel, not two half.
-            let x = (step as f32 * TRAIL_STEP + TRAIL_STEP / 2.0).floor() + 0.5;
+        let lane = |i: usize| i as f32 * TRAIL_STEP + TRAIL_STEP / 2.0;
+        for (i, guide) in self.guides.iter().enumerate() {
+            let x = lane(i);
+            // The fork's lane: on past this row to a later branch, or as
+            // far as where its last branch turns off.
             match guide {
                 Guide::Clear => {}
-                Guide::Through => frame.stroke(&Path::line(p(x, 0.0), p(x, h)), pen),
-                // A branch begins: across to its mark, the line going on
-                // (├) or, for the fork's last branch, turning (└).
-                Guide::Tee | Guide::Elbow => {
-                    let end = if *guide == Guide::Tee { h } else { mid };
-                    frame.stroke(&Path::line(p(x, 0.0), p(x, end)), pen);
-                    frame.stroke(
-                        &Path::line(p(x, mid + 0.5), p(bounds.width, mid + 0.5)),
-                        pen,
-                    );
-                }
+                Guide::Through | Guide::Tee => frame.stroke(&Path::line(p(x, 0.0), p(x, h)), pen),
+                Guide::Elbow => frame.stroke(&Path::line(p(x, 0.0), p(x, mid - BEND)), pen),
+            }
+            // A branch begins: out of the fork's lane into the next, down
+            // to its dot.
+            if matches!(guide, Guide::Tee | Guide::Elbow) {
+                let to = lane(i + 1);
+                frame.stroke(
+                    &Path::new(|path| {
+                        path.move_to(p(x, mid - BEND));
+                        path.bezier_curve_to(
+                            p(x, mid - BEND * 0.3),
+                            p(to, mid - BEND * 0.7),
+                            p(to, mid - DOT_CLEAR),
+                        );
+                    }),
+                    pen,
+                );
             }
         }
-        vec![frame.into_geometry()]
-    }
-}
-
-/// Under a fork's fold, its line on down to its first branch.
-struct TrailStub;
-
-impl iced::widget::canvas::Program<Message> for TrailStub {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &(),
-        renderer: &iced::Renderer,
-        _theme: &iced::Theme,
-        bounds: iced::Rectangle,
-        _cursor: iced::advanced::mouse::Cursor,
-    ) -> Vec<iced::widget::canvas::Geometry> {
-        use iced::widget::canvas::{Frame, Path, Stroke};
-        let mut frame = Frame::new(renderer, bounds.size());
-        let x = (TRAIL_STEP / 2.0).floor() + 0.5;
-        frame.stroke(
-            &Path::line(iced::Point::new(x, 2.0), iced::Point::new(x, bounds.height)),
-            Stroke::default()
-                .with_width(1.0)
-                .with_color(trail_line_color()),
-        );
-        vec![frame.into_geometry()]
-    }
-}
-
-/// What a trail row says under its name: the file a place is in — or, for
-/// a whole file, the folder it is in: "pricing.py" over
-/// "teashop/pricing.py" said its name twice.
-fn trail_caption(app: &App, v: &crate::history::Visit) -> String {
-    let rel = rel_of(app, &v.loc.path);
-    // A named place says its file; one its name already gives ("pricing.py",
-    // "pricing.py:42") says the folder the file is in — the project's own,
-    // by its name, for one at its root. Named by the function its line is
-    // in ("main():12", `stop_label`) is named too: it said "teashop/" under
-    // that, and "main.py" under "main()".
-    let named = v.label.is_some()
-        || v.loc
-            .line
-            .is_some_and(|line| app.function_around(&v.loc.path, line).is_some());
-    if named {
-        return rel;
-    }
-    match rel.rsplit_once('/') {
-        Some((dir, _)) => format!("{dir}/"),
-        None => app
-            .proj
-            .project
-            .as_ref()
-            .and_then(|p| p.root.file_name())
-            .map(|n| format!("{}/", n.to_string_lossy()))
-            .unwrap_or_default(),
-    }
-}
-
-pub(crate) fn marks_tab(app: &App) -> Element<'_, Message> {
-    if app.proj.bookmarks.is_empty() {
-        return empty_state(
-            Glyph::Bookmark,
-            tr!("No bookmarks yet"),
-            tr!("The lines you bookmark are listed here."),
-            None,
-        );
-    }
-
-    let mut rows: Vec<Element<'_, Message>> = Vec::new();
-    let mut last_rel: Option<&str> = None;
-    // What a preview has beside its line number and the row's pencil and ✕:
-    // cut to it with an ellipsis — cut at 48 characters, a narrower panel
-    // clipped it mid-letter.
-    let preview_room = (app.sidebar_width
-        - 8.0
-        - 4.0
-        - 36.0
-        - 4.0
-        - 2.0 * 2.0
-        - 2.0 * (13.0 + 12.0)
-        - crate::ui::SCROLLBAR_W
-        - 4.0)
-        .max(0.0);
-    for bm in &app.proj.bookmarks {
-        if last_rel != Some(bm.rel.as_str()) {
-            last_rel = Some(bm.rel.as_str());
-            rows.push(group_header(&bm.rel));
+        let x = lane(self.guides.len());
+        if self.follows {
+            frame.stroke(&Path::line(p(x, 0.0), p(x, mid - DOT_CLEAR)), pen);
         }
-        // Clip the preview to its own column so a long line never draws over the
-        // trailing pencil/✕ icons; truncate with an ellipsis for the cut affordance.
-        // A blank line says so: its row showed its number and nothing else.
-        let line_text = crate::highlight::line_in_order(&bm.preview);
-        let preview = if line_text.trim().is_empty() {
-            text(tr!("(blank line)"))
-                .size(ts::BODY)
-                .color(theme::dim())
-                .wrapping(Wrapping::None)
-        } else {
-            text(super::steady::cut(
-                &line_text,
-                preview_room,
-                ts::BODY,
-                crate::fonts::UI,
-            ))
-            .size(ts::BODY)
-            .wrapping(Wrapping::None)
-        };
-        let top = row![
-            text(bm.line.to_string())
-                .size(ts::SMALL)
-                .color(theme::dim())
-                .width(36),
-            container(preview).clip(true).width(Fill),
-        ]
-        .spacing(4)
-        .width(Fill);
-        // A saved note shows as a wrapped dim line under the preview.
-        let main: Element<'_, Message> = match &bm.note {
-            Some(note) => column![
-                top,
-                container(
-                    text(note)
-                        .size(ts::CAPTION)
-                        .color(theme::fg_muted())
-                        .wrapping(Wrapping::Word)
-                )
-                .padding(Padding {
-                    top: 0.0,
-                    right: 4.0,
-                    bottom: 0.0,
-                    left: 40.0
-                }),
-            ]
-            .spacing(1)
-            .width(Fill)
-            .into(),
-            None => top.into(),
-        };
-        let note_color = if bm.note.is_some() {
+        if self.leads {
+            frame.stroke(&Path::line(p(x, mid + DOT_CLEAR), p(x, h)), pen);
+        }
+        // Every stop of the trail has been read: its dot filled, as a
+        // walkthrough's walked stops are.
+        let dot = Path::circle(p(x, mid), DOT_R);
+        let color = if self.current {
             theme::accent()
         } else {
-            theme::dim()
+            theme::fg_muted()
         };
-        // The whole row is one full-width button (jump); the pencil/✕ are inner
-        // buttons that capture their own clicks, so the highlight spans the row.
-        let pencil = button(glyph::icon(Glyph::Edit, note_color, 13.0))
-            .style(theme::list_row(false))
-            .padding([2, 6])
-            .on_press(super::heard::said_to_with(
-                tr!("Edit note"),
-                || format!("{} {}", bm.rel, bm.line),
-                Message::Reading(ReadingMsg::BookmarkNoteEdit(bm.rel.clone(), bm.line)),
-            ));
-        let close = button(glyph::icon(Glyph::Close, theme::dim(), 13.0))
-            .style(theme::list_row(false))
-            .padding([2, 6])
-            .on_press(super::heard::said_to_with(
-                tr!("Remove"),
-                || format!("{} {}", bm.rel, bm.line),
-                Message::Reading(ReadingMsg::BookmarkRemoved {
-                    rel: bm.rel.clone(),
-                    line: bm.line,
-                }),
-            ));
-        // Each icon says what it does where the pointer rests: a pencil and
-        // a × said nothing, and × might only have hidden the row.
-        let pencil = super::toolbar::tip_at(
-            pencil,
-            if bm.note.is_some() {
-                tr!("Edit note")
-            } else {
-                tr!("Add a note")
-            },
-            None,
-            tooltip::Position::Bottom,
-        );
-        let close = super::toolbar::tip_at(
-            close,
-            tr!("Remove bookmark"),
-            None,
-            tooltip::Position::Bottom,
-        );
-        rows.push(
-            button(row![main, pencil, close].spacing(2).align_y(iced::Center))
-                .style(theme::list_row(false))
-                .width(Fill)
-                .padding(Padding {
-                    top: 2.0,
-                    right: 4.0,
-                    bottom: 2.0,
-                    left: 8.0,
-                })
-                .on_press(super::heard::row(
-                    || format!("{} {}", bm.rel, bm.line),
-                    Message::Editor(EditorMsg::OpenRel {
-                        rel: bm.rel.clone(),
-                        line: Some(bm.line),
-                    }),
-                ))
-                .into(),
-        );
+        frame.fill(&dot, color);
+        frame.stroke(&dot, Stroke::default().with_width(RAIL_W).with_color(color));
+        vec![frame.into_geometry()]
     }
+}
 
-    // Titled as the other lists are ("Reading trail", "History"): it was
-    // the one view whose rows began with no name over them.
-    let header = row![
-        text(tr!("Bookmarks")).size(ts::SMALL).color(theme::dim()),
-        space().width(Fill),
-        text(super::statusbar::thousands(app.proj.bookmarks.len()))
-            .size(ts::CAPTION)
-            .color(theme::dim()),
-    ]
-    .align_y(iced::Center)
-    .padding(Padding {
-        top: 4.0,
-        right: 8.0,
-        bottom: 2.0,
-        left: 8.0,
+/// One row of the Notes view: a note, where it is, and what it is kept on.
+struct NoteRow<'a> {
+    rel: &'a str,
+    /// Its 1-based line: a line's own, a symbol's as its file now has it —
+    /// none for a symbol no longer there.
+    line: Option<usize>,
+    at: crate::app::NoteAt,
+    /// What is there: the symbol's name, or the line as it read.
+    what: &'a str,
+    text: &'a str,
+}
+
+/// Every note the reader has written in the project, file by file and down
+/// each file: on a symbol — one ticked as understood with nothing written
+/// is no note — or on a line.
+fn note_rows(app: &App) -> Vec<NoteRow<'_>> {
+    use crate::app::NoteAt;
+    let on_symbols = || app.proj.notes.iter().filter(|n| !n.text.trim().is_empty());
+    // An open file's symbols by the names notes are kept under, worked out
+    // once a file, not once a note.
+    let mut open: std::collections::HashMap<&str, std::collections::HashMap<String, usize>> =
+        Default::default();
+    for v in app.proj.panes.iter().flatten() {
+        if on_symbols().any(|n| n.rel == v.rel) {
+            open.entry(v.rel.as_str()).or_insert_with(|| {
+                crate::notes::note_keys(&v.symbols)
+                    .into_iter()
+                    .zip(v.symbols.iter().map(|s| s.line))
+                    .collect()
+            });
+        }
+    }
+    let mut rows: Vec<NoteRow<'_>> = on_symbols()
+        .map(|n| NoteRow {
+            rel: &n.rel,
+            line: open
+                .get(n.rel.as_str())
+                .and_then(|lines| lines.get(&n.symbol).copied())
+                .or_else(|| app.indexed_symbol_line(&n.rel, &n.symbol)),
+            at: NoteAt::Symbol(n.symbol.clone()),
+            what: &n.symbol,
+            text: n.text.trim(),
+        })
+        .chain(app.proj.bookmarks.iter().map(|b| NoteRow {
+            rel: &b.rel,
+            line: Some(b.line),
+            at: NoteAt::Line(b.line),
+            what: &b.preview,
+            text: b.note.as_deref().unwrap_or_default().trim(),
+        }))
+        .collect();
+    // A symbol no longer there, after its file's others. (The sort keeps
+    // the order given where two are alike: on one line, the symbol's note
+    // before the line's own.)
+    rows.sort_by(|a, b| {
+        let line = |row: &NoteRow<'_>| row.line.unwrap_or(usize::MAX);
+        a.rel.cmp(b.rel).then(line(a).cmp(&line(b)))
     });
-    column![
-        header,
-        scrollable(Column::with_children(rows).width(Fill))
-            .direction(thin_scroll())
-            .style(theme::overlay_scrollbar)
-            .height(Fill)
-    ]
+    rows
+}
+
+/// Whether a note is one the search finds: every word typed is in what it
+/// says, what it is on, or its file's path, in any case.
+fn note_found(note: &NoteRow<'_>, words: &[String]) -> bool {
+    let said = format!("{}\n{}\n{}", note.text, note.what, note.rel).to_lowercase();
+    words.iter().all(|word| said.contains(word.as_str()))
+}
+
+/// The room a note row's line number has at the row's start, set to the
+/// right as a gutter's numbers are — to the left in room for five digits,
+/// a line's number stood a word's width from what it numbered.
+const NOTE_LINE_W: f32 = 26.0;
+/// The room between a note row's line number and what is there.
+const NOTE_LINE_GAP: f32 = 8.0;
+/// A note row's padding inside its band, left and right.
+const NOTE_ROW_PAD: f32 = 4.0;
+
+/// The room between the parts of a record view's head: History's.
+const RECORD_HEAD_GAP: f32 = 6.0;
+
+/// The head of a view of the reader's own record — the Notes view's, the
+/// Progress view's: its search, and across the view under it the switch
+/// between the open file's and the project's, laid out as History's head
+/// is — and under that what `more` the view narrows its list by. Nothing
+/// over the field: a heading stood there, the view's name over its list.
+fn record_head<'a>(
+    search: Element<'a, Message>,
+    level: crate::ReadLevel,
+    pick: fn(crate::ReadLevel) -> Message,
+    more: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    use crate::ReadLevel;
+    let switch = super::form::segmented_across([
+        (
+            tr!("This File").to_string(),
+            level == ReadLevel::File,
+            pick(ReadLevel::File),
+        ),
+        (
+            tr!("Project").to_string(),
+            level == ReadLevel::Project,
+            pick(ReadLevel::Project),
+        ),
+    ]);
+    container(
+        column![search, switch]
+            .extend(more)
+            .spacing(RECORD_HEAD_GAP),
+    )
     .padding(Padding {
-        top: 2.0,
-        right: 0.0,
-        bottom: 0.0,
-        left: 0.0,
+        top: 0.0,
+        right: SIDE_PAD,
+        bottom: SIDEBAR_GAP,
+        left: SIDE_PAD,
     })
     .into()
 }
 
-/// The NOTES tab: every reading note grouped by file, with progress. Each note
-/// jumps to its symbol's live line; a note whose symbol has vanished is flagged
-/// "detached" (it opens the file top) rather than pointing at the wrong code.
-/// The Reading notes view: the outline of the open file — where a symbol
-/// is marked understood or given a note — over every note in the project.
-pub(crate) fn notes_tab(app: &App) -> Element<'_, Message> {
-    if app.active_viewer().is_none() {
-        return column![
-            section_head(tr!("All notes"), notes_export(app), SIDE_PAD - 2.0),
-            notes_list(app)
-        ]
-        .into();
-    }
-    // The count's words end where the rows' pencils do; the Export button's,
-    // inside its own padding, the same.
+/// A record view with nothing to list: its head, and in the list's place
+/// what there is none of.
+pub(crate) fn record_empty<'a>(
+    head: Element<'a, Message>,
+    glyph: Glyph,
+    title: &str,
+) -> Element<'a, Message> {
     column![
-        section_head(
-            tr!("In this file"),
-            super::panes::outline_understood(app),
-            SIDE_TEXT_X + 4.0
-        ),
-        container(outline_content(app)).height(Length::FillPortion(1)),
-        hairline(),
-        section_head(tr!("All notes"), notes_export(app), SIDE_PAD - 2.0),
-        container(notes_list(app)).height(Length::FillPortion(1)),
+        head,
+        container(empty_state(glyph, title, "", None)).height(Fill),
     ]
+    .into()
+}
+
+/// What is typed in a search, as the words it looks for: each, in any case.
+pub(crate) fn search_words(query: &str) -> Vec<String> {
+    query.split_whitespace().map(str::to_lowercase).collect()
+}
+
+/// The Notes view: every note the reader has written — on a symbol, which
+/// its note follows through edits to the file, or on a line — in the open
+/// file or, file by file, in the project, under a search of them and the
+/// switch between the two. One list: there were two, the notes on symbols
+/// under the open file's outline in "Your notes", and "Bookmarks", lines
+/// marked with or without a note — the same thing kept twice, a bookmark's
+/// note shown again under a heading of its own in the other.
+pub(crate) fn notes_tab(app: &App) -> Element<'_, Message> {
+    use crate::ReadLevel;
+    // No project: none of its notes to search, or to switch between.
+    if app.proj.project.is_none() {
+        return empty_state(Glyph::Note, tr!("No Notes"), "", None);
+    }
+    let level = app.proj.notes_level;
+    let head = record_head(
+        search_box(
+            tr!("Search Notes"),
+            &app.proj.notes_query,
+            Some(super::notes_search_id()),
+            |query| Message::Reading(ReadingMsg::NotesSearch(query)),
+            None,
+            Message::Reading(ReadingMsg::NotesSearch(String::new())),
+            None,
+        ),
+        level,
+        |level| Message::Reading(ReadingMsg::NotesLevel(level)),
+        None,
+    );
+    let open = app.active_viewer().map(|v| v.rel.as_str());
+    if level == ReadLevel::File && open.is_none() {
+        return record_empty(head, Glyph::Note, tr!("No File Open"));
+    }
+    let notes: Vec<NoteRow<'_>> = note_rows(app)
+        .into_iter()
+        .filter(|note| level == ReadLevel::Project || Some(note.rel) == open)
+        .collect();
+    if notes.is_empty() {
+        return record_empty(head, Glyph::Note, tr!("No Notes"));
+    }
+    let words = search_words(&app.proj.notes_query);
+    let found: Vec<NoteRow<'_>> = notes
+        .into_iter()
+        .filter(|note| note_found(note, &words))
+        .collect();
+    if found.is_empty() {
+        return record_empty(head, Glyph::Search, tr!("No Matches"));
+    }
+    // What a row's first line has beside its number and its pencil and ×,
+    // inside the list's inset: cut to it with an ellipsis — clipped, a
+    // narrow panel ended it mid-letter.
+    let room = (app.sidebar_width
+        - 2.0 * SIDE_PAD
+        - 2.0 * NOTE_ROW_PAD
+        - NOTE_LINE_W
+        - NOTE_LINE_GAP
+        - 2.0 * (2.0 + REMOVE_SIDE)
+        - 2.0)
+        .max(0.0);
+    let mut rows: Vec<Element<'_, Message>> = Vec::new();
+    let mut last_rel: Option<&str> = None;
+    for note in found {
+        // The project's, each file's under its name; the open file's need
+        // none over them.
+        if level == ReadLevel::Project && last_rel != Some(note.rel) {
+            last_rel = Some(note.rel);
+            rows.push(group_header(note.rel));
+        }
+        rows.push(note_row(note, room));
+    }
+    column![
+        head,
+        scrollable(
+            Column::with_children(rows)
+                .width(Fill)
+                .padding([0.0, SIDE_PAD])
+        )
+        .direction(thin_scroll())
+        .style(theme::overlay_scrollbar)
+        .height(Fill)
+    ]
+    .into()
+}
+
+/// A note's row: its line and what is there — the symbol's name, or the
+/// line as it read — with its pencil and × at that line's end, over what
+/// the reader wrote, which has the row's whole width under them (beside
+/// them, a note of two lines was wrapped into four). The whole row is one
+/// full-width button, which opens the place; its pencil and × are inner
+/// buttons that take their own presses, so the row lights from edge to
+/// edge. Each icon says what it does where the pointer rests, and is said
+/// by the place it is done to ("Remove: …").
+fn note_row<'a>(note: NoteRow<'a>, room: f32) -> Element<'a, Message> {
+    use crate::app::NoteAt;
+    let NoteRow {
+        rel,
+        line,
+        at,
+        what,
+        text: words,
+    } = note;
+    let place = match &at {
+        NoteAt::Symbol(_) => what.to_string(),
+        NoteAt::Line(line) => format!("{rel} {line}"),
+    };
+    let number = container(
+        text(line.map(|line| line.to_string()).unwrap_or_default())
+            .size(ts::SMALL)
+            .color(theme::dim())
+            .wrapping(Wrapping::None),
+    )
+    .width(NOTE_LINE_W)
+    .align_x(iced::Right);
+    let cut = |said: &str| super::steady::cut(said, room, ts::BODY, crate::fonts::UI);
+    let there: Element<'a, Message> = match &at {
+        // A symbol no longer in its file is marked on its name, the reason
+        // where the pointer rests: "symbol not found" in the warning colour
+        // beside it was a sentence of the app's in every such row.
+        NoteAt::Symbol(_) if line.is_none() => super::toolbar::tip_at(
+            text(cut(what))
+                .size(ts::BODY)
+                .color(theme::warning())
+                .wrapping(Wrapping::None),
+            tr!("Symbol not found"),
+            None,
+            tooltip::Position::Bottom,
+        ),
+        NoteAt::Symbol(_) => text(cut(what))
+            .size(ts::BODY)
+            .wrapping(Wrapping::None)
+            .into(),
+        NoteAt::Line(_) => {
+            // A blank line says so: its row showed its number and nothing
+            // else.
+            let read = crate::highlight::line_in_order(what);
+            if read.trim().is_empty() {
+                text(tr!("(blank line)"))
+                    .size(ts::BODY)
+                    .color(theme::dim())
+                    .wrapping(Wrapping::None)
+                    .into()
+            } else {
+                text(cut(read.trim()))
+                    .size(ts::BODY)
+                    .wrapping(Wrapping::None)
+                    .into()
+            }
+        }
+    };
+    let (jump, edit, remove) = match at {
+        NoteAt::Symbol(symbol) => (
+            Message::Reading(ReadingMsg::NoteJump {
+                rel: rel.to_string(),
+                symbol: symbol.clone(),
+            }),
+            Message::Reading(ReadingMsg::NoteEditStart {
+                rel: rel.to_string(),
+                symbol: symbol.clone(),
+            }),
+            Message::Reading(ReadingMsg::NoteRemove {
+                rel: rel.to_string(),
+                symbol,
+            }),
+        ),
+        NoteAt::Line(line) => (
+            Message::Editor(EditorMsg::OpenRel {
+                rel: rel.to_string(),
+                line: Some(line),
+            }),
+            Message::Reading(ReadingMsg::LineNoteEdit(rel.to_string(), line)),
+            Message::Reading(ReadingMsg::LineNoteRemove {
+                rel: rel.to_string(),
+                line,
+            }),
+        ),
+    };
+    let pencil = super::chrome::row_action(
+        Glyph::Edit,
+        if words.is_empty() {
+            tr!("Add a Note")
+        } else {
+            tr!("Edit Note")
+        },
+        Some(super::heard::said_to_with(
+            tr!("Edit Note"),
+            || place.clone(),
+            edit,
+        )),
+    );
+    let close = super::chrome::remove_button(
+        tr!("Remove Note"),
+        super::heard::said_to_with(tr!("Remove"), || place.clone(), remove),
+    );
+    let top = row![
+        number,
+        // The row's own spacing on both sides of it.
+        space().width(NOTE_LINE_GAP - 2.0 * 2.0),
+        container(there).clip(true).width(Fill),
+        pencil,
+        close,
+    ]
+    .spacing(2)
+    .align_y(iced::Center)
+    .width(Fill);
+    // What was written, wrapped under the place it is about. (A line an
+    // earlier Clew bookmarked with nothing written has none: its pencil
+    // adds one, its × takes the line off the list.)
+    let main: Element<'a, Message> = if words.is_empty() {
+        top.into()
+    } else {
+        column![
+            top,
+            container(
+                text(words)
+                    .size(ts::SMALL)
+                    .color(theme::fg_muted())
+                    .wrapping(Wrapping::Word)
+            )
+            .padding(Padding {
+                top: 0.0,
+                right: 4.0,
+                bottom: 3.0,
+                left: NOTE_LINE_W + NOTE_LINE_GAP
+            }),
+        ]
+        .width(Fill)
+        .into()
+    };
+    button(main)
+        .style(theme::list_row(false))
+        .width(Fill)
+        .padding([1.0, NOTE_ROW_PAD])
+        .on_press(super::heard::row(|| place.clone(), jump))
+        .into()
+}
+
+/// How many are ticked as understood, of how many — a file's, or the
+/// project's — at the end of its heading, with what it counts said where
+/// the pointer rests: the circle beside each name was never explained.
+/// Its words end where the rows' counts do.
+fn ticked_count<'a>(ticked: crate::app::Ticked) -> Element<'a, Message> {
+    text(ticked_words(ticked))
+        .size(ts::SMALL)
+        .color(theme::fg_muted())
+        .wrapping(Wrapping::None)
+        .into()
+}
+
+/// "3/14": what is ticked, of what there is.
+fn ticked_words(ticked: crate::app::Ticked) -> String {
+    format!(
+        "{}/{}",
+        super::statusbar::thousands(ticked.done),
+        super::statusbar::thousands(ticked.total)
+    )
+}
+
+/// The room between the Progress view's bar and its count, and under them.
+const PROGRESS_LINE_GAP: f32 = 8.0;
+const PROGRESS_LINE_UNDER: f32 = 6.0;
+/// How thick its bar is: the status bar's, for Explain All.
+const PROGRESS_BAR_GIRTH: f32 = 4.0;
+
+/// How far, as a line under the view's head: a bar filled to what is
+/// ticked, from where the rows' marks begin, and the count at its end,
+/// where the rows' counts end. The count stood at the end of a heading —
+/// "IN THIS FILE", "PROJECT" — which the switch says now. Nothing to tick,
+/// no line.
+fn progress_line<'a>(app: &App, ticked: crate::app::Ticked) -> Element<'a, Message> {
+    if ticked.total == 0 {
+        return slot();
+    }
+    let right = SIDE_TEXT_X + 4.0;
+    let count = super::steady::width_of(&ticked_words(ticked), ts::SMALL, crate::fonts::UI);
+    let length = (app.sidebar_width - SIDE_TEXT_X - right - PROGRESS_LINE_GAP - count).max(0.0);
+    container(
+        row![
+            super::meter::eased_bar(
+                ticked.done as f32 / ticked.total as f32,
+                length,
+                PROGRESS_BAR_GIRTH,
+                theme::progress,
+                super::meter::PROGRESS,
+            ),
+            ticked_count(ticked),
+        ]
+        .spacing(PROGRESS_LINE_GAP)
+        .align_y(iced::Center),
+    )
+    .padding(Padding {
+        top: 0.0,
+        right,
+        bottom: PROGRESS_LINE_UNDER,
+        left: SIDE_TEXT_X,
+    })
+    .into()
+}
+
+/// The Progress view: how far the reader is. The open file's outline —
+/// each function, class and type with its circle to tick once understood —
+/// or every file's, one under another; over either, a search, the switch
+/// between the two, which of them show — all, those to tick, those ticked
+/// — and how many are ticked of how many. A view of its own: the ticks
+/// were the top half of "Your notes", a symbol ticked was listed among the
+/// notes as one with nothing written, and how far the reader was showed
+/// for the open file alone. (The project's level listed only the files
+/// begun, each with its count: with nothing ticked it listed nothing, and
+/// what there was to tick showed for the open file alone.)
+pub(crate) fn progress_tab(app: &App) -> Element<'_, Message> {
+    use crate::{ReadFilter, ReadLevel};
+    // No project: nothing to be through.
+    if app.proj.project.is_none() {
+        return empty_state(Glyph::ListChecks, tr!("No Progress"), "", None);
+    }
+    let level = app.proj.progress_level;
+    let filter = app.proj.progress_filter;
+    let only = |name: &str, which: ReadFilter| {
+        (
+            name.to_string(),
+            filter == which,
+            Message::Reading(ReadingMsg::ProgressFilter(which)),
+        )
+    };
+    let head = record_head(
+        search_box(
+            tr!("Search Symbols"),
+            &app.proj.progress_query,
+            Some(super::progress_search_id()),
+            |query| Message::Reading(ReadingMsg::ProgressSearch(query)),
+            None,
+            Message::Reading(ReadingMsg::ProgressSearch(String::new())),
+            None,
+        ),
+        level,
+        |level| Message::Reading(ReadingMsg::ProgressLevel(level)),
+        Some(super::form::segmented_across([
+            only(tr!("All"), ReadFilter::All),
+            only(tr!("Todo"), ReadFilter::ToDo),
+            only(tr!("Done"), ReadFilter::Done),
+        ])),
+    );
+    match level {
+        ReadLevel::File => {
+            let Some(v) = app.active_viewer() else {
+                return record_empty(head, Glyph::Note, tr!("No File Open"));
+            };
+            column![
+                head,
+                progress_line(app, app.file_ticked(v)),
+                container(outline_content(app)).height(Fill),
+            ]
+            .into()
+        }
+        ReadLevel::Project => {
+            let words = search_words(&app.proj.progress_query);
+            let progress = app.project_progress(&words, filter);
+            let line = progress_line(app, progress.all);
+            let list: Element<'_, Message> = if progress.all.total == 0 {
+                // Nothing indexed that is read through.
+                empty_state(Glyph::ListChecks, tr!("No Symbols"), "", None)
+            } else if progress.sections.is_empty() {
+                progress_none(filter, !words.is_empty())
+            } else {
+                progress_project(app, &progress)
+            };
+            column![head, line, list].into()
+        }
+    }
+}
+
+/// A Progress list with nothing in it, in the list's place: what the
+/// search found none of, or what the filter leaves none of — all of it
+/// ticked, or none of it.
+pub(crate) fn progress_none<'a>(filter: crate::ReadFilter, searched: bool) -> Element<'a, Message> {
+    use crate::ReadFilter;
+    let (glyph, title) = match filter {
+        ReadFilter::ToDo if !searched => (Glyph::CheckCircle, tr!("All Done")),
+        ReadFilter::Done if !searched => (Glyph::ListChecks, tr!("Nothing Done")),
+        _ => (Glyph::Search, tr!("No Matches")),
+    };
+    empty_state(glyph, title, "", None)
+}
+
+/// The room under a file's symbols in the Progress view's list of the
+/// project, before the next file.
+const PROGRESS_FILE_GAP: f32 = 6.0;
+
+/// The project's files in the Progress view, each over its outline as the
+/// open file's is shown: a file's row — its icon, its name, the folder it
+/// is in, how far it is — which opens it, and under it its symbols, each
+/// with its circle. Only the rows in view are built, and a window's height
+/// past them each way: a project has thousands, and the view is made again
+/// at every move of the pointer. Each row a tree row's height, so where it
+/// stands is known without laying the rest out.
+fn progress_project<'a>(
+    app: &'a App,
+    progress: &crate::app::ProjectProgress,
+) -> Element<'a, Message> {
+    use super::panes::{OutlineRow, outline_symbol_row};
+    let outline = &progress.outline;
+    let open = app.active_viewer().map(|v| v.rel.as_str());
+    // As far past the view as the window is tall: the list is no taller,
+    // and a list grown shorter under it — a tick, with only those to tick
+    // listed — is still built where it then stands.
+    let reach = app.window_height.max(TREE_ROW_H);
+    let scroll = app.proj.progress_scroll.max(0.0);
+    let (from, to) = (scroll - reach, scroll + 2.0 * reach);
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+    // Where the rows built so far end: what is between two of them, not
+    // built, keeps its room.
+    let mut built_to = 0.0f32;
+    let mut place = |top: f32, key: u64, row: Element<'a, Message>| {
+        if top > built_to {
+            rows.push(space().height(top - built_to).into());
+        }
+        // Begun afresh where its place comes to hold another row
+        // (`fresh::fresh`): a press held on one is not the next one's.
+        rows.push(super::fresh::fresh(key, row));
+        built_to = top + TREE_ROW_H;
+    };
+    let mut top = 0.0f32;
+    for section in &progress.sections {
+        let listed = section.rows(outline);
+        let tall = TREE_ROW_H * (1 + listed) as f32 + PROGRESS_FILE_GAP;
+        if top + tall <= from {
+            top += tall;
+            continue;
+        }
+        if top >= to {
+            top += tall;
+            continue;
+        }
+        let file = &outline.files[section.file];
+        let key = (section.file as u64) << 32;
+        if top + TREE_ROW_H > from {
+            place(
+                top,
+                key,
+                progress_file_row(&file.rel, section.ticked, open == Some(file.rel.as_str())),
+            );
+        }
+        let under = top + TREE_ROW_H;
+        let first = (((from - under) / TREE_ROW_H).floor().max(0.0) as usize).min(listed);
+        let last = (((to - under) / TREE_ROW_H).ceil().max(0.0) as usize).min(listed);
+        for at in first..last {
+            let index = match &section.shown {
+                Some(shown) => shown[at] as usize,
+                None => at,
+            };
+            let symbol = &file.symbols[index];
+            let understood = symbol.read_through
+                && crate::notes::find(&app.proj.notes, &file.rel, &symbol.key)
+                    .is_some_and(|n| n.understood);
+            place(
+                under + TREE_ROW_H * at as f32,
+                key | (index as u64 + 1),
+                outline_symbol_row(OutlineRow {
+                    name: std::borrow::Cow::Owned(symbol.name.clone()),
+                    kind: &symbol.kind,
+                    depth: symbol.depth,
+                    read_through: symbol.read_through,
+                    understood,
+                    is_current: false,
+                    tick: Message::Reading(ReadingMsg::NoteToggleUnderstood {
+                        rel: file.rel.clone(),
+                        symbol: symbol.key.clone(),
+                    }),
+                    press: Message::Editor(EditorMsg::OpenRel {
+                        rel: file.rel.clone(),
+                        line: Some(symbol.line),
+                    }),
+                    room: app.sidebar_width - 2.0 * SIDE_PAD,
+                    under: Vec::new(),
+                }),
+            );
+        }
+        top += tall;
+    }
+    if top > built_to {
+        rows.push(space().height(top - built_to).into());
+    }
+    scrollable(Column::with_children(rows).width(Fill).padding(Padding {
+        top: 0.0,
+        right: SIDE_PAD,
+        bottom: 0.0,
+        left: SIDE_PAD,
+    }))
+    .id(super::progress_list_id())
+    .on_scroll(|v| Message::Reading(ReadingMsg::ProgressScrolled(v.absolute_offset().y)))
+    .direction(thin_scroll())
+    .style(theme::overlay_scrollbar)
+    .height(Fill)
+    .into()
+}
+
+/// A file's row in the Progress view's list of the project: as the Files
+/// view's search finds a file — its icon, its name, the folder it is in —
+/// with how far it is at its end. It opens the file.
+fn progress_file_row<'a>(
+    rel: &str,
+    ticked: crate::app::Ticked,
+    is_current: bool,
+) -> Element<'a, Message> {
+    let (folder, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+    let words = row![
+        super::file_icon::file_icon(name, 14.0, theme::dim()),
+        text(crate::highlight::in_order(name).into_owned())
+            .size(ts::BASE)
+            .color(if is_current {
+                theme::fg_bright()
+            } else {
+                theme::fg()
+            })
+            .wrapping(Wrapping::None),
+        text(crate::highlight::in_order(folder).into_owned())
+            .size(ts::SMALL)
+            .color(theme::dim())
+            .wrapping(Wrapping::None),
+    ]
+    .spacing(6)
+    .align_y(iced::Center);
+    let count = text(ticked_words(ticked))
+        .size(ts::SMALL)
+        .color(theme::fg_muted())
+        .wrapping(Wrapping::None);
+    let rel = rel.to_string();
+    let said = rel.clone();
+    button(
+        row![container(words).clip(true).width(Fill), count]
+            .spacing(8)
+            .height(Fill)
+            .align_y(iced::Center),
+    )
+    .style(theme::tree_row(is_current, false))
+    .width(Fill)
+    .height(Length::Fixed(TREE_ROW_H))
+    // Its icon over its symbols' circles, at the sidebar's line for words;
+    // its count ending where the view's own does.
+    .padding(Padding {
+        top: 0.0,
+        right: 8.0,
+        bottom: 0.0,
+        left: SIDE_TEXT_X - SIDE_PAD,
+    })
+    .on_press(super::heard::row(
+        move || said,
+        Message::Editor(EditorMsg::OpenRel { rel, line: None }),
+    ))
     .into()
 }
 
@@ -2772,317 +3606,8 @@ pub(crate) const SIDE_PAD: f32 = 10.0;
 /// sections' names, and the first mark of a row in a band.
 pub(crate) const SIDE_TEXT_X: f32 = 14.0;
 
-/// A section's name, at the sidebar's line for words, and what it counts
-/// or offers at its other end, `right` in from the edge. The Your notes
-/// view's count stood on a line of its own under its name, 4 to the left
-/// of it, and the rows' circles 6 further left again.
-fn section_head<'a>(
-    name: &'a str,
-    end: Option<Element<'a, Message>>,
-    right: f32,
-) -> Element<'a, Message> {
-    container(
-        row![
-            text(name)
-                .size(ts::SMALL)
-                .font(crate::fonts::UI_SEMIBOLD)
-                .color(theme::dim())
-                .wrapping(Wrapping::None),
-            space().width(Fill),
-        ]
-        .extend(end)
-        .spacing(8)
-        .align_y(iced::Center),
-    )
-    .padding(Padding {
-        top: 8.0,
-        right,
-        bottom: 4.0,
-        left: SIDE_TEXT_X,
-    })
-    .into()
-}
-
-/// The notes exported, as one Markdown file — here, where they are: none
-/// yet, nothing to export.
-fn notes_export(app: &App) -> Option<Element<'_, Message>> {
-    if app.proj.notes.is_empty() {
-        return None;
-    }
-    Some(
-        button(
-            text(tr!("Export…"))
-                .size(ts::SMALL)
-                .color(theme::fg_muted()),
-        )
-        .style(theme::toolbar_button)
-        .padding([2, 8])
-        .on_press(super::heard::said(
-            tr!("Export notes"),
-            Message::Export(ExportMsg::Start),
-        ))
-        .into(),
-    )
-}
-
-/// Every reading note in the project, file by file — the notes on
-/// symbols, then those on bookmarks: a note written on a bookmark was in
-/// Bookmarks alone, and this view, which says it holds the reader's notes,
-/// said there were none.
-fn notes_list(app: &App) -> Element<'_, Message> {
-    let marked: Vec<&crate::bookmarks::Bookmark> = app
-        .proj
-        .bookmarks
-        .iter()
-        .filter(|b| b.note.as_deref().is_some_and(|n| !n.trim().is_empty()))
-        .collect();
-    if app.proj.notes.is_empty() && marked.is_empty() {
-        return empty_state(
-            Glyph::Note,
-            tr!("No notes of your own yet"),
-            tr!("A note you write on a symbol or a bookmark is listed here."),
-            None,
-        );
-    }
-
-    let mut rows: Vec<Element<'_, Message>> = Vec::new();
-    let mut last_rel: Option<&str> = None;
-    for n in &app.proj.notes {
-        if last_rel != Some(n.rel.as_str()) {
-            last_rel = Some(n.rel.as_str());
-            rows.push(group_header(&n.rel));
-        }
-        let line = app.note_symbol_line(&n.rel, &n.symbol);
-        // Leading understood toggle.
-        let (cg, gcolor) = if n.understood {
-            (Glyph::CheckCircle, theme::accent())
-        } else {
-            (Glyph::Circle, theme::dim())
-        };
-        let toggle = button(glyph::icon(cg, gcolor, 13.0))
-            .style(theme::list_row(false))
-            .padding([2, 6])
-            .on_press(super::heard::said_to(
-                tr!("Understood"),
-                &n.symbol,
-                Message::Reading(ReadingMsg::NoteToggleUnderstood {
-                    rel: n.rel.clone(),
-                    symbol: n.symbol.clone(),
-                }),
-            ));
-
-        // Symbol name + its live location (or a "detached" flag when orphaned).
-        let loc: Element<'_, Message> = match line {
-            Some(l) => text(format!("L{l}"))
-                .size(ts::CAPTION)
-                .color(theme::dim())
-                .into(),
-            None => text(tr!("symbol not found"))
-                .size(ts::CAPTION)
-                .color(theme::warning())
-                .into(),
-        };
-        let head = row![
-            text(&n.symbol)
-                .size(ts::BODY)
-                .color(if n.understood {
-                    theme::dim()
-                } else {
-                    theme::fg()
-                })
-                .wrapping(Wrapping::None),
-            loc,
-        ]
-        .spacing(6)
-        .width(Fill)
-        .align_y(iced::Center);
-        let main: Element<'_, Message> = if n.text.is_empty() {
-            head.into()
-        } else {
-            column![
-                head,
-                container(
-                    text(&n.text)
-                        .size(ts::CAPTION)
-                        .color(theme::fg_muted())
-                        .wrapping(Wrapping::Word)
-                )
-                .padding(Padding {
-                    top: 0.0,
-                    right: 4.0,
-                    bottom: 0.0,
-                    left: 0.0
-                }),
-            ]
-            .spacing(1)
-            .width(Fill)
-            .into()
-        };
-
-        let note_color = if n.text.is_empty() {
-            theme::dim()
-        } else {
-            theme::accent()
-        };
-        let pencil = button(glyph::icon(Glyph::Edit, note_color, 13.0))
-            .style(theme::list_row(false))
-            .padding([2, 6])
-            .on_press(super::heard::said_to(
-                tr!("Edit note"),
-                &n.symbol,
-                Message::Reading(ReadingMsg::NoteEditStart {
-                    rel: n.rel.clone(),
-                    symbol: n.symbol.clone(),
-                }),
-            ));
-        let close = button(glyph::icon(Glyph::Close, theme::dim(), 13.0))
-            .style(theme::list_row(false))
-            .padding([2, 6])
-            .on_press(super::heard::said_to(
-                tr!("Remove"),
-                &n.symbol,
-                Message::Reading(ReadingMsg::NoteRemove {
-                    rel: n.rel.clone(),
-                    symbol: n.symbol.clone(),
-                }),
-            ));
-        // Each icon says what it does where the pointer rests: an empty
-        // circle beside "0/6 understood" was not seen to be a toggle, and
-        // the pencil and × said nothing.
-        let toggle = super::toolbar::tip_at(
-            toggle,
-            if n.understood {
-                tr!("Mark not understood")
-            } else {
-                tr!("Mark understood")
-            },
-            None,
-            tooltip::Position::Bottom,
-        );
-        let pencil = super::toolbar::tip_at(
-            pencil,
-            if n.text.is_empty() {
-                tr!("Add a note")
-            } else {
-                tr!("Edit note")
-            },
-            None,
-            tooltip::Position::Bottom,
-        );
-        let close =
-            super::toolbar::tip_at(close, tr!("Remove note"), None, tooltip::Position::Bottom);
-        // The name area jumps; the toggle/pencil/✕ capture their own clicks.
-        let jump = button(main)
-            .style(theme::list_row(false))
-            .width(Fill)
-            .padding(Padding {
-                top: 2.0,
-                right: 4.0,
-                bottom: 2.0,
-                left: 4.0,
-            })
-            .on_press(super::heard::row(
-                || n.symbol.clone(),
-                Message::Reading(ReadingMsg::NoteJump {
-                    rel: n.rel.clone(),
-                    symbol: n.symbol.clone(),
-                }),
-            ));
-        rows.push(
-            row![toggle, jump, pencil, close]
-                .spacing(1)
-                .align_y(iced::Center)
-                .into(),
-        );
-    }
-
-    // The notes written on bookmarks: each opens its line, as its row in
-    // Bookmarks does; its pencil edits it there.
-    if !marked.is_empty() {
-        rows.push(
-            container(
-                text(tr!("On bookmarks"))
-                    .size(ts::SMALL)
-                    .font(crate::fonts::UI_SEMIBOLD)
-                    .color(theme::dim()),
-            )
-            .padding(Padding {
-                top: 10.0,
-                right: 6.0,
-                bottom: 2.0,
-                left: 8.0,
-            })
-            .into(),
-        );
-        for bm in marked {
-            let place = format!("{}:{}", bm.rel, bm.line);
-            let note = bm.note.clone().unwrap_or_default();
-            let main = column![
-                row![
-                    glyph::icon(Glyph::Bookmark, theme::dim(), 12.0),
-                    text(place.clone())
-                        .size(ts::CAPTION)
-                        .color(theme::dim())
-                        .wrapping(Wrapping::None),
-                ]
-                .spacing(6)
-                .align_y(iced::Center),
-                text(note)
-                    .size(ts::CAPTION)
-                    .color(theme::fg_muted())
-                    .wrapping(Wrapping::Word),
-            ]
-            .spacing(1)
-            .width(Fill);
-            let jump = button(main)
-                .style(theme::list_row(false))
-                .width(Fill)
-                .padding(Padding {
-                    top: 2.0,
-                    right: 4.0,
-                    bottom: 2.0,
-                    left: 8.0,
-                })
-                .on_press(super::heard::row(
-                    || place.clone(),
-                    Message::Editor(EditorMsg::OpenRel {
-                        rel: bm.rel.clone(),
-                        line: Some(bm.line),
-                    }),
-                ));
-            let pencil = super::toolbar::tip_at(
-                button(glyph::icon(Glyph::Edit, theme::accent(), 13.0))
-                    .style(theme::list_row(false))
-                    .padding([2, 6])
-                    .on_press(super::heard::said_to_with(
-                        tr!("Edit note"),
-                        || place.clone(),
-                        Message::Reading(ReadingMsg::BookmarkNoteEdit(bm.rel.clone(), bm.line)),
-                    )),
-                tr!("Edit note"),
-                None,
-                tooltip::Position::Bottom,
-            );
-            rows.push(row![jump, pencil].spacing(1).align_y(iced::Center).into());
-        }
-    }
-
-    column![
-        scrollable(Column::with_children(rows).width(Fill))
-            .direction(thin_scroll())
-            .style(theme::overlay_scrollbar)
-            .height(Fill)
-    ]
-    .padding(Padding {
-        top: 6.0,
-        right: 0.0,
-        bottom: 0.0,
-        left: 0.0,
-    })
-    .into()
-}
-
-/// A small filled dot marking a node of the reading trail.
+/// A small filled dot marking a node of the reading trail, or a folder
+/// holding a change.
 fn trail_dot<'a>(color: iced::Color) -> Element<'a, Message> {
     container(space())
         .width(6)
@@ -3098,233 +3623,296 @@ fn trail_dot<'a>(color: iced::Color) -> Element<'a, Message> {
         .into()
 }
 
-/// Short badge for an LSP SymbolKind number.
-pub(crate) fn kind_short(kind: u8) -> &'static str {
-    match kind {
-        12 | 6 | 9 => "fn", // Function / Method / Constructor
-        5 | 23 => "type",   // Class / Struct
-        11 | 10 => "trait", // Interface / Enum
-        2 => "mod",         // Module
-        _ => "",
-    }
-}
+/// The gap between Semantic search's field and its list: the Search
+/// view's between its parts ([`search_tab`]).
+const SEMANTIC_GAP: f32 = 6.0;
+/// The room a found row keeps each side inside its lit ground: a Search
+/// row's.
+const FOUND_PAD: f32 = 8.0;
+/// A found row's icon, and the gap between the parts of its line.
+const FOUND_ICON: f32 = 12.0;
+const FOUND_GAP: f32 = 6.0;
+/// The least room a found row's place is said in: in less it is left out.
+const FOUND_PLACE_MIN: f32 = 64.0;
+/// How many lines of its note a found row shows, and their height.
+const FOUND_NOTE_LINES: usize = 2;
+const FOUND_NOTE_LINE: f32 = 1.3;
 
-/// The "Ask" (semantic search) tab: a natural-language query over the embedding
-/// index, with a build/refresh control and ranked results that jump to the code.
+/// Semantic search: a question in plain words, asked of the index made
+/// from the notes Explain All writes; what it finds listed best first, each
+/// row opening its code. The field, and under it the list — or, in its
+/// middle, what the view is waiting for or could not do. Nothing else: no
+/// line says how much is indexed (the app's business, and nothing a reader
+/// acts on — it stood there in small grey print over an empty view), a
+/// search under way is said in the field, by a mark turning at its end,
+/// and one that failed in the results' place. The index has no control
+/// here: it keeps itself up to date with the notes
+/// (`App::keep_embed_index`) — it had a button, worded for its first build
+/// and an icon after it, for a step there was never a reason not to take.
 pub(crate) fn semantic_tab(app: &App) -> Element<'_, Message> {
-    use crate::explain::Node;
-    let n = app.proj.embed_index.entries.len();
-
-    let input = text_input(tr!("Search by meaning…"), &app.proj.semantic_query)
-        .style(theme::input)
-        .on_input(|v| Message::Semantic(SemanticMsg::QueryChanged(v)))
-        .on_submit(Message::Semantic(SemanticMsg::Search))
-        .size(ts::BASE)
-        .padding(7);
-    let input = super::jump::field_named(input, tr!("Search by meaning…"));
-
+    // A build holds the index while it runs: what it took is what there
+    // is, for as long.
+    let n = app.proj.embed_index.entries.len().max(app.proj.embed_held);
     let building = app.proj.building_embeddings;
-    // It is built from the notes Explain All writes, by an embedding model:
-    // with neither, there is nothing it can do, and it is drawn so — it
-    // looked ready, and answered in the status bar.
-    let can_build = !app.proj.explain.cache.is_empty() && app.embed_available;
-    let press = (!building && can_build).then_some(Message::Semantic(SemanticMsg::BuildIndex));
-    let can_press = press.is_some();
-    // While it builds, the button's own icon turns, in its place: words
-    // that came in for the build ("Building…", "Building the index…") moved
-    // what stood beside them, and the count went for as long as it ran.
-    let icon = |size: f32| -> Element<'_, Message> {
-        if building {
-            super::meter::spinning(crate::glyph::Glyph::Refresh, theme::accent(), size)
-        } else {
-            // Dimmed with its words when there is nothing it can do: its
-            // icon at full strength, it looked ready.
-            let tint = if can_press {
-                theme::fg_muted()
-            } else {
-                theme::dim()
-            };
-            crate::glyph::icon(crate::glyph::Glyph::Refresh, tint, size)
-        }
-    };
-    // The first build is asked for in words; building again, as the other
-    // rebuilds are, by its icon.
-    let build: Element<'_, Message> = if n == 0 {
-        button(
-            row![icon(13.0), text(tr!("Build index")).size(ts::SMALL)]
-                .spacing(6)
-                .align_y(iced::Center),
-        )
-        .style(theme::toolbar_button)
-        .padding([2, 8])
-        .on_press_maybe(press.map(|m| super::heard::said(tr!("Build index"), m)))
-        .into()
-    } else {
-        super::toolbar::busy_action(
-            crate::glyph::Glyph::Refresh,
-            tr!("Rebuild"),
-            Some(Message::Semantic(SemanticMsg::BuildIndex)),
-            building,
-        )
-    };
-    // The index builds itself from explanation summaries (automatically, after
-    // Explain All) — so the hint only reports state, never asks for a manual step.
-    // (No model and no index is said below, in a sentence and a button.)
-    let info: Element<'_, Message> = if n == 0 && app.proj.explain.cache.is_empty() {
-        // The step that gets there, as a link.
-        button(super::toolbar::ai_words(
-            tr!("Explain All…"),
-            ts::CAPTION,
-            theme::accent(),
-        ))
-        .style(theme::icon_button(false))
-        .padding([2, 6])
-        .on_press(super::heard::said(
-            tr!("Explain All…"),
-            super::toolbar::explain_all_message(app),
-        ))
-        .into()
-    } else {
-        text(if n > 0 {
-            trn!("1 indexed", "{n} indexed", n)
-        } else if !app.embed_available {
-            app.embed_missing.clone()
-        } else {
-            tr!("Preparing the index…").to_string()
-        })
-        .size(ts::CAPTION)
-        .color(theme::dim())
-        .into()
-    };
+    let searching = app.proj.searching_semantic;
+    let found = &app.proj.semantic_results;
 
-    let mut rows: Vec<Element<'_, Message>> = Vec::new();
-    if !app.embed_available && n == 0 {
-        // No model and no index: one sentence on what it needs, and one
-        // button to set it up — a greyed Build index, a small link and a
-        // line from Settings said it three ways, none of them a way in.
-        rows.push(
-            text(tr!(
-                "Find by meaning needs an embedding model, on this computer or from a service."
-            ))
-            .size(ts::SMALL)
-            .color(theme::fg_muted())
-            .wrapping(Wrapping::WordOrGlyph)
-            .into(),
-        );
-        rows.push(
-            button(text(tr!("Set Up Find by Meaning…")).size(ts::SMALL))
-                .style(theme::secondary_button)
-                .padding([4, 10])
-                .on_press(super::heard::said(
-                    tr!("Set Up Find by Meaning…"),
-                    Message::Settings(crate::SettingsMsg::OpenAt(crate::SettingsPage::Embeddings)),
-                ))
-                .into(),
-        );
+    let input = text_input(tr!("Semantic Search"), &app.proj.semantic_query)
+        .on_input(|v| Message::Semantic(SemanticMsg::QueryChanged(v)))
+        .on_submit(Message::Semantic(SemanticMsg::Search));
+    // A search under way: a mark turning inside the field, at its end,
+    // for as long — "Searching…" came in as a line over the list and went,
+    // moving every row, and then held a line of the view for itself.
+    let head = side_field_marked(
+        input,
+        &app.proj.semantic_query,
+        tr!("Semantic Search"),
+        searching.then(|| super::meter::spinning(Glyph::Refresh, theme::accent(), 13.0)),
+    );
+
+    // With nothing listed, what is missing — as every empty view says it
+    // (`empty_state`): a greyed button, a small link and a line in the
+    // view's corner said it three ways.
+    let nothing: Option<Element<'_, Message>> = if !app.embed_available {
+        // (Over anything found before the model went, too: nothing can be
+        // asked of it now.)
         // What in particular is missing, when it is more than "set one
-        // up" (the model chosen, not yet downloaded): said under it.
-        if !app.embed_missing.is_empty()
+        // up" (the model chosen, not yet downloaded): that alone under the
+        // title, which says the rest.
+        let said = if !app.embed_missing.is_empty()
             && app.embed_missing != tr!("Configure an embedding endpoint in Settings")
         {
-            rows.push(
-                text(app.embed_missing.clone())
-                    .size(ts::SMALL)
-                    .color(theme::dim())
-                    .wrapping(Wrapping::WordOrGlyph)
-                    .into(),
-            );
-        }
-    } else {
-        rows.push(
-            row![build, space().width(Fill), info]
-                .align_y(iced::Center)
-                .into(),
-        );
-        // And why the panel stays empty, said in it: a search pressed
-        // showed nothing, and said why only for a moment in the status bar.
-        if !app.embed_available && !app.embed_missing.is_empty() {
-            rows.push(
-                text(app.embed_missing.clone())
-                    .size(ts::SMALL)
-                    .color(theme::dim())
-                    .into(),
-            );
-        }
-    }
-    if app.proj.searching_semantic {
-        rows.push(
-            text(tr!("Searching…"))
-                .size(ts::SMALL)
-                .color(theme::dim())
-                .into(),
-        );
-    }
-    for (node, score) in &app.proj.semantic_results {
-        let label = match node {
-            Node::Function { file, name, .. } => {
-                tr!("{name} in {file}", name = name, file = rel_of(app, file))
-            }
-            Node::File(p) => rel_of(app, p),
-            Node::Folder(p) => rel_of(app, p),
+            app.embed_missing.as_str()
+        } else {
+            ""
         };
-        let sum = app
-            .proj
-            .explain
-            .cache
-            .get(node)
-            .map(crate::app::shown_summary)
-            .unwrap_or_default();
-        let short: String = sum.chars().take(96).collect();
-        rows.push(
-            button(
-                column![
-                    row![
-                        text(label.clone())
-                            .size(ts::BODY)
-                            .color(theme::accent())
-                            .wrapping(Wrapping::None),
-                        space().width(Fill),
-                        text(tr!(
-                            "{percent}%",
-                            percent = crate::i18n::decimal(f64::from(*score) * 100.0, 0)
-                        ))
-                        .size(ts::CAPTION)
-                        .color(theme::dim()),
-                    ]
-                    .align_y(iced::Center),
-                    text(short).size(ts::CAPTION).color(theme::dim()),
-                ]
-                .spacing(1),
-            )
-            .style(theme::list_row(false))
-            .width(Fill)
-            .padding([3, 6])
-            .on_press(super::heard::row(
-                || label.clone(),
-                Message::Semantic(SemanticMsg::OpenNode(node.clone())),
-            ))
-            .into(),
-        );
-    }
+        Some(empty_state(
+            Glyph::FindMeaning,
+            tr!("No Embedding Model"),
+            said,
+            Some((
+                tr!("Set Up Semantic Search…"),
+                Message::Settings(crate::SettingsMsg::OpenAt(crate::SettingsPage::Embeddings)),
+            )),
+        ))
+    } else if !found.is_empty() {
+        None
+    } else if n == 0 && building {
+        // (A search asked for meanwhile waits for the build: this is what
+        // it waits for, and what the view goes on saying.)
+        Some(loading_state(
+            Glyph::FindMeaning,
+            tr!("Building the Index…"),
+        ))
+    } else if n == 0 && app.proj.explain.running {
+        // The pass under way builds the index as it ends: that is what
+        // the view waits for, and there is nothing to press.
+        Some(empty_state(
+            Glyph::FindMeaning,
+            tr!("Explaining the Project…"),
+            "",
+            None,
+        ))
+    } else if n == 0 && app.proj.explain.cache.is_empty() {
+        Some(empty_state(
+            Glyph::FindMeaning,
+            tr!("Nothing Explained"),
+            "",
+            Some((tr!("Explain All"), super::toolbar::explain_all_message(app))),
+        ))
+    } else if n == 0 {
+        // Notes and a model, and no index: its build failed — under the
+        // title, only why — or has not been asked for yet.
+        Some(match &app.proj.embed_build_error {
+            Some(error) => empty_state(
+                Glyph::FindMeaning,
+                tr!("Could Not Build the Index"),
+                error,
+                None,
+            ),
+            None => empty_state(Glyph::FindMeaning, tr!("No Index"), "", None),
+        })
+    } else if let Some(error) = &app.proj.semantic_error {
+        // The search failed: in the results' place, with only why under
+        // the title. It was a red line under the field, over the results
+        // of the search before it.
+        Some(empty_state(
+            Glyph::FindMeaning,
+            tr!("Could Not Search"),
+            error,
+            None,
+        ))
+    } else if !searching && app.proj.semantic_ran.as_deref() == Some(app.proj.semantic_query.trim())
+    {
+        Some(empty_state(Glyph::Search, tr!("No Matches"), "", None))
+    } else {
+        None
+    };
+    // What a row has for its words, inside the view's room and its own.
+    let room = (app.sidebar_width - 2.0 * SIDE_PAD - 2.0 * FOUND_PAD - 2.0).max(0.0);
+    let rows: Vec<Element<'_, Message>> = found
+        .iter()
+        .map(|(node, score)| found_row(app, node, *score, room))
+        .collect();
 
-    container(
-        column![
-            input,
-            scrollable(Column::with_children(rows).spacing(4).width(Fill))
-                .direction(thin_scroll())
-                .style(theme::overlay_scrollbar)
-                .height(Fill),
-        ]
-        .spacing(8)
-        .padding(Padding {
-            top: 0.0,
-            right: SIDE_PAD,
-            bottom: 8.0,
-            left: SIDE_PAD,
-        }),
-    )
+    // Inside the view's room on the right as well: only the list runs to
+    // the sidebar's edge.
+    fn pad<'a>(e: impl Into<Element<'a, Message>>) -> iced::widget::Container<'a, Message> {
+        container(e).padding(iced::padding::right(SIDE_PAD))
+    }
+    let col = column![pad(head)].spacing(SEMANTIC_GAP);
+    let body: Element<'_, Message> = match nothing {
+        Some(nothing) => pad(nothing).height(Fill).into(),
+        // What is found scrolls to the sidebar's own edge, its bar where
+        // every view's is; inside the view's room, the bar lay on the end
+        // of each row.
+        None => scrollable(
+            Column::with_children(rows)
+                .spacing(2)
+                .width(Fill)
+                .padding(iced::padding::right(SIDE_PAD)),
+        )
+        .direction(thin_scroll())
+        .style(theme::overlay_scrollbar)
+        .height(Fill)
+        .into(),
+    };
+    container(col.push(body).padding(Padding {
+        top: 0.0,
+        right: 0.0,
+        bottom: 8.0,
+        left: SIDE_PAD,
+    }))
     .height(Fill)
     .into()
+}
+
+/// A row of what Semantic search found: what it is under its file's mark —
+/// a function by its name, a file by its own — and where, as the Files
+/// search's rows say them; how near it came, at the row's end; and under
+/// them the note it was found by, in as many whole lines as a row has.
+/// Its name was a link's blue, and as long as it was: a long one pushed
+/// its score off the row, and its note stopped mid-word at 96 characters.
+fn found_row<'a>(
+    app: &'a App,
+    node: &'a crate::explain::Node,
+    score: f32,
+    room: f32,
+) -> Element<'a, Message> {
+    use crate::explain::Node;
+    let ui = crate::fonts::UI;
+    // What it is called aloud, and by a voice: its name, and its file.
+    let (label, name, place, mark): (String, String, String, Element<'a, Message>) = match node {
+        Node::Function { file, name, .. } | Node::Type { file, name, .. } => {
+            let rel = rel_of(app, file);
+            let own = rel.rsplit('/').next().unwrap_or(&rel).to_string();
+            // A function as the reading trail says one: "total()".
+            let said = match node {
+                Node::Function { .. } => format!("{name}()"),
+                _ => name.clone(),
+            };
+            (
+                tr!("{name} in {file}", name = name, file = rel),
+                said,
+                rel.clone(),
+                super::file_icon::file_icon(&own, FOUND_ICON, theme::dim()),
+            )
+        }
+        Node::File(p) | Node::Folder(p) => {
+            let rel = rel_of(app, p);
+            let (folder, own) = rel.rsplit_once('/').unwrap_or(("", &rel));
+            let mark = match node {
+                Node::Folder(_) => glyph::icon(Glyph::Folder, theme::fg_muted(), FOUND_ICON),
+                _ => super::file_icon::file_icon(own, FOUND_ICON, theme::dim()),
+            };
+            (rel.clone(), own.to_string(), folder.to_string(), mark)
+        }
+    };
+    let score = tr!(
+        "{percent}%",
+        percent = crate::i18n::decimal(f64::from(score) * 100.0, 0)
+    );
+    // The name first, cut where the line ends; where it is in what room
+    // the name leaves, its middle let go — or not at all, in next to none.
+    let words =
+        (room - FOUND_ICON - 2.0 * FOUND_GAP - super::steady::width_of(&score, ts::CAPTION, ui))
+            .max(0.0);
+    let name = super::steady::cut(&name, words, ts::BODY, ui);
+    let left = words - super::steady::width_of(&name, ts::BODY, ui) - FOUND_GAP;
+    // (A folder cut to a few letters each side of an ellipsis says
+    // nothing: ".gith…lows".)
+    let place = if left >= FOUND_PLACE_MIN {
+        super::steady::cut_middle(&place, left, ts::SMALL)
+    } else {
+        String::new()
+    };
+    let mut words = row![
+        container(mark).width(FOUND_ICON),
+        text(crate::highlight::in_order(&name).into_owned())
+            .size(ts::BODY)
+            .color(theme::fg())
+            .wrapping(Wrapping::None),
+    ]
+    .spacing(FOUND_GAP)
+    .align_y(iced::Center);
+    if !place.is_empty() {
+        words = words.push(
+            text(crate::highlight::in_order(&place).into_owned())
+                .size(ts::SMALL)
+                .color(theme::dim())
+                .wrapping(Wrapping::None),
+        );
+    }
+    // The score in a place of its own at the row's end, whatever stands
+    // before it: every row's ends where the others' do.
+    let line = row![
+        container(words).width(Fill).clip(true),
+        text(score)
+            .size(ts::CAPTION)
+            .color(theme::dim())
+            .wrapping(Wrapping::None),
+    ]
+    .spacing(FOUND_GAP)
+    .align_y(iced::Center);
+    let mut col = column![line].spacing(2);
+    let note = app
+        .proj
+        .explain
+        .cache
+        .get(node)
+        .map(crate::app::shown_summary)
+        .unwrap_or_default();
+    if !note.trim().is_empty() {
+        // Under the name, clear of the mark.
+        let inset = FOUND_ICON + FOUND_GAP;
+        let note = super::steady::cut_lines(
+            note.trim(),
+            (room - inset).max(0.0),
+            FOUND_NOTE_LINES,
+            ts::CAPTION,
+            FOUND_NOTE_LINE,
+            ui,
+        );
+        col = col.push(
+            container(
+                text(note)
+                    .size(ts::CAPTION)
+                    .line_height(FOUND_NOTE_LINE)
+                    .color(theme::dim())
+                    .wrapping(Wrapping::WordOrGlyph),
+            )
+            .padding(iced::padding::left(inset)),
+        );
+    }
+    button(col)
+        .style(theme::list_row(false))
+        .width(Fill)
+        .padding([5.0, FOUND_PAD])
+        .on_press(super::heard::row(
+            || label.clone(),
+            Message::Semantic(SemanticMsg::OpenNode(node.clone())),
+        ))
+        .into()
 }
 
 /// A clickable chip for a retrieved source node — jumps to the code on press,
@@ -3334,7 +3922,7 @@ pub(crate) fn semantic_tab(app: &App) -> Element<'_, Message> {
 pub(crate) fn source_chip<'a>(node: &crate::explain::Node) -> Element<'a, Message> {
     use crate::explain::Node;
     let label = match node {
-        Node::Function { name, .. } => name.clone(),
+        Node::Function { name, .. } | Node::Type { name, .. } => name.clone(),
         Node::File(p) | Node::Folder(p) => p
             .file_name()
             .and_then(|s| s.to_str())
@@ -3348,61 +3936,11 @@ pub(crate) fn source_chip<'a>(node: &crate::explain::Node) -> Element<'a, Messag
         .into()
 }
 
-/// A quick action of the Walkthroughs tab: its icon and words (`spoken`,
-/// when a voice says it otherwise), and on the pointer what it does — each
-/// has the AI write a tour, which a plain button did not say.
-/// `spends`: it calls the model even while it cannot be pressed (its call
-/// under way): marked so then too.
-fn walk_action<'a>(
-    glyph: Glyph,
-    label: String,
-    spoken: Option<String>,
-    does: impl Into<String>,
-    press: Option<Message>,
-    spends: bool,
-) -> Element<'a, Message> {
-    // One that writes with the model is marked so, as every such control
-    // is: "Where to start reading" looked like the free rows beside it.
-    let spends = press.as_ref().is_some_and(crate::app::palette::spends_ai) || spends;
-    // Said by its short name, and named on the ring as it shows ("Walk
-    // the last run (10 stops)"): the ring said the short name alone.
-    let press = press.map(|msg| {
-        let msg = super::heard::said(spoken.as_deref().unwrap_or(&label), msg);
-        match &spoken {
-            Some(_) => super::heard::said_with(|| label.clone(), msg),
-            None => msg,
-        }
-    });
-    let face = row![
-        if spends {
-            crate::glyph::icon(Glyph::Sparkle, theme::accent(), 13.0)
-        } else {
-            crate::glyph::icon(glyph, theme::fg_muted(), 13.0)
-        },
-        text(label).size(ts::SMALL),
-    ]
-    .spacing(6)
-    .align_y(iced::Center);
-    let control = button(face)
-        .style(theme::toolbar_button)
-        .padding([4, 10])
-        .width(Fill)
-        .on_press_maybe(press);
-    let does: String = does.into();
-    let does = if spends {
-        tr!("{what} (one AI call)", what = does)
-    } else {
-        does
-    };
-    super::toolbar::tip_at(control, does, None, iced::widget::tooltip::Position::Bottom)
-}
-
-/// A sidebar view's filter: the filter mark, the field, and — once there is
-/// something in it — a × that empties it; Escape in it does too
-/// (`escaped`). The Files view's and the API docs': the docs' was a plain
-/// field of another style. At the sidebar's line for boxes, with the room
-/// under it the views keep before their lists.
-pub(crate) fn filter_field<'a>(
+/// A sidebar view's search ([`search_box`]): the search mark, the field,
+/// and — once there is something in it — a × that empties it; Escape in it
+/// does too (`escaped`). The Files view's. At the sidebar's line for boxes,
+/// with the room under it the views keep before their lists.
+pub(crate) fn search_field<'a>(
     placeholder: &'a str,
     value: &'a str,
     id: Option<iced::widget::Id>,
@@ -3411,7 +3949,7 @@ pub(crate) fn filter_field<'a>(
     escaped: Message,
     down: Option<Message>,
 ) -> Element<'a, Message> {
-    container(filter_box(
+    container(search_box(
         placeholder,
         value,
         id,
@@ -3429,11 +3967,81 @@ pub(crate) fn filter_field<'a>(
     .into()
 }
 
-/// [`filter_field`] alone, with no room round it: for a row that sets it
-/// beside something of its own (History's Refresh). Inside that room as
-/// well, History's filter stood 10 in from the switch under it, and its
-/// Refresh 6 below the field's middle.
-pub(crate) fn filter_box<'a>(
+/// A sidebar view's field, set as its search is ([`search_box`]): what is
+/// typed at the inputs' size, in the chrome's well [`FILTER_H`] tall, its
+/// edge lit while it holds something and while it has the keyboard. The
+/// Walkthroughs', Search's and Semantic search's fields were each of a
+/// height and a size of their own, beside a search of another again.
+fn side_field<'a>(
+    input: iced::widget::TextInput<'a, Message>,
+    value: &str,
+    name: &str,
+) -> Element<'a, Message> {
+    side_field_holding(
+        super::jump::field_named(
+            ts::field_in(
+                input.style(theme::bare_input),
+                FILTER_H - 2.0,
+                ts::INTER,
+                FIELD_SIZE,
+            ),
+            name,
+        ),
+        value,
+    )
+}
+
+/// [`side_field`] with room at its end, inside the well, for a `mark` that
+/// comes and goes — work under way on what was typed, turning there. The
+/// field is first in a row with or without it, so that it keeps the
+/// keyboard and its caret as the mark comes: what is typed gives the mark
+/// its room, and nothing under the field moves.
+fn side_field_marked<'a>(
+    input: iced::widget::TextInput<'a, Message>,
+    value: &str,
+    name: &str,
+    mark: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let mut inside = row![super::jump::field_named(
+        ts::field_in(
+            input.style(theme::bare_input),
+            FILTER_H - 2.0,
+            ts::INTER,
+            FIELD_SIZE,
+        ),
+        name,
+    )]
+    .spacing(8)
+    .height(Fill)
+    .align_y(iced::Center);
+    if let Some(mark) = mark {
+        inside = inside.push(mark);
+    }
+    side_field_holding(inside.into(), value)
+}
+
+/// The well of a [`side_field`], round what it holds.
+fn side_field_holding<'a>(inside: Element<'a, Message>, value: &str) -> Element<'a, Message> {
+    let field = container(inside)
+        .height(Length::Fixed(FILTER_H))
+        // The design's 10 inside its 1 px border, as the filter's.
+        .padding([1, 11])
+        .style(theme::field(!value.is_empty()));
+    // Its edge lit while it has the keyboard, as the filter's is; Escape
+    // in it does what it did, nothing more.
+    super::escape_clears::EscapeClears::new(field, Message::Noop)
+        .ringed(9.0)
+        .into()
+}
+
+/// A list's search — the Files view's, the Glossary's, History's, the API
+/// docs', the shortcuts' — with no room round it, for a row that sets it
+/// beside something of its own: Search's mark, the field, and — once there
+/// is something in it — a × that empties it; Escape in it does too
+/// (`escaped`). Every such field is this one: a list narrowed as it is
+/// typed in was a "filter" under three bars, and each was read as a search
+/// that had the wrong mark.
+pub(crate) fn search_box<'a>(
     placeholder: &'a str,
     value: &'a str,
     id: Option<iced::widget::Id>,
@@ -3452,9 +4060,9 @@ pub(crate) fn filter_box<'a>(
         input = input.on_submit(submit);
     }
     let mut field = row![
-        glyph::icon(Glyph::Filter, theme::dim(), 13.0),
+        glyph::icon(Glyph::Search, theme::dim(), 13.0),
         super::jump::field_named(
-            ts::field_in(input, FILTER_H - 2.0, ts::INTER, ts::BODY),
+            ts::field_in(input, FILTER_H - 2.0, ts::INTER, FIELD_SIZE),
             placeholder,
         ),
     ]
@@ -3462,17 +4070,9 @@ pub(crate) fn filter_box<'a>(
     .height(Fill)
     .align_y(iced::Center);
     if !value.is_empty() {
-        field = field.push(tip_at(
-            button(glyph::icon(Glyph::Close, theme::dim(), 12.0))
-                .style(theme::toolbar_button)
-                .padding(3)
-                .on_press(super::heard::said(
-                    tr!("Clear filter"),
-                    on_input(String::new()),
-                )),
-            tr!("Clear filter"),
-            None,
-            tooltip::Position::Bottom,
+        field = field.push(super::chrome::remove_button(
+            tr!("Clear Search"),
+            on_input(String::new()),
         ));
     }
     super::escape_clears::EscapeClears::new(

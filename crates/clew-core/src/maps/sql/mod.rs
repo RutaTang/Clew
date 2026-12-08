@@ -482,7 +482,7 @@ fn schema_map(schema: &Schema, whose: Option<&str>) -> Option<ProjectMap> {
     let id = map_id("sql.schema", whose);
     let mut map = MapBuilder::new(
         &id,
-        "Database schema",
+        "Database Schema",
         "a card per table and view, as the migrations leave them, listing its columns, with a line from each foreign key's columns to the ones they reference",
     );
     if let Some(root) = whose {
@@ -829,7 +829,7 @@ fn history_map(migrations: &[Changes], whose: Option<&str>) -> Option<ProjectMap
     let id = map_id("sql.history", whose);
     let mut map = MapBuilder::new(
         &id,
-        "Schema history",
+        "Schema History",
         "each migration in the order it runs, what it changes in its detail, and an arrow to each table it creates, alters or drops",
     );
     if let Some(root) = whose {
@@ -864,7 +864,7 @@ fn history_map(migrations: &[Changes], whose: Option<&str>) -> Option<ProjectMap
 fn lineage_map(migrations: &[&Changes]) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "sql.lineage",
-        "Data lineage",
+        "Data Lineage",
         "an arrow from what is read to what is built from it, such as from a table to the view, CREATE TABLE … AS or INSERT … SELECT that reads it, through any CTEs in between",
     );
     for changes in migrations {
@@ -931,7 +931,7 @@ fn usage_map(corpus: &Corpus, schemas: &[&Schema]) -> Option<ProjectMap> {
     }
     let mut map = MapBuilder::new(
         "sql.usage",
-        "Tables in code",
+        "Tables in Code",
         "an arrow from a source file to each table its SQL strings read or write",
     );
     for source in &corpus.files {

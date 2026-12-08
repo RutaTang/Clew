@@ -111,6 +111,20 @@ impl Source {
         }
     }
 
+    /// The file as its code is read ([`highlight::read_as`]) — a component
+    /// file's script, any other file's own text — its language, and the
+    /// tree it is parsed to, which is kept: what a caller that holds the
+    /// corpus outlines the file from (`outline::analyze_parsed`) with no
+    /// parse of its own.
+    pub fn code(&self) -> Option<(Lang, &str, Tree)> {
+        let lang = self.lang?;
+        let whole = || Some((lang, self.text.as_str(), self.tree()?));
+        match lang {
+            Lang::Vue | Lang::Svelte | Lang::Astro => self.script().or_else(whole),
+            _ => whole(),
+        }
+    }
+
     /// The file's definitions ([`defs::of_file`]), outlined once.
     pub fn defs(&self) -> &[defs::Def] {
         self.defs.get_or_init(|| defs::of_file(self))
@@ -163,6 +177,37 @@ impl Corpus {
                 continue;
             }
             out.push(Source::new(&rel, lang, text));
+        }
+        out.sort_by(|a, b| a.rel.cmp(&b.rel));
+        Corpus { files: out }
+    }
+
+    /// A corpus of files a caller has read already — `(rel, language key,
+    /// text)`, as an Explain All pass holds a project's — held to what
+    /// [`Corpus::read`] holds a file to: the graphs a pass asks about are
+    /// the ones the Project Graphs draw.
+    pub fn of_read<'a>(files: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>) -> Corpus {
+        let mut out = Vec::new();
+        for (rel, key, text) in files {
+            let rel = rel.replace('\\', "/");
+            let lang = Lang::from_key(key);
+            if lang.is_none() && !wanted_without_language(&rel) {
+                continue;
+            }
+            let cap = match lang {
+                Some(Lang::Sql) => MAX_SQL_BYTES,
+                _ => MAX_FILE_BYTES,
+            };
+            if text.len() as u64 > cap || text.as_bytes().contains(&0) {
+                continue;
+            }
+            let lang = lang.and_then(|l| Lang::for_source(l.key(), text));
+            if matches!(lang, Some(Lang::JavaScript | Lang::TypeScript | Lang::Tsx))
+                && is_build_output(&rel, text)
+            {
+                continue;
+            }
+            out.push(Source::new(&rel, lang, text.to_string()));
         }
         out.sort_by(|a, b| a.rel.cmp(&b.rel));
         Corpus { files: out }
@@ -411,6 +456,27 @@ impl MapBuilder {
     /// The node `at`, as it is now.
     pub fn get(&self, at: usize) -> Option<&MapNode> {
         self.map.nodes.get(at)
+    }
+
+    /// The nodes of `kind` that share a label, each told from the others
+    /// by where its file is, as two components of one name are
+    /// ([`js::components::labels`]): `PAGE / (web)` and `PAGE / (admin)`.
+    /// One defined in no file keeps its label: nothing tells it apart.
+    pub fn tell_apart(&mut self, kind: &str) {
+        let at: Vec<usize> = (0..self.map.nodes.len())
+            .filter(|&i| self.map.nodes[i].kind == kind && !self.map.nodes[i].file.is_empty())
+            .collect();
+        let named: Vec<(&str, &str)> = at
+            .iter()
+            .map(|&i| {
+                let node = &self.map.nodes[i];
+                (node.label.as_str(), node.file.as_str())
+            })
+            .collect();
+        let labels = js::components::labels(&named);
+        for (&i, label) in at.iter().zip(labels) {
+            self.map.nodes[i].label = label;
+        }
     }
 
     /// An arrow `from` → `to`, once.

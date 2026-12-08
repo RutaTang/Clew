@@ -73,6 +73,8 @@ impl App {
             pending_open_line: None,
             pending_consent: None,
             setup: None,
+            setup_held: None,
+            setup_seq: 0,
             setup_counted_at: None,
             pending_setup: None,
             trust: clew_core::trust::Trust::load(),
@@ -88,7 +90,9 @@ impl App {
             debug_off_screen: false,
             run_tab_last: 0,
             run_shown: None,
+            panel_kind: Default::default(),
             import_dir: imports::Dir::Imports,
+            call_dir: callgraph::Direction::Incoming,
             trail_writer: TrailWriter::default(),
             connection: Self::startup_connection(),
             left_local: None,
@@ -128,6 +132,7 @@ impl App {
             debug_hover_eval: false,
             llm_available: llm::Config::available(),
             llm_config_cache: None,
+            web_pictures: std::collections::HashMap::new(),
             model_check: Default::default(),
             show_tools_menu: false,
             show_run_menu: false,
@@ -143,8 +148,6 @@ impl App {
             keymap: keymap::Keymap::load(),
             rebinding: None,
             keymap_notice: None,
-            show_inline_summaries: view_pref(VIEW_SUMMARIES, true),
-            show_file_banner: view_pref(VIEW_BANNER, true),
             show_inlay_hints: view_pref(VIEW_INLAY_HINTS, true),
             show_minimap: view_pref(VIEW_MINIMAP, false),
             show_inline_blame: view_pref(VIEW_BLAME, false),
@@ -355,6 +358,16 @@ impl App {
         if let Some(data) = clew_core::lsp::store::data_root() {
             subs.push(crate::app::plugins::requests_subscription(data));
         }
+        // While the History view shows, in the window in front: whether its
+        // repository moved, asked now and then. A commit, a fetch, a branch
+        // made in a terminal changes no file the watcher reports, and the
+        // view had a button to be read again by.
+        if self.history_shows() && self.window_focused {
+            subs.push(
+                iced::time::every(crate::app::history::WATCH_EVERY)
+                    .map(|_| Message::History(HistoryMsg::Watch)),
+            );
+        }
         // While a plugin's command runs: how far it has come, as it says.
         if self.plugins.running.is_some() {
             subs.push(
@@ -477,6 +490,7 @@ impl App {
         self.show_app_menu = false;
         self.show_view_menu = false;
         self.show_views_menu = false;
+        self.proj.run_chooser = None;
     }
 
     pub(crate) fn on_sidebar_tab_picked(&mut self, tab: SidebarTab) -> Task<Message> {
@@ -492,11 +506,9 @@ impl App {
                 self.code_focused = false;
                 operation::focus(ui::search_input_id())
             }
-            SidebarTab::Imports => {
-                // Sync the tree with the current file when the tab opens.
-                self.refresh_import_tree();
-                Task::none()
-            }
+            // Its index brought up to date with the notes as it is shown,
+            // where it is behind them.
+            SidebarTab::Semantic => self.keep_embed_index(),
             SidebarTab::Walk => {
                 // Prepare the open tour's current step (markdown/mermaid)
                 // if we haven't yet (e.g. a cached tour was just loaded).
@@ -530,9 +542,11 @@ impl App {
             // On the place being read: it opened at the oldest stop, the
             // current one off its foot.
             SidebarTab::Trail => self.trail_to_current(),
-            // Its first page, and the uncommitted changes at its head.
+            // Its first page, the uncommitted changes at its head, and
+            // whether the repository moved while another view showed.
             SidebarTab::History => {
                 self.proj.git_status_stale = true;
+                self.proj.repo_tip_stale = true;
                 Task::batch([
                     self.sync_history(),
                     self.sync_git_status().unwrap_or_else(Task::none),
@@ -546,6 +560,10 @@ impl App {
     /// at the same share of the way down as it is of the list, so on screen
     /// wherever it is.
     pub(crate) fn trail_to_current(&self) -> Task<Message> {
+        // With a search typed the list is what it found, read from its top.
+        if !self.proj.trail_query.trim().is_empty() {
+            return Task::none();
+        }
         let visits = self.proj.history.flatten_with(&self.proj.trail_collapsed);
         let Some(y) = trail_offset(&visits, &self.proj.history.current_path()) else {
             return Task::none();
@@ -754,29 +772,20 @@ impl App {
                 .panes
                 .iter()
                 .flatten()
-                .filter(|v| v.lang_key == Some(lang.as_str()))
+                .filter(|v| v.lsp_lang() == Some(lang.as_str()))
                 .map(|v| v.abs.clone())
                 .collect();
             for abs in files {
                 inlay_tasks.push(self.inlay_request_lookup(&abs));
             }
         }
-        // A change queued during the auto-refresh cooldown: fire it once
-        // the window has lifted and nothing is running.
-        // Not once switched off (Settings → Usage and cost): a change queued
-        // before then spends nothing after.
-        let refresh = if self.proj.refresh_pending
-            && self.keep_explanations_fresh
-            && !self.proj.explain.running
-            && !self.proj.overview.generating
-            && !self.proj.building_embeddings
-            && self
-                .proj
-                .last_auto_refresh
-                .map(|t| t.elapsed() >= AUTO_REFRESH_MIN_INTERVAL)
-                .unwrap_or(true)
-        {
-            self.begin_refresh(true)
+        // A change queued — during the pause between automatic passes,
+        // behind a pass, or while it was still landing: asked for again,
+        // under the one set of rules (`request_auto_refresh`). The tick had
+        // rules of its own, and by them began a pass with no key to pay
+        // for it, which asked for one unprompted.
+        let refresh = if self.proj.refresh_pending {
+            self.request_auto_refresh()
         } else {
             Task::none()
         };
@@ -790,13 +799,33 @@ impl App {
     pub(crate) fn update_window(&mut self, message: WindowMsg) -> Task<Message> {
         match message {
             WindowMsg::SidebarTabPicked(tab) => self.on_sidebar_tab_picked(tab),
+            WindowMsg::ScrollPage(to) => {
+                use crate::app::message::PageScroll;
+                let id = match ui::pane_cover(self) {
+                    Some(ui::PaneCover::Glossary) => ui::glossary_scroll_id(),
+                    Some(cover) if cover.is_page() => ui::page_scroll_id(),
+                    _ => return Task::none(),
+                };
+                // A screen, less what stays in view to read on from.
+                let screen = (self.window_height - 200.0).max(120.0);
+                match to {
+                    PageScroll::Down => {
+                        operation::scroll_by(id, AbsoluteOffset { x: 0.0, y: screen })
+                    }
+                    PageScroll::Up => {
+                        operation::scroll_by(id, AbsoluteOffset { x: 0.0, y: -screen })
+                    }
+                    PageScroll::Top => operation::snap_to(id, scrollable::RelativeOffset::START),
+                    PageScroll::Bottom => operation::snap_to_end(id),
+                }
+            }
             WindowMsg::ToggleLeftSidebar => {
                 self.show_left_sidebar = !self.show_left_sidebar;
                 Task::none()
             }
             WindowMsg::ToggleRightPanel => {
                 self.show_right_panel = !self.show_right_panel;
-                Task::none()
+                self.margin_calls_wanted()
             }
             // Drag *this* window — not `window::latest()`, which would drag the
             // most-recently-opened window no matter which one you grabbed.
@@ -979,10 +1008,8 @@ impl App {
                 self.clamp_panel_sizes();
                 Task::none()
             }
-            WindowMsg::ShowDebugPanel => {
-                self.show_bottom = true;
-                Task::none()
-            }
+            WindowMsg::ShowDebugPanel => self.show_panel(self.panel_kind),
+            WindowMsg::ShowPanel(kind) => self.show_panel(kind),
             WindowMsg::CollapseBottom => {
                 self.show_bottom = false;
                 Task::none()
@@ -1091,16 +1118,37 @@ impl App {
                 self.on_ring_moved(press.map(|p| *p), name);
                 Task::none()
             }
-            // Enter opens what the filter found first, as a click on its row
-            // would: typing a file's name and pressing Enter did nothing.
+            // The pointer has the window: what it pressed says what comes
+            // next, in the status line too.
+            WindowMsg::JumpEnd => {
+                if self.jump.is_some() {
+                    self.status.clear();
+                    let _ = self.end_jump(false);
+                }
+                Task::none()
+            }
+            WindowMsg::JumpField(index) => {
+                ui::jump::focus_field(self.main_window, index);
+                self.code_focused = false;
+                Task::none()
+            }
+            WindowMsg::JumpFocus(id) => {
+                self.code_focused = false;
+                operation::focus(id)
+            }
+            // Enter takes what the search found first, as a click on its
+            // row would — a file opened, a folder shown in the tree: typing
+            // a file's name and pressing Enter did nothing.
             WindowMsg::FileFilterSubmitted => {
                 let first = self.proj.project.as_ref().and_then(|p| {
-                    crate::ui::filtered_files(p, &self.file_filter)
+                    crate::ui::files_found(p, &self.file_filter)
+                        .into_iter()
                         .next()
-                        .map(|f| f.rel.clone())
+                        .map(|f| (f.dir.is_some(), f.rel.into_owned()))
                 });
                 match first {
-                    Some(rel) => {
+                    Some((true, rel)) => Task::done(Message::Project(ProjectMsg::FolderFound(rel))),
+                    Some((false, rel)) => {
                         Task::done(Message::Editor(EditorMsg::OpenRel { rel, line: None }))
                     }
                     None => Task::none(),
@@ -1124,7 +1172,7 @@ impl App {
             WindowMsg::MarginTabPicked(tab) => {
                 self.margin_tab = tab;
                 self.show_right_panel = true;
-                Task::none()
+                self.margin_calls_wanted()
             }
             WindowMsg::MaximizedIs(now) => {
                 self.maximized = now;
@@ -1154,8 +1202,11 @@ impl App {
             WindowMsg::RebindReset(action) => {
                 self.rebinding = None;
                 if let Err(other) = self.keymap.reset(action) {
+                    // Said in its own row, which then waits for other keys
+                    // (or Cancel): the way on from a default that is taken.
+                    self.rebinding = Some(action);
                     self.keymap_notice = Some(tr!(
-                        "Its default shortcut is now used by “{action}”. Change that shortcut first.",
+                        "Its default is used by “{action}”",
                         action = crate::i18n::lookup(other.label())
                     ));
                     return Task::none();
@@ -1173,16 +1224,6 @@ impl App {
                 if let Err(e) = self.keymap.save() {
                     self.status = tr!("Could not save shortcuts: {error}", error = e);
                 }
-                Task::none()
-            }
-            WindowMsg::ToggleInlineSummaries => {
-                self.show_inline_summaries = !self.show_inline_summaries;
-                self.keep_view_pref(VIEW_SUMMARIES, self.show_inline_summaries);
-                Task::none()
-            }
-            WindowMsg::ToggleFileBanner => {
-                self.show_file_banner = !self.show_file_banner;
-                self.keep_view_pref(VIEW_BANNER, self.show_file_banner);
                 Task::none()
             }
             WindowMsg::ToggleMinimap => {
@@ -1203,6 +1244,11 @@ impl App {
             WindowMsg::TogglePeekOnRest => {
                 self.peek_on_rest = !self.peek_on_rest;
                 self.keep_view_pref(VIEW_PEEK_ON_REST, self.peek_on_rest);
+                // What was on its way for a pointer at rest is called off:
+                // switched off, its card opened a moment later all the same.
+                if !self.peek_on_rest {
+                    self.proj.hover_gen = self.proj.hover_gen.wrapping_add(1);
+                }
                 Task::none()
             }
             WindowMsg::NoFileDialog => {
@@ -1229,8 +1275,6 @@ pub(crate) const STATUS_LIFETIME: std::time::Duration = std::time::Duration::fro
 /// time is up.
 const STATUS_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
 
-pub(crate) const VIEW_SUMMARIES: &str = "view_inline_summaries";
-pub(crate) const VIEW_BANNER: &str = "view_file_banner";
 pub(crate) const VIEW_INLAY_HINTS: &str = "view_inlay_hints";
 pub(crate) const VIEW_MINIMAP: &str = "view_minimap";
 pub(crate) const VIEW_BLAME: &str = "view_inline_blame";

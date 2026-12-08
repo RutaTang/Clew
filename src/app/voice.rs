@@ -234,6 +234,23 @@ pub(crate) enum HeardOutcome {
     Failed(String),
 }
 
+/// What is left of things asked one after another — "go to architecture
+/// and go inside src" — said or typed.
+#[derive(Debug, Clone)]
+pub(crate) struct Chain {
+    /// The ones still to do, in order.
+    parts: VecDeque<String>,
+    /// Typed into Ask, not said: done as [`App::typed_one`] does them.
+    typed: bool,
+    /// When they were asked: what waits on a file that never lands is let
+    /// go ([`CHAIN_KEPT`]), not done under whatever is read later.
+    since: Instant,
+}
+
+/// How long the rest of things asked one after another waits for the file
+/// the one before it opens.
+const CHAIN_KEPT: Duration = Duration::from_secs(10);
+
 /// What was heard and waits for a yes before it is done.
 #[derive(Debug, Clone)]
 pub(crate) enum Waiting {
@@ -249,7 +266,7 @@ pub(crate) enum Waiting {
 
 impl Waiting {
     /// What it is called, in the reader's language — less a menu title's
-    /// "…", which said in a sentence read "Didn't run Explain All…".
+    /// "…", which said in a sentence read "Didn't run Go to Line…".
     pub(crate) fn said(&self) -> &str {
         match self {
             Waiting::Command(title) => crate::i18n::lookup(title).trim_end_matches('…'),
@@ -379,7 +396,7 @@ impl ReadAloud {
     pub(crate) fn name(self) -> &'static str {
         match self {
             ReadAloud::Never => tr_noop!("Never"),
-            ReadAloud::Spoken => tr_noop!("For spoken questions"),
+            ReadAloud::Spoken => tr_noop!("For Spoken Questions"),
             ReadAloud::Always => tr_noop!("Always"),
         }
     }
@@ -415,7 +432,7 @@ impl std::fmt::Display for ReadAloud {
 /// their names — in English, shown through `crate::i18n::lookup`; `None`
 /// lets the model tell.
 pub(crate) const LANGUAGES: &[(Option<&str>, &str)] = &[
-    (None, tr_noop!("Detect automatically")),
+    (None, tr_noop!("Detect Automatically")),
     (Some("en"), tr_noop!("English")),
     (Some("zh"), tr_noop!("Chinese")),
     (Some("es"), tr_noop!("Spanish")),
@@ -608,6 +625,9 @@ pub(crate) struct VoiceState {
     pub heard_at: Option<Instant>,
     /// A command heard that asks before it runs.
     pub confirm: Option<Waiting>,
+    /// Things asked one after another, the ones still to do
+    /// ([`App::said_next`]).
+    pub(crate) then: Option<Chain>,
     /// Models downloading, by id.
     pub downloads: HashMap<&'static str, ModelDownload>,
     /// The last download's failure, by model id.
@@ -661,6 +681,7 @@ impl VoiceState {
             heard: None,
             heard_at: None,
             confirm: None,
+            then: None,
             downloads: HashMap::new(),
             downloaded_at: HashMap::new(),
             download_errors: HashMap::new(),
@@ -803,6 +824,11 @@ pub enum VoiceMsg {
     Called(u64),
     /// This waiting failed, saying why.
     WaitFailed {
+        wait: u64,
+        error: String,
+    },
+    /// The microphone this waiting listened on is gone, saying why.
+    WaitLost {
         wait: u64,
         error: String,
     },
@@ -1234,6 +1260,7 @@ impl App {
             message @ (VoiceMsg::SetWake(_)
             | VoiceMsg::Called(_)
             | VoiceMsg::WaitFailed { .. }
+            | VoiceMsg::WaitLost { .. }
             | VoiceMsg::DownloadWake
             | VoiceMsg::CancelWakeDownload
             | VoiceMsg::WakeDownloadProgress { .. }
@@ -1644,7 +1671,7 @@ impl App {
             let another = models::MODELS.iter().any(|m| self.voice.installed(m));
             self.status = if another {
                 tr!(
-                    "{model} isn't downloaded yet. Download it ({size} MB) in Settings → Voice, or choose one that is",
+                    "{model} isn't downloaded. Download it ({size} MB) in Settings → Voice, or choose one that is",
                     model = crate::i18n::lookup(model.name),
                     size = model.size_mb
                 )
@@ -1766,14 +1793,17 @@ impl App {
         // name again. Turned on by the voice key, it listens until turned
         // off.
         if self.voice.prefs.wake && self.voice.wake.called {
+            // A command waiting for its yes does not keep it listening: the
+            // yes never said, the microphone stayed open for good. It waits
+            // as long as anything said last does, and is then not run.
             let busy = speaking
                 || quiet.is_some()
                 || self.voice.transcribing.is_some()
-                || self.voice.confirm.is_some()
                 || self.ask_stream_active();
             if busy {
                 self.voice.wake.last_said = Instant::now();
             } else if self.voice.wake.last_said.elapsed() >= crate::app::wake::IDLE {
+                self.voice.confirm = None;
                 return self.mic_off();
             }
         }
@@ -1926,7 +1956,13 @@ impl App {
         // Listening for one thing said: it ends with it.
         if self.voice.once && self.voice.mic_on {
             self.voice.mic_on = false;
-            return self.end_utterance_now();
+            let task = self.end_utterance_now();
+            // "Hey, Clew" turned on while it listened: it waits now, as it
+            // would have had the voice key not been listening — it waited
+            // only once the microphone was next turned on and off.
+            self.voice.wake.listening_ended();
+            self.resume_waiting();
+            return task;
         }
         let model = self.voice.listening.as_ref().map(|(_, model)| *model);
         if let (Some((recording, said)), Some(model)) = (self.listen_on_afresh(), model) {
@@ -2257,7 +2293,7 @@ impl App {
                 Step::Bye => {
                     self.voice.hear(Heard {
                         text,
-                        outcome: HeardOutcome::Ran(tr_noop!("Stop listening").into()),
+                        outcome: HeardOutcome::Ran(tr_noop!("Stop Listening").into()),
                     });
                     return self.said_bye();
                 }
@@ -2324,6 +2360,13 @@ impl App {
             }
         }
         let text = said;
+        // Said to no one for an answer ("never mind", "okay, thanks"), with
+        // no conversation it could be a reply in: not a question to send a
+        // model.
+        if self.proj.ask_turns.is_empty() && crate::app::spoken::nothing_asked(&text) {
+            self.voice.heard = None;
+            return Task::none();
+        }
         // A question: to Ask. Sent, it is answered where Ask is — the card
         // is not opened over the code for it: the pill says it is being
         // answered, and the answer is read aloud. Kept for the reader to
@@ -2411,11 +2454,187 @@ impl App {
         }
     }
 
+    /// Do the command `text` names ([`Self::heard_one`]) — or the
+    /// commands, where it joins more than one and names none as a whole
+    /// ("go to architecture and go inside src"): each in its turn, as the
+    /// window stands once the one before it is done. `None` leaves it to
+    /// Ask.
+    fn heard_command(&mut self, text: &str) -> Option<Task<Message>> {
+        if let Some(task) = self.heard_one(text) {
+            return Some(task);
+        }
+        let mut parts: VecDeque<String> = self.commands_joined(text)?.into();
+        let first = parts.pop_front()?;
+        let task = self.heard_one(&first)?;
+        self.voice.then = Some(Chain {
+            parts,
+            typed: false,
+            since: Instant::now(),
+        });
+        let rest = self.said_next().unwrap_or_else(Task::none);
+        Some(Task::batch([task, rest]))
+    }
+
+    /// The things `text` asks for one after another, when it joins more
+    /// than one ([`crate::app::spoken::parts_said`]) and each reads as a
+    /// command: it names one as the window stands, or is a phrase with a
+    /// value, or opens as a command does — the ones after the first may be
+    /// of what the first brings up, and cannot be looked for yet. "Find
+    /// where a and b are added" is one question.
+    fn commands_joined(&self, text: &str) -> Option<Vec<String>> {
+        let parts = crate::app::spoken::parts_said(text);
+        if parts.is_empty() {
+            return None;
+        }
+        let commands = self.palette_commands();
+        let shown: Vec<&str> = commands.iter().map(|c| c.shown()).collect();
+        let reads = |part: &str| {
+            !matches!(
+                crate::app::palette::command_named(part, &commands),
+                crate::app::palette::Named::Nothing
+            ) || said_as_shown(crate::i18n::current(), part, &shown).is_some()
+                || crate::app::spoken::reads_as_phrase(part)
+                || crate::app::spoken::opens_as_command(part)
+        };
+        parts.iter().all(|part| reads(part)).then_some(parts)
+    }
+
+    /// Do the next of the things asked one after another ([`Chain`]), and
+    /// the ones after it: after every update, so that one waiting on the
+    /// file the last opened is done once it lands — "open cart.py and go
+    /// to line 30" went to line 30 of the file open before. One that cannot
+    /// be done ends them: said so when it was said; typed, it and what
+    /// follows are asked of Ask, where a command that costs something is
+    /// the agent's to ask about.
+    pub(crate) fn said_next(&mut self) -> Option<Task<Message>> {
+        // Taken while it is done: what it does runs updates of its own,
+        // each ending here.
+        let mut chain = self.voice.then.take()?;
+        let mut tasks: Vec<Task<Message>> = Vec::new();
+        loop {
+            if chain.parts.is_empty() || chain.since.elapsed() > CHAIN_KEPT {
+                break;
+            }
+            // A command waiting for its yes is what was asked last: the
+            // rest is not done over it.
+            if self.voice.confirm.is_some() {
+                break;
+            }
+            // A file on its way to the pane: the next is of that file.
+            if self.proj.link.pane_pending[self.proj.active].is_some() {
+                self.voice.then = Some(chain);
+                break;
+            }
+            let Some(part) = chain.parts.pop_front() else {
+                break;
+            };
+            let done = if chain.typed {
+                self.typed_one(&part)
+            } else {
+                self.heard_one(&part)
+            };
+            match done {
+                Some(task) => tasks.push(task),
+                None if chain.typed => {
+                    let rest: Vec<String> =
+                        std::iter::once(part).chain(chain.parts.drain(..)).collect();
+                    self.proj.ask_input = rest.join(", ");
+                    tasks.push(self.ask_what_is_typed());
+                    break;
+                }
+                None => {
+                    let why = tr!("Could not do “{text}”", text = part);
+                    self.status = why.clone();
+                    self.voice.hear(Heard {
+                        text: part,
+                        outcome: HeardOutcome::Failed(why),
+                    });
+                    break;
+                }
+            }
+        }
+        (!tasks.is_empty()).then(|| Task::batch(tasks))
+    }
+
+    /// What is typed into Ask and is plainly a thing to do in the window —
+    /// a command by its name ("go to overview"), a phrase with a value
+    /// ("go to line 30", "go inside src"), or several joined — done at
+    /// once, as the command bar would do it: asked of the model, it cost a
+    /// call to open a page, and with no agent to act it was answered in
+    /// words. `None` for anything else, which is a question.
+    pub(crate) fn typed_command(&mut self, text: &str) -> Option<Task<Message>> {
+        if let Some(task) = self.typed_one(text) {
+            return Some(task);
+        }
+        let mut parts: VecDeque<String> = self.commands_joined(text)?.into();
+        let first = parts.pop_front()?;
+        let task = self.typed_one(&first)?;
+        self.voice.then = Some(Chain {
+            parts,
+            typed: true,
+            since: Instant::now(),
+        });
+        let rest = self.said_next().unwrap_or_else(Task::none);
+        Some(Task::batch([task, rest]))
+    }
+
+    /// One thing typed into Ask done ([`Self::typed_command`]): never what
+    /// spends on a model or costs something (the conversation's, where the
+    /// agent asks first), the microphone's key, or Ask's own commands —
+    /// typed into Ask, "ask" and "new session" are a question's words.
+    fn typed_one(&mut self, text: &str) -> Option<Task<Message>> {
+        use crate::app::palette::{Named, PaletteAction};
+        // The page over the code, put away by its name.
+        if self.put_away_page_named(text) {
+            self.status = tr!(
+                "“{text}” → {command}",
+                text = text,
+                command = tr!("Closed").to_string()
+            );
+            return Some(Task::none());
+        }
+        let commands = self.palette_commands();
+        let found = match crate::app::palette::command_named(text, &commands) {
+            Named::One(i) => Some(i),
+            Named::Alike(_) => None,
+            Named::Nothing => {
+                let shown: Vec<&str> = commands.iter().map(|c| c.shown()).collect();
+                said_as_shown(crate::i18n::current(), text, &shown)
+            }
+        };
+        if let Some(i) = found {
+            let command = &commands[i];
+            let asks = matches!(
+                &command.action,
+                PaletteAction::Send(Message::Ask(_))
+                    | PaletteAction::AtCaret(Message::Ask(_))
+                    | PaletteAction::Send(Message::Editor(EditorMsg::RunAction(
+                        crate::keymap::Action::ToggleAsk
+                    )))
+            );
+            if asks || command.costly() || command.spends_ai() || command.is_the_voice_key() {
+                return None;
+            }
+            let (title, shown) = (command.title.clone(), command.shown().to_string());
+            let task = self.run_palette(&title);
+            self.status = tr!("“{text}” → {command}", text = text, command = shown);
+            return Some(task);
+        }
+        let (done, task) = self.spoken_as(text, false)?;
+        self.status = match done {
+            crate::app::spoken::Done::Did(done) => {
+                tr!("“{text}” → {command}", text = text, command = done)
+            }
+            crate::app::spoken::Done::Cannot(why) => why,
+        };
+        Some(task)
+    }
+
     /// Do the command `text` names, if it names one: the question on
     /// screen answered, a dialog's button, what is on top put away; a
     /// palette command; a setting's choice; a button, a choice or a list's
     /// row on screen; a phrase with a value. `None` leaves it to Ask.
-    fn heard_command(&mut self, text: &str) -> Option<Task<Message>> {
+    fn heard_one(&mut self, text: &str) -> Option<Task<Message>> {
         // Not the voice key's own "Talk", wherever it is offered — the
         // command bar lists it: the microphone is let go of by "Bye, Clew"
         // alone.
@@ -2472,6 +2691,20 @@ impl App {
             }
             named => named,
         };
+        // A pass under way is not started again, and is not offered: said
+        // so, not asked of the model as a question.
+        if self.proj.explain.running
+            && named == Named::Nothing
+            && clew_voice::intent::command(text, &["Explain All"]).is_some()
+        {
+            let why = tr!("Explain All is already running").to_string();
+            self.status = why.clone();
+            self.voice.hear(Heard {
+                text: text.to_string(),
+                outcome: HeardOutcome::Failed(why),
+            });
+            return Some(Task::none());
+        }
         if let Named::Alike(alike) = &named {
             let names: Vec<String> = alike
                 .iter()

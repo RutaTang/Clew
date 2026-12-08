@@ -17,7 +17,7 @@ use crate::glyph::{self, Glyph, WindowGlyph};
 use crate::viewer::Viewer;
 use crate::{App, Message, SidebarTab, TimeScope, TimeTravel, theme};
 use crate::{
-    AskMsg, CallsMsg, ConnectMsg, ContentMsg, DebugMsg, DocsMsg, EditorMsg, ExplainMsg, ExportMsg,
+    AskMsg, CallsMsg, ConnectMsg, ContentMsg, DebugMsg, DocsMsg, EditorMsg, ExplainMsg,
     GlossaryMsg, GraphMsg, HistoryMsg, HoverMsg, LspMsg, NavMsg, OverviewMsg, ProjectMsg,
     ReadingMsg, SemanticMsg, SettingsMsg, TimeTravelMsg, TutorialMsg, UpdaterMsg, WalkMsg,
     WindowMsg,
@@ -36,6 +36,7 @@ pub(crate) mod picker;
 mod right_press;
 pub(crate) use right_press::{MenuBackdrop, RightPress};
 mod ring;
+pub(crate) mod terminal;
 mod tree_keys;
 pub(crate) use anchored::*;
 mod chrome;
@@ -48,6 +49,7 @@ pub(crate) use dialogs::*;
 mod fakerun;
 pub(crate) mod jump;
 mod press;
+mod runconfig;
 pub(crate) use press::{Press, button};
 mod proof;
 mod weakspots;
@@ -65,12 +67,21 @@ pub(crate) use statusbar::*;
 mod panes;
 pub(crate) use panes::*;
 mod fresh;
+// What a wait says of itself, only once it has lasted.
+mod late;
 // A height held while what is under it is asked about.
 mod held;
+// The margin's notes, each level with its function.
+mod note_stack;
 pub(crate) mod placed;
 mod reader_scroll;
 pub(crate) use reader_scroll::*;
 mod docs_stats;
+mod document;
+mod glossary;
+pub(crate) use glossary::glossary_home;
+#[cfg(test)]
+pub(crate) use glossary::time_to_set as glossary_time_to_set;
 mod file_icon;
 pub(crate) use docs_stats::*;
 mod panels;
@@ -89,6 +100,9 @@ pub(crate) use connect::*;
 mod graph;
 pub(crate) use graph::*;
 mod archview;
+// The architecture page: a level of the project at a time.
+mod archpage;
+pub(crate) use archpage::{arch_home, arch_shown_zoom};
 // A walkthrough drawn as the graph it is.
 mod walkgraph;
 pub(crate) use archview::{
@@ -99,7 +113,9 @@ mod history;
 mod memo;
 mod schema;
 pub use memo::ViewMemo;
-pub(crate) use memo::{CallsSummary, DocsGroup, DocsKey, ImportRanks, RankedFile};
+pub(crate) use memo::{
+    CallsSummary, DocsGroup, DocsKey, ImportRanks, ImportsFound, MapListed, RankedFile,
+};
 mod notebook;
 pub(crate) use notebook::*;
 mod overlays;
@@ -118,7 +134,7 @@ pub(crate) use askfloat::*;
 mod voice;
 pub(crate) use voice::*;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Text sizes by typographic role: the `theme::ui_size` table under short
 /// names, so a view reads `.size(ts::SMALL)` and the scale lives in one place.
@@ -285,6 +301,18 @@ pub fn finder_input_id() -> iced::widget::Id {
     iced::widget::Id::new("finder-input")
 }
 
+/// What scrolls on the page over the code, whichever page it is: scrolled
+/// by a command, said or run by the agent ([`WindowMsg::ScrollPage`]).
+pub fn page_scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("page-scroll")
+}
+
+/// The Glossary page's list, found again where it was left and begun at
+/// its top by a search.
+pub fn glossary_scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("glossary-list")
+}
+
 /// The Files view's tree, scrolled to the file being read.
 pub fn files_tree_id() -> iced::widget::Id {
     iced::widget::Id::new("files-tree")
@@ -338,6 +366,36 @@ pub fn file_filter_id() -> iced::widget::Id {
     iced::widget::Id::new("file-filter")
 }
 
+/// The Notes view's search.
+pub fn notes_search_id() -> iced::widget::Id {
+    iced::widget::Id::new("notes-search")
+}
+
+/// The History view's search.
+pub fn history_search_id() -> iced::widget::Id {
+    iced::widget::Id::new("history-search")
+}
+
+/// The Reading trail's search.
+pub fn trail_search_id() -> iced::widget::Id {
+    iced::widget::Id::new("trail-search")
+}
+
+/// The Value Flow view's search.
+pub fn flow_search_id() -> iced::widget::Id {
+    iced::widget::Id::new("flow-search")
+}
+
+/// The Progress view's search.
+pub fn progress_search_id() -> iced::widget::Id {
+    iced::widget::Id::new("progress-search")
+}
+
+/// The Progress view's list of the project.
+pub fn progress_list_id() -> iced::widget::Id {
+    iced::widget::Id::new("progress-list")
+}
+
 /// The search field of Ask's menu of sessions, focused as the menu opens.
 pub fn ask_sessions_search_id() -> iced::widget::Id {
     iced::widget::Id::new("ask-sessions-search")
@@ -353,9 +411,27 @@ pub fn trail_scroll_id() -> iced::widget::Id {
     iced::widget::Id::new("trail-list")
 }
 
+/// The Value Flow view's list, so what a search of it finds is read from
+/// its top.
+/// The diff's own scroller: what the reading keys scroll while it stands
+/// in the code's place.
+pub fn diff_scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("diff-view")
+}
+
+pub fn flow_scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("flow-list")
+}
+
 /// The outline scrollable, so it can follow the caret's current symbol.
 pub fn outline_scroll_id() -> iced::widget::Id {
     iced::widget::Id::new("outline-list")
+}
+
+/// What the margin's raised note says: what scrolls where it is longer than
+/// the margin.
+pub fn note_said_id() -> iced::widget::Id {
+    iced::widget::Id::new("note-said")
 }
 
 /// The Settings page's scroll: each page opens at its top.
@@ -368,7 +444,18 @@ pub fn bp_condition_input_id() -> iced::widget::Id {
 }
 
 pub fn note_input_id() -> iced::widget::Id {
-    iced::widget::Id::new("bookmark-note-input")
+    iced::widget::Id::new("note-input")
+}
+
+/// A field of the sheet setting what a run is given.
+pub fn run_edit_input_id(field: crate::app::runchoice::RunField) -> iced::widget::Id {
+    use crate::app::runchoice::RunField;
+    iced::widget::Id::new(match field {
+        RunField::Name => "run-edit-name",
+        RunField::Args => "run-edit-args",
+        RunField::Cwd => "run-edit-cwd",
+        RunField::Env => "run-edit-env",
+    })
 }
 
 /// The panel of whichever modal is open (every modal is built by
@@ -393,7 +480,7 @@ pub(crate) enum ActiveOverlay<'a> {
     /// Asked before it is done: a web address a plugin's page links to, a
     /// Remove in Settings → Plugins (over Settings).
     PluginConfirm(&'a crate::app::plugins::Confirm),
-    /// "Set up project…", or Explain All asking first (a first open's
+    /// "Set Up Project", or Explain All asking first (a first open's
     /// sheet is `Consent`).
     Setup(&'a crate::app::setup::ProjectSetup),
     UpdateNotes,
@@ -406,13 +493,17 @@ pub(crate) enum ActiveOverlay<'a> {
     FakeRun(&'a crate::app::fakerun::Sheet),
     /// The line of text a plugin's command asks for.
     PluginPrompt(&'a crate::app::plugins::Prompt),
-    BookmarkNote(&'a (String, usize, String)),
+    LineNote(&'a (String, usize, String)),
     ReadingNote(&'a (String, String, String)),
     Why(&'a crate::BlameWhy),
     Insight(&'a crate::Insight),
     ToolsMenu,
     /// The strip's Run menu (Run, Debug, Fake Run, Fake Debug).
     RunMenu,
+    /// What there is to run, from Run or Debug.
+    RunChooser(&'a crate::app::runchoice::RunChooser),
+    /// The sheet setting what a run is given.
+    RunConfig(&'a crate::app::runchoice::RunEdit),
     TargetMenu,
     AppMenu,
     ViewMenu,
@@ -468,12 +559,14 @@ pub(crate) fn active_overlay(app: &App) -> Option<ActiveOverlay<'_>> {
         O::TourPrep(prep)
     } else if let Some(edit) = &app.proj.bp_cond_edit {
         O::BpCondition(edit)
+    } else if let Some(edit) = &app.proj.run_edit {
+        O::RunConfig(edit)
     } else if let Some(sheet) = &app.proj.fake.sheet {
         O::FakeRun(sheet)
     } else if let Some(prompt) = &app.plugins.prompt {
         O::PluginPrompt(prompt)
     } else if let Some(edit) = &app.proj.note_edit {
-        O::BookmarkNote(edit)
+        O::LineNote(edit)
     } else if let Some(edit) = &app.proj.reading_note_edit {
         O::ReadingNote(edit)
     } else if let Some(bw) = &app.proj.blame_why {
@@ -484,6 +577,8 @@ pub(crate) fn active_overlay(app: &App) -> Option<ActiveOverlay<'_>> {
         O::ToolsMenu
     } else if app.show_run_menu && !runs_on_strip(app) {
         O::RunMenu
+    } else if let Some(chooser) = &app.proj.run_chooser {
+        O::RunChooser(chooser)
     } else if app.show_target_menu {
         O::TargetMenu
     } else if app.show_app_menu {
@@ -500,7 +595,14 @@ pub(crate) fn active_overlay(app: &App) -> Option<ActiveOverlay<'_>> {
         O::ContextMenu(menu)
     } else if let Some(menu) = &app.proj.tree_menu {
         O::TreeMenu(menu)
-    } else if let Some(hover) = app.proj.hover.as_ref().filter(|h| h.says_something()) {
+    } else if let Some(hover) = app
+        .proj
+        .hover
+        .as_ref()
+        // Over the code it is of, and not over a page that covers the
+        // panes (Statistics, a doc page): open when one came, it stayed.
+        .filter(|h| h.says_something() && pane_cover(app).is_none())
+    {
         O::Hover(hover)
     } else {
         return None;
@@ -599,6 +701,7 @@ impl<'a> ActiveOverlay<'a> {
             Self::Insight(_) => "insight",
             Self::ToolsMenu => "tools-menu",
             Self::RunMenu => "run-menu",
+            Self::RunChooser(_) => "run-chooser",
             Self::TargetMenu => "target-menu",
             Self::AppMenu => "app-menu",
             Self::ViewMenu => "view-menu",
@@ -608,8 +711,9 @@ impl<'a> ActiveOverlay<'a> {
             Self::TreeMenu(_) => "tree-menu",
             Self::BpCondition(_)
             | Self::FakeRun(_)
+            | Self::RunConfig(_)
             | Self::PluginPrompt(_)
-            | Self::BookmarkNote(_)
+            | Self::LineNote(_)
             | Self::ReadingNote(_)
             | Self::Finder
             | Self::Hover(_) => return None,
@@ -628,7 +732,8 @@ impl<'a> ActiveOverlay<'a> {
             Self::Graph(overlay) => format!("graph:{overlay:?}"),
             Self::BpCondition(_) => "bp-condition".into(),
             Self::FakeRun(_) => "fake-run".into(),
-            Self::BookmarkNote(_) => "bookmark-note".into(),
+            Self::RunConfig(_) => "run-config".into(),
+            Self::LineNote(_) => "line-note".into(),
             Self::ReadingNote(_) => "reading-note".into(),
             Self::Finder => "finder".into(),
             Self::Hover(_) => "hover".into(),
@@ -661,7 +766,7 @@ impl<'a> ActiveOverlay<'a> {
                         .setup_counted_at
                         .is_some_and(|at| at.elapsed() >= crate::app::setup::SHEET_READ)
             }
-            Self::FakeRun(_) => true,
+            Self::FakeRun(_) | Self::RunConfig(_) => true,
             _ => false,
         }
     }
@@ -673,6 +778,7 @@ impl<'a> ActiveOverlay<'a> {
             self,
             Self::ToolsMenu
                 | Self::RunMenu
+                | Self::RunChooser(_)
                 | Self::TargetMenu
                 | Self::AppMenu
                 | Self::ViewMenu
@@ -716,12 +822,14 @@ impl<'a> ActiveOverlay<'a> {
             Self::TourPrep(prep) => tutorial::tour_prep_sheet(app, prep),
             Self::BpCondition(edit) => bp_condition_modal(app, edit),
             Self::FakeRun(sheet) => fake_sheet(sheet),
-            Self::BookmarkNote(edit) => bookmark_note_modal(edit),
-            Self::ReadingNote(edit) => reading_note_modal(edit),
+            Self::LineNote(edit) => line_note_modal(app, edit),
+            Self::ReadingNote(edit) => reading_note_modal(app, edit),
             Self::Why(bw) => why_modal(app, bw),
             Self::Insight(insight) => insight_modal(app, insight),
             Self::ToolsMenu => tools_menu(app),
             Self::RunMenu => toolbar::run_menu(app),
+            Self::RunChooser(chooser) => toolbar::run_chooser(app, chooser),
+            Self::RunConfig(edit) => runconfig::run_config_sheet(edit),
             Self::TargetMenu => target_menu(app),
             Self::AppMenu => app_menu(app),
             Self::ViewMenu => view_menu(app),
@@ -742,9 +850,9 @@ impl<'a> ActiveOverlay<'a> {
             Self::Graph(overlay) => Some(graph::graph_title(*overlay)),
             Self::Settings => Some(tr_noop!("Settings")),
             Self::FakeRun(sheet) => Some(if sheet.debug {
-                tr_noop!("Fake debug")
+                tr_noop!("Fake Debug")
             } else {
-                tr_noop!("Fake run")
+                tr_noop!("Fake Run")
             }),
             _ => None,
         }
@@ -754,7 +862,7 @@ impl<'a> ActiveOverlay<'a> {
     /// Close control or a backdrop click sends. For the consent prompts that
     /// is the decline, as Escape means cancel: a first open's × (the project
     /// not opened — its Not now opens it, set up with nothing), a command's
-    /// "Don't run".
+    /// "Don't Run".
     pub(crate) fn dismiss_message(&self) -> Message {
         match self {
             Self::Consent(root) => Message::Project(ProjectMsg::ConsentDenied(root.to_path_buf())),
@@ -774,12 +882,14 @@ impl<'a> ActiveOverlay<'a> {
             Self::TourPrep(_) => Message::Tutorial(TutorialMsg::PrepClose),
             Self::BpCondition(_) => Message::Debug(DebugMsg::BpConditionCancel),
             Self::FakeRun(_) => Message::Fake(crate::FakeMsg::CloseSheet),
-            Self::BookmarkNote(_) => Message::Reading(ReadingMsg::BookmarkNoteCancel),
+            Self::LineNote(_) => Message::Reading(ReadingMsg::LineNoteCancel),
             Self::ReadingNote(_) => Message::Reading(ReadingMsg::NoteEditCancel),
             Self::Why(_) => Message::TimeTravel(TimeTravelMsg::BlameWhyClose),
             Self::Insight(_) => Message::Hover(HoverMsg::InsightClose),
             Self::ToolsMenu => Message::Window(WindowMsg::ToggleToolsMenu),
             Self::RunMenu => Message::Window(WindowMsg::ToggleRunMenu),
+            Self::RunChooser(_) => Message::Debug(DebugMsg::ChooserClose),
+            Self::RunConfig(_) => Message::Debug(DebugMsg::ConfigCancel),
             Self::TargetMenu => Message::Window(WindowMsg::ToggleTargetMenu),
             Self::AppMenu => Message::Window(WindowMsg::ToggleAppMenu),
             Self::ViewMenu => Message::Window(WindowMsg::ToggleViewMenu),
@@ -815,6 +925,10 @@ pub(crate) fn escape_message(app: &App) -> Option<Message> {
         // A map's search is cleared before the map is closed.
         Some(ActiveOverlay::Graph(_)) if !app.graph_search.is_empty() => {
             Some(Message::Graph(GraphMsg::Search(String::new())))
+        }
+        // The picked node's panel is put away before the map is.
+        Some(ActiveOverlay::Graph(_)) if app.proj.graph_pick.is_some() && node_panel_fits(app) => {
+            Some(Message::Graph(GraphMsg::Picked(None)))
         }
         overlay => overlay.map(|o| o.dismiss_message()),
     }

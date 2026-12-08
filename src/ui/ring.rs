@@ -54,6 +54,21 @@ pub(crate) enum Edge {
     End(ScopeTag),
 }
 
+/// What floats over the window and takes its clicks — Ask's card in its
+/// corner, voice's pill — said to the census where it begins
+/// ([`super::jump::cover`]): what was read before it and lies under it is
+/// out of a click's reach, and has no code of jump mode's.
+pub(crate) struct Covering;
+
+/// What a widget drawn as one — a canvas — says of the places in it a
+/// click presses ([`super::jump::spots`]): how many, and its layer. Each
+/// is dealt a code of jump mode's as it is drawn; none is a stop of the
+/// ring, which the canvas's own keys or panel stand in for.
+pub(crate) struct Spots {
+    pub(crate) count: usize,
+    pub(crate) layer: Layer,
+}
+
 /// Where the window asks the ring to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RingAsk {
@@ -98,6 +113,9 @@ pub(crate) struct Stop {
     chrome: bool,
     bounds: Rectangle,
     scroll: Option<Scroll>,
+    /// What shows of it in the window, as it is scrolled: nothing, scrolled
+    /// out of sight.
+    pub(crate) seen: Option<Rectangle>,
     /// What pressing it sends: a mark's own press — none for a field,
     /// which holds the keys.
     pub(crate) press: Option<crate::Message>,
@@ -166,6 +184,17 @@ pub(crate) struct Census {
     /// The layer of every mark seen, the tree's rows too: how many codes
     /// jump mode deals.
     pub(crate) marks: Vec<Layer>,
+    /// The number each of those marks was built with.
+    pub(crate) ids: Vec<usize>,
+    /// What shows of each in the window, as it is scrolled.
+    spots: Vec<Option<Rectangle>>,
+    /// The marks under what floats over the window ([`Covering`]), by the
+    /// number each was built with.
+    pub(crate) covered: std::collections::HashSet<usize>,
+    /// The fields under it, by their place among the focusable widgets.
+    pub(crate) covered_fields: std::collections::HashSet<usize>,
+    /// Where each thing floating over the window is.
+    pub(crate) covers: Vec<Rectangle>,
     layers: Vec<Layer>,
     /// The names of the fields being read ([`FieldNamed`]).
     names: Vec<String>,
@@ -179,12 +208,14 @@ pub(crate) struct Census {
 
 impl Census {
     fn push(&mut self, kind: StopKind, layer: Layer, bounds: Rectangle) -> &mut Stop {
+        let seen = self.in_window(bounds);
         self.stops.push(Stop {
             kind,
             layer,
             chrome: self.chrome > 0,
             bounds,
             scroll: self.stack.last().copied(),
+            seen,
             press: None,
             name: None,
             id: None,
@@ -196,6 +227,17 @@ impl Census {
     /// scope round it says, else `fallback`.
     fn layer(&self, fallback: Layer) -> Layer {
         self.layers.last().copied().unwrap_or(fallback)
+    }
+
+    /// `bounds`, of what is being read, as it is in the window: moved by
+    /// every scrollable it is in, and cut to what each shows of it. `None`
+    /// scrolled out of sight.
+    fn in_window(&self, bounds: Rectangle) -> Option<Rectangle> {
+        let mut at = bounds;
+        for scroll in self.stack.iter().rev() {
+            at = (at - scroll.translation).intersection(&scroll.bounds)?;
+        }
+        Some(at)
     }
 }
 
@@ -249,6 +291,8 @@ impl Operation for Census {
             // window was laid out was built knowing none.
             let layer = self.layer(seen.layer);
             self.marks.push(layer);
+            self.ids.push(seen.id);
+            self.spots.push(self.in_window(bounds));
             // The tree's rows are walked by its own keys: the tree is one
             // stop, its field's.
             if self.tree == 0 {
@@ -262,6 +306,35 @@ impl Operation for Census {
                     (Some(field), _) => Some(field),
                     (None, name) => name.clone(),
                 };
+            }
+            return;
+        }
+        if let Some(spots) = state.downcast_ref::<Spots>() {
+            // Counted with the marks, for codes long enough for all.
+            let layer = self.layer(spots.layer);
+            for _ in 0..spots.count {
+                self.marks.push(layer);
+                self.ids.push(usize::MAX);
+                self.spots.push(None);
+            }
+            return;
+        }
+        if state.downcast_ref::<Covering>().is_some() {
+            self.covers.push(bounds);
+            // Under it: whose middle it lies over.
+            let under =
+                |seen: &Option<Rectangle>| seen.is_some_and(|s| bounds.contains(s.center()));
+            for (id, spot) in self.ids.iter().zip(&self.spots) {
+                if under(spot) {
+                    self.covered.insert(*id);
+                }
+            }
+            for stop in &self.stops {
+                if let StopKind::Field { index, .. } = stop.kind
+                    && under(&stop.seen)
+                {
+                    self.covered_fields.insert(index);
+                }
             }
             return;
         }
@@ -531,6 +604,7 @@ mod tests {
             chrome,
             bounds: Rectangle::default(),
             scroll: None,
+            seen: None,
             press: None,
             name: None,
             id: None,

@@ -63,7 +63,7 @@ const TRACE: &str = r#"{"returns": "Point { x: 0.0 }", "output": [],
    "note": "builds the point", "vars": {"x": "0.0"}}
  ]}"#;
 
-/// The menu's Fake Run… opens the sheet on the innermost function there,
+/// The menu's Fake Run opens the sheet on the innermost function there,
 /// else the type: a function with no parameters asks only for context; a
 /// struct for how it is made and what is called on it.
 #[test]

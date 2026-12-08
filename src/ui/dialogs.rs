@@ -1,4 +1,4 @@
-//! Input modals (breakpoint/bookmark/note), why panel, and the finder.
+//! Input modals (breakpoint/note), why panel, and the finder.
 
 use super::*;
 // Explicit macro imports shadow the glob from `super`, disambiguating
@@ -18,13 +18,13 @@ const FINDER_ROW_INNER_W: f32 = super::chrome::FINDER_W - 2.0 - 2.0 * 6.0 - 2.0 
 /// A file row's icon, and the gap between its parts.
 const FILE_ICON_W: f32 = 15.0;
 const FILE_ROW_GAP: f32 = 11.0;
-/// A symbol row's kind column, and the gap between its parts.
-const SYMBOL_KIND_W: f32 = 40.0;
-const SYMBOL_ROW_GAP: f32 = 10.0;
+/// The gap between a symbol's name and its kind after it.
+const SYMBOL_TAG_GAP: f32 = 6.0;
 /// Height of a heading over a group of the command bar's suggestions.
 pub(crate) const FINDER_HEAD_H: f32 = 29.0;
-/// Size of a command bar row's detail (a symbol's file and line).
-const BAR_DETAIL_SIZE: f32 = 12.0;
+/// Size of a command bar row's detail (a symbol's file and line): the
+/// file picker's folder beside a name.
+const BAR_DETAIL_SIZE: f32 = ts::SMALL;
 /// Height of the finder's query row, over its results.
 const FINDER_INPUT_H: f32 = 52.0;
 /// The command bar's corners, as the design rounds them.
@@ -40,7 +40,7 @@ pub(crate) fn bp_condition_modal<'a>(
     prompt_modal(Prompt {
         question: None,
         title: tr!(
-            "Break at {location} when…",
+            "Break at {location} When…",
             location = format!("{}:{}", rel_of(app, path), line)
         ),
         placeholder: tr!("e.g. i == 3"),
@@ -51,7 +51,7 @@ pub(crate) fn bp_condition_modal<'a>(
         // With no condition, what it does: "Set" silently made a plain
         // breakpoint of an empty condition.
         submit_label: if draft.trim().is_empty() {
-            tr!("Set without condition")
+            tr!("Set Without Condition")
         } else {
             tr!("Set")
         },
@@ -66,38 +66,60 @@ pub(crate) fn bp_condition_modal<'a>(
             .is_some_and(|m| m.contains_key(line))
             .then(|| {
                 (
-                    tr!("Remove breakpoint"),
+                    tr!("Remove Breakpoint"),
                     Message::Debug(DebugMsg::BpConditionRemove),
                 )
             }),
     })
 }
 
-/// Modal to attach an optional plain-text note to a bookmark.
-pub(crate) fn bookmark_note_modal(edit: &(String, usize, String)) -> Element<'_, Message> {
+/// The dialog a note on a line is written in. One there already can be
+/// taken away from it, as a breakpoint from its own.
+pub(crate) fn line_note_modal<'a>(
+    app: &'a App,
+    edit: &'a (String, usize, String),
+) -> Element<'a, Message> {
     let (rel, line, draft) = edit;
+    let kept = app
+        .proj
+        .bookmarks
+        .iter()
+        .any(|b| b.rel == *rel && b.line == *line);
     prompt_modal(Prompt {
         question: None,
         title: tr!("Note for {location}", location = format!("{rel}:{line}")),
-        placeholder: tr!("a short note to your future self…"),
+        placeholder: tr!("A short note to your future self"),
         value: draft,
         input_id: note_input_id(),
-        on_input: |v| Message::Reading(ReadingMsg::BookmarkNoteInput(v)),
-        submit: Message::Reading(ReadingMsg::BookmarkNoteSave),
+        on_input: |v| Message::Reading(ReadingMsg::LineNoteInput(v)),
+        submit: Message::Reading(ReadingMsg::LineNoteSave),
         submit_label: tr!("Save"),
-        cancel: Message::Reading(ReadingMsg::BookmarkNoteCancel),
+        cancel: Message::Reading(ReadingMsg::LineNoteCancel),
         needs_value: false,
-        remove: None,
+        remove: kept.then(|| {
+            (
+                tr!("Remove"),
+                Message::Reading(ReadingMsg::LineNoteRemove {
+                    rel: rel.clone(),
+                    line: *line,
+                }),
+            )
+        }),
     })
 }
 
-/// Modal to attach an optional plain-text reading note to a symbol.
-pub(crate) fn reading_note_modal(edit: &(String, String, String)) -> Element<'_, Message> {
+/// The dialog a note on a symbol is written in.
+pub(crate) fn reading_note_modal<'a>(
+    app: &'a App,
+    edit: &'a (String, String, String),
+) -> Element<'a, Message> {
     let (rel, symbol, draft) = edit;
+    let kept =
+        crate::notes::find(&app.proj.notes, rel, symbol).is_some_and(|n| !n.text.trim().is_empty());
     prompt_modal(Prompt {
         question: None,
         title: tr!("Note on {symbol} in {file}", symbol = symbol, file = rel),
-        placeholder: tr!("what you worked out about this symbol…"),
+        placeholder: tr!("What you worked out about this symbol"),
         value: draft,
         input_id: note_input_id(),
         on_input: |v| Message::Reading(ReadingMsg::NoteEditInput(v)),
@@ -105,7 +127,15 @@ pub(crate) fn reading_note_modal(edit: &(String, String, String)) -> Element<'_,
         submit_label: tr!("Save"),
         cancel: Message::Reading(ReadingMsg::NoteEditCancel),
         needs_value: false,
-        remove: None,
+        remove: kept.then(|| {
+            (
+                tr!("Remove"),
+                Message::Reading(ReadingMsg::NoteRemove {
+                    rel: rel.clone(),
+                    symbol: symbol.clone(),
+                }),
+            )
+        }),
     })
 }
 
@@ -131,8 +161,8 @@ pub(crate) fn why_placement(app: &App, anchor: Option<f32>) -> Placement {
 const WHY_ROOM: f32 = 220.0;
 
 /// The "Why is this here?" popup: the git-grounded explanation of why a line or
-/// selection exists, with the commit(s) it cites. Async — "Thinking…" until the
-/// answer lands.
+/// selection exists, with the commit(s) it cites. Async — the mark of work
+/// under way until the answer lands.
 pub(crate) fn why_modal<'a>(app: &'a App, bw: &'a crate::BlameWhy) -> Element<'a, Message> {
     let mut col = Column::new()
         .spacing(8)
@@ -154,11 +184,9 @@ pub(crate) fn why_modal<'a>(app: &'a App, bw: &'a crate::BlameWhy) -> Element<'a
         );
     }
     col = col.push(hairline());
+    // Waiting: the mark, on a line as tall as the answer's own.
     let body: Element<'_, Message> = if bw.loading {
-        text(tr!("Thinking…"))
-            .size(ts::BODY)
-            .color(theme::dim())
-            .into()
+        super::meter::working_line((theme::PROSE_SIZE * 1.3).ceil())
     } else {
         Column::with_children(render_prepared(app, &bw.prepared))
             .spacing(8)
@@ -167,10 +195,14 @@ pub(crate) fn why_modal<'a>(app: &'a App, bw: &'a crate::BlameWhy) -> Element<'a
     };
     col = col
         .push(
-            scrollable(container(body).width(Fill))
-                .direction(thin_scroll())
-                .style(theme::overlay_scrollbar)
-                .height(Length::Shrink),
+            scrollable(
+                container(body)
+                    .width(Fill)
+                    .padding(iced::padding::right(super::chrome::BAR_GUTTER)),
+            )
+            .direction(thin_scroll())
+            .style(theme::overlay_scrollbar)
+            .height(Length::Shrink),
         )
         .push(
             row![space().width(Fill)]
@@ -179,11 +211,11 @@ pub(crate) fn why_modal<'a>(app: &'a App, bw: &'a crate::BlameWhy) -> Element<'a
                 // there, as every such failure has.
                 .extend(bw.failed.then(|| {
                     Element::from(
-                        button(text(tr!("Try again")).size(ts::BODY))
+                        button(text(tr!("Try Again")).size(ts::BODY))
                             .style(theme::toolbar_button)
                             .padding([4, 12])
                             .on_press(super::heard::said(
-                                tr!("Try again"),
+                                tr!("Try Again"),
                                 Message::TimeTravel(TimeTravelMsg::BlameWhyAgain),
                             )),
                     )
@@ -216,13 +248,11 @@ pub(crate) fn why_modal<'a>(app: &'a App, bw: &'a crate::BlameWhy) -> Element<'a
 
 /// The popup of a language's answer about the code under the cursor (a
 /// macro's expansion, a Lean goal, a Haskell type), with a way to where it
-/// points. "Asking…" until the answer lands.
+/// points. The mark of work under way until the answer lands.
 pub(crate) fn insight_modal<'a>(app: &'a App, insight: &'a crate::Insight) -> Element<'a, Message> {
+    // Waiting: the mark, on a line as tall as the answer's own.
     let body: Element<'_, Message> = if insight.loading {
-        text(tr!("Asking…"))
-            .size(ts::BODY)
-            .color(theme::dim())
-            .into()
+        super::meter::working_line((theme::PROSE_SIZE * 1.3).ceil())
     } else {
         Column::with_children(render_prepared(app, &insight.prepared))
             .spacing(8)
@@ -232,11 +262,11 @@ pub(crate) fn insight_modal<'a>(app: &'a App, insight: &'a crate::Insight) -> El
     let mut buttons = row![space().width(Fill)].spacing(8);
     if insight.defined.is_some() {
         buttons = buttons.push(
-            button(text(tr!("Open definition")).size(ts::BODY))
+            button(text(tr!("Open Definition")).size(ts::BODY))
                 .style(theme::toolbar_button)
                 .padding([4, 12])
                 .on_press(super::heard::said(
-                    tr!("Open definition"),
+                    tr!("Open Definition"),
                     Message::Hover(HoverMsg::InsightOpenDefinition),
                 )),
         );
@@ -259,10 +289,14 @@ pub(crate) fn insight_modal<'a>(app: &'a App, insight: &'a crate::Insight) -> El
         )
         .push(hairline())
         .push(
-            scrollable(container(body).width(Fill))
-                .direction(thin_scroll())
-                .style(theme::overlay_scrollbar)
-                .height(Length::Shrink),
+            scrollable(
+                container(body)
+                    .width(Fill)
+                    .padding(iced::padding::right(super::chrome::BAR_GUTTER)),
+            )
+            .direction(thin_scroll())
+            .style(theme::overlay_scrollbar)
+            .height(Length::Shrink),
         )
         .push(buttons);
     let panel = container(col)
@@ -281,12 +315,12 @@ pub(crate) fn insight_modal<'a>(app: &'a App, insight: &'a crate::Insight) -> El
 
 pub(crate) fn finder_modal(app: &App) -> Element<'_, Message> {
     let placeholder = match app.proj.finder.mode {
-        _ if app.proj.finder.bar => tr!("Run a command or open a file"),
+        _ if app.proj.finder.bar => tr!("Run a Command or Open a File"),
         // A question typed here is offered to Ask: said, as the rest is.
         FinderMode::Files => {
             tr!("Open a file, ask a question, or type > for a command, :123 for a line")
         }
-        FinderMode::Symbols => tr!("Go to a symbol"),
+        FinderMode::Symbols => tr!("Go to a Symbol"),
     };
     let glyph = match app.proj.finder.mode {
         FinderMode::Symbols if !app.proj.finder.is_commands() => Glyph::Cube,
@@ -336,13 +370,14 @@ pub(crate) fn finder_modal(app: &App) -> Element<'_, Message> {
         // Past the end: where Enter goes, the last line, said as such.
         let last = app.active_viewer().map(|v| v.lines.len().max(1));
         let said = match last {
-            Some(last) if n > last => tr!("Go to line {n} (the last line)", n = last),
-            _ => tr!("Go to line {n}", n = n),
+            Some(last) if n > last => tr!("Go to Line {n} (The Last Line)", n = last),
+            _ => tr!("Go to Line {n}", n = n),
         };
+        // In the results' size, with the Enter the bar's rows show.
         rows.push(
             container(
-                text(format!("↵  {said}"))
-                    .size(ts::BASE)
+                text(format!("↩  {said}"))
+                    .size(ts::READING)
                     .color(theme::accent()),
             )
             .padding(8)
@@ -353,8 +388,8 @@ pub(crate) fn finder_modal(app: &App) -> Element<'_, Message> {
         // files (Enter took the first of them).
         rows.push(
             container(
-                text(tr!("Type a line number"))
-                    .size(ts::BODY)
+                text(tr!("Type a Line Number"))
+                    .size(ts::READING)
                     .color(theme::dim()),
             )
             .padding(8)
@@ -371,18 +406,23 @@ pub(crate) fn finder_modal(app: &App) -> Element<'_, Message> {
         }
     }
     if rows.is_empty() {
-        let hint = if app.proj.finder.is_commands() {
-            tr!("No matching command")
-        } else if app.proj.finder.mode == FinderMode::Symbols && app.proj.indexing {
-            tr!("Indexing symbols…")
+        // In the size of the results it stands for: the mark of work under
+        // way while the symbols are still being read, else what was not
+        // found, fainter.
+        let said: Element<'_, Message> = if !app.proj.finder.is_commands()
+            && app.proj.finder.mode == FinderMode::Symbols
+            && app.proj.indexing
+        {
+            super::meter::working_line((ts::READING * 1.3).ceil())
         } else {
-            tr!("No matches")
+            let hint = if app.proj.finder.is_commands() {
+                tr!("No Matching Command")
+            } else {
+                tr!("No Matches")
+            };
+            text(hint).size(ts::READING).color(theme::dim()).into()
         };
-        rows.push(
-            container(text(hint).size(ts::BODY).color(theme::dim()))
-                .padding(8)
-                .into(),
-        );
+        rows.push(container(said).padding(8).into());
     }
 
     // Symbols come from the project index: when its caps left files out, the
@@ -500,39 +540,54 @@ fn bar_row<'a>(
 ) -> Element<'a, Message> {
     // Each line on the design's baseline in the row.
     let row_h = FINDER_ROW_H - FINDER_ROW_GAP;
-    let detail: Element<'a, Message> = match detail {
-        Some(detail) => ts::set_in(
+    let detail = detail.map(|detail| {
+        ts::set_in(
             text(detail).color(theme::dim()).wrapping(Wrapping::None),
             row_h,
             ts::INTER,
             BAR_DETAIL_SIZE,
-        ),
-        None => slot(),
-    };
-    let keys: Element<'a, Message> = match keys {
-        Some(keys) => super::toolbar::row_keycap(keys),
-        None => slot(),
-    };
+        )
+    });
     let label = title.clone();
+    let title = ts::set_in(
+        text(title).wrapping(Wrapping::None),
+        row_h,
+        ts::INTER,
+        ts::READING,
+    );
     finder_row(
-        row![
-            icon,
-            container(ts::set_in(
-                text(title).wrapping(Wrapping::None),
-                row_h,
-                ts::INTER,
-                ts::READING,
-            ))
-            .width(Fill),
-            detail,
-            keys,
-        ]
-        .spacing(11)
-        .align_y(iced::Center),
+        bar_line(icon, title, None, detail, keys),
         selected,
         label,
         pick,
     )
+}
+
+/// A command bar row's parts in their places: its `icon` in the gutter a
+/// file's icon takes, its `title` (and a `tag` after it, a symbol's kind),
+/// and at the row's end its `detail` and its `keys`. What it has none of
+/// takes no room: an empty place for keys kept its gap, and the places of
+/// rows with keys and rows without ended 11 apart.
+fn bar_line<'a>(
+    icon: Element<'a, Message>,
+    title: Element<'a, Message>,
+    tag: Option<Element<'a, Message>>,
+    detail: Option<Element<'a, Message>>,
+    keys: Option<String>,
+) -> Element<'a, Message> {
+    let title = Row::new()
+        .push(title)
+        .push(tag)
+        .spacing(SYMBOL_TAG_GAP)
+        .align_y(iced::Center);
+    Row::new()
+        .push(container(icon).width(FILE_ICON_W))
+        .push(container(title).width(Fill))
+        .push(detail)
+        .push(keys.map(super::toolbar::row_keycap))
+        .spacing(FILE_ROW_GAP)
+        .align_y(iced::Center)
+        .into()
 }
 
 /// The command bar with nothing typed: its suggestions, under headings.
@@ -791,15 +846,23 @@ pub(crate) fn finder_symbol_rows<'a>(app: &'a App, rows: &mut Vec<Element<'a, Me
     }
 }
 
-/// A symbol in the finder: its kind, its name, where it is.
+/// A symbol in the finder and the command bar: laid out as a file's row
+/// is — the symbols' braces where a file's icon is, its name where a
+/// file's is, its kind after it, and where it is at the row's end. Its
+/// kind's column of its own set its name 24 past the files' names, and its
+/// place ran on after the name where a file's folder and the command
+/// bar's own symbols' places end at the row's end.
 fn symbol_row<'a>(entry: &'a crate::index::SymbolEntry, selected: bool) -> Element<'a, Message> {
-    // Where it is, in what the row has left beside its kind and name, cut
-    // at the start.
+    // Where it is, in what the row has left beside its icon, name and
+    // kind, cut at the start.
     let name = entry.shown_name();
+    let kind = short_kind(&entry.kind);
     let place_room = FINDER_ROW_INNER_W
-        - SYMBOL_KIND_W
-        - 2.0 * SYMBOL_ROW_GAP
-        - super::steady::width_of(&name, ts::READING, crate::fonts::UI);
+        - FILE_ICON_W
+        - 2.0 * FILE_ROW_GAP
+        - super::steady::width_of(&name, ts::READING, crate::fonts::UI)
+        - SYMBOL_TAG_GAP
+        - super::steady::width_of(kind, ts::CAPTION, crate::fonts::UI);
     let place = super::steady::elide_start(
         &format!("{}:{}", entry.rel, entry.line),
         ts::SMALL,
@@ -807,19 +870,28 @@ fn symbol_row<'a>(entry: &'a crate::index::SymbolEntry, selected: bool) -> Eleme
         place_room,
     );
     finder_row(
-        row![
-            text(short_kind(&entry.kind))
-                .size(ts::CAPTION)
-                .color(theme::kind_color(&entry.kind))
-                .width(SYMBOL_KIND_W),
-            text(crate::highlight::in_order(&name).into_owned()).size(ts::READING),
-            text(crate::highlight::in_order(&place).into_owned())
-                .size(ts::SMALL)
-                .color(theme::dim())
-                .wrapping(Wrapping::None),
-        ]
-        .spacing(SYMBOL_ROW_GAP)
-        .align_y(iced::Center),
+        bar_line(
+            glyph::icon(Glyph::Braces, theme::dim(), FILE_ICON_W),
+            text(crate::highlight::in_order(&name).into_owned())
+                .size(ts::READING)
+                .wrapping(Wrapping::None)
+                .into(),
+            Some(
+                text(kind)
+                    .size(ts::CAPTION)
+                    .color(theme::kind_color(&entry.kind))
+                    .wrapping(Wrapping::None)
+                    .into(),
+            ),
+            Some(
+                text(crate::highlight::in_order(&place).into_owned())
+                    .size(ts::SMALL)
+                    .color(theme::dim())
+                    .wrapping(Wrapping::None)
+                    .into(),
+            ),
+            None,
+        ),
         selected,
         entry.name.clone(),
         Message::Nav(NavMsg::FinderPick {

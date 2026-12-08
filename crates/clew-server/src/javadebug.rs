@@ -1739,6 +1739,10 @@ async fn event_loop(
             continue;
         };
         let mut resume = false;
+        // The stop a packet's events come to — its thread, and whether a
+        // breakpoint is among them: a step ending on a line with a
+        // breakpoint comes as both, one stop that was told as two.
+        let mut stopped: Option<(u64, bool)> = None;
         for event in parsed {
             match event {
                 Event::Started => {
@@ -1771,27 +1775,34 @@ async fn event_loop(
                     resume = true;
                 }
                 Event::Stopped { thread, step } => {
-                    let mut state = state.lock().await;
-                    if step && let Some(request) = state.step.take() {
-                        let _ = vm.clear(1, request).await;
-                    }
-                    state.frames.clear();
-                    state.refs.clear();
-                    drop(state);
-                    out.event(
-                        "stopped",
-                        json!({
-                            "reason": if step { "step" } else { "breakpoint" },
-                            "threadId": thread,
-                            "allThreadsStopped": true,
-                        }),
-                    )
-                    .await;
+                    let at_breakpoint = stopped.is_some_and(|(_, at)| at) || !step;
+                    stopped = Some((thread, at_breakpoint));
                 }
                 Event::Died => {}
             }
         }
-        if resume {
+        if let Some((thread, at_breakpoint)) = stopped {
+            let mut state = state.lock().await;
+            // The step asked for is over wherever the program stopped: left
+            // set at a breakpoint met on its way, a Step Out ended the
+            // Continue after it — "Paused: step", at the line its method
+            // returned to.
+            if let Some(request) = state.step.take() {
+                let _ = vm.clear(1, request).await;
+            }
+            state.frames.clear();
+            state.refs.clear();
+            drop(state);
+            out.event(
+                "stopped",
+                json!({
+                    "reason": if at_breakpoint { "breakpoint" } else { "step" },
+                    "threadId": thread,
+                    "allThreadsStopped": true,
+                }),
+            )
+            .await;
+        } else if resume {
             let _ = vm.resume().await;
         }
     }
@@ -3879,6 +3890,85 @@ mod tests {
             client.gather(Duration::from_millis(500)).await;
         }
         assert!(client.output().contains("spin done"), "{}", client.output());
+        client.request("disconnect", json!({})).await;
+        assert_eq!(running.await.unwrap(), Ok(()));
+    }
+
+    /// A step cut short by a breakpoint is over: a Step Out that met the
+    /// loop's breakpoint again stayed set, and ended the Continue after it
+    /// as a step, back in `main`. And a step that ends on a breakpoint's
+    /// line is one stop, not two. Needs a JDK (`java`, `javac`).
+    #[tokio::test]
+    #[ignore = "needs a JDK; run explicitly"]
+    async fn a_step_cut_short_by_a_breakpoint_is_over() {
+        let dir = clew_core::testutil::TempDir::new("java-step-project");
+        let program = dir.join("Loop.java");
+        std::fs::write(
+            &program,
+            "public class Loop {\n    static int total(int[] items) {\n        int sum = 0;\n        for (int i : items) {\n            sum += i;\n        }\n        return sum;\n    }\n\n    public static void main(String[] args) {\n        int t = total(new int[] {2, 3, 4});\n        System.out.println(\"total \" + t);\n    }\n}\n",
+        )
+        .unwrap();
+        let tool = |name| clew_core::lsp::store::find_on_path_unresolved(name).expect(name);
+        let (mut client, input, output) = Client::pipes();
+        let running = tokio::spawn(serve(tool("java"), tool("javac"), input, output));
+        client
+            .request("initialize", json!({ "adapterID": "clew" }))
+            .await;
+        let launch = client
+            .send(
+                "launch",
+                json!({ "program": program.to_string_lossy(), "cwd": dir.to_string_lossy() }),
+            )
+            .await;
+        assert_eq!(client.answer(launch).await["success"], true);
+        client.event("initialized").await;
+        client
+            .request(
+                "setBreakpoints",
+                json!({ "source": { "path": program.to_string_lossy() }, "breakpoints": [{ "line": 5 }] }),
+            )
+            .await;
+        client.request("configurationDone", json!({})).await;
+        let stopped = client.event("stopped").await;
+        assert_eq!(stopped["body"]["reason"], "breakpoint");
+        let thread = stopped["body"]["threadId"].clone();
+        let line = |stack: &Value| stack["stackFrames"][0]["line"].clone();
+
+        // Stepped out of, the loop's breakpoint is met first.
+        client
+            .request("stepOut", json!({ "threadId": thread }))
+            .await;
+        assert_eq!(
+            client.event("stopped").await["body"]["reason"],
+            "breakpoint"
+        );
+        // Stepped over, round the loop to the breakpoint's line again: the
+        // step and the breakpoint, told as one stop.
+        client.request("next", json!({ "threadId": thread })).await;
+        client.event("stopped").await;
+        client.request("next", json!({ "threadId": thread })).await;
+        assert_eq!(
+            client.event("stopped").await["body"]["reason"],
+            "breakpoint"
+        );
+        let stack = client
+            .request("stackTrace", json!({ "threadId": thread }))
+            .await;
+        assert_eq!(line(&stack), 5);
+        // Run on: to its end, no step left to stop it and no second stop
+        // waiting to be read.
+        client
+            .request(
+                "setBreakpoints",
+                json!({ "source": { "path": program.to_string_lossy() }, "breakpoints": [] }),
+            )
+            .await;
+        client
+            .request("continue", json!({ "threadId": thread }))
+            .await;
+        let then = client.event_any(&["stopped", "exited"]).await;
+        assert_eq!(then["event"], "exited", "{then}");
+        assert_eq!(then["body"]["exitCode"], 0);
         client.request("disconnect", json!({})).await;
         assert_eq!(running.await.unwrap(), Ok(()));
     }

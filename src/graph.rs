@@ -1,6 +1,7 @@
 //! graph modules (grouped for navigation; paths preserved via crate-root re-exports).
 
 pub mod architecture;
+pub mod archlevel;
 pub mod callgraph;
 pub mod graphlayout;
 pub mod imports;

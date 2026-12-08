@@ -17,6 +17,8 @@ use clew_plugin::runtime::{Block, Level, Location, View};
 use crate::app::plugins::{Confirm, Installed, PendingInstall, PluginMsg, PluginPage, Prompt};
 use clew_plugin::store::Origin;
 
+use super::docs_stats::{on_page_edge, page_frame, page_rows, page_scroll};
+
 /// The prompt's field, focused as it opens.
 pub(crate) fn plugin_prompt_id() -> iced::widget::Id {
     iced::widget::Id::new("plugin-prompt")
@@ -106,8 +108,12 @@ fn page_row<'a>(
     if let Some(detail) = detail {
         words = words.push(text(detail).size(ts::SMALL).color(theme::dim()));
     }
-    let mut line = row![space().width(indent), words.width(Fill)]
+    // Its indent as the line's own margin: a part of the line, it took the
+    // line's gap after it once it had a width — a first level 28 in, the
+    // rest 18 each.
+    let mut line = row![words.width(Fill)]
         .spacing(10)
+        .padding(iced::padding::left(indent))
         .align_y(iced::Center);
     if let Some(at) = at {
         line = line.push(
@@ -125,14 +131,16 @@ fn page_row<'a>(
                     .color(theme::fg_muted())
                     .wrapping(Wrapping::None),
             )
-            .padding([1, 6])
+            .padding(theme::chip_pad(6.0))
             .style(theme::chip),
         );
     }
+    // Its band out in the page's margin, its words on the page's edge, as
+    // every page's rows are (`docs_stats::PAGE_ROW_INSET`).
     let body = button(line)
         .style(theme::list_row(false))
         .width(Fill)
-        .padding([5, 8]);
+        .padding([5.0, super::docs_stats::PAGE_ROW_INSET]);
     match at {
         Some(_) => body
             .on_press(super::heard::row(move || title.clone(), open))
@@ -156,7 +164,7 @@ pub(crate) fn plugin_page<'a>(
     let again = page.again.clone().map(|again| {
         super::toolbar::busy_action(
             crate::glyph::Glyph::Refresh,
-            tr!("Run again"),
+            tr!("Run Again"),
             (!running).then_some(Message::Plugin(PluginMsg::RunAgain(again))),
             its_own,
         )
@@ -179,28 +187,39 @@ pub(crate) fn plugin_page<'a>(
     .align_y(iced::Center);
 
     let mut blocks: Vec<Element<'_, Message>> = Vec::new();
+    // A heading waiting for the block it heads, to be set with it: as the
+    // Overview's sections are, nearer what it heads than what is above it
+    // (a block like any other, it stood as far from both).
+    let mut heading: Option<Element<'_, Message>> = None;
     for (b, block) in page.view.blocks.iter().enumerate() {
         let open = |row: usize| Message::Plugin(PluginMsg::Open { block: b, row });
+        // What is not a row stands on the page's left edge, where the
+        // rows' words are; the rows' bands hang into its margin.
         let shown: Element<'_, Message> = match block {
-            Block::Heading(words) => text(words.clone())
-                .size(ts::EMPHASIS)
-                .color(theme::fg())
-                .into(),
+            Block::Heading(words) => {
+                // Two headings in a row: the first heads nothing.
+                blocks.extend(heading.take());
+                heading = Some(on_page_edge(super::archview::page_section(words)));
+                continue;
+            }
             Block::Text(_) => match page.markdown.get(&b) {
-                Some(items) => iced::widget::markdown::view(items, theme::markdown_settings())
-                    .map(|url| Message::Plugin(PluginMsg::Link(url.to_string()))),
+                Some(items) => on_page_edge(
+                    iced::widget::markdown::view(items, theme::markdown_settings())
+                        .map(|url| Message::Plugin(PluginMsg::Link(url.to_string()))),
+                ),
                 None => space().height(0).into(),
             },
-            Block::Notice(notice) => container(
-                text(notice.text.clone())
-                    .size(ts::BASE)
-                    .color(level_color(notice.level)),
-            )
-            .padding([8, 12])
-            .width(Fill)
-            .style(theme::chip)
-            .into(),
-            Block::Items(items) => {
+            Block::Notice(notice) => on_page_edge(
+                container(
+                    text(notice.text.clone())
+                        .size(ts::BASE)
+                        .color(level_color(notice.level)),
+                )
+                .padding([8, 12])
+                .width(Fill)
+                .style(theme::chip),
+            ),
+            Block::Items(items) => page_rows(
                 Column::with_children(items.iter().enumerate().map(|(i, item)| {
                     page_row(
                         item.title.clone(),
@@ -212,22 +231,22 @@ pub(crate) fn plugin_page<'a>(
                         open(i),
                     )
                 }))
-                .spacing(1)
-                .into()
-            }
-            Block::Tree(rows) => Column::with_children(rows.iter().enumerate().map(|(i, r)| {
-                page_row(
-                    r.title.clone(),
-                    r.detail.clone(),
-                    r.tag.clone(),
-                    r.at.as_ref(),
-                    theme::fg(),
-                    r.depth as f32 * 18.0,
-                    open(i),
-                )
-            }))
-            .spacing(1)
-            .into(),
+                .spacing(1),
+            ),
+            Block::Tree(rows) => page_rows(
+                Column::with_children(rows.iter().enumerate().map(|(i, r)| {
+                    page_row(
+                        r.title.clone(),
+                        r.detail.clone(),
+                        r.tag.clone(),
+                        r.at.as_ref(),
+                        theme::fg(),
+                        r.depth as f32 * 18.0,
+                        open(i),
+                    )
+                }))
+                .spacing(1),
+            ),
             Block::Table(table) => {
                 let head = Row::with_children(table.columns.iter().map(|c| {
                     text(c.clone())
@@ -237,7 +256,7 @@ pub(crate) fn plugin_page<'a>(
                         .into()
                 }))
                 .spacing(12)
-                .padding([0, 8]);
+                .padding([0.0, super::docs_stats::PAGE_ROW_INSET]);
                 let rows = table
                     .rows
                     .iter()
@@ -254,7 +273,7 @@ pub(crate) fn plugin_page<'a>(
                         let body = button(cells)
                             .style(theme::list_row(false))
                             .width(Fill)
-                            .padding([5, 8]);
+                            .padding([5.0, super::docs_stats::PAGE_ROW_INSET]);
                         match &r.at {
                             Some(_) => {
                                 let name = r.cells.first().cloned().unwrap_or_default();
@@ -264,21 +283,22 @@ pub(crate) fn plugin_page<'a>(
                             None => body.into(),
                         }
                     });
-                column![head].extend(rows).spacing(1).into()
+                page_rows(column![head].extend(rows).spacing(1))
             }
-            Block::Facts(facts) => Column::with_children(facts.iter().map(|f| {
-                row![
-                    text(f.name.clone())
-                        .size(ts::BASE)
-                        .color(theme::dim())
-                        .width(Length::Fixed(220.0)),
-                    text(f.value.clone()).size(ts::BASE).color(theme::fg()),
-                ]
-                .spacing(12)
-                .into()
-            }))
-            .spacing(4)
-            .into(),
+            Block::Facts(facts) => on_page_edge(
+                Column::with_children(facts.iter().map(|f| {
+                    row![
+                        text(f.name.clone())
+                            .size(ts::BASE)
+                            .color(theme::dim())
+                            .width(Length::Fixed(220.0)),
+                        text(f.value.clone()).size(ts::BASE).color(theme::fg()),
+                    ]
+                    .spacing(12)
+                    .into()
+                }))
+                .spacing(4),
+            ),
             Block::Code(code) => {
                 let lines = page
                     .code
@@ -293,40 +313,35 @@ pub(crate) fn plugin_page<'a>(
                     Some(at) => column![
                         button(text(place_words(at)).size(ts::SMALL).color(theme::accent()))
                             .style(theme::toolbar_button)
-                            .padding([2, 6])
+                            .padding([2.0, super::docs_stats::PAGE_ROW_INSET])
                             .on_press(super::heard::said(&place_words(at), open(0))),
-                        framed
+                        on_page_edge(framed)
                     ]
                     .spacing(4)
                     .into(),
-                    None => framed.into(),
+                    None => on_page_edge(framed),
                 }
             }
         };
-        blocks.push(shown);
+        blocks.push(match heading.take() {
+            Some(heading) => column![heading, shown].spacing(10).into(),
+            None => shown,
+        });
     }
-    if page.view.blocks.is_empty() {
-        blocks.push(
-            text(tr!("The plugin had nothing to show."))
-                .size(ts::BASE)
-                .color(theme::dim())
-                .into(),
-        );
-    }
-    container(
-        column![
-            header,
-            scrollable(Column::with_children(blocks).spacing(14).width(Fill))
-                .direction(thin_scroll())
-                .style(theme::overlay_scrollbar)
-                .height(Fill),
-        ]
-        .spacing(14),
-    )
-    .width(Fill)
-    .height(Fill)
-    .padding([20, 28])
-    .into()
+    blocks.extend(heading);
+    // Nothing on it: said as every page's emptiness is, under its header.
+    let body: Element<'_, Message> = if page.view.blocks.is_empty() {
+        on_page_edge(super::sidebar::empty_state(
+            crate::glyph::Glyph::Plug,
+            tr!("The Plugin Had Nothing to Show"),
+            "",
+            None,
+        ))
+    } else {
+        page_scroll(Column::with_children(blocks).spacing(14).width(Fill)).into()
+    };
+    // Its rows' bands out in the page's margins, as every page's rows are.
+    page_frame(column![on_page_edge(header), body].spacing(14))
 }
 
 /// Where a plugin waiting to be installed came from, as the card says it.
@@ -455,7 +470,7 @@ pub(crate) fn plugin_install_modal(
                         .size(ts::CAPTION)
                         .color(theme::warning()),
                 )
-                .padding([1, 6])
+                .padding(theme::chip_pad(6.0))
                 .style(theme::chip),
             );
         }
@@ -475,11 +490,11 @@ pub(crate) fn plugin_install_modal(
     let section = |heading: String| text(heading).size(ts::SMALL).color(theme::dim());
     // An update's answers say so, as its title does.
     let (decline, accept) = match pending.previous {
-        Some(_) if again => (tr!("Don't install"), tr!("Install again")),
-        Some(_) if older || renamed.is_some() => (tr!("Don't replace"), tr!("Replace")),
-        Some(_) => (tr!("Don't update"), tr!("Update")),
-        None if pending.unreadable.is_some() => (tr!("Don't replace"), tr!("Replace")),
-        None => (tr!("Don't install"), tr!("Install")),
+        Some(_) if again => (tr!("Don't Install"), tr!("Install Again")),
+        Some(_) if older || renamed.is_some() => (tr!("Don't Replace"), tr!("Replace")),
+        Some(_) => (tr!("Don't Update"), tr!("Update")),
+        None if pending.unreadable.is_some() => (tr!("Don't Replace"), tr!("Replace")),
+        None => (tr!("Don't Install"), tr!("Install")),
     };
     let panel = container(
         column![
@@ -503,7 +518,7 @@ pub(crate) fn plugin_install_modal(
                 }),
         )
         .push(
-            column![section(tr!("What it adds").to_string())]
+            column![section(tr!("What It Adds").to_string())]
                 .extend(adds.into_iter().map(|a| {
                     text(format!("• {a}"))
                         .size(ts::BASE)
@@ -513,7 +528,7 @@ pub(crate) fn plugin_install_modal(
                 .spacing(4),
         )
         .push(
-            column![section(tr!("What it may do").to_string())]
+            column![section(tr!("What It May Do").to_string())]
                 .extend(can)
                 .spacing(4),
         )
@@ -815,8 +830,8 @@ fn installed_row<'a>(app: &'a App, plugin: &'a Installed) -> Element<'a, Message
             .align_y(iced::Center);
         if log.len() > LOG_LINES {
             let toggle = match open {
-                true => tr!("Show less"),
-                false => tr!("Show all"),
+                true => tr!("Show Less"),
+                false => tr!("Show All"),
             };
             actions = actions.push(form::action_to(
                 toggle,
@@ -827,13 +842,13 @@ fn installed_row<'a>(app: &'a App, plugin: &'a Installed) -> Element<'a, Message
         // Its log to give whoever fixes it, whenever there is one: a plugin
         // that ran and answered wrongly had no way to pass it on.
         actions = actions.push(form::action_to(
-            tr!("Copy log"),
+            tr!("Copy Log"),
             &name,
             Some(Message::Plugin(PluginMsg::CopyLog(id.clone()))),
         ));
         if failing && plugin.has_source {
             actions = actions.push(form::action_to(
-                tr!("Ask to fix it"),
+                tr!("Ask to Fix It"),
                 &name,
                 Some(Message::Plugin(PluginMsg::AskToFix(id.clone()))),
             ));
@@ -883,12 +898,10 @@ fn building_group(app: &App) -> Element<'_, Message> {
     let none = || -> Element<'_, Message> { space().width(0).into() };
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
     match &app.plugins.building {
+        // Being looked for: the app's busy mark, once the look has lasted —
+        // "Checking…" came and went under the name each time the page opened.
         Building::Unknown | Building::Checking => {
-            rows.push(form::item(
-                tr!("Rust"),
-                Some(tr!("Checking…").into()),
-                none(),
-            ));
+            rows.push(form::item(tr!("Rust"), None, super::late::working("rust")));
         }
         Building::Removing => {
             rows.push(form::item(
@@ -901,7 +914,7 @@ fn building_group(app: &App) -> Element<'_, Message> {
         Building::Elsewhere => {
             rows.push(form::item(
                 tr!("Rust"),
-                Some(tr!("Another Clew window is setting up Rust or removing it. This updates when it is done.").into()),
+                Some(tr!("Another Clew window is setting up or removing Rust.").into()),
                 none(),
             ));
         }
@@ -925,37 +938,34 @@ fn building_group(app: &App) -> Element<'_, Message> {
                 missing.rustup && matches!(missing.why, clew_plugin::toolchain::Why::NoDefault(_));
             let (action, about) = match &missing.setup {
                 Some(Setup::AddTarget { .. }) => (
-                    Some(tr!("Add the WebAssembly target")),
-                    tr!(
-                        "Runs “rustup target add wasm32-wasip2”, which adds about 100 MB to your Rust."
-                    ),
+                    Some(tr!("Add the WebAssembly Target")),
+                    tr!("Runs “rustup target add wasm32-wasip2” (about 100 MB)."),
                 ),
                 // Their own Rust, updated, is the lighter way: said first.
                 Some(Setup::Install) if too_old => (
                     Some(tr!("Install Rust for Clew")),
-                    tr!(
-                        "Run “rustup update”, then check again. Or install Rust into Clew's own folder (about 700 MB). Nothing else on this computer changes."
-                    ),
+                    tr!("Run “rustup update”, or install a separate Rust for Clew (about 700 MB)."),
                 ),
                 Some(Setup::Install) if no_default => (
                     Some(tr!("Install Rust for Clew")),
                     tr!(
-                        "Run “rustup default stable”, then check again. Or install Rust into Clew's own folder (about 700 MB). Nothing else on this computer changes."
+                        "Run “rustup default stable”, or install a separate Rust for Clew (about 700 MB)."
                     ),
                 ),
                 Some(Setup::Install) => (
                     Some(tr!("Install Rust for Clew")),
-                    tr!(
-                        "Installs Rust from rust-lang.org into Clew's own folder (about 700 MB). Nothing else on this computer changes."
-                    ),
+                    tr!("Downloads Rust from rust-lang.org into Clew's own folder (about 700 MB)."),
                 ),
                 None => (None, tr!("Install Rust from rustup.rs, then check again.")),
             };
             // Check again always: what Clew offers to do, the user may do
             // outside it (`rustup target add`, as the agent says), and
-            // only leaving the page and coming back looked again.
-            let check = form::action(
-                tr!("Check again"),
+            // only leaving the page and coming back looked again. Its icon,
+            // named by its tip, as every refresh beside what it refreshes
+            // is: while it looks, the row says "Checking…" in its place.
+            let check = super::toolbar::icon_action(
+                crate::glyph::Glyph::Refresh,
+                tr!("Check Again"),
                 Some(Message::Plugin(PluginMsg::CheckToolchain)),
             );
             let control: Element<'_, Message> = match action {
@@ -966,7 +976,7 @@ fn building_group(app: &App) -> Element<'_, Message> {
                 .spacing(8)
                 .align_y(iced::Center)
                 .into(),
-                None => check.into(),
+                None => check,
             };
             // Not having Rust (or a recent enough one) is no fault: those
             // who only install plugins never need it. Red is for a Rust
@@ -1033,27 +1043,25 @@ fn building_group(app: &App) -> Element<'_, Message> {
         )
     {
         let said = match &app.plugins.building {
-            Building::Ready { own: true, .. } => tr!(
-                "Removing it frees about 700 MB. Installed plugins keep working, but building new ones needs Rust again."
-            ),
-            Building::Ready { own: false, .. } => {
-                tr!("Not in use because your own Rust is ready. Removing it frees about 700 MB.")
+            Building::Ready { own: true, .. } => {
+                tr!("About 700 MB. Installed plugins run without it.")
             }
-            _ => tr!("It doesn't work. Removing it frees about 700 MB."),
+            Building::Ready { own: false, .. } => tr!("Not in use. About 700 MB."),
+            _ => tr!("It doesn't work. About 700 MB."),
         };
         rows.push(form::item(
-            tr!("Clew's own Rust"),
+            tr!("Clew's Own Rust"),
             Some(said.into()),
             form::action_to(
                 tr!("Remove"),
-                tr!("Clew's own Rust"),
+                tr!("Clew's Own Rust"),
                 Some(Message::Plugin(PluginMsg::AskRemoveOwnRust)),
             ),
         ));
     }
     form::group(
-        tr!("Building plugins"),
-        Some(tr!("Agents write plugins in Rust, and Clew builds them on this computer. Installed plugins run without Rust.").into()),
+        tr!("Building Plugins"),
+        Some(tr!("Building a plugin needs Rust. Installed plugins run without it.").into()),
         None,
         rows,
     )
@@ -1064,7 +1072,7 @@ pub(crate) fn plugins_settings(app: &App) -> Element<'_, Message> {
     // Installing changes the list: not while it cannot be read (the note
     // below says why), where it failed with the same reason again.
     let install = form::action(
-        tr!("Install from a file…"),
+        tr!("Install from a File…"),
         app.plugins
             .list_error
             .is_none()
@@ -1075,82 +1083,67 @@ pub(crate) fn plugins_settings(app: &App) -> Element<'_, Message> {
     // not offered as a first one to make.
     if let Some(why) = &app.plugins.list_error {
         // Nothing read before it (as the window opened): nothing to show.
-        let said = match app.plugins.installed.is_empty() && app.plugins.unreadable.is_empty() {
-            true => tr!(
-                "Clew could not read its list of plugins, so none of them run: {reason}",
-                reason = why.clone()
-            ),
-            false => tr!(
-                "Clew could not read its list of plugins, so it shows what it read last and runs none of them: {reason}",
-                reason = why.clone()
-            ),
-        };
+        let said = tr!(
+            "Couldn't read the plugin list, so no plugin runs: {reason}",
+            reason = why.clone()
+        );
         groups.push(form::note(said).color(theme::danger()).into());
     }
-    if app.plugins.installed.is_empty()
-        && app.plugins.unreadable.is_empty()
-        && app.plugins.list_error.is_none()
+    // What a plugin is, how to get one and what it may do, behind the ⓘ:
+    // a paragraph over the list and another under the page said it to
+    // every reader each time. Installing from a file beside the title, as
+    // what acts on a whole group is.
+    let about = tr!(
+        "Ask your agent to make one. A plugin does only what you allow when you install it, and can't reach the network or your keys."
+    );
     {
-        groups.push(form::group(
-            "",
-            Some(
-                tr!(
-                    "A plugin adds what you need to Clew. Ask your agent for one in your own words, for example “make a plugin that lists the TODOs by who wrote them”. It writes the plugin, and Clew asks you before installing it."
+        let rows: Vec<Element<'_, Message>> = app
+            .plugins
+            .installed
+            .iter()
+            .map(|p| {
+                container(installed_row(app, p))
+                    .id(plugin_settings_row_id(&p.id))
+                    .into()
+            })
+            // Those this Clew cannot read: said, and removable — not
+            // gone from the list while still installed.
+            // Named as much as its manifest reads; what is wrong with it
+            // is in the log, as the reader can do nothing with a
+            // parser's words.
+            .chain(app.plugins.unreadable.iter().map(|(id, name)| {
+                // With its id: an installed plugin may have its name.
+                let name = match name == id {
+                    true => id.clone(),
+                    false => format!("{name} ({id})"),
+                };
+                form::item_saying(
+                    name.clone(),
+                    Some(
+                        tr!("Clew can't read this plugin. Update Clew, or remove it.").to_string(),
+                    ),
+                    true,
+                    form::action_to(
+                        tr!("Remove"),
+                        &name,
+                        app.plugins
+                            .list_error
+                            .is_none()
+                            .then(|| Message::Plugin(PluginMsg::AskRemove(id.clone()))),
+                    ),
                 )
-                .to_string(),
-            ),
-            None,
-            vec![form::item(tr!("Have a plugin file?"), None, install)],
-        ));
-    } else {
+            }))
+            .collect();
         groups.push(form::group(
-            "",
-            None,
-            None,
-            app.plugins
-                .installed
-                .iter()
-                .map(|p| {
-                    container(installed_row(app, p))
-                        .id(plugin_settings_row_id(&p.id))
-                        .into()
-                })
-                // Those this Clew cannot read: said, and removable — not
-                // gone from the list while still installed.
-                // Named as much as its manifest reads; what is wrong with it
-                // is in the log, as the reader can do nothing with a
-                // parser's words.
-                .chain(app.plugins.unreadable.iter().map(|(id, name)| {
-                    // With its id: an installed plugin may have its name.
-                    let name = match name == id {
-                        true => id.clone(),
-                        false => format!("{name} ({id})"),
-                    };
-                    form::item_saying(
-                        name.clone(),
-                        Some(
-                            tr!(
-                                "Clew can't read this plugin, so it doesn't run. A later version of Clew may have installed it. Update Clew to use it, or remove it."
-                            )
-                            .to_string(),
-                        ),
-                        true,
-                        form::action_to(
-                            tr!("Remove"),
-                            &name,
-                            app.plugins
-                                .list_error
-                                .is_none()
-                                .then(|| Message::Plugin(PluginMsg::AskRemove(id.clone()))),
-                        ),
-                    )
-                }))
-                .chain(std::iter::once(form::item(
-                    tr!("Have a plugin file?"),
-                    None,
-                    install,
-                )))
-                .collect(),
+            tr!("Installed"),
+            Some(about.to_string()),
+            Some(install.into()),
+            // Unread, its list is not said to be empty.
+            if app.plugins.list_error.is_some() {
+                rows
+            } else {
+                form::or_none(rows)
+            },
         ));
     }
     if let Some(why) = &app.plugins.failure {
@@ -1162,12 +1155,6 @@ pub(crate) fn plugins_settings(app: &App) -> Element<'_, Message> {
                 &crate::app::plugins::SettingsSpot::Rust,
             ))
             .into(),
-    );
-    groups.push(
-        form::note(tr!(
-            "Plugins run inside Clew, isolated from everything else. Each can do only what you allowed when you installed it, and can never reach the network, other files, programs or your keys."
-        ))
-        .into(),
     );
     form::page(groups)
 }

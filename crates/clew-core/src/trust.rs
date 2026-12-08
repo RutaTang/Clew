@@ -1473,7 +1473,7 @@ mod tests {
 
         let fifo = dir.join("fifo");
         assert!(
-            std::process::Command::new("mkfifo")
+            std::process::Command::new(crate::testutil::tool("mkfifo"))
                 .arg(&fifo)
                 .status()
                 .is_ok_and(|s| s.success()),

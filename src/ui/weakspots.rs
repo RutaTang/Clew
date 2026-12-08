@@ -10,6 +10,8 @@ use clew_core::weakspots::{Reason, Risk};
 
 use crate::WeakMsg;
 
+use super::docs_stats::{PAGE_MARGIN, PAGE_ROW_INSET, on_page_edge, page_frame, page_scroll};
+
 /// A reason, in the reader's words: `212 lines`, `5 levels of nesting`,
 /// `3 unwraps`, `changed in 24 commits`.
 pub(crate) fn reason_words(reason: &Reason) -> String {
@@ -84,64 +86,82 @@ pub(crate) fn only_notes(spot: &clew_core::weakspots::Spot) -> bool {
 pub(crate) fn weak_home(app: &App) -> Element<'_, Message> {
     let weak = &app.proj.weak;
     let close = || Message::Weak(WeakMsg::Close);
-    let refresh = super::toolbar::busy_action(
-        Glyph::Refresh,
-        tr!("Refresh"),
-        Some(Message::Weak(WeakMsg::Refresh)),
-        weak.building,
-    );
-    let header = row![
-        text(tr!("Weak Spots")).size(ts::HEADING).color(theme::fg()),
-        space().width(Fill),
-        refresh,
-        space().width(8),
-        super::chrome::close_button(close()),
-    ]
-    .align_y(iced::Center);
+    // Measured again by itself when the project's files change
+    // (`App::sync_read_pages`): a Refresh stood here to press. Said, over
+    // the spots already shown, by the mark of work under way alone.
+    let refresh = super::docs_stats::page_working(weak.building && weak.spots.is_some());
+    // What was found, beside the title it counts and on its baseline, as
+    // a graph's counts are beside its own: a grey sentence stood on a line
+    // of its own under the header. A list cut at the most the page shows
+    // says it is the worst of more: "150 spots" read as all there were.
+    let counted = weak
+        .spots
+        .as_ref()
+        .filter(|spots| !spots.is_empty())
+        .map(|spots| {
+            let found = if weak.more {
+                tr!("{n} weakest spots", n = spots.len()).to_string()
+            } else {
+                trn!("1 spot", "{n} spots", spots.len())
+            };
+            counts_beside_title(vec![Count::of(found), Count::of(files_said(weak.files))])
+        });
+    let mut header =
+        row![text(tr!("Weak Spots")).size(ts::HEADING).color(theme::fg())].align_y(iced::Center);
+    if let Some(counted) = counted {
+        header = header.push(counted);
+    }
+    let header = header
+        .push(space().width(Fill))
+        .push(refresh)
+        .push(space().width(8))
+        .push(super::chrome::close_button(close()));
+    // Nothing found yet: looked for, centred as every page's wait is; or
+    // why it could not be, in the colour failures are said in — it was a
+    // dim line either way, a failure read as a page still loading.
     let Some(spots) = weak.spots.as_ref() else {
-        let words = match (&weak.failed, weak.building) {
-            (Some(why), _) => tr!("No weak spots: {why}", why = why.clone()),
-            (None, true) => tr!("Looking for weak spots…").to_string(),
-            (None, false) => String::new(),
+        let body: Element<'_, Message> = match (&weak.failed, weak.building) {
+            (Some(why), _) => on_page_edge(super::docs_stats::page_failed(tr!(
+                "No weak spots: {why}",
+                why = why.clone()
+            ))),
+            (None, true) => on_page_edge(super::sidebar::loading_state(
+                Glyph::WeakSpots,
+                tr!("Looking for Weak Spots…"),
+            )),
+            // Nothing: a bare space the column skips. Set on the page's
+            // edge, it would be a part, a gap kept under the header.
+            (None, false) => space().height(0).into(),
         };
-        return container(
-            column![header, text(words).size(ts::BASE).color(theme::dim())].spacing(14),
-        )
-        .width(Fill)
-        .height(Fill)
-        .padding([20, 28])
-        .into();
+        return page_frame(column![on_page_edge(header), body].spacing(14));
     };
     if spots.is_empty() {
-        // An empty result as every view's is: its sign, its title and what
-        // was looked for, centred — a dim sentence at the page's top read
-        // as a page still loading.
-        let looked_for = tr!(
-            "No function is over {lines} lines, nests {depth} or more levels deep, has more than {branches} branches, or makes a risky call such as eval or a shell command.",
-            lines = clew_core::weakspots::LONG_LINES,
-            depth = clew_core::weakspots::DEEP_NESTING,
-            branches = clew_core::weakspots::MANY_BRANCHES
-        );
-        return container(
+        // An empty result as every view's is: its sign and its title,
+        // centred — a dim sentence at the page's top read as a page still
+        // loading.
+        return page_frame(
             column![
-                header,
-                super::sidebar::empty_state(
+                on_page_edge(header),
+                on_page_edge(super::sidebar::empty_state(
                     Glyph::CheckCircle,
-                    tr!("Nothing stands out"),
-                    &looked_for,
+                    tr!("Nothing Stands Out"),
+                    "",
                     None
-                ),
+                )),
             ]
             .spacing(14),
-        )
-        .width(Fill)
-        .height(Fill)
-        .padding([20, 28])
-        .into();
+        );
     }
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
     for (i, spot) in spots.iter().enumerate() {
         let name = spot_name(spot);
+        // A function's name is in the code's letters; what stands in for
+        // one ("notes in the file") is the page's own words, in its own.
+        let name_font = if spot.name.is_empty() {
+            crate::fonts::UI
+        } else {
+            crate::fonts::CODE
+        };
         let place = format!("{}:{}", spot.rel, spot.line);
         let chips = Row::with_children(spot.reasons.iter().map(|r| {
             container(
@@ -150,7 +170,7 @@ pub(crate) fn weak_home(app: &App) -> Element<'_, Message> {
                     .color(theme::fg_muted())
                     .wrapping(Wrapping::None),
             )
-            .padding([1, 6])
+            .padding(theme::chip_pad(6.0))
             .style(theme::chip)
             .into()
         }))
@@ -161,7 +181,7 @@ pub(crate) fn weak_home(app: &App) -> Element<'_, Message> {
                 row![
                     text(name.clone())
                         .size(ts::BASE)
-                        .font(crate::fonts::CODE)
+                        .font(name_font)
                         .color(theme::fg())
                         .wrapping(Wrapping::None),
                     text(place)
@@ -177,41 +197,35 @@ pub(crate) fn weak_home(app: &App) -> Element<'_, Message> {
         )
         .style(theme::list_row(false))
         .width(Fill)
-        .padding([6, 8])
+        // Its band out in the page's margin, its words on the page's edge
+        // under the title, as every page's rows are.
+        .padding([6.0, PAGE_ROW_INSET])
         .on_press(super::heard::row(
             || name.clone(),
             Message::Weak(WeakMsg::Open(i)),
         ));
-        let ask = button(text(tr!("Ask why")).size(ts::SMALL))
+        let ask = button(text(tr!("Ask Why")).size(ts::SMALL))
             .style(theme::toolbar_button)
             .padding([3, 10])
             .on_press(super::heard::said(
-                tr!("Ask why"),
+                tr!("Ask Why"),
                 Message::Weak(WeakMsg::AskWhy(i)),
             ));
         rows.push(row![open, ask].spacing(8).align_y(iced::Center).into());
     }
-    let count = text(trn!(
-        "1 spot in {files} files checked",
-        "{n} spots in {files} files checked",
-        spots.len(),
-        files = weak.files
-    ))
-    .size(ts::SMALL)
-    .color(theme::dim());
-    container(
+    page_frame(
         column![
-            header,
-            count,
-            scrollable(Column::with_children(rows).spacing(2).width(Fill))
-                .direction(thin_scroll())
-                .style(theme::overlay_scrollbar)
-                .height(Fill),
+            on_page_edge(header),
+            // Each row to the page's right edge, its Ask why ending
+            // under the ×; the bar past them, at the page's own edge: in
+            // line with the rows' ends, it was drawn over the button.
+            page_scroll(
+                container(Column::with_children(rows).spacing(2).width(Fill)).padding(Padding {
+                    right: PAGE_MARGIN,
+                    ..Padding::ZERO
+                }),
+            ),
         ]
         .spacing(12),
     )
-    .width(Fill)
-    .height(Fill)
-    .padding([20, 28])
-    .into()
 }

@@ -1,4 +1,4 @@
-//! Ask's "Try asking": questions written for the project and what the reader
+//! Ask's "Try Asking": questions written for the project and what the reader
 //! is on — the file, the function under the caret, what its notes say —
 //! by the model, a few at random each new session. The same four templates
 //! every time read as a form; without a key, or until the model's arrive,
@@ -97,7 +97,7 @@ impl App {
     }
 
     /// Whether the model is writing questions for where the reader is now:
-    /// "Try asking" waits for them, rather than offering templates that
+    /// "Try Asking" waits for them, rather than offering templates that
     /// change under the pointer when they come.
     pub(crate) fn suggestions_coming(&self) -> bool {
         self.suggest_questions && self.proj.suggest_asked.as_ref() == Some(&self.suggest_key())

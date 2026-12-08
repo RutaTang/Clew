@@ -38,7 +38,13 @@ impl App {
         let (what, a) = self.prepare_segments(&overview.what);
         let (why, b) = self.prepare_segments(&overview.why);
         let (how, c) = self.prepare_segments(&overview.how);
-        self.proj.overview.prose = crate::app::state::OverviewProse { what, why, how };
+        // Its flow found afresh at the next update (`sync_overview_flow`).
+        self.proj.overview.prose = crate::app::state::OverviewProse {
+            what,
+            why,
+            how,
+            ..Default::default()
+        };
         self.proj.overview.content = Some(Arc::new(overview));
         self.proj.overview.outdated = false;
         Task::batch([a, b, c])
@@ -48,7 +54,16 @@ impl App {
     /// its manifests and doc comments (a local project's: a remote one's
     /// files are not here to read) and the AI's summaries of its folders;
     /// `None` with no project open.
+    #[cfg(test)]
     pub(crate) fn compute_architecture(&self) -> Option<crate::architecture::Architecture> {
+        let facts = self.architecture_facts()?;
+        Some(self.architecture_of(&facts))
+    }
+
+    /// What the project's architecture is read from: its files, the
+    /// imports between them and of libraries, its folders' summaries, its
+    /// programs' entry files and its calls; `None` with no project open.
+    pub(crate) fn architecture_facts(&self) -> Option<crate::archlevel::Facts> {
         let project = self.proj.project.as_ref()?;
         let root = project.root.clone();
         let graph = &self.proj.import_graph;
@@ -57,19 +72,45 @@ impl App {
                 .ok()
                 .map(|r| r.to_string_lossy().replace('\\', "/"))
         };
+        // Each Cargo package's folder: a re-export from one package of
+        // another's (`pub use salvo_cache as cache;`) is a use of it, as
+        // one inside a package (`pub use editor::codeview;`) is not.
+        let packages: HashSet<&str> = project
+            .files
+            .iter()
+            .filter_map(|f| match f.rel.as_str() {
+                "Cargo.toml" => Some(""),
+                rel => rel.strip_suffix("/Cargo.toml"),
+            })
+            .collect();
+        let package_of = |rel: &str| -> Option<String> {
+            let mut dir = rel;
+            loop {
+                dir = dir.rsplit_once('/').map_or("", |(d, _)| d);
+                if packages.contains(dir) {
+                    return Some(dir.to_string());
+                }
+                if dir.is_empty() {
+                    return None;
+                }
+            }
+        };
         let mut imports: Vec<(String, String)> = Vec::new();
         let mut externals: Vec<(String, String)> = Vec::new();
         for f in project.files.iter() {
             for e in graph.imports(&f.abs) {
-                if !e.kind.is_dependency() {
-                    continue;
-                }
+                let across = |to: &str| {
+                    e.kind == imports::EdgeKind::Reexport && package_of(&f.rel) != package_of(to)
+                };
                 match &e.target {
                     imports::Target::Internal(to) => {
-                        if let Some(to) = rel_of(to) {
+                        if let Some(to) = rel_of(to)
+                            && (e.kind.is_dependency() || across(&to))
+                        {
                             imports.push((f.rel.clone(), to));
                         }
                     }
+                    _ if !e.kind.is_dependency() => {}
                     imports::Target::External(name) => {
                         externals.push((f.rel.clone(), name.clone()))
                     }
@@ -95,25 +136,45 @@ impl App {
             .filter(|s| s.entry == Some(index::EntryKind::Main))
             .map(|s| s.rel.clone())
             .collect();
-        let local = !self.connection.is_remote();
-        let read = |rel: &str| -> Option<String> {
-            local
-                .then(|| {
-                    clew_core::fs_scan::read_confined_capped(&root, &root.join(rel), 256 * 1024)
-                })
-                .flatten()
-        };
-        let files: Vec<&str> = project.files.iter().map(|f| f.rel.as_str()).collect();
-        let mut arch = crate::architecture::read(&crate::architecture::Inputs {
-            files: files.clone(),
+        Some(crate::archlevel::Facts {
+            files: project.files.iter().map(|f| f.rel.clone()).collect(),
             imports,
             externals,
-            read: &read,
             summaries,
             mains,
+            calls: self.architecture_calls(&root),
+        })
+    }
+
+    /// A project file's text, by its path, as the architecture reads its
+    /// manifests and doc comments: a local project's, at most 256 KiB of
+    /// it (a remote one's files are not here to read).
+    pub(crate) fn architecture_reader(&self) -> impl Fn(&str) -> Option<String> + use<> {
+        let root = self.proj.project.as_ref().map(|p| p.root.clone());
+        let local = !self.connection.is_remote();
+        move |rel: &str| -> Option<String> {
+            let root = root.as_ref().filter(|_| local)?;
+            clew_core::fs_scan::read_confined_capped(root, &root.join(rel), 256 * 1024)
+        }
+    }
+
+    /// The project's architecture, read from `facts`.
+    pub(crate) fn architecture_of(
+        &self,
+        facts: &crate::archlevel::Facts,
+    ) -> crate::architecture::Architecture {
+        let read = self.architecture_reader();
+        let files: Vec<&str> = facts.files.iter().map(String::as_str).collect();
+        let mut arch = crate::architecture::read(&crate::architecture::Inputs {
+            files: files.clone(),
+            imports: facts.imports.clone(),
+            externals: facts.externals.clone(),
+            read: &read,
+            summaries: facts.summaries.clone(),
+            mains: facts.mains.clone(),
         });
-        crate::architecture::name_calls(&mut arch, &files, &self.architecture_calls(&root));
-        Some(arch)
+        crate::architecture::name_calls(&mut arch, &files, &facts.calls);
+        arch
     }
 
     /// The project's calls as the architecture names its links by: (the
@@ -166,41 +227,24 @@ impl App {
     /// on Show: it reads manifests and doc comments, which a project being
     /// edited need not pay for at every save while nobody looks.
     pub(crate) fn refresh_architecture(&mut self) {
-        if self.proj.overview.showing {
+        if self.proj.overview.showing || self.proj.arch.showing {
             self.set_architecture();
         } else if self.proj.overview.architecture.take().is_some() {
+            self.proj.overview.arch_facts = None;
             self.proj.overview.arch_rev = ui::next_layout_rev();
         }
     }
 
-    /// Zoom the architecture diagram to `zoom`, within its bounds, about the
-    /// point `about` on its frame (`None`: its middle).
-    pub(crate) fn zoom_architecture(&mut self, zoom: f32, about: Option<iced::Point>) {
-        if !zoom.is_finite() {
-            return;
-        }
-        self.proj.overview.arch_zoom = crate::app::state::ArchZoom {
-            zoom: zoom.clamp(ui::ARCH_MIN_ZOOM, ui::ARCH_MAX_ZOOM),
-            about,
-        };
-    }
-
-    /// Whether the zoom keys zoom the architecture diagram: the overview is
-    /// shown, with a diagram on it.
-    pub(crate) fn zooms_architecture(&self) -> bool {
-        self.proj.overview.showing
-            && self
-                .proj
-                .overview
-                .architecture
-                .as_ref()
-                .is_some_and(|a| !a.components.is_empty())
-    }
-
     /// Read the overview's architecture.
     pub(crate) fn set_architecture(&mut self) {
-        self.proj.overview.architecture = self.compute_architecture().map(Arc::new);
+        let facts = self.architecture_facts();
+        self.proj.overview.architecture = facts.as_ref().map(|f| Arc::new(self.architecture_of(f)));
+        self.proj.overview.arch_facts = facts.map(Arc::new);
         self.proj.overview.arch_rev = ui::next_layout_rev();
+        // The page drawn from it, read again at the level it was at.
+        if self.proj.arch.showing {
+            self.resolve_arch_level();
+        }
     }
 
     /// Assemble the overview prompt inputs from clew's existing artifacts:
@@ -227,7 +271,7 @@ impl App {
             match node {
                 explain::Node::Folder(p) => folders.push((self.rel_of(p), cached.summary.clone())),
                 explain::Node::File(p) => files.push((self.rel_of(p), cached.summary.clone())),
-                explain::Node::Function { .. } => {}
+                explain::Node::Function { .. } | explain::Node::Type { .. } => {}
             }
         }
         folders.sort();
@@ -476,6 +520,35 @@ impl App {
         out
     }
 
+    /// Find where each name of the overview's main flow is defined, once
+    /// for each overview and each revision of the symbol index: the page
+    /// links what is found, and a name read before the index was built is
+    /// found once it is.
+    pub(crate) fn sync_overview_flow(&mut self) {
+        let key = self
+            .proj
+            .overview
+            .content
+            .as_ref()
+            .map(|c| (Arc::as_ptr(c) as usize, self.proj.symbol_index_rev));
+        if self.proj.overview.prose.flow_for == key {
+            return;
+        }
+        let flow = match &self.proj.overview.content {
+            Some(content) => content
+                .flow
+                .iter()
+                .map(|name| crate::app::state::FlowStop {
+                    name: name.clone(),
+                    at: self.locate_symbol("", name),
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        self.proj.overview.prose.flow = flow;
+        self.proj.overview.prose.flow_for = key;
+    }
+
     /// Where `symbol` is defined, by the symbol index: in `file` when it
     /// is there, else the one file that defines it; its file and line.
     /// `Type::method`, `Type.method` and `#[attr]` are read for their last
@@ -588,27 +661,19 @@ impl App {
             .unwrap_or_else(|| crate::i18n::current().english_name().to_string())
     }
 
-    /// Regenerate what the menu has ticked: the architecture read again from
-    /// the project, and the parts written by the model in the language it
-    /// chose.
+    /// Regenerate the overview: the architecture read again from the
+    /// project, and all the model writes, in the language the menu chose.
     pub(crate) fn on_regenerate(&mut self) -> Task<Message> {
         self.proj.overview.regen.open = false;
         if self.proj.project.is_none() {
             return Task::none();
         }
-        let choice = self.proj.overview.regen.clone();
-        if choice.architecture {
-            self.set_architecture();
-        }
-        let parts = choice.parts();
-        if !parts.any() {
-            if choice.architecture {
-                self.status = tr!("Architecture regenerated").into();
-            }
-            return Task::none();
-        }
+        self.set_architecture();
         let language = Some(self.regen_language());
-        self.generate_overview(crate::app::state::Asked { parts, language })
+        self.generate_overview(crate::app::state::Asked {
+            parts: overview::Parts::ALL,
+            language,
+        })
     }
 
     /// Write `asked` of the overview: a key or the project's explanations
@@ -691,7 +756,9 @@ impl App {
         let stamp = self.stamp();
         Task::perform(
             async move {
-                ai.complete(cfg, crate::app::usage::OVERVIEW, &system, prompt, 6144)
+                // Room for a line on every component besides the prose and
+                // the walkthroughs: an answer cut short is no JSON at all.
+                ai.complete(cfg, crate::app::usage::OVERVIEW, &system, prompt, 8192)
                     .await
             },
             move |result| {
@@ -781,17 +848,17 @@ impl App {
         }
     }
 
-    /// Kick off a stats computation off the UI thread when it's stale (or
-    /// `force`d). Single-flight: never launches a second run while one is in
-    /// flight. Stamps `stats_rev` with the registry revision so a later file
-    /// change (which bumps the revision) marks the result stale.
-    pub(crate) fn start_stats(&mut self, force: bool) -> Task<Message> {
+    /// Kick off a stats computation off the UI thread when it's stale.
+    /// Single-flight: never launches a second run while one is in flight.
+    /// Stamps `stats_rev` with the registry revision so a later file change
+    /// (which bumps the revision) marks the result stale.
+    pub(crate) fn start_stats(&mut self) -> Task<Message> {
         let Some(root) = self.proj.project.as_ref().map(|p| p.root.clone()) else {
             return Task::none();
         };
         let rev = self.proj.registry.revision();
         let fresh = self.proj.stats.report.is_some() && self.proj.stats.rev == rev;
-        if self.proj.stats.building || (!force && fresh) {
+        if self.proj.stats.building || fresh {
             return Task::none();
         }
         self.proj.stats.building = true;
@@ -906,6 +973,7 @@ impl App {
             || self.proj.overview.showing
             || self.proj.stats.showing
             || self.proj.weak.showing
+            || self.proj.arch.showing
             || self.proj.glossary.showing
             || self.proj.plugin_page.is_some();
         self.proj.docs.page = None;
@@ -913,6 +981,7 @@ impl App {
         self.proj.overview.showing = false;
         self.proj.stats.showing = false;
         self.proj.weak.showing = false;
+        self.proj.arch.showing = false;
         self.proj.glossary.showing = false;
         covered
     }
@@ -930,6 +999,7 @@ impl App {
                 self.proj.overview.showing = true;
                 self.proj.stats.showing = false;
                 self.proj.weak.showing = false;
+                self.proj.arch.showing = false;
                 self.proj.glossary.showing = false;
                 self.proj.docs.page = None;
                 self.proj.plugin_page = None;
@@ -938,14 +1008,19 @@ impl App {
             OverviewMsg::ShowStats => {
                 self.proj.stats.showing = true;
                 self.proj.overview.showing = false;
+                self.proj.weak.showing = false;
+                self.proj.arch.showing = false;
                 self.proj.glossary.showing = false;
                 self.proj.docs.page = None;
                 self.proj.plugin_page = None;
                 // Compute on entry when there's nothing to show or the file set
                 // changed since the last run; otherwise the cached report stays.
-                self.start_stats(false)
+                self.start_stats()
             }
-            OverviewMsg::RefreshStats => self.start_stats(true),
+            OverviewMsg::ToggleAllLanguages => {
+                self.proj.stats.all_langs = !self.proj.stats.all_langs;
+                Task::none()
+            }
             OverviewMsg::Close => {
                 self.proj.overview.regen.open = false;
                 self.proj.overview.showing = false;
@@ -953,41 +1028,10 @@ impl App {
                 self.proj.weak.showing = false;
                 Task::none()
             }
-            OverviewMsg::ArchZoom { zoom, about } => {
-                self.zoom_architecture(zoom, about);
-                Task::none()
-            }
-            OverviewMsg::ArchZoomBy { factor, about } => {
-                let zoom = self.proj.overview.arch_zoom.zoom * factor;
-                self.zoom_architecture(zoom, about);
-                Task::none()
-            }
-            OverviewMsg::StartWalk(scope) => self.start_overview_walkthrough(&scope),
-            OverviewMsg::OpenStop { scope, stop } => {
-                let Some(step) = self
-                    .proj
-                    .overview
-                    .content
-                    .as_ref()
-                    .and_then(|o| o.walkthroughs.iter().find(|w| w.scope == scope))
-                    .and_then(|w| w.steps.get(stop))
-                    .cloned()
-                else {
-                    return Task::none();
-                };
-                self.update(Message::Editor(EditorMsg::OpenRel {
-                    rel: step.file,
-                    line: step.line,
-                }))
-            }
             OverviewMsg::StatsDone { rev, report, .. } => self.on_stats_done(rev, report),
             OverviewMsg::Generate => self.on_generate_overview(),
             OverviewMsg::RegenMenu(open) => {
                 self.proj.overview.regen.open = open;
-                Task::none()
-            }
-            OverviewMsg::RegenPart(part, on) => {
-                self.proj.overview.regen.set(part, on);
                 Task::none()
             }
             OverviewMsg::RegenLanguage(language) => {

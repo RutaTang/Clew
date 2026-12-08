@@ -6,17 +6,33 @@ use super::*;
 // iced's column!/row! from the prelude macros of the same name.
 use iced::widget::{column, row};
 
+/// The room round a column of the debug panel, but at its right: what it
+/// scrolls runs to its edge, the bar there, and keeps the bar's room clear
+/// of its rows ([`super::chrome::BAR_GUTTER`]). Inside the same room at
+/// both sides, the bar lay over the ends of the lines.
+const DEBUG_COL_PAD: Padding = Padding {
+    top: 4.0,
+    right: 0.0,
+    bottom: 4.0,
+    left: 6.0,
+};
+
 /// One scrollable column of the debug panel (call stack / variables / output).
 pub(crate) fn debug_col(rows: Vec<Element<'_, Message>>) -> Element<'_, Message> {
     container(
-        scrollable(Column::with_children(rows).spacing(1).width(Fill))
-            .direction(thin_scroll())
-            .style(theme::overlay_scrollbar)
-            .height(Fill),
+        scrollable(
+            Column::with_children(rows)
+                .spacing(1)
+                .width(Fill)
+                .padding(iced::padding::right(super::chrome::BAR_GUTTER)),
+        )
+        .direction(thin_scroll())
+        .style(theme::overlay_scrollbar)
+        .height(Fill),
     )
     .width(Fill)
     .height(Fill)
-    .padding([4, 6])
+    .padding(DEBUG_COL_PAD)
     .into()
 }
 
@@ -28,21 +44,21 @@ pub(crate) fn debug_col(rows: Vec<Element<'_, Message>>) -> Element<'_, Message>
 /// rows' padding): flush with the column's edge, it stood out to the left
 /// of everything under it.
 pub(crate) fn stack_heading<'a>() -> Element<'a, Message> {
-    container(
-        text(tr!("CALL STACK"))
-            .size(ts::CAPTION)
-            .color(theme::dim()),
-    )
-    .padding(Padding {
-        left: STACK_ROW_PAD_X,
-        ..Padding::ZERO
-    })
-    .into()
+    container(super::explain_view::section_label(tr!("CALL STACK")))
+        .padding(Padding {
+            left: STACK_ROW_PAD_X,
+            ..Padding::ZERO
+        })
+        .into()
 }
 
 /// A call stack row's padding either side: its name and place set in from
 /// the hover band it draws.
 pub(crate) const STACK_ROW_PAD_X: f32 = 6.0;
+/// And over and under its two lines: a frame's name stands nearer its own
+/// place than the next frame's name does — at 1, a place was as near the
+/// name under it as its own.
+pub(crate) const STACK_ROW_PAD_Y: f32 = 3.0;
 
 /// A debugger control's side: as the strip's buttons, a little smaller
 /// for the panel's header row.
@@ -60,17 +76,16 @@ pub(crate) fn step_controls_w(n: usize) -> f32 {
 /// A debugger control — Continue, a step, Stop — drawn as its glyph alone,
 /// the way the IDEs draw them, so a reader who has stepped through code
 /// anywhere knows it on sight; its `name` and `key` where the pointer
-/// rests. One that can do nothing now (`why_not` says why) is faded, and
-/// its tip says why instead of offering a key that would do nothing too.
+/// rests. One that can do nothing now is faded, and named with no key
+/// that would do nothing too, and no line saying why.
 /// Voice knows it by its name, as a reader would say it.
 pub(crate) fn step_control<'a>(
     glyph: Glyph,
     name: &'a str,
     key: Option<&str>,
     msg: Message,
-    why_not: Option<&'a str>,
+    able: bool,
 ) -> Element<'a, Message> {
-    let able = why_not.is_none();
     let mark = if able {
         glyph::icon(glyph, theme::fg(), CONTROL_GLYPH)
     } else {
@@ -95,43 +110,97 @@ pub(crate) fn step_control<'a>(
     if able {
         b = b.on_press(super::heard::said(name, msg));
     }
-    super::toolbar::tip_at_why(
+    super::toolbar::tip_at(
         b,
         name,
         key.filter(|_| able).map(crate::keymap::local_keys),
-        why_not,
         tooltip::Position::Top,
     )
 }
 
 fn output_col(rows: Vec<Element<'_, Message>>) -> Element<'_, Message> {
     container(
-        scrollable(Column::with_children(rows).spacing(1).width(Fill))
-            .direction(thin_scroll())
-            .anchor_bottom()
-            .style(theme::cue_scrollbar)
-            .height(Fill),
+        scrollable(
+            Column::with_children(rows)
+                .spacing(1)
+                .width(Fill)
+                .padding(iced::padding::right(super::chrome::BAR_GUTTER)),
+        )
+        .direction(thin_scroll())
+        .anchor_bottom()
+        .style(theme::cue_scrollbar)
+        .height(Fill),
     )
     .width(Fill)
     .height(Fill)
-    .padding([4, 6])
+    .padding(DEBUG_COL_PAD)
     .into()
 }
+
+/// Room right of the panel's ×, at its head's right end. The status bar's
+/// toggle stands under that × ([`super::statusbar()`]).
+pub(crate) const HEAD_PAD_RIGHT: f32 = 6.0;
 
 /// The collapsible bottom panel: a tab for every run — of the program (Run,
 /// Debug) and worked out by the model (Fake Run, Fake Debug) — open at
 /// once, in the order they were opened, the one on screen drawn below its
 /// tab. (Ask floats over the code instead: `ui::askfloat`.)
 pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
-    use crate::app::state::RunTab;
+    use crate::app::state::{PanelKind, RunTab};
+    let kind = app.panel_kind_shown();
     let faces = app.run_tab_faces();
     let shown = app.shown_run_tab();
     // A proof being stepped through shows while no run has a tab.
     let proof = faces.is_empty() && app.proj.proof.is_some();
-    let head: Element<'_, Message> = if faces.is_empty() {
+    // The runs with none to show have a title where their tabs would be.
+    let titled = kind == PanelKind::Runs && faces.is_empty();
+    // A walkthrough's step, read here: the tour and the stop it is at.
+    let walk = (kind == PanelKind::Walk)
+        .then(|| app.proj.walk.open_tour())
+        .flatten()
+        .and_then(|wt| {
+            let at = app.proj.walk.step.min(wt.steps.len().saturating_sub(1));
+            wt.steps.get(at).map(|step| (wt, at, step))
+        });
+    let head: Element<'_, Message> = if let Some((_, _, step)) = walk {
+        // The stop's name where a run's tabs are, at their size, and its
+        // file after it: what the sidebar's pane names over the same
+        // words. Cut at the head's controls where the two run longer.
         container(
             row![
-                glyph::icon(Glyph::Debug, theme::fg_bright(), 16.0),
+                container(glyph::icon(Glyph::Compass, theme::fg_bright(), TAB_ICON))
+                    .center(TAB_ICON_BOX),
+                text(super::sidebar::step_title(step))
+                    .size(ts::SMALL)
+                    .color(theme::fg_bright())
+                    .wrapping(Wrapping::None),
+                space().width(4),
+                super::sidebar::step_file(app, step.file.clone(), Wrapping::None),
+            ]
+            .spacing(6)
+            .align_y(iced::Center),
+        )
+        .padding([5, 12])
+        .width(Fill)
+        .clip(true)
+        .into()
+    } else if kind == PanelKind::Terminals {
+        let terminals = &app.proj.terminals;
+        let shown = terminals.shown().map(|t| t.tab);
+        tab_strip(
+            terminals
+                .open
+                .iter()
+                .zip(terminals.labels())
+                .map(|(t, label)| terminal_tab(t, label, shown == Some(t.tab)))
+                .collect(),
+        )
+    } else if titled {
+        container(
+            row![
+                // At the run tabs' size: the title a tab would be.
+                container(glyph::icon(Glyph::Debug, theme::fg_bright(), TAB_ICON))
+                    .center(TAB_ICON_BOX),
                 text(if proof {
                     tr!("Proof")
                 } else {
@@ -152,50 +221,108 @@ pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
             .zip(labels)
             .map(|(face, label)| run_tab(face, label, shown == Some(face.tab)))
             .collect::<Vec<_>>();
-        scrollable(row(tabs).spacing(4).align_y(iced::Center))
-            .direction(iced::widget::scrollable::Direction::Horizontal(
-                iced::widget::scrollable::Scrollbar::new()
-                    .width(3)
-                    .scroller_width(3),
-            ))
-            .style(theme::overlay_scrollbar)
-            .width(Fill)
-            .into()
+        tab_strip(tabs)
     };
-    // A borderless "hide" affordance — no button box, just a chevron that
-    // brightens on hover.
-    // Named where the pointer rests, with the way back: hidden, the panel
-    // left nothing on screen to bring it back by.
-    let collapse = super::toolbar::tip_at(
-        button(glyph::icon(Glyph::ChevronDown, theme::fg_muted(), 12.0))
-            .style(theme::list_row(false))
-            .padding([3, 10])
+    // The × every panel is put away by (`chrome::close_button`): a chevron
+    // of its own, a third of its size, read as some other control. With no
+    // words where the pointer rests: a × says what it does, and "Hide the
+    // panel. Run or Debug shows it again." came up over the run's tabs at
+    // every pass of the pointer. Voice and the command bar know it by name.
+    let collapse: Element<'_, Message> =
+        button(container(glyph::icon(Glyph::Close, theme::fg_muted(), 14.0)).center(Fill))
+            .style(theme::icon_button(false))
+            .width(super::chrome::CLOSE_SIDE)
+            .height(super::chrome::CLOSE_SIDE)
+            .padding(0)
             .on_press(super::heard::said(
-                tr!("Hide panel"),
+                tr!("Hide Panel"),
                 Message::Window(WindowMsg::CollapseBottom),
-            )),
-        tr!("Hide the panel. Run or Debug shows it again."),
-        None,
-        tooltip::Position::Left,
-    );
-    let mut top = row![].spacing(2).align_y(iced::Center);
-    top = if faces.is_empty() {
-        top.push(head).push(space().width(Fill))
-    } else {
-        top.push(head)
-    };
-    let tabs = top.push(collapse).padding(Padding {
-        top: 2.0,
-        right: 6.0,
-        bottom: 2.0,
+            ))
+            .into();
+    // The head's controls in the room it keeps over and under them; its
+    // tabs, beside them, take its whole height ([`tab_strip`]).
+    let mut controls = row![].spacing(2).align_y(iced::Center);
+    // Another terminal, where the terminals are: at the strip's end, its
+    // place the same however many tabs there are.
+    if kind == PanelKind::Terminals {
+        let said = tr!("New Terminal");
+        controls = controls.push(super::toolbar::tip_at(
+            button(container(glyph::icon(Glyph::Plus, theme::fg_muted(), 14.0)).center(Fill))
+                .style(theme::icon_button(false))
+                .width(super::chrome::CLOSE_SIDE)
+                .height(super::chrome::CLOSE_SIDE)
+                .padding(0)
+                .on_press(super::heard::said(
+                    said,
+                    Message::Terminal(crate::TerminalMsg::New),
+                )),
+            said,
+            None,
+            tooltip::Position::Top,
+        ));
+    }
+    // A walkthrough's step: the tour walked from here, as in the
+    // sidebar's pane — started over, and a stop back or on, the count
+    // between them as wide at every stop.
+    if let Some((wt, at, _)) = walk {
+        let n = wt.steps.len();
+        let said = format!("{}/{}", at + 1, n);
+        controls = controls
+            .push(super::chrome::panel_action(
+                Glyph::Restart,
+                tr!("Start Over"),
+                wt.walked_on()
+                    .then(|| Message::Walk(WalkMsg::ClearRecord(wt.scope.clone()))),
+            ))
+            .push(super::chrome::panel_action(
+                Glyph::ChevronLeft,
+                tr!("Previous Step"),
+                (at > 0).then_some(Message::Walk(WalkMsg::Step(-1))),
+            ))
+            .push(super::steady::slot(
+                text(said.clone()).size(ts::SMALL).color(theme::dim()),
+                &said,
+                &[&format!("{n}/{n}")],
+                ts::SMALL,
+            ))
+            .push(super::chrome::panel_action(
+                Glyph::ChevronRight,
+                tr!("Next Step"),
+                (at + 1 < n).then_some(Message::Walk(WalkMsg::Step(1))),
+            ));
+    }
+    let controls = controls
+        .push(space().width(HEAD_KINDS_GAP))
+        .push(panel_kinds(app, kind))
+        .push(space().width(HEAD_KINDS_GAP))
+        .push(collapse)
+        .padding(Padding {
+            top: HEAD_PAD_Y,
+            right: HEAD_PAD_RIGHT,
+            bottom: HEAD_PAD_Y,
+            left: 0.0,
+        });
+    let mut tabs = row![container(head).padding(Padding {
         left: 6.0,
-    });
+        ..Padding::ZERO
+    })]
+    .spacing(2)
+    .align_y(iced::Center);
+    if titled {
+        tabs = tabs.push(space().width(Fill));
+    }
+    let tabs = tabs.push(controls);
 
-    let content: Element<'_, Message> = match shown {
-        Some(RunTab::Real(_)) => debug_panel(app),
-        Some(RunTab::Fake(_)) => fake_panel(app),
-        None if proof => super::proof::proof_panel(app),
-        None => nothing_running(),
+    let content: Element<'_, Message> = match (kind, shown) {
+        (PanelKind::Walk, _) if walk.is_some() => match walk {
+            Some((wt, ..)) => super::sidebar::walk_panel(app, wt),
+            None => slot(),
+        },
+        (PanelKind::Terminals, _) => super::terminal::view(app),
+        (_, Some(RunTab::Real(_))) => debug_panel(app),
+        (_, Some(RunTab::Fake(_))) => fake_panel(app),
+        (_, None) if proof => super::proof::proof_panel(app),
+        (_, None) => nothing_running(app),
     };
 
     container(column![tabs, hairline(), content].height(Fill))
@@ -204,46 +331,173 @@ pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
         .into()
 }
 
+/// Room either side of the panel's picker of kinds, in its head: more than
+/// between the tabs, which it is not one of.
+const HEAD_KINDS_GAP: f32 = 4.0;
+
+/// The panel's kinds, picked between left of its ×: its runs, and its
+/// terminals — each with tabs of its own, so that a shell's tab does not
+/// stand among the runs' — and the step of the walkthrough being walked.
+/// The margin's picker, in the panel's head. With nowhere for a shell to
+/// start, Terminal stays, faded, and says why; with no tour open,
+/// Walkthrough stays, faded.
+fn panel_kinds(app: &App, kind: crate::app::state::PanelKind) -> Element<'_, Message> {
+    use super::sheet::GlyphSegment;
+    use crate::app::state::PanelKind;
+    let why = app.terminal_why_not();
+    let pick = |kind| Message::Window(WindowMsg::ShowPanel(kind));
+    super::sheet::glyph_trough(
+        [
+            GlyphSegment {
+                glyph: Glyph::Debug,
+                label: tr!("Run and Debug"),
+                keys: None,
+                chosen: kind == PanelKind::Runs,
+                press: Some(pick(PanelKind::Runs)),
+            },
+            GlyphSegment {
+                glyph: Glyph::Prompt,
+                label: tr!("Terminal"),
+                // Its key, while it can be pressed: one that would do
+                // nothing is not offered.
+                keys: why
+                    .is_none()
+                    .then(|| app.keymap.chord(crate::keymap::Action::Terminal).caps()),
+                chosen: kind == PanelKind::Terminals,
+                press: why.is_none().then(|| pick(PanelKind::Terminals)),
+            },
+            GlyphSegment {
+                glyph: Glyph::Compass,
+                label: tr!("Walkthrough"),
+                keys: None,
+                chosen: kind == PanelKind::Walk,
+                press: app.walk_panel_able().then(|| pick(PanelKind::Walk)),
+            },
+        ],
+        tooltip::Position::Top,
+    )
+}
+
+/// The room the panel's head keeps over and under its controls, and how
+/// tall that makes it.
+const HEAD_PAD_Y: f32 = 2.0;
+const HEAD_H: f32 = super::chrome::CLOSE_SIDE + 2.0 * HEAD_PAD_Y;
+
+/// A category's tabs in the panel's head, scrolled sideways where there
+/// are more than fit: the strip as tall as the head, its tabs in the
+/// middle of it, so that its bar runs along the head's foot, clear of
+/// them. As tall as its tabs, the strip had its bar across the foot of
+/// their names.
+fn tab_strip<'a>(tabs: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+    scrollable(row(tabs).spacing(4).height(Fill).align_y(iced::Center))
+        .direction(iced::widget::scrollable::Direction::Horizontal(
+            iced::widget::scrollable::Scrollbar::new()
+                .width(3)
+                .scroller_width(3),
+        ))
+        .style(theme::overlay_scrollbar)
+        .width(Fill)
+        .height(Length::Fixed(HEAD_H))
+        .into()
+}
+
+/// A terminal's tab: the prompt, its name, and the × that closes it, as a
+/// run's tab is made. Where its shell gave it a title, that is said where
+/// the pointer rests.
+fn terminal_tab<'a>(
+    terminal: &crate::app::terminal::Terminal,
+    label: String,
+    shown: bool,
+) -> Element<'a, Message> {
+    let color = if shown {
+        theme::fg()
+    } else {
+        theme::fg_muted()
+    };
+    // One whose connection failed is marked as a run that failed is, and
+    // says so where the pointer rests.
+    let (mark, tip) = if terminal.lost {
+        (
+            Some(theme::danger()),
+            Some(format!("{label} ({})", tr!("failed"))),
+        )
+    } else {
+        (None, terminal.title.clone())
+    };
+    panel_tab(
+        tab_icon(Glyph::Prompt, color, mark),
+        label,
+        tip,
+        shown,
+        Message::Terminal(crate::TerminalMsg::Show(terminal.tab)),
+        Message::Terminal(crate::TerminalMsg::Close(terminal.tab)),
+    )
+}
+
 /// The four ways to run, as the strip has them: what the empty panel offers.
-fn nothing_running<'a>() -> Element<'a, Message> {
-    let start = |g: Glyph, label: &'static str, msg: Message| {
-        button(
-            row![
-                glyph::icon(g, theme::fg_muted(), 13.0),
-                text(label).size(ts::BODY).wrapping(Wrapping::None),
-            ]
-            .spacing(6)
-            .align_y(iced::Center),
+/// Set as every empty view is (`sidebar::empty_state`) — its mark, its
+/// title, its way on under them — with the four ways where that has its
+/// one: a title alone, in no mark, read as a second style.
+fn nothing_running(app: &App) -> Element<'_, Message> {
+    use super::toolbar::{StripTool, strip_tool_able};
+    // What the model works out (Fake Run, Fake Debug) marked as every AI
+    // command is: its own glyph, in the accent. One that can do nothing
+    // now stays, faded, and says why where the pointer rests, as its
+    // button on the strip does: the strip's toggle shows this panel with
+    // no folder open too, and all four looked ready there.
+    let start = |g: Glyph, tool: StripTool, label: &'static str, msg: Message| {
+        let tint = if matches!(tool, StripTool::FakeRun | StripTool::FakeDebug) {
+            theme::accent()
+        } else {
+            theme::fg_muted()
+        };
+        let able = strip_tool_able(app, tool);
+        let mark = if able {
+            glyph::icon(g, tint, 13.0)
+        } else {
+            glyph::icon_faded(g, tint, 13.0, super::toolbar::DISABLED_OPACITY)
+        };
+        let way = button(
+            row![mark, text(label).size(ts::BODY).wrapping(Wrapping::None),]
+                .spacing(6)
+                .align_y(iced::Center),
         )
         .style(theme::toolbar_button)
         .padding([4, 10])
-        .on_press(super::heard::said(label, msg))
+        .on_press_maybe(able.then(|| super::heard::said(label, msg)));
+        Element::from(way)
     };
-    container(
+    center(
         column![
-            text(tr!("Nothing is running"))
+            glyph::icon(Glyph::Debug, theme::empty_state_icon(), 42.0),
+            space().height(6),
+            text(tr!("Nothing Is Running"))
                 .size(ts::EMPHASIS)
                 .color(theme::fg()),
-            space().height(6),
+            space().height(10),
             row![
                 start(
                     Glyph::Play,
-                    tr!("Run Without Debugging"),
+                    StripTool::Run,
+                    tr!("Run"),
                     Message::Debug(DebugMsg::Run)
                 ),
                 start(
                     Glyph::FakeRun,
-                    tr!("Fake Run…"),
+                    StripTool::FakeRun,
+                    tr!("Fake Run"),
                     Message::Fake(crate::FakeMsg::AtCaret { debug: false })
                 ),
                 start(
                     Glyph::Debug,
-                    tr!("Start Debugging"),
+                    StripTool::Debug,
+                    tr!("Debug"),
                     Message::Debug(DebugMsg::Start)
                 ),
                 start(
                     Glyph::FakeDebug,
-                    tr!("Fake Debug…"),
+                    StripTool::FakeDebug,
+                    tr!("Fake Debug"),
                     Message::Fake(crate::FakeMsg::AtCaret { debug: true })
                 ),
             ]
@@ -254,8 +508,7 @@ fn nothing_running<'a>() -> Element<'a, Message> {
         .align_x(iced::Center)
         .max_width(560),
     )
-    .center(Fill)
-    .padding(12)
+    .padding(20)
     .into()
 }
 
@@ -286,15 +539,12 @@ pub(crate) fn run_tab_said(face: &crate::app::runs::TabFace, label: &str) -> Str
     match (face.tab, face.plain) {
         (RunTab::Real(_), true) => tr!("Run {name}", name = label),
         (RunTab::Real(_), false) => tr!("Debug {name}", name = label),
-        (RunTab::Fake(_), true) => tr!("Fake run {name}", name = label),
-        (RunTab::Fake(_), false) => tr!("Fake debug {name}", name = label),
+        (RunTab::Fake(_), true) => tr!("Fake Run {name}", name = label),
+        (RunTab::Fake(_), false) => tr!("Fake Debug {name}", name = label),
     }
 }
 
-/// The size of a run tab's icon, and of the box round it that its mark of
-/// how the run is doing sits in a corner of.
-const TAB_ICON: f32 = 13.0;
-const TAB_ICON_BOX: f32 = 15.0;
+use super::chrome::{TAB_ICON, TAB_ICON_BOX};
 /// The mark's size, its ring in the panel's ground included.
 const TAB_MARK: f32 = 8.0;
 
@@ -328,11 +578,28 @@ fn run_tab<'a>(
         TabState::Done => (None, tr!("ended")),
         TabState::Failed => (Some(theme::danger()), tr!("failed")),
     };
+    let icon = tab_icon(g, color, mark);
+    // Said with its kind — "Run main.py", "Debug main.py": a run and a debug
+    // of one program read the same, "main.py", told apart only by an icon.
+    let said = run_tab_said(face, &label);
+    let tip = format!("{said} ({state})");
+    panel_tab(
+        icon,
+        said,
+        Some(tip),
+        shown,
+        Message::Debug(DebugMsg::ShowTab(face.tab)),
+        Message::Debug(DebugMsg::CloseTab(face.tab)),
+    )
+}
+
+/// A tab's icon, with how what it stands for is doing as a `mark` on its
+/// lower corner, ringed in the panel's ground so that it reads apart from
+/// the icon it sits on: no room of its own, so the tab neither grows nor
+/// leaves a gap as the mark comes and goes.
+fn tab_icon<'a>(g: Glyph, color: iced::Color, mark: Option<iced::Color>) -> Element<'a, Message> {
     let icon = container(glyph::icon(g, color, TAB_ICON)).center(TAB_ICON_BOX);
-    // On the icon's lower corner, ringed in the panel's ground so that it
-    // reads apart from the icon it sits on: no room of its own, so the
-    // tab neither grows nor leaves a gap as the run starts and ends.
-    let icon: Element<'a, Message> = match mark {
+    match mark {
         Some(c) => stack![
             icon,
             container(container(space().width(TAB_MARK).height(TAB_MARK)).style(
@@ -353,52 +620,43 @@ fn run_tab<'a>(
         ]
         .into(),
         None => icon.into(),
+    }
+}
+
+/// One tab of the panel's head: `icon`, what it is `said` to be, and a ×
+/// that closes it — the three in one tab, of a run and of a terminal
+/// alike. `tip`: what it says where the pointer rests, where that is more
+/// than its name.
+fn panel_tab<'a>(
+    icon: Element<'a, Message>,
+    said: String,
+    tip: Option<String>,
+    shown: bool,
+    show: Message,
+    close: Message,
+) -> Element<'a, Message> {
+    let color = if shown {
+        theme::fg()
+    } else {
+        theme::fg_muted()
     };
-    // Said with its kind — "Run main.py", "Debug main.py": a run and a debug
-    // of one program read the same, "main.py", told apart only by an icon.
-    let said = run_tab_said(face, &label);
-    let close_said = tr!("Close {name}", name = said.clone());
-    // Inside the tab, at its end, as a tab's × is; its own press, washed a
-    // shade more than the tab under the pointer.
-    let close = super::toolbar::tip_at(
-        button(glyph::icon(Glyph::Close, theme::fg_muted(), 10.0))
-            .style(theme::icon_button(false))
-            .padding(3)
-            .on_press(super::heard::said(
-                &close_said,
-                Message::Debug(DebugMsg::CloseTab(face.tab)),
-            )),
-        close_said.clone(),
-        None,
+    let pick = super::chrome::closable_tab(
+        icon,
+        text(said.clone())
+            .size(ts::SMALL)
+            .color(color)
+            .wrapping(Wrapping::None)
+            .into(),
+        Some(&said),
+        shown,
+        show,
+        (tr!("Close {name}", name = said.clone()), close),
         tooltip::Position::Top,
     );
-    let pick = button(
-        row![
-            icon,
-            text(said.clone())
-                .size(ts::SMALL)
-                .color(color)
-                .wrapping(Wrapping::None),
-            close,
-        ]
-        .spacing(5)
-        .align_y(iced::Center),
-    )
-    .style(theme::segment(shown))
-    // The icon's box gives it a point of room on its left: 7 and the ×'s
-    // own 3 set both ends 8 from the tab's edge, as the words were.
-    .padding(Padding {
-        top: 2.0,
-        right: 3.0,
-        bottom: 2.0,
-        left: 7.0,
-    })
-    .on_press(super::heard::said(
-        &said,
-        Message::Debug(DebugMsg::ShowTab(face.tab)),
-    ));
-    let tip = format!("{said} ({state})");
-    super::toolbar::tip_at(pick, tip, None, tooltip::Position::Top)
+    match tip {
+        Some(tip) => super::toolbar::tip_at(pick, tip, None, tooltip::Position::Top),
+        None => pick,
+    }
 }
 
 /// The bottom debugger panel: status + step controls, and four columns —
@@ -427,8 +685,12 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
         (DebugStatus::Terminated, _) if build_failed => {
             (tr!("build failed").to_string(), theme::danger())
         }
-        // Built, and the test asked for was not found to run.
-        (DebugStatus::Terminated, _) if not_run => (tr!("not run").to_string(), theme::warning()),
+        // It never started: its debugger did not, or the test asked for
+        // was not found in what was built. Red, as its tab's mark is.
+        // "not run", in yellow beside "Run", was read as nothing at all.
+        (DebugStatus::Terminated, _) if not_run => {
+            (tr!("did not start").to_string(), theme::danger())
+        }
         (DebugStatus::Launching, _) => (tr!("launching…").to_string(), theme::dim()),
         (DebugStatus::Running, _) => (tr!("running").to_string(), theme::success()),
         // Paused, as its tab says: "stopped" is what Stop leaves.
@@ -457,14 +719,13 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
     // Each control its glyph alone, as the IDEs draw a debugger's: its
     // name and key where the pointer rests. Read as words ("▶ Continue",
     // "↪ Over"), they took a row of their own under the header.
-    let paused_only = (!stopped).then_some(tr!("Only while the program is paused"));
     let step = |glyph: Glyph, name: &'static str, key: &'static str, cmd: DebugCmd| {
         step_control(
             glyph,
             name,
             Some(key),
             Message::Debug(DebugMsg::Control(cmd)),
-            paused_only,
+            stopped,
         )
     };
     // Ended, Stop gives way to running it again, as it was, in its tab:
@@ -473,13 +734,13 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
         step_control(
             Glyph::Restart,
             if plain {
-                tr!("Run again")
+                tr!("Run Again")
             } else {
-                tr!("Debug again")
+                tr!("Debug Again")
             },
             None,
             Message::Debug(DebugMsg::Again),
-            None,
+            true,
         )
     } else {
         step_control(
@@ -487,18 +748,34 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
             tr!("Stop"),
             Some("⇧F5"),
             Message::Debug(DebugMsg::Stop),
-            None,
+            true,
         )
     };
+    // What this run was given, where it is set: its row's settings, at
+    // the row's end as in Run's menu. A run with none of its own to set (a
+    // test, a remote project's) keeps the control, off.
+    let ran_row = app.ran_row();
+    let settings_name = match &ran_row {
+        Some((target, _)) => super::toolbar::run_settings_name(target),
+        None => tr!("Edit Configuration"),
+    };
+    let settings = step_control(
+        Glyph::Settings,
+        settings_name,
+        None,
+        Message::Debug(DebugMsg::ConfigureRan),
+        ran_row.is_some(),
+    );
     let controls = if output_only {
-        row![stop]
+        row![stop, settings]
     } else {
         row![
             step(Glyph::Continue, tr!("Continue"), "F5", DebugCmd::Continue),
-            step(Glyph::StepOver, tr!("Step over"), "F10", DebugCmd::StepOver),
-            step(Glyph::StepInto, tr!("Step into"), "F11", DebugCmd::StepIn),
-            step(Glyph::StepOut, tr!("Step out"), "⇧F11", DebugCmd::StepOut),
+            step(Glyph::StepOver, tr!("Step Over"), "F10", DebugCmd::StepOver),
+            step(Glyph::StepInto, tr!("Step Into"), "F11", DebugCmd::StepIn),
+            step(Glyph::StepOut, tr!("Step Out"), "⇧F11", DebugCmd::StepOut),
             stop,
+            settings,
         ]
     }
     .spacing(CONTROL_GAP)
@@ -519,7 +796,7 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
     // this run" with it — whenever the Ask card was open at a laptop's
     // width.
     let w = |s: &str, size: f32| super::steady::width_of(s, size, crate::fonts::UI);
-    let controls_w = step_controls_w(if output_only { 1 } else { 5 });
+    let controls_w = step_controls_w(if output_only { 2 } else { 6 });
     // Every gap of its row counted (the note's slot, empty, keeps its two),
     // and the hover switch where it is shown: two gaps short and without
     // it, the header stayed on one row where it cut Walk this run.
@@ -578,10 +855,16 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
                 .size(ts::BASE)
                 .color(theme::fg())
                 .wrapping(Wrapping::None),
-            text(status_txt)
-                .size(ts::SMALL)
-                .color(status_color)
-                .wrapping(Wrapping::None),
+            // Its state, and what is said after it, on the baseline of
+            // the run's name: small words beside larger ones.
+            super::steady::on_baseline(
+                text(status_txt)
+                    .size(ts::SMALL)
+                    .color(status_color)
+                    .wrapping(Wrapping::None),
+                ts::BASE,
+                ts::SMALL,
+            ),
             // Picked for the file being read, which does not run itself:
             // said here, with the run, for as long as it is shown.
             // What ran instead, named: the reader had to work it out from
@@ -593,7 +876,7 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
                     // the pointer rests; with too little room to say
                     // anything ("pricin…", or "…" alone in Chinese), it is
                     // not shown at all.
-                    Element::from(
+                    super::steady::on_baseline(
                         container(iced::widget::responsive(move |room| {
                             let cut = super::steady::elide_end(
                                 &said,
@@ -621,7 +904,12 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
                             )
                         }))
                         .width(Fill)
-                        .height(Length::Fixed((ts::SMALL * 1.3).ceil())),
+                        // Its line's own height, to the part of a pixel:
+                        // rounded up, the note stood that part off the
+                        // baseline its state is on.
+                        .height(Length::Fixed(ts::SMALL * 1.3)),
+                        ts::BASE,
+                        ts::SMALL,
                     )
                 }
                 None => Element::from(space().width(Fill)),
@@ -661,7 +949,14 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
         })
         .into()
     } else {
-        container(row![said, rule, controls].spacing(10).align_y(iced::Center))
+        // The rule only where the run says something beside its controls
+        // (the trace, Walk this run): before a plain run's one control, at
+        // the far end of an empty row, it was a stray line.
+        let mut line = row![said].spacing(10).align_y(iced::Center);
+        if !plain {
+            line = line.push(rule);
+        }
+        container(line.push(controls))
             .padding(Padding {
                 right: reach,
                 ..Padding::ZERO
@@ -752,7 +1047,7 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
         )
         .style(theme::list_row(shown_at == Some(i) && i > 0))
         .width(Fill)
-        .padding([1.0, STACK_ROW_PAD_X]);
+        .padding([STACK_ROW_PAD_Y, STACK_ROW_PAD_X]);
         if let Some(p) = f.path.clone() {
             b = b.on_press(super::heard::said(
                 &f.name,
@@ -775,17 +1070,15 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
     }
 
     // Variables — each scope with its name = value rows.
-    let mut var_rows: Vec<Element<'_, Message>> = vec![
-        text(tr!("VARIABLES"))
-            .size(ts::CAPTION)
-            .color(theme::dim())
-            .into(),
-    ];
+    let mut var_rows: Vec<Element<'_, Message>> =
+        vec![super::explain_view::section_label(tr!("VARIABLES"))];
     for sc in &session.scopes {
+        // A scope's name ("Locals") over its rows, as words — not as
+        // another heading under the column's.
         var_rows.push(
             text(adapter_name(&sc.name))
-                .size(ts::CAPTION)
-                .color(theme::dim())
+                .size(ts::SMALL)
+                .color(theme::fg_muted())
                 .into(),
         );
         push_var_rows(app, &sc.vars, 0, vars_room, &mut var_rows);
@@ -822,20 +1115,16 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
     }
 
     // Watch — expressions re-evaluated each stop, with an add box + remove.
-    let mut watch_rows: Vec<Element<'_, Message>> = vec![
-        text(tr!("WATCH"))
-            .size(ts::CAPTION)
-            .color(theme::dim())
-            .into(),
-    ];
+    let mut watch_rows: Vec<Element<'_, Message>> =
+        vec![super::explain_view::section_label(tr!("WATCH"))];
     watch_rows.push(super::jump::field_named(
-        text_input(tr!("Add watch…"), &app.debug.watch_input)
+        text_input(tr!("Add Watch…"), &app.debug.watch_input)
             .style(theme::input)
             .on_input(|v| Message::Debug(DebugMsg::WatchInput(v)))
             .on_submit(Message::Debug(DebugMsg::WatchAdd))
             .size(ts::SMALL)
             .padding(3),
-        tr!("Add watch…"),
+        tr!("Add Watch…"),
     ));
     for expr in &app.debug.watches {
         let val = session
@@ -848,15 +1137,17 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
         // with an ellipsis past it, so " = " and the value always show: a
         // long one pushed its value out of the column, and was itself cut
         // mid-letter.
-        let w = |s: &str| super::steady::width_of(s, ts::SMALL, crate::fonts::UI);
-        let room = (watch_room - 22.0 - w(" = ")).max(0.0);
+        // In the code's face, as the variables beside them are.
+        let w = |s: &str, font| super::steady::width_of(s, ts::SMALL, font);
+        let room =
+            (watch_room - super::chrome::REMOVE_SIDE - 4.0 - w(" = ", crate::fonts::UI)).max(0.0);
         let shown_expr =
-            super::steady::cut(expr, room.mul_add(0.55, 0.0), ts::SMALL, crate::fonts::UI);
+            super::steady::cut(expr, room.mul_add(0.55, 0.0), ts::SMALL, crate::fonts::CODE);
         let shown_val = super::steady::cut(
             &val,
-            (room - w(&shown_expr)).max(0.0),
+            (room - w(&shown_expr, crate::fonts::CODE)).max(0.0),
             ts::SMALL,
-            crate::fonts::UI,
+            crate::fonts::CODE,
         );
         // Cut, it is whole where the pointer rests — whatever its length:
         // counted by letters, a short value cut to "Dec…" had no tip.
@@ -867,22 +1158,21 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
         let val = shown_val;
         let line: Element<'_, Message> = row![
             // By identity (the expression): an index into the list drawn
-            // here can name another watch once the list changes.
-            button(glyph::icon(Glyph::Close, theme::dim(), 10.0))
-                .style(theme::list_row(false))
-                .padding([0, 4])
-                .on_press(super::heard::said_to(
-                    tr!("Remove"),
-                    expr,
-                    Message::Debug(DebugMsg::WatchRemoveExpr(expr.clone())),
-                )),
+            // here can name another watch once the list changes. Said
+            // with the watch it takes out.
+            super::heard::about(expr, || super::chrome::remove_button(
+                tr!("Remove"),
+                Message::Debug(DebugMsg::WatchRemoveExpr(expr.clone())),
+            )),
             text(shown_expr)
                 .size(ts::SMALL)
+                .font(crate::fonts::CODE)
                 .color(theme::accent())
                 .wrapping(Wrapping::None),
             text(" = ").size(ts::SMALL).color(theme::dim()),
             text(val)
                 .size(ts::SMALL)
+                .font(crate::fonts::CODE)
                 .color(theme::fg())
                 .wrapping(Wrapping::None),
         ]
@@ -911,18 +1201,17 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
     // Its heading over the lines, not among them: kept at their end, the
     // lines took it out of sight as soon as they overflowed, while the
     // other columns kept theirs.
-    let heading =
-        container(text(tr!("OUTPUT")).size(ts::CAPTION).color(theme::dim())).padding(Padding {
-            top: 4.0,
-            right: 6.0,
-            bottom: 0.0,
-            left: 6.0,
-        });
+    let heading = container(super::explain_view::section_label(tr!("OUTPUT"))).padding(Padding {
+        top: 4.0,
+        right: 6.0,
+        bottom: 0.0,
+        left: 6.0,
+    });
     // The program's input, while it runs and reads one: typed here, sent
     // as a line with Return.
     let input: Option<Element<'_, Message>> =
         (session.takes_input && session.status != DebugStatus::Terminated).then(|| {
-            let said = tr!("Input for the program");
+            let said = tr!("Input for the Program");
             container(super::jump::field_named(
                 text_input(said, &app.debug.program_input)
                     .style(theme::input)
@@ -1002,7 +1291,7 @@ fn hover_eval_w(app: &App) -> f32 {
     if app.debug.hover_safe || ended || app.debug.no_debug {
         return 0.0;
     }
-    14.0 + 6.0 + super::steady::width_of(tr!("Evaluate on hover"), ts::SMALL, crate::fonts::UI)
+    14.0 + 6.0 + super::steady::width_of(tr!("Evaluate on Hover"), ts::SMALL, crate::fonts::UI)
 }
 
 /// The least room the debug header's note on what ran is cut to: with
@@ -1012,7 +1301,7 @@ const RAN_NOTE_MIN_W: f32 = 120.0;
 /// How wide [`trace_control`] is: its count, and Walk this run with its
 /// spark.
 fn trace_control_w(_app: &App) -> f32 {
-    super::steady::width_of(tr!("Walk this run"), ts::SMALL, crate::fonts::UI) + 16.0 + 18.0
+    super::steady::width_of(tr!("Walk This Run"), ts::SMALL, crate::fonts::UI) + 16.0 + 18.0
 }
 
 /// How many stops the run's trace holds, said where Walk this run's tip
@@ -1021,19 +1310,7 @@ fn trace_control_w(_app: &App) -> f32 {
 pub(crate) fn trace_count(app: &App) -> String {
     let n = app.debug.trace.len();
     if n == 0 {
-        // "Yet" only while the program can still stop: a run that ended
-        // without stopping has no stops, and never will.
-        let ended = app
-            .debug
-            .session
-            .as_ref()
-            .is_some_and(|s| s.status == crate::DebugStatus::Terminated);
-        return if ended {
-            tr!("No stops traced")
-        } else {
-            tr!("No stops traced yet")
-        }
-        .to_string();
+        return tr!("No stops traced").to_string();
     }
     if app.debug.trace_cut {
         trn!(
@@ -1053,7 +1330,7 @@ pub(crate) fn trace_count(app: &App) -> String {
 pub(crate) fn trace_control(app: &App) -> Element<'_, Message> {
     let any = !app.debug.trace.is_empty();
     let mut face = button(super::toolbar::ai_words_one_line(
-        tr!("Walk this run"),
+        tr!("Walk This Run"),
         ts::SMALL,
         if any { theme::accent() } else { theme::dim() },
     ))
@@ -1061,17 +1338,14 @@ pub(crate) fn trace_control(app: &App) -> Element<'_, Message> {
     .padding([2, 8]);
     if any {
         face = face.on_press(super::heard::said(
-            tr!("Walk this run"),
+            tr!("Walk This Run"),
             Message::Walk(WalkMsg::GenerateTrace),
         ));
     }
-    super::toolbar::tip_at_why(
+    super::toolbar::tip_at(
         face,
         trace_count(app),
         None,
-        Some(tr!(
-            "Tell the story of this run, stop by stop, with AI (one AI call)"
-        )),
         iced::widget::tooltip::Position::Top,
     )
 }
@@ -1092,95 +1366,42 @@ pub(crate) fn hover_eval_control(app: &App) -> Element<'_, Message> {
     if app.debug.hover_safe || ended || app.debug.no_debug {
         return space().into();
     }
-    super::tip::tip(
+    // The risk in the tooltip every control's is drawn in.
+    super::toolbar::tip_wrapped(
         super::jump::mark(
             iced::widget::checkbox(app.debug_hover_eval)
                 .style(theme::check)
-                .label(tr!("Evaluate on hover"))
+                .label(tr!("Evaluate on Hover"))
                 .on_toggle(|_| Message::Debug(DebugMsg::ToggleHoverEval))
                 .size(14)
                 .text_size(ts::SMALL)
                 .spacing(6),
             Message::Debug(DebugMsg::ToggleHoverEval),
         ),
-        container(
-            text(tr!("May run the program's own code."))
-                .size(ts::SMALL)
-                .color(theme::fg()),
-        )
-        .max_width(TIP_MAX_W)
-        .padding([4, 8])
-        .style(theme::modal_panel),
+        tr!("May run the program's own code.").to_string(),
         tooltip::Position::Bottom,
     )
-    .gap(5.0)
-    .into()
 }
 
-/// [`tree_note_row`] for a node that has none to show ("No callers found"):
-/// quiet, as there is nothing wrong.
-fn tree_empty_row<'a>(depth: usize, note: String) -> Element<'a, Message> {
-    container(
-        text(note)
-            .size(ts::CAPTION)
-            .color(theme::dim())
-            .wrapping(Wrapping::None),
-    )
-    .padding(Padding {
-        top: 0.0,
-        right: 4.0,
-        bottom: 2.0,
-        left: tree_name_x(depth),
-    })
-    .into()
-}
-
-/// A dim note row in a lazily-expanded tree, indented under the node it is
-/// about: what the tree's size cap left out ("12 more callers not shown").
-/// Without it a node cut short reads as if it had no more callers.
+/// A dim note row in a lazily-expanded tree, after the rows of the node it
+/// is about: what the tree's size cap left out ("… and 12 more"), as a list
+/// cut short ends. Without it a node cut short reads as if it had no more
+/// callers; in orange over the rows it had shown, it read as a fault.
 fn tree_note_row<'a>(depth: usize, note: String) -> Element<'a, Message> {
     container(
         text(note)
-            .size(ts::CAPTION)
-            .color(theme::warning())
+            .size(ts::SMALL)
+            .color(theme::dim())
             .wrapping(Wrapping::None),
     )
+    .height(Length::Fixed(super::sidebar::TREE_ROW_H))
+    .align_y(iced::Center)
     .padding(Padding {
         top: 0.0,
         right: 4.0,
-        bottom: 2.0,
+        bottom: 0.0,
         // The note sits where the node's children's names start.
         left: tree_name_x(depth),
-    })
-    .width(Fill)
-    .into()
-}
-
-/// A tree traced from code since changed, said under its header with what
-/// traces it again (`refresh`): a press, not a key the reader is told of.
-fn stale_note<'a>(refresh: Message) -> Element<'a, Message> {
-    let label = tr!("Code changed since this was traced");
-    container(
-        row![
-            glyph::icon(Glyph::Info, theme::fg_muted(), 12.0),
-            text(label)
-                .size(ts::SMALL)
-                .color(theme::fg())
-                .wrapping(Wrapping::None),
-            space().width(Fill),
-            button(text(tr!("Refresh")).size(ts::SMALL))
-                .style(theme::toolbar_button)
-                .padding([2, 7])
-                .on_press(super::heard::said(tr!("Refresh"), refresh)),
-        ]
-        .spacing(6)
-        .align_y(iced::Center),
-    )
-    .padding(Padding {
-        top: 3.0,
-        right: 8.0,
-        bottom: 3.0,
-        left: 10.0,
     })
     .width(Fill)
     .into()
@@ -1214,10 +1435,10 @@ const COUNT_SLOT_H: f32 = 14.0;
 const APPROVE_BUTTON_H: f32 = 30.0;
 const APPROVE_GAP: f32 = 12.0;
 /// Size of what an approval says it does, under its question.
-const APPROVE_DETAIL_SIZE: f32 = 12.0;
+const APPROVE_DETAIL_SIZE: f32 = ts::BODY;
 /// Size of the "Spoken" over a question said rather than typed, and of its
-/// microphone: the design's 11.
-const SAID_SIZE: f32 = 11.0;
+/// microphone.
+const SAID_SIZE: f32 = ts::SMALL;
 /// Widest the question's bubble grows, of the conversation's text column:
 /// the design's 82%.
 const BUBBLE_SHARE: f32 = 0.82;
@@ -1248,39 +1469,21 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
     let header: Element<'_, Message> = space().into();
 
     let mut convo: Vec<Element<'_, Message>> = Vec::new();
+    // Which of them reach out into the card's padding: rows of buttons
+    // whose words line up with the text over them, the room their wash
+    // has before the words out to the left.
+    let mut reach_out: Vec<usize> = Vec::new();
     if app.proj.ask_turns.is_empty() && !app.proj.asking {
         // An empty conversation shows what to ask, not a paragraph about
         // asking: the box below says what it is for, and "Add to Ask" is in
-        // the code's own context menu. The one thing worth saying is when
-        // answers would have nothing to stand on — Ask in retrieval mode (no
-        // server to run an agent on) with no index and nothing pinned — and
-        // it is said quietly, as a hint, not as an error.
-        if app.proj.project.is_some()
-            && !app.server.is_up()
-            && app.proj.embed_index.entries.is_empty()
-            && app.proj.ask_pins.is_empty()
-            && app.proj.ask_notice.is_none()
-        {
-            // What answers stand on: the open file, without more.
-            convo.push(
-                text(if app.active_viewer().is_some() {
-                    tr!(
-                        "Answers draw on the open file. To ask about the whole project, run “Explain All”."
-                    )
-                } else {
-                    tr!(
-                        "Open a file to ask about it, or run “Explain All” to ask about the whole project."
-                    )
-                })
-                .size(ts::CAPTION)
-                .color(theme::dim())
-                .into(),
-            );
-        }
+        // the code's own context menu. Nothing is said of what answers
+        // draw on before a question is asked ("Answers draw on the open
+        // file. To ask about the whole project, run …" stood here): one
+        // that cannot be answered says why, where it was asked.
         // While voice listens: what can be said, and what comes of it.
         if app.voice.is_listening() {
             convo.push(
-                text(tr!("Try saying"))
+                text(tr!("Try Saying"))
                     .size(ts::CAPTION)
                     .color(theme::dim())
                     .into(),
@@ -1317,7 +1520,7 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
             // as every control that spends is, and said where the pointer
             // rests — they looked like plain links.
             convo.push(super::toolbar::ai_words(
-                tr!("Try asking"),
+                tr!("Try Asking"),
                 ts::CAPTION,
                 theme::dim(),
             ));
@@ -1327,29 +1530,38 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
                     super::toolbar::tip_at(
                         button(question_text(&q))
                             .style(theme::list_row(false))
-                            .padding([3, 8])
+                            .padding([3.0, CONVO_REACH])
                             .on_press(super::heard::said_with(
                                 || strip_backticks(&q),
                                 Message::Ask(AskMsg::Suggested(q.clone())),
                             )),
                         // Above it: under it, the tip covered the chips
                         // that wrapped beneath, the other choices.
-                        tr!("Ask this with AI (one answer)"),
+                        tr!("Ask This with AI (One Answer)"),
                         None,
                         iced::widget::tooltip::Position::Top,
                     )
                 })
                 .collect();
+            let offered = chips.len();
+            // Their words under "Try Asking", not a button's padding in from
+            // it: the wash out in the card's padding.
             if !chips.is_empty() {
-                convo.push(Row::with_children(chips).spacing(4).wrap().into());
-            }
-            if coming {
+                reach_out.push(convo.len());
                 convo.push(
-                    text(tr!("Writing questions about this code…"))
-                        .size(ts::SMALL)
-                        .color(theme::dim())
+                    Row::with_children(chips)
+                        .spacing(QUESTION_GAP)
+                        .wrap()
                         .into(),
                 );
+            }
+            // On their way: the lines they will stand on, a quiet bar on
+            // each. The busy mark stood there alone — two arrows going
+            // round under "Try Asking", which read as a button to press,
+            // and the card grew under the pointer as the questions landed.
+            if coming {
+                let lines = crate::app::suggest::SHOWN.saturating_sub(offered).max(1);
+                convo.push(questions_coming(lines, conversation_width(app)));
             }
         }
     }
@@ -1525,19 +1737,21 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
             // as an answer is (`App::settle_waiting_answers`).
             convo.extend(super::explain_view::render_answer(app, &turn.answer));
         } else if turn.streaming {
-            // Live answer: "Thinking…" until the first token; then what has
-            // settled drawn as it will stay, and the paragraph being written
-            // as its plain words, a cursor after them — in the answer's own
-            // size and leading, so it does not move as it settles.
+            // Live answer: the mark of work under way until the first
+            // token; then what has settled drawn as it will stay, and the
+            // paragraph being written as its plain words, a cursor after
+            // them — in the answer's own size and leading, so it does not
+            // move as it settles.
             if turn.answer_md.trim().is_empty() {
-                let label = if !turn.extras.approvals.is_empty() {
-                    tr!("Waiting for your answer…")
-                } else if turn.steps.is_empty() {
-                    tr!("Thinking…")
-                } else {
-                    tr!("Exploring…")
-                };
-                convo.push(text(label).size(ts::BODY).color(theme::dim()).into());
+                // As tall as the answer's first line, which takes its
+                // place. Waiting on the reader's say-so, nothing is at
+                // work and nothing turns: the card asking them is under
+                // the conversation. ("Thinking…", "Exploring…" and
+                // "Waiting for your answer…" stood here; the steps over
+                // it and that card say as much.)
+                if turn.extras.approvals.is_empty() {
+                    convo.push(answer_coming());
+                }
             } else {
                 convo.extend(super::explain_view::render_answer(app, &turn.answer));
                 let writing = turn.answer_md.get(turn.settled..).unwrap_or("").trim();
@@ -1557,17 +1771,17 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
         if turn.extras.failed && !turn.streaming {
             let again = super::toolbar::tip_at(
                 button(super::toolbar::ai_words(
-                    tr!("Try again"),
+                    tr!("Try Again"),
                     ts::SMALL,
                     theme::accent(),
                 ))
                 .style(theme::toolbar_button)
                 .padding([2, 8])
                 .on_press(super::heard::said(
-                    tr!("Try again"),
+                    tr!("Try Again"),
                     Message::Ask(AskMsg::AskAgain(n)),
                 )),
-                tr!("Ask the same question again"),
+                tr!("Ask the Same Question Again"),
                 None,
                 iced::widget::tooltip::Position::Top,
             );
@@ -1611,20 +1825,36 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
     if let Some(notice) = notice {
         convo.push(notice);
     }
-    // Retrieval phase (before the answer turn exists) shows a spinner line.
-    if app.proj.asking {
-        convo.push(
-            text(tr!("Thinking…"))
-                .size(ts::BODY)
-                .color(theme::dim())
-                .into(),
-        );
+    // Retrieval phase (before the answer turn exists): the same mark, as
+    // the answer's own wait is shown — and one of them, not this under a
+    // turn that already shows its own.
+    if app.proj.asking && !app.proj.ask_turns.last().is_some_and(|t| t.streaming) {
+        convo.push(answer_coming());
     }
-    let conversation = scrollable(Column::with_children(convo).spacing(14).width(Fill))
-        .id(ask_scroll_id())
-        .direction(thin_scroll())
-        .style(theme::overlay_scrollbar)
-        .height(if fit { Length::Shrink } else { Fill });
+    // Laid out from the card's padding less [`CONVO_REACH`]: everything set
+    // in by that, but what reaches out into it.
+    let convo = convo.into_iter().enumerate().map(|(i, part)| {
+        if reach_out.contains(&i) {
+            part
+        } else {
+            container(part)
+                .padding(iced::padding::left(CONVO_REACH))
+                .into()
+        }
+    });
+    // To the card's own edge, its bar there, the card's room between the
+    // bar and what is said: in line with the answers' end, the bar lay
+    // over the last letters of their lines.
+    let conversation = scrollable(
+        Column::with_children(convo)
+            .spacing(14)
+            .width(Fill)
+            .padding(iced::padding::right(ASK_CARD_PAD)),
+    )
+    .id(ask_scroll_id())
+    .direction(thin_scroll())
+    .style(theme::overlay_scrollbar)
+    .height(if fit { Length::Shrink } else { Fill });
     // Fitted, the conversation is as tall as it is, up to what leaves the
     // composer its room: laid out before it, it would otherwise take all of
     // the card's height and push the input out of it.
@@ -1723,33 +1953,43 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
             .map(|pin| {
                 // By identity: removing one chip shifts every index after it.
                 let key = pin.key();
+                // A chip as the card's others are, its file marked by the
+                // file's glyph (an emoji drew in whatever colours the
+                // system's font gave it), and the × every row's one thing
+                // is taken out by, set to the chip's edge.
                 container(
                     row![
                         button(
-                            text(format!("📎 {}:{}", pin.rel, pin.line))
-                                .size(ts::SMALL)
-                                .color(theme::accent())
+                            row![
+                                glyph::icon(Glyph::File, theme::accent(), 11.0),
+                                text(format!("{}:{}", pin.rel, pin.line))
+                                    .size(ts::SMALL)
+                                    .color(theme::accent()),
+                            ]
+                            .spacing(4)
+                            .align_y(iced::Center),
                         )
                         .style(theme::toolbar_button)
-                        .padding([0, 4])
+                        .padding([0, 2])
                         .on_press(super::heard::said_with(
                             || format!("{} {}", pin.rel, pin.line),
                             Message::Ask(AskMsg::PinGoto(key)),
                         )),
-                        button(glyph::icon(Glyph::Close, theme::dim(), 10.0))
-                            .style(theme::toolbar_button)
-                            .padding([0, 6])
-                            .on_press(super::heard::said_to(
-                                tr!("Remove"),
-                                &pin.rel,
-                                Message::Ask(AskMsg::Unpin(key)),
-                            )),
+                        super::heard::about(&pin.rel, || super::chrome::remove_button(
+                            tr!("Remove"),
+                            Message::Ask(AskMsg::Unpin(key)),
+                        )),
                     ]
                     .spacing(2)
                     .align_y(iced::Center),
                 )
-                .padding([1, 2])
-                .style(theme::panel)
+                .padding(Padding {
+                    top: 2.0,
+                    right: 2.0,
+                    bottom: 2.0,
+                    left: 4.0,
+                })
+                .style(theme::chip)
                 .into()
             })
             .collect();
@@ -1765,7 +2005,7 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
         .and_then(|n| app.acp_agents.iter().find(|a| a.name == n))
     {
         Some(agent) => tr!(
-            "Ask {agent} about this codebase…",
+            "Ask {agent} About This Codebase…",
             agent = crate::app::integrations::acp_label(agent)
         ),
         // Once there is a conversation, what is typed is a reply. (How to
@@ -1777,8 +2017,8 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
         None if app.voice.is_listening() => tr!("Listening…").to_string(),
         None if !app.proj.ask_turns.is_empty() => tr!("Reply…").to_string(),
         // No codebase open to say "this" of.
-        None if app.proj.project.is_none() => tr!("Ask about a codebase…").to_string(),
-        None => tr!("Ask about this codebase…").to_string(),
+        None if app.proj.project.is_none() => tr!("Ask About a Codebase…").to_string(),
+        None => tr!("Ask About This Codebase…").to_string(),
     };
     // The question, in lines that wrap and grow — to a few, then it
     // scrolls: one line that scrolled sideways hid the start of a long
@@ -2007,24 +2247,16 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
                         )
                         .width(Fill)
                         .clip(true),
-                        button(text(tr!("Send now")).size(ts::SMALL))
+                        button(text(tr!("Send Now")).size(ts::SMALL))
                             .style(theme::toolbar_button)
                             .padding([2, 8])
                             .on_press(super::heard::said(
-                                tr!("Send now"),
+                                tr!("Send Now"),
                                 Message::Ask(AskMsg::SendQueuedNow(at)),
                             )),
-                        super::toolbar::tip_at(
-                            button(glyph::icon(Glyph::Close, theme::dim(), 11.0))
-                                .style(theme::icon_button(false))
-                                .padding([3, 4])
-                                .on_press(super::heard::said(
-                                    tr!("Remove queued question"),
-                                    Message::Ask(AskMsg::DropQueued(at)),
-                                )),
-                            tr!("Remove from the queue"),
-                            None,
-                            tooltip::Position::Top,
+                        super::chrome::remove_button(
+                            tr!("Remove from the Queue"),
+                            Message::Ask(AskMsg::DropQueued(at)),
                         ),
                     ]
                     .spacing(8)
@@ -2047,10 +2279,20 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
     container(column![
         // No spacing of the column's own: the header and the pinned card
         // are empty places most of the time, and would each add a gap.
-        column![header]
+        // The conversation from [`CONVO_REACH`] inside the card's 16, for
+        // what reaches out into it; the rest set in by as much.
+        column![container(header).padding(iced::padding::right(ASK_CARD_PAD))]
             .push(conversation)
-            .push(pinned)
-            .padding(16)
+            .push(container(pinned).padding(Padding {
+                left: CONVO_REACH,
+                right: ASK_CARD_PAD,
+                ..Padding::ZERO
+            }))
+            .padding(Padding {
+                left: ASK_CARD_PAD - CONVO_REACH,
+                right: 0.0,
+                ..Padding::new(ASK_CARD_PAD)
+            })
             .height(height),
         hairline(),
         container(Column::with_children(compose)).padding(COMPOSER_PAD),
@@ -2059,6 +2301,13 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
     .height(height)
     .into()
 }
+
+/// How far a suggested question's button reaches out into the Ask card's
+/// padding: its own padding either side, so that its words line up with
+/// the text over it.
+const CONVO_REACH: f32 = 8.0;
+/// The room the Ask card keeps round its conversation.
+const ASK_CARD_PAD: f32 = 16.0;
 
 /// Side of the composer's round buttons (the microphone, send).
 pub(crate) const ROUND_BUTTON: f32 = 30.0;
@@ -2289,7 +2538,7 @@ pub(crate) fn approval_card<'a>(
         buttons.push(
             button(
                 text(tr!(
-                    "More answers ({page} of {pages})",
+                    "More Answers ({page} of {pages})",
                     page = page + 1,
                     pages = pages
                 ))
@@ -2298,7 +2547,7 @@ pub(crate) fn approval_card<'a>(
             .style(theme::toolbar_button)
             .padding([3, 10])
             .on_press(super::heard::said(
-                tr!("More answers"),
+                tr!("More Answers"),
                 Message::Ask(AskMsg::AnswersPage {
                     stream,
                     key: approval.key,
@@ -2413,16 +2662,16 @@ const STEP_ROW_H: f32 = 28.0;
 /// The design's gap between what a step's row holds: its mark, its
 /// words, its code.
 const STEP_GAP: f32 = 9.0;
-/// Size of what a step was done to, as code: the design's 12.
-const STEP_CODE_SIZE: f32 = 12.0;
+/// Size of what a step was done to, as code: the words' own size, as code
+/// beside words is set elsewhere.
+const STEP_CODE_SIZE: f32 = ts::BODY;
 
 /// A step's title as the reader takes it in: what was done, in words, then
 /// what it was done to, as code — `read src/lib.rs:1-50` reads "Read
 /// `src/lib.rs:1-50`", and a title in words marks its code with backticks
 /// ("Went to `on_watch_batch`"). A title of another shape is shown as it is.
 fn step_title<'a>(title: &str) -> Element<'a, Message> {
-    // Each centred in the step's row as the design centres it (its words
-    // at 12.5, its code at 12).
+    // Each centred in the step's row as the design centres it.
     let word = |s: &str| -> Element<'a, Message> {
         ts::set_in(
             text(s.to_string())
@@ -2561,35 +2810,83 @@ fn agent_step_chip<'a>(
 /// the `switch` between its directions. The tree's root no longer stands
 /// again as its first row: "loans.py src/library/services" was said twice,
 /// one under the other. Its words at the sidebar's line for words, its
-/// switch and controls at its line for boxes.
+/// switch and controls at its line for boxes; cut with an ellipsis in the
+/// room the panel (`sidebar_w` wide) leaves them, as its rows' are — a long
+/// name's place ran on under the controls, cut mid-letter. While the tree
+/// is being made (`busy`), the mark of work under way after its words:
+/// "tracing…" stood in the detail's place, and "Building call hierarchy…"
+/// as a row of small print under the head. How many the tree lists
+/// (`tally`) stands at the head's other end, under what stands beside the
+/// view's search and where the Progress view's count ends — whole, or not
+/// at all where the name leaves it no room: beside the name, with nothing
+/// after it, "14 places" read as the name's last words.
+#[allow(clippy::too_many_arguments)]
 fn tree_head<'a>(
+    sidebar_w: f32,
     root: &'a str,
     detail: Option<String>,
+    tally: Option<String>,
+    busy: bool,
     open: Option<Message>,
     controls: Vec<Element<'a, Message>>,
     switch: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     use super::sidebar::{SIDE_PAD, SIDE_TEXT_X};
-    let mut face = row![
-        text(root)
-            .size(ts::BASE)
-            .font(crate::fonts::UI_MEDIUM)
-            .color(theme::fg())
-            .wrapping(Wrapping::None),
-    ]
-    .spacing(6)
-    .align_y(iced::Center);
-    if let Some(detail) = detail {
-        face = face.push(
-            text(detail)
-                .size(ts::SMALL)
-                .color(theme::dim())
-                .wrapping(Wrapping::None),
-        );
-    }
     // Its words at the line for words: the button's own padding takes it
     // from the line for boxes.
     let pad = SIDE_TEXT_X - SIDE_PAD;
+    let room = (sidebar_w
+        - 2.0 * SIDE_PAD
+        - 2.0 * pad
+        - controls.len() as f32 * (TREE_CONTROL + TREE_GAP)
+        - if busy {
+            super::meter::WORKING + TREE_HEAD_GAP
+        } else {
+            0.0
+        })
+    .max(0.0);
+    let name_font = crate::fonts::UI_MEDIUM;
+    let shown = super::steady::cut(root, room, ts::BASE, name_font);
+    let mut left = room - super::steady::width_of(&shown, ts::BASE, name_font) - TREE_HEAD_GAP;
+    // Its count, where all of it fits clear of the name.
+    let tally = tally.filter(|tally| {
+        let needs = super::steady::width_of(tally, ts::SMALL, crate::fonts::UI)
+            + TREE_TALLY_END
+            + TREE_HEAD_GAP;
+        let fits = left >= needs;
+        if fits {
+            left -= needs;
+        }
+        fits
+    });
+    let mut face = row![
+        text(shown)
+            .size(ts::BASE)
+            .font(name_font)
+            .color(theme::fg())
+            .wrapping(Wrapping::None),
+    ]
+    .spacing(TREE_HEAD_GAP)
+    .align_y(iced::Center);
+    // Where it is, only where there is room for some of it to be read.
+    if let Some(detail) = detail.filter(|_| left >= 24.0) {
+        face = face.push(
+            text(super::steady::cut(
+                &detail,
+                left,
+                ts::SMALL,
+                crate::fonts::UI,
+            ))
+            .size(ts::SMALL)
+            .color(theme::dim())
+            .wrapping(Wrapping::None),
+        );
+    }
+    if busy {
+        // Once it has lasted: a tree read again in a moment lit the mark
+        // and put it out.
+        face = face.push(super::late::working("tree"));
+    }
     let name: Element<'a, Message> = match open {
         Some(msg) => button(face)
             .style(theme::list_row(false))
@@ -2598,10 +2895,21 @@ fn tree_head<'a>(
             .into(),
         None => container(face).padding([3.0, pad]).into(),
     };
-    let top = row![container(name).clip(true).width(Fill)]
-        .extend(controls)
-        .spacing(4)
+    let mut top = row![container(name).clip(true).width(Fill)]
+        .spacing(TREE_GAP)
         .align_y(iced::Center);
+    if let Some(tally) = tally {
+        top = top.push(
+            container(
+                text(tally)
+                    .size(ts::SMALL)
+                    .color(theme::dim())
+                    .wrapping(Wrapping::None),
+            )
+            .padding(iced::padding::right(pad + TREE_TALLY_END)),
+        );
+    }
+    let top = top.extend(controls);
     let mut head = column![top].spacing(8);
     if let Some(switch) = switch {
         head = head.push(switch);
@@ -2617,6 +2925,15 @@ fn tree_head<'a>(
         .into()
 }
 
+/// The room between a tree head's name, where it is and its busy mark, and
+/// the side of one of its controls.
+const TREE_HEAD_GAP: f32 = 6.0;
+const TREE_CONTROL: f32 = 24.0;
+/// How far inside the sidebar's line for words a tree head's count ends:
+/// where the mark of what stands beside the view's search ends over it,
+/// and the Progress view's count (`sidebar::progress_line`).
+const TREE_TALLY_END: f32 = 4.0;
+
 /// Where a tree row's name begins, `depth` levels under the root, from its
 /// band's edge: the band's own padding, the levels above it, the arrow's
 /// column and the room after it. A note about a row's children starts
@@ -2630,34 +2947,32 @@ fn tree_name_x(depth: usize) -> f32 {
 const TREE_ROW_PAD: f32 = 4.0;
 const TREE_INDENT: f32 = 12.0;
 const TREE_GAP: f32 = 4.0;
-/// The column a call's kind ("fn", "meth") takes before its name.
-const TREE_BADGE_W: f32 = 22.0;
 
 /// One row of a tree view, as the Files view's are: a band as tall as
 /// theirs at the sidebar's line for boxes, its arrow (or the room for one),
-/// what kind of thing it is where that is said (`badge`), its name in the
-/// tree's size and where it is, dimmer, beside it — the whole band pressed
-/// to go there when `press` says how. They were 18 high, their words a
-/// size smaller than the Files view's, and pressed only on the words.
+/// its name in the tree's size and where it is, dimmer, beside it — the
+/// whole band pressed to go there when `press` says how, and lit (`here`)
+/// while the reader is there, as the Files view lights the file being
+/// read. They were 18 high, their words a size smaller than the Files
+/// view's, and pressed only on the words; a column before each name said
+/// "fn" on every row of a tree of functions.
 #[allow(clippy::too_many_arguments)]
 fn tree_band<'a>(
     sidebar_w: f32,
     depth: usize,
     arrow: Element<'a, Message>,
-    badge: Option<&'static str>,
     name: String,
     detail: String,
     dim: bool,
+    here: bool,
     press: Option<Message>,
 ) -> Element<'a, Message> {
-    let badge = badge.filter(|b| !b.is_empty());
-    // What the band has for its words, past its indent, arrow and badge:
-    // the name first, where it is with what is left — each cut with an
-    // ellipsis, where they ran on under the panel's edge mid-word.
+    // What the band has for its words, past its indent and arrow: the name
+    // first, where it is with what is left — each cut with an ellipsis,
+    // where they ran on under the panel's edge mid-word.
     let room = (sidebar_w
         - 2.0 * super::sidebar::SIDE_PAD
         - tree_name_x(depth)
-        - badge.map_or(0.0, |_| TREE_BADGE_W + TREE_GAP)
         - TREE_ROW_PAD
         - SCROLLBAR_W)
         .max(0.0);
@@ -2670,18 +2985,11 @@ fn tree_band<'a>(
     } else {
         String::new()
     };
-    let mut face = row![space().width(depth as f32 * TREE_INDENT), arrow]
-        .spacing(TREE_GAP)
-        .align_y(iced::Center);
-    if let Some(badge) = badge {
-        face = face.push(
-            text(badge)
-                .size(ts::CAPTION)
-                .color(theme::dim())
-                .width(TREE_BADGE_W),
-        );
-    }
-    face = face.push(
+    // Its indent as the line's own margin: a part of the line, it took the
+    // line's gap after it once it had a width — a first level 16 in, the
+    // rest 12 each, and a note about the root's rows 4 past their names.
+    let face = row![
+        arrow,
         row![
             text(shown)
                 .size(ts::BASE)
@@ -2694,14 +3002,18 @@ fn tree_band<'a>(
         ]
         .spacing(6)
         .align_y(iced::Center),
-    );
-    let face = container(face.push(space().width(Fill)))
+        space().width(Fill),
+    ]
+    .spacing(TREE_GAP)
+    .padding(iced::padding::left(depth as f32 * TREE_INDENT))
+    .align_y(iced::Center);
+    let face = container(face)
         .clip(true)
         .height(Fill)
         .align_y(iced::Center);
     match press {
         Some(msg) => button(face)
-            .style(theme::list_row(false))
+            .style(theme::list_row(here))
             .width(Fill)
             .height(Length::Fixed(super::sidebar::TREE_ROW_H))
             .padding([0.0, TREE_ROW_PAD])
@@ -2715,10 +3027,59 @@ fn tree_band<'a>(
     }
 }
 
+/// What stands in a tree row's arrow column when it has no arrow: `glyph`,
+/// small and dim, named `name` where the pointer rests — a row that
+/// repeats one above it, a package from outside the project.
+fn tree_mark<'a>(glyph: Glyph, name: &'a str) -> Element<'a, Message> {
+    super::toolbar::tip_at(
+        container(glyph::icon(glyph, theme::dim(), TREE_MARK))
+            .width(super::sidebar::CHEVRON_W)
+            .align_x(iced::Center),
+        name,
+        None,
+        tooltip::Position::Top,
+    )
+}
+
+/// A row whose rows are being asked for: the mark of work under way in its
+/// arrow's place. An "…" in the accent stood there.
+fn tree_waiting<'a>() -> Element<'a, Message> {
+    container(super::meter::spinning(
+        Glyph::Refresh,
+        theme::accent(),
+        TREE_MARK,
+    ))
+    .width(super::sidebar::CHEVRON_W)
+    .align_x(iced::Center)
+    .into()
+}
+
+/// A mark in a tree row's arrow column.
+const TREE_MARK: f32 = 11.0;
+
+/// What a tree view says in its middle, under its head, when what it is of
+/// has nothing to list: the view's own icon over `title`. A line of small
+/// print ("No callers found") stood at the top; the Imports view stood
+/// empty.
+fn tree_none<'a>(glyph: Glyph, title: &str) -> Element<'a, Message> {
+    container(empty_state(glyph, title, "", None))
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
 /// A tree view's rows, at the sidebar's line for boxes as the Files
 /// view's are: they ran from edge to edge.
 fn tree_rows<'a>(rows: Vec<Element<'a, Message>>) -> Element<'a, Message> {
-    scrollable(
+    tree_rows_at(rows, None)
+}
+
+/// [`tree_rows`], named (`id`) where the list is brought back to its top.
+fn tree_rows_at<'a>(
+    rows: Vec<Element<'a, Message>>,
+    id: Option<iced::widget::Id>,
+) -> Element<'a, Message> {
+    let mut list = scrollable(
         Column::with_children(rows)
             .spacing(super::sidebar::TREE_ROW_GAP)
             .width(Fill)
@@ -2731,13 +3092,35 @@ fn tree_rows<'a>(rows: Vec<Element<'a, Message>>) -> Element<'a, Message> {
     )
     .direction(thin_scroll())
     .style(theme::overlay_scrollbar)
-    .height(Fill)
-    .into()
+    .height(Fill);
+    if let Some(id) = id {
+        list = list.id(id);
+    }
+    list.into()
 }
 
-/// Expand every node of a tree.
-fn expand_all<'a>(msg: Message) -> Element<'a, Message> {
-    super::toolbar::icon_action(crate::glyph::Glyph::ExpandAll, tr!("Expand all"), Some(msg))
+/// Expand every node of a tree — faded while nothing on screen can be
+/// opened (`able`): pressed over a tree of leaves, it did nothing.
+fn expand_all<'a>(msg: Message, able: bool) -> Element<'a, Message> {
+    if able {
+        return super::toolbar::icon_action(Glyph::ExpandAll, tr!("Expand All"), Some(msg));
+    }
+    let mark = glyph::icon_faded(
+        Glyph::ExpandAll,
+        theme::fg_muted(),
+        15.0,
+        super::toolbar::DISABLED_OPACITY,
+    );
+    super::toolbar::tip_at(
+        button(container(mark).center(Fill))
+            .style(theme::icon_button(false))
+            .padding(0)
+            .width(TREE_CONTROL)
+            .height(TREE_CONTROL),
+        tr!("Expand All"),
+        None,
+        tooltip::Position::Bottom,
+    )
 }
 
 /// A note under a tree's header: what the tree cannot show by itself, as a
@@ -2970,133 +3353,147 @@ fn index_left_out_note(app: &App) -> Element<'_, Message> {
     )
 }
 
-/// The FLOW tab: the traced identifier's occurrences under the role each
-/// line gives it (declared, assigned, parameter, passed to, returned,
-/// branched on, member access, read), each opening its line; a `Passed`
-/// row unfolds into the callee's parameter and ITS occurrences.
+/// The Value Flow view: a search of its places at its head, where its
+/// sibling views have theirs, and beside it what clears the view; under
+/// them the name asked about, then every place it stands under what that
+/// line does with it (declared, assigned, parameter, passed to, returned,
+/// branched on, member access, read), each opening its line; a `Passed` row
+/// unfolds into the callee's parameter and ITS places. With something
+/// typed, the places whose line or file holds it; how many places there
+/// are at the end of the name's line. (The name stood at the view's top, a
+/// bin at its end and no search under either; and a list cut
+/// at its cap said so in a sentence over its first row — "Showing the first
+/// 400 of 460 occurrences" — where every other list says it at its end.)
 pub(crate) fn flow_tab(app: &App) -> Element<'_, Message> {
+    use super::sidebar::{
+        SIDE_PAD, SIDE_TEXT_X, beside_search, record_empty, search_box, search_row, search_words,
+    };
     // Its rows counted from 1, as voice picks them.
     super::heard::list();
-    let Some(tree) = &app.proj.flow else {
-        // How to fill it, as the call hierarchy's says: the tab alone gave
-        // no way in.
-        return empty_state(
-            Glyph::Flow,
-            tr!("No value trace yet"),
-            tr!("Right-click a variable and choose Trace Value."),
+    let flow = app.proj.flow.as_ref();
+    // No project: no name of it to follow.
+    if flow.is_none() && app.proj.project.is_none() {
+        return empty_state(Glyph::Flow, tr!("No Value Flow"), "", None);
+    }
+    let search = search_row(
+        search_box(
+            tr!("Search Places"),
+            &app.proj.flow_query,
+            Some(super::flow_search_id()),
+            |query| Message::Flow(crate::FlowMsg::Search(query)),
             None,
-        );
-    };
-    let pending = app.proj.flow_pending == Some(tree.token);
-    let header = tree_head(
-        &tree.symbol,
-        Some(if pending {
-            tr!("tracing…").to_string()
-        } else {
-            trn!("1 place", "{n} places", tree.node_count())
-        }),
-        None,
-        vec![
-            button(text(tr!("Clear")).size(ts::SMALL))
-                .style(theme::toolbar_button)
-                .padding([2, 7])
-                .on_press(super::heard::said(
-                    tr!("Clear"),
-                    Message::Flow(crate::FlowMsg::Clear),
-                ))
-                .into(),
-        ],
-        None,
+            Message::Flow(crate::FlowMsg::Search(String::new())),
+            None,
+        ),
+        // The bin the Reading Trail is cleared with, where that one is.
+        beside_search(
+            Glyph::Bin,
+            tr!("Clear Value Flow"),
+            flow.map(|_| Message::Flow(crate::FlowMsg::Clear)),
+        ),
     );
-
-    let mut rows: Vec<Element<'_, Message>> = Vec::new();
-    if tree.stale {
-        rows.push(
-            container(
-                row![
-                    text(tr!("A traced file changed."))
-                        .size(ts::CAPTION)
-                        .color(theme::warning())
-                        .width(Fill),
-                    button(text(tr!("Trace again")).size(ts::SMALL))
-                        .style(theme::toolbar_button)
-                        .padding([2, 7])
-                        .on_press(super::heard::said(
-                            tr!("Trace again"),
-                            Message::Flow(crate::FlowMsg::Retrace)
-                        )),
-                ]
-                .spacing(6)
-                .align_y(iced::Center),
-            )
-            .padding([4, 10])
-            .into(),
-        );
+    // The search first in every state, in one column: the field keeps the
+    // keys and its caret as what stands under it changes.
+    let mut head = column![search];
+    let Some(tree) = flow else {
+        return record_empty(head.into(), Glyph::Flow, tr!("No Value Flow"));
+    };
+    // Being found for the first time, its places are not known; being
+    // found again after a change, the ones shown stand meanwhile.
+    let pending = app.proj.flow_pending == Some(tree.token);
+    let places = tree.node_count();
+    head = head.push(tree_head(
+        app.sidebar_width,
+        &tree.symbol,
+        None,
+        // None found is said in the view's middle.
+        (!pending && places > 0).then(|| trn!("1 place", "{n} places", places)),
+        app.proj.flow_pending.is_some(),
+        None,
+        Vec::new(),
+        None,
+    ));
+    if places == 0 && !pending {
+        return record_empty(head.into(), Glyph::Flow, tr!("No Places"));
     }
-    if let Some(note) = &tree.note {
+    let typed = search_words(&app.proj.flow_query);
+    let listed = tree.listed(&typed, |node| {
+        format!("{}:{}", app.place_of(&node.abs), node.line + 1)
+    });
+    if listed.is_empty() && !pending {
+        return record_empty(head.into(), Glyph::Search, tr!("No Matches"));
+    }
+
+    // Words at the sidebar's line for words, as the head's are: the rows
+    // stand at its line for boxes, as every tree view's do.
+    let words = SIDE_TEXT_X - SIDE_PAD;
+    let mut rows: Vec<Element<'_, Message>> = Vec::new();
+    let token = tree.token;
+    for (role, ids) in listed {
+        // Headed as every panel's sections are.
         rows.push(
-            container(text(note).size(ts::CAPTION).color(theme::dim()))
-                .padding([2, 10])
+            container(super::explain_view::section_label(role.heading()))
+                .padding(Padding {
+                    top: 12.0,
+                    right: words,
+                    bottom: 4.0,
+                    left: words,
+                })
                 .into(),
         );
-    }
-    let token = tree.token;
-    for (role, ids) in tree.grouped_roots() {
-        rows.push(
-            container(
-                text(role.heading())
-                    .size(ts::CAPTION)
-                    .color(theme::fg_muted()),
-            )
-            .padding(Padding {
-                top: 8.0,
-                right: 10.0,
-                bottom: 2.0,
-                left: 10.0,
-            })
-            .into(),
-        );
-        for root in ids {
-            for id in tree.visible_under(root) {
-                rows.push(flow_row(app, tree, id, token));
-            }
+        for id in ids {
+            rows.push(flow_row(app, tree, id, token));
         }
     }
-    let list = scrollable(Column::with_children(rows).width(Fill))
-        .direction(thin_scroll())
-        .style(theme::overlay_scrollbar)
-        .height(Fill);
-    column![header, list].height(Fill).into()
+    // What the cap left out, as a list cut short ends: of the whole list —
+    // after what a search found it read as that many more found.
+    if typed.is_empty() && tree.more > 0 {
+        rows.push(tree_note_row(
+            0,
+            trn!("… and 1 more", "… and {n} more", tree.more),
+        ));
+    }
+    column![head, tree_rows_at(rows, Some(super::flow_scroll_id()))]
+        .height(Fill)
+        .into()
 }
 
-/// One occurrence: its role tag, file and line, the line's text; a
-/// `Passed` row's unfold button follows the value into the callee.
+/// The room between the parts of a Value Flow row's second line, and its
+/// band's padding over and under its two lines.
+const FLOW_GAP: f32 = 6.0;
+const FLOW_ROW_PAD: f32 = 4.0;
+
+/// One place the value stands, as a band of two lines pressed as a whole:
+/// the line of code, and under it where that is — after what the line does
+/// with the value, in its section's own word, for a row inside a callee,
+/// which no heading stands over. The place is on one line, short: from the
+/// project's root, or from its package on outside it ([`App::place_of`]),
+/// its middle let go where the row is narrower still — whole where the
+/// pointer rests. (Its place stood over its code, an absolute path wrapping
+/// over five lines for a crate of the registry; "read", "decl", "param"
+/// said again on each row what its section's heading says, and "→ render"
+/// or "= compute()" what its line of code does, each cut short beside a
+/// place cut short; and only the words lit under the pointer, the arrow
+/// beside them outside the band.)
 fn flow_row<'a>(
     app: &App,
     tree: &'a crate::app::flow::FlowTree,
     id: usize,
     token: u64,
 ) -> Element<'a, Message> {
+    use crate::app::flow::Role;
     let node = tree.node(id);
-    let indent = 10.0 + 14.0 * node.depth as f32;
-    // The room its line has: the sidebar's, less the indent, the chevron
-    // and the gap after it, the row's padding and the scrollbar.
+    let font = crate::fonts::UI;
+    // What the band has for its words, past its indent and arrow.
     let room = (app.sidebar_width
-        - indent
-        - super::sidebar::CHEVRON_W
-        - 2.0
-        - 6.0
-        - 2.0 * 6.0
-        - crate::ui::SCROLLBAR_W)
+        - 2.0 * super::sidebar::SIDE_PAD
+        - tree_name_x(node.depth)
+        - TREE_ROW_PAD
+        - SCROLLBAR_W)
         .max(0.0);
-    let unfold: Element<'_, Message> = if node.loading {
-        text("…")
-            .size(ts::SMALL)
-            .color(theme::accent())
-            .width(super::sidebar::CHEVRON_W)
-            .align_x(iced::Center)
-            .into()
-    } else if node.role == crate::app::flow::Role::Passed && node.callee.is_some() {
+    let arrow: Element<'_, Message> = if node.loading {
+        tree_waiting()
+    } else if node.role == Role::Passed && node.callee.is_some() {
         super::sidebar::chevron(
             node.expanded,
             Message::Flow(if node.children.is_some() {
@@ -3108,22 +3505,8 @@ fn flow_row<'a>(
     } else {
         space().width(super::sidebar::CHEVRON_W).into()
     };
-    let label = match node.role {
-        crate::app::flow::Role::Passed => format!("→ {}", node.detail),
-        crate::app::flow::Role::Assigned if !node.detail.is_empty() => {
-            format!("= {}", node.detail)
-        }
-        role => role.tag().to_string(),
-    };
-    let where_ = format!("{}:{}", node.rel, node.line + 1);
-    let changed: Element<'_, Message> = if node.changed {
-        text(tr!("changed"))
-            .size(ts::CAPTION)
-            .color(theme::warning())
-            .into()
-    } else {
-        space().width(0).into()
-    };
+    // Cut with an ellipsis where it is longer than the room, whole where
+    // the pointer rests: it ended at the sidebar's edge mid-word.
     let code_line: Element<'a, Message> = if node.classified {
         let shown = super::steady::cut(&node.text, room, ts::SMALL, crate::fonts::CODE);
         let line = text(shown.clone())
@@ -3143,22 +3526,70 @@ fn flow_row<'a>(
             .wrapping(Wrapping::None)
             .into()
     };
-    let body = column![
-        row![
-            text(label).size(ts::CAPTION).color(theme::accent()),
-            text(where_).size(ts::CAPTION).color(theme::dim()),
-            changed,
-        ]
-        .spacing(6),
-        // Cut with an ellipsis where it is longer than the room, whole where
-        // the pointer rests: it ended at the sidebar's edge mid-word.
-        code_line,
-    ]
-    .spacing(1);
-    let open = button(body)
+    // Under its section's heading a row's role is said; inside a callee
+    // there is no heading over it.
+    let label = match node.depth {
+        0 => String::new(),
+        _ => crate::i18n::caps(node.role.heading()),
+    };
+    let mut under = row![].spacing(FLOW_GAP).align_y(iced::Center);
+    let mut left = room;
+    if !label.is_empty() {
+        // Half the line at most: the place after it tells two rows apart.
+        let shown = super::steady::cut(&label, room / 2.0, ts::CAPTION, font);
+        left -= super::steady::width_of(&shown, ts::CAPTION, font) + FLOW_GAP;
+        under = under.push(
+            text(shown)
+                .size(ts::CAPTION)
+                .color(theme::fg_muted())
+                .wrapping(Wrapping::None),
+        );
+    }
+    let changed = node.changed.then(|| tr!("changed"));
+    if let Some(changed) = changed {
+        left -= super::steady::width_of(changed, ts::CAPTION, font) + FLOW_GAP;
+    }
+    // Where it is, only where there is room for some of it to be read.
+    if left >= 24.0 {
+        let whole = format!("{}:{}", app.place_of(&node.abs), node.line + 1);
+        let shown = super::steady::cut_middle(&whole, left, ts::CAPTION);
+        let inside = app
+            .proj
+            .project
+            .as_ref()
+            .is_some_and(|p| node.abs.starts_with(&p.root));
+        let cut = shown != whole;
+        let place = text(shown)
+            .size(ts::CAPTION)
+            .color(theme::dim())
+            .wrapping(Wrapping::None);
+        under = under.push(if inside && !cut {
+            Element::from(place)
+        } else {
+            // All of it where the pointer rests: the folders left out.
+            let all = match inside {
+                true => whole,
+                false => format!("{}:{}", node.abs.display(), node.line + 1),
+            };
+            super::toolbar::tip_at(place, all, None, tooltip::Position::Bottom)
+        });
+    }
+    if let Some(changed) = changed {
+        under = under.push(
+            text(changed)
+                .size(ts::CAPTION)
+                .color(theme::warning())
+                .wrapping(Wrapping::None),
+        );
+    }
+    // The arrow beside the line of code, the row's first.
+    let face = row![arrow, column![code_line, under].spacing(1)]
+        .spacing(TREE_GAP)
+        .padding(iced::padding::left(node.depth as f32 * TREE_INDENT));
+    button(container(face).clip(true))
         .style(theme::list_row(false))
         .width(Fill)
-        .padding([3, 6])
+        .padding([FLOW_ROW_PAD, TREE_ROW_PAD])
         .on_press(super::heard::row(
             || node.text.clone(),
             Message::Editor(EditorMsg::OpenAbs {
@@ -3166,68 +3597,63 @@ fn flow_row<'a>(
                 line: Some(node.line + 1),
                 push: true,
             }),
-        ));
-    container(row![unfold, open].spacing(2).align_y(iced::Center))
-        .padding(Padding {
-            top: 0.0,
-            right: 6.0,
-            bottom: 0.0,
-            left: indent,
-        })
-        .width(Fill)
+        ))
         .into()
 }
 
-/// The call-hierarchy tree: a header with the root symbol + a callers/callees
-/// toggle, then the lazily-expanded tree.
+/// The call-hierarchy tree: a header with the function it is of + a
+/// callers/callees toggle, then the lazily-expanded tree.
 pub(crate) fn calls_tab(app: &App) -> Element<'_, Message> {
     // Its rows counted from 1, as voice picks them.
     super::heard::list();
+    use crate::graph::callgraph::{Direction, NoTree};
     let Some(tree) = &app.proj.call_graph else {
-        // How to fill it: the tab alone gave no way in. With the caret in a
-        // function, its hierarchy a click away.
-        let here = match &app.proj.explain.view {
-            Some(crate::explain::Node::Function { name, .. }) => Some(name.as_str()),
-            _ => None,
+        // Asked for, or waiting for its language server: the mark of work
+        // under way alone, where "No Call Hierarchy" stood until it came.
+        if app.proj.call_pending.is_some() || app.proj.call_why == Some(NoTree::Waiting) {
+            return container(super::late::working("calls")).center(Fill).into();
+        }
+        // The view's own icon: the Call Graph's stood over it.
+        let title = match app.proj.call_why {
+            Some(NoTree::NoServer) => tr!("No Language Server"),
+            _ => tr!("No Call Hierarchy"),
         };
-        return match here {
-            Some(name) => super::sidebar::empty_state_saying(
-                Glyph::CallGraph,
-                tr!("No call hierarchy yet"),
-                tr!("Right-click a function and choose Call Hierarchy."),
-                Some((
-                    tr!("Show for {name}()", name = name),
-                    Message::Calls(CallsMsg::OfFunction),
-                )),
-            ),
-            None => empty_state(
-                Glyph::CallGraph,
-                tr!("No call hierarchy yet"),
-                tr!("Right-click a function and choose Call Hierarchy."),
-                None,
-            ),
-        };
+        return empty_state(Glyph::Network, title, "", None);
+    };
+    let Some(root) = tree.root() else {
+        return empty_state(Glyph::Network, tr!("No Call Hierarchy"), "", None);
     };
 
-    use crate::graph::callgraph::Direction;
+    // A press on the tree goes where it names, and the tree stays.
+    let go = |abs: &std::path::Path, line: usize| {
+        Message::Calls(CallsMsg::Open {
+            abs: abs.to_path_buf(),
+            line: line + 1,
+        })
+    };
+    let file_of = |path: &std::path::Path| {
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string()
+    };
     // The function asked about heads the tree, where it is beside it, a
     // press away; the rows under it are its callers or its calls.
-    let root = tree.node(0);
-    let root_file = root
-        .item
-        .path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
     let header = tree_head(
+        app.sidebar_width,
         &tree.root_name,
-        Some(format!("{root_file}:{}", root.item.line + 1)),
-        Some(Message::Editor(EditorMsg::OpenAbs {
-            abs: root.item.path.clone(),
-            line: Some(root.item.line + 1),
-            push: true,
-        })),
-        vec![expand_all(Message::Calls(CallsMsg::ExpandAll))],
+        Some(format!(
+            "{}:{}",
+            file_of(&root.item.path),
+            root.item.line + 1
+        )),
+        None,
+        root.loading || app.proj.call_pending.is_some(),
+        Some(go(&root.item.path, root.item.line)),
+        vec![expand_all(
+            Message::Calls(CallsMsg::ExpandAll),
+            tree.can_expand(),
+        )],
         Some(super::form::segmented_across(
             [Direction::Incoming, Direction::Outgoing].map(|d| {
                 (
@@ -3238,136 +3664,122 @@ pub(crate) fn calls_tab(app: &App) -> Element<'_, Message> {
             }),
         )),
     );
+    // The function asked about has none: said in the view's middle.
+    if root.children.as_ref().is_some_and(|c| c.is_empty()) && root.hidden == 0 {
+        return column![
+            header,
+            tree_none(Glyph::Network, crate::i18n::lookup(tree.direction.none()))
+        ]
+        .into();
+    }
 
+    // The function the caret is in: its rows are lit.
+    let here = app.caret_function().and_then(|f| match f.id {
+        crate::explain::Node::Function { file, .. } => Some((file, f.line)),
+        _ => None,
+    });
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
+    // What the tree's size cap held back of a row's rows, said after the
+    // last of them: each waits here until the rows under its own are done.
+    let mut held: Vec<(usize, String)> = Vec::new();
     for id in tree.visible() {
         let node = tree.node(id);
-        // Expansion affordance: an arrow for fetchable nodes, a loop glyph for
-        // recursion, blank for a leaf with no further calls.
-        let arrow: Element<'_, Message> = if node.loading {
-            text("…")
-                .size(ts::SMALL)
-                .color(theme::accent())
-                .width(super::sidebar::CHEVRON_W)
-                .align_x(iced::Center)
-                .into()
-        } else if node.cyclic {
-            text("↺")
-                .size(ts::SMALL)
-                .color(theme::dim())
-                .width(super::sidebar::CHEVRON_W)
-                .align_x(iced::Center)
-                .into()
-        } else if node.children.as_ref().is_some_and(|c| c.is_empty()) {
-            space().width(super::sidebar::CHEVRON_W).into()
-        } else {
-            // Names the tree it was drawn from: node ids are bare indices, so
-            // a click that lands after a direction flip or a new hierarchy
-            // must act on nothing rather than on the new tree's node `id`.
-            super::sidebar::chevron(
-                node.expanded,
-                Message::Calls(CallsMsg::ExpandNode {
-                    token: tree.token,
-                    id,
-                }),
-            )
-        };
-
+        while held.last().is_some_and(|(depth, _)| *depth >= node.depth) {
+            let (depth, note) = held.pop().unwrap();
+            rows.push(tree_note_row(depth, note));
+        }
         // The root heads the tree: its rows start with what is under it.
-        if node.depth == 0 {
-            if node.loading {
-                rows.push(tree_empty_row(
-                    0,
-                    tr!("Building call hierarchy…").to_string(),
-                ));
-            }
-        } else {
-            let fname = node
-                .item
-                .path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("");
+        if node.depth != 0 {
+            // Expansion affordance: an arrow for fetchable nodes, a loop
+            // glyph for recursion, blank for a leaf with no further calls.
+            let arrow: Element<'_, Message> = if node.loading {
+                tree_waiting()
+            } else if node.cyclic {
+                tree_mark(Glyph::Restart, tr!("Recursion"))
+            } else if !node.opens() {
+                // Nothing under it — or not known to have anything: asked
+                // ahead, it gets its arrow once there is something to open.
+                space().width(super::sidebar::CHEVRON_W).into()
+            } else {
+                // Names the tree it was drawn from: node ids are bare
+                // indices, so a click that lands after a direction flip or
+                // a new hierarchy must act on nothing rather than on the
+                // new tree's node `id`.
+                super::sidebar::chevron(
+                    node.expanded,
+                    Message::Calls(CallsMsg::ExpandNode {
+                        token: tree.token,
+                        id,
+                    }),
+                )
+            };
+            // A caller's row goes to the line that makes the call — it went
+            // to the top of the caller, the call still to be found in it —
+            // a callee's to where it is defined.
+            let line = match (tree.direction, node.item.site) {
+                (Direction::Incoming, Some((line, _))) => line,
+                _ => node.item.line,
+            };
             rows.push(tree_band(
                 app.sidebar_width,
                 node.depth - 1,
                 arrow,
-                Some(kind_short(node.item.kind)),
                 node.item.name.clone(),
-                format!("{fname}:{}", node.item.line + 1),
+                format!("{}:{}", file_of(&node.item.path), line + 1),
                 false,
-                Some(Message::Editor(EditorMsg::OpenAbs {
-                    abs: node.item.path.clone(),
-                    line: Some(node.item.line + 1),
-                    push: true,
-                })),
+                here.as_ref()
+                    .is_some_and(|(file, at)| *file == node.item.path && *at == node.item.line),
+                Some(go(&node.item.path, line)),
             ));
         }
-        // The tree's node cap cut this node short: say how many it holds back.
         if let Some(note) = tree.hidden_note(id) {
-            rows.push(tree_note_row(node.depth, note));
-        }
-        // The function asked about has none: said, where the panel otherwise
-        // showed its name and nothing under it, as if it were still loading.
-        if node.depth == 0 && node.children.as_ref().is_some_and(|c| c.is_empty()) {
-            let none = match tree.direction {
-                Direction::Incoming => tr!("No callers found"),
-                Direction::Outgoing => tr!("No calls found"),
-            };
-            rows.push(tree_empty_row(0, none.to_string()));
+            held.push((node.depth, note));
         }
     }
-
-    // The banner sits in a slot that is always there (zero-size while there
-    // is nothing to say): inserting it pushed the tree's scrollable down a
-    // position, iced rebuilt it at the top, and the reader lost their place.
-    let stale: Element<'_, Message> = if tree.stale {
-        stale_note(Message::Calls(CallsMsg::Refresh))
-    } else {
-        slot()
-    };
-    column![header, stale, tree_rows(rows)].into()
+    while let Some((depth, note)) = held.pop() {
+        rows.push(tree_note_row(depth, note));
+    }
+    column![header, tree_rows(rows)].into()
 }
 
-/// The import tree: a header with the focus file + an Imports/Importers toggle,
-/// a cycles banner, then the lazily-expanded (but synchronous) tree.
+/// The Imports view: the file it is of at its head, the switch between what
+/// that file imports and what imports it, what the project's cycles and the
+/// index's limits say of it, then the tree — the project's files first,
+/// opened up row by row, the packages from outside after them.
 pub(crate) fn imports_tab(app: &App) -> Element<'_, Message> {
     // Its rows counted from 1, as voice picks them.
     super::heard::list();
     use crate::imports::Target;
 
     let Some(tree) = &app.proj.import_tree else {
-        return container(
-            column![
-                text(tr!("No file focused."))
-                    .size(ts::BODY)
-                    .color(theme::dim()),
-                space().height(6),
-                text(tr!(
-                    "Open a source file to see what it imports and what imports it."
-                ))
-                .size(ts::SMALL)
-                .color(theme::dim())
-                .wrapping(Wrapping::Word),
-            ]
-            .spacing(2),
-        )
-        .padding(12)
-        .into();
+        // The empty state the Calls and Flow tabs beside it have: two dim
+        // lines in a corner read as another style. The tree is of the open
+        // file: with none, said as the Notes and Progress views say it
+        // ("No File Focused" named the same thing another way).
+        return empty_state(Glyph::ImportGraph, tr!("No File Open"), "", None);
     };
 
     use crate::graph::imports::Dir;
-    // The file in focus heads the tree, its folder beside it; the rows
+    // A press on the tree goes where it names, and the tree stays.
+    let go = |abs: &std::path::Path, line: usize| {
+        Message::Graph(GraphMsg::ImportOpen {
+            abs: abs.to_path_buf(),
+            line: (line > 0).then_some(line),
+        })
+    };
+    // The file the tree is of heads it, its folder beside it; the rows
     // under it are what it imports, or what imports it.
     let header = tree_head(
+        app.sidebar_width,
         &tree.root_name,
         Some(tree.node(0).detail.clone()).filter(|d| !d.is_empty()),
-        Some(Message::Editor(EditorMsg::OpenAbs {
-            abs: tree.root_path.clone(),
-            line: None,
-            push: true,
-        })),
-        vec![expand_all(Message::Graph(GraphMsg::ImportExpandAll))],
+        None,
+        false,
+        Some(go(&tree.root_path, 0)),
+        vec![expand_all(
+            Message::Graph(GraphMsg::ImportExpandAll),
+            tree.can_expand(),
+        )],
         Some(super::form::segmented_across(
             [Dir::Imports, Dir::Importers].map(|d| {
                 (
@@ -3379,63 +3791,99 @@ pub(crate) fn imports_tab(app: &App) -> Element<'_, Message> {
         )),
     );
 
+    // The file being read: its rows are lit.
+    let reading = app.active_viewer().map(|v| v.abs.as_path());
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
+    // What the tree's size cap held back of a row's rows, said after the
+    // last of them: each waits here until the rows under its own are done.
+    let mut held: Vec<(usize, String)> = Vec::new();
     for id in tree.visible() {
         let node = tree.node(id);
-        // Expansion affordance: a loop glyph for a cycle, blank for a leaf
-        // (external/unresolved, or an already-expanded internal with no edges),
-        // an arrow otherwise.
-        let arrow: Element<'_, Message> = if node.cyclic {
-            text("↺")
-                .size(ts::SMALL)
-                .color(theme::dim())
-                .width(super::sidebar::CHEVRON_W)
-                .align_x(iced::Center)
-                .into()
-        } else if node.children.as_ref().is_some_and(|c| c.is_empty()) {
-            space().width(super::sidebar::CHEVRON_W).into()
-        } else {
-            super::sidebar::chevron(
-                node.expanded,
-                Message::Graph(GraphMsg::ImportExpand {
-                    token: app.proj.import_tree_token,
-                    id,
-                }),
-            )
-        };
-
+        while held.last().is_some_and(|(depth, _)| *depth >= node.depth) {
+            let (depth, note) = held.pop().unwrap();
+            rows.push(tree_note_row(depth, note));
+        }
         // The root heads the tree: its rows start with what is under it.
         if node.depth > 0 {
-            // Internal files open on a press; external and unresolved ones
-            // are dim leaves.
-            let (detail, dim, press) = match &node.target {
-                Target::Internal(path) => (
-                    node.detail.clone(),
-                    false,
-                    Some(Message::Editor(EditorMsg::OpenAbs {
-                        abs: path.clone(),
-                        line: None,
-                        push: true,
-                    })),
-                ),
-                Target::External(_) => (tr!("external").to_string(), true, None),
-                Target::Unresolved(_) => ("?".to_string(), true, None),
-            };
+            // The file whose import this row is: where a row that has no
+            // file of its own to open goes.
+            let importer = node
+                .parent
+                .and_then(|p| tree.get(p))
+                .and_then(|p| match &p.target {
+                    Target::Internal(file) => Some(file.as_path()),
+                    _ => None,
+                });
+            let (arrow, detail, dim, here, press): (Element<'_, Message>, _, _, _, _) =
+                match &node.target {
+                    Target::Internal(path) => {
+                        // A file already on the way down marks the cycle; one
+                        // with nothing under it has no arrow; the rest open.
+                        let arrow = if node.cyclic {
+                            tree_mark(Glyph::Restart, tr!("Import Cycle"))
+                        } else if node.children.as_ref().is_some_and(|c| c.is_empty()) {
+                            space().width(super::sidebar::CHEVRON_W).into()
+                        } else {
+                            super::sidebar::chevron(
+                                node.expanded,
+                                Message::Graph(GraphMsg::ImportExpand {
+                                    token: app.proj.import_tree_token,
+                                    id,
+                                }),
+                            )
+                        };
+                        // A file that imports the one above it opens at the
+                        // line that does — at its top, the import was still
+                        // to be found; one that is imported, at its top.
+                        let line = match tree.direction {
+                            Dir::Importers => node.line,
+                            Dir::Imports => 0,
+                        };
+                        (
+                            arrow,
+                            node.detail.clone(),
+                            false,
+                            reading == Some(path.as_path()),
+                            Some(go(path, line)),
+                        )
+                    }
+                    // What comes from outside the project, and what was not
+                    // found: marked in the arrow's place — "external" stood
+                    // after every one of a dozen packages — and pressed to
+                    // go to the line that imports it, where they were dead.
+                    Target::External(_) => (
+                        tree_mark(Glyph::Cube, tr!("External Package")),
+                        String::new(),
+                        true,
+                        false,
+                        importer.map(|file| go(file, node.line)),
+                    ),
+                    Target::Unresolved(_) => (
+                        tree_mark(Glyph::Help, tr!("Not Found")),
+                        String::new(),
+                        true,
+                        false,
+                        importer.map(|file| go(file, node.line)),
+                    ),
+                };
             rows.push(tree_band(
                 app.sidebar_width,
                 node.depth - 1,
                 arrow,
-                None,
                 node.label.clone(),
                 detail,
                 dim,
+                here,
                 press,
             ));
         }
         // The tree's node cap cut this node short: say how many it holds back.
         if let Some(note) = tree.hidden_note(id) {
-            rows.push(tree_note_row(node.depth, note));
+            held.push((node.depth, note));
         }
+    }
+    while let Some((depth, note)) = held.pop() {
+        rows.push(tree_note_row(depth, note));
     }
 
     // Both notes sit in slots that are always there (zero-size while there
@@ -3445,7 +3893,17 @@ pub(crate) fn imports_tab(app: &App) -> Element<'_, Message> {
     // The graph under this tree is built from the symbol index; files the
     // index had to leave out have no edges here, so say which were left out.
     let capped = index_left_out_note(app);
-    column![header, cycles, capped, tree_rows(rows)].into()
+    // The file has none: said in the view's middle, where the view stood
+    // empty under its switch.
+    let body = if rows.is_empty() {
+        tree_none(
+            Glyph::ImportGraph,
+            crate::i18n::lookup(tree.direction.none()),
+        )
+    } else {
+        tree_rows(rows)
+    };
+    column![header, cycles, capped, body].into()
 }
 
 /// How deep the variables panel opens values into values.
@@ -3470,6 +3928,13 @@ const ADAPTER_NAMES: &[&str] = &[
 ];
 
 fn adapter_name(name: &str) -> String {
+    // One name for one thing, whichever debugger says it: rdbg's "Local
+    // variables" and Node's "Local" beside debugpy's and lldb's "Locals".
+    let name = match name {
+        "Local" | "Local variables" => "Locals",
+        "Global" | "Global variables" => "Globals",
+        other => other,
+    };
     match ADAPTER_NAMES.iter().find(|&&known| known == name) {
         Some(&known) => crate::i18n::lookup(known).to_string(),
         None => name.to_string(),
@@ -3504,8 +3969,15 @@ fn push_var_rows<'a>(
         } else {
             space().width(10).into()
         };
+        // A name and its value as the fake debugger's and the watches set
+        // theirs: the name in the accent, both in the code's face. Names
+        // in the warning colour read as "changed", which is what the fake
+        // debugger marks with it.
+        // Its indent as the line's own margin: a part of the line, it took
+        // the line's gap after it once it had a width — a first level 15
+        // in, the rest 12 each, and the "…" of values being read 3 short
+        // of where they would stand.
         let mut line = row![
-            space().width(depth as f32 * 12.0),
             marker,
             text(if v.value.is_empty() && opens {
                 adapter_name(&v.name)
@@ -3513,23 +3985,31 @@ fn push_var_rows<'a>(
                 v.name.clone()
             })
             .size(ts::SMALL)
-            .color(theme::warning()),
+            .font(crate::fonts::CODE)
+            .color(theme::accent()),
         ]
         .spacing(3)
+        .padding(iced::padding::left(depth as f32 * 12.0))
         .align_y(iced::Center);
         let mut cut = false;
         if !v.value.is_empty() {
             // What is left of the column for the value, cut to it with an
             // ellipsis; whole where the pointer rests (below).
-            let w = |s: &str| super::steady::width_of(s, ts::SMALL, crate::fonts::UI);
-            let left = room - depth as f32 * 12.0 - 10.0 - w(&v.name) - w("=") - 3.0 * 3.0;
-            let shown = super::steady::cut(&v.value, left.max(0.0), ts::SMALL, crate::fonts::UI);
+            let w = |s: &str, font| super::steady::width_of(s, ts::SMALL, font);
+            let left = room
+                - depth as f32 * 12.0
+                - 10.0
+                - w(&v.name, crate::fonts::CODE)
+                - w("=", crate::fonts::UI)
+                - 3.0 * 3.0;
+            let shown = super::steady::cut(&v.value, left.max(0.0), ts::SMALL, crate::fonts::CODE);
             cut = shown != v.value;
             line = line
                 .push(text("=").size(ts::SMALL).color(theme::dim()))
                 .push(
                     text(shown)
                         .size(ts::SMALL)
+                        .font(crate::fonts::CODE)
                         .color(theme::fg())
                         .wrapping(Wrapping::None),
                 );
@@ -3615,6 +4095,56 @@ fn output_text<'a>(chunk: &str, color: iced::Color) -> Element<'a, Message> {
         .font(crate::fonts::CODE)
         .wrapping(Wrapping::WordOrGlyph)
         .into()
+}
+
+/// An answer on its way, where its first line will stand and as tall as
+/// it, so nothing moves as the words land: the wave the pill shows for the
+/// same wait with the card put away. The app's busy mark stood here — two
+/// arrows going round alone under the question, which read as a button to
+/// ask it again.
+fn answer_coming<'a>() -> Element<'a, Message> {
+    container(super::meter::ripple(&crate::ui::askfloat::PILL_BARS))
+        .height((theme::PROSE_SIZE * 1.6).ceil())
+        .align_y(iced::Center)
+        .into()
+}
+
+/// How wide the bar for each of [`questions_coming`] is: a question's
+/// width, uneven as theirs are. Each takes a line of the card to itself,
+/// and they stand two to a line in the large window, as the questions do.
+const QUESTION_WAIT: [f32; crate::app::suggest::SHOWN] = [296.0, 248.0, 322.0, 268.0];
+/// How tall each is: the bar that keeps a line on the setup sheet.
+const QUESTION_WAIT_H: f32 = 8.0;
+/// Between the lines questions to try wrap onto.
+const QUESTION_GAP: f32 = 4.0;
+
+/// The height of a question to try: its words' line and the 3 over and
+/// under them.
+fn question_line() -> f32 {
+    iced::widget::text::LineHeight::default()
+        .to_absolute(ts::SMALL.into())
+        .0
+        + 6.0
+}
+
+/// The room `count` questions to try will stand in, the column `width`
+/// wide, with a quiet bar for each once the wait has lasted
+/// ([`super::late`]): nothing turns, and nothing moves as they land. Laid
+/// out as the questions are, wrapping onto the lines they will.
+fn questions_coming<'a>(count: usize, width: f32) -> Element<'a, Message> {
+    let line = question_line();
+    let bars = QUESTION_WAIT.iter().take(count).map(|across| {
+        container(
+            container(space().width(across.min(width)).height(QUESTION_WAIT_H)).style(theme::chip),
+        )
+        .height(line)
+        .align_y(iced::Center)
+        .into()
+    });
+    super::late::late(
+        "questions to try",
+        Row::with_children(bars).spacing(QUESTION_GAP).wrap(),
+    )
 }
 
 /// A question to try, as the reader reads it: names from the code set in

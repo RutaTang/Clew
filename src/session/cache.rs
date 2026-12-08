@@ -303,7 +303,16 @@ use crate::incremental::Version;
 /// 110: a Scala lambda's lone parameter called is no function; a Zig
 ///     value unwrapped (`(try x.f()).?`) and a method's result on a value
 ///     typed; a C++ standard string the library's.
-pub(crate) const CACHE_VERSION: u32 = 110;
+/// 111: Rust `use`s and `mod`s inside a `cfg…!` block
+///     (`cfg_feature! { pub use salvo_cache as cache; }`).
+/// 112: a shell script's functions, their calls and the scripts it sources
+///     or runs; a SQL function's calls; a bare Ruby name's call; a Lean
+///     parameter's method (`o.price`); the modules Erlang and Elixir code
+///     names, and the names a Kotlin or Scala file declares, among a
+///     file's imports; C unions and callback typedefs, Java records and
+///     enums, Dart extension types and Elixir `defimpl`s in the outline.
+/// 113: the line each symbol ends on ([`CachedSymbol::end_line`]).
+pub(crate) const CACHE_VERSION: u32 = 113;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).
@@ -312,6 +321,9 @@ pub struct CachedSymbol {
     pub name: String,
     pub kind: String,
     pub line: usize,
+    /// The line it ends on.
+    #[serde(default)]
+    pub end_line: usize,
     /// Whether this is a test function (a `#[…test…]` attribute or test-name
     /// convention). Cached so the outline/call-graph don't re-scan per frame.
     #[serde(default)]
@@ -649,6 +661,7 @@ mod tests {
                 name: "foo".into(),
                 kind: "function".into(),
                 line: 3,
+                end_line: 0,
                 is_test: false,
                 entry: None,
             }],

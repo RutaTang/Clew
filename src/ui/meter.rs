@@ -453,6 +453,138 @@ pub(crate) fn spinning<'a, Message: 'a>(
     })
 }
 
+/// How large [`working`]'s mark is drawn.
+pub(crate) const WORKING: f32 = 13.0;
+
+/// Work under way, said where its result will stand: the app's busy mark
+/// (the Refresh glyph turning, in the accent) and no words. "Thinking…",
+/// "Reading more…" and their like were each a line of small grey print
+/// that told the reader what the app was doing with itself.
+pub(crate) fn working<'a, Message: 'a>() -> Element<'a, Message> {
+    spinning(crate::glyph::Glyph::Refresh, theme::accent(), WORKING)
+}
+
+/// [`working`] at the start of a line `height` tall — the line what is
+/// awaited takes the place of, so nothing under it moves as it lands.
+pub(crate) fn working_line<'a, Message: 'a>(height: f32) -> Element<'a, Message> {
+    iced::widget::container(working())
+        .height(height)
+        .align_y(iced::Center)
+        .into()
+}
+
+/// `glyph`, `size` across, standing still in a ring that turns round it:
+/// work under way at a control whose own icon cannot turn — lines of text
+/// going round say nothing of text. `across` is the room it takes, the
+/// glyph in its middle as it stands at rest, and the ring round the middle
+/// of the glyph's ink, `ink` away from it. The same under the pointer:
+/// it says what runs, and is nothing to press.
+pub(crate) fn ringed<'a, Message: 'a>(
+    glyph: crate::glyph::Glyph,
+    color: iced::Color,
+    size: f32,
+    ink: iced::Vector,
+    across: f32,
+) -> Element<'a, Message> {
+    Element::new(Ringed {
+        ring: crate::glyph::ring(color),
+        still: crate::glyph::handle(glyph, color),
+        size,
+        ink,
+        across,
+    })
+}
+
+struct Ringed {
+    ring: iced::widget::svg::Handle,
+    still: iced::widget::svg::Handle,
+    size: f32,
+    ink: iced::Vector,
+    across: f32,
+}
+
+impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Ringed {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Rippling>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Rippling::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fixed(self.across), Length::Fixed(self.across))
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::atomic(
+            limits,
+            Length::Fixed(self.across),
+            Length::Fixed(self.across),
+        )
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _renderer: &iced::Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        let Event::Window(iced::window::Event::RedrawRequested(now)) = event else {
+            return;
+        };
+        let state = tree.state.downcast_mut::<Rippling>();
+        state.since.get_or_insert(*now);
+        state.now = Some(*now);
+        // It turns for as long as it is shown: while the work runs.
+        shell.request_redraw();
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        use iced::advanced::svg::Renderer as _;
+        let state = tree.state.downcast_ref::<Rippling>();
+        let turned = match (state.since, state.now) {
+            (Some(since), Some(now)) => now.duration_since(since).as_secs_f32() / SPIN_PERIOD,
+            _ => 0.0,
+        };
+        let bounds = layout.bounds();
+        let centred = |side: f32, by: iced::Vector| Rectangle {
+            x: bounds.center_x() - side / 2.0 + by.x,
+            y: bounds.center_y() - side / 2.0 + by.y,
+            width: side,
+            height: side,
+        };
+        let ring = centred(self.size / crate::glyph::RING_GLYPH, self.ink);
+        renderer.draw_svg(
+            iced::advanced::svg::Svg::new(self.ring.clone())
+                .rotation(iced::Radians(turned.fract() * std::f32::consts::TAU)),
+            ring,
+            ring.expand(ring.width / 4.0),
+        );
+        let at = centred(self.size, iced::Vector::ZERO);
+        renderer.draw_svg(iced::advanced::svg::Svg::new(self.still.clone()), at, at);
+    }
+}
+
 struct Spinner {
     handle: iced::widget::svg::Handle,
     size: f32,

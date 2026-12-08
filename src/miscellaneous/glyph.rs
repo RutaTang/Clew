@@ -34,6 +34,15 @@ pub enum Glyph {
     // More menu
     Note,
     Info,
+    /// Lines of code, two set in, with the guide line their indent draws
+    /// (the View menu's Indent guides).
+    IndentGuides,
+    /// The arrow of the pointer: what is shown where it rests (the View
+    /// menu's Info when the pointer rests).
+    Pointer,
+    /// A commit on its line: which one last changed the line the caret is
+    /// on (the View menu's Inline Blame).
+    Blame,
     Lightbulb,
     Minimap,
     Sparkle,
@@ -41,6 +50,8 @@ pub enum Glyph {
     FakeRun,
     /// A warning triangle: the project's weak spots.
     WeakSpots,
+    /// A box over two, joined: how the project is put together.
+    Architecture,
     /// A step over, and a spark: a run the AI works out, stepped through
     /// (Fake Debug).
     FakeDebug,
@@ -62,6 +73,19 @@ pub enum Glyph {
     ChevronLeft,
     PanelLeft,
     PanelRight,
+    /// The panel under the code: runs and the debugger.
+    PanelBottom,
+    // The systems code is built for: the status bar's platform picker
+    /// An apple, bitten: macOS and iOS.
+    Apple,
+    /// A penguin: Linux.
+    Penguin,
+    /// Four panes: Windows.
+    Panes,
+    /// A robot's head under its two antennae: Android.
+    Android,
+    /// A screen on its stand: a system with no mark of its own.
+    Machine,
     // Small UI actions / indicators
     Edit,
     Close,
@@ -70,9 +94,9 @@ pub enum Glyph {
     CheckCircle,
     Circle,
     Search,
-    Bookmark,
-    /// A git tag on a commit: the Bookmark it wore read as "you
-    /// bookmarked this".
+    /// A list ticked off: the Progress view.
+    ListChecks,
+    /// A git tag on a commit.
     Tag,
     // Graph-map header
     List,
@@ -86,7 +110,6 @@ pub enum Glyph {
     Dictionary,
     /// A crosshair: put the view back where it starts.
     Recenter,
-    Export,
     // Voice and the Ask window
     Mic,
     /// A speaker, sounding: Clew speaking.
@@ -102,11 +125,10 @@ pub enum Glyph {
     Menu,
     /// More (three dots).
     More,
-    /// Narrow a list down (three bars, each shorter).
-    Filter,
-    /// Search the text of the files: lines of text under a lens.
-    TextSearch,
-    /// Find by meaning: a lens inside a frame's four corners.
+    /// Search the text of the files: a lens over the marks code is written
+    /// between.
+    SearchCode,
+    /// Semantic search: a lens inside a frame's four corners.
     FindMeaning,
     /// The reading trail: two stops joined by a winding path.
     Route,
@@ -120,6 +142,8 @@ pub enum Glyph {
     /// Send what was typed (an arrow up).
     Send,
     Check,
+    /// Copy: a sheet over the one it was copied from.
+    Copy,
     /// A file: a page with its corner folded.
     File,
     /// A page of text: the file's page, lines on it.
@@ -161,6 +185,22 @@ pub enum Glyph {
     StepBack,
     /// One arrow round, back to its start: run it again from the top.
     Restart,
+    /// A waste bin: what a view keeps, emptied.
+    Bin,
+    /// An arrow turned back: what was just emptied, brought back.
+    Undo,
+}
+
+impl Glyph {
+    /// Whether this is the mark of the AI itself: the spark, and Ask.
+    /// Leading a menu's row or standing on the strip, it is drawn in the
+    /// accent, and nothing else there is. A command's own glyph that only
+    /// spends a call (Explain All's lines, the fake runs) is a tool like
+    /// the rest, in the chrome's grey: in the accent, the strip read as a
+    /// column of links.
+    pub fn marks_ai(self) -> bool {
+        matches!(self, Glyph::Sparkle | Glyph::AskAi)
+    }
 }
 
 /// The window buttons Clew draws on Windows and Linux. Their own family:
@@ -188,31 +228,43 @@ fn body(g: Glyph) -> &'static str {
         Layout => {
             "<rect x='3' y='3' width='18' height='18' rx='2'/><path d='M3 9h18'/><path d='M9 21V9'/>"
         }
+        // Three bars, each a box drawn in the strip's line, no axis: the
+        // axis's L read as a box half drawn beside the strip's whole ones;
+        // bars as single lines carried half the ink of the glyphs round
+        // them, and solid ones a heavier line than any. Boxes weigh what
+        // Layout's does, and as far apart as they are wide inside.
         Stats => {
-            "<path d='M3 3v18h18'/><path d='M18 17V9'/>\
-             <path d='M13 17V5'/><path d='M8 17v-3'/>"
+            "<rect x='3' y='12' width='3.8' height='8.5' rx='1'/>\
+             <rect x='10.1' y='3.5' width='3.8' height='17' rx='1'/>\
+             <rect x='17.2' y='7.5' width='3.8' height='13' rx='1'/>"
         }
         Ask => {
             "<path d='M6.5 5 H17.5 A2.5 2.5 0 0 1 20 7.5 V13.5 A2.5 2.5 0 0 1 17.5 16 H10 L6 19.5 V16 A2.5 2.5 0 0 1 3.5 13.5 V7.5 A2.5 2.5 0 0 1 6.5 5 Z'/>"
         }
+        // At 90%, its line kept: its legs reach the grid's edges, and at
+        // full size it stood the strip's largest.
         Debug => {
-            "<path d='m8 2 1.88 1.88'/><path d='M14.12 3.88 16 2'/>\
+            "<g transform='translate(12 12) scale(0.9) translate(-12 -12)' stroke-width='2.111'>\
+             <path d='m8 2 1.88 1.88'/><path d='M14.12 3.88 16 2'/>\
              <path d='M9 7.13v-1a3.003 3.003 0 1 1 6 0v1'/>\
              <path d='M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6'/>\
              <path d='M12 20v-9'/><path d='M6.53 9C4.6 8.8 3 7.1 3 5'/><path d='M6 13H2'/>\
              <path d='M3 21c0-2.1 1.7-3.9 3.8-4'/><path d='M20.97 5c0 2.1-1.6 3.8-3.5 4'/>\
-             <path d='M22 13h-4'/><path d='M17.2 17c2.1.1 3.8 1.9 3.8 4'/>"
+             <path d='M22 13h-4'/><path d='M17.2 17c2.1.1 3.8 1.9 3.8 4'/></g>"
         }
         CallGraph => {
             "<path d='M12 8.65 L7.3 15.25'/><path d='M12 8.65 L16.7 15.25'/>\
              <circle cx='12' cy='7.25' r='2.2'/><circle cx='6.5' cy='16.75' r='2.2'/><circle cx='17.5' cy='16.75' r='2.2'/>"
         }
         // One file bringing in another: two modules, the one joined to the
-        // other (an arrow into a tray read as a download).
+        // other (an arrow into a tray read as a download). Its modules
+        // square and a little larger, the whole 18.5 across: two small
+        // boxes on a diagonal, half its square empty, it read a size under
+        // the views listed with it.
         ImportGraph => {
-            "<rect x='3' y='3' width='8' height='7' rx='1.5'/>\
-             <rect x='13' y='14' width='8' height='7' rx='1.5'/>\
-             <path d='M7 10v5.5a2 2 0 0 0 2 2h4'/>"
+            "<rect x='2.75' y='2.75' width='8.25' height='8.25' rx='2'/>\
+             <rect x='13' y='13' width='8.25' height='8.25' rx='2'/>\
+             <path d='M6.875 11v4.125a2 2 0 0 0 2 2H13'/>"
         }
         TypeMap => {
             "<path d='M8.3 10a.7.7 0 0 1-.626-1.079L11.4 3a.7.7 0 0 1 1.198-.043L16.3 8.9a.7.7 0 0 1-.572 1.1Z'/>\
@@ -236,22 +288,45 @@ fn body(g: Glyph) -> &'static str {
              <path d='M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z'/>"
         }
         // A question in a circle: help, the tutorial.
+        // At 90%, its line kept: the strip's circles are 20 across, and
+        // at the grid's full 22 it stood larger than the check above it.
         Help => {
-            "<circle cx='12' cy='12' r='10'/><path d='M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3'/>\
-             <path d='M12 17h.01'/>"
+            "<g transform='translate(12 12) scale(0.9) translate(-12 -12)' stroke-width='2.111'>\
+             <circle cx='12' cy='12' r='10'/><path d='M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3'/>\
+             <path d='M12 17h.01'/></g>"
         }
+        // At 95%, its line kept: the grid's full 20 high, it stood two
+        // units over every tool above it on the strip.
         Settings => {
-            "<path d='M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z'/>\
-             <circle cx='12' cy='12' r='3'/>"
+            "<g transform='translate(12 12) scale(0.95) translate(-12 -12)' stroke-width='2'>\
+             <path d='M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z'/>\
+             <circle cx='12' cy='12' r='3'/></g>"
         }
+        // A sheet 15.2 by 18, as the Book is: 14 by 17, it stood a size
+        // under the views beside it on the sidebar's strip; 16 by 19, a
+        // closed shape full of lines, it read the largest of them — a
+        // shape that fills its box reads larger than a drawing of parts as
+        // wide.
         Note => {
-            "<rect x='5' y='3.5' width='14' height='17' rx='2'/>\
-             <path d='M8.5 8 H15.5'/><path d='M8.5 11.5 H15.5'/><path d='M8.5 15 H13'/>"
+            "<rect x='4.4' y='2.975' width='15.2' height='18.05' rx='1.9'/>\
+             <path d='M8.2 7.725 H15.8'/><path d='M8.2 12 H15.8'/><path d='M8.2 16.275 H12.95'/>"
         }
         Info => {
             "<circle cx='12' cy='12' r='8'/><path d='M12 11 V15.5'/>\
              <circle cx='12' cy='8.4' r='0.9' fill='STROKE' stroke='none'/>"
         }
+        // A line, and under its start the guide beside the two lines set
+        // in under it.
+        IndentGuides => {
+            "<path d='M4 5 H14'/><path d='M4 9.5 V19.5'/>\
+             <path d='M9 12 H20'/><path d='M9 19 H16.5'/>"
+        }
+        // The pointer's arrow, its tail down and right.
+        Pointer => "<path d='M6.5 3 V18 L10.1 14.6 L12.8 20.3 L15.3 19.2 L12.6 13.5 H17.5 Z'/>",
+        // A commit's ring on its line, 20 across as the rows' marks about
+        // it are. (It wore Time Travel's clock, the header's tool two rows
+        // up: one mark for two things.)
+        Blame => "<circle cx='12' cy='12' r='5'/><path d='M1.5 12 H7'/><path d='M17 12 H22.5'/>",
         Lightbulb => {
             "<path d='M12 4 A5 5 0 0 1 15 13 C14.4 13.8 14 14.4 14 15.5 H10 C10 14.4 9.6 13.8 9 13 A5 5 0 0 1 12 4 Z'/>\
              <path d='M10 18 H14'/><path d='M10.7 20 H13.3'/>"
@@ -267,6 +342,16 @@ fn body(g: Glyph) -> &'static str {
         // thin, it read at 11 px as a narrow diamond.
         Sparkle => {
             "<path d='M12 1.5 C12.9 8.4 15.6 11.1 22.5 12 C15.6 12.9 12.9 15.6 12 22.5 C11.1 15.6 8.4 12.9 1.5 12 C8.4 11.1 11.1 8.4 12 1.5 Z' fill='STROKE' stroke-width='2.2'/>"
+        }
+        // One box over two, joined down to them: a whole, its parts and
+        // what joins them.
+        // At 95%, its line kept: 20 across, as Layout above it is.
+        Architecture => {
+            "<g transform='translate(12 12) scale(0.95) translate(-12 -12)' stroke-width='2'>\
+             <rect x='8' y='2.5' width='8' height='6' rx='1.5'/>\
+             <rect x='2.5' y='15.5' width='8' height='6' rx='1.5'/>\
+             <rect x='13.5' y='15.5' width='8' height='6' rx='1.5'/>\
+             <path d='M12 8.5V12M6.5 15.5V12H17.5V15.5'/></g>"
         }
         // A triangle with a mark in it: look here.
         WeakSpots => {
@@ -285,33 +370,45 @@ fn body(g: Glyph) -> &'static str {
         // play and the spark: each fake one its real twin, worked out by
         // the AI, lined up with it.
         FakeDebug => {
-            "<path d='m8 2 1.88 1.88'/>\
+            "<g transform='translate(12 12) scale(0.9) translate(-12 -12)' stroke-width='2.111'>\
+             <path d='m8 2 1.88 1.88'/>\
              <path d='M9 7.13v-1a3.003 3.003 0 1 1 6 0v1'/>\
              <path d='M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6'/>\
              <path d='M12 20v-9'/><path d='M6.53 9C4.6 8.8 3 7.1 3 5'/><path d='M6 13H2'/>\
              <path d='M3 21c0-2.1 1.7-3.9 3.8-4'/>\
-             <path d='M22 13h-4'/><path d='M17.2 17c2.1.1 3.8 1.9 3.8 4'/>\
+             <path d='M22 13h-4'/><path d='M17.2 17c2.1.1 3.8 1.9 3.8 4'/></g>\
              <path d='M20 0.6C20.39 3.03 20.97 3.61 23.4 4C20.97 4.39 20.39 4.97 20 7.4C19.61 4.97 19.03 4.39 16.6 4C19.03 3.61 19.61 3.03 20 0.6Z' fill='STROKE' stroke-width='1'/>"
         }
         // Ask's bubble, and the spark Explain and the fake runs carry: what
-        // spends an AI call bears it. The bubble drawn smaller, its lines
-        // as thick as the rest, and centred where the strip's other glyphs
-        // are, the spark on its corner: with the two centred together, the
-        // bubble the eye reads stood left of the gear under it.
+        // spends an AI call bears it. The bubble as large as the strip's
+        // boxes and centred where they are, its outline left open at the
+        // corner the spark stands in, as Explain All's first line stops
+        // short of it: drawn smaller to keep the corner whole, the bubble
+        // stood a size under the gear below it; and with a whole bubble
+        // and the spark centred together, it stood left of that gear.
         AskAi => {
-            "<path transform='translate(3.12 3.12) scale(0.74)' stroke-width='2.7' \
-             d='M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'/>\
-             <path transform='translate(20.5 3.95) scale(0.9) translate(-18 -6)' stroke-width='1.3' \
-             d='M18 2.5C18.4 5 19 5.6 21.5 6C19 6.4 18.4 7 18 9.5C17.6 7 17 6.4 14.5 6C17 5.6 17.6 5 18 2.5Z' fill='STROKE'/>"
+            "<path d='M12 3H5a2 2 0 0 0-2 2v16l4-4h12a2 2 0 0 0 2-2v-3'/>\
+             <path d='M18 2.5C18.4 5 19 5.6 21.5 6C19 6.4 18.4 7 18 9.5C17.6 7 17 6.4 14.5 6C17 5.6 17.6 5 18 2.5Z' fill='STROKE' stroke-width='1.2'/>"
         }
-        Compass => "<circle cx='12' cy='12' r='8'/><path d='M12 6 L14.2 12 L12 18 L9.8 12 Z'/>",
-        // Folded together: the bodies skimmed over.
-        Skim => "<path d='m7 20 5-5 5 5'/><path d='m7 4 5 5 5-5'/>",
+        // 19 across: a round glyph a little over the square ones' 18, to
+        // look their size. 16 across, it stood small among the views.
+        Compass => "<circle cx='12' cy='12' r='9.5'/><path d='M12 5 L14.6 12 L12 19 L9.4 12 Z'/>",
+        // Folded together on to a line: the bodies skimmed over, their
+        // signatures left. The two arrowheads alone were 10 across, half
+        // the width of the tools beside them over a file; drawn wider, they
+        // read as the × that closes.
+        Skim => "<path d='m7 21 5-5 5 5'/><path d='m7 3 5 5 5-5'/><path d='M3 12h18'/>",
+        // At 95%, its line kept, and about the grid's middle: 20 across, a
+        // closed shape as wide as the grid allows, it stood the largest of
+        // the sidebar's views, and half a unit over their middle. Open, the
+        // same: the two take each other's place in the tree.
         Folder => {
-            "<path d='M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z'/>"
+            "<g transform='translate(12 12) scale(0.95) translate(-12 -11.5)' stroke-width='2'>\
+             <path d='M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z'/></g>"
         }
         FolderOpen => {
-            "<path d='m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2'/>"
+            "<g transform='translate(12 12) scale(0.95) translate(-12 -11.5)' stroke-width='2'>\
+             <path d='m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2'/></g>"
         }
         // Two versions, compared.
         Diff => {
@@ -336,15 +433,63 @@ fn body(g: Glyph) -> &'static str {
         ArrowRight => "<path d='M13 5.5 L19.5 12 L13 18.5'/><path d='M19 12 H4.5'/>",
         PanelLeft => "<rect width='18' height='18' x='3' y='3' rx='2'/><path d='M9 3v18'/>",
         PanelRight => "<rect width='18' height='18' x='3' y='3' rx='2'/><path d='M15 3v18'/>",
+        PanelBottom => "<rect width='18' height='18' x='3' y='3' rx='2'/><path d='M3 15h18'/>",
+        // The systems' marks, each drawn in this family's line so that they
+        // sit among the bar's other glyphs: a system is known by its mark
+        // before its name is read.
+        Apple => {
+            "<path d='M12 7.6C10.9 6.7 9.6 6.2 8.3 6.2C5.7 6.2 4 8.4 4 11.3C4 15.3 6.6 21 9.2 21\
+             C10.3 21 11 20.3 12 20.3C13 20.3 13.7 21 14.8 21C16.6 21 18.4 18.4 19.4 15.6\
+             C17.9 14.9 17 13.5 17 12C17 10.6 17.7 9.4 18.9 8.6C18 7.1 16.8 6.2 15.7 6.2\
+             C14.4 6.2 13.1 6.7 12 7.6Z'/>\
+             <path d='M12.2 4.4C12.4 3 13.4 2 14.9 1.8'/>"
+        }
+        // Its two sides, its feet under them, its beak and its eyes: the
+        // outline alone read as a pear.
+        Penguin => {
+            "<path d='M12 2.5C9.8 2.5 8.5 4.2 8.5 6.4C8.5 8.6 7.6 9.9 6.5 11.6C5.4 13.3 4.5 15 4.5 16.8\
+             C4.5 18.2 5.2 19.2 6.3 19.8'/>\
+             <path d='M12 2.5C14.2 2.5 15.5 4.2 15.5 6.4C15.5 8.6 16.4 9.9 17.5 11.6C18.6 13.3 19.5 15 19.5 16.8\
+             C19.5 18.2 18.8 19.2 17.7 19.8'/>\
+             <path d='M4.8 21.5H10.4L9.3 19.4'/><path d='M19.2 21.5H13.6L14.7 19.4'/>\
+             <path d='M10.4 7.6C10.9 7 11.4 6.8 12 6.8C12.6 6.8 13.1 7 13.6 7.6C13.1 8.5 12.6 8.9 12 8.9\
+             C11.4 8.9 10.9 8.5 10.4 7.6Z' fill='STROKE' stroke-width='0.6'/>\
+             <circle cx='10.6' cy='5.2' r='0.55' fill='STROKE' stroke='none'/>\
+             <circle cx='13.4' cy='5.2' r='0.55' fill='STROKE' stroke='none'/>"
+        }
+        // Filled, as the mark is: four panes in outline read as a grid of
+        // apps, and a frame with a cross as a table.
+        Panes => {
+            "<rect x='3.5' y='3.5' width='7.5' height='7.5' rx='0.8' fill='STROKE' stroke='none'/>\
+             <rect x='13' y='3.5' width='7.5' height='7.5' rx='0.8' fill='STROKE' stroke='none'/>\
+             <rect x='3.5' y='13' width='7.5' height='7.5' rx='0.8' fill='STROKE' stroke='none'/>\
+             <rect x='13' y='13' width='7.5' height='7.5' rx='0.8' fill='STROKE' stroke='none'/>"
+        }
+        Android => {
+            "<path d='M2.5 19a9.5 9.5 0 0 1 19 0z'/>\
+             <path d='M6.4 5l2.5 4.4'/><path d='M17.6 5l-2.5 4.4'/>\
+             <circle cx='8' cy='14.6' r='1.1' fill='STROKE' stroke='none'/>\
+             <circle cx='16' cy='14.6' r='1.1' fill='STROKE' stroke='none'/>"
+        }
+        Machine => {
+            "<rect x='3' y='4' width='18' height='12' rx='2'/><path d='M8 20h8'/><path d='M12 16v4'/>"
+        }
         Edit => "<path d='M15.5 5 L19 8.5 L8.5 19 L4.5 20 L5.5 16 Z'/><path d='M13.5 7 L17 10.5'/>",
         Close => "<path d='M6 6 L18 18'/><path d='M18 6 L6 18'/>",
         ChevronDown => "<path d='m6 9 6 6 6-6'/>",
         ChevronUp => "<path d='m18 15-6-6-6 6'/>",
-        CheckCircle => "<circle cx='12' cy='12' r='8'/><path d='M8.2 12 L11 14.8 L15.8 9.4'/>",
+        // 20 across, as the strip's other circles: at 18 it stood smaller
+        // than Help under it.
+        CheckCircle => "<circle cx='12' cy='12' r='9'/><path d='M7.9 12 L11.1 15.2 L16.3 9.2'/>",
         Circle => "<circle cx='12' cy='12' r='8'/>",
         // The design's own magnifier.
         Search => "<circle cx='11' cy='11' r='8'/><path d='m21 21-4.3-4.3'/>",
-        Bookmark => "<path d='m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z'/>",
+        // 16 high, as the text search is: its lines 7 apart (6, it was 14
+        // high, short of the views it takes its place among).
+        ListChecks => {
+            "<path d='m3 6 2 2 4-4'/><path d='m3 18 2 2 4-4'/>\
+             <path d='M13 5 H21'/><path d='M13 12 H21'/><path d='M13 19 H21'/>"
+        }
         Tag => {
             "<path d='M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z'/>\
              <circle cx='7.5' cy='7.5' r='1.2' fill='STROKE' stroke='none'/>"
@@ -384,23 +529,34 @@ fn body(g: Glyph) -> &'static str {
             "<path d='M19.5 13.5 A7 7 0 0 0 5.5 13.5'/><path d='M2.5 10.5 L5.5 13.5 L8.5 10.5'/>\
              <circle cx='12.5' cy='19' r='2' fill='STROKE' stroke='none'/>"
         }
-        // Refresh's first arrow alone: once round, back to the start.
+        // Refresh's first arrow alone: once round, back to the start. At
+        // four fifths of the grid's 18, its line as heavy as the others':
+        // a whole circle drawn 18 across stood half again as large as the
+        // Stop it takes the place of (12) and the steps beside it (14).
         Restart => {
-            "<path d='M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8'/><path d='M3 3v5h5'/>"
+            "<g transform='translate(12 12) scale(0.8) translate(-12 -12)' stroke-width='2.375'>\
+             <path d='M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8'/><path d='M3 3v5h5'/></g>"
         }
-        Book => "<path d='M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20'/>",
+        // 18 high and 15.2 wide, as the Note: at 19 by 16, a closed shape,
+        // it read the largest of the views listed with it, drawings of
+        // parts no wider than it was tall.
+        Book => {
+            "<path d='M4.4 18.65V5.35A2.375 2.375 0 0 1 6.775 2.975H19.6v18.05H6.775\
+             a2.375 2.375 0 0 1 0-4.75H19.6'/>"
+        }
         Prompt => "<path d='m5 7 5 5-5 5'/><path d='M12.5 17H19'/>",
+        // The book with an A on its cover, 18 high as the strip's tools
+        // round it are, and Book's own 16 wide. The grid's full 20 high,
+        // and dense with its letter, it stood larger than they; all of it
+        // at 85%, a book under 14 wide, smaller than the page, the bars
+        // and the triangle over it.
         Dictionary => {
-            "<path d='M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20'/>\
-             <path d='m10.5 13 2.7-7 2.7 7'/><path d='M11.5 10.6h3.4'/>"
+            "<path d='M4 18.75V5.25A2.25 2.25 0 0 1 6.25 3H20V21H6.25a2.25 2.25 0 0 1 0-4.5H20'/>\
+             <path d='M9.9 13l2.6-6.6 2.6 6.6'/><path d='M10.85 10.6h3.3'/>"
         }
         Recenter => {
             "<circle cx='12' cy='12' r='7'/><path d='M12 2v4'/><path d='M12 18v4'/>\
              <path d='M2 12h4'/><path d='M18 12h4'/>"
-        }
-        Export => {
-            "<path d='M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8'/>\
-             <polyline points='16 6 12 2 8 6'/><line x1='12' x2='12' y1='2' y2='15'/>"
         }
         // A microphone on its stand.
         Mic => {
@@ -431,23 +587,33 @@ fn body(g: Glyph) -> &'static str {
             "<circle cx='12' cy='12' r='1'/><circle cx='19' cy='12' r='1'/>\
              <circle cx='5' cy='12' r='1'/>"
         }
-        Filter => "<path d='M4 7 H20'/><path d='M7 12 H17'/><path d='M10 17 H14'/>",
-        TextSearch => {
-            "<path d='M21 6H3'/><path d='M10 12H3'/><path d='M10 18H3'/>\
-             <circle cx='17' cy='15' r='3'/><path d='m21 19-1.9-1.9'/>"
+        // A lens over the marks code is written between: the project's
+        // code, searched. Square and whole, as the views beside it on the
+        // sidebar's strip are — and not the bare lens, which heads the
+        // search field of every view under that strip. Lines of text beside
+        // a small lens were 13 high among views of 18; spread to fill the
+        // height, or with the lens grown over them, they came apart.
+        SearchCode => {
+            "<circle cx='11' cy='11' r='8'/><path d='m21 21-4.3-4.3'/>\
+             <path d='M9 8.5 7 11l2 2.5'/><path d='m13 13.5 2-2.5-2-2.5'/>"
         }
         FindMeaning => {
             "<path d='M3 7V5a2 2 0 0 1 2-2h2'/><path d='M17 3h2a2 2 0 0 1 2 2v2'/>\
              <path d='M21 17v2a2 2 0 0 1-2 2h-2'/><path d='M7 21H5a2 2 0 0 1-2-2v-2'/>\
              <circle cx='12' cy='12' r='3'/><path d='m16 16-1.9-1.9'/>"
         }
+        // 19 high, as the other tall views are (20, it stood over them).
         Route => {
-            "<circle cx='6' cy='19' r='3'/><circle cx='18' cy='5' r='3'/>\
-             <path d='M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15'/>"
+            "<circle cx='6' cy='18.5' r='3'/><circle cx='18' cy='5.5' r='3'/>\
+             <path d='M9 18.5h8.5a3.25 3.25 0 0 0 0-6.5h-11a3.25 3.25 0 0 1 0-6.5H15'/>"
         }
+        // 18.5 square about the grid's middle: 15 across and two and a
+        // half under the middle, it stood small and low beside the other
+        // views; at 17, one thin line, still a size under them.
         Flow => {
-            "<path d='M4 7 H14.5 A3 3 0 0 1 14.5 13 H9.5 A3 3 0 0 0 9.5 19 H19.5'/>\
-             <path d='M16.5 16 L19.5 19 L16.5 22'/>"
+            "<path d='M2.75 2.75 H14.72 A3.809 3.809 0 0 1 14.72 10.368 H9.28 \
+             A3.809 3.809 0 0 0 9.28 17.985 H21.25'/>\
+             <path d='M17.985 14.72 L21.25 17.985 L17.985 21.25'/>"
         }
         Eye => {
             "<path d='M2.8 12 C5 7.6 8.2 5.5 12 5.5 C15.8 5.5 19 7.6 21.2 12 C19 16.4 15.8 18.5 12 18.5 C8.2 18.5 5 16.4 2.8 12 Z'/>\
@@ -464,6 +630,10 @@ fn body(g: Glyph) -> &'static str {
         // read as "^".
         Send => "<path d='M6 11 L12 5 L18 11 M12 5 V19.5'/>",
         Check => "<path d='M5 12.5 L10 17.5 L19.5 7'/>",
+        Copy => {
+            "<rect x='8' y='8' width='13' height='13' rx='2'/>\
+             <path d='M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3'/>"
+        }
         File => {
             "<path d='M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z'/>\
              <path d='M14 2v4a2 2 0 0 0 2 2h4'/>"
@@ -494,10 +664,13 @@ fn body(g: Glyph) -> &'static str {
         }
         Plus => "<path d='M5 12h14'/><path d='M12 5v14'/>",
         Minus => "<path d='M5 12h14'/>",
+        // At 90%, its line kept: from edge to edge of the grid it stood
+        // larger than the strip's boxes round it.
         Network => {
-            "<rect x='16' y='16' width='6' height='6' rx='1'/><rect x='2' y='16' width='6' height='6' rx='1'/>\
+            "<g transform='translate(12 12) scale(0.9) translate(-12 -12)' stroke-width='2.111'>\
+             <rect x='16' y='16' width='6' height='6' rx='1'/><rect x='2' y='16' width='6' height='6' rx='1'/>\
              <rect x='9' y='2' width='6' height='6' rx='1'/>\
-             <path d='M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3'/><path d='M12 12V8'/>"
+             <path d='M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3'/><path d='M12 12V8'/></g>"
         }
         Clock => "<circle cx='12' cy='12' r='10'/><path d='M12 6v6l4 2'/>",
         // As tall as the glyphs beside it, and a little right of the
@@ -514,10 +687,24 @@ fn body(g: Glyph) -> &'static str {
             "<path d='M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'/>\
              <path d='M7.5 8.5 H16.5'/><path d='M7.5 12 H13'/>"
         }
+        // Its commits 6 across, as the Trail's stops are, and the whole
+        // 18.5 wide: at 5 across and 17 wide, it read thinner than the
+        // views listed with it.
         Branch => {
-            "<circle cx='6' cy='5' r='2.5'/><circle cx='6' cy='19' r='2.5'/><circle cx='18' cy='7' r='2.5'/>\
-             <path d='M6 7.5v9'/><path d='M18 9.5c0 4.5-4 5.5-9.5 7.5'/>"
+            "<circle cx='5.75' cy='5.5' r='3'/><circle cx='5.75' cy='18.5' r='3'/>\
+             <circle cx='18.25' cy='7.5' r='3'/>\
+             <path d='M5.75 8.5v7'/><path d='M18.25 10.5c0 4.2-4 5.4-9.6 7.1'/>"
         }
+        // A lid and its handle over a bin narrower at its foot, two ribs
+        // down it.
+        Bin => {
+            "<path d='M4 7h16'/><path d='M9.5 7V5.5A1.5 1.5 0 0 1 11 4h2a1.5 1.5 0 0 1 1.5 1.5V7'/>\
+             <path d='M6 7l.9 11.6a2 2 0 0 0 2 1.9h6.2a2 2 0 0 0 2-1.9L18 7'/>\
+             <path d='M10.25 11v5.5'/><path d='M13.75 11v5.5'/>"
+        }
+        // An arrowhead at the left, its shaft out to the right, round and
+        // back under itself.
+        Undo => "<path d='M8.5 5 4 9.5 8.5 14'/><path d='M4 9.5h9.5a5.25 5.25 0 0 1 0 10.5H10'/>",
     }
 }
 
@@ -543,6 +730,25 @@ pub fn window_icon<'a, M: 'a>(glyph: WindowGlyph, color: Color, size: f32) -> El
         .into()
 }
 
+/// A ring in `color`, faint but for a quarter of it: what turns round a
+/// mark at work that cannot turn itself (see `ui::meter::ringed`). Drawn in
+/// the glyphs' 24-unit grid, its line as wide as theirs at [`RING_GLYPH`]
+/// of its width.
+pub fn ring(color: Color) -> svg::Handle {
+    let stroke = hex(color);
+    let width = STROKE * RING_GLYPH;
+    let doc = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='{stroke}' \
+         stroke-width='{width}' stroke-linecap='round'>\
+         <circle cx='12' cy='12' r='11' stroke-opacity='0.3'/>\
+         <path d='M12 1a11 11 0 0 1 11 11'/></svg>",
+    );
+    svg::Handle::from_memory(doc.into_bytes())
+}
+
+/// How wide a glyph is drawn in a [`ring`], as a part of the ring's width.
+pub const RING_GLYPH: f32 = 2.0 / 3.0;
+
 /// `iced::Color` → `#rrggbb`.
 fn hex(c: Color) -> String {
     let u = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -559,6 +765,17 @@ pub fn icon_framed<'a, M: 'a>(
     size: f32,
     view: [f32; 3],
 ) -> Element<'a, M> {
+    icon_framed_faded(glyph, color, size, view, 1.0)
+}
+
+/// [`icon_framed`] faded to `opacity`, as [`icon_faded`] fades [`icon`].
+pub fn icon_framed_faded<'a, M: 'a>(
+    glyph: Glyph,
+    color: Color,
+    size: f32,
+    view: [f32; 3],
+    opacity: f32,
+) -> Element<'a, M> {
     let stroke = hex(color);
     let [x, y, side] = view;
     let doc = format!(
@@ -570,6 +787,7 @@ pub fn icon_framed<'a, M: 'a>(
     svg(svg::Handle::from_memory(doc.into_bytes()))
         .width(size)
         .height(size)
+        .opacity(opacity)
         .into()
 }
 

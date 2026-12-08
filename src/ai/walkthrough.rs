@@ -48,6 +48,57 @@ pub struct Walkthrough {
     /// depths — [`edges`] gives every walkthrough's ways alike.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Link>,
+    /// What the reader has walked of it, kept with it: it is taken up where
+    /// it was left, in another session too. `None` for one never opened,
+    /// one made again, and one whose record was cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub walked: Option<Walked>,
+}
+
+/// What the reader has walked of a walkthrough ([`Walkthrough::walked`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Walked {
+    /// The stop it was left at: where it is taken up again.
+    pub at: usize,
+    /// The stops walked, in the tour's order.
+    #[serde(default)]
+    pub stops: Vec<usize>,
+    /// The way walked to `at`, as Back goes along it: after a fork, the
+    /// stop before is not the one before in the list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trail: Vec<usize>,
+}
+
+impl Walkthrough {
+    /// Where it is taken up: the stop it was left at and the way walked
+    /// there, of the stops it has now — else its first stop.
+    pub fn left_at(&self) -> (usize, Vec<usize>) {
+        let n = self.steps.len();
+        match &self.walked {
+            Some(walked) if walked.at < n => {
+                let mut trail: Vec<usize> =
+                    walked.trail.iter().copied().filter(|&i| i < n).collect();
+                if trail.last() != Some(&walked.at) {
+                    trail.push(walked.at);
+                }
+                (walked.at, trail)
+            }
+            _ => (0, vec![0]),
+        }
+    }
+
+    /// Whether stop `i` was walked.
+    pub fn has_walked(&self, i: usize) -> bool {
+        self.walked.as_ref().is_some_and(|w| w.stops.contains(&i))
+    }
+
+    /// Whether there is anything of it walked to start over from: it was
+    /// left past its first stop, or another stop was walked.
+    pub fn walked_on(&self) -> bool {
+        self.walked
+            .as_ref()
+            .is_some_and(|w| w.at != 0 || w.stops.iter().any(|&stop| stop != 0))
+    }
 }
 
 /// A way from one stop of a walkthrough to a later one ([`Walkthrough::links`]).
@@ -286,7 +337,8 @@ fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
-fn library_path(root: &Path) -> PathBuf {
+/// Where `root`'s library of tours is saved.
+pub fn library_path(root: &Path) -> PathBuf {
     root.join(".clew").join("cache").join("walkthroughs.json")
 }
 
@@ -476,6 +528,25 @@ pub fn merge_upsert(tour: &Walkthrough) -> Option<clew_protocol::StateMerge> {
 /// The remote twin of deleting a tour, by scope.
 pub fn merge_remove(scope: &str) -> clew_protocol::StateMerge {
     merge(scope, clew_protocol::StateEdit::Remove)
+}
+
+/// The remote twin of keeping what was walked of a tour, or of clearing
+/// it: that one field of the stored tour, the tour as another client made
+/// it left as it is — and nothing where it is no longer in the library.
+pub fn merge_walked(scope: &str, walked: &Option<Walked>) -> clew_protocol::StateMerge {
+    let mut fields = serde_json::Map::new();
+    fields.insert(
+        "walked".into(),
+        serde_json::to_value(walked).unwrap_or(serde_json::Value::Null),
+    );
+    merge(
+        scope,
+        clew_protocol::StateEdit::Patch {
+            fields,
+            insert: None,
+            empty_when: Vec::new(),
+        },
+    )
 }
 
 /// The system prompt for the walkthrough planner. It must return JSON only.
@@ -676,6 +747,7 @@ pub fn from_trace(root: &Path, program: &str, stops: &[crate::TraceStop]) -> Opt
         title: plain_run_title(program),
         scope: String::new(),
         steps,
+        walked: None,
     })
 }
 
@@ -1093,6 +1165,7 @@ mod tests {
             title: scope.to_uppercase(),
             scope: scope.into(),
             steps: Vec::new(),
+            walked: None,
         };
         let (_, saved) = edit_library(&root, &[], |lib| lib.push(tour("a")));
         saved.unwrap();
@@ -1211,6 +1284,7 @@ mod tests {
                 depth: 0,
                 stop: None,
             }],
+            walked: None,
         };
         let json = serde_json::to_string(&wt).unwrap();
         let back: Walkthrough = serde_json::from_str(&json).unwrap();
@@ -1234,6 +1308,7 @@ mod tests {
                 depth: 0,
                 stop: None,
             }],
+            walked: None,
         }
     }
 
@@ -1672,6 +1747,7 @@ mod trace_tests {
                     stop: None,
                 })
                 .collect(),
+            walked: None,
         };
         assert!(is_guide(&wt));
         shape_guide(&mut wt);
@@ -1738,6 +1814,7 @@ mod trace_tests {
             scope: "@overview/main".into(),
             steps: stops(n),
             made: None,
+            walked: None,
         }
     }
 

@@ -718,22 +718,23 @@ pub fn build_file(source: &str, lang_key: &str) -> Vec<DocItem> {
             .filter_map(|&c| built[c].take())
             .collect();
         let r = &raws[i];
-        let refs = if lang == Lang::Sql {
+        let spans: Vec<(usize, usize)> = children[i]
+            .iter()
+            .map(|&c| located[c].body.unwrap_or((raws[c].line, raws[c].end_line)))
+            .collect();
+        let mut refs = if lang == Lang::Sql {
             match r.kind.as_str() {
                 "table" | "view" => sql_refs.get(&r.name).cloned().unwrap_or_default(),
                 _ => Vec::new(),
             }
         } else if kind_takes_members(&r.kind) && r.kind != "module" {
-            let spans: Vec<(usize, usize)> = children[i]
-                .iter()
-                .map(|&c| located[c].body.unwrap_or((raws[c].line, raws[c].end_line)))
-                .collect();
             let member_signatures: Vec<&str> = children[i]
                 .iter()
                 .map(|&c| raws[c].signature.as_str())
                 .collect();
             type_refs(
                 &lines,
+                lang,
                 &r.name,
                 &r.signature,
                 located[i].body,
@@ -743,6 +744,25 @@ pub fn build_file(source: &str, lang_key: &str) -> Vec<DocItem> {
         } else {
             Vec::new()
         };
+        // An Elixir `defimpl Priced, for: Order`: the protocol, then what
+        // it is implemented for.
+        if lang == Lang::Elixir && r.kind == "impl" {
+            refs = elixir_type_words(&r.signature)
+                .into_iter()
+                .take(MAX_TYPE_REFS)
+                .map(str::to_string)
+                .collect();
+        }
+        if matches!(lang, Lang::Ruby | Lang::Elixir)
+            && matches!(r.kind.as_str(), "class" | "module")
+        {
+            let marks = body_marks(&lines, lang, located[i].body, &spans);
+            refs.extend(
+                marks
+                    .into_iter()
+                    .take(MAX_TYPE_REFS.saturating_sub(refs.len())),
+            );
+        }
         built[i] = Some(DocItem {
             name: r.name.clone(),
             kind: r.kind.clone(),
@@ -754,7 +774,13 @@ pub fn build_file(source: &str, lang_key: &str) -> Vec<DocItem> {
             refs,
         });
     }
-    let items: Vec<DocItem> = roots.iter().filter_map(|&i| built[i].take()).collect();
+    let mut items: Vec<DocItem> = roots.iter().filter_map(|&i| built[i].take()).collect();
+    if lang == Lang::Elixir {
+        let aliases = elixir_aliases(&lines);
+        if !aliases.is_empty() {
+            expand_elixir_refs(&mut items, &aliases);
+        }
+    }
     match lang {
         Lang::Rust => {
             let mut items = nest_rust_impls(items, &crate::outline::rust_impl_blocks(source));
@@ -926,6 +952,154 @@ pub(crate) fn unquote_sql(name: &str) -> &str {
 /// Identifiers a type names at most (see [`type_refs`]).
 pub const MAX_TYPE_REFS: usize = 400;
 
+/// Prefix of a ref that names a base the type's body gives it, where its
+/// declaration cannot: a Ruby `include Priced` (`extend`, `prepend`), an
+/// Elixir `@behaviour Shop.Runner`. No identifier holds a `:` so.
+pub const BASE_REF: &str = "base:";
+
+/// Prefix of a ref that says what an Elixir module is by what its body
+/// holds, its keyword being `defmodule` whatever it is: `is:struct` (a
+/// `defstruct`, an exception, an Ecto schema), `is:behaviour` (a
+/// `@callback`).
+pub const FACT_REF: &str = "is:";
+
+/// What a Ruby class's or module's body, or an Elixir module's, says of the
+/// type besides its members ([`BASE_REF`], [`FACT_REF`]), and the types an
+/// Ecto schema's fields are of — read from the body's own lines, its
+/// members' spans (`member_spans`, as [`type_refs`] takes them) cut out.
+fn body_marks(
+    lines: &[&str],
+    lang: Lang,
+    body: Option<(usize, usize)>,
+    member_spans: &[(usize, usize)],
+) -> Vec<String> {
+    let Some((first, last)) = body else {
+        return Vec::new();
+    };
+    let mut spans = member_spans.to_vec();
+    spans.sort_unstable();
+    let (mut next, mut covered_to) = (0, 0);
+    let mut marks: Vec<String> = Vec::new();
+    let mut mark = |said: String| {
+        if marks.len() < MAX_TYPE_REFS && !marks.contains(&said) {
+            marks.push(said);
+        }
+    };
+    for line1 in first.max(1)..=last.min(lines.len()) {
+        crate::outline::work::add(1);
+        while let Some(&(_, end)) = spans.get(next).filter(|s| s.0 <= line1) {
+            covered_to = covered_to.max(end);
+            next += 1;
+        }
+        if line1 <= covered_to {
+            continue;
+        }
+        let line = lines[line1 - 1].trim();
+        let after = |keywords: &[&str]| keywords.iter().find_map(|k| line.strip_prefix(k));
+        match lang {
+            Lang::Ruby => {
+                let Some(mixed) = after(&["include ", "extend ", "prepend "]) else {
+                    continue;
+                };
+                for name in mixed.split(',').map(str::trim) {
+                    let constant = name.starts_with(|c: char| c.is_ascii_uppercase())
+                        && name
+                            .chars()
+                            .all(|c| c.is_alphanumeric() || matches!(c, '_' | ':'));
+                    if constant {
+                        mark(format!("{BASE_REF}{name}"));
+                    }
+                }
+            }
+            Lang::Elixir => {
+                if after(&["defstruct", "defexception", "schema ", "embedded_schema "]).is_some() {
+                    mark(format!("{FACT_REF}struct"));
+                } else if after(&["@callback ", "@macrocallback "]).is_some() {
+                    mark(format!("{FACT_REF}behaviour"));
+                } else if let Some(behaviour) = after(&["@behaviour "]) {
+                    mark(format!("{BASE_REF}{}", behaviour.trim()));
+                } else if after(&[
+                    "field ",
+                    "belongs_to ",
+                    "has_one ",
+                    "has_many ",
+                    "many_to_many ",
+                    "embeds_one ",
+                    "embeds_many ",
+                ])
+                .is_some()
+                {
+                    for word in elixir_type_words(line) {
+                        mark(word.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    marks
+}
+
+/// What each `alias` of an Elixir file lets it call a module: `alias
+/// Shop.Line` makes `Line` it, `alias Shop.{Line, Order}` both, `alias
+/// Shop.Pricing, as: P` makes `P` it. The file's, whichever module of it
+/// wrote the alias.
+fn elixir_aliases(lines: &[&str]) -> HashMap<String, String> {
+    let mut aliases = HashMap::new();
+    let last = |name: &str| name.rsplit('.').next().unwrap_or(name).to_string();
+    for line in lines {
+        let Some(rest) = line.trim().strip_prefix("alias ") else {
+            continue;
+        };
+        let rest = rest.split('#').next().unwrap_or(rest).trim();
+        if let Some((base, group)) = rest.split_once(".{") {
+            for member in group.trim_end_matches('}').split(',').map(str::trim) {
+                if !member.is_empty() {
+                    aliases.insert(last(member), format!("{}.{member}", base.trim()));
+                }
+            }
+            continue;
+        }
+        let (module, options) = rest.split_once(',').unwrap_or((rest, ""));
+        let module = module.trim();
+        let short = options
+            .split_once("as:")
+            .map(|(_, name)| name.trim().to_string())
+            .unwrap_or_else(|| last(module));
+        if !module.is_empty() && !short.is_empty() {
+            aliases.insert(short, module.to_string());
+        }
+    }
+    aliases
+}
+
+/// Every ref of `items`, and of what they hold, by its module's full name:
+/// an alias read back to what it stands for (`Line` to `Shop.Line`, `P.Tax`
+/// to `Shop.Pricing.Tax`).
+fn expand_elixir_refs(items: &mut [DocItem], aliases: &HashMap<String, String>) {
+    let mut stack: Vec<&mut DocItem> = items.iter_mut().collect();
+    while let Some(item) = stack.pop() {
+        for written in &mut item.refs {
+            let (mark, name) = match written.strip_prefix(BASE_REF) {
+                Some(name) => (BASE_REF, name),
+                None => ("", written.as_str()),
+            };
+            let (first, rest) = match name.split_once('.') {
+                Some((first, rest)) => (first, Some(rest)),
+                None => (name, None),
+            };
+            let Some(full) = aliases.get(first) else {
+                continue;
+            };
+            *written = match rest {
+                Some(rest) => format!("{mark}{full}.{rest}"),
+                None => format!("{mark}{full}"),
+            };
+        }
+        stack.extend(item.children.iter_mut());
+    }
+}
+
 /// The identifiers a type's declaration, own members and member signatures
 /// name — what the type map resolves against the project's types. Read from
 /// the text: the declaration `signature`; the type's `body` lines with each
@@ -937,6 +1111,7 @@ pub const MAX_TYPE_REFS: usize = 400;
 /// [`MAX_TYPE_REFS`].
 fn type_refs(
     lines: &[&str],
+    lang: Lang,
     own_name: &str,
     signature: &str,
     body: Option<(usize, usize)>,
@@ -946,7 +1121,7 @@ fn type_refs(
     let mut refs: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut take = |text: &str| {
-        for word in identifiers(text) {
+        for word in type_words(text, Some(lang)) {
             if refs.len() >= MAX_TYPE_REFS {
                 return;
             }
@@ -987,11 +1162,18 @@ fn type_refs(
 /// name a type, in order: `//` and `#` comments are cut first, and a word is
 /// left out when what follows or precedes it says it is not a type — a
 /// field or parameter name (`name: Type`; a `::` path is not that), a call
-/// or a tuple variant (`name(`), a member access (`.name`). A Java or Go
-/// field's name (`Type name;`, `name Type`) cannot be told apart this way and
-/// stays; the type map resolves every word against the project's types, so
-/// it costs nothing but bytes.
-fn identifiers(text: &str) -> Vec<&str> {
+/// or a tuple variant (`name(`), a member of a value (`).name`, `].name`).
+/// A name after a name and a dot stays: it is a type named through its
+/// package or module as often as a member — Go's `model.Order`, Haskell's
+/// `Model.Order`, Python's `models.Order`, a TypeScript namespace's — and
+/// left out, a Go struct drew no arrow to any type of another package. A
+/// Java or Go field's name (`Type name;`, `name Type`) cannot be told apart
+/// this way and stays too; the type map resolves every word against the
+/// project's types, so it costs nothing but bytes. Public for the type
+/// map, which reads a member's signature as a type's `refs` were read:
+/// which of a type's members names another is what its edge to it goes
+/// through.
+pub fn identifiers(text: &str) -> Vec<&str> {
     let code = text.split_once("//").map_or(text, |(code, _)| code);
     let code = code.split_once('#').map_or(code, |(code, _)| code);
     let bytes = code.as_bytes();
@@ -1015,9 +1197,89 @@ fn identifiers(text: &str) -> Vec<&str> {
         let after = code[i..].bytes().find(|b| !b.is_ascii_whitespace());
         let field_colon = after == Some(b':') && !code[i..].trim_start().starts_with("::");
         let called = after == Some(b'(');
-        let member = before == Some(b'.');
+        // (The dot is the last thing before the word that is no space;
+        // what it follows is the byte before it.)
+        let member = before == Some(b'.')
+            && !code[..start]
+                .trim_end()
+                .strip_suffix('.')
+                .and_then(|qualifier| qualifier.bytes().next_back())
+                .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_');
         if !(field_colon || called || member) {
             words.push(word);
+        }
+    }
+    words
+}
+
+/// The words of `text` that can name a type as `lang` writes one:
+/// [`identifiers`], but for Erlang ([`erlang_type_words`]).
+pub fn type_words(text: &str, lang: Option<Lang>) -> Vec<&str> {
+    match lang {
+        Some(Lang::Erlang) => erlang_type_words(text),
+        Some(Lang::Elixir) => elixir_type_words(text),
+        _ => identifiers(text),
+    }
+}
+
+/// The modules an Elixir declaration names, each whole (`Shop.User` of
+/// `Shop.User.t()`, `Line` of `[Line.t()]`): a type is its module's, and a
+/// module's name is its capitalised parts — the `t` after them is the
+/// type's own name there, the same in every module.
+fn elixir_type_words(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let part = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut words = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let starts = bytes[i].is_ascii_uppercase()
+            && !(i > 0 && (part(bytes[i - 1]) || matches!(bytes[i - 1], b'.' | b':')));
+        if !starts {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        loop {
+            while i < bytes.len() && part(bytes[i]) {
+                i += 1;
+            }
+            let more = bytes.get(i) == Some(&b'.')
+                && bytes.get(i + 1).is_some_and(|b| b.is_ascii_uppercase());
+            if !more {
+                break;
+            }
+            i += 1;
+        }
+        words.push(&text[start..i]);
+    }
+    words
+}
+
+/// The names an Erlang declaration gives types by: a record's (`#line{}`)
+/// and a type's, applied (`line_ref()`, the `user` of `shop_user:user()`).
+/// Where another language's type is a bare word, Erlang's is one of these
+/// two — a bare word is an atom or a field's name, and `#` no comment. `%`
+/// comments are cut.
+fn erlang_type_words(text: &str) -> Vec<&str> {
+    let code = text.split_once('%').map_or(text, |(code, _)| code);
+    let bytes = code.as_bytes();
+    let mut words = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len()
+            && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'@'))
+        {
+            i += 1;
+        }
+        let record = start > 0 && bytes[start - 1] == b'#';
+        let applied = code[i..].trim_start().starts_with('(');
+        if record || applied {
+            words.push(&code[start..i]);
         }
     }
     words
@@ -1250,6 +1512,7 @@ fn kind_takes_members(kind: &str) -> bool {
             | "enum"
             | "struct"
             | "trait"
+            | "mixin"
             | "module"
             | "type"
             | "union"

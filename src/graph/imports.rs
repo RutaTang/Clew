@@ -27,7 +27,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use clew_core::imports::{DART_PART_OF, ERLANG_LIB, PY_NAME_SEP};
+use clew_core::imports::{
+    DART_PART_OF, ERLANG_LIB, JVM_DECLARES, MENTION, PY_NAME_SEP, SHELL_EXTENSIONS, SHELL_RUN,
+    shell_path,
+};
 use clew_core::rustscope::RustUse;
 
 use crate::{tr, trn};
@@ -199,6 +202,9 @@ pub struct Resolver {
     /// Each file a C or C++ `#include` can name (a header, or a source file
     /// included whole), by its file name, with the files so named, sorted.
     c_headers: HashMap<String, Vec<PathBuf>>,
+    /// Each shell script's file name (`pricing.sh`) with the files so named,
+    /// sorted.
+    shell_scripts: HashMap<String, Vec<PathBuf>>,
     /// Each Erlang application the project holds by its `src/<app>.app.src`,
     /// with the application's directory — whatever that directory is called.
     erlang_apps: HashMap<String, PathBuf>,
@@ -978,10 +984,17 @@ impl Resolver {
         let mut erlang_headers: HashMap<String, Vec<PathBuf>> = HashMap::new();
         let mut erlang_apps: HashMap<String, PathBuf> = HashMap::new();
         let mut c_headers: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        let mut shell_scripts: HashMap<String, Vec<PathBuf>> = HashMap::new();
         for file in &file_set {
             let Some(name) = file.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
+            if SHELL_EXTENSIONS.iter().any(|e| name.ends_with(e)) {
+                shell_scripts
+                    .entry(name.to_string())
+                    .or_default()
+                    .push(file.clone());
+            }
             if file
                 .extension()
                 .and_then(|e| e.to_str())
@@ -1018,6 +1031,7 @@ impl Resolver {
             .values_mut()
             .chain(erlang_headers.values_mut())
             .chain(c_headers.values_mut())
+            .chain(shell_scripts.values_mut())
         {
             files.sort();
         }
@@ -1067,6 +1081,7 @@ impl Resolver {
             erlang_headers,
             erlang_apps,
             c_headers,
+            shell_scripts,
             js_packages: HashMap::new(),
         }
     }
@@ -1122,7 +1137,7 @@ impl Resolver {
             "dart" => self.resolve_dart(raw, from),
             "lean" => self.resolve_lean(raw, from),
             // Kotlin's and Scala's packages and classes are Java's.
-            "java" | "kotlin" | "scala" => self.resolve_java(raw, from, declared),
+            "java" | "kotlin" | "scala" => self.resolve_java(raw, from, lang == "scala", declared),
             "elixir" => self.resolve_elixir(raw, declared),
             "csharp" => self.resolve_csharp(raw, from, declared.namespaces),
             "php" => self.resolve_php(raw, from),
@@ -1131,6 +1146,7 @@ impl Resolver {
             "haskell" => self.resolve_haskell(raw, from),
             "zig" => self.resolve_zig(raw, from),
             "c" | "cpp" => self.resolve_c(raw, from),
+            "bash" => self.resolve_shell(raw, from),
             "html" | "css" | "scss" | "less" => self.resolve_web(raw, from, lang),
             _ => Target::External(raw.module.clone()),
         }
@@ -1142,7 +1158,7 @@ impl Resolver {
     /// read it. A URL of the web (`https://`, `//cdn…`) is that host's, and
     /// a Sass built-in (`sass:math`) is Sass's. `/src/main.ts` is from the
     /// page's folder — Vite's root — or a folder above it in the project,
-    /// or their `public/` (`/main.css`).
+    /// or their `public/` or `static/` (`/main.css`).
     /// Anything else is beside the importer first (`@import "variables"`
     /// is), with Sass's and Less's extensions, partials (`_variables.scss`)
     /// and index files (`_index.scss`); then, unprefixed, an alias the
@@ -1166,10 +1182,11 @@ impl Resolver {
         let dir = from.parent().unwrap_or(&self.root);
         if let Some(rest) = spec.strip_prefix('/') {
             // From the page's folder up — and its `public/`, which Vite,
-            // Create React App, Next.js and Nuxt serve at `/`.
+            // Create React App, Next.js and Nuxt serve at `/`, or its
+            // `static/`, which SvelteKit, Gatsby and Hugo do.
             let mut at = Some(dir);
             while let Some(d) = at.filter(|d| d.starts_with(&self.root)) {
-                for base in [d.to_path_buf(), d.join("public")] {
+                for base in [d.to_path_buf(), d.join("public"), d.join("static")] {
                     if let Some(found) = self.web_file(&normalize(&base.join(rest)), lang) {
                         return Target::Internal(found);
                     }
@@ -1244,10 +1261,19 @@ impl Resolver {
     /// `a.b.C.D` are found through `C`'s file, the longest prefix that names
     /// one. `a.b.*` names the package: its directory, which reaches the
     /// package's classes as a Go package's directory does
-    /// ([`ImportGraph::packages`]). A name in a package of the project's own
-    /// that no file is stays unresolved; any other is a library's, named by
-    /// its package (`java.util`).
-    fn resolve_java(&self, raw: &RawImport, from: &Path, declared: &Declared<'_>) -> Target {
+    /// ([`ImportGraph::packages`]). A class of a package whose files are
+    /// under a root of another name is the file of that package named after
+    /// it. A name in a package of the project's own that no file is stays
+    /// unresolved; one that begins with a class is a member of what is in
+    /// scope already, no dependency; any other is a library's, named by its
+    /// package (`java.util`).
+    fn resolve_java(
+        &self,
+        raw: &RawImport,
+        from: &Path,
+        scala: bool,
+        declared: &Declared<'_>,
+    ) -> Target {
         let package = declared.package;
         let spec = raw.module.as_str();
         let (name, star) = match spec.strip_suffix(".*") {
@@ -1257,6 +1283,52 @@ impl Resolver {
         let segs: Vec<&str> = name.split('.').filter(|s| !s.is_empty()).collect();
         if segs.is_empty() {
             return Target::Unresolved(spec.to_string());
+        }
+        // A Kotlin or Scala name is in whatever file declares it (`Priced`
+        // beside `Order` in `Order.kt`, a top-level `totalOf` in
+        // `Pricing.kt`, a package object's member): that file, when one
+        // alone declares the name or the longest of its prefixes that is
+        // one. Several declare it on several platforms (`expect` and
+        // `actual`), or in main and test: those go by their roots, below.
+        if !star && let Some(namespaces) = declared.namespaces {
+            for end in (1..=segs.len()).rev() {
+                let node = self.declared_node(&segs[..end].join("."));
+                match namespaces.files(&node) {
+                    Some([only]) => return Target::Internal(only.clone()),
+                    // The importer's own (`import Mode.FAST` under its
+                    // `enum class Mode`, which another build script
+                    // declares too): no dependency.
+                    Some(files) if files.iter().any(|f| f == from) => {
+                        return Target::Internal(from.to_path_buf());
+                    }
+                    Some(_) => break,
+                    None => {}
+                }
+            }
+        }
+        // Scala reads a name from the importer's own package, and the
+        // packages around it, before any other: `import TestUtil._` in
+        // `package test.os` is `test.os.TestUtil`'s members, `import
+        // watch.Watcher` in `package os` is `os.watch.Watcher`.
+        if scala
+            && let Some(namespaces) = declared.namespaces
+            && let Some(mut around) = package
+        {
+            loop {
+                for end in (1..=segs.len()).rev() {
+                    let name = format!("{around}.{}", segs[..end].join("."));
+                    let declaring = namespaces
+                        .files(&self.declared_node(&name))
+                        .and_then(|files| nearest(files.iter(), from));
+                    if let Some(file) = declaring {
+                        return Target::Internal(file.clone());
+                    }
+                }
+                match around.rsplit_once('.') {
+                    Some((outer, _)) => around = outer,
+                    None => break,
+                }
+            }
         }
         let own = self.java_own_root(from, package);
         let roots = self.java_roots_for(from, own.as_ref());
@@ -1306,6 +1378,14 @@ impl Resolver {
                         return Target::Internal(file);
                     }
                 }
+                // Java's name for a Kotlin file's top-level functions:
+                // `PricingKt` is `Pricing.kt`.
+                if let Some(stem) = class.strip_suffix("Kt") {
+                    let file = join_all(root, dirs).join(format!("{stem}.kt"));
+                    if self.has_file(&file) {
+                        return Target::Internal(file);
+                    }
+                }
             }
             // A Kotlin top-level function or property (`import a.b.format`),
             // or a Scala package object's member: its package's.
@@ -1332,6 +1412,27 @@ impl Resolver {
             })
             .max(1);
         let package = &segs[..package_len];
+        // A class filed under a root of no usual name (gson's
+        // `src/main/java-templates`): the file of its package — as the
+        // files' own `package` lines have it — that is named after it, of
+        // several the one nearest the importer.
+        if !star && let Some(namespaces) = declared.namespaces {
+            for end in (2..=segs.len()).rev() {
+                let (class, package) = segs[..end].split_last().expect("two segments at least");
+                let node = self.package_node(&package.join("."));
+                let named = namespaces.files(&node).and_then(|files| {
+                    nearest(
+                        files
+                            .iter()
+                            .filter(|f| f.file_stem().is_some_and(|stem| stem == *class)),
+                        from,
+                    )
+                });
+                if let Some(file) = named {
+                    return Target::Internal(file.clone());
+                }
+            }
+        }
         let filed = roots
             .iter()
             .any(|root| self.dirs.contains(&join_all(root, package)));
@@ -1357,7 +1458,31 @@ impl Resolver {
         if filed {
             return Target::Unresolved(spec.to_string());
         }
-        Target::External(package.join("."))
+        // A name that begins with a class the project has no file of
+        // (`TestMode.KSP` under a build script's own `enum class TestMode`,
+        // Scala's `Ordering.Implicits._`, `PosixFilePermission._` after an
+        // import of it): a member of what is in scope already — the default
+        // package's, an earlier import's, the language's own. No library's
+        // name begins so, and it is no dependency of its own.
+        if segs[0].starts_with(char::is_uppercase) {
+            return Target::Internal(from.to_path_buf());
+        }
+        // Scala's own packages, which every Scala file has in scope by
+        // their short names (`collection.mutable` is `scala.collection`).
+        const SCALA_OWN: [&str; 8] = [
+            "annotation",
+            "collection",
+            "concurrent",
+            "language",
+            "math",
+            "reflect",
+            "sys",
+            "util",
+        ];
+        match scala && SCALA_OWN.contains(&package[0]) {
+            true => Target::External(format!("scala.{}", package.join("."))),
+            false => Target::External(package.join(".")),
+        }
     }
 
     /// Where a Java file's `package` line says its source root is: its
@@ -1422,7 +1547,10 @@ impl Resolver {
     /// those files as a Go package's directory reaches its own. A `using
     /// static A.B.C;` — or an alias of a type — names a type: the file of the
     /// namespace `A.B` named after it, by C#'s one-type-a-file convention,
-    /// else the namespace. A name no project file declares is a library's.
+    /// else the namespace. A name no file declares in full is looked for
+    /// under the importer's own namespace and those around it, as a `using`
+    /// inside a namespace is read. A name no project file declares is a
+    /// library's.
     fn resolve_csharp(
         &self,
         raw: &RawImport,
@@ -1447,6 +1575,26 @@ impl Resolver {
                 .find(|f| f.as_path() != from && f.file_stem().is_some_and(|s| s == ty));
             return Target::Internal(file.cloned().unwrap_or(node));
         }
+        // A `using` inside a namespace reads from it and those around it,
+        // the nearest first: `using Events;` in `namespace Serilog.Core` is
+        // `Serilog.Events`.
+        let around = namespaces
+            .map(|n| n.of(from))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|node| node.file_name()?.to_str()?.strip_prefix("namespace "));
+        for own in around {
+            let mut own = own;
+            loop {
+                if let Some((node, _)) = files_of(&format!("{own}.{name}")) {
+                    return Target::Internal(node);
+                }
+                match own.rsplit_once('.') {
+                    Some((outer, _)) => own = outer,
+                    None => break,
+                }
+            }
+        }
         Target::External(name.to_string())
     }
 
@@ -1465,6 +1613,13 @@ impl Resolver {
         self.root.join(format!("package {package}"))
     }
 
+    /// What a Kotlin or Scala file's declaring `name` at its top level is
+    /// kept under among the namespaces ([`JVM_DECLARES`]): never a node of
+    /// the graph, only what an import of the name looks up.
+    fn declared_node(&self, name: &str) -> PathBuf {
+        self.package_node(&format!("{JVM_DECLARES}{name}"))
+    }
+
     // --- PHP ---
 
     /// A PHP name (`use A\B\C`) is a class file by PSR-4: the project's
@@ -1472,17 +1627,36 @@ impl Resolver {
     /// longest prefix first (`App\` → `app/`: `App\Models\User` is
     /// `app/Models/User.php`); with none that maps it, the name's own path
     /// from the project root. A name under a mapped prefix that no file is
-    /// stays unresolved; any other is a package's, named by its vendor's
+    /// stays unresolved — unless its namespace below the prefix has no
+    /// folder there, which makes it another package of the vendor's
+    /// (`Slim\Psr7`). A name of one part that is PHP's own (`use function
+    /// sprintf`, `use const JSON_PRETTY_PRINT`, `use Closure`) is `php`'s;
+    /// any other is a package's, named by its vendor's
     /// namespace (`Symfony`). A `require`/`include` path is a file relative
-    /// to the importer (`__DIR__` is its directory), else to the project root.
+    /// to the importer (`__DIR__` is its directory), else to the project
+    /// root; one into a `vendor/` the project does not hold is Composer's.
     fn resolve_php(&self, raw: &RawImport, from: &Path) -> Target {
         let spec = raw.module.as_str();
         let dir = from.parent().unwrap_or(&self.root);
         let found = |file: PathBuf| self.has_file(&file).then_some(file);
+        // A path into `vendor/` that is no project file is what Composer
+        // installs there, which a repository leaves out: its autoloader
+        // (`vendor/autoload.php`), or a package's file (`vendor/acme/lib/x.php`
+        // is `acme/lib`'s).
+        let missing = |path: &str| {
+            let mut parts = path.split('/').skip_while(|part| *part != "vendor").skip(1);
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some(vendor), Some(package), Some(_)) => {
+                    Target::External(format!("{vendor}/{package}"))
+                }
+                (Some(_), _, _) => Target::External("composer".to_string()),
+                (None, _, _) => Target::Unresolved(spec.to_string()),
+            }
+        };
         if let Some(rest) = spec.strip_prefix("__DIR__") {
             return found(normalize(&dir.join(rest.trim_start_matches('/'))))
                 .map(Target::Internal)
-                .unwrap_or_else(|| Target::Unresolved(spec.to_string()));
+                .unwrap_or_else(|| missing(rest));
         }
         // A class name has neither; a path has one or both.
         if spec.contains('/') || spec.contains('.') {
@@ -1493,25 +1667,55 @@ impl Resolver {
                 .into_iter()
                 .find_map(|base| found(normalize(&base.join(spec))))
                 .map(Target::Internal)
-                .unwrap_or_else(|| Target::Unresolved(spec.to_string()));
+                .unwrap_or_else(|| missing(spec));
         }
         let mut mapped = false;
+        // Under a mapped prefix, a namespace none of the prefix's
+        // directories — those the project holds — has a folder of is
+        // another package of the vendor's:
+        // `Slim\Psr7\Request` beside `Slim\`'s own `Slim/`.
+        let mut sibling: Option<String> = None;
+        let mut own = false;
         for (prefix, dirs) in &self.php_psr4 {
             let Some(rest) = spec.strip_prefix(prefix.as_str()).filter(|r| !r.is_empty()) else {
                 continue;
             };
-            mapped |= !prefix.is_empty();
             let rel = format!("{}.php", rest.replace('\\', "/"));
             if let Some(file) = dirs.iter().find_map(|d| found(normalize(&d.join(&rel)))) {
                 return Target::Internal(file);
             }
+            if prefix.is_empty() {
+                continue;
+            }
+            mapped = true;
+            // Of the prefix's directories that are there: one the project
+            // does not hold (`src/` before a build writes it) says nothing
+            // of what the prefix has.
+            let held: Vec<PathBuf> = dirs
+                .iter()
+                .map(|d| normalize(d))
+                .filter(|d| *d == self.root || self.dirs.contains(d))
+                .collect();
+            let has_folder = |sub: &str| held.iter().any(|d| self.dirs.contains(&d.join(sub)));
+            match rest.split_once('\\') {
+                Some((sub, _)) if !held.is_empty() && !has_folder(sub) => {
+                    sibling.get_or_insert_with(|| format!("{prefix}{sub}"));
+                }
+                _ => own = true,
+            }
         }
         if mapped {
-            return Target::Unresolved(spec.to_string());
+            return match sibling.filter(|_| !own) {
+                Some(package) => Target::External(package),
+                None => Target::Unresolved(spec.to_string()),
+            };
         }
         let rel = format!("{}.php", spec.replace('\\', "/"));
         if let Some(file) = found(self.root.join(rel)) {
             return Target::Internal(file);
+        }
+        if php_own(spec) {
+            return Target::External("php".to_string());
         }
         Target::External(spec.split('\\').next().unwrap_or(spec).to_string())
     }
@@ -1522,7 +1726,12 @@ impl Resolver {
     /// importer. A `require` or `load` names a feature on the load path: the
     /// importer's own `lib` root (a gem's, in a repository of several), the
     /// project's `lib/`, then `spec/` and `test/`, which RSpec and Minitest
-    /// put on it for their helpers. A feature none of them has is a gem's,
+    /// put on it for their helpers. A project that puts another folder on
+    /// its load path (Homebrew's own, `require "formula"` from
+    /// `cask/installer.rb`) says so nowhere a reader can follow, so the
+    /// feature is looked for from each folder above the importer too — the
+    /// nearest first, from above the `lib`, `spec` or `test` it is in, whose
+    /// own folders are no load path. A feature none of them has is a gem's,
     /// named by its first part (`active_support/all` is `active_support`).
     fn resolve_ruby(&self, raw: &RawImport, from: &Path) -> Target {
         let spec = raw.module.as_str();
@@ -1543,9 +1752,26 @@ impl Resolver {
             }
             roots.push(self.root.join(name));
         }
-        roots
+        if let Some(file) = roots
             .iter()
             .find_map(|root| self.ruby_file(&normalize(&root.join(spec))))
+        {
+            return Target::Internal(file);
+        }
+        let above = match self.enclosing_dir_named(from, &["lib", "spec", "test"]) {
+            Some(load_root) => load_root.parent(),
+            None => from.parent(),
+        };
+        above
+            .into_iter()
+            .flat_map(Path::ancestors)
+            .take_while(|dir| dir.starts_with(&self.root))
+            // (Not the importer itself: `utils/analytics/api.rb` asking
+            // for `api` means the one above it.)
+            .find_map(|dir| {
+                self.ruby_file(&normalize(&dir.join(spec)))
+                    .filter(|file| file != from)
+            })
             .map(Target::Internal)
             .unwrap_or_else(|| Target::External(spec.split('/').next().unwrap_or(spec).to_string()))
     }
@@ -1587,9 +1813,10 @@ impl Resolver {
     /// An Elixir module by Mix's convention: `Shop.Pricing.Tax` is
     /// `shop/pricing/tax.ex` under a `lib/` — the project's, or an umbrella
     /// app's — or `test/support/`; a module found in none is its library's
-    /// (`Ecto.Query` is Ecto's, `GenServer` Elixir's own).
+    /// (`Ecto.Query` is Ecto's, `GenServer` Elixir's own), named by two
+    /// parts under a first one the project defines itself (`Plug.Crypto`).
     fn resolve_elixir(&self, raw: &RawImport, declared: &Declared<'_>) -> Target {
-        let spec = raw.module.as_str();
+        let spec = raw.module.strip_prefix(MENTION).unwrap_or(&raw.module);
         let parts: Vec<String> = spec.split('.').map(snake_case).collect();
         if parts.iter().any(|p| p.is_empty()) {
             return Target::Unresolved(spec.to_string());
@@ -1616,11 +1843,24 @@ impl Resolver {
                     .cloned()
             })
             .map(Target::Internal)
-            .unwrap_or_else(|| Target::External(spec.split('.').next().unwrap_or(spec).to_string()))
+            .unwrap_or_else(|| {
+                // A library's, by its first name — by its first two where
+                // the first is the project's own (`Plug.Crypto` beside
+                // Plug's `Plug`: another package of the family).
+                let mut names = spec.splitn(3, '.');
+                let first = names.next().unwrap_or(spec);
+                let owned = declared
+                    .namespaces
+                    .is_some_and(|n| n.files(&self.package_node(first)).is_some());
+                Target::External(match names.next().filter(|_| owned) {
+                    Some(second) => format!("{first}.{second}"),
+                    None => first.to_string(),
+                })
+            })
     }
 
     fn resolve_erlang(&self, raw: &RawImport, from: &Path) -> Target {
-        let spec = raw.module.as_str();
+        let spec = raw.module.strip_prefix(MENTION).unwrap_or(&raw.module);
         if let Some(path) = spec.strip_prefix(ERLANG_LIB) {
             let app_header = path.split_once('/').and_then(|(app, rest)| {
                 let in_app = self.erlang_apps.get(app).map(|dir| dir.join(rest));
@@ -1737,6 +1977,78 @@ impl Resolver {
         Target::Unresolved(spec.to_string())
     }
 
+    // --- Shell ---
+
+    /// `source lib/pricing.sh` reads the file from where the script is run:
+    /// beside the script, or from the project's root. A path under a
+    /// variable (`"$HERE/../lib/pricing.sh"`, `"$(dirname "$0")/x.sh"`,
+    /// `"$ROOT/lib/x.sh"`) is under the folder the variable holds — the
+    /// script's own or the project's root as a rule, so the rest is looked
+    /// for under both. Failing those, the one shell script whose path ends
+    /// as the path does is it (a script that changed folder first). Where
+    /// a variable begins the path, its longest end that the project has is
+    /// it — from the root, or of one script alone
+    /// (`"${LIBRARY}/Homebrew/utils/lock.sh"` in a project that is the
+    /// `Homebrew` folder itself). A path
+    /// that reaches no project file is the machine's (`/etc/os-release`,
+    /// `~/.bashrc`, `"$NVM_DIR/nvm.sh"`, a `.env`) — but for a script named
+    /// with no variable (`lib/gone.sh`), which is missing.
+    fn resolve_shell(&self, raw: &RawImport, from: &Path) -> Target {
+        let spec = raw.module.strip_prefix(SHELL_RUN).unwrap_or(&raw.module);
+        let (variable, path) = shell_path(spec);
+        let home = spec.starts_with('~') || matches!(variable, Some("$HOME" | "${HOME}"));
+        if home || (variable.is_none() && path.starts_with('/')) {
+            return Target::External(spec.to_string());
+        }
+        let rel = path.trim_start_matches('/');
+        let dir = from.parent().unwrap_or(&self.root);
+        for base in [dir, self.root.as_path()] {
+            let at = normalize(&base.join(rel));
+            if at != from && self.has_file(&at) {
+                return Target::Internal(at);
+            }
+        }
+        let tail: PathBuf = Path::new(rel)
+            .components()
+            .filter(|c| matches!(c, std::path::Component::Normal(_)))
+            .collect();
+        let named = tail.file_name().and_then(|n| n.to_str());
+        if let Some(files) = named.and_then(|name| self.shell_scripts.get(name)) {
+            // Under a variable the path may begin above the project, or
+            // where the project is installed (`"${PREFIX}/share/shop/lib/
+            // x.sh"` for the repository's `lib/x.sh`): the longest end of
+            // it that is a file from the project's root, or that one script
+            // alone has.
+            let parts: Vec<_> = tail.components().collect();
+            let ends = match variable {
+                Some(_) => parts.len(),
+                None => 1,
+            };
+            for skipped in 0..ends {
+                let end: PathBuf = parts[skipped..].iter().collect();
+                // (The whole path from the root was looked for above.)
+                let rooted = self.root.join(&end);
+                if skipped > 0 && rooted != from && self.has_file(&rooted) {
+                    return Target::Internal(rooted);
+                }
+                let mut ending = files
+                    .iter()
+                    .filter(|f| f.as_path() != from && f.ends_with(&end));
+                match (ending.next(), ending.next()) {
+                    (Some(only), None) => return Target::Internal(only.clone()),
+                    // Several end so, and a shorter end has them all still.
+                    (Some(_), Some(_)) => break,
+                    _ => {}
+                }
+            }
+        }
+        let script = SHELL_EXTENSIONS.iter().any(|e| rel.ends_with(e));
+        match variable {
+            None if script => Target::Unresolved(spec.to_string()),
+            _ => Target::External(spec.to_string()),
+        }
+    }
+
     // --- C and C++ ---
 
     /// An `#include "cart.hpp"` is the file beside the includer first, as
@@ -1744,7 +2056,9 @@ impl Resolver {
     /// project file the include path reaches — one whose path ends in the
     /// include's (under `include/`, `src/`, a library's folder: wherever a
     /// `-I` points, the path's end finds it), of several the one nearest
-    /// the includer. A header that is no project file is a library's: the
+    /// the includer. A quoted path into one of the project's own folders
+    /// that no file is (`"src/version.h"`, which the build writes) stays
+    /// unresolved. Any other header that is no project file is a library's: the
     /// C++ standard library's (`<vector>`), the C library's (`<stdio.h>`),
     /// POSIX's (`<unistd.h>`, `<sys/stat.h>`), or a package's by its first
     /// folder or name (`<boost/asio.hpp>` is `boost`, `<zlib.h>` `zlib`).
@@ -1782,8 +2096,20 @@ impl Resolver {
                     .filter(|f| f.as_path() != from && f.ends_with(rel))
                     .max_by_key(|f| (shared(f), std::cmp::Reverse(f.components().count())))
             });
+        // `"src/version.h"`, where `src/` is the project's and the header is
+        // not in it: one the build writes, not a library named `src`.
+        let own_folder = || {
+            let first = rel.components().next().filter(|_| path.contains('/'))?;
+            from.ancestors()
+                .skip(1)
+                .take_while(|dir| dir.starts_with(&self.root))
+                .find(|dir| self.dirs.contains(&dir.join(first)))
+        };
         match found {
             Some(file) => Target::Internal(file.clone()),
+            None if !angle && (path.starts_with("../") || own_folder().is_some()) => {
+                Target::Unresolved(path.to_string())
+            }
             None => Target::External(c_library(path)),
         }
     }
@@ -2412,6 +2738,7 @@ impl Resolver {
                 self.js_index(&joined)
             } else {
                 self.js_file(&joined)
+                    .or_else(|| self.js_built_source(&joined))
             };
             return found
                 .map(Target::Internal)
@@ -2439,6 +2766,32 @@ impl Resolver {
         if let Some(found) = self.resolve_js_package(spec) {
             return found;
         }
+        // SvelteKit's `$lib` is the app's `src/lib` — the nearest above the
+        // importer, where a repository holds several apps — and `$app/…`,
+        // `$env/…` and `$service-worker` are SvelteKit's own modules. No
+        // package's name begins with `$`.
+        if let Some(rest) = spec
+            .strip_prefix("$lib")
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+        {
+            let rest = rest.trim_start_matches('/');
+            let found = from
+                .ancestors()
+                .skip(1)
+                .take_while(|dir| dir.starts_with(&self.root))
+                .map(|dir| dir.join("src").join("lib"))
+                .find(|lib| self.dirs.contains(lib))
+                .and_then(|lib| match rest.is_empty() {
+                    true => self.js_index(&lib),
+                    false => self.js_file(&normalize(&lib.join(rest))),
+                });
+            return found
+                .map(Target::Internal)
+                .unwrap_or_else(|| Target::Unresolved(spec.to_string()));
+        }
+        if spec.starts_with("$app/") || spec.starts_with("$env/") || spec == "$service-worker" {
+            return Target::External("@sveltejs/kit".to_string());
+        }
         // `@/x` and `~/x` can never be packages (a scope needs a name; npm
         // names have no `~`), so they are aliases; unconfigured, they mean
         // what the common templates point them at (Vite, Vue CLI, Next and
@@ -2452,6 +2805,26 @@ impl Resolver {
                 .unwrap_or_else(|| Target::Unresolved(spec.to_string()));
         }
         Target::External(js_package(spec))
+    }
+
+    /// What a path into a build's output was built from, where the output
+    /// is not in the project: `dist/client/index.js` — a `bin/` script's, a
+    /// hand-written `.d.ts`'s — is `src/client/index.ts`. The outermost
+    /// folder of a build's name that the project does not hold is read as
+    /// the `src/` beside it; a `lib/` or `build/` that is there is itself.
+    fn js_built_source(&self, joined: &Path) -> Option<PathBuf> {
+        let rel = joined.strip_prefix(&self.root).ok()?;
+        let mut at = self.root.clone();
+        let mut parts = rel.components();
+        while let Some(part) = parts.next() {
+            let built = at.join(part);
+            let name = part.as_os_str().to_str()?;
+            if matches!(name, "dist" | "build" | "out" | "lib") && !self.dirs.contains(&built) {
+                return self.js_file(&at.join("src").join(parts.as_path()));
+            }
+            at = built;
+        }
+        None
     }
 
     /// `spec` (`@acme/api`, `@acme/ui/button`) as one of the project's own
@@ -2715,12 +3088,61 @@ const POSIX_HEADERS: &[&str] = &[
     "ftw.h",
 ];
 
+/// Whether a PHP name of one part is PHP's own rather than a package's: a
+/// function (`sprintf` — no class begins in lower case), a constant
+/// (`JSON_PRETTY_PRINT`), or one of the classes and interfaces PHP and its
+/// bundled extensions define. A package's class in the global namespace
+/// (`Mockery`, `Twig_Environment`) is none of these.
+fn php_own(name: &str) -> bool {
+    const CLASSES: &[&str] = &[
+        "ArrayAccess",
+        "Attribute",
+        "BackedEnum",
+        "Closure",
+        "Countable",
+        "Fiber",
+        "Generator",
+        "Iterator",
+        "IteratorAggregate",
+        "JsonSerializable",
+        "Override",
+        "PDO",
+        "PDOStatement",
+        "ReturnTypeWillChange",
+        "SensitiveParameter",
+        "Serializable",
+        "SimpleXMLElement",
+        "Stringable",
+        "Throwable",
+        "Traversable",
+        "UnitEnum",
+        "WeakMap",
+        "WeakReference",
+        "stdClass",
+    ];
+    const FAMILIES: &[&str] = &["Reflection", "Spl", "Date", "Array", "DOM", "Intl"];
+    if name.is_empty() || name.contains('\\') {
+        return false;
+    }
+    let constant = name
+        .chars()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    name.starts_with(|c: char| c.is_lowercase() || c == '_')
+        || (constant && name.contains('_'))
+        || CLASSES.contains(&name)
+        || ((name.ends_with("Exception") || name.ends_with("Error") || name.ends_with("Iterator"))
+            && !name.contains('_'))
+        || FAMILIES
+            .iter()
+            .any(|family| name.starts_with(family) && !name.contains('_'))
+}
+
 /// The library a header that is no project file belongs to (see
 /// [`Resolver::resolve_c`]).
 fn c_library(path: &str) -> String {
     let first = path.split('/').next().unwrap_or(path);
-    if (!path.contains('/') && !path.contains('.')) || first == "bits" {
-        // `<vector>`, `<cstdio>`; GCC's own `<bits/…>`.
+    if (!path.contains('/') && !path.contains('.')) || matches!(first, "bits" | "ext") {
+        // `<vector>`, `<cstdio>`; GCC's own `<bits/…>` and `<ext/…>`.
         return "std".into();
     }
     if C_STANDARD_HEADERS.contains(&path) {
@@ -3972,7 +4394,9 @@ impl ImportGraph {
     /// The C# files with a `using` of one of the namespaces `changed`
     /// (nodes), or of a type in one: what resolves differently once the
     /// namespace's files changed — a namespace that came or went, a type's
-    /// file that joined or left it.
+    /// file that joined or left it. A `using` read from the file's own
+    /// namespace, and a Scala import read from its own package, are users
+    /// of the names they would be there.
     fn namespace_users(
         &self,
         changed: &HashSet<PathBuf>,
@@ -3992,23 +4416,61 @@ impl ImportGraph {
             let name = r.module.as_str();
             name.match_indices('.').map(move |(at, _)| &name[..at])
         }
+        // What a JVM import may name that a file declares: the name, and
+        // each of its prefixes (a class's member).
+        fn declarable(r: &RawImport) -> impl Iterator<Item = &str> {
+            packages(r).chain([r.module.as_str()])
+        }
+        // A namespace or package, and each of those around it: where a C#
+        // `using` inside a namespace and a Scala import are read from first.
+        fn around(name: &str) -> impl Iterator<Item = &str> {
+            name.match_indices('.')
+                .map(move |(at, _)| &name[..at])
+                .chain([name])
+        }
         self.raw
             .iter()
             .filter(|(file, raws)| match lang_of(file) {
-                Some("csharp") => raws
-                    .iter()
-                    .filter(|r| !r.is_mod_decl)
-                    .flat_map(names)
-                    .any(|name| changed.contains(&resolver.namespace_node(name))),
-                Some("java" | "kotlin" | "scala") => raws
-                    .iter()
-                    .filter(|r| !r.is_mod_decl)
-                    .flat_map(packages)
-                    .any(|name| changed.contains(&resolver.package_node(name))),
-                Some("elixir") => raws
-                    .iter()
-                    .filter(|r| !r.is_mod_decl)
-                    .any(|r| changed.contains(&resolver.package_node(&r.module))),
+                Some("csharp") => {
+                    let own: Vec<&str> = raws
+                        .iter()
+                        .filter(|r| r.is_mod_decl)
+                        .map(|r| r.module.as_str())
+                        .collect();
+                    raws.iter().filter(|r| !r.is_mod_decl).any(|r| {
+                        names(r).any(|name| changed.contains(&resolver.namespace_node(name)))
+                            || own.iter().flat_map(|own| around(own)).any(|outer| {
+                                let name = format!("{outer}.{}", r.module);
+                                changed.contains(&resolver.namespace_node(&name))
+                            })
+                    })
+                }
+                Some(lang @ ("java" | "kotlin" | "scala")) => {
+                    let package = raws
+                        .iter()
+                        .find(|r| r.is_mod_decl && !r.module.starts_with(JVM_DECLARES))
+                        .filter(|_| lang == "scala")
+                        .map(|r| r.module.as_str());
+                    raws.iter().filter(|r| !r.is_mod_decl).any(|r| {
+                        packages(r).any(|name| changed.contains(&resolver.package_node(name)))
+                            || declarable(r)
+                                .any(|name| changed.contains(&resolver.declared_node(name)))
+                            || package.into_iter().flat_map(around).any(|outer| {
+                                declarable(r).any(|name| {
+                                    let name = format!("{outer}.{name}");
+                                    changed.contains(&resolver.declared_node(&name))
+                                })
+                            })
+                    })
+                }
+                Some("elixir") => raws.iter().filter(|r| !r.is_mod_decl).any(|r| {
+                    let module = r.module.strip_prefix(MENTION).unwrap_or(&r.module);
+                    // A library's module is named by what the project owns
+                    // of its first part.
+                    let first = module.split('.').next().unwrap_or(module);
+                    changed.contains(&resolver.package_node(module))
+                        || changed.contains(&resolver.package_node(first))
+                }),
                 _ => false,
             })
             .map(|(file, _)| file.clone())
@@ -4062,7 +4524,10 @@ impl ImportGraph {
         let raws = self.raw.get(file).map(|r| r.as_slice()).unwrap_or(&[]);
         // A Java file's own `package` line says where its source root is.
         let package = matches!(lang, "java" | "kotlin" | "scala")
-            .then(|| raws.iter().find(|r| r.is_mod_decl))
+            .then(|| {
+                raws.iter()
+                    .find(|r| r.is_mod_decl && !r.module.starts_with(JVM_DECLARES))
+            })
             .flatten()
             .map(|r| r.module.as_str());
         let declared = Declared {
@@ -4104,6 +4569,18 @@ impl ImportGraph {
             .filter(|e| {
                 !(matches!(lang, "rust" | "java" | "kotlin" | "scala" | "elixir")
                     && e.target == Target::Internal(file.to_path_buf()))
+            })
+            // A script a shell script runs is a dependency where the project
+            // has it; any other (`./configure`) is the machine's. So is a
+            // module Erlang or Elixir code names: another file of the
+            // project's, or none (`lists`, `Enum`; the file's own).
+            .filter(|e| {
+                let only_within = match lang {
+                    "bash" => e.specifier.starts_with(SHELL_RUN),
+                    "erlang" | "elixir" => e.specifier.starts_with(MENTION),
+                    _ => false,
+                };
+                !only_within || matches!(&e.target, Target::Internal(to) if to != file)
             })
             .collect();
         (edges, consulted.into_read())
@@ -4215,9 +4692,31 @@ impl ImportGraph {
         self.packages.clone()
     }
 
+    /// What of the project `file` imports with a statement of its own — an
+    /// import, a `use`, a re-export; not a Rust `mod` declaration, nor the
+    /// package or namespace a file declares itself part of — each once, in
+    /// path order, with the edges that reach it in source order: a file,
+    /// or the node of a package or namespace ([`Self::package_files`]).
+    /// What an explanation of the file says a reason for
+    /// (`explain::FileInput::imports`).
+    pub fn imports_written(&self, file: &Path) -> Vec<(&Path, Vec<&Edge>)> {
+        let mut by_target: std::collections::BTreeMap<&Path, Vec<&Edge>> = Default::default();
+        for e in self.imports(file) {
+            if matches!(e.kind, EdgeKind::ModDecl | EdgeKind::Enclosing) {
+                continue;
+            }
+            if let Target::Internal(t) = &e.target
+                && t != file
+            {
+                by_target.entry(t.as_path()).or_default().push(e);
+            }
+        }
+        by_target.into_iter().collect()
+    }
+
     /// The files a package node reaches: a Go or Java package directory's
     /// (from `packages`, [`Self::packages`]), or a C# namespace's.
-    fn package_files<'a>(
+    pub(crate) fn package_files<'a>(
         &'a self,
         node: &Path,
         packages: &'a HashMap<PathBuf, Vec<PathBuf>>,
@@ -4530,6 +5029,14 @@ impl Dir {
             Dir::Importers => Dir::Imports,
         }
     }
+
+    /// What the view says, in its middle, of a file with none.
+    pub fn none(self) -> &'static str {
+        match self {
+            Dir::Imports => tr!("No Imports"),
+            Dir::Importers => tr!("No Importers"),
+        }
+    }
 }
 
 /// Whether `file` is a package's own source — what an import of its
@@ -4553,7 +5060,9 @@ pub struct INode {
     pub label: String,
     /// Secondary text (relative path for internal, "external"/specifier otherwise).
     pub detail: String,
-    /// The import site line in the *parent* file, for navigation (0 for the root).
+    /// The line of the import (from 1; 0 when there is none to name): in
+    /// the parent's file for what the parent imports, in the node's own
+    /// file for a file that imports the parent.
     pub line: usize,
     pub depth: usize,
     pub parent: Option<usize>,
@@ -4660,16 +5169,77 @@ impl ImportTree {
         self.nodes.get(id)
     }
 
-    /// "N more not shown" for a node the size cap cut short.
+    /// "… and N more" for a node the size cap cut short.
     pub fn hidden_note(&self, id: usize) -> Option<String> {
         let hidden = self.get(id)?.hidden;
-        (hidden > 0).then(|| {
-            trn!(
-                "1 more not shown (tree limit {limit})",
-                "{n} more not shown (tree limit {limit})",
-                hidden,
-                limit = MAX_NODES
-            )
+        (hidden > 0).then(|| crate::graph::tree::more(hidden))
+    }
+
+    /// The files from under the root down to `id`.
+    fn row_path(&self, id: usize) -> Vec<PathBuf> {
+        let mut path = Vec::new();
+        let mut at = Some(id);
+        while let Some(n) = at.and_then(|i| self.nodes.get(i)) {
+            if n.parent.is_none() || path.len() > self.nodes.len() {
+                break;
+            }
+            if let Target::Internal(file) = &n.target {
+                path.push(file.clone());
+            }
+            at = n.parent;
+        }
+        path.reverse();
+        path
+    }
+
+    /// The rows open under the root, each as the files on the way to it:
+    /// what the tree built anew for the same file opens again. Any change
+    /// to the project's imports folded every row the reader had opened.
+    pub fn open_rows(&self) -> Vec<Vec<PathBuf>> {
+        self.visible()
+            .into_iter()
+            .filter(|&id| {
+                let n = &self.nodes[id];
+                n.parent.is_some()
+                    && n.expanded
+                    && n.children.as_ref().is_some_and(|c| !c.is_empty())
+            })
+            .map(|id| self.row_path(id))
+            .collect()
+    }
+
+    /// Open again the rows `open` names ([`ImportTree::open_rows`]), as
+    /// far as they are still there.
+    pub fn reopen(&mut self, open: &[Vec<PathBuf>], graph: &ImportGraph, root: &Path) {
+        if open.is_empty() {
+            return;
+        }
+        let open: HashSet<&Vec<PathBuf>> = open.iter().collect();
+        let mut i = 0;
+        while i < self.nodes.len() && self.nodes.len() < MAX_NODES {
+            if self.nodes[i].parent.is_some()
+                && self.nodes[i].children.is_none()
+                && self.expandable(i)
+                && open.contains(&self.row_path(i))
+            {
+                let remaining = MAX_NODES - self.nodes.len();
+                self.expand_limited(i, graph, root, remaining);
+            }
+            i += 1;
+        }
+    }
+
+    /// Whether anything on screen can still be opened: a file not opened
+    /// up, or one folded over what it has.
+    pub fn can_expand(&self) -> bool {
+        self.visible().into_iter().any(|id| {
+            let n = &self.nodes[id];
+            n.parent.is_some()
+                && self.expandable(id)
+                && match &n.children {
+                    None => true,
+                    Some(children) => !children.is_empty() && !n.expanded,
+                }
         })
     }
 
@@ -4739,6 +5309,7 @@ impl ImportTree {
                     hidden: 0,
                 });
             }
+            self.mark_leaves(&mut out, graph);
             return out;
         }
         match self.direction {
@@ -4781,11 +5352,18 @@ impl ImportTree {
             Dir::Importers => {
                 for t in graph.importers(path) {
                     let cyclic = self.is_ancestor(Some(parent), &t);
+                    // The line it imports the file on, where it names the
+                    // file itself (0: a package's import, a namespace's).
+                    let line = graph
+                        .imports(&t)
+                        .iter()
+                        .find(|e| matches!(&e.target, Target::Internal(p) if p == path))
+                        .map_or(0, |e| e.line);
                     out.push(INode {
                         target: Target::Internal(t.clone()),
                         label: rel_name(root, &t),
                         detail: rel_path(root, &t),
-                        line: 0,
+                        line,
                         depth,
                         parent: Some(parent),
                         children: None,
@@ -4796,7 +5374,49 @@ impl ImportTree {
                 }
             }
         }
+        // The project's own files first — what can be opened, and opened
+        // up — then the packages from outside, then what could not be
+        // found, each by name, whichever way the tree reads: in the order
+        // written, two files of the project stood scattered among a dozen
+        // packages.
+        out.sort_by(|a, b| {
+            let rank = |n: &INode| match n.target {
+                Target::Internal(_) => 0,
+                Target::External(_) => 1,
+                Target::Unresolved(_) => 2,
+            };
+            rank(a)
+                .cmp(&rank(b))
+                .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+                .then_with(|| a.detail.cmp(&b.detail))
+        });
+        self.mark_leaves(&mut out, graph);
         out
+    }
+
+    /// The files among `rows` with nothing under them, known for leaves as
+    /// they are listed — the whole graph is in memory: each had an arrow
+    /// that went away when pressed.
+    fn mark_leaves(&self, rows: &mut [INode], graph: &ImportGraph) {
+        for n in rows {
+            if n.cyclic || n.children.is_some() {
+                continue;
+            }
+            let Target::Internal(path) = &n.target else {
+                continue;
+            };
+            let written = !graph.imports(path).is_empty();
+            let has = match self.direction {
+                Dir::Imports => written,
+                Dir::Importers => !graph.importers(path).is_empty(),
+            } || (!written
+                && graph
+                    .package_files(path, &graph.packages)
+                    .is_some_and(|files| !files.is_empty()));
+            if !has {
+                n.children = Some(Vec::new());
+            }
+        }
     }
 
     /// Collapse/expand a node whose children are already loaded, else expand it.
@@ -4813,16 +5433,22 @@ impl ImportTree {
     }
 
     /// Recursively expand every internal node, capping the total at `MAX_NODES`
-    /// (a hub's fan-out is truncated rather than overshooting the cap).
+    /// (a hub's fan-out is truncated rather than overshooting the cap). A
+    /// row the reader folded over what it has opens again with the rest: it
+    /// stayed folded, the one row "Expand All" left shut.
     pub fn expand_all(&mut self, graph: &ImportGraph, root: &Path) {
         self.full = true;
         let mut i = 0;
         while i < self.nodes.len() {
-            let remaining = MAX_NODES.saturating_sub(self.nodes.len());
-            if remaining == 0 {
-                break;
+            if self.nodes[i]
+                .children
+                .as_ref()
+                .is_some_and(|c| !c.is_empty())
+            {
+                self.nodes[i].expanded = true;
             }
-            if self.expandable(i) && self.nodes[i].children.is_none() {
+            let remaining = MAX_NODES.saturating_sub(self.nodes.len());
+            if remaining > 0 && self.expandable(i) && self.nodes[i].children.is_none() {
                 self.expand_limited(i, graph, root, remaining);
             }
             i += 1;
@@ -5828,7 +6454,7 @@ mod tests {
         let dir = clew_core::testutil::TempDir::new("php-psr4");
         std::fs::write(
             dir.join("composer.json"),
-            r#"{"autoload": {"psr-4": {"App\\": "app/"}},
+            r#"{"autoload": {"psr-4": {"App\\": "app/", "Gen\\": "generated/"}},
                 "autoload-dev": {"psr-4": {"Tests\\": ["tests/"]}}}"#,
         )
         .unwrap();
@@ -5862,6 +6488,34 @@ mod tests {
             at("Symfony\\Component\\Console\\Command"),
             Target::External("Symfony".into())
         );
+        // A namespace under the mapped prefix with no folder there is
+        // another package of the vendor's (Slim's `Slim\Psr7`); a class
+        // right under the prefix that no file is stays the project's.
+        assert_eq!(
+            at("App\\Billing\\Invoice"),
+            Target::External("App\\Billing".into())
+        );
+        assert_eq!(
+            at("App\\Missing"),
+            Target::Unresolved("App\\Missing".into())
+        );
+        // A prefix whose directory the project does not hold says nothing
+        // of what it has: its classes stay unresolved.
+        assert_eq!(
+            at("Gen\\Models\\User"),
+            Target::Unresolved("Gen\\Models\\User".into())
+        );
+        // PHP's own functions, constants and classes are `php`'s, not a
+        // library apiece; a package's global class is still its own.
+        for own in [
+            "sprintf",
+            "JSON_PRETTY_PRINT",
+            "Closure",
+            "InvalidArgumentException",
+        ] {
+            assert_eq!(at(own), Target::External("php".into()), "{own}");
+        }
+        assert_eq!(at("Mockery"), Target::External("Mockery".into()));
         assert_eq!(
             at("__DIR__/../../lib/helpers.php"),
             Target::Internal(dir.join("lib/helpers.php"))
@@ -5901,7 +6555,9 @@ mod tests {
 
     /// A Ruby `require_relative` is a file beside the importer; a `require`
     /// is found on the load path — the importer's own gem's `lib`, the
-    /// project's `lib/`, `spec/` for RSpec's helper — else it is a gem.
+    /// project's `lib/`, `spec/` for RSpec's helper, or a folder above the
+    /// importer that holds the feature (a project whose own folder is its
+    /// load path) — else it is a gem.
     #[test]
     fn ruby_requires_resolve_on_the_load_path() {
         let root = Path::new("/p");
@@ -5916,9 +6572,52 @@ mod tests {
                 "gems/tool/lib/tool/version.rb",
                 "Rakefile",
                 "tasks/setup.rb",
+                "Library/Brew/formula.rb",
+                "Library/Brew/utils/curl.rb",
+                "Library/Brew/utils/formula.rb",
+                "Library/Brew/cask/installer.rb",
+                "Library/Brew/test/cask/installer_spec.rb",
+                "lib/acme/set.rb",
             ],
         );
         let at = |spec: &str, from: &str| r.resolve(&ri(spec), &root.join(from), "ruby");
+        // A folder that is its project's load path: the feature is found
+        // from the folders above the file, a test's too.
+        for from in [
+            "Library/Brew/cask/installer.rb",
+            "Library/Brew/test/cask/installer_spec.rb",
+        ] {
+            assert_eq!(
+                at("formula", from),
+                Target::Internal(root.join("Library/Brew/formula.rb")),
+                "{from}"
+            );
+            assert_eq!(
+                at("utils/curl", from),
+                Target::Internal(root.join("Library/Brew/utils/curl.rb")),
+                "{from}"
+            );
+        }
+        assert_eq!(
+            at("cask/installer", "Library/Brew/test/cask/installer_spec.rb"),
+            Target::Internal(root.join("Library/Brew/cask/installer.rb"))
+        );
+        // Inside `lib` the load path is `lib`: a file beside the importer
+        // of a library's name is not what `require "set"` reads.
+        assert_eq!(
+            at("set", "lib/acme/widget.rb"),
+            Target::External("set".into())
+        );
+        // A file does not require itself: the feature is one above it, or
+        // a gem's.
+        assert_eq!(
+            at("formula", "Library/Brew/formula.rb"),
+            Target::External("formula".into())
+        );
+        assert_eq!(
+            at("formula", "Library/Brew/utils/formula.rb"),
+            Target::Internal(root.join("Library/Brew/formula.rb"))
+        );
         assert_eq!(
             at("./acme/widget", "lib/acme.rb"),
             Target::Internal(root.join("lib/acme/widget.rb"))
@@ -6696,6 +7395,108 @@ mod tests {
         let vis = tree.visible();
         assert_eq!(vis.len(), 2);
         assert_eq!(tree.node(vis[1]).label, "main.rs");
+    }
+
+    /// What a file imports is listed the project's own files first, then
+    /// the packages from outside, then what was not found, each by name —
+    /// in the order written, the project's files stood scattered among the
+    /// packages. A file with nothing under it is known for a leaf as it is
+    /// listed (its arrow went away when pressed); each row keeps the line
+    /// of its import; and the rows opened are found again in a tree built
+    /// anew, where a change to the project's imports folded every one.
+    #[test]
+    fn tree_lists_the_projects_files_first_and_knows_its_leaves() {
+        let root = Path::new("/proj");
+        let files = ["src/main.ts", "src/zed.ts", "src/Alpha.ts", "src/deep.ts"];
+        let r = resolver(root, &files);
+        let at = |module: &str, line: usize| RawImport {
+            module: module.into(),
+            line,
+            is_mod_decl: false,
+        };
+        let mut raw = HashMap::new();
+        raw.insert(
+            root.join("src/main.ts"),
+            vec![
+                at("react", 1),
+                at("./zed", 2),
+                at("./missing", 3),
+                at("./Alpha", 4),
+                at("axios", 5),
+            ],
+        );
+        raw.insert(root.join("src/zed.ts"), vec![at("./deep", 7)]);
+        raw.insert(root.join("src/Alpha.ts"), vec![]);
+        raw.insert(root.join("src/deep.ts"), vec![]);
+        let g = ImportGraph::build(raw, &r, lang_of);
+        let labels = |tree: &ImportTree| {
+            tree.visible()
+                .into_iter()
+                .skip(1)
+                .map(|id| tree.node(id).label.clone())
+                .collect::<Vec<_>>()
+        };
+        let row = |tree: &ImportTree, label: &str| {
+            tree.visible()
+                .into_iter()
+                .find(|&id| tree.node(id).label == label)
+                .unwrap_or_else(|| panic!("no row {label}: {:?}", labels(tree)))
+        };
+
+        let mut tree = ImportTree::new(&g, root, root.join("src/main.ts"), Dir::Imports);
+        assert_eq!(
+            labels(&tree),
+            ["Alpha.ts", "zed.ts", "axios", "react", "./missing"]
+        );
+        assert_eq!(tree.node(row(&tree, "Alpha.ts")).line, 4);
+        assert_eq!(tree.node(row(&tree, "react")).line, 1);
+        assert_eq!(tree.node(row(&tree, "./missing")).line, 3);
+        // Alpha imports nothing: a leaf already. zed is still to be opened.
+        assert_eq!(tree.node(row(&tree, "Alpha.ts")).children, Some(vec![]));
+        assert_eq!(tree.node(row(&tree, "zed.ts")).children, None);
+        assert!(tree.can_expand());
+        assert!(tree.open_rows().is_empty());
+
+        let zed = row(&tree, "zed.ts");
+        tree.expand(zed, &g, root);
+        assert_eq!(
+            labels(&tree),
+            [
+                "Alpha.ts",
+                "zed.ts",
+                "deep.ts",
+                "axios",
+                "react",
+                "./missing"
+            ]
+        );
+        assert!(!tree.can_expand(), "nothing but leaves is left to open");
+        assert_eq!(tree.open_rows(), vec![vec![root.join("src/zed.ts")]]);
+
+        // Built anew, with the rows that were open opened again.
+        let mut again = ImportTree::new(&g, root, root.join("src/main.ts"), Dir::Imports);
+        assert_ne!(labels(&again), labels(&tree));
+        again.reopen(&tree.open_rows(), &g, root);
+        assert_eq!(labels(&again), labels(&tree));
+
+        // Folded, it can be opened again — by "Expand All" too.
+        tree.toggle(zed, &g, root);
+        assert!(tree.can_expand());
+        assert!(tree.open_rows().is_empty());
+        tree.expand_all(&g, root);
+        assert!(tree.node(zed).expanded, "Expand all left a folded row shut");
+        assert!(!tree.can_expand());
+
+        // Who imports deep? zed, at the line that does; and zed's importer
+        // under it, main, which nothing imports.
+        let mut up = ImportTree::new(&g, root, root.join("src/deep.ts"), Dir::Importers);
+        assert_eq!(labels(&up), ["zed.ts"]);
+        assert_eq!(up.node(row(&up, "zed.ts")).line, 7);
+        let zed = row(&up, "zed.ts");
+        up.expand(zed, &g, root);
+        assert_eq!(labels(&up), ["zed.ts", "main.ts"]);
+        assert_eq!(up.node(row(&up, "main.ts")).line, 2);
+        assert_eq!(up.node(row(&up, "main.ts")).children, Some(vec![]));
     }
 }
 
@@ -9297,17 +10098,18 @@ mod resolution_tests {
             targets(&g, &at(app)),
             [
                 Target::Internal(at(util)),
-                Target::Internal(at("app/src/main/kotlin/com/acme/util")),
+                // A top-level function is in the file that declares it,
+                // not in every file of its package.
+                Target::Internal(at(format)),
                 Target::Internal(at(model)),
                 // The package's Scala file is under another root.
                 Target::Internal(at("package com.acme.model")),
                 Target::External("kotlinx.coroutines".into()),
             ]
         );
-        assert_eq!(
-            targets(&g, &at(cache_test)),
-            [Target::Internal(at("package com.acme.shared"))]
-        );
+        // The package has a file in each root; the one declaring the
+        // helper is the one imported.
+        assert_eq!(targets(&g, &at(cache_test)), [Target::Internal(at(assert))]);
         assert_eq!(
             targets(&g, &at(shop)),
             [
@@ -9348,6 +10150,451 @@ mod resolution_tests {
         );
     }
 
+    /// A shell script depends on the scripts it sources and the ones it
+    /// runs: beside it or from the project's root, under whatever folder a
+    /// variable holds, or — failing those — the one script whose path ends
+    /// as the path does. A file that is no project file is the machine's,
+    /// but for a script named with no variable, which is missing; a script
+    /// run that the project has not is no dependency at all.
+    #[test]
+    fn a_shell_script_reaches_the_scripts_it_sources_and_runs() {
+        let root = Path::new("/sh");
+        let shop = "bin/shop.sh";
+        let g = graph_with(
+            root,
+            &[
+                (
+                    shop,
+                    "#!/usr/bin/env bash\nHERE=\"$(dirname \"$0\")\"\n\
+                     source \"$HERE/../lib/pricing.sh\"\n. lib/store.sh\n\
+                     source \"$ROOT/tools/env.sh\"\nsource \"$NVM_DIR/nvm.sh\"\n\
+                     source \"${PREFIX}/share/shop/lib/store.sh\"\nsource \"$PREFIX/etc/twice.sh\"\n\
+                     source \"${LIBRARY}/Shop/utils.sh\"\n\
+                     source ~/.bashrc\n. /etc/os-release\nsource lib/gone.sh\nsource .env\n\
+                     ./scripts/build.sh --release\n./configure\nbash \"$HERE/missing.sh\"\n",
+                ),
+                ("lib/pricing.sh", "with_tax() { :; }\n"),
+                ("lib/store.sh", "save() { :; }\n"),
+                ("ci/tools/env.sh", "export SHOP=1\n"),
+                ("scripts/build.sh", "echo build\n"),
+                ("a/twice.sh", "echo a\n"),
+                ("b/twice.sh", "echo b\n"),
+                ("utils.sh", "echo utils\n"),
+                ("shims/utils.sh", "echo shims\n"),
+            ],
+            false,
+        );
+        let at = |f: &str| Target::Internal(root.join(f));
+        assert_eq!(
+            targets(&g, &root.join(shop)),
+            [
+                at("lib/pricing.sh"),
+                at("lib/store.sh"),
+                at("ci/tools/env.sh"),
+                Target::External("$NVM_DIR/nvm.sh".into()),
+                // The longest end of the path that one script has; no
+                // script where two have the name.
+                at("lib/store.sh"),
+                Target::External("$PREFIX/etc/twice.sh".into()),
+                // Of two of a name, the one the path's end reaches from
+                // the root.
+                at("utils.sh"),
+                Target::External("~/.bashrc".into()),
+                Target::External("/etc/os-release".into()),
+                Target::Unresolved("lib/gone.sh".into()),
+                Target::External(".env".into()),
+                at("scripts/build.sh"),
+            ]
+        );
+    }
+
+    /// Erlang and Elixir modules depend on one another by naming each
+    /// other in their code, with no import to say so: a module the project
+    /// has is a dependency, and any other — the language's own, the file's
+    /// own — is none.
+    #[test]
+    fn erlang_and_elixir_modules_named_in_code_are_dependencies() {
+        let root = Path::new("/erl");
+        let app = "src/shop_app.erl";
+        let pricing = "src/shop_pricing.erl";
+        let store = "src/shop_store.erl";
+        let g = graph_with(
+            root,
+            &[
+                (
+                    app,
+                    "-module(shop_app).\n-export([run/0]).\n\
+                     run() -> shop_pricing:total_of(1), lists:sum([]), shop_app:run(),\n    \
+                     #{start => {shop_store, start_link, []}}.\n",
+                ),
+                (
+                    pricing,
+                    "-module(shop_pricing).\n-export([total_of/1]).\ntotal_of(X) -> X.\n",
+                ),
+                (
+                    store,
+                    "-module(shop_store).\n-export([start_link/0]).\nstart_link() -> ok.\n",
+                ),
+            ],
+            false,
+        );
+        assert_eq!(
+            targets(&g, &root.join(app)),
+            [
+                Target::Internal(root.join(pricing)),
+                Target::Internal(root.join(store)),
+            ]
+        );
+
+        let root = Path::new("/exs");
+        let shop = "lib/shop.ex";
+        let pricing = "lib/shop/pricing.ex";
+        let order = "lib/shop/order.ex";
+        let priced = "lib/shop/priced.ex";
+        let g = graph_with(
+            root,
+            &[
+                (
+                    shop,
+                    "defmodule Shop do\n  def run do\n    Shop.Pricing.total_of(%Shop.Order{})\n    \
+                     Enum.sum([])\n    Shop.run()\n  end\nend\n",
+                ),
+                (
+                    pricing,
+                    "defmodule Shop.Pricing do\n  def total_of(order), do: order\nend\n",
+                ),
+                (
+                    order,
+                    "defmodule Shop.Order do\n  defstruct lines: []\nend\n\n\
+                     defimpl Shop.Priced, for: Shop.Order do\n  def price(_order), do: 1\nend\n",
+                ),
+                (
+                    priced,
+                    "defprotocol Shop.Priced do\n  def price(item)\nend\n",
+                ),
+            ],
+            false,
+        );
+        assert_eq!(
+            targets(&g, &root.join(shop)),
+            [
+                Target::Internal(root.join(pricing)),
+                Target::Internal(root.join(order)),
+            ]
+        );
+        assert_eq!(
+            targets(&g, &root.join(order)),
+            [Target::Internal(root.join(priced))]
+        );
+    }
+
+    /// SvelteKit's `$lib` is the app's `src/lib`, and its `$app` modules
+    /// its own; a PHP `require` into a `vendor/` the repository leaves out
+    /// is Composer's, or the package's it names.
+    #[test]
+    fn sveltekit_aliases_and_composer_paths_resolve() {
+        let root = Path::new("/kit");
+        let page = "src/routes/+page.svelte";
+        let g = graph_with(
+            root,
+            &[
+                (
+                    page,
+                    "<script>\n  import Cart from '$lib/Cart.svelte';\n  \
+                     import { totalOf } from '$lib/pricing';\n  \
+                     import { page } from '$app/stores';\n  \
+                     import Gone from '$lib/Gone.svelte';\n</script>\n",
+                ),
+                (
+                    "src/lib/Cart.svelte",
+                    "<script>\n  export let lines = [];\n</script>\n",
+                ),
+                ("src/lib/pricing.ts", "export const totalOf = () => 1;\n"),
+            ],
+            false,
+        );
+        assert_eq!(
+            targets(&g, &root.join(page)),
+            [
+                Target::Internal(root.join("src/lib/Cart.svelte")),
+                Target::Internal(root.join("src/lib/pricing.ts")),
+                Target::External("@sveltejs/kit".into()),
+                Target::Unresolved("$lib/Gone.svelte".into()),
+            ]
+        );
+
+        let root = Path::new("/php");
+        let index = "public/index.php";
+        let g = graph_with(
+            root,
+            &[(
+                index,
+                "<?php\nrequire __DIR__ . '/../vendor/autoload.php';\n\
+                 require 'vendor/acme/lib/src/boot.php';\nrequire __DIR__ . '/gone.php';\n",
+            )],
+            false,
+        );
+        assert_eq!(
+            targets(&g, &root.join(index)),
+            [
+                Target::External("composer".into()),
+                Target::External("acme/lib".into()),
+                Target::Unresolved("__DIR__/gone.php".into()),
+            ]
+        );
+    }
+
+    /// What real projects wrote that the fixtures had not: a page's
+    /// stylesheet in SvelteKit's `static/`, a `bin/` script's import of a
+    /// build that is not there, a Java class under a source root of another
+    /// name, a build script's import of its own enum's entries, Scala's
+    /// names read from the importer's package, a C header the build writes,
+    /// and a C# `using` read from the namespace it is in.
+    #[test]
+    fn what_real_projects_import_resolves() {
+        // SvelteKit serves `static/` at the root.
+        let root = Path::new("/web");
+        let r = resolver(root, &["src/app.html", "static/theme.css"]);
+        assert_eq!(
+            r.resolve(&ri("/theme.css"), &root.join("src/app.html"), "html"),
+            Target::Internal(root.join("static/theme.css"))
+        );
+
+        // A build's output that is not in the project is what it was built
+        // from; a `lib/` that is there is itself.
+        let r = resolver(
+            root,
+            &[
+                "bin/cli.js",
+                "theme.d.ts",
+                "src/node/cli.ts",
+                "src/client/Badge.vue",
+                "src/client/index.ts",
+                "pkg/index.js",
+                "pkg/lib/a.js",
+                "pkg/src/b.ts",
+            ],
+        );
+        let js = |spec: &str, from: &str| r.resolve(&ri(spec), &root.join(from), "javascript");
+        assert_eq!(
+            js("../dist/node/cli.js", "bin/cli.js"),
+            Target::Internal(root.join("src/node/cli.ts"))
+        );
+        assert_eq!(
+            js("./dist/client/Badge.vue", "theme.d.ts"),
+            Target::Internal(root.join("src/client/Badge.vue"))
+        );
+        assert_eq!(
+            js("./dist/client", "theme.d.ts"),
+            Target::Internal(root.join("src/client/index.ts"))
+        );
+        assert_eq!(
+            js("./lib/b.js", "pkg/index.js"),
+            Target::Unresolved("./lib/b.js".into())
+        );
+        assert_eq!(
+            js("./dist/gone.js", "theme.d.ts"),
+            Target::Unresolved("./dist/gone.js".into())
+        );
+
+        // A class under `src/main/java-templates`: its package's file of
+        // its name. One no file is stays unresolved.
+        let root = Path::new("/gson");
+        let gson = "gson/src/main/java/com/acme/Gson.java";
+        let config = "gson/src/main/java-templates/com/acme/internal/BuildConfig.java";
+        let g = graph_with(
+            root,
+            &[
+                (
+                    gson,
+                    "package com.acme;\nimport com.acme.internal.BuildConfig;\n\
+                     import static com.acme.internal.BuildConfig.VERSION;\n\
+                     import com.acme.internal.Gone;\npublic class Gson {}\n",
+                ),
+                (
+                    config,
+                    "package com.acme.internal;\npublic class BuildConfig {}\n",
+                ),
+                (
+                    "gson/src/main/java/com/acme/internal/Excluder.java",
+                    "package com.acme.internal;\nclass Excluder {}\n",
+                ),
+            ],
+            false,
+        );
+        assert_eq!(
+            targets(&g, &root.join(gson)),
+            [
+                Target::Internal(root.join(config)),
+                Target::Internal(root.join(config)),
+                Target::Unresolved("com.acme.internal.Gone".into()),
+            ]
+        );
+
+        // A build script's own enum, which another script declares too: no
+        // dependency, and no library named after it.
+        let root = Path::new("/moshi");
+        let script = "moshi/build.gradle.kts";
+        let g = graph_with(
+            root,
+            &[
+                (
+                    script,
+                    "import TestMode.KSP\nimport java.io.File\n\nenum class TestMode { KSP }\n",
+                ),
+                (
+                    "codegen/build.gradle.kts",
+                    "import TestMode.KSP\n\nenum class TestMode { KSP }\n",
+                ),
+            ],
+            false,
+        );
+        assert_eq!(
+            targets(&g, &root.join(script)),
+            [Target::External("java.io".into())]
+        );
+
+        // Scala reads a name from the importer's own package first; what
+        // begins with a class in scope is no dependency; `collection` is
+        // Scala's own.
+        let root = Path::new("/oslib");
+        let util = "os/test/src/TestUtil.scala";
+        let tests = "os/test/src/OpTests.scala";
+        let watcher = "os/watch/src/Watcher.scala";
+        let sources = [
+            (
+                util,
+                "package test.os\n\nobject TestUtil { def prep = 1 }\n",
+            ),
+            (
+                tests,
+                "package test.os\n\nimport TestUtil.prep\nimport TestUtil._\n\
+                 import collection.mutable\nimport Ordering.Implicits._\nimport utest._\n\n\
+                 object OpTests\n",
+            ),
+            (
+                watcher,
+                "package os.watch\n\nimport macos.Api\n\nobject Watcher\n",
+            ),
+            (
+                "os/watch/src/macos/Api.scala",
+                "package os.watch.macos\n\nobject Api\n",
+            ),
+        ];
+        let mut g = graph_with(root, &sources, false);
+        assert_eq!(
+            targets(&g, &root.join(tests)),
+            [
+                Target::Internal(root.join(util)),
+                Target::Internal(root.join(util)),
+                Target::External("scala.collection".into()),
+                Target::External("utest".into()),
+            ]
+        );
+        assert_eq!(
+            targets(&g, &root.join(watcher)),
+            [Target::Internal(root.join("os/watch/src/macos/Api.scala"))]
+        );
+        // The object moves to another package: its importers are read
+        // again, as a build from scratch would have them.
+        let names: Vec<&str> = sources.iter().map(|(f, _)| *f).collect();
+        let moved = "package test.other\n\nobject TestUtil { def prep = 1 }\n";
+        let mut batch = ImportBatch::default();
+        batch.set(
+            root.join(util),
+            FileImports {
+                raw: crate::index::analyze_file(&root.join(util), util, moved, "scala").imports,
+                items: RustItems::new(),
+            },
+        );
+        g.apply(&batch, &resolver(root, &names), lang_of);
+        assert_eq!(
+            targets(&g, &root.join(tests)),
+            [
+                Target::External("scala.collection".into()),
+                Target::External("utest".into()),
+            ]
+        );
+
+        // A quoted path into the project's own folder that no file is: a
+        // header the build writes, no library named `src`.
+        let root = Path::new("/jq");
+        let r = resolver(root, &["src/main.c", "src/util.h"]);
+        let c = |spec: &str| r.resolve(&ri(spec), &root.join("src/main.c"), "c");
+        assert_eq!(
+            c("src/version.h"),
+            Target::Unresolved("src/version.h".into())
+        );
+        assert_eq!(
+            c("../gen/tables.h"),
+            Target::Unresolved("../gen/tables.h".into())
+        );
+        assert_eq!(c("<src/version.h>"), Target::External("src".into()));
+        assert_eq!(c("zlib/zlib.h"), Target::External("zlib".into()));
+        assert_eq!(c("<ext/stdio_filebuf.h>"), Target::External("std".into()));
+
+        // A `using` inside a namespace is read from it and those around
+        // it — and again when the namespace it found goes.
+        let root = Path::new("/serilog");
+        let event = "src/Events/LogEvent.cs";
+        let logger = "src/Core/Pipeline/Logger.cs";
+        let sources = [
+            (event, "namespace Acme.Events;\npublic class LogEvent {}\n"),
+            (
+                logger,
+                "namespace Acme.Core.Pipeline;\n\nusing Events;\nusing System.Text;\n\n\
+                 class Logger {}\n",
+            ),
+        ];
+        let mut g = graph_with(root, &sources, false);
+        let names: Vec<&str> = sources.iter().map(|(f, _)| *f).collect();
+        let r = resolver(root, &names);
+        assert_eq!(
+            targets(&g, &root.join(logger)),
+            [
+                Target::Internal(r.namespace_node("Acme.Events")),
+                Target::External("System.Text".into()),
+            ]
+        );
+        let mut batch = ImportBatch::default();
+        let moved = "namespace Acme.Other;\npublic class LogEvent {}\n";
+        batch.set(
+            root.join(event),
+            FileImports {
+                raw: crate::index::analyze_file(&root.join(event), event, moved, "csharp").imports,
+                items: RustItems::new(),
+            },
+        );
+        g.apply(&batch, &r, lang_of);
+        assert_eq!(
+            targets(&g, &root.join(logger)),
+            [
+                Target::External("Events".into()),
+                Target::External("System.Text".into()),
+            ]
+        );
+
+        // Another package under the project's own first name is named by
+        // two parts.
+        let root = Path::new("/plug");
+        let plug = "lib/plug.ex";
+        let g = graph_with(
+            root,
+            &[(
+                plug,
+                "defmodule Plug do\n  alias Plug.Crypto.KeyGenerator\n  alias Ecto.Query\nend\n",
+            )],
+            false,
+        );
+        assert_eq!(
+            targets(&g, &root.join(plug)),
+            [
+                Target::External("Plug.Crypto".into()),
+                Target::External("Ecto".into()),
+            ]
+        );
+    }
+
     /// A C# `using` of a namespace points at the namespace's node, which
     /// reaches every file declaring it — wherever it is, block-bodied or
     /// file-scoped; a `using static` reaches its type's file. A namespace no
@@ -9355,10 +10602,11 @@ mod resolution_tests {
     /// moves the `using`s of them with it, as a build from scratch would
     /// have them.
     /// A Kotlin or Scala package is wherever its files say they are: an
-    /// import of it, or of a class or member of it, that no folder of its
-    /// name holds, reaches the files declaring it (`package os` under
-    /// `os/src/`), as a C# `using` reaches its namespace's; a name no file
-    /// declares stays a library's.
+    /// import of it that no folder of its name holds reaches the files
+    /// declaring it (`package os` under `os/src/`), as a C# `using` reaches
+    /// its namespace's, and an import of a class or member of it reaches the
+    /// one file declaring that name; a name no file declares stays a
+    /// library's.
     #[test]
     fn jvm_imports_reach_the_files_declaring_their_package() {
         let root = Path::new("/jvm");
@@ -9392,7 +10640,7 @@ mod resolution_tests {
             targets(&g, &at(tests)),
             [
                 Target::Internal(os.clone()),
-                Target::Internal(os.clone()),
+                Target::Internal(at(model)),
                 Target::External("utest".into()),
             ]
         );
@@ -9402,7 +10650,7 @@ mod resolution_tests {
         assert_eq!(
             targets(&g, &at(service)),
             [
-                Target::Internal(r.package_node("shop.data")),
+                Target::Internal(at(repo)),
                 Target::External("kotlinx.coroutines".into()),
             ]
         );

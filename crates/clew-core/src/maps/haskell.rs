@@ -44,7 +44,7 @@ fn head(node: Node<'_>, src: &str) -> String {
 fn instances(corpus: &Corpus) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "haskell.instances",
-        "Type class instances",
+        "Type Class Instances",
         "each type and an arrow to each class it is an instance of, from instance declarations, deriving clauses and standalone deriving",
     );
     for source in corpus.in_langs(&[Lang::Haskell]) {
@@ -237,7 +237,7 @@ fn effect_of(signature: Node<'_>, src: &str) -> Option<(String, Vec<String>)> {
 fn effects(corpus: &Corpus) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "haskell.effects",
-        "Effect stacks",
+        "Effect Stacks",
         "each monad stack that functions run in, read from their type signatures (its layers, outermost first, in the detail), and an arrow from each function to its stack",
     );
     for source in corpus.in_langs(&[Lang::Haskell]) {

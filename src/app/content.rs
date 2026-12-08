@@ -139,6 +139,7 @@ impl App {
                 handle: iced::widget::svg::Handle::from_memory(prepared.svg.into_bytes()),
                 width: prepared.width,
                 height: prepared.height,
+                full_width: prepared.full_width,
             },
         );
     }
@@ -269,6 +270,7 @@ impl App {
             self.proj.overview.showing = false;
             self.proj.stats.showing = false;
             self.proj.weak.showing = false;
+            self.proj.arch.showing = false;
             self.proj.glossary.showing = false;
             return self.open_file(abs, line, true);
         }
@@ -348,35 +350,49 @@ impl App {
     /// call on every caret move. Never opens the panel on its own — that stays a
     /// deliberate act (toggle, or Cmd+click to explain).
     pub(crate) fn sync_reading_context(&mut self) -> Task<Message> {
+        // The peek Show Info opened is of the caret's word: the caret gone
+        // from it, the peek goes too — it stood over the code, of a word
+        // the caret had left.
+        let left = self.proj.hover_keyed == Some(self.proj.hover_gen)
+            && self.proj.hover.as_ref().is_some_and(|h| {
+                self.active_viewer().and_then(|v| v.caret) != Some((h.line, h.col))
+            });
+        if left {
+            self.invalidate_hover();
+        }
         if !self.show_right_panel || self.proj.split {
             return Task::none();
         }
-        let Some(v) = self.active_viewer() else {
+        let Some(v) = self.active_viewer().filter(|v| v.caret.is_some()) else {
             return Task::none();
         };
-        let abs = v.abs.clone();
-        let Some((line0, _)) = v.caret else {
-            return Task::none();
-        };
-        let line1 = line0 + 1;
-        // Innermost function/method whose span contains the caret; else the file.
-        let target = v
-            .symbols
-            .iter()
-            .filter(|s| matches!(s.kind.as_str(), "function" | "method"))
-            .filter(|s| s.line <= line1 && line1 <= s.end_line)
-            .min_by_key(|s| s.end_line.saturating_sub(s.line))
-            .map(|s| explain::Node::Function {
-                file: abs.clone(),
-                name: s.name.clone(),
-                ordinal: outline::fn_ordinal(&v.symbols, s),
-            })
-            .unwrap_or(explain::Node::File(abs));
+        // The function the caret is in; else the file.
+        let target = self
+            .caret_fn_node()
+            .unwrap_or_else(|| explain::Node::File(v.abs.clone()));
         if self.proj.explain.view.as_ref() == Some(&target) {
             return Task::none();
         }
         let show = self.show_explanation(target);
         Task::batch([show, self.outline_scroll_task()])
+    }
+
+    /// The function the caret of the code on screen is in: the innermost
+    /// function or method whose lines hold it.
+    pub(crate) fn caret_fn_node(&self) -> Option<explain::Node> {
+        let v = self.active_viewer()?;
+        let (line0, _) = v.caret?;
+        let line1 = line0 + 1;
+        v.symbols
+            .iter()
+            .filter(|s| matches!(s.kind.as_str(), "function" | "method"))
+            .filter(|s| s.line <= line1 && line1 <= s.end_line)
+            .min_by_key(|s| s.end_line.saturating_sub(s.line))
+            .map(|s| explain::Node::Function {
+                file: v.abs.clone(),
+                name: s.name.clone(),
+                ordinal: outline::fn_ordinal(&v.symbols, s),
+            })
     }
 
     /// Scroll the outline so the caret's current symbol is in view (approximate —
@@ -417,66 +433,68 @@ impl App {
 
     /// Where function `name` (its `ordinal`th of the name) starts in `v`'s
     /// outline, estimated from its rows' lines as `ui::outline_content` lays
-    /// them out: a label line, a summary line when inline summaries are on
-    /// and the symbol has a real one, and a line for the reader's note; an
-    /// `impl` block's heading a label line.
+    /// them out: a label line, and a summary line where the symbol has a
+    /// real one; an `impl` block's heading a label line.
     pub(crate) fn outline_offset(&self, v: &Viewer, name: &str, ordinal: u32) -> Option<f32> {
         let mut y = 0.0f32;
         let mut found = false;
-        // As the outline finds them: the first note on a name is its note.
-        let mut notes: std::collections::HashMap<&str, &crate::notes::Note> =
-            std::collections::HashMap::new();
-        for n in self.proj.notes.iter().filter(|n| n.rel == v.rel) {
-            notes.entry(n.symbol.as_str()).or_insert(n);
-        }
         // One pass for every symbol's same-name ordinal: `fn_ordinal` per
         // symbol inside this loop scanned the whole list per symbol —
         // quadratic, on every caret move.
         let ordinals = outline::fn_ordinals(&v.symbols);
-        let keys = crate::notes::note_keys(&v.symbols);
+        // A type's place among those of its name, as `ui::outline_content`
+        // counts it: what its note is kept under.
+        let mut types_seen: HashMap<&str, u32> = HashMap::new();
         let groups = self.outline_groups(v);
         for entry in outline_entries(&v.symbols, &groups) {
             let OutlineEntry::Symbol { index, .. } = entry else {
                 y += OUTLINE_LINE_H;
                 continue;
             };
-            let (s, symbol_ordinal, key) = (&v.symbols[index], ordinals[index], &keys[index]);
-            if matches!(s.kind.as_str(), "function" | "method")
-                && s.name == name
-                && symbol_ordinal == ordinal
-            {
+            let (s, symbol_ordinal) = (&v.symbols[index], ordinals[index]);
+            let is_fn = matches!(s.kind.as_str(), "function" | "method");
+            if is_fn && s.name == name && symbol_ordinal == ordinal {
                 found = true;
                 break;
             }
-            // Mirror ui::outline_content's row layout: a label line, plus a summary
-            // line when inline summaries are on and this symbol has a real one.
-            let mut h = OUTLINE_LINE_H;
-            let has_summary = self.show_inline_summaries
-                && matches!(s.kind.as_str(), "function" | "method")
-                && self
-                    .proj
+            // Mirror ui::outline_content's row layout: a row, taller where
+            // the symbol — a function, a method or a type — has a summary
+            // said under its name. (Counted for functions alone, and 14 for
+            // a line drawn taller, the row followed drifted off the caret's
+            // by a little more per explained symbol above it.)
+            let node = if is_fn {
+                Some(explain::Node::Function {
+                    file: v.abs.clone(),
+                    name: s.name.clone(),
+                    ordinal: symbol_ordinal,
+                })
+            } else if crate::typegraph::TYPE_KINDS.contains(&s.kind.as_str()) {
+                let nth = types_seen.entry(s.name.as_str()).or_default();
+                *nth += 1;
+                Some(explain::Node::Type {
+                    file: v.abs.clone(),
+                    name: s.name.clone(),
+                    ordinal: *nth - 1,
+                })
+            } else {
+                None
+            };
+            let has_summary = node.is_some_and(|node| {
+                self.proj
                     .explain
                     .cache
-                    .get(&explain::Node::Function {
-                        file: v.abs.clone(),
-                        name: s.name.clone(),
-                        ordinal: symbol_ordinal,
-                    })
-                    .is_some_and(|c| !explain::is_error_summary(&c.summary));
-            if has_summary {
-                h += 14.0;
-            }
-            if notes.get(key.as_str()).is_some_and(|n| !n.text.is_empty()) {
-                h += 14.0;
-            }
-            y += h;
+                    .get(&node)
+                    .is_some_and(|c| !explain::is_error_summary(&c.summary))
+            });
+            y += ui::outline_row_h(has_summary);
         }
         found.then_some(y)
     }
 }
 
-/// An outline row's label line, as tall as its toggle and pencil make it.
-const OUTLINE_LINE_H: f32 = 27.0;
+/// An outline row's label line: a tree row's height, as the Files,
+/// Calls and Imports trees' rows are (`ui::sidebar::TREE_ROW_H`).
+const OUTLINE_LINE_H: f32 = 28.0;
 
 /// One row of a file's outline: a symbol, or the `impl` block heading the
 /// items in it — each with how deep it sits.
@@ -537,6 +555,15 @@ impl App {
                 generation, map, ..
             } => self.on_svgs_generated(generation, map),
             ContentMsg::OpenLink(url) => self.on_open_link(url),
+            ContentMsg::WebPicture { url, picture } => {
+                self.web_pictures.insert(url, picture);
+                Task::none()
+            }
+            ContentMsg::Copy(words) => {
+                let n = words.lines().count();
+                self.status = trn!("Copied 1 line", "Copied {n} lines", n);
+                iced::clipboard::write(words)
+            }
         }
     }
 }

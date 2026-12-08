@@ -1544,17 +1544,28 @@ fn kind_ink(t: &TokenColors, kind: &str) -> Option<u32> {
     }
 }
 
-/// The 16-color ANSI palette for notebook output, tuned to read on the editor
-/// background of both light and dark themes (mid-luminance values; "black" is
-/// a visible gray).
+/// The 16-color ANSI palette of a run's and a notebook's output, one for
+/// each appearance: on a dark sheet, mid-luminance values ("black" a
+/// visible gray); on a light one, the same hues deep enough to read as
+/// text — the dark sheet's yellow and green, on white, were a wash, and
+/// its "white" was not there at all. A program's "white" and "bright
+/// white" are its plain and its emphasised words: gray and near black on
+/// a light sheet.
 pub fn ansi(idx: u8) -> Color {
-    const P: [u32; 16] = [
+    const DARK: [u32; 16] = [
         0x5c6370, // black → dim gray so it stays visible
         0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xabb2bf, // normal
         0x7f848e, // bright black
         0xef7783, 0xa9d47f, 0xf0ca85, 0x74bdf5, 0xd48ce8, 0x67c5d1, 0xcfd6e0, // bright
     ];
-    rgb(P[(idx as usize) % 16])
+    const LIGHT: [u32; 16] = [
+        0x4b5563, // black
+        0xc4262e, 0x1a7f37, 0x9a6700, 0x2b50c0, 0xa626a4, 0x0e7490, 0x6b7280, // normal
+        0x7f848e, // bright black
+        0xd52222, 0x218a3f, 0xb45309, 0x1f60f0, 0xb4246e, 0x0273ae, 0x374151, // bright
+    ];
+    let palette = if is_light() { &LIGHT } else { &DARK };
+    rgb(palette[(idx as usize) % 16])
 }
 
 /// A distinct base colour per graphed language, so a mixed-language project
@@ -2425,6 +2436,29 @@ pub fn segment(chosen: bool) -> impl Fn(&Theme, button::Status) -> button::Style
     }
 }
 
+/// [`segment`] of a control that can do nothing now: its chip and its
+/// label faded to `opacity`, the same under the pointer — which of its
+/// choices is in effect is still said.
+pub fn segment_off(chosen: bool, opacity: f32) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, _status| {
+        let at_rest = segment(chosen)(theme, button::Status::Active);
+        let fade = |color: Color| with_alpha(color, color.a * opacity);
+        button::Style {
+            background: at_rest.background.map(|ground| match ground {
+                iced::Background::Color(color) => fade(color).into(),
+                other => other,
+            }),
+            text_color: fade(at_rest.text_color),
+            border: Border {
+                color: fade(at_rest.border.color),
+                ..at_rest.border
+            },
+            shadow: iced::Shadow::default(),
+            ..at_rest
+        }
+    }
+}
+
 /// A borderless icon button of the chrome (the top bar, the tool strip):
 /// washed under the pointer ([`hover_wash`]); `on` keeps it lit (a menu it
 /// opened is showing, a panel it toggles is shown), a shade more under the
@@ -2525,6 +2559,20 @@ pub fn keycap(_theme: &Theme) -> container::Style {
             radius: 5.0.into(),
         },
         ..container::Style::default()
+    }
+}
+
+/// The padding of a [`chip`] round a caption, `x` at its sides: a point
+/// more above its words than below. The face sets a line's capitals a
+/// point above the middle of the line — padded alike, a chip had two
+/// points over "6 files" and four under it, and its words rode high in
+/// the pill.
+pub fn chip_pad(x: f32) -> iced::Padding {
+    iced::Padding {
+        top: 2.0,
+        right: x,
+        bottom: 1.0,
+        left: x,
     }
 }
 
@@ -2646,6 +2694,16 @@ pub fn pane_header(_theme: &Theme) -> container::Style {
             width: 1.0,
             radius: 0.0.into(),
         },
+        ..container::Style::default()
+    }
+}
+
+/// The band a split pane's tab stands in: a wash, the lines over and under
+/// it the strip's own to draw (a border all round met the other pane's in
+/// a double line).
+pub fn pane_strip(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(wash(0.025).into()),
         ..container::Style::default()
     }
 }

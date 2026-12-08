@@ -65,16 +65,16 @@ impl App {
         let token = self.insight_seq;
         let title = match (kind, word) {
             (InsightKind::ExpandMacro, Some(w)) => tr!("Expansion of {name}", name = w),
-            (InsightKind::ExpandMacro, None) => tr!("Line {line} expanded", line = line + 1),
-            (InsightKind::GoalState, _) => tr!("Goal at line {line}", line = line + 1),
+            (InsightKind::ExpandMacro, None) => tr!("Line {line} Expanded", line = line + 1),
+            (InsightKind::GoalState, _) => tr!("Goal at Line {line}", line = line + 1),
             (InsightKind::TypeAtPoint, Some(w)) => tr!("Type of {name}", name = w),
-            (InsightKind::TypeAtPoint, None) => tr!("Type at line {line}", line = line + 1),
-            (InsightKind::MemoryLayout, Some(w)) => tr!("Memory layout of {name}", name = w),
+            (InsightKind::TypeAtPoint, None) => tr!("Type at Line {line}", line = line + 1),
+            (InsightKind::MemoryLayout, Some(w)) => tr!("Memory Layout of {name}", name = w),
             (InsightKind::MemoryLayout, None) => {
-                tr!("Memory layout at line {line}", line = line + 1)
+                tr!("Memory Layout at Line {line}", line = line + 1)
             }
             (InsightKind::RelatedTests, Some(w)) => tr!("Tests of {name}", name = w),
-            (InsightKind::RelatedTests, None) => tr!("Tests at line {line}", line = line + 1),
+            (InsightKind::RelatedTests, None) => tr!("Tests at Line {line}", line = line + 1),
         };
         self.proj.insight = Some(Insight {
             token,
@@ -448,12 +448,12 @@ pub(crate) fn lean_answer(goal: LeanGoal) -> InsightAnswer {
             if let Some(term) = term.filter(|t| !goals.contains(t)) {
                 said.push_str(&format!(
                     "\n\n**{}**\n\n```lean\n{term}\n```",
-                    tr!("Expected type")
+                    tr!("Expected Type")
                 ));
             }
             said
         }
-        LeanGoal::Term(goal) => format!("{}\n\n```lean\n{goal}\n```", tr!("Expected type")),
+        LeanGoal::Term(goal) => format!("{}\n\n```lean\n{goal}\n```", tr!("Expected Type")),
     };
     InsightAnswer {
         markdown,

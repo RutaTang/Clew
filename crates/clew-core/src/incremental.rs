@@ -180,6 +180,12 @@ impl Registry {
         self.reading.contains_key(path)
     }
 
+    /// Whether any off-thread read is in flight: a batch of changes not
+    /// all applied.
+    pub fn reading_any(&self) -> bool {
+        !self.reading.is_empty()
+    }
+
     /// Bulk-seed from a background hash pass (one revision bump for the batch).
     ///
     /// A seed describes the tree as it was when that pass STARTED, so it is

@@ -28,9 +28,9 @@ impl App {
     /// taken from the fields to type one by — or put the codes away, if
     /// they are up.
     fn start_jump(&mut self) -> Task<Message> {
-        if self.jump.take().is_some() {
+        if self.jump.is_some() {
             self.status.clear();
-            return Task::none();
+            return self.end_jump(true);
         }
         // The codes put the ring away: a press after them is a code's.
         let _ = self.end_ring(false);
@@ -39,7 +39,23 @@ impl App {
         self.pending_z = false;
         self.status =
             tr!("Type the code shown on a control to click it. Press Esc to stop.").into();
+        // The window takes the keys from the field holding them as it is
+        // laid out with the codes, and keeps which it was (`ui::jump`);
+        // this, from any field it draws over itself — a menu's.
         operation::focus(nowhere())
+    }
+
+    /// Jump mode's codes put away. `back`: with nothing pressed — Esc, ⌘J
+    /// again, a letter no code goes on with, another command's chord — so
+    /// the field that held the keys when they came up has them again. A
+    /// control pressed says where they go itself.
+    pub(crate) fn end_jump(&mut self, back: bool) -> Task<Message> {
+        if self.jump.take().is_none() || !back {
+            return Task::none();
+        }
+        // One of the window's own is given them as it is next laid out; a
+        // menu's (its search), by this.
+        ui::jump::give_back(self.main_window).map_or_else(Task::none, operation::focus)
     }
 
     /// A key while jump mode's codes are up: a letter goes on with a code,
@@ -48,7 +64,7 @@ impl App {
     fn jump_key(&mut self, key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Task<Message> {
         use keyboard::Key;
         use keyboard::key::Named;
-        let mut typed = self.jump.take().unwrap_or_default();
+        let mut typed = self.jump.clone().unwrap_or_default();
         let plain = !(modifiers.command() || modifiers.control() || modifiers.alt());
         match key.as_ref() {
             Key::Named(Named::Backspace) if plain && !typed.is_empty() => {
@@ -57,14 +73,25 @@ impl App {
                 Task::none()
             }
             Key::Character(c) if plain => {
-                let Some(letter) = c.chars().next().filter(char::is_ascii_alphabetic) else {
+                // The codes are spelled in Latin letters: a letter of
+                // another script is the one on its key (`shell::latin_of`).
+                // On a Russian or Greek keyboard no code could be typed.
+                let letter = c.chars().next().and_then(|c| {
+                    if c.is_ascii_alphabetic() {
+                        Some(c)
+                    } else {
+                        crate::shell::latin_of(c)
+                    }
+                });
+                let Some(letter) = letter else {
                     self.status.clear();
-                    return Task::none();
+                    return self.end_jump(true);
                 };
                 typed.push(letter.to_ascii_lowercase());
                 match ui::jump::pressed(self.main_window, &typed) {
                     ui::jump::Typed::Press(message) => {
                         self.status.clear();
+                        let _ = self.end_jump(false);
                         self.press(*message)
                     }
                     ui::jump::Typed::More => {
@@ -72,17 +99,18 @@ impl App {
                         Task::none()
                     }
                     ui::jump::Typed::Nothing => {
+                        let back = self.end_jump(true);
                         self.status = tr!(
                             "No control has the code {code}",
                             code = typed.to_uppercase()
                         );
-                        Task::none()
+                        back
                     }
                 }
             }
             _ => {
                 self.status.clear();
-                Task::none()
+                self.end_jump(true)
             }
         }
     }
@@ -355,6 +383,11 @@ impl App {
         match self.sidebar {
             SidebarTab::Files => Some(ui::file_filter_id()),
             SidebarTab::Search => Some(ui::search_input_id()),
+            SidebarTab::Trail => Some(ui::trail_search_id()),
+            SidebarTab::Flow => Some(ui::flow_search_id()),
+            SidebarTab::History => Some(ui::history_search_id()),
+            SidebarTab::Notes => Some(ui::notes_search_id()),
+            SidebarTab::Progress => Some(ui::progress_search_id()),
             _ => None,
         }
     }
@@ -443,6 +476,12 @@ impl App {
         if let Some(action) = self.rebinding {
             return self.capture_rebind(action, &key, modifiers);
         }
+        // A terminal has the keyboard: its Escape is its shell's — vim's, a
+        // prompt's — though it reaches here too (`shell::forward_key`), and
+        // so, off macOS, are its Ctrl chords, the window's ⌘ there.
+        if self.terminal_has_keys() && ui::terminal::keeps(&key, modifiers) {
+            return Task::none();
+        }
         // A modifier pressed on its own is no key of its own: the Shift
         // before `R` in `zR` ended the `z` it was typed after.
         if matches!(
@@ -466,9 +505,27 @@ impl App {
         ) {
             return Task::none();
         }
-        // Jump mode's codes are up: every key is theirs (`jump_key`).
+        // A key pressed with ⌥ down is a chord: the peek ⌥ opened on its
+        // way down, of the word under a pointer left on the code, goes.
+        if modifiers.alt() && self.proj.hover_alt == Some(self.proj.hover_gen) {
+            self.invalidate_hover();
+        }
+        // Jump mode's codes are up: every key is theirs (`jump_key`) — but
+        // another command's chord, which puts them away and runs, as it
+        // does from the menu bar (`on_menu_action`). ⌘J's own only puts
+        // them away.
         if self.jump.is_some() {
-            return self.jump_key(&key, modifiers);
+            let chord = cmd || modifiers.alt() || modifiers.control();
+            let action = keymap::Chord::from_event(&key, modifiers)
+                .filter(|_| chord)
+                .and_then(|c| self.keymap.action_for(&c).or_else(|| keymap::alias_for(&c)));
+            match action {
+                Some(action) if action != keymap::Action::Jump => {
+                    self.status.clear();
+                    let _ = self.end_jump(true);
+                }
+                _ => return self.jump_key(&key, modifiers),
+            }
         }
         // A drop-down is open: its rows are walked and picked from, ahead
         // of the ring it was opened from (`picker_key`).
@@ -618,6 +675,17 @@ impl App {
                 _ => {}
             }
         }
+        // The diff on screen, as Time Travel: Esc puts it away — while the
+        // code has the keys, and nothing nearer is waiting for the press.
+        let diffing = time_travel.is_none() && ui::diff_on_screen(self);
+        if diffing
+            && !covered
+            && self.code_focused
+            && !self.voice.takes_esc()
+            && matches!(key.as_ref(), Key::Named(Named::Escape))
+        {
+            return self.update(Message::Editor(EditorMsg::ToggleDiff));
+        }
         // Command chords (those carrying ⌘/⌥/⌃) are dispatched through the
         // customizable keymap. Only modifier-carrying chords are eligible, so
         // the single-key reading motions and text input below stay untouched.
@@ -643,10 +711,16 @@ impl App {
             return self.update(Message::Settings(SettingsMsg::Open));
         }
 
-        // While time-travelling, swallow any remaining (non-command) keys so
-        // plain reading motions don't act on the live file hidden behind the view.
-        if time_travel.is_some() {
-            return Task::none();
+        // While a view stands in the code's place — a past revision, the
+        // diff — the remaining (non-command) keys read that view, and never
+        // act on the live file hidden behind it: under the diff they moved
+        // its caret, its folds and its place, found changed once the diff
+        // was put away.
+        if time_travel.is_some() || diffing {
+            if cmd || covered {
+                return Task::none();
+            }
+            return self.read_stand_in(&key, modifiers, diffing);
         }
 
         match key.as_ref() {
@@ -844,8 +918,63 @@ impl App {
     /// Run a rebindable command action. Returns `None` when the action declines
     /// in the current context (so the key falls through — e.g. ⌘C inside the
     /// finder input should copy text, not the code selection).
+    /// A reading key pressed over the view that stands in the code's place
+    /// — Time Travel's revision, or the diff: the view scrolled by a line,
+    /// a page, or to an end. Only while the code has the keys, as its own
+    /// reading motions.
+    fn read_stand_in(
+        &mut self,
+        key: &keyboard::Key,
+        modifiers: keyboard::Modifiers,
+        diffing: bool,
+    ) -> Task<Message> {
+        use iced::widget::scrollable::{AbsoluteOffset, RelativeOffset};
+        use keyboard::Key;
+        use keyboard::key::Named;
+        if !self.code_focused || self.proj.finder.open || self.proj.context_menu.is_some() {
+            return Task::none();
+        }
+        let id = if diffing {
+            ui::diff_scroll_id()
+        } else {
+            ui::code_scroll_id(self.proj.active)
+        };
+        let line = self.line_height();
+        let page = (self.code_seen_h(self.proj.active) - line).max(line);
+        let to = |y: f32| {
+            operation::snap_to(
+                id.clone(),
+                RelativeOffset {
+                    x: None,
+                    y: Some(y),
+                },
+            )
+        };
+        let by = match key.as_ref() {
+            Key::Named(Named::PageDown) => page,
+            Key::Named(Named::PageUp) => -page,
+            Key::Named(Named::Space) if modifiers.shift() => -page,
+            Key::Named(Named::Space) => page,
+            Key::Character("j") | Key::Named(Named::ArrowDown) => line,
+            Key::Character("k") | Key::Named(Named::ArrowUp) => -line,
+            Key::Named(Named::Home) => return to(0.0),
+            Key::Named(Named::End) | Key::Character("G") => return to(1.0),
+            _ => return Task::none(),
+        };
+        operation::scroll_by(id, AbsoluteOffset { x: 0.0, y: by })
+    }
+
     pub(crate) fn run_command_action(&mut self, action: keymap::Action) -> Option<Task<Message>> {
         use keymap::Action::*;
+        // What acts at the caret, with a past revision on screen: the caret
+        // there is the revision's, and these acted at the live file's,
+        // hidden behind it — a hover card, a fake run, a test of a line the
+        // reader was not on.
+        if matches!(action, ShowInfo | FakeRun | FakeDebug | RunTest | DebugTest)
+            && self.caret_is_hidden(action.label())
+        {
+            return Some(Task::none());
+        }
         Some(match action {
             OpenFile => self.update(Message::Nav(NavMsg::FinderOpened(FinderMode::Files))),
             OpenSymbol => self.update(Message::Nav(NavMsg::FinderOpened(FinderMode::Symbols))),
@@ -864,9 +993,11 @@ impl App {
                 )));
                 Task::batch([left, shown])
             }
-            // Over a map, Find finds in the map.
+            // Over a map, Find finds in the map — and over a list that has
+            // the map's search (the Call Graph's, the Import Graph's), in
+            // the list.
             FindInFile
-                if self.graph_mode
+                if (self.graph_mode || self.proj.overlay.is_some_and(ui::list_is_searched))
                     && matches!(ui::active_overlay(self), Some(ui::ActiveOverlay::Graph(_))) =>
             {
                 operation::focus(ui::graph_search_id())
@@ -878,22 +1009,19 @@ impl App {
                 }
                 self.update(Message::Editor(EditorMsg::CopySelection))
             }
-            ToggleBookmark => self.update(Message::Reading(ReadingMsg::BookmarkToggled)),
+            AddNote => self.update(Message::Reading(ReadingMsg::NoteAtCaret)),
             GotoLine => self.update(Message::Nav(NavMsg::GotoLineRequested)),
             ToggleSplit => self.update(Message::Editor(EditorMsg::ToggleSplit)),
-            // Over the overview, the keys zoom its diagram: the code whose
-            // letters they size is not what is shown.
-            ZoomIn | ZoomOut | ZoomReset if self.zooms_architecture() => {
-                let zoom = self.proj.overview.arch_zoom.zoom;
+            // Over the architecture page, the keys zoom its diagram: the
+            // code whose letters they size is not what is shown.
+            ZoomIn | ZoomOut | ZoomReset if self.zooms_arch_page() => {
+                let zoom = self.arch_zoom_now();
                 let zoom = match action {
                     ZoomIn => ui::arch_zoom_step(zoom, true),
                     ZoomOut => ui::arch_zoom_step(zoom, false),
                     _ => 1.0,
                 };
-                self.update(Message::Overview(OverviewMsg::ArchZoom {
-                    zoom,
-                    about: None,
-                }))
+                self.update(Message::Arch(ArchMsg::Zoom { zoom, about: None }))
             }
             ZoomIn => self.update(Message::Editor(EditorMsg::FontSizeDelta(1.0))),
             ZoomOut => self.update(Message::Editor(EditorMsg::FontSizeDelta(-1.0))),
@@ -915,7 +1043,15 @@ impl App {
                 line: None,
                 no_debug: false,
             })),
+            // From inside it, put away; from anywhere else, shown and
+            // given the keys.
+            Terminal => self.update(Message::Window(if self.terminal_has_keys() {
+                WindowMsg::CollapseBottom
+            } else {
+                WindowMsg::ShowPanel(crate::app::state::PanelKind::Terminals)
+            })),
             WeakSpots => self.update(Message::Weak(WeakMsg::Show)),
+            Architecture => self.update(Message::Arch(ArchMsg::Show)),
             Jump => self.start_jump(),
             CallGraph => self.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls))),
             TypeGraph => self.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectTypes))),
@@ -923,18 +1059,27 @@ impl App {
             ImportGraph => self.update(Message::Graph(GraphMsg::OpenOverlay(
                 Overlay::ProjectImports,
             ))),
-            // The same as the ⋯ menu's row: cancel a running pass, else ask
-            // first what one costs (or ask for a key first, on the page of
+            // The same as the ⋯ menu's row: nothing while a pass runs — it
+            // is stopped at its count, on the status bar — else ask first
+            // what one costs (or ask for a key first, on the page of
             // Settings that takes it).
-            ExplainAll => self.update(if self.proj.explain.running {
-                Message::Explain(ExplainMsg::Cancel)
-            } else if self.llm_available {
+            ExplainAll if self.proj.explain.running => Task::none(),
+            ExplainAll => self.update(if self.llm_available {
                 Message::Project(ProjectMsg::SetupShow(crate::app::setup::SetupMode::Explain))
             } else {
                 Message::Settings(SettingsMsg::NeedKey)
             }),
             ToggleDiff => self.update(Message::Editor(EditorMsg::ToggleDiff)),
-            TimeTravel => self.update(Message::TimeTravel(TimeTravelMsg::Start { symbol: false })),
+            // On screen, left — as the button over the file, lit, does:
+            // the key only ever started it, again and from the newest
+            // commit, whatever was being read.
+            TimeTravel => self.update(Message::TimeTravel(
+                if ui::time_travel_on_screen(self).is_some() {
+                    TimeTravelMsg::Exit
+                } else {
+                    TimeTravelMsg::Start { symbol: false }
+                },
+            )),
             Walkthrough => self.update(Message::Window(WindowMsg::SidebarTabPicked(
                 SidebarTab::Walk,
             ))),
@@ -950,6 +1095,17 @@ impl App {
             CommandPalette => self.update(Message::Nav(NavMsg::PaletteOpened)),
             Voice => self.update(Message::Voice(VoiceMsg::Toggle)),
         })
+    }
+
+    /// Whether a past revision stands where the live file's caret is — in
+    /// which case `command` (as the reader knows it) says so on the status
+    /// line and is not run, as Value Flow and a note there do.
+    pub(crate) fn caret_is_hidden(&mut self, command: &str) -> bool {
+        if ui::time_travel_pane(self).is_none() {
+            return false;
+        }
+        self.status = tr!("Exit Time Travel to use {command}", command = command);
+        true
     }
 
     /// A menu item's action — clicked, or its chord matched by AppKit as the
@@ -969,6 +1125,13 @@ impl App {
         let jump_on_shortcuts = self.shortcuts_shown() && action == keymap::Action::Jump;
         if self.tutorial.is_some() || (self.shortcuts_shown() && !jump_on_shortcuts) {
             return Task::none();
+        }
+        // Another command's chord puts jump mode's codes away, and runs:
+        // the codes stayed up over the dialog it opened, every key theirs.
+        // ⌘J's own puts them away itself (`start_jump`).
+        if action != keymap::Action::Jump && self.jump.is_some() {
+            self.status.clear();
+            let _ = self.end_jump(true);
         }
         // A menu's command (⌘J and every key the menu bar takes on macOS)
         // puts the ring away, as any other key does.

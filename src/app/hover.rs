@@ -129,24 +129,67 @@ impl App {
         self.proj.hover_leaving = false;
         self.proj.hover_gen = self.proj.hover_gen.wrapping_add(1);
         let hover_gen = self.proj.hover_gen;
+        self.proj.hover_alt = Some(hover_gen);
         self.on_hover_dwell(hover_gen, pane, line, col, x, y)
     }
 
     /// Show Info (⌘K, or `K` in the code): the peek of the word at the
     /// caret, at once, under its line — or, open, put away.
     pub(crate) fn toggle_peek_at_caret(&mut self) -> Task<Message> {
-        if self.proj.hover.is_some() {
+        // Put away while it shows something. A peek with nothing to say is
+        // not on screen: putting that one away spent a second press of the
+        // keys on nothing, as the first had.
+        if self
+            .proj
+            .hover
+            .as_ref()
+            .is_some_and(HoverState::says_something)
+        {
             self.invalidate_hover();
             return Task::none();
         }
         let Some((pane, line, col, x, y)) = self.caret_point() else {
             return Task::none();
         };
+        self.proj.hover = None;
         self.proj.hover_pinned = false;
         self.proj.hover_leaving = false;
         self.proj.hover_gen = self.proj.hover_gen.wrapping_add(1);
         let hover_gen = self.proj.hover_gen;
-        self.on_hover_dwell(hover_gen, pane, line, col, x, y)
+        self.proj.hover_keyed = Some(hover_gen);
+        let asked = self.on_hover_dwell(hover_gen, pane, line, col, x, y);
+        // No word under the caret, or nothing known of it and no one to
+        // ask: said, where the keys showed nothing at all.
+        let said = self.proj.hover.as_ref().map(HoverState::says_something);
+        if said.is_none() || (said == Some(false) && !self.peek_is_asked(pane)) {
+            self.nothing_to_peek();
+        }
+        asked
+    }
+
+    /// Whether a peek of `pane`'s code has someone to ask, past what is
+    /// known here: its language's server, ready, or a run paused, whose
+    /// values the debugger reads.
+    fn peek_is_asked(&self, pane: usize) -> bool {
+        let server = self
+            .proj
+            .panes
+            .get(pane)
+            .and_then(Option::as_ref)
+            .and_then(|v| v.lsp_lang())
+            .is_some_and(|lang| matches!(self.proj.link.lsp.get(lang), Some(LspSlot::Ready(_))));
+        let paused = self
+            .debug
+            .session
+            .as_ref()
+            .is_some_and(|s| s.status == DebugStatus::Stopped);
+        server || paused
+    }
+
+    /// The peek the keys asked for has nothing to show: put away, and said.
+    fn nothing_to_peek(&mut self) {
+        self.invalidate_hover();
+        self.status = tr!("No info for this word").into();
     }
 
     /// The caret of the code on screen, as a point under its line in the
@@ -853,6 +896,18 @@ impl App {
                         .is_some_and(|h| h.line == line && h.col == col);
                 // No answer leaves the local peek shown, if there is one.
                 let Some(text) = text.filter(|_| open) else {
+                    // Asked for with the keys, and nothing to show after
+                    // all: said.
+                    if open
+                        && self.proj.hover_keyed == Some(hover_gen)
+                        && self
+                            .proj
+                            .hover
+                            .as_ref()
+                            .is_some_and(|h| !h.says_something())
+                    {
+                        self.nothing_to_peek();
+                    }
                     return Task::none();
                 };
                 // rust-analyzer leaves an intra-doc link it could not resolve

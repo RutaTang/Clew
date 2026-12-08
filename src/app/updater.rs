@@ -46,6 +46,7 @@ impl App {
     /// native dialog over the other.
     pub(crate) fn ask_update_consent(&mut self) -> Option<Task<Message>> {
         let settled = self.setup.is_none()
+            && self.setup_held.is_none()
             && self.pending_consent.is_none()
             && self.pending_open.is_none()
             && !self.scanning;
@@ -225,7 +226,7 @@ impl App {
     }
 
     /// The banner's Cancel: stop the download and go back to the offer, from
-    /// which "Update now" starts afresh.
+    /// which "Update Now" starts afresh.
     ///
     /// The generation moves on too, so a result that was already on its way —
     /// a transfer that ended just as Cancel was pressed — lands as a
@@ -356,7 +357,7 @@ impl App {
     pub(crate) fn on_quit_cancelled(&mut self) {
         if self.update.phase == UpdatePhase::Installing {
             let kept = tr!(
-                "Clew stayed open, so the update isn't installed yet. Quit Clew within a minute to finish, or install it again later"
+                "Clew stayed open, so the update isn't installed. Quit Clew within a minute to finish, or install it again later"
             );
             self.update.phase = UpdatePhase::Failed(kept.into());
             self.update.progress = None;
@@ -548,7 +549,7 @@ mod tests {
     /// Cancel stops a download while clew runs, which nothing could before:
     /// the transfer stops and takes the attempt's directory with it, the
     /// aborted run delivers nothing, and the banner is back at the offer,
-    /// from which "Update now" starts afresh. A failure of the cancelled run
+    /// from which "Update Now" starts afresh. A failure of the cancelled run
     /// that was already on its way does not replace the offer either.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancel_stops_the_download_and_returns_to_the_offer() {

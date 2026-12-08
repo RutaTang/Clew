@@ -263,6 +263,34 @@ pub fn with_lang<R>(lang: Lang, f: impl FnOnce() -> R) -> R {
     out
 }
 
+/// Whether `text` is written as a title — "Value Flow", "Go to File", "Run
+/// and Debug": each word begins with a capital, but for the small joining
+/// words inside it, what is written as code is (`launch.json`, `{name}`),
+/// and what has no capital to give (a number, a mark, another script).
+#[cfg(test)]
+pub(crate) fn is_title(text: &str) -> bool {
+    const SMALL: [&str; 19] = [
+        "a", "an", "the", "and", "or", "nor", "but", "of", "to", "in", "on", "at", "by", "for",
+        "from", "with", "as", "per", "vs",
+    ];
+    // Names their own tools write in small letters.
+    const AS_WRITTEN: [&str; 2] = ["simp", "pytest"];
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words.iter().enumerate().all(|(at, word)| {
+        if word.contains(['{', '`', '.', '_']) || AS_WRITTEN.contains(word) {
+            return true;
+        }
+        let Some(first) = word.chars().find(|c| c.is_alphabetic()) else {
+            return true;
+        };
+        if !first.is_lowercase() {
+            return true;
+        }
+        let bare: String = word.chars().filter(|c| c.is_alphabetic()).collect();
+        at > 0 && at + 1 < words.len() && SMALL.contains(&bare.as_str())
+    })
+}
+
 /// The language the system asks for: the first of the user's preferred
 /// languages this speaks, English if none.
 pub fn system() -> Lang {

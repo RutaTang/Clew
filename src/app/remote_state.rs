@@ -146,8 +146,8 @@ impl UnsavedEdits {
         self.why() == Some(Why::Unconfirmed) && self.given_up() == 0
     }
 
-    /// The stores the pending ones changed, as a list: "bookmarks and
-    /// notes".
+    /// The stores the pending ones changed, as a list: "notes and
+    /// walkthroughs".
     fn store_list(&self) -> String {
         match self.stores.as_slice() {
             [] => tr!("project state").to_string(),
@@ -160,7 +160,7 @@ impl UnsavedEdits {
         }
     }
 
-    /// "3 changes to bookmarks and notes in me@host:/srv/app": the pending
+    /// "3 changes to notes and walkthroughs in me@host:/srv/app": the pending
     /// ones.
     fn describe(&self) -> String {
         trn!(
@@ -282,8 +282,8 @@ impl UnsavedEdits {
                 project = project
             ),
             Some(Why::Waiting) => trn!(
-                "1 change to {stores} in {project} is not sent yet",
-                "{n} changes to {stores} in {project} are not sent yet",
+                "1 change to {stores} in {project} is waiting to be sent",
+                "{n} changes to {stores} in {project} are waiting to be sent",
                 n,
                 stores = stores,
                 project = project
@@ -419,7 +419,7 @@ pub(crate) fn and_list(items: &[String]) -> String {
 const LOST_NAMED: usize = 3;
 
 /// Edits given up, by the entries they change (see [`entry_name`]), and
-/// `uncounted` more given up past those names: "the bookmark at a.rs:1",
+/// `uncounted` more given up past those names: "the note at a.rs:1",
 /// "the note on f in lib.rs, the walkthrough “parsing” and 2 more" —
 /// `None` when none is named.
 fn lost_list(names: &[String], uncounted: usize) -> Option<String> {
@@ -436,7 +436,7 @@ fn lost_list(names: &[String], uncounted: usize) -> Option<String> {
 }
 
 /// The entry journaled edit `edit` changes, as the user knows it: "the
-/// bookmark at src/lib.rs:12", "the note on parse in src/lib.rs", "the
+/// note at src/lib.rs:12", "the note on parse in src/lib.rs", "the
 /// walkthrough “how parsing works”". Read from the fields that identify the
 /// entry (`StateMerge::key`), or the store name for a TOML key.
 pub(crate) fn entry_name(edit: &RemoteEdit) -> String {
@@ -451,11 +451,20 @@ pub(crate) fn entry_name(edit: &RemoteEdit) -> String {
     match edit.rel.as_str() {
         rel if rel == bookmarks::REL => match (field("rel"), field("line")) {
             (Some(file), Some(line)) => {
-                tr!("the bookmark at {file}:{line}", file = file, line = line)
+                tr!("the note at {file}:{line}", file = file, line = line)
             }
-            _ => tr!("a bookmark").to_string(),
+            _ => tr!("a note").to_string(),
         },
         rel if rel == notes::REL => match (field("rel"), field("symbol")) {
+            // The symbol ticked as understood, or its tick taken off: no
+            // note is changed.
+            (Some(file), Some(symbol)) if ticks(merge) => {
+                tr!(
+                    "the tick on {symbol} in {file}",
+                    symbol = symbol,
+                    file = file
+                )
+            }
             (Some(file), Some(symbol)) => {
                 tr!(
                     "the note on {symbol} in {file}",
@@ -636,7 +645,7 @@ pub(crate) fn lost_status(rel: &str, what: &str, message: &str) -> String {
 /// What the status line says while an edit of the journal is tried again
 /// ([`retrying_status`]).
 const RETRYING: &str =
-    tr_noop!("Could not save the change to {what} in .clew/{rel} yet ({message}). Retrying…");
+    tr_noop!("Could not save the change to {what} in .clew/{rel} ({message}). Retrying…");
 
 /// What the status line says when an edit of the journal is lost
 /// ([`lost_status`]).
@@ -751,7 +760,7 @@ pub(crate) fn quit_question(lost: &[UnsavedEdits]) -> (String, String) {
     if all(Why::Unconfirmed) {
         let message = format!(
             "{}\n\n{}\n\n{}",
-            tr!("Not confirmed by their hosts yet:"),
+            tr!("Not confirmed by their hosts:"),
             list(),
             tr!("If you quit now, they may be lost.")
         );
@@ -1716,13 +1725,24 @@ impl App {
     }
 }
 
+/// Whether `merge` sets only whether a symbol is understood
+/// (`notes::merge_understood`).
+fn ticks(merge: &clew_protocol::StateMerge) -> bool {
+    matches!(
+        &merge.edit,
+        clew_protocol::StateEdit::Patch { fields, .. }
+            if fields.contains_key("understood") && !fields.contains_key("text")
+    )
+}
+
 /// How a mergeable store is named to the user.
 /// Kept in English, as the questions' tests name them; said in the
 /// language spoken where it is shown ([`UnsavedEdits::store_list`]).
 fn store_name(rel: &str) -> &'static str {
     match rel {
-        _ if rel == bookmarks::REL => tr_noop!("bookmarks"),
-        _ if rel == notes::REL => tr_noop!("notes"),
+        // The notes on lines and the notes on symbols are one thing to the
+        // reader, kept in two stores.
+        _ if rel == bookmarks::REL || rel == notes::REL => tr_noop!("notes"),
         _ if rel == walkthrough::LIBRARY_REL => tr_noop!("walkthroughs"),
         "reading.toml" => tr_noop!("reading preferences"),
         _ => tr_noop!("project state"),

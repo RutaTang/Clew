@@ -27,12 +27,36 @@ const ENDED_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 #[cfg(test)]
 const ENDED_GRACE: std::time::Duration = std::time::Duration::from_millis(300);
 
+/// The most of an unended line that the pieces after it are joined to.
+const OUTPUT_LINE_MAX_BYTES: usize = 64 * 1024;
+
 /// Append one chunk to a session's retained output, trimming oldest-first
 /// until both caps hold. The total is recomputed per push rather than kept in
 /// the session: this runs once per output event over a few hundred short
 /// entries, far cheaper than the layout it feeds.
 fn push_debug_output(session: &mut DebugSession, category: String, text: String) {
-    session.output.push((category, text));
+    // A line written in pieces is one line: debugpy sends a traceback's
+    // `~~~~~~^~~` as two events and pytest's `test_shop.py F [100%]` as
+    // three, and each piece stood on a row of its own. A piece joins the
+    // one before it where that one, of the same stream, has not ended its
+    // line — up to a size, so that a program which never ends a line is
+    // not one chunk without end; and not a debugger's report of its own
+    // crash, which is found by where it starts.
+    let starts_report = category == "stderr"
+        && CRASH_REPORT_STARTS
+            .iter()
+            .any(|start| text.trim_start().starts_with(start));
+    match session.output.last_mut() {
+        Some((last_category, last))
+            if *last_category == category
+                && !last.ends_with('\n')
+                && !starts_report
+                && last.len() + text.len() <= OUTPUT_LINE_MAX_BYTES =>
+        {
+            last.push_str(&text);
+        }
+        _ => session.output.push((category, text)),
+    }
     let mut bytes: usize = session.output.iter().map(|(c, t)| c.len() + t.len()).sum();
     // The newest chunk is never trimmed away to satisfy the byte cap — it is
     // already bounded where it enters the client, and showing a truncated tail
@@ -43,6 +67,58 @@ fn push_debug_output(session: &mut DebugSession, category: String, text: String)
         let (c, t) = session.output.remove(0);
         bytes -= c.len() + t.len();
     }
+}
+
+/// How an LLVM tool's report of its own crash begins, on its stderr.
+const CRASH_REPORT_STARTS: &[&str] = &[
+    "PLEASE submit a bug report to",
+    "LLDB diagnostics will be written to",
+];
+
+/// What the startup stream puts before the adapter's own words when it
+/// refused the launch, or ended without answering it.
+const LAUNCH_FAILED: &str = "launch: ";
+
+/// Take the debugger's report of its own crash — LLVM's "PLEASE submit a
+/// bug report…" and the stack under it, forty lines of lldb's frames —
+/// out of a run's output, where it stood as though the program had written
+/// it: the program the report names (the debugger), empty where it names
+/// none. `None` for an output with no such report.
+pub(crate) fn cut_debugger_crash(output: &mut Vec<(String, String)>) -> Option<String> {
+    let at = output.iter().position(|(category, text)| {
+        category == "stderr"
+            && CRASH_REPORT_STARTS
+                .iter()
+                .any(|start| text.trim_start().starts_with(start))
+    })?;
+    let crashed = output[at..]
+        .iter()
+        .flat_map(|(_, text)| text.lines())
+        .find_map(|line| line.split_once("Program arguments: "))
+        .map(|(_, program)| program.trim().to_string())
+        .unwrap_or_default();
+    output.truncate(at);
+    Some(crashed)
+}
+
+/// What is said of a debugger that crashed before its program started:
+/// that it did, for the status line, and after it which debugger it is and
+/// what to do, for the run's output.
+pub(crate) fn debugger_crashed_said(debugger: &str) -> (String, String) {
+    let crashed = tr!("The debugger crashed before the program started.").to_string();
+    let apples = debugger.contains("/Xcode") || debugger.contains("/CommandLineTools/");
+    let then = match (debugger.is_empty(), apples) {
+        (true, _) => tr!("Run runs the program without it.").to_string(),
+        (false, true) => tr!(
+            "It is {debugger}. Updating Xcode may fix it; Run runs the program without it.",
+            debugger = debugger
+        ),
+        (false, false) => tr!(
+            "It is {debugger}. A newer one may fix it; Run runs the program without it.",
+            debugger = debugger
+        ),
+    };
+    (crashed, then)
 }
 
 /// A DAP stop reason as the status line says it: the reasons the protocol
@@ -132,6 +208,11 @@ fn shows_variable(
     var: &crate::dap::proto::Variable,
     zig_own: Option<&std::collections::HashSet<String>>,
 ) -> bool {
+    // rdbg's globals: the program's own, not the forty Ruby sets itself,
+    // which stood under a method's three locals at every stop.
+    if scope == "Global variables" {
+        return !is_rubys_own_global(&var.name);
+    }
     if scope != "Globals" {
         return true;
     }
@@ -149,6 +230,32 @@ fn shows_variable(
                 .is_some_and(|c| c == '_' || c.is_ascii_uppercase())
     });
     !reserved && !var.value.starts_with("<error")
+}
+
+/// Whether a Ruby global is the interpreter's own: one named by a mark or
+/// a number (`$!`, `$0`, `$-w`, `$~` — no program names its own so), or
+/// by one of the words Ruby sets (`$stdout`, `$LOAD_PATH`).
+fn is_rubys_own_global(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix('$') else {
+        return false;
+    };
+    let word = rest
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_alphabetic() || c == '_');
+    !word
+        || matches!(
+            rest,
+            "_" | "DEBUG"
+                | "FILENAME"
+                | "LOADED_FEATURES"
+                | "LOAD_PATH"
+                | "PROGRAM_NAME"
+                | "VERBOSE"
+                | "stderr"
+                | "stdin"
+                | "stdout"
+        )
 }
 
 /// The namespaces a Zig program's own globals are named in: each of the
@@ -181,6 +288,37 @@ fn take_exceptions(mut launch: serde_json::Value) -> (serde_json::Value, Vec<Str
         })
         .unwrap_or_default();
     (launch, wanted)
+}
+
+/// A `launch` body with the variables the reader gives the run, each set
+/// over any of its name already there: as `K=V` strings for lldb-dap
+/// (`native`), an object for every other adapter.
+fn with_given_env(launch: &mut serde_json::Value, env: &[(String, String)], native: bool) {
+    let Some(body) = launch.as_object_mut().filter(|_| !env.is_empty()) else {
+        return;
+    };
+    let held = body.entry("env").or_insert_with(|| match native {
+        true => serde_json::Value::Array(Vec::new()),
+        false => serde_json::json!({}),
+    });
+    match held {
+        serde_json::Value::Array(list) => {
+            for (name, value) in env {
+                list.retain(|e| {
+                    e.as_str()
+                        .and_then(|e| e.split_once('='))
+                        .is_none_or(|(k, _)| k != name)
+                });
+                list.push(serde_json::Value::String(format!("{name}={value}")));
+            }
+        }
+        serde_json::Value::Object(table) => {
+            for (name, value) in env {
+                table.insert(name.clone(), serde_json::Value::String(value.clone()));
+            }
+        }
+        _ => {}
+    }
 }
 
 /// A Python `launch` body asking debugpy to have Clew run the program
@@ -225,6 +363,9 @@ fn without_debugger(launch: &mut serde_json::Value) {
 /// `DEBUGGER: Connected.` and `Disconnected.` — there is no command line
 /// here to type at, and the run's output was the debugger's first.
 fn is_debugger_chatter(category: &str, text: &str) -> bool {
+    // Its words, without the colours a build relays them in (sbt's red
+    // `[error]` before a JVM's notice).
+    let text = clew_core::notebook::strip_ansi(text);
     let text = text.trim();
     // Each JVM's notice of the options it took from the environment
     // (`Picked up JAVA_TOOL_OPTIONS: …`), as javac and the program start:
@@ -318,13 +459,15 @@ fn delve_exit(category: &str, text: &str) -> Option<i64> {
     status.parse().ok()
 }
 
-/// The program's own output of a run, as one text.
+/// The program's own output of a run, as one text: its words, without the
+/// colours they were written in.
 fn program_said(output: &[(String, String)]) -> String {
-    output
+    let said: String = output
         .iter()
         .filter(|(category, _)| matches!(category.as_str(), "stdout" | "stderr"))
         .map(|(_, text)| text.as_str())
-        .collect()
+        .collect();
+    clew_core::notebook::strip_ansi(&said)
 }
 
 fn is_formatter_noise(text: &str) -> bool {
@@ -496,13 +639,18 @@ async fn build_with_cargo(
         return None;
     };
     use crate::app::runplan::CargoTests;
+    // Its verdicts in their colours, as in a terminal.
+    let coloured = |mut args: Vec<String>| {
+        args.extend(clew_core::cargorun::test_colour_args());
+        args
+    };
     match &test.runs {
         // The one test; or a test of many cases (`#[rstest]`), them all.
         CargoTests::One(path) => match clew_core::cargorun::one_test_args(&list, path) {
-            Some(args) => Some((executable, args, package, env)),
+            Some(args) => Some((executable, coloured(args), package, env)),
             None => {
                 let error = tr!(
-                    "When built, {target} has no test named {name}. It may be behind a #[cfg] or a Cargo feature this run doesn't turn on (Settings → Language servers → Rust).",
+                    "When built, {target} has no test named {name}. It may be behind a #[cfg] or a Cargo feature this run doesn't turn on (Settings → Language Servers → Rust).",
                     target = name,
                     name = test.name
                 );
@@ -516,14 +664,14 @@ async fn build_with_cargo(
             let selected = clew_core::cargorun::listed_under(&list, under);
             if selected.is_empty() {
                 let error = tr!(
-                    "When built, {target} has no tests in {name}. They may be behind a #[cfg] or a Cargo feature this run doesn't turn on (Settings → Language servers → Rust).",
+                    "When built, {target} has no tests in {name}. They may be behind a #[cfg] or a Cargo feature this run doesn't turn on (Settings → Language Servers → Rust).",
                     target = name,
                     name = test.name
                 );
                 let _ = output.send(not_run(error)).await;
                 return None;
             }
-            let args = clew_core::cargorun::group_args(&list, under, &selected);
+            let args = coloured(clew_core::cargorun::group_args(&list, under, &selected));
             Some((executable, args, package, env))
         }
     }
@@ -602,6 +750,39 @@ where
         let _ = output.send(console(format!("{line}\n"))).await;
     }
     Some((done.unwrap_or_else(|e| Err(e.to_string())), spoke))
+}
+
+/// Run `program` by itself — no debugger between it and the reader — as a
+/// run of its own ([`run_plain`]): what a plain Run of a program built for
+/// this computer comes to. `env` is added to Clew's own.
+#[allow(clippy::too_many_arguments)]
+async fn run_bare(
+    output: &mut iced::futures::channel::mpsc::Sender<Message>,
+    stamp: &Stamp,
+    run: u64,
+    live: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+    program: PathBuf,
+    args: Vec<String>,
+    cwd: PathBuf,
+    env: Vec<(String, String)>,
+) {
+    run_plain(output, stamp, run, live, move |said, cancel| {
+        let mut command = clew_core::spawn::command(&program);
+        // Its colours, as in a terminal; the run's own variables after.
+        clew_core::spawn::in_colour(&mut command);
+        command.args(&args).current_dir(&cwd).envs(env);
+        clew_core::spawn::run_streaming(command, said, cancel).map_err(|e| {
+            tr!(
+                "{program} could not be started: {error}",
+                program = program
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                error = e
+            )
+        })
+    })
+    .await;
 }
 
 async fn run_plain<F>(
@@ -950,8 +1131,9 @@ impl App {
     /// The active pane's file, when its debugger runs it from source (a
     /// Python, JavaScript, Ruby, PHP… script): what Debug runs with no
     /// launch.json.
-    fn debuggable_script(&self) -> Option<PathBuf> {
-        let abs = &self.active_viewer()?.abs;
+    pub(crate) fn debuggable_script(&self) -> Option<PathBuf> {
+        let subject = self.run_subject()?;
+        let abs = &subject.abs;
         let lang = dap::Lang::detect(None, abs)?;
         if matches!(lang, dap::Lang::Native | dap::Lang::CSharp) {
             return None;
@@ -989,11 +1171,12 @@ impl App {
     /// page's script stopped at its first `document`. `None` for a project
     /// with a dev server (its pages are its bundler's to serve, and Debug
     /// suggests the launch file that opens its URL) or on another computer.
-    fn page_to_debug(&self) -> Option<(PathBuf, PathBuf)> {
+    pub(crate) fn page_to_debug(&self) -> Option<(PathBuf, PathBuf)> {
         if self.connection.is_remote() {
             return None;
         }
-        let abs = &self.active_viewer()?.abs;
+        let subject = self.run_subject()?;
+        let abs = &subject.abs;
         let root = &self.proj.project.as_ref()?.root;
         let ext = abs.extension()?.to_str()?.to_ascii_lowercase();
         if !matches!(ext.as_str(), "html" | "htm" | "js" | "mjs" | "cjs")
@@ -1013,8 +1196,7 @@ impl App {
     /// Whether the file being read is a script one of the project's pages
     /// loads (`<script src>`): it runs in a browser, not under Node.
     fn reads_page_script(&self) -> bool {
-        let (Some(viewer), Some(project)) = (self.active_viewer(), self.proj.project.as_ref())
-        else {
+        let (Some(viewer), Some(project)) = (self.run_subject(), self.proj.project.as_ref()) else {
             return false;
         };
         let script = viewer.abs.extension().is_some_and(|e| {
@@ -1067,7 +1249,7 @@ impl App {
     /// no debugger, and a file of proofs no program: each is said, with
     /// what there is instead.
     fn start_lean_run(&mut self, no_debug: bool) -> Task<Message> {
-        let Some(v) = self.active_viewer() else {
+        let Some(v) = self.run_subject() else {
             return Task::none();
         };
         let (file, runs) = (v.abs.clone(), clew_core::lean_has_main(&v.source));
@@ -1238,9 +1420,9 @@ impl App {
         // a constant's value or a decorator: `TAX_RATE = Decimal("0.08")`
         // made a module of definitions run itself, and print nothing.
         let text = self
-            .active_viewer()
+            .run_subject()
             .filter(|v| v.abs == file)
-            .map(|v| v.source.clone());
+            .map(|v| v.source);
         let lines: Option<Vec<&str>> = text.as_deref().map(|t| t.lines().collect());
         // Judged by the statement's first line: a call on the second line of
         // `TAX = Decimal(\n    str(0.08)\n)` is the constant's value.
@@ -1353,7 +1535,7 @@ impl App {
                 matches!(*lang, "c" | "cpp")
             }
             crate::app::runplan::RunPlan::Remote { .. } => self
-                .active_viewer()
+                .run_subject()
                 .is_some_and(|v| matches!(v.lang_key, Some("c" | "cpp"))),
             _ => false,
         }) {
@@ -1380,6 +1562,11 @@ impl App {
     /// remote project's `.clew/launch.json`, the one read on its host, by
     /// the project's files (a path of the host's is none of this disk's).
     pub(crate) fn has_launch_file(&self) -> bool {
+        // A file's own program, asked for from Run's menu: whatever a
+        // launch file names.
+        if self.leaves_launch_file() {
+            return false;
+        }
         let Some(project) = self.proj.project.as_ref() else {
             return false;
         };
@@ -1394,7 +1581,7 @@ impl App {
     /// margin ▶'s on its `main`.
     fn file_debug_main(&self) -> Option<crate::app::runplan::RunPlan> {
         let root = &self.proj.project.as_ref()?.root;
-        let viewer = self.active_viewer()?;
+        let viewer = self.run_subject()?;
         let lang = viewer
             .lang_key
             .filter(|l| clew_core::langtests::debugs_main(l))?;
@@ -1435,7 +1622,7 @@ impl App {
     /// The active file run as a program, as its project runs one, whatever
     /// a launch file names: [`Self::lang_file_run`]'s, and the margin ▶'s.
     fn file_main_run(&self) -> Option<crate::app::runplan::RunPlan> {
-        let viewer = self.active_viewer()?;
+        let viewer = self.run_subject()?;
         viewer
             .lang_key
             .filter(|l| clew_core::langtests::handles_main(l))?;
@@ -1463,15 +1650,14 @@ impl App {
         if self.connection.is_remote() {
             return None;
         }
-        let root = &self.proj.project.as_ref()?.root;
-        if crate::app::tasks::launch_file_path(root).is_some() {
+        if self.has_launch_file() {
             return None;
         }
         // A page's script runs in its page, in a browser (`start_session`).
         if self.reads_page_script() {
             return None;
         }
-        let viewer = self.active_viewer()?;
+        let viewer = self.run_subject()?;
         let lang = viewer
             .lang_key
             .filter(|l| matches!(*l, "javascript" | "typescript" | "tsx"))?;
@@ -1717,7 +1903,35 @@ impl App {
     /// active file — the code menu's line — or, `None`, the one the cursor
     /// is in: a Rust test built by Cargo and run alone, a Python one by
     /// pytest. Anywhere else, it is said that there is no test there.
+    ///
+    /// Given what the reader set for the test, however it is started: its
+    /// row of Run's menu, its margin ▶, the code's menu, the shortcut.
     pub(crate) fn run_test_at(&mut self, line: Option<usize>, no_debug: bool) -> Task<Message> {
+        // Asked from the menu's row, what it was asked for is set already.
+        let own = self.debug.asking.is_none();
+        if own {
+            let at = line.or_else(|| {
+                self.active_viewer()
+                    .and_then(|v| v.caret)
+                    .map(|(line, _)| line + 1)
+            });
+            self.debug.asking = at
+                .and_then(|line| self.test_target_at(line))
+                .map(|(target, _)| crate::app::runchoice::Asked {
+                    given: self.given_for(&target, None),
+                    target: Some(target),
+                    ..Default::default()
+                });
+        }
+        let task = self.run_test_here(line, no_debug);
+        if own {
+            self.debug.asking = None;
+        }
+        task
+    }
+
+    /// [`Self::run_test_at`], what the run was asked for set.
+    fn run_test_here(&mut self, line: Option<usize>, no_debug: bool) -> Task<Message> {
         let Some(viewer) = self.active_viewer() else {
             self.status = tr!("Open a test file first, then put the cursor in a test.").into();
             return Task::none();
@@ -2002,7 +2216,7 @@ impl App {
     /// starting — while the bottom panel is hidden: what the status bar's
     /// session chip says, and what Run and Debug show again first.
     pub(crate) fn hidden_session_live(&self) -> bool {
-        !self.show_bottom
+        self.runs_hidden()
             && self
                 .debug
                 .session
@@ -2056,6 +2270,7 @@ impl App {
         {
             self.debug.no_debug = no_debug;
             self.debug.plan = plan.clone();
+            self.debug.ran = self.asked_now();
             self.debug.retry_test = None;
             return self.offer_adapter_install(install);
         }
@@ -2063,8 +2278,8 @@ impl App {
         // again, as its tooltip says — it started a second copy of the
         // program beside the one paused out of sight. Asked again, with the
         // panel shown, it starts another.
-        if !self.show_bottom && self.hidden_session_live() {
-            self.show_bottom = true;
+        if self.hidden_session_live() {
+            self.show_runs_panel();
             return Task::none();
         }
         // A remote project's launch.json lives in the REMOTE .clew (fetched
@@ -2124,14 +2339,29 @@ impl App {
         // the page (the run's program is its URL).
         let mut page_server: Option<clew_core::pageserver::PageServer> = None;
         let mut page_run: Option<PathBuf> = None;
-        let (program, args, cwd, lang) = if remote {
+        let (program, mut args, mut cwd, lang) = if remote {
             (root.clone(), Vec::new(), root.clone(), None)
         } else if let Some(plan) = &plan {
             plan.launch(&root)
         } else {
-            let has_launch_file = crate::app::tasks::launch_file_path(&root).is_some();
-            let cfg = match read_launch_config(&root, reading_file.as_deref()) {
-                Ok(cfg) => cfg,
+            // A file's own program, asked for from Run's menu: the launch
+            // file is left aside. A configuration of it picked there: that
+            // one, not the one chosen for the file being read.
+            let leaves = self.leaves_launch_file();
+            let has_launch_file = !leaves && crate::app::tasks::launch_file_path(&root).is_some();
+            let read = match leaves {
+                true => Err(String::new()),
+                false => crate::app::tasks::read_launch_config_at(
+                    &root,
+                    reading_file.as_deref(),
+                    self.debug.asking.as_ref().and_then(|a| a.launch),
+                ),
+            };
+            let cfg = match read {
+                Ok(cfg) => {
+                    self.asked_launch_file_ran();
+                    cfg
+                }
                 // A web page, or a script one loads: opened in a browser,
                 // the page served for the run.
                 Err(_) if !has_launch_file && let Some((page, served)) = self.page_to_debug() => {
@@ -2165,7 +2395,7 @@ impl App {
                         self.status = tr!("There is nothing to run in this folder.").into();
                         return Task::none();
                     }
-                    let lang = self.active_viewer().and_then(|v| v.lang_key);
+                    let lang = self.run_subject().and_then(|v| v.lang_key);
                     // A Lean file runs its `main` as Lean does: it told the
                     // reader to write a launch file no debugger could use.
                     if lang == Some("lean") {
@@ -2177,7 +2407,7 @@ impl App {
                     // module. Run told the reader to write a launch file
                     // naming a binary Cargo had not built.
                     let rust_file = match lang {
-                        Some("rust") => self.active_viewer().map(|v| v.abs.clone()),
+                        Some("rust") => self.run_subject().map(|v| v.abs),
                         None => Some(root.join("src").join("main.rs")).filter(|m| m.is_file()),
                         _ => None,
                     };
@@ -2186,12 +2416,28 @@ impl App {
                     );
                     if let Some(file) = rust_file {
                         match crate::app::runplan::cargo_plan_for(&file) {
-                            Ok(plan) => return self.start_session(no_debug, Some(plan)),
+                            Ok(plan) => {
+                                self.asked_found(&plan);
+                                return self.start_session(no_debug, Some(plan));
+                            }
                             Err(NoProgram::Library) => {
                                 self.status = library.into();
                                 return Task::none();
                             }
                             Err(NoProgram::Several(names)) => {
+                                // Which of them is the reader's to say:
+                                // asked, in Run's menu. It told them to
+                                // open the one they wanted first.
+                                let rows = self.run_choices_now();
+                                if rows.len() > 1 {
+                                    self.close_menus();
+                                    self.proj.run_chooser =
+                                        Some(crate::app::runchoice::RunChooser {
+                                            debug: !no_debug,
+                                            rows,
+                                        });
+                                    return Task::none();
+                                }
                                 self.status = tr!(
                                     "This package has several programs: {names}. Open the one you want and Run it, or name it as default-run in Cargo.toml.",
                                     names = crate::app::remote_state::and_list(&names)
@@ -2207,11 +2453,25 @@ impl App {
                         self.status = library.into();
                         return Task::none();
                     }
-                    self.status = tr!(
-                        "Create {path} with {example}",
-                        path = Path::new(".clew").join("launch.json").display(),
-                        example = crate::app::tasks::launch_example(&root, lang)
-                    );
+                    self.status = match crate::app::tasks::launch_example_for(&root, lang) {
+                        Some(example) => tr!(
+                            "Create {path} with {example}",
+                            path = Path::new(".clew").join("launch.json").display(),
+                            example = example
+                        ),
+                        // A file that is no program, in a project that
+                        // names none: a launch file for `main.py` was no
+                        // way on.
+                        None => tr!(
+                            "{file} has nothing to run.",
+                            file = self
+                                .run_subject()
+                                .and_then(|v| {
+                                    v.abs.file_name().map(|n| n.to_string_lossy().into_owned())
+                                })
+                                .unwrap_or_default()
+                        ),
+                    };
                     return Task::none();
                 }
                 Err(e) => {
@@ -2247,6 +2507,23 @@ impl App {
             file_notes = cfg.notes;
             (cfg.program, cfg.args, cfg.cwd, Some(lang))
         };
+        // What the reader gives this run ([`App::given_now`]): its
+        // arguments after the program's own, the folder it runs in, its
+        // variables over any other of their names. Laid on here, where the
+        // program is named here, so that the run shows them; a program
+        // built first (Cargo's, a compiler's) is given them once built.
+        let given = match remote {
+            true => crate::app::runchoice::Given::default(),
+            false => self.given_now(),
+        };
+        let (given_args, given_cwd, given_env) = (given.args(), given.cwd(&root), given.env());
+        args.extend(given_args.iter().cloned());
+        if let Some(dir) = &given_cwd {
+            cwd = dir.clone();
+        }
+        // A row picked from Run's menu is what was asked for, whatever
+        // file is being read.
+        let chosen = self.debug.asking.as_ref().is_some_and(|a| a.chosen);
         // What the run is called, as a path: its tab and the status line
         // name it by its last part. A plan's run is its test or Cargo
         // target, not the file the debugger is given.
@@ -2291,9 +2568,10 @@ impl App {
                 push_debug_output(session, "console".into(), format!("{note}\n"));
             }
         }
-        self.show_bottom = true;
+        self.show_runs_panel();
         self.debug.no_debug = no_debug;
         self.debug.plan = plan.clone();
+        self.debug.ran = self.asked_now();
         self.debug.trail_fns.clear();
         // An adapter's handles are its session's own: the last one's
         // early word about its handle 2 is not this one's.
@@ -2321,29 +2599,31 @@ impl App {
         // Only where Run picked the program for the file being read: a
         // program named in launch.json runs whatever is open, and the file
         // read may well run on its own.
-        let picked =
-            !self.connection.is_remote() && crate::app::tasks::launch_file_path(&root).is_none();
+        let picked = !self.connection.is_remote()
+            && (self.leaves_launch_file() || crate::app::tasks::launch_file_path(&root).is_none());
+        let named = |v: crate::app::runchoice::RunSubject| {
+            v.abs.file_name().map(|n| n.to_string_lossy().into_owned())
+        };
         let reading = match &plan {
+            _ if chosen => None,
             // A library's module, its package's program run for it.
             Some(RunPlan::Cargo { target, test: None }) => self
-                .active_viewer()
+                .run_subject()
                 .filter(|v| v.lang_key == Some("rust"))
                 .filter(|v| {
                     clew_core::cargorun::target_of(&v.abs).is_some_and(|t| {
                         t.manifest == target.manifest && !t.runs() && t.kind != target.kind
                     })
                 })
-                .and_then(|v| v.abs.file_name())
-                .map(|n| n.to_string_lossy().into_owned()),
+                .and_then(named),
             // A test is what was asked for.
             Some(_) => None,
             // The page read, run: itself, not one picked for it.
             None => self
-                .active_viewer()
+                .run_subject()
                 .filter(|v| picked && v.abs != program)
                 .filter(|v| page_run.is_none() || std::fs::canonicalize(&v.abs).ok() != page_run)
-                .and_then(|v| v.abs.file_name())
-                .map(|n| n.to_string_lossy().into_owned()),
+                .and_then(named),
         };
         self.debug.ran_for = reading.clone();
         self.status = match lang {
@@ -2417,10 +2697,19 @@ impl App {
         // No adapter comes to say a Lean run is running: what is said now
         // is its running state, taken down when the program ends — it
         // said "Running Main.lean with Lean…" long after Main.lean exited.
+        // Nor one to say a program run by itself is: a Rust program's
+        // plain Run, or any built for this computer once its debugger has
+        // crashed at a start (see the stream).
+        let bare_native = self.debug.native_debugger_crashed;
+        let bare = no_debug
+            && !remote
+            && matches!(lang, Some(dap::Lang::Native))
+            && (bare_native || matches!(plan, Some(RunPlan::Cargo { .. })));
         if matches!(
             plan,
             Some(RunPlan::Lean { .. } | RunPlan::Lake { .. } | RunPlan::Doctest { .. })
         ) || (no_debug && matches!(plan, Some(RunPlan::Remote { .. })))
+            || bare
         {
             self.say_debug_state(self.status.clone());
         }
@@ -2536,7 +2825,14 @@ impl App {
                     let report = matches!(task, clew_protocol::ProjectTask::JsTest { .. });
                     run_plain(&mut output, &stamp, run, &live, move |said, cancel| {
                         let mut said = |line: &str, stderr: bool| said(line, stderr && !report);
-                        clew_core::tasks::run(&root, &task, &choices, &mut said, cancel)
+                        let given = clew_core::tasks::Given {
+                            args: &given_args,
+                            cwd: given_cwd.as_deref(),
+                            env: &given_env,
+                        };
+                        clew_core::tasks::run_given(
+                            &root, &task, &choices, &given, &mut said, cancel,
+                        )
                     })
                     .await;
                     return;
@@ -2807,9 +3103,15 @@ impl App {
                     // A Lean file's `main`: run by Lean, no debugger.
                     let (lake, project, file) = (lake.clone(), project.clone(), file.clone());
                     run_plain(&mut output, &stamp, run, &live, move |said, cancel| {
-                        clew_core::lean_run_main(&lake, &project, &file, said, cancel).map_err(
-                            |e| tr!("Lean could not be started: {error}", error = e).to_string(),
-                        )
+                        let given = clew_core::tasks::Given {
+                            args: &given_args,
+                            cwd: given_cwd.as_deref(),
+                            env: &given_env,
+                        };
+                        clew_core::lean_run_main_given(&lake, &project, &file, &given, said, cancel)
+                            .map_err(|e| {
+                                tr!("Lean could not be started: {error}", error = e).to_string()
+                            })
                     })
                     .await;
                     return;
@@ -2833,8 +3135,19 @@ impl App {
                             .to_string());
                         };
                         use clew_core::cargorun::DoctestEnd;
-                        match clew_core::cargorun::run_doctest(
-                            &cargo, &target, &features, &file, line, said, cancel,
+                        let given = clew_core::tasks::Given {
+                            args: &given_args,
+                            cwd: None,
+                            env: &given_env,
+                        };
+                        match clew_core::cargorun::run_doctest_given(
+                            &cargo,
+                            &target,
+                            &features,
+                            (&file, line),
+                            &given,
+                            said,
+                            cancel,
                         ) {
                             Ok(DoctestEnd::Ran(end)) => Ok(end),
                             Ok(DoctestEnd::NotListed) => Err(tr!(
@@ -2865,6 +3178,9 @@ impl App {
                             // compiler, `dotnet build`), its words in the
                             // run's output as it builds, as Cargo's are.
                             let (root, file, lang) = (root.clone(), file.clone(), *lang);
+                            // Given what the reader gives it, each tool
+                            // its own way.
+                            let (built_args, built_cwd) = (given_args.clone(), given_cwd.clone());
                             let worked = build_with_words(
                                 &mut output,
                                 &stamp,
@@ -2873,8 +3189,15 @@ impl App {
                                 move |said, cancel| {
                                     let search =
                                         clew_core::linerpc::search_path().unwrap_or_default();
-                                    clew_core::langtests::debug_main(
-                                        &root, &file, lang, &search, said, cancel,
+                                    clew_core::langtests::debug_main_given(
+                                        &root,
+                                        &file,
+                                        lang,
+                                        &search,
+                                        &built_args,
+                                        built_cwd.as_deref(),
+                                        said,
+                                        cancel,
                                     )
                                 },
                             )
@@ -2938,7 +3261,10 @@ impl App {
                             .await
                             .unwrap_or_else(|e| Err(e.to_string()));
                             match worked {
-                                Ok(debug) => {
+                                Ok(mut debug) => {
+                                    // Given what the reader gives the
+                                    // test, where its command runs.
+                                    clew_core::langtests::test_given(&mut debug, &given_args);
                                     let ran = (
                                         debug.program.clone(),
                                         debug.args.clone(),
@@ -2973,12 +3299,77 @@ impl App {
                             )
                             .await;
                             match built {
-                                Some((program, args, cwd, env)) => (program, args, cwd, Some(env)),
+                                // Built: given what the reader gives it.
+                                Some((program, mut args, cwd, env)) => {
+                                    args.extend(given_args.iter().cloned());
+                                    let cwd = given_cwd.clone().unwrap_or(cwd);
+                                    (program, args, cwd, Some(env))
+                                }
                                 None => return,
                             }
                         }
                         _ => (program.clone(), args.clone(), cwd.clone(), None),
                     };
+                    // A program built for this computer, run and not
+                    // debugged: by itself, as a terminal runs it. lldb-dap
+                    // runs every program under the debugger, `noDebug` or
+                    // not, so a Run needed a debugger that works: with
+                    // Xcode 16.2's on a macOS whose programs it cannot
+                    // read, the debugger crashed and nothing ran. A Rust
+                    // program always (it writes its lines as they come,
+                    // terminal or not); another once the debugger is known
+                    // not to start — lldb gives a C program the terminal
+                    // it writes line by line to — or where there is no
+                    // debugger to hand it to: "lldb-dap not found" was
+                    // said of a program nobody asked to debug.
+                    let alone = match no_debug && matches!(lang, dap::Lang::Native) {
+                        false => None,
+                        true if cargo_env.is_some() || bare_native => Some(true),
+                        true => {
+                            let program = program.clone();
+                            tokio::task::spawn_blocking(move || {
+                                clew_core::debugadapter::runs_with_no_debugger(
+                                    &program.to_string_lossy(),
+                                )
+                            })
+                            .await
+                            .unwrap_or(false)
+                            .then_some(false)
+                        }
+                    };
+                    if let Some(known) = alone {
+                        // Not known when the run began: no adapter comes
+                        // to say this one is running.
+                        if !known {
+                            let _ = output
+                                .send(Message::Debug(DebugMsg::RunsAlone {
+                                    stamp: stamp.clone(),
+                                    run,
+                                }))
+                                .await;
+                        }
+                        let mut env = cargo_env.clone().unwrap_or_default();
+                        for (name, value) in &file_env {
+                            if !env.iter().any(|(n, _)| n == name) {
+                                env.push((name.clone(), value.clone()));
+                            }
+                        }
+                        // The reader's own, over any of their names.
+                        env.retain(|(n, _)| !given_env.iter().any(|(g, _)| g == n));
+                        env.extend(given_env.iter().cloned());
+                        run_bare(
+                            &mut output,
+                            &stamp,
+                            run,
+                            &live,
+                            PathBuf::from(&program),
+                            args.clone(),
+                            PathBuf::from(&cwd),
+                            env,
+                        )
+                        .await;
+                        return;
+                    }
                     // Resolve the adapter for this language (locates its
                     // binary + builds the launch arguments). On the blocking
                     // pool: it may run xcrun or probe a Python interpreter.
@@ -3032,6 +3423,52 @@ impl App {
                             return;
                         }
                         Err(e) => {
+                            // A plain Run needs no debugger: with none to be
+                            // had, the language's own tool runs the program
+                            // (`go run`, `ruby`), as a terminal would. "dlv
+                            // not found — run: go install …" was said of a
+                            // program nobody asked to debug.
+                            let alone = match no_debug {
+                                false => None,
+                                true => {
+                                    let (program, args, choices) =
+                                        (program.clone(), args.clone(), choices.clone());
+                                    tokio::task::spawn_blocking(move || {
+                                        clew_core::debugadapter::run_alone(
+                                            lang.slug(),
+                                            &program.to_string_lossy(),
+                                            &args,
+                                            &choices,
+                                        )
+                                    })
+                                    .await
+                                    .ok()
+                                    .flatten()
+                                }
+                            };
+                            if let Some((tool, words)) = alone {
+                                let _ = output
+                                    .send(Message::Debug(DebugMsg::RunsAlone {
+                                        stamp: stamp.clone(),
+                                        run,
+                                    }))
+                                    .await;
+                                let mut env = file_env.clone();
+                                env.retain(|(n, _)| !given_env.iter().any(|(g, _)| g == n));
+                                env.extend(given_env.iter().cloned());
+                                run_bare(
+                                    &mut output,
+                                    &stamp,
+                                    run,
+                                    &live,
+                                    tool,
+                                    words,
+                                    PathBuf::from(&cwd),
+                                    env,
+                                )
+                                .await;
+                                return;
+                            }
                             let _ = output
                                 .send(Message::Debug(DebugMsg::Failed {
                                     stamp: stamp.clone(),
@@ -3216,6 +3653,13 @@ impl App {
                 if let Some(extras) = &from_file {
                     crate::app::tasks::with_launch_file(&mut launch, extras);
                 }
+                // The reader's own variables first: nothing set below is
+                // set over a name already there.
+                with_given_env(
+                    &mut launch,
+                    &given_env,
+                    matches!(lang, Some(dap::Lang::Native)),
+                );
                 if !file_env.is_empty() {
                     // lldb-dap takes a program's variables as `K=V` strings;
                     // js-debug, delve, debugpy and the rest as an object —
@@ -3226,6 +3670,17 @@ impl App {
                         body.entry("env").or_insert_with(|| serde_json::json!({}));
                     }
                     clew_core::cargorun::with_cargo_env(&mut launch, &file_env);
+                }
+                // The program's colours, as in a terminal — its launch
+                // file's variables, set above, keep their values.
+                let colours = clew_core::spawn::colour_env();
+                if !colours.is_empty() {
+                    if !matches!(lang, Some(dap::Lang::Native))
+                        && let Some(body) = launch.as_object_mut()
+                    {
+                        body.entry("env").or_insert_with(|| serde_json::json!({}));
+                    }
+                    clew_core::cargorun::with_cargo_env(&mut launch, &colours);
                 }
                 if no_debug {
                     without_debugger(&mut launch);
@@ -3277,7 +3732,7 @@ impl App {
                                     .send(Message::Debug(DebugMsg::Failed {
                                         stamp: stamp.clone(),
                                         run,
-                                        error: format!("launch: {error}"),
+                                        error: format!("{LAUNCH_FAILED}{error}"),
                                     }))
                                     .await;
                             }
@@ -3354,7 +3809,7 @@ impl App {
             Some(crate::app::runplan::RunPlan::Remote { tests: Some(_), .. })
         );
         self.debug.session = None;
-        let task = self.start_session(true, plan);
+        let task = self.restart_session(true);
         self.status = match tests {
             true => tr!(
                 "These tests run without the debugger: {status}",
@@ -3394,6 +3849,12 @@ impl App {
             tr!(
                 "Running tests needs {runner}. Waiting for your approval.",
                 runner = install.name()
+            )
+        } else if self.debug.no_debug {
+            // A Run was asked for, not a debug.
+            tr!(
+                "Running this needs {adapter}. Waiting for your approval.",
+                adapter = install.name()
             )
         } else {
             tr!(
@@ -3511,7 +3972,7 @@ impl App {
             Ok(()) if self.owns(&stamp) => match self.debug.retry_test.take() {
                 // Debug Test asked for before the dependencies were in.
                 Some((line, no_debug)) => self.run_test_at(Some(line), no_debug),
-                None => self.start_session(self.debug.no_debug, self.debug.plan.clone()),
+                None => self.restart_session(self.debug.no_debug),
             },
             Ok(()) => {
                 self.debug.retry_test = None;
@@ -3572,7 +4033,7 @@ impl App {
         {
             return Task::none();
         }
-        self.start_session(self.debug.no_debug, self.debug.plan.clone())
+        self.restart_session(self.debug.no_debug)
     }
 
     /// Tear down the work this window owns, just before the shell drops its
@@ -3933,7 +4394,26 @@ impl App {
     /// the status line still says it: the run has ended.
     fn unsay_debug_state(&mut self) {
         if let Some(said) = self.debug.said.take() {
-            self.settle_status(&[&said]);
+            // What Debug said of a run it made without the debugger stays,
+            // as what happened: "This program runs without the debugger:
+            // Running run.sh…" went on being said of a script long ended —
+            // and taken down with the run, a short one's reason was never
+            // read.
+            let program = tr!(
+                "This program runs without the debugger: {status}",
+                status = said
+            );
+            let tests = tr!(
+                "These tests run without the debugger: {status}",
+                status = said
+            );
+            if self.status == program {
+                self.status = tr!("This program ran without the debugger.").into();
+            } else if self.status == tests {
+                self.status = tr!("These tests ran without the debugger.").into();
+            } else {
+                self.settle_status(&[&said]);
+            }
         }
     }
 
@@ -4307,6 +4787,13 @@ impl App {
             dap::DapEvent::Output(o) if o.category == "telemetry" => Task::none(),
             dap::DapEvent::Output(o) if is_formatter_noise(&o.text) => Task::none(),
             dap::DapEvent::Output(o) if is_debugger_chatter(&o.category, &o.text) => Task::none(),
+            // An lldb-dap that knows no quiet command says each of Clew's
+            // own setup commands as it runs it.
+            dap::DapEvent::Output(o)
+                if o.category == "console" && clew_core::debugadapter::is_setup_echo(&o.text) =>
+            {
+                Task::none()
+            }
             // Delve's word of the program's end, its only one: the run
             // ends with that code, not "finished", the line not the
             // program's.
@@ -4477,7 +4964,7 @@ impl App {
                                                 stamp: stamp.clone(),
                                                 run,
                                                 child,
-                                                error: format!("launch: {error}"),
+                                                error: format!("{LAUNCH_FAILED}{error}"),
                                             }))
                                             .await;
                                     }
@@ -4566,10 +5053,55 @@ impl App {
     /// running"), and the reason left to a status line too short to hold
     /// it ("Failed to launch tests of /home/…/cart: Go version go1.24 is
     /// too old…" ended at the path).
+    ///
+    /// A debugger that crashed says so in forty lines of its own stack
+    /// ("PLEASE submit a bug report to…"), which stood in the run's output
+    /// as the program's, over "launch: debug adapter stopped": cut, and
+    /// said in a line — which debugger, and what to do. A plain Run needs
+    /// none: its program had not started, and is run by itself instead,
+    /// then and from then on.
     pub(crate) fn on_debug_failed(&mut self, run: u64, error: String) -> Task<Message> {
         if run != self.debug_run {
             return Task::none();
         }
+        let crashed = self.debug.session.as_mut().and_then(|session| {
+            let debugger = cut_debugger_crash(&mut session.output)?;
+            // What is left is before the crash: the build's words, and the
+            // program's, had it started.
+            let started = session
+                .output
+                .iter()
+                .any(|(category, _)| matches!(category.as_str(), "stdout" | "stderr"));
+            Some((debugger, started))
+        });
+        let mut said = None;
+        if let Some((debugger, started)) = crashed {
+            let first = !std::mem::replace(&mut self.debug.native_debugger_crashed, true);
+            if first
+                && !started
+                && self.debug.no_debug
+                && !self.connection.is_remote()
+                && error.starts_with(LAUNCH_FAILED)
+            {
+                // Ended, so that the run started now takes its tab.
+                if let Some(session) = self.debug.session.as_mut() {
+                    session.status = DebugStatus::Terminated;
+                }
+                return self.restart_session(true);
+            }
+            said = Some(debugger_crashed_said(&debugger));
+        }
+        let (error, status) = match said {
+            Some((crashed, then)) => (format!("{crashed} {then}"), crashed),
+            None => {
+                // A Run that could not start is no failed debug.
+                let status = match self.debug.no_debug {
+                    true => tr!("Run failed: {error}", error = error),
+                    false => tr!("Debug failed: {error}", error = error),
+                };
+                (error, status)
+            }
+        };
         let kept = self.debug.session.as_ref().map(|s| {
             (
                 s.program.clone(),
@@ -4601,7 +5133,7 @@ impl App {
             self.debug.not_run.insert(self.debug.tab);
         }
         self.unsay_debug_state();
-        self.status = tr!("Debug failed: {error}", error = error);
+        self.status = status;
         teardown
     }
 
@@ -4848,7 +5380,7 @@ impl App {
             );
             saved = self.save_history();
         }
-        self.show_bottom = true;
+        self.show_runs_panel();
         match target {
             Some((path, line)) => Task::batch([
                 saved,
@@ -5446,8 +5978,28 @@ impl App {
     /// [`Self::update_debug`], for the run on screen.
     pub(crate) fn update_debug_here(&mut self, message: DebugMsg) -> Task<Message> {
         match message {
-            DebugMsg::Start => self.start_debug(),
-            DebugMsg::Run => self.start_run(),
+            DebugMsg::Start => self.run_default(false),
+            DebugMsg::Run => self.run_default(true),
+            DebugMsg::Choose { debug } => self.on_run_choose(debug),
+            DebugMsg::ChooserClose => {
+                self.proj.run_chooser = None;
+                Task::none()
+            }
+            DebugMsg::RunChoice {
+                target,
+                config,
+                no_debug,
+            } => self.run_choice(target, config, no_debug),
+            DebugMsg::Configure { target, config } => self.on_run_configure(target, config),
+            DebugMsg::ConfigureRan => self.on_run_configure_ran(),
+            DebugMsg::ConfigNew => self.on_run_config_new(),
+            DebugMsg::ConfigField(field, value) => {
+                self.on_run_config_field(field, value);
+                Task::none()
+            }
+            DebugMsg::ConfigSave => self.on_run_config_save(),
+            DebugMsg::ConfigCancel => self.on_run_config_cancel(),
+            DebugMsg::ConfigRemove => self.on_run_config_remove(),
             // Picked from the code menu, or a ▶'s: the menu goes as the run
             // starts. It stayed up over the run it had started.
             DebugMsg::RunTest { line, no_debug } => {
@@ -5456,7 +6008,18 @@ impl App {
             }
             DebugMsg::RunMain { line, no_debug } => {
                 self.proj.context_menu = None;
-                self.run_main_at(line, no_debug)
+                // The file's own program: given what the reader set for
+                // its row of Run's menu, as that row is.
+                self.debug.asking = self
+                    .own_target()
+                    .map(|target| crate::app::runchoice::Asked {
+                        given: self.given_for(&target, None),
+                        target: Some(target),
+                        ..Default::default()
+                    });
+                let task = self.run_main_at(line, no_debug);
+                self.debug.asking = None;
+                task
             }
             DebugMsg::RunLake(task) => self.start_lake_task(task),
             DebugMsg::RunScript { dir, script } => {
@@ -5638,6 +6201,16 @@ impl App {
                 self.on_debug_needs_install(run, install)
             }
             DebugMsg::NoDebuggerThere { run, .. } => self.on_no_debugger_there(run),
+            DebugMsg::RunsAlone { run, .. } => {
+                // What the status line says of it is the run's state from
+                // here, taken down when the program ends: left as the
+                // words a start says, "Running tool…" stood there long
+                // after tool had exited.
+                if run == self.debug_run && self.debug.session.is_some() {
+                    self.say_debug_state(self.running_said());
+                }
+                Task::none()
+            }
             DebugMsg::AdapterInstalled {
                 stamp,
                 install,
@@ -5907,6 +6480,41 @@ fn is_program_start_file(rel: &str) -> bool {
 #[cfg(test)]
 mod tests {
 
+    /// What the reader gives a run is set in the adapter's `launch` over
+    /// any variable of its name already there: `NAME=value` strings for
+    /// lldb-dap, an object for every other adapter. With nothing given the
+    /// body is left as it was, no empty `env` added.
+    #[test]
+    fn a_given_variable_is_set_over_the_launch_bodys_own() {
+        use super::with_given_env;
+        let given = [
+            ("PORT".to_string(), "9".to_string()),
+            ("MODE".to_string(), "a=b".to_string()),
+        ];
+        let mut native = serde_json::json!({"program": "x", "env": ["PORT=1", "KEEP=1"]});
+        with_given_env(&mut native, &given, true);
+        assert_eq!(
+            native["env"],
+            serde_json::json!(["KEEP=1", "PORT=9", "MODE=a=b"])
+        );
+        let mut table = serde_json::json!({"program": "x", "env": {"PORT": "1", "KEEP": "1"}});
+        with_given_env(&mut table, &given, false);
+        assert_eq!(
+            table["env"],
+            serde_json::json!({"PORT": "9", "KEEP": "1", "MODE": "a=b"})
+        );
+        // A body with none of its own: made in the shape its adapter reads.
+        let mut bare = serde_json::json!({"program": "x"});
+        with_given_env(&mut bare, &given, true);
+        assert_eq!(bare["env"], serde_json::json!(["PORT=9", "MODE=a=b"]));
+        let mut bare = serde_json::json!({"program": "x"});
+        with_given_env(&mut bare, &given, false);
+        assert_eq!(bare["env"], serde_json::json!({"PORT": "9", "MODE": "a=b"}));
+        let mut none = serde_json::json!({"program": "x"});
+        with_given_env(&mut none, &[], false);
+        assert_eq!(none, serde_json::json!({"program": "x"}));
+    }
+
     /// lldb's Globals without the C++ library's own: its reserved names,
     /// and what lldb cannot read.
     #[test]
@@ -5938,6 +6546,53 @@ mod tests {
         assert!(shows_variable("Globals", &var("counter", "3"), None));
         assert!(shows_variable("Globals", &var("app::_count", "3"), None));
         assert!(shows_variable("Locals", &var("__x", "1"), None));
+    }
+
+    /// Ruby's own globals (rdbg lists forty at every stop) are not shown;
+    /// a program's own are.
+    #[test]
+    fn rubys_own_globals_are_not_shown() {
+        let var = |name: &str| crate::dap::proto::Variable {
+            name: name.into(),
+            value: "nil".into(),
+            type_name: None,
+            variables_reference: 0,
+        };
+        for name in [
+            "$!",
+            "$\"",
+            "$$",
+            "$&",
+            "$-0",
+            "$-w",
+            "$0",
+            "$:",
+            "$~",
+            "$_",
+            "$1",
+            "$DEBUG",
+            "$FILENAME",
+            "$LOADED_FEATURES",
+            "$LOAD_PATH",
+            "$PROGRAM_NAME",
+            "$VERBOSE",
+            "$stderr",
+            "$stdin",
+            "$stdout",
+        ] {
+            assert!(
+                !shows_variable("Global variables", &var(name), None),
+                "{name}"
+            );
+        }
+        for name in ["$shop", "$_cache", "$Total"] {
+            assert!(
+                shows_variable("Global variables", &var(name), None),
+                "{name}"
+            );
+        }
+        // A local of that name is the method's own.
+        assert!(shows_variable("Local variables", &var("$stdout"), None));
     }
 
     /// At a Zig frame, Globals are the program's own: those in its files'
@@ -6223,6 +6878,10 @@ mod tests {
         ));
         assert!(!is_debugger_chatter("stderr", "DEBUGGER: on\nboom\n"));
         assert!(!is_debugger_chatter("stdout", "DEBUGGER: Connected.\n"));
+        assert!(is_debugger_chatter(
+            "stdout",
+            "\x1b[0m[\x1b[31merror\x1b[0m] \x1b[31mPicked up JAVA_TOOL_OPTIONS: -Xmx1g\x1b[0m\n"
+        ));
         assert_eq!(
             program_said(&[
                 ("console".into(), "PASS\n".into()),
@@ -6230,6 +6889,70 @@ mod tests {
             ]),
             "ok\n"
         );
+        // Its words, without the colours a runner wrote them in: a
+        // verdict is looked for in them.
+        assert_eq!(
+            program_said(&[(
+                "stdout".into(),
+                "\x1b[32m2 examples, 0 failures\x1b[0m\n".into()
+            )]),
+            "2 examples, 0 failures\n"
+        );
+    }
+
+    /// A line a program wrote in pieces is one line of its output: the
+    /// pieces of one stream join until the line ends. Another stream's
+    /// piece, a line after one that ended, and a debugger's report of its
+    /// own crash each start their own.
+    #[test]
+    fn a_line_written_in_pieces_is_one_line() {
+        let mut session = blank_session();
+        for (category, text) in [
+            ("stderr", "    return sum(cents) / 0\n"),
+            ("stderr", "           ~~~~~~~~~~~"),
+            ("stderr", "^~~\n"),
+            ("stderr", "ZeroDivisionError: division by zero\n"),
+            ("stdout", "Name: "),
+            ("stdin", "Ada\n"),
+            ("stdout", "test_shop.py "),
+            ("stdout", "F"),
+            ("stdout", "   [100%]\n"),
+            ("stderr", "half a line"),
+            (
+                "stderr",
+                "PLEASE submit a bug report to https://example.org\n",
+            ),
+        ] {
+            push_debug_output(&mut session, category.into(), text.into());
+        }
+        let said: Vec<(&str, &str)> = session
+            .output
+            .iter()
+            .map(|(category, text)| (category.as_str(), text.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("stderr", "    return sum(cents) / 0\n"),
+                ("stderr", "           ~~~~~~~~~~~^~~\n"),
+                ("stderr", "ZeroDivisionError: division by zero\n"),
+                ("stdout", "Name: "),
+                ("stdin", "Ada\n"),
+                ("stdout", "test_shop.py F   [100%]\n"),
+                ("stderr", "half a line"),
+                (
+                    "stderr",
+                    "PLEASE submit a bug report to https://example.org\n"
+                ),
+            ]
+        );
+        // A program that never ends its line is not one chunk without end.
+        let mut endless = blank_session();
+        let piece = "x".repeat(OUTPUT_LINE_MAX_BYTES / 2 + 1);
+        for _ in 0..3 {
+            push_debug_output(&mut endless, "stdout".into(), piece.clone());
+        }
+        assert_eq!(endless.output.len(), 3);
     }
 
     #[test]

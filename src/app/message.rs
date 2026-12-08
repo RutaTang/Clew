@@ -80,9 +80,6 @@ pub enum Message {
     Docs(DocsMsg),
     /// The Glossary page. Handled in `app::glossary` (`App::update_glossary`).
     Glossary(GlossaryMsg),
-    /// Exporting the reading notes as Markdown. Handled in `app::export`
-    /// (`App::update_export`).
-    Export(ExportMsg),
     /// The settings modal and the appearance. Handled in `app::settings`
     /// (`App::update_settings`).
     Settings(SettingsMsg),
@@ -110,6 +107,12 @@ pub enum Message {
     /// The weak spots page. Handled in `app::weakspots`
     /// (`App::update_weak`).
     Weak(WeakMsg),
+    /// The architecture page. Handled in `app::archpage`
+    /// (`App::update_arch`).
+    Arch(ArchMsg),
+    /// The bottom panel's terminals. Handled in `app::terminal`
+    /// (`App::update_terminal`).
+    Terminal(TerminalMsg),
     /// Plugins: running their commands, the pages they show, installing
     /// them, their tools in agent turns. Handled in `app::plugins`
     /// (`App::update_plugins`).
@@ -286,11 +289,19 @@ pub enum ProjectMsg {
     /// Show the setup sheet over the open project: what to set up, or
     /// Explain All asking first.
     SetupShow(crate::app::setup::SetupMode),
-    /// The look at the project the sheet is for is in.
+    /// The look at the project the sheet is for is in: the look begun for
+    /// the sheet asked for last (`seq`) — one begun for a sheet since put
+    /// away is not this sheet's, and filled it, and put it on screen, with
+    /// what was counted before.
     SetupCounted {
+        seq: u64,
         root: PathBuf,
         census: crate::app::setup::Census,
     },
+    /// A sheet has waited for its look as long as it does
+    /// ([`crate::app::setup::SHEET_HOLD`]): on screen without it, if it is
+    /// still the one asked for last (its number).
+    SetupReveal(u64),
     /// The sheet's language-servers tick.
     SetupServers(bool),
     /// The sheet's explain tick.
@@ -362,6 +373,9 @@ pub enum ProjectMsg {
         report: fs_scan::ScanReport,
     },
     ToggleDir(String),
+    /// A folder picked from what the Files view's search found: shown in
+    /// the tree (`App::on_folder_found`).
+    FolderFound(String),
     /// A tree row was right-clicked: the file or folder (`dir`) it is.
     TreeMenuFor {
         rel: String,
@@ -514,6 +528,9 @@ pub enum EditorMsg {
     },
     PaneFocused(usize),
     ToggleSplit,
+    /// Close this pane of a split (its ×): the other is kept, whichever
+    /// was being read.
+    ClosePane(usize),
     SelectStart {
         pane: usize,
         line: usize,
@@ -810,36 +827,56 @@ pub enum NavMsg {
     },
 }
 
-/// The reading session: bookmarks, notes, the trail, the reading target.
+/// The reading session: notes, what is ticked as understood, the trail,
+/// the reading target.
 #[derive(Debug, Clone)]
 pub enum ReadingMsg {
-    BookmarkToggled,
-    /// Remove the bookmark at (rel, 1-based line) — its identity; the list
-    /// is kept sorted, so another window's insertion shifts every index.
-    BookmarkRemoved {
+    /// The note at the caret's line, opened to be written or changed: its
+    /// symbol's where one starts there, else the line's own.
+    NoteAtCaret,
+    /// The same from the code's context menu, for the line it was opened on.
+    NoteFromMenu,
+    /// From the code's context menu: the function, class or type its line
+    /// is in ticked as understood, or its tick taken off.
+    UnderstoodFromMenu,
+    /// Remove the note on (rel, 1-based line) — its identity; the list is
+    /// kept sorted, so another window's insertion shifts every index.
+    LineNoteRemove {
         rel: String,
         line: usize,
     },
-    /// Open the note editor for the bookmark at (rel, 1-based line).
-    BookmarkNoteEdit(String, usize),
-    /// From the code's context menu, on the line it was opened on: the
-    /// bookmark put on or taken off, or (`note`) a note written for it —
-    /// the bookmark put on as the note is saved.
-    BookmarkFromMenu {
-        note: bool,
-    },
-    /// The bookmark-note draft text changed.
-    BookmarkNoteInput(String),
-    /// Save the bookmark note draft.
-    BookmarkNoteSave,
-    /// Cancel editing the bookmark note.
-    BookmarkNoteCancel,
-    /// Toggle the "understood" flag on a symbol (from the outline / notes list).
+    /// Open the editor for the note on (rel, 1-based line).
+    LineNoteEdit(String, usize),
+    /// The draft of a line's note changed.
+    LineNoteInput(String),
+    /// Save the draft of a line's note: the note written, or, emptied,
+    /// taken away.
+    LineNoteSave,
+    /// Cancel editing a line's note.
+    LineNoteCancel,
+    /// What is typed in the Notes view's search.
+    NotesSearch(String),
+    /// The Notes view's switch: the open file's notes, or the project's.
+    NotesLevel(ReadLevel),
+    /// What is typed in the Reading trail's search.
+    TrailSearch(String),
+    /// What is typed in the Progress view's search.
+    ProgressSearch(String),
+    /// The Progress view's switch: the open file's outline, or every
+    /// file's.
+    ProgressLevel(ReadLevel),
+    /// The Progress view's filter: all its symbols, those to tick, or those
+    /// ticked.
+    ProgressFilter(ReadFilter),
+    /// The Progress view's list of the project, scrolled this far down.
+    ProgressScrolled(f32),
+    /// Toggle the "understood" flag on a symbol (from the Progress view's
+    /// outline).
     NoteToggleUnderstood {
         rel: String,
         symbol: String,
     },
-    /// Open the reading-note editor for a symbol (from the outline / notes list).
+    /// Open the note editor for a symbol (from the Notes list).
     NoteEditStart {
         rel: String,
         symbol: String,
@@ -850,7 +887,8 @@ pub enum ReadingMsg {
     NoteEditSave,
     /// Cancel editing the reading note.
     NoteEditCancel,
-    /// Remove a reading note entirely (from the notes list).
+    /// Remove a symbol's note (from the Notes list, or its editor): its
+    /// words only — a symbol ticked as understood stays ticked.
     NoteRemove {
         rel: String,
         symbol: String,
@@ -880,6 +918,8 @@ pub enum ReadingMsg {
     },
     /// Clear the whole navigation history tree.
     HistoryClear,
+    /// The trail just cleared, put back — over an empty trail only.
+    HistoryRestore,
     /// A write of the reading trail of the project at `root` finished (see
     /// `App::save_history`). Not stamped: the writer is the window's, and
     /// its next write must start whichever project is open now.
@@ -894,19 +934,18 @@ pub enum ReadingMsg {
 /// The History view: the project's commits.
 #[derive(Debug, Clone)]
 pub enum HistoryMsg {
-    /// Show the History view: of `path` (a file or folder), or of the whole
-    /// project.
+    /// Show the History view: of the file `path` — the file, in its
+    /// search — or of the whole project.
     Show { path: Option<String> },
-    /// The filter as typed: words of the message, `@author`, a commit id.
+    /// The search as typed: words of a message or an author's name,
+    /// `@author`, a commit id, a file or a folder.
     Query(String),
-    /// The filter as it stood a moment after it was typed (`n`, its
+    /// The search as it stood a moment after it was typed (`n`, its
     /// number): read then, if no key came since — a read per key walked the
     /// whole history once for each.
     QuerySettled(u64),
     /// Every branch's commits, or only HEAD's.
     AllBranches(bool),
-    /// The whole project's commits, not only one path's.
-    WholeProject,
     /// The next page.
     More,
     /// The list scrolled: near its end, the next page comes.
@@ -934,9 +973,10 @@ pub enum HistoryMsg {
     OpenChanged(String),
     /// Copy commit `sha`'s whole id.
     CopyId(String),
-    /// Read the history again from its top.
-    Refresh,
-    /// The project's newest commit read (`App::sync_repo_tip`).
+    /// The view on screen, a moment on: whether its repository moved is
+    /// asked again.
+    Watch,
+    /// What the repository's names point at, read (`App::sync_repo_tip`).
     TipRead {
         stamp: Stamp,
         result: Result<Option<String>, String>,
@@ -951,12 +991,21 @@ pub enum CallsMsg {
     /// Open the call hierarchy from the right-click context menu.
     FromMenu,
     /// Open the call hierarchy of the function the margin's Calls is about
-    /// (its "Open the call hierarchy").
+    /// (its "Open the Call Hierarchy").
     OfFunction,
-    /// Trace the call tree's function again, the way it reads, where its
-    /// language server says it is: what its "code changed" note's Refresh
-    /// sends.
-    Refresh,
+    /// A row of the tree, or its head, pressed: the code it names, at
+    /// `line` (from 1). The tree stays as the reader lands there, where
+    /// their own move to another function is followed.
+    Open { abs: PathBuf, line: usize },
+    /// The caret went into another function a moment ago (`token` names
+    /// the wait) and has rested there: that function's tree is asked for.
+    /// One asked for at every function a held arrow key crossed.
+    Rested { stamp: Stamp, token: u64 },
+    /// Code the tree was traced from changed a moment ago (`token` names
+    /// the wait): it is traced again from its own function, the way it
+    /// reads, where its language server says it is now. A note said "Code
+    /// changed since this was traced", with a Refresh to press.
+    Settled { stamp: Stamp, token: u64 },
     /// `prepareCallHierarchy` resolved the anchor item(s). `token` was minted
     /// at request time; only the awaited request may install a tree.
     Prepared {
@@ -965,10 +1014,17 @@ pub enum CallsMsg {
         direction: callgraph::Direction,
         lang: &'static str,
         items: Vec<lsp::client::CallItem>,
-        /// A tree traced again ([`CallsMsg::Refresh`]): whether the one it
-        /// replaces was expanded in full. `None` for a new one.
-        again: Option<bool>,
+        /// The tree shown, traced again after its code changed
+        /// ([`CallsMsg::Settled`]): its open rows open again.
+        again: bool,
+        /// Asked for the function the caret went into, not by the reader:
+        /// said in the view alone, and with nothing found the view is
+        /// empty, not left on the function before.
+        followed: bool,
     },
+    /// The request `token` got no answer (the server gone, an error, none
+    /// in time): a tree traced again stays as it was.
+    NotTraced { stamp: Stamp, token: u64 },
     /// Expand (fetch children of, or toggle) node `id` of the call tree
     /// identified by `token` — ignored when the tree was replaced since the
     /// view built this message (a direction flip, a new hierarchy), so a click
@@ -1003,8 +1059,12 @@ pub enum ImportNote {
 #[derive(Debug, Clone)]
 pub enum GraphMsg {
     /// A node of the map was clicked: what it is, and how to open it — or
-    /// a click off them put the one picked down.
+    /// a click off them put the one picked down. The map stays where it
+    /// is: the node is under the pointer.
     Picked(Option<crate::app::model::GraphPick>),
+    /// A node picked from a row of the picked node's panel: it is picked,
+    /// and the camera goes to it — it may be off the screen.
+    GoTo(crate::app::model::GraphPick),
     /// Put the map's camera back where it starts: zoom, pan and turn.
     FitView,
     /// What the map's search field says now: the camera goes to the best
@@ -1048,6 +1108,9 @@ pub enum GraphMsg {
     ImportExpand { token: u64, id: usize },
     /// Flip the import tree between Imports and Importers.
     ImportDirection,
+    /// A row of the import tree was pressed: show `abs`, at `line` (from 1)
+    /// when the row names one. The tree stays.
+    ImportOpen { abs: PathBuf, line: Option<usize> },
     /// Show, or put away, what a note under the Imports tab's header is
     /// about: the cycles themselves, the files left out.
     ToggleImportNote(ImportNote),
@@ -1174,15 +1237,19 @@ pub enum ExplainMsg {
     Show(explain::Node),
     /// The file's Explain: its explanation shown — written first, it alone,
     /// when it has none. It only showed one, and for a file not yet
-    /// explained said "Not explained yet." and did nothing.
+    /// explained said "Not explained." and did nothing.
     Explain(explain::Node),
     /// Re-explain the node in the open explanation modal: it, and what quotes
     /// its summary (`explain::Reuse::Node`).
     ReexplainNode,
+    /// The margin's note back on what the caret is in: the × of a folder's
+    /// card, or another file's.
+    Caret,
     /// Show (or generate on demand) a function's block-by-block walkthrough.
     Blocks(explain::Node),
-    /// The function explained now, block by block — or, so shown, its
-    /// summary again (the View menu's "Explanation in blocks").
+    /// The function the caret is in, explained block by block in the
+    /// margin — or, so shown, its summary again (the View menu's
+    /// "Explanation in Blocks").
     ToggleBlocks,
     /// The block walkthrough for `node` finished (or failed).
     BlocksExplained {
@@ -1221,6 +1288,13 @@ pub enum ContentMsg {
     },
     /// A markdown link in an explanation was clicked.
     OpenLink(String),
+    /// Copy these words: a code block's, in a document.
+    Copy(String),
+    /// A document's picture on the web came, or did not.
+    WebPicture {
+        url: String,
+        picture: crate::app::webpics::WebPicture,
+    },
 }
 
 /// The overview and stats homes.
@@ -1231,39 +1305,20 @@ pub enum OverviewMsg {
     /// Generate (or regenerate) the architecture overview: all of it, in
     /// the language it was last written in.
     Generate,
-    /// Open or close the menu of what to regenerate.
+    /// Open or close the regenerate menu.
     RegenMenu(bool),
-    /// Tick or untick one of the parts the menu regenerates.
-    RegenPart(crate::app::state::RegenPart, bool),
     /// Choose the language the menu writes in, by its English name.
     RegenLanguage(String),
-    /// Regenerate what the menu has ticked, in the language it has chosen.
+    /// Regenerate the overview, in the language the menu has chosen.
     Regenerate,
     /// Show the code-statistics "home" in the main area (computes if stale).
     ShowStats,
-    /// Recompute the code statistics regardless of freshness (the Refresh button).
-    RefreshStats,
+    /// List the languages folded into the statistics' "N more" row one by
+    /// one, or fold them again.
+    ToggleAllLanguages,
     /// Put the overview or the statistics away: the code they covered is
     /// shown again.
     Close,
-    /// Zoom the architecture diagram to `zoom`, keeping the point `about`
-    /// on its frame where it is (`None`: its middle).
-    ArchZoom {
-        zoom: f32,
-        about: Option<iced::Point>,
-    },
-    /// Zoom the architecture diagram by `factor` (the wheel, with Ctrl or
-    /// ⌘ held), about the point `about` on its frame.
-    ArchZoomBy {
-        factor: f32,
-        about: Option<iced::Point>,
-    },
-    /// Walk one of the overview's walkthroughs, by its scope: opened at its
-    /// first stop in the Walkthroughs tab.
-    StartWalk(String),
-    /// Open a stop of one of the overview's walkthroughs where it is, by
-    /// the walkthrough's scope and the stop's index.
-    OpenStop { scope: String, stop: usize },
     /// A stats computation finished for the project its stamp names — or
     /// failed, which is not an empty report (see `on_stats_done`).
     StatsDone {
@@ -1335,6 +1390,9 @@ pub enum WalkMsg {
     Goto { scope: String, step: usize },
     /// Move by a relative offset (Next / Prev).
     Step(i32),
+    /// Clear what was walked of the tour with this scope
+    /// (`Walkthrough::walked`): it starts from its first stop again.
+    ClearRecord(String),
     /// The top input (search query / scope prompt) changed.
     InputChanged(String),
     /// Drag the divider between the WALK steps list and the narration.
@@ -1419,7 +1477,7 @@ pub enum AskMsg {
     /// place — the failed turn goes, rather than a second copy of the
     /// question and its failure under it.
     AskAgain(usize),
-    /// The model's questions for "Try asking" came, for where the reader
+    /// The model's questions for "Try Asking" came, for where the reader
     /// was (`app::suggest`).
     SuggestionsCame {
         stamp: Stamp,
@@ -1615,6 +1673,8 @@ pub enum IntegrationsMsg {
     McpAdd,
     /// The MCP registry search's words.
     RegistryQuery(String),
+    /// Esc in the registry search: its words cleared, if it had any.
+    RegistryEscaped,
     /// Search the MCP registry for them.
     RegistrySearch,
     /// What search `seq` found.
@@ -1664,6 +1724,7 @@ impl IntegrationsMsg {
             | IntegrationsMsg::McpExtra(..)
             | IntegrationsMsg::McpAdd
             | IntegrationsMsg::RegistryQuery(..)
+            | IntegrationsMsg::RegistryEscaped
             | IntegrationsMsg::RegistrySearch
             | IntegrationsMsg::RegistryFound { .. }
             | IntegrationsMsg::RegistryUse(..)
@@ -1850,8 +1911,13 @@ pub enum TimeTravelMsg {
     SelectDrag { line: usize, col: usize },
     /// Switch a session between whole-file and the current function's scope.
     ToggleScope,
-    /// Generate the LLM "what & why" summary of the current commit's diff.
+    /// The scrubber's What & Why: the summary of what the commit on screen
+    /// changed and why, read under the code — asked of the model where the
+    /// commit has none (or one that failed), and, shown, put away.
     Why,
+    /// Put away what is read under the code (its ×). What was written is
+    /// kept.
+    HideReading,
     /// Ask again for the summary of commit `sha` in session `session`, the
     /// one whose summary failed: the status bar's Try again. It asked about
     /// the commit on screen — another, scrubbed to meanwhile, paid for
@@ -1889,6 +1955,38 @@ pub enum DebugMsg {
     /// Run the program the same way, without the debugger: the adapter is
     /// told `noDebug`, and no breakpoint is set in it.
     Run,
+    /// The strip's Run (or, `debug`, its Debug) pressed: with more than
+    /// one thing to run, the menu to pick from; else it runs, as
+    /// [`Self::Run`] and [`Self::Start`] do.
+    Choose { debug: bool },
+    /// Put Run's menu away.
+    ChooserClose,
+    /// Run a row of the menu: its target, the configuration beside it or
+    /// its own (`config` none), with the debugger or without.
+    RunChoice {
+        target: crate::app::runchoice::RunTarget,
+        config: Option<u64>,
+        no_debug: bool,
+    },
+    /// A row's gear: the sheet setting what it is given — or, for a launch
+    /// file's configuration or a package's script, the file it is set in.
+    Configure {
+        target: crate::app::runchoice::RunTarget,
+        config: Option<u64>,
+    },
+    /// The run header's gear: the settings of the row the run on screen
+    /// was started from.
+    ConfigureRan,
+    /// The menu's +: a configuration to add beside the file being read's.
+    ConfigNew,
+    /// A field of the settings sheet typed in.
+    ConfigField(crate::app::runchoice::RunField, String),
+    /// Keep what the settings sheet holds, and close it.
+    ConfigSave,
+    /// Close the settings sheet, keeping nothing of it.
+    ConfigCancel,
+    /// Remove the configuration the settings sheet is open on, and close it.
+    ConfigRemove,
     /// Run (`no_debug`) or debug the one test at a 1-based line of the
     /// active file — the code menu's line — or, `None`, at the cursor: Run
     /// Test, Debug Test.
@@ -2095,6 +2193,9 @@ pub enum DebugMsg {
     /// or program (a C test with no CTest build, a Kotlin file `kotlinc`
     /// runs): it is run instead, without one, and said so.
     NoDebuggerThere { stamp: Stamp, run: u64 },
+    /// This computer has no debugger for the program a plain Run starts:
+    /// it is run by itself, and is running — no adapter comes to say so.
+    RunsAlone { stamp: Stamp, run: u64 },
     /// The debug adapter this run needs must be installed first: raises the
     /// consent modal (nothing is installed without the user's approval).
     NeedsInstall {
@@ -2152,7 +2253,7 @@ pub enum LspMsg {
     CommandAllowed(u64),
     /// Decline the project's language-server command (question number).
     CommandDismissed(u64),
-    /// The download prompt's "Use that one": run the server's own program
+    /// The download prompt's "Use That One": run the server's own program
     /// found on PATH instead (`LspConsent::on_path`).
     ConsentUsePath(u64),
     ConsentDismissed(u64),
@@ -2242,8 +2343,6 @@ pub enum LspMsg {
 /// The DOCS tab.
 #[derive(Debug, Clone)]
 pub enum DocsMsg {
-    /// (Re)build the project's API docs from the server.
-    Refresh,
     /// Expand / collapse a file group in the DOCS tree.
     ToggleFile(String),
     /// Filter the DOCS tree by item name.
@@ -2448,10 +2547,25 @@ pub enum TreeKey {
     Type(char),
 }
 
+/// Where a page over the code is scrolled ([`WindowMsg::ScrollPage`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageScroll {
+    /// A screen down.
+    Down,
+    /// A screen up.
+    Up,
+    Top,
+    Bottom,
+}
+
 /// The window and its chrome: controls, layout, panels, menus, the shortcuts modal.
 #[derive(Debug, Clone)]
 pub enum WindowMsg {
     SidebarTabPicked(SidebarTab),
+    /// Scroll the page over the code — the Overview, the statistics, a
+    /// docs page, the Architecture page's side — as a voice or the agent
+    /// asks: its keys are the wheel's.
+    ScrollPage(PageScroll),
     /// Show / hide the left sidebar.
     ToggleLeftSidebar,
     /// Show / hide the right sidebar (Outline / Explain tabs).
@@ -2490,8 +2604,11 @@ pub enum WindowMsg {
     ResizeSidebar(f32),
     ResizeRight(f32),
     ResizeBottom(f32),
-    /// Open the bottom panel: the debugger's.
+    /// Open the bottom panel, on what it showed last.
     ShowDebugPanel,
+    /// Show the bottom panel's runs, or its terminals (one is opened where
+    /// there is none).
+    ShowPanel(crate::app::state::PanelKind),
     /// Collapse the bottom panel.
     CollapseBottom,
     /// Show / hide the toolbar's "More" overflow menu.
@@ -2511,10 +2628,6 @@ pub enum WindowMsg {
     RebindReset(keymap::Action),
     /// Reset every binding to its default.
     RebindResetAll,
-    /// Toggle inline function summaries in the code view.
-    ToggleInlineSummaries,
-    /// Toggle the file-top summary banner in the code view.
-    ToggleFileBanner,
     /// Toggle the code minimap.
     ToggleMinimap,
     /// Toggle the caret line's blame, past its end.
@@ -2560,6 +2673,15 @@ pub enum WindowMsg {
     /// for a control (none for a field, which holds the keys), and what the
     /// control is called, as it said when built.
     RingMoved(Option<Box<Message>>, Option<String>),
+    /// The pointer pressed while jump mode's codes are up: they are put
+    /// away, the pointer having the window now.
+    JumpEnd,
+    /// The code of a field typed (`ui::jump`): the field — by its place
+    /// among the window's — takes the keys, as a click on it gives them.
+    JumpField(usize),
+    /// The code typed of a field of a menu dropped over the window (its
+    /// search), by its id: it takes the keys.
+    JumpFocus(iced::widget::Id),
     /// A key the Files view's tree took, while it has the keyboard
     /// (`ui::tree_keys`).
     TreeKey(TreeKey),
@@ -2596,7 +2718,7 @@ pub enum TutorialMsg {
     RetrySample,
     /// The sheet's way to what a step needs: Settings, at its page.
     SetUp(SettingsPage),
-    /// Find by meaning, passed over for this tour.
+    /// Semantic search, passed over for this tour.
     SkipEmbeddings,
     /// The sheet, closed: no tour.
     PrepClose,
@@ -2648,7 +2770,6 @@ impl Message {
             Message::Lsp(m) => m.origin(),
             Message::Docs(m) => m.origin(),
             Message::Glossary(m) => m.origin(),
-            Message::Export(m) => m.origin(),
             Message::Settings(m) => m.origin(),
             Message::Updater(m) => m.origin(),
             Message::Usage(m) => m.origin(),
@@ -2659,6 +2780,8 @@ impl Message {
             Message::Plugin(m) => m.origin(),
             Message::Proof(m) => m.origin(),
             Message::Weak(m) => m.origin(),
+            Message::Arch(m) => m.origin(),
+            Message::Terminal(m) => m.origin(),
             Message::Picker(_) => None,
             Message::Tick
             | Message::Noop
@@ -2734,12 +2857,14 @@ impl ProjectMsg {
             | ProjectMsg::ConsentDenied(..)
             | ProjectMsg::SetupShow(..)
             | ProjectMsg::SetupCounted { .. }
+            | ProjectMsg::SetupReveal(..)
             | ProjectMsg::SetupServers(..)
             | ProjectMsg::SetupExplain(..)
             | ProjectMsg::SetupApply
             | ProjectMsg::SetUpMissing
             | ProjectMsg::SetupClose
             | ProjectMsg::ToggleDir(..)
+            | ProjectMsg::FolderFound(..)
             | ProjectMsg::TreeMenuFor { .. }
             | ProjectMsg::TreeMenuAt { .. }
             | ProjectMsg::TreeMenuClosed
@@ -2778,6 +2903,7 @@ impl EditorMsg {
             | EditorMsg::ViewMeasured { .. }
             | EditorMsg::PaneFocused(..)
             | EditorMsg::ToggleSplit
+            | EditorMsg::ClosePane(..)
             | EditorMsg::SelectStart { .. }
             | EditorMsg::SelectDrag { .. }
             | EditorMsg::SelectEnd
@@ -2875,13 +3001,21 @@ impl ReadingMsg {
     /// new variant cannot compile until it is classified here.
     pub fn origin(&self) -> Option<Origin<'_>> {
         match self {
-            ReadingMsg::BookmarkToggled
-            | ReadingMsg::BookmarkRemoved { .. }
-            | ReadingMsg::BookmarkNoteEdit(..)
-            | ReadingMsg::BookmarkFromMenu { .. }
-            | ReadingMsg::BookmarkNoteInput(..)
-            | ReadingMsg::BookmarkNoteSave
-            | ReadingMsg::BookmarkNoteCancel
+            ReadingMsg::NoteAtCaret
+            | ReadingMsg::NoteFromMenu
+            | ReadingMsg::UnderstoodFromMenu
+            | ReadingMsg::LineNoteRemove { .. }
+            | ReadingMsg::LineNoteEdit(..)
+            | ReadingMsg::LineNoteInput(..)
+            | ReadingMsg::LineNoteSave
+            | ReadingMsg::LineNoteCancel
+            | ReadingMsg::NotesSearch(..)
+            | ReadingMsg::NotesLevel(..)
+            | ReadingMsg::TrailSearch(..)
+            | ReadingMsg::ProgressSearch(..)
+            | ReadingMsg::ProgressLevel(..)
+            | ReadingMsg::ProgressFilter(..)
+            | ReadingMsg::ProgressScrolled(..)
             | ReadingMsg::NoteToggleUnderstood { .. }
             | ReadingMsg::NoteEditStart { .. }
             | ReadingMsg::NoteEditInput(..)
@@ -2894,6 +3028,7 @@ impl ReadingMsg {
             | ReadingMsg::HistoryJump { .. }
             | ReadingMsg::TrailToggleCollapse { .. }
             | ReadingMsg::HistoryClear
+            | ReadingMsg::HistoryRestore
             | ReadingMsg::TrailSaved { .. }
             | ReadingMsg::TargetSelected(..) => None,
         }
@@ -2912,7 +3047,6 @@ impl HistoryMsg {
             | HistoryMsg::Query(_)
             | HistoryMsg::QuerySettled(_)
             | HistoryMsg::AllBranches(_)
-            | HistoryMsg::WholeProject
             | HistoryMsg::More
             | HistoryMsg::Scrolled { .. }
             | HistoryMsg::Toggle(_)
@@ -2920,7 +3054,7 @@ impl HistoryMsg {
             | HistoryMsg::OpenAt { .. }
             | HistoryMsg::OpenChanged(_)
             | HistoryMsg::CopyId(_)
-            | HistoryMsg::Refresh => None,
+            | HistoryMsg::Watch => None,
         }
     }
 }
@@ -2930,13 +3064,15 @@ impl CallsMsg {
     /// new variant cannot compile until it is classified here.
     pub fn origin(&self) -> Option<Origin<'_>> {
         match self {
-            CallsMsg::Prepared { stamp, .. } | CallsMsg::Children { stamp, .. } => {
-                Some(Origin::Stamped(stamp))
-            }
+            CallsMsg::Prepared { stamp, .. }
+            | CallsMsg::Children { stamp, .. }
+            | CallsMsg::Settled { stamp, .. }
+            | CallsMsg::Rested { stamp, .. }
+            | CallsMsg::NotTraced { stamp, .. } => Some(Origin::Stamped(stamp)),
             CallsMsg::Requested
             | CallsMsg::FromMenu
             | CallsMsg::OfFunction
-            | CallsMsg::Refresh
+            | CallsMsg::Open { .. }
             | CallsMsg::ExpandNode { .. }
             | CallsMsg::Direction
             | CallsMsg::ExpandAll => None,
@@ -2960,6 +3096,7 @@ impl GraphMsg {
             | GraphMsg::ProjectCallsRefined { stamp, .. } => Some(Origin::Stamped(stamp)),
             GraphMsg::ImportExpand { .. }
             | GraphMsg::ImportDirection
+            | GraphMsg::ImportOpen { .. }
             | GraphMsg::ToggleImportNote(..)
             | GraphMsg::ImportExpandAll
             | GraphMsg::OpenOverlay(..)
@@ -2971,6 +3108,7 @@ impl GraphMsg {
             | GraphMsg::ToggleSpin
             | GraphMsg::ToggleHeat
             | GraphMsg::Picked(..)
+            | GraphMsg::GoTo(..)
             | GraphMsg::FitView
             | GraphMsg::Search(_)
             | GraphMsg::SearchStep(_)
@@ -2997,6 +3135,7 @@ impl ExplainMsg {
             | ExplainMsg::Show(..)
             | ExplainMsg::Explain(..)
             | ExplainMsg::ReexplainNode
+            | ExplainMsg::Caret
             | ExplainMsg::ToggleBlocks
             | ExplainMsg::Blocks(..) => None,
         }
@@ -3009,7 +3148,7 @@ impl ContentMsg {
     pub fn origin(&self) -> Option<Origin<'_>> {
         match self {
             ContentMsg::SvgsGenerated { stamp, .. } => Some(Origin::Stamped(stamp)),
-            ContentMsg::OpenLink(..) => None,
+            ContentMsg::OpenLink(..) | ContentMsg::Copy(_) | ContentMsg::WebPicture { .. } => None,
         }
     }
 }
@@ -3025,16 +3164,11 @@ impl OverviewMsg {
             OverviewMsg::Show
             | OverviewMsg::Generate
             | OverviewMsg::RegenMenu(_)
-            | OverviewMsg::RegenPart(..)
             | OverviewMsg::RegenLanguage(_)
             | OverviewMsg::Regenerate
             | OverviewMsg::ShowStats
-            | OverviewMsg::RefreshStats
-            | OverviewMsg::Close
-            | OverviewMsg::ArchZoom { .. }
-            | OverviewMsg::ArchZoomBy { .. }
-            | OverviewMsg::StartWalk(_)
-            | OverviewMsg::OpenStop { .. } => None,
+            | OverviewMsg::ToggleAllLanguages
+            | OverviewMsg::Close => None,
         }
     }
 }
@@ -3075,8 +3209,11 @@ pub enum FlowMsg {
     },
     /// Fold or unfold a node with children.
     Toggle { token: u64, id: usize },
-    /// Trace the same identifier again, after a traced file changed.
-    Retrace,
+    /// A traced file changed a moment ago ([`App::sync_flow`]): the trace
+    /// is made again, unless the wait `token` names was overtaken.
+    Settled { stamp: Stamp, token: u64 },
+    /// What is typed in the view's search, of its places.
+    Search(String),
     /// Forget the trace.
     Clear,
 }
@@ -3088,12 +3225,13 @@ impl FlowMsg {
         match self {
             FlowMsg::Found { stamp, .. }
             | FlowMsg::Lines { stamp, .. }
+            | FlowMsg::Settled { stamp, .. }
             | FlowMsg::Expanded { stamp, .. } => Some(Origin::Stamped(stamp)),
             FlowMsg::FromMenu
             | FlowMsg::AtCursor
             | FlowMsg::Expand { .. }
             | FlowMsg::Toggle { .. }
-            | FlowMsg::Retrace
+            | FlowMsg::Search(..)
             | FlowMsg::Clear => None,
         }
     }
@@ -3132,6 +3270,7 @@ impl WalkMsg {
             | WalkMsg::ToggleMode
             | WalkMsg::Goto { .. }
             | WalkMsg::Step(..)
+            | WalkMsg::ClearRecord(..)
             | WalkMsg::InputChanged(..)
             | WalkMsg::ResizeNarration(..) => None,
         }
@@ -3231,6 +3370,7 @@ impl TimeTravelMsg {
             | TimeTravelMsg::SelectDrag { .. }
             | TimeTravelMsg::ToggleScope
             | TimeTravelMsg::Why
+            | TimeTravelMsg::HideReading
             | TimeTravelMsg::WhyOf { .. }
             | TimeTravelMsg::Story
             | TimeTravelMsg::Exit => None,
@@ -3258,6 +3398,7 @@ impl DebugMsg {
             | DebugMsg::Failed { run, .. }
             | DebugMsg::ChildFailed { run, .. }
             | DebugMsg::NoDebuggerThere { run, .. }
+            | DebugMsg::RunsAlone { run, .. }
             | DebugMsg::NeedsInstall { run, .. } => Some(*run),
             _ => None,
         }
@@ -3301,9 +3442,20 @@ impl DebugMsg {
             | DebugMsg::Failed { stamp, .. }
             | DebugMsg::ChildFailed { stamp, .. }
             | DebugMsg::NoDebuggerThere { stamp, .. }
+            | DebugMsg::RunsAlone { stamp, .. }
             | DebugMsg::NeedsInstall { stamp, .. } => Some(Origin::Stamped(stamp)),
             DebugMsg::Start
             | DebugMsg::Run
+            | DebugMsg::Choose { .. }
+            | DebugMsg::ChooserClose
+            | DebugMsg::RunChoice { .. }
+            | DebugMsg::Configure { .. }
+            | DebugMsg::ConfigureRan
+            | DebugMsg::ConfigNew
+            | DebugMsg::ConfigField(..)
+            | DebugMsg::ConfigSave
+            | DebugMsg::ConfigCancel
+            | DebugMsg::ConfigRemove
             | DebugMsg::RunTest { .. }
             | DebugMsg::RunMain { .. }
             | DebugMsg::RunLake(..)
@@ -3369,8 +3521,10 @@ pub enum GlossaryMsg {
     Open,
     /// Leave the page for the code.
     Close,
-    /// The page's filter box changed.
-    FilterChanged(String),
+    /// What the page's search box holds changed.
+    Searched(String),
+    /// Its list was scrolled, to this far under its top.
+    Scrolled(f32),
 }
 
 impl GlossaryMsg {
@@ -3378,44 +3532,10 @@ impl GlossaryMsg {
     /// new variant cannot compile until it is classified here.
     pub fn origin(&self) -> Option<Origin<'_>> {
         match self {
-            GlossaryMsg::Open | GlossaryMsg::Close | GlossaryMsg::FilterChanged(..) => None,
-        }
-    }
-}
-
-/// Exporting the open project's reading notes as one Markdown file.
-#[derive(Debug, Clone)]
-pub enum ExportMsg {
-    /// The ⋯ menu's Export row: ask where to save.
-    Start,
-    /// The save dialog closed: the path picked, or `None` for cancelled —
-    /// for the project it was opened over (`stamp`): another opened while
-    /// it was up would have its notes written under this one's name.
-    Picked { stamp: Stamp, path: Option<PathBuf> },
-    /// Check again whether the docs index the glossary needs is in, before
-    /// writing to `path` (`waited` checks so far).
-    Ready {
-        stamp: Stamp,
-        path: PathBuf,
-        waited: u32,
-    },
-    /// The file was written (or not).
-    Written {
-        stamp: Stamp,
-        path: PathBuf,
-        result: Result<(), String>,
-    },
-}
-
-impl ExportMsg {
-    /// See [`Message::origin`]. Exhaustive on purpose — no wildcard arm — so a
-    /// new variant cannot compile until it is classified here.
-    pub fn origin(&self) -> Option<Origin<'_>> {
-        match self {
-            ExportMsg::Written { stamp, .. }
-            | ExportMsg::Ready { stamp, .. }
-            | ExportMsg::Picked { stamp, .. } => Some(Origin::Stamped(stamp)),
-            ExportMsg::Start => None,
+            GlossaryMsg::Open
+            | GlossaryMsg::Close
+            | GlossaryMsg::Searched(..)
+            | GlossaryMsg::Scrolled(..) => None,
         }
     }
 }
@@ -3425,8 +3545,7 @@ impl DocsMsg {
     /// new variant cannot compile until it is classified here.
     pub fn origin(&self) -> Option<Origin<'_>> {
         match self {
-            DocsMsg::Refresh
-            | DocsMsg::ToggleFile(..)
+            DocsMsg::ToggleFile(..)
             | DocsMsg::FilterChanged(..)
             | DocsMsg::ToggleShowAll
             | DocsMsg::ToggleGrouping
@@ -3527,6 +3646,7 @@ impl WindowMsg {
     pub fn origin(&self) -> Option<Origin<'_>> {
         match self {
             WindowMsg::SidebarTabPicked(..)
+            | WindowMsg::ScrollPage(..)
             | WindowMsg::ToggleLeftSidebar
             | WindowMsg::ToggleRightPanel
             | WindowMsg::Resized(..)
@@ -3546,6 +3666,7 @@ impl WindowMsg {
             | WindowMsg::ResizeRight(..)
             | WindowMsg::ResizeBottom(..)
             | WindowMsg::ShowDebugPanel
+            | WindowMsg::ShowPanel(..)
             | WindowMsg::CollapseBottom
             | WindowMsg::ToggleToolsMenu
             | WindowMsg::ToggleRunMenu
@@ -3555,8 +3676,6 @@ impl WindowMsg {
             | WindowMsg::RebindCancel
             | WindowMsg::RebindReset(..)
             | WindowMsg::RebindResetAll
-            | WindowMsg::ToggleInlineSummaries
-            | WindowMsg::ToggleFileBanner
             | WindowMsg::ToggleMinimap
             | WindowMsg::ToggleInlineBlame
             | WindowMsg::ToggleIndentGuides
@@ -3572,6 +3691,9 @@ impl WindowMsg {
             | WindowMsg::TabPressed { .. }
             | WindowMsg::RingEnd
             | WindowMsg::RingMoved(..)
+            | WindowMsg::JumpEnd
+            | WindowMsg::JumpField(..)
+            | WindowMsg::JumpFocus(..)
             | WindowMsg::TreeKey(..)
             | WindowMsg::TreeFocused(..)
             | WindowMsg::TreePointed
@@ -3682,8 +3804,6 @@ impl<T> std::fmt::Debug for Handoff<T> {
 pub enum WeakMsg {
     /// Show the page, measuring the project if it changed since.
     Show,
-    /// Measure it again.
-    Refresh,
     /// A pass's spots, ranked; `files` is how many files it measured.
     Built {
         stamp: Stamp,
@@ -3705,11 +3825,124 @@ impl WeakMsg {
     pub fn origin(&self) -> Option<Origin<'_>> {
         match self {
             WeakMsg::Built { stamp, .. } => Some(Origin::Stamped(stamp)),
-            WeakMsg::Show
-            | WeakMsg::Refresh
-            | WeakMsg::Open(_)
-            | WeakMsg::AskWhy(_)
-            | WeakMsg::Close => None,
+            WeakMsg::Show | WeakMsg::Open(_) | WeakMsg::AskWhy(_) | WeakMsg::Close => None,
+        }
+    }
+}
+
+/// The architecture page: the project's levels, from the whole of it in.
+#[derive(Debug, Clone)]
+pub enum ArchMsg {
+    /// Show the page, at the level it was at.
+    Show,
+    /// Put the page away.
+    Close,
+    /// Go back out to the level `0` steps in (0: the whole project).
+    Up(usize),
+    /// Go into box `0` of the level shown.
+    Enter(usize),
+    /// The pointer is on box `0` of the level shown: the side panel says
+    /// what it is. `None`: a click on nothing, which lets it go.
+    Point(Option<usize>),
+    /// Open box `0`'s code.
+    Open(usize),
+    /// Walk through box `0`: its walkthrough, written where there is none.
+    Walk(usize),
+    /// Zoom the diagram to `zoom`, keeping the point `about` on its frame
+    /// where it is (`None`: its middle).
+    Zoom {
+        zoom: f32,
+        about: Option<iced::Point>,
+    },
+    /// Zoom the diagram by `factor` (the wheel, with Ctrl or ⌘ held),
+    /// about the point `about` on its frame.
+    ZoomBy {
+        factor: f32,
+        about: Option<iced::Point>,
+    },
+    /// Fold, or unfold, the side panel's "How It Works".
+    FoldHow,
+    /// Have the model write how the level shown works.
+    Write,
+    /// The model wrote how the level `key` works, from a prompt hashed
+    /// `hash` — or failed to.
+    Written {
+        stamp: Stamp,
+        /// The request this answers (`ArchPage::seq`).
+        seq: u64,
+        key: String,
+        hash: incremental::Version,
+        result: Result<String, String>,
+    },
+}
+
+impl ArchMsg {
+    /// Where the message comes from, for `dispatch`'s ownership check.
+    pub fn origin(&self) -> Option<Origin<'_>> {
+        match self {
+            ArchMsg::Written { stamp, .. } => Some(Origin::Stamped(stamp)),
+            ArchMsg::Show
+            | ArchMsg::Close
+            | ArchMsg::Up(_)
+            | ArchMsg::Enter(_)
+            | ArchMsg::Point(_)
+            | ArchMsg::Open(_)
+            | ArchMsg::Walk(_)
+            | ArchMsg::Zoom { .. }
+            | ArchMsg::ZoomBy { .. }
+            | ArchMsg::FoldHow
+            | ArchMsg::Write => None,
+        }
+    }
+}
+
+/// The bottom panel's terminals: a shell in a tab, in the open folder.
+#[derive(Debug, Clone)]
+pub enum TerminalMsg {
+    /// Open another, in a tab of its own.
+    New,
+    /// Show terminal `0`.
+    Show(u64),
+    /// Close terminal `0`: its shell is told to go.
+    Close(u64),
+    /// What terminal `tab`'s session tells the window.
+    Told {
+        stamp: Stamp,
+        tab: u64,
+        told: crate::backend::terminal::Told,
+    },
+    /// What was typed or pasted into terminal `tab`, or what its mouse
+    /// reports: the bytes its shell reads.
+    Typed { tab: u64, bytes: Vec<u8> },
+    /// Terminal `tab`'s view holds this many cells now.
+    Sized {
+        tab: u64,
+        size: crate::backend::terminal::Size,
+    },
+    /// The terminal on screen has the keyboard now, or no longer.
+    Keys(bool),
+    /// How a terminal reaches the open folder's host is known
+    /// (`server::terminal_shell`): it is started.
+    Remote {
+        stamp: Stamp,
+        program: String,
+        args: Vec<String>,
+    },
+}
+
+impl TerminalMsg {
+    /// Where the message comes from, for `dispatch`'s ownership check.
+    pub fn origin(&self) -> Option<Origin<'_>> {
+        match self {
+            TerminalMsg::Told { stamp, .. } | TerminalMsg::Remote { stamp, .. } => {
+                Some(Origin::Stamped(stamp))
+            }
+            TerminalMsg::New
+            | TerminalMsg::Show(_)
+            | TerminalMsg::Close(_)
+            | TerminalMsg::Typed { .. }
+            | TerminalMsg::Sized { .. }
+            | TerminalMsg::Keys(_) => None,
         }
     }
 }
@@ -3779,7 +4012,7 @@ impl ProofMsg {
 
 #[derive(Debug, Clone)]
 pub enum FakeMsg {
-    /// Fake Run… (or, `debug`, Fake Debug…) from the code's context menu.
+    /// Fake Run (or, `debug`, Fake Debug) from the code's context menu.
     FromMenu { debug: bool },
     /// Fake Run (or, `debug`, Fake Debug) on the definition the caret is in
     /// (the shortcut, the palette, the strip's Run menu).

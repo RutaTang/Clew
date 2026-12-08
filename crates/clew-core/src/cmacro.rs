@@ -1333,7 +1333,7 @@ mod tests {
             let src = format!("{defines}{line}\n");
             let file = dir.path().join("t.c");
             std::fs::write(&file, &src).unwrap();
-            let out = std::process::Command::new("cpp")
+            let out = std::process::Command::new(crate::testutil::tool("cpp"))
                 .args(["-P", "-std=gnu2x"])
                 .arg(&file)
                 .output()

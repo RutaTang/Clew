@@ -49,22 +49,21 @@ fn model_row_of<'a>(app: &'a App, model: &'static Model) -> Element<'a, Message>
         )
     } else if installed {
         // Just downloaded: only that it is, where Cancel was — a click meant
-        // for Cancel removed what had just arrived.
-        let remove = (!just_downloaded(app, model.id)).then(|| {
+        // for Cancel removed what had just arrived. Then its Remove alone,
+        // as every other model's row has: "Downloaded" stood beside it in
+        // green for good, saying what Remove already did.
+        if just_downloaded(app, model.id) {
+            text(tr!("Downloaded"))
+                .size(ts::SMALL)
+                .color(theme::success())
+                .into()
+        } else {
             form::action(
                 tr!("Remove"),
                 Some(Message::Voice(VoiceMsg::RemoveModel(model.id))),
             )
-        });
-        row![
-            text(tr!("Downloaded"))
-                .size(ts::SMALL)
-                .color(theme::success()),
-        ]
-        .push(remove)
-        .spacing(8)
-        .align_y(iced::Center)
-        .into()
+            .into()
+        }
     } else {
         let label = tr!("Download ({size} MB)", size = model.size_mb);
         let msg = Some(Message::Voice(VoiceMsg::Download(model.id)));
@@ -74,22 +73,14 @@ fn model_row_of<'a>(app: &'a App, model: &'static Model) -> Element<'a, Message>
             form::action(&label, msg).into()
         }
     };
-    let mut detail = column![
+    // The one chosen and not here yet says so by its Download, filled: a
+    // sentence under it said what a download does.
+    let detail = column![
         text(crate::i18n::lookup(model.about))
             .size(ts::SMALL)
             .color(theme::dim())
             .wrapping(Wrapping::WordOrGlyph),
     ];
-    // The one chosen and not here yet — the first one chosen, Small, is
-    // not: chosen, it says what being chosen does until it is here.
-    if picked && !installed && !app.voice.downloads.contains_key(model.id) {
-        detail = detail.push(
-            text(tr!("Voice uses this model once it is downloaded."))
-                .size(ts::SMALL)
-                .color(theme::accent())
-                .wrapping(Wrapping::WordOrGlyph),
-        );
-    }
     let mut rows = column![form::choice_with(
         crate::i18n::lookup(model.name),
         Some(detail.into()),
@@ -298,9 +289,7 @@ fn turn_rows_of(app: &App) -> Vec<Element<'_, Message>> {
         )
         .into()
     };
-    let about = tr!(
-        "Knows when you've finished speaking. It acts on a finished sentence at once and waits through a pause to think."
-    );
+    let about = tr!("Tells when you've finished speaking, so a pause doesn't cut you off.");
     let mut rows = vec![form::item_info(MODEL.name, about, None, state)];
     let warning = |said: String| {
         form::plain(
@@ -325,13 +314,10 @@ fn turn_rows_of(app: &App) -> Vec<Element<'_, Message>> {
 /// the call — at its right whether it is here — Remove — its download, or
 /// getting it; and what last went wrong with it, or with waiting.
 fn wake_rows(app: &App) -> Vec<Element<'_, Message>> {
-    let mut rows = vec![form::toggle(
-        tr!("Start listening when you say “Hey, Clew”"),
-        Some(
-            tr!(
-                "Say “Bye, Clew” to stop listening. While Clew waits, the microphone stays on, but what it hears goes only to a small model on this computer."
-            )
-            .into(),
+    let mut rows = vec![form::toggle_info(
+        tr!("Start Listening When You Say “Hey, Clew”"),
+        tr!(
+            "Say “Bye, Clew” to stop. The microphone stays on, and what it hears stays on this computer."
         ),
         app.voice.prefs.wake,
         |v| Message::Voice(VoiceMsg::SetWake(v)),
@@ -397,7 +383,7 @@ fn wake_model_rows(app: &App) -> Vec<Element<'_, Message>> {
         .wrapping(Wrapping::WordOrGlyph)
         .width(Fill);
         let again = form::action(
-            tr!("Try again"),
+            tr!("Try Again"),
             Some(Message::Voice(VoiceMsg::SetWake(true))),
         );
         rows.push(form::plain(
@@ -410,12 +396,12 @@ fn wake_model_rows(app: &App) -> Vec<Element<'_, Message>> {
 /// How Clew answers aloud: whether it does, how fast, and the models it
 /// speaks with.
 fn speaking_rows(app: &App) -> Vec<Element<'_, Message>> {
-    let mut rows = vec![form::item_info(
-        tr!("Read answers aloud"),
-        tr!("Read aloud on this computer, for spoken questions only or for every question."),
+    // Its choices say what each does: no ⓘ repeating them.
+    let mut rows = vec![form::item(
+        tr!("Read Answers Aloud"),
         None,
         form::pick(
-            tr!("Read answers aloud"),
+            tr!("Read Answers Aloud"),
             &crate::app::voice::ReadAloud::ALL[..],
             Some(app.voice.prefs.read_aloud),
             |read_aloud| Message::Voice(VoiceMsg::SetSpeak(read_aloud)),
@@ -462,19 +448,19 @@ pub(crate) fn voice_section(app: &App) -> Element<'_, Message> {
         ));
     }
     listening.push(form::toggle(
-        tr!("Run spoken commands"),
+        tr!("Run Spoken Commands"),
         None,
         app.voice.prefs.run_commands,
         |v| Message::Voice(VoiceMsg::SetRunCommands(v)),
     ));
     listening.push(form::toggle(
-        tr!("Send spoken questions to Ask right away"),
+        tr!("Send Spoken Questions to Ask Right Away"),
         None,
         app.voice.prefs.send_questions,
         |v| Message::Voice(VoiceMsg::SetSendQuestions(v)),
     ));
     listening.push(form::toggle(
-        tr!("Talk over Clew while it speaks"),
+        tr!("Talk Over Clew While It Speaks"),
         None,
         app.voice.prefs.talk_over,
         |v| Message::Voice(VoiceMsg::SetTalkOver(v)),

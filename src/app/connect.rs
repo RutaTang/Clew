@@ -263,6 +263,7 @@ impl App {
         // there: its downloads, and a paid Explain All pass.
         self.pending_consent = None;
         self.setup = None;
+        self.setup_held = None;
         self.pending_setup = None;
         self.pending_open = None;
         self.pending_open_line = None;
@@ -675,7 +676,7 @@ impl App {
             }
             ConnectMsg::Field(field, value) => self.on_connect_field(field, value),
             ConnectMsg::PickIdentity => {
-                pick_file(self.main_window, tr!("Choose an SSH private key").into()).map(|picked| {
+                pick_file(self.main_window, tr!("Choose an SSH Private Key").into()).map(|picked| {
                     match picked {
                         Ok(v) => Message::Connect(ConnectMsg::IdentityPicked(v)),
                         Err(_) => Message::Window(WindowMsg::NoFileDialog),

@@ -215,7 +215,7 @@ fn interfaces(corpus: &Corpus) -> Option<ProjectMap> {
     }
     let mut map = MapBuilder::new(
         "go.interfaces",
-        "Interface satisfaction",
+        "Interface Satisfaction",
         "each type and the interfaces whose methods it has (Go code never states this), matched by method name and parameter count, including embedded interfaces and promoted methods",
     );
     let mut all: Vec<Satisfiable> = ifaces
@@ -278,7 +278,7 @@ fn interfaces(corpus: &Corpus) -> Option<ProjectMap> {
 fn goroutines(corpus: &Corpus) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "go.goroutines",
-        "Goroutines and channels",
+        "Goroutines and Channels",
         "an arrow from a function to each goroutine it starts (go) and to each channel it sends on or closes, and from a channel to each function that receives from it",
     );
     // The definitions are indexed for a project with Go in it only.
@@ -514,7 +514,7 @@ fn packages(corpus: &Corpus) -> Option<ProjectMap> {
     }
     let mut map = MapBuilder::new(
         "go.packages",
-        "Go packages",
+        "Go Packages",
         "each of the project's packages and an arrow to each of the others it imports. The detail gives its layer (0 imports none of them) and any import cycle it is in",
     );
     for (i, name) in names.iter().enumerate() {

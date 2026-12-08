@@ -2464,6 +2464,7 @@ mod integrity_tests {
             summaries.insert(
                 entry(name, vec![]).node,
                 crate::explain::Cached {
+                    calls: Vec::new(),
                     summary: "s".into(),
                     prompt_hash: 1,
                     detail: None,

@@ -98,10 +98,6 @@ pub(crate) fn region_rect(app: &App, anchor: Anchor) -> Option<iced::Rectangle> 
                 last.y - first.y + 2.0 * TOOL_HOLE_HALF,
             )
         }
-        // A row (or run of rows) in the opened ⋯ menu. The hole hugs the item
-        // column exactly (no bleed past the panel edge), so the inset outline
-        // frames it evenly without catching a neighbour.
-        Anchor::ToolbarMenu { first, count } => Some(tools_menu_rows_rect(app, first, count)),
         Anchor::FileTools => file_tools_rect(app),
         Anchor::ViewMenu => rect(
             view_menu_left(app),
@@ -308,6 +304,9 @@ impl iced::widget::canvas::Program<Message> for Spotlight {
     }
 }
 
+/// The room inside the tour's card, round what it says.
+const CARD_PAD: f32 = 18.0;
+
 pub(crate) fn tutorial_overlay(app: &App) -> Element<'_, Message> {
     let Some(step_i) = app.tutorial else {
         return slot();
@@ -362,14 +361,14 @@ pub(crate) fn tutorial_overlay(app: &App) -> Element<'_, Message> {
             next_label,
             Message::Tutorial(TutorialMsg::Step(1)),
         ));
-    // "Skip tour" is the subtle exit, kept left and muted. Small horizontal
+    // "Skip Tour" is the subtle exit, kept left and muted. Small horizontal
     // padding so its text lines up with the title/body above it, rather than
     // sitting indented by a wider button's internal padding.
-    let skip = button(text(tr!("Skip tour")).size(ts::BODY).color(theme::dim()))
+    let skip = button(text(tr!("Skip Tour")).size(ts::BODY).color(theme::dim()))
         .style(theme::toolbar_button)
         .padding([4, 6])
         .on_press(super::heard::said(
-            tr!("Skip tour"),
+            tr!("Skip Tour"),
             Message::Tutorial(TutorialMsg::Exit),
         ));
 
@@ -386,7 +385,7 @@ pub(crate) fn tutorial_overlay(app: &App) -> Element<'_, Message> {
         .spacing(12),
     )
     .width(TUTORIAL_CARD_W)
-    .padding(18)
+    .padding(CARD_PAD)
     .style(theme::modal_panel);
 
     // Place the card next to the region the step is about, from the same
@@ -465,27 +464,6 @@ pub(crate) fn tutorial_overlay(app: &App) -> Element<'_, Message> {
                 ..Padding::ZERO
             },
         ),
-        // For a menu row, the card's middle level with the row it points
-        // at, tracking the row down the menu.
-        Anchor::ToolbarMenu { first, count } => {
-            let rows = tools_menu_rows_rect(app, first, count);
-            let center = rows.y + rows.height / 2.0;
-            // Beside the strip, when the rows are on it; else the menu.
-            let beside = if super::toolbar::tools_on_strip(app) {
-                STRIP_W
-            } else {
-                menu_left
-            };
-            (
-                Horizontal::Right,
-                Vertical::Top,
-                Padding {
-                    top: (center - 88.0).clamp(lo, hi),
-                    right: beside + gap,
-                    ..Padding::ZERO
-                },
-            )
-        }
         // Under the tools, from where they start.
         Anchor::FileTools => (
             Horizontal::Left,
@@ -520,13 +498,8 @@ pub(crate) fn tutorial_overlay(app: &App) -> Element<'_, Message> {
         ),
     };
 
-    // Menu rows sit shoulder-to-shoulder, so their frame is drawn just INSIDE
-    // the row; every other region frames just outside itself.
-    let outline_pad = if matches!(step.anchor, Anchor::ToolbarMenu { .. }) {
-        -2.0
-    } else {
-        2.5
-    };
+    // A region is framed just outside itself.
+    let outline_pad = 2.5;
     let spotlight = iced::widget::canvas::Canvas::new(Spotlight {
         hole: region_rect(app, step.anchor),
         outline_pad,
@@ -548,31 +521,16 @@ pub(crate) fn tutorial_overlay(app: &App) -> Element<'_, Message> {
 }
 
 /// How far along the tour is, as a thin bar across the card: `done` of 1.
+/// The progress bar every other is (`meter::eased_bar`, the update's
+/// download's), gliding to each step's share.
 fn progress_bar<'a>(done: f32) -> Element<'a, Message> {
-    let track = |_: &iced::Theme| container::Style {
-        background: Some(theme::hairline().into()),
-        border: iced::border::rounded(1.5),
-        ..container::Style::default()
-    };
-    let fill = |_: &iced::Theme| container::Style {
-        background: Some(theme::accent().into()),
-        border: iced::border::rounded(1.5),
-        ..container::Style::default()
-    };
-    let done = done.clamp(0.0, 1.0);
-    // Portions of a row: what is done, and what is not.
-    let parts = |share: f32| ((share * 1000.0).round() as u16).max(1);
-    container(row![
-        container(space())
-            .width(Length::FillPortion(parts(done)))
-            .height(3)
-            .style(fill),
-        space().width(Length::FillPortion(parts(1.0 - done))),
-    ])
-    .width(Fill)
-    .height(3)
-    .style(track)
-    .into()
+    super::meter::eased_bar(
+        done,
+        TUTORIAL_CARD_W - 2.0 * CARD_PAD,
+        3.0,
+        theme::progress,
+        super::meter::PROGRESS,
+    )
 }
 
 /// Whether a step of the sheet before the tour failed — its model could
@@ -597,7 +555,10 @@ pub(crate) fn step_failed(
 /// The sheet before the tour (see `crate::app::tutorial::TourPrep`): what
 /// the tour needs, one step at a time — the step it is on lit and its
 /// button the one to press, a step done ticked — and Start the Tour once
-/// what it cannot do without is there.
+/// what it cannot do without is there. A step is its name and its buttons:
+/// a line under the name only for what the reader has to know — why it
+/// failed, what starting sets up and spends. (Each had a sentence on what
+/// it was for or that it was "All set.", under two more on the tour.)
 pub(crate) fn tour_prep_sheet<'a>(
     app: &'a App,
     prep: &'a crate::app::tutorial::TourPrep,
@@ -608,25 +569,21 @@ pub(crate) fn tour_prep_sheet<'a>(
     let sample = prep.sample.as_ref();
 
     let header = row![
-        text(tr!("Before the tour"))
+        text(tr!("Before the Tour"))
             .size(ts::TITLE)
             .color(theme::fg()),
         space().width(Fill),
         super::chrome::close_button_saying(
-            super::heard::said(tr!("Not now"), Message::Tutorial(TutorialMsg::PrepClose)),
-            tr!("Not now"),
+            super::heard::said(tr!("Not Now"), Message::Tutorial(TutorialMsg::PrepClose)),
+            tr!("Not Now"),
         ),
     ]
     .align_y(iced::Center);
-    let intro = text(tr!(
-        "The tour runs in its own window on Tea Shop, a small project that comes with Clew. It needs a few things first."
-    ))
-    .size(ts::BASE)
-    .color(theme::fg_muted())
-    .wrapping(Wrapping::Word);
 
     // One step: its marker (a tick when done, its number lit when it is
-    // the one to do, else dim), its name, what it is for, and its buttons.
+    // the one to do, else dim), its name — with a word beside it for what
+    // it is or how it stands ("Optional", "Checking…") — a line where one
+    // is needed, and its buttons.
     // A model is ticked once it answered: a key alone is checked first.
     use crate::app::state::ConnectionTest;
     let tested = &app.model_check.result;
@@ -634,16 +591,19 @@ pub(crate) fn tour_prep_sheet<'a>(
     let step = |number: usize,
                 need: Need,
                 name: &'a str,
-                optional: bool,
-                about: String,
+                beside: Option<&'a str>,
+                about: Option<String>,
                 actions: Vec<Element<'a, Message>>|
      -> Element<'a, Message> {
         let done = prep.met(app, need);
         let on = current == Some(need);
         // Tea Shop ready, with a model to explain it: what is ready is a
         // spend the tour starts, not a thing done — ticked quietly, where
-        // a green tick read "nothing to think about".
-        let spends = need == Need::Server && app.llm_available;
+        // a green tick read "nothing to think about". (All of it explained
+        // already, there is nothing to think about.)
+        let spends = need == Need::Server
+            && app.llm_available
+            && !matches!(sample, Some(Ok((_, census))) if census.calls == Some(0));
         let marker: Element<'a, Message> = if done && spends {
             container(glyph::icon(Glyph::Check, theme::fg_muted(), 12.0))
                 .center(22)
@@ -686,25 +646,26 @@ pub(crate) fn tour_prep_sheet<'a>(
         })]
         .spacing(8)
         .align_y(iced::Center);
-        if optional {
-            title = title.push(text(tr!("Optional")).size(ts::SMALL).color(theme::dim()));
+        if let Some(beside) = beside {
+            title = title.push(text(beside).size(ts::SMALL).color(theme::dim()));
         }
         // A step that failed says so in the colour failures are said in:
         // "Couldn't reach …" stood in the grey of the help beside it, where
         // Settings says the same in red.
         let failed = step_failed(app, prep, need);
-        let mut lines = column![
-            title,
-            text(about)
-                .size(ts::BODY)
-                .color(if failed {
-                    theme::danger()
-                } else {
-                    theme::fg_muted()
-                })
-                .wrapping(Wrapping::Word),
-        ]
-        .spacing(4);
+        let mut lines = column![title].spacing(4);
+        if let Some(about) = about {
+            lines = lines.push(
+                text(about)
+                    .size(ts::BODY)
+                    .color(if failed {
+                        theme::danger()
+                    } else {
+                        theme::fg_muted()
+                    })
+                    .wrapping(Wrapping::Word),
+            );
+        }
         if !done && !actions.is_empty() {
             lines = lines.push(row(actions).spacing(8).padding(Padding {
                 top: 4.0,
@@ -713,51 +674,47 @@ pub(crate) fn tour_prep_sheet<'a>(
         }
         row![marker, lines.width(Fill)].spacing(14).into()
     };
-    // A step's button: the lit step's the primary one, every other quiet.
-    let action = |need: Need, label: &'a str, msg: Message| -> Element<'a, Message> {
-        let style = if current == Some(need) {
-            theme::primary_button
-        } else {
-            theme::secondary_button
-        };
+    // A step's button: quiet, lit step or not — the sheet's primary is
+    // Start the tour at its foot, and the step to do is lit by its number.
+    // The lit one filled read as a second primary, and "Add an API Key…"
+    // looked one way here and another on the project's sheet.
+    let action = |label: &'a str, msg: Message| -> Element<'a, Message> {
         button(text(label).size(ts::BODY))
-            .style(style)
+            .style(theme::secondary_button)
             .padding([4, 12])
             .on_press(super::heard::said(label, msg))
             .into()
     };
 
-    // "All set" only once the model answered: with a key and a provider
-    // that could not be reached, it said "All set", and the tour then set
-    // up some 45 calls that failed.
+    // Ticked only once the model answered: with a key and a provider that
+    // could not be reached it was said all set, and the tour then set up
+    // some 45 calls that failed. Why it could not be reached is the one
+    // thing said under it; that it is being asked, beside its name — a line
+    // of it came and went under the name and moved the buttons pressed.
     let model = match (app.llm_available, tested) {
-        (false, _) => tr!(
-            "Clew explains code and answers questions with a language model you choose. Add its API key."
-        )
-        .to_string(),
-        (true, ConnectionTest::Answered(_)) => tr!("All set.").to_string(),
-        (true, ConnectionTest::Testing(_)) => tr!("Checking that it answers…").to_string(),
-        (true, ConnectionTest::Failed(why)) => why.said(),
-        (true, ConnectionTest::Untried) => {
-            tr!("Key added. Check that it answers before the tour spends calls on it.")
-                .to_string()
-        }
+        (true, ConnectionTest::Failed(why)) => Some(why.said()),
+        _ => None,
     };
+    let checking = (app.llm_available && matches!(tested, ConnectionTest::Testing(_)))
+        .then_some(tr!("Checking…"));
+    // Semantic search, said to be the reader's to leave out while it is
+    // still to choose, and left out once it was.
     let embeddings = if app.embed_available {
-        tr!("All set.").to_string()
+        None
     } else if prep.skip_embeddings {
-        tr!("Skipped. The tour shows where it is, but without results.").to_string()
+        Some(tr!("Skipped"))
     } else {
-        tr!("Search code by what it does, using a model on this computer or a service.").to_string()
+        Some(tr!("Optional"))
     };
     let shop = match sample {
-        None => tr!("Getting Tea Shop ready…").to_string(),
-        Some(Err(e)) => e.clone(),
+        None => Some(tr!("Getting ready…").to_string()),
+        Some(Err(e)) => Some(e.clone()),
         Some(Ok((_, census))) => tea_shop_line(
             census,
             app.llm_available,
-            app.embed_available,
-            census.calls.and_then(|n| app.explain_estimate(n)),
+            census
+                .calls
+                .and_then(|n| app.explain_estimate(n, census.nodes)),
         ),
     };
 
@@ -765,23 +722,19 @@ pub(crate) fn tour_prep_sheet<'a>(
         step(
             1,
             Need::Model,
-            tr!("A language model"),
-            false,
+            tr!("A Language Model"),
+            checking,
             model,
             if app.llm_available && !model_ok {
                 // One tiny call, as Settings' Test connection makes; and
                 // the settings it may be about.
                 vec![
-                    super::toolbar::tip_at(
-                        super::form::ai_action(
-                            tr!("Test connection"),
-                            (!matches!(tested, ConnectionTest::Testing(_)))
-                                .then_some(Message::Settings(SettingsMsg::TestSavedConnection)),
-                        ),
-                        tr!("Sends one tiny AI request to check the key (a fraction of a cent)"),
-                        None,
-                        iced::widget::tooltip::Position::Top,
-                    ),
+                    super::form::ai_action(
+                        tr!("Test Connection"),
+                        (!matches!(tested, ConnectionTest::Testing(_)))
+                            .then_some(Message::Settings(SettingsMsg::TestSavedConnection)),
+                    )
+                    .into(),
                     button(text(tr!("Settings…")).size(ts::BODY))
                         .style(theme::toolbar_button)
                         .padding([4, 12])
@@ -795,7 +748,6 @@ pub(crate) fn tour_prep_sheet<'a>(
                 ]
             } else {
                 vec![action(
-                    Need::Model,
                     tr!("Add an API Key…"),
                     Message::Tutorial(TutorialMsg::SetUp(crate::SettingsPage::LanguageModel)),
                 )]
@@ -804,12 +756,11 @@ pub(crate) fn tour_prep_sheet<'a>(
         step(
             2,
             Need::Embeddings,
-            tr!("Find by meaning"),
-            true,
+            tr!("Semantic Search"),
             embeddings,
+            None,
             vec![
                 action(
-                    Need::Embeddings,
                     tr!("Set Up…"),
                     Message::Tutorial(TutorialMsg::SetUp(crate::SettingsPage::Embeddings)),
                 ),
@@ -827,15 +778,16 @@ pub(crate) fn tour_prep_sheet<'a>(
             3,
             Need::Server,
             tr!("Tea Shop"),
-            false,
+            // What it is, where two sentences over the steps said so.
+            Some(tr!("Sample Project")),
             shop,
             if matches!(sample, Some(Err(_))) {
                 vec![
-                    button(text(tr!("Try again")).size(ts::BODY))
+                    button(text(tr!("Try Again")).size(ts::BODY))
                         .style(theme::toolbar_button)
                         .padding([4, 12])
                         .on_press(super::heard::said(
-                            tr!("Try again"),
+                            tr!("Try Again"),
                             Message::Tutorial(TutorialMsg::RetrySample),
                         ))
                         .into(),
@@ -851,7 +803,7 @@ pub(crate) fn tour_prep_sheet<'a>(
     // The tour explains Tea Shop with the model: marked as what spends AI
     // calls, as every such control is.
     let start = button(super::toolbar::ai_words(
-        tr!("Start the tour"),
+        tr!("Start the Tour"),
         ts::BASE,
         theme::on_accent(),
     ))
@@ -859,21 +811,20 @@ pub(crate) fn tour_prep_sheet<'a>(
     .padding([6, 16])
     .on_press_maybe(
         ready
-            .then(|| super::heard::said(tr!("Start the tour"), Message::Tutorial(TutorialMsg::Go))),
+            .then(|| super::heard::said(tr!("Start the Tour"), Message::Tutorial(TutorialMsg::Go))),
     );
     let start: Element<'_, Message> = start.into();
-    let not_now = button(text(tr!("Not now")).size(ts::BASE))
+    let not_now = button(text(tr!("Not Now")).size(ts::BASE))
         .style(theme::toolbar_button)
         .padding([6, 16])
         .on_press(super::heard::said(
-            tr!("Not now"),
+            tr!("Not Now"),
             Message::Tutorial(TutorialMsg::PrepClose),
         ));
 
     let panel = container(
         column![
             header,
-            intro,
             steps,
             row![space().width(Fill), not_now, start]
                 .spacing(10)
@@ -888,44 +839,29 @@ pub(crate) fn tour_prep_sheet<'a>(
 }
 
 /// What the tour's step for its sample, Tea Shop, says once the sample is
-/// looked at: its language server — ready, or set up as the tour starts —
-/// and, with a model to explain it with, what explaining it takes. With
-/// none, the step above it, the model's, says so: said here too, "Needs an
-/// API key in Settings." read as the server's.
+/// looked at, or nothing: what starting the tour sets up (a language server
+/// to fetch, as the project's own sheet lists it) and, with a model to
+/// explain it with, what explaining it spends — each on a line. A server
+/// that is ready and a sample all explained are not said: nothing starts.
+/// With no model, the step above it, the model's, says so.
 pub(crate) fn tea_shop_line(
     census: &crate::app::setup::Census,
     llm_available: bool,
-    embed_available: bool,
     estimate: Option<crate::app::usage::Estimate>,
-) -> String {
-    let servers = if census.servers.is_empty() {
-        tr!("Its language server is ready.").to_string()
-    } else {
-        tr!(
-            // Its own parentheses: "Set up as the tour starts: pyright:
-            // already installed. About 45 AI calls: …" ran three colons.
-            "Set up when the tour starts ({servers}).",
-            servers = crate::app::setup::servers_line(&census.servers)
-        )
+) -> Option<String> {
+    let servers =
+        (!census.servers.is_empty()).then(|| crate::app::setup::servers_line(&census.servers));
+    // What explaining it takes, as the project's sheet says it: the calls,
+    // their tokens and their money.
+    let calls = match (llm_available, census.calls, estimate) {
+        (false, _, _) | (true, Some(0), _) => None,
+        (true, Some(n), Some(e)) => Some(e.figures(crate::app::setup::calls_in_all(n))),
+        (true, calls, _) => Some(crate::app::setup::explain_line(true, Some(calls))),
     };
-    if !llm_available {
-        return servers;
+    match (servers, calls) {
+        (Some(servers), Some(calls)) => Some(format!("{servers}\n{calls}")),
+        (servers, calls) => servers.or(calls),
     }
-    // What explaining it takes, as the Explain sheet says it: the calls,
-    // their tokens and their money — not a count alone, the one estimate
-    // in the app that left the money out.
-    let calls = match (census.calls, estimate) {
-        (Some(n), Some(e)) if n > 0 => {
-            let said = e.said(n);
-            if embed_available {
-                format!("{said} {}", tr!("Also builds the semantic index."))
-            } else {
-                said
-            }
-        }
-        _ => crate::app::setup::explain_line(true, Some(census.calls), embed_available),
-    };
-    format!("{servers} {calls}")
 }
 
 #[cfg(test)]
@@ -934,34 +870,54 @@ mod tests {
     use std::time::{Duration, Instant};
 
     /// Tea Shop's step says what its server takes — and, with no model to
-    /// explain it with, nothing of a key: the model's step says so, and here
-    /// "Needs an API key in Settings." read as the server's.
+    /// explain it with, nothing of a key: the model's step says so. A server
+    /// that is ready and a sample all explained say nothing.
     #[test]
-    fn tea_shops_step_says_nothing_of_a_key() {
-        let census = crate::app::setup::Census {
-            servers: vec![crate::app::setup::SetupServer {
+    fn tea_shops_step_says_what_starting_takes() {
+        use crate::app::setup::{Census, Fetch, SetupServer};
+        let census = Census {
+            servers: vec![SetupServer {
                 language: "python".into(),
                 name: "pyright".into(),
-                fetch: crate::app::setup::Fetch::Nothing,
+                fetch: Fetch::Download,
                 builds: false,
             }],
             calls: Some(12),
+            left: None,
+            nodes: 0,
         };
-        let without = tea_shop_line(&census, false, false, None);
-        assert!(without.contains("pyright"), "{without}");
-        assert!(!without.contains("API key"), "{without}");
-        let with = tea_shop_line(&census, true, false, None);
-        assert!(with.contains("AI call"), "what explaining takes: {with}");
-        // With an estimate, its tokens and money too, as the Explain sheet
-        // says them.
+        let without = tea_shop_line(&census, false, None).expect("its server");
+        assert_eq!(without, "pyright: download");
+        // With an estimate, the calls, their tokens and their money, as the
+        // project's sheet says them, on a line of their own.
         let estimate = crate::app::usage::Estimate {
             tokens: 20_400,
             cost: Some(0.0123),
             from_history: false,
         };
-        let priced = tea_shop_line(&census, true, false, Some(estimate));
-        assert!(priced.contains(&estimate.said(12)), "{priced}");
-        assert!(priced.contains("tokens"), "{priced}");
+        let priced = tea_shop_line(&census, true, Some(estimate)).expect("both");
+        assert_eq!(
+            priced,
+            format!("pyright: download\n{}", estimate.figures(13))
+        );
+        assert!(!priced.contains("semantic index"), "{priced}");
+        // Nothing to fetch, nothing to explain: nothing said.
+        let ready = Census {
+            servers: Vec::new(),
+            calls: Some(0),
+            left: None,
+            nodes: 0,
+        };
+        assert_eq!(tea_shop_line(&ready, true, None), None);
+        assert_eq!(tea_shop_line(&ready, false, None), None);
+        let to_explain = Census {
+            calls: Some(12),
+            ..ready
+        };
+        assert_eq!(
+            tea_shop_line(&to_explain, true, Some(estimate)),
+            Some(estimate.figures(13))
+        );
     }
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> iced::Rectangle {

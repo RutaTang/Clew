@@ -121,6 +121,9 @@ pub enum GitResult {
     Head(Option<HeadName>),
     /// A page of the project's commits (`GitOp::Log`).
     Log(LogPage),
+    /// What the repository's names point at (`GitOp::Tip`); `None` in one
+    /// with no commit and no name.
+    Tip(Option<String>),
     /// The commit whole (`GitOp::CommitDetail`); `None` when the id names
     /// no commit.
     CommitDetail(Option<CommitDetail>),
@@ -132,6 +135,11 @@ pub enum GitResult {
 pub struct LogPage {
     pub commits: Vec<LogCommit>,
     pub more: bool,
+    /// Whether a branch, a remote branch or a tag reaches a commit HEAD
+    /// does not: what `all` would add to the log (nothing, with no commit
+    /// under HEAD: there is no log then). Said with a first page (`skip`
+    /// 0); `None` with a later one, and where it could not be told.
+    pub elsewhere: Option<bool>,
 }
 
 /// One commit of the project's log: its full id, its parents' (none for a
@@ -233,6 +241,7 @@ impl GitResult {
                 | (GitResult::WorkingStatus(_), GitOp::WorkingStatus)
                 | (GitResult::Head(_), GitOp::Head)
                 | (GitResult::Log(_), GitOp::Log { .. })
+                | (GitResult::Tip(_), GitOp::Tip)
                 | (GitResult::CommitDetail(_), GitOp::CommitDetail { .. })
         )
     }
@@ -255,6 +264,7 @@ impl GitResult {
             GitResult::WorkingStatus(_) => "WorkingStatus",
             GitResult::Head(_) => "Head",
             GitResult::Log(_) => "Log",
+            GitResult::Tip(_) => "Tip",
             GitResult::CommitDetail(_) => "CommitDetail",
         }
     }
@@ -262,7 +272,8 @@ impl GitResult {
 
 // -- code statistics ----------------------------------------------------------
 
-/// Project-wide totals across every counted language.
+/// Project-wide totals across every counted language (code only: the data
+/// and configuration formats are not in them).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Totals {
     pub files: usize,
@@ -319,7 +330,12 @@ pub struct StatsReport {
     pub totals: Totals,
     /// Languages sorted by code lines, descending.
     pub langs: Vec<LangStat>,
-    /// Largest files by total lines, descending.
+    /// The data and configuration formats (JSON, YAML, TOML…) by lines, as
+    /// `langs` are: counted apart from the code, in neither `totals` nor
+    /// `top_files`. Not defaulted: a cache from before the split counted
+    /// them as code, and fails to load rather than show those numbers.
+    pub data: Vec<LangStat>,
+    /// Largest code files by total lines, descending.
     pub top_files: Vec<FileStat>,
     /// Files in a counted language that were NOT counted: over the per-file
     /// size cap, or unreadable.
@@ -328,8 +344,9 @@ pub struct StatsReport {
 }
 
 impl StatsReport {
+    /// Nothing counted: no code, and no data or configuration either.
     pub fn is_empty(&self) -> bool {
-        self.langs.is_empty()
+        self.langs.is_empty() && self.data.is_empty()
     }
 }
 

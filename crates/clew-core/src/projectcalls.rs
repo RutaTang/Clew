@@ -11370,10 +11370,11 @@ fn lang_spec(lang: Lang) -> Option<LangSpec> {
                 "object_creation_expression",
             ],
         ),
-        // Only `call` nodes: a bare identifier statement (`setup`) is a call
-        // to a method or a read of a local variable, and only the method's
-        // locals tell which.
-        Lang::Ruby => spec(&["method", "singleton_method"], &["call"]),
+        // A bare identifier (`setup`, `price > 100`) is a call of a method
+        // too — Ruby calls one with no arguments by its name alone — or a
+        // read of a local variable, which its grammar cannot tell apart:
+        // the method's locals tell which (`ruby_local`).
+        Lang::Ruby => spec(&["method", "singleton_method"], &["call", "identifier"]),
         Lang::CSharp => spec(
             &[
                 "method_declaration",
@@ -11429,12 +11430,18 @@ fn lang_spec(lang: Lang) -> Option<LangSpec> {
         // `&add/2` captures a function to be called (`&Cart.add/2`'s
         // `Cart.add` is a call node of its own).
         Lang::Elixir => spec(&["call"], &["call", "unary_operator"]),
+        // A shell function is run as a command is: `total_of "$1"`, and in
+        // `sum=$(total_of "$1")`.
+        Lang::Bash => spec(&["function_definition"], &["command"]),
+        // A SQL function's body is statements the grammar reads, whichever
+        // language it says it is in: the functions they invoke are its
+        // calls (`SELECT with_tax(cents)`, `RETURN with_tax(…)`).
+        Lang::Sql => spec(&["create_function"], &["invocation"]),
         // A schema has no calls; a Lean proof names the lemmas it uses inside
         // tactics (`rw [h]`, `simp [f]`) far more often than it applies them,
         // so a call graph of applications alone would say a proof uses
         // nothing.
         Lang::Json
-        | Lang::Bash
         | Lang::Yaml
         | Lang::Toml
         | Lang::Html
@@ -11443,8 +11450,7 @@ fn lang_spec(lang: Lang) -> Option<LangSpec> {
         | Lang::Less
         | Lang::Vue
         | Lang::Svelte
-        | Lang::Astro
-        | Lang::Sql => {
+        | Lang::Astro => {
             return None;
         }
         // Read from the text (see `crate::lean::calls`): no tree's kinds.
@@ -11769,6 +11775,8 @@ fn walk(
     let mut fields: HashMap<(usize, String), Option<String>> = HashMap::new();
     // Each function's (or closure's) parameters' names, by its node.
     let mut parameters: HashMap<usize, Vec<String>> = HashMap::new();
+    // Each Ruby method's locals, by its node.
+    let mut ruby_locals: HashMap<usize, Vec<RubyLocal>> = HashMap::new();
     let place_kinds: Vec<&str> = spec
         .fn_kinds
         .iter()
@@ -11809,6 +11817,10 @@ fn walk(
             // A parameter called (`emit('done')` in `(event, emit) { … }`,
             // `cb()`) is the value passed, no function of the project's.
             && (method || !calls_a_parameter(node, &callee, src, lang, &mut parameters))
+            // A bare Ruby name a local has: the local, read.
+            && !(lang == Lang::Ruby
+                && kind == "identifier"
+                && ruby_local(node, &callee, src, &mut ruby_locals))
             // RSpec's own, in a spec (`describe '#report' do`, `let(:x)
             // { … }`, `it_behaves_like 'a formatter'`): no project method
             // of the name (rubocop's cop's private `describe(cop)`).
@@ -11969,26 +11981,6 @@ fn walk(
                 line: node.start_position().row + 1,
             });
         }
-        // Ruby calls a method with no arguments by its bare name, which
-        // its grammar cannot tell from a variable: a name standing as a
-        // statement that the method has not bound is a call.
-        if lang == Lang::Ruby
-            && kind == "identifier"
-            && ruby_bare_call(node, parent, src, current.as_ref().map(|(_, from)| *from))
-        {
-            out.push(CallSite {
-                caller: current.as_ref().map(|(name, _)| name.to_string()),
-                callee: node_text(node, src).to_string(),
-                method: false,
-                receiver: None,
-                qualifier: ruby_in_block(node, src).then(|| "block".to_string()),
-                arity: None,
-                arguments: None,
-                more_lists: 0,
-                constant: None,
-                line: node.start_position().row + 1,
-            });
-        }
         // An Elixir `defdelegate send_chunked(state, status), to: Mod` (or
         // `as: :name`): the function it defines calls `Mod.send_chunked` —
         // with as many arguments.
@@ -12020,80 +12012,6 @@ fn walk(
             before = Some(child);
         }
     }
-}
-
-/// Whether the Ruby `identifier` `node` is a method called by its bare name:
-/// a statement of its own (`greet`), a modifier's body (`log_it if ok`), a
-/// block's — and not a name the method around it binds before it (a local
-/// assigned, a parameter, a block's parameter), which is its value: a
-/// method's last line `total` returns the local.
-fn ruby_bare_call(node: Node, parent: Option<Node>, src: &str, from: Option<usize>) -> bool {
-    let Some(parent) = parent else {
-        return false;
-    };
-    let statement = match parent.kind() {
-        "body_statement"
-        | "block_body"
-        | "then"
-        | "else"
-        | "begin"
-        | "ensure"
-        | "do"
-        | "program"
-        | "parenthesized_statements" => true,
-        "if_modifier" | "unless_modifier" | "while_modifier" | "until_modifier"
-        | "rescue_modifier" => parent
-            .child_by_field_name("body")
-            .is_some_and(|body| body.id() == node.id()),
-        _ => false,
-    };
-    if !statement {
-        return false;
-    }
-    let name = node_text(node, src);
-    let Some(before) = src.get(from.unwrap_or(0)..node.start_byte()) else {
-        return false;
-    };
-    let word = |c: char| c == '_' || c.is_alphanumeric();
-    let mut at = 0;
-    while let Some(i) = before[at..].find(name) {
-        let start = at + i;
-        let end = start + name.len();
-        at = end;
-        let head = &before[..start];
-        if head.ends_with(|c: char| word(c) || matches!(c, '.' | '@' | '$' | ':'))
-            || before[end..].starts_with(|c: char| word(c) || matches!(c, '?' | '!'))
-        {
-            continue;
-        }
-        let after = before[end..].trim_start_matches([' ', '\t']);
-        let line_rest = &after[..after.find('\n').unwrap_or(after.len())];
-        let is_assign = |text: &str| {
-            text.starts_with('=')
-                && !text.starts_with("==")
-                && !text.starts_with("=~")
-                && !text.starts_with("=>")
-        };
-        // `name = …` (not `==`, `=~`, `=>`), `name += …`, and one of
-        // several assigned at once (`name, rest = …`).
-        let assigned = is_assign(after)
-            || ["+=", "-=", "*=", "/=", "||=", "&&=", "<<="]
-                .iter()
-                .any(|op| after.starts_with(op))
-            || (after.starts_with(',')
-                && line_rest.match_indices('=').any(|(i, _)| {
-                    is_assign(&line_rest[i..]) && !line_rest[..i].ends_with(['=', '!', '<', '>'])
-                }));
-        let line_head = &head[head.rfind('\n').map_or(0, |n| n + 1)..];
-        // A parameter: in the `def`'s list, or a block's `|…|`.
-        let parameter = (line_head.trim_start().starts_with("def ")
-            && (line_head.contains('(') || line_head.trim_end().ends_with(',')))
-            || line_head.matches('|').count() % 2 == 1;
-        if assigned || parameter {
-            return false;
-        }
-    }
-    true
 }
 
 /// The `name(…)` call shapes among one macro token tree's direct tokens: an
@@ -12395,6 +12313,8 @@ fn call_arity(call: Node, parent: Option<Node>, src: &str, lang: Lang) -> Option
         // Ruby's positional arguments: keywords (`key: 1`) and a block
         // (`&blk`, `do … end`) passed apart; a splat says nothing of how
         // many.
+        // A bare name passes nothing.
+        (Lang::Ruby, "identifier") => 0,
         (Lang::Ruby, "call") => {
             // A setter (`response.body = […]`): its one value.
             if let Some(p) = parent
@@ -15013,10 +14933,159 @@ fn fn_names(
         }
         _ => {}
     }
+    // A SQL function's name is its statement's first object.
+    if lang == Lang::Sql {
+        let mut cursor = node.walk();
+        return node
+            .named_children(&mut cursor)
+            .find(|c| c.kind() == "object_reference")
+            .and_then(|named| named.child_by_field_name("name"))
+            .map(|name| sql_name(node_text(name, src)))
+            .into_iter()
+            .collect();
+    }
     let own = node
         .child_by_field_name("name")
         .map(|n| node_text(n, src).to_string());
     binding_name(parent, src).into_iter().chain(own).collect()
+}
+
+/// A SQL name as the outline has it: without the quotes that let it hold
+/// any character.
+fn sql_name(name: &str) -> String {
+    crate::apidoc::unquote_sql(name).to_string()
+}
+
+/// A name a Ruby method binds.
+struct RubyLocal {
+    name: String,
+    /// The byte it is bound at: the name before it is a method's still.
+    from: usize,
+    /// The block (or lambda) whose own it is, by its bytes: a block's
+    /// parameter, or a name first assigned inside one.
+    within: Option<(usize, usize)>,
+}
+
+/// Whether the bare Ruby `identifier` (a `name`) reads a local variable
+/// rather than calls a method, as Ruby itself decides: the method (or
+/// class body, or file) around it has bound the name before it — a
+/// parameter, a name assigned (`rate = 2`, `a, b = pair`, `total ||= 0`), a
+/// rescued exception's (`rescue => error`), a `for`'s, a pattern's (`in
+/// [first, *rest]`, `config => {host:}`) — and, where a block bound it (its
+/// `|parameter|`, a name first assigned inside it), the name stands in that
+/// block. `locals` keeps each scope's, read once.
+fn ruby_local(
+    identifier: Node,
+    name: &str,
+    src: &str,
+    locals: &mut HashMap<usize, Vec<RubyLocal>>,
+) -> bool {
+    const SCOPES: &[&str] = &[
+        "method",
+        "singleton_method",
+        "class",
+        "module",
+        "singleton_class",
+        "program",
+    ];
+    let mut scope = identifier;
+    while let Some(parent) = scope.parent() {
+        scope = parent;
+        if SCOPES.contains(&parent.kind()) {
+            break;
+        }
+    }
+    let at = identifier.start_byte();
+    locals
+        .entry(scope.id())
+        .or_insert_with(|| {
+            let mut found: Vec<RubyLocal> = Vec::new();
+            // The names a binder binds: a parameter's and not its default's
+            // (`scale = base`), a destructuring's every name, a pattern's —
+            // a key alone (`name:`) its own — and nothing of what is only
+            // written to (`self.total, count = …`).
+            fn bind(
+                binder: Node,
+                within: Option<(usize, usize)>,
+                src: &str,
+                found: &mut Vec<RubyLocal>,
+            ) {
+                let mut push = |node: Node| {
+                    found.push(RubyLocal {
+                        name: node_text(node, src).trim_end_matches(':').to_string(),
+                        from: node.start_byte(),
+                        within,
+                    })
+                };
+                match binder.kind() {
+                    "identifier" => push(binder),
+                    "call" | "element_reference" | "scope_resolution" => {}
+                    "optional_parameter"
+                    | "keyword_parameter"
+                    | "splat_parameter"
+                    | "hash_splat_parameter"
+                    | "block_parameter" => {
+                        if let Some(name) = binder.child_by_field_name("name") {
+                            push(name);
+                        }
+                    }
+                    "keyword_pattern" => match binder.child_by_field_name("value") {
+                        Some(value) => bind(value, within, src, found),
+                        None => {
+                            if let Some(key) = binder.child_by_field_name("key") {
+                                push(key);
+                            }
+                        }
+                    },
+                    _ => {
+                        for child in binder.named_children(&mut binder.walk()) {
+                            bind(child, within, src, found);
+                        }
+                    }
+                }
+            }
+            let mut stack = vec![(scope, None::<(usize, usize)>)];
+            while let Some((n, within)) = stack.pop() {
+                // What a block binds is the block's own.
+                let within = match n.kind() {
+                    "block" | "do_block" | "lambda" => Some((n.start_byte(), n.end_byte())),
+                    _ => within,
+                };
+                for child in n.named_children(&mut n.walk()) {
+                    // A method inside has locals of its own.
+                    if SCOPES.contains(&child.kind()) {
+                        continue;
+                    }
+                    let field = |name: &str| child.child_by_field_name(name);
+                    match child.kind() {
+                        "method_parameters"
+                        | "block_parameters"
+                        | "lambda_parameters"
+                        | "exception_variable"
+                        | "left_assignment_list" => bind(child, within, src, &mut found),
+                        "assignment" | "operator_assignment" => {
+                            if let Some(left) = field("left").filter(|l| l.kind() == "identifier") {
+                                bind(left, within, src, &mut found);
+                            }
+                        }
+                        "for" | "in_clause" | "match_pattern" | "test_pattern" => {
+                            if let Some(pattern) = field("pattern") {
+                                bind(pattern, within, src, &mut found);
+                            }
+                        }
+                        _ => {}
+                    }
+                    stack.push((child, within));
+                }
+            }
+            found
+        })
+        .iter()
+        .any(|local| {
+            local.name == name
+                && local.from <= at
+                && local.within.is_none_or(|(from, to)| from <= at && at < to)
+        })
 }
 
 /// A Haskell function's name: `add` of `add a b = …`, the operator of
@@ -15336,6 +15405,89 @@ fn innermost_name(mut node: Node) -> Node {
 /// carried by the walk: in Erlang and Ruby it says what the call is.
 fn callee_name(call: Node, parent: Option<Node>, src: &str, lang: Lang) -> Option<(String, bool)> {
     match (lang, call.kind()) {
+        // SQL invokes a function by its name, a schema's before it
+        // (`billing.with_tax(…)`) or none.
+        (Lang::Sql, "invocation") => {
+            let mut cursor = call.walk();
+            let named = call
+                .named_children(&mut cursor)
+                .find(|c| c.kind() == "object_reference")?
+                .child_by_field_name("name")?;
+            return Some((sql_name(node_text(named, src)), false));
+        }
+        // A bare Ruby name is a call of a method on `self` where no local
+        // has the name — which the walk asks (`ruby_local`) — and where it
+        // stands for a value: not as what a definition, a parameter or an
+        // assignment names, nor as the method a call names (that call is
+        // the call).
+        (Lang::Ruby, "identifier") => {
+            let parent = parent?;
+            let is = |field: &str| {
+                parent
+                    .child_by_field_name(field)
+                    .is_some_and(|n| n.id() == call.id())
+            };
+            let names = match parent.kind() {
+                "call" => is("method"),
+                "assignment" | "operator_assignment" => is("left"),
+                // (An endless method's body, a parameter's default and a
+                // matched value are values.)
+                "method" | "singleton_method" | "optional_parameter" | "keyword_parameter" => {
+                    is("name")
+                }
+                "for" | "in_clause" | "match_pattern" | "test_pattern" => is("pattern"),
+                "method_parameters"
+                | "parameters"
+                | "block_parameters"
+                | "lambda_parameters"
+                | "splat_parameter"
+                | "hash_splat_parameter"
+                | "block_parameter"
+                | "destructured_parameter"
+                | "exception_variable"
+                | "left_assignment_list"
+                | "destructured_left_assignment"
+                | "rest_assignment"
+                | "scope_resolution"
+                | "alias"
+                | "undef" => true,
+                // What a pattern binds (`in [first, *rest]`, `in {name: n}`).
+                kind => kind.ends_with("_pattern"),
+            };
+            return (!names).then(|| (node_text(call, src).to_string(), false));
+        }
+        // A shell command's name is the function it runs, whole (`log-info`,
+        // `shop::total`). `trap cleanup EXIT` runs the function it names
+        // when the signal comes. A name read from a variable (`"$cmd" x`) is
+        // none the reader can follow.
+        (Lang::Bash, "command") => {
+            let word = |node: Node| {
+                let text = node_text(node, src);
+                let text = match node.kind() {
+                    "word" => text,
+                    "string" | "raw_string" => text.get(1..text.len().saturating_sub(1))?,
+                    _ => return None,
+                };
+                let named = !text.is_empty()
+                    && text
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'));
+                named.then(|| text.to_string())
+            };
+            let name = call.child_by_field_name("name")?;
+            let name = word(
+                name.named_child(0)
+                    .filter(|_| name.named_child_count() == 1)?,
+            )?;
+            if name != "trap" {
+                return Some((name, false));
+            }
+            let mut cursor = call.walk();
+            let handler = call
+                .children_by_field_name("argument", &mut cursor)
+                .find(|a| !node_text(*a, src).starts_with('-'))?;
+            return Some((word(handler)?, false));
+        }
         // PHP calls a function by name, or by a qualified one
         // (`\App\helper()`). A name held in a variable (`$f()`, `$o->$m()`,
         // `new $class`) is none the reader can follow.
@@ -26774,7 +26926,8 @@ def main():
     /// Audit 17's: a Ruby method of the class called bare as a receiver
     /// (`fetcher.fetch_spec(…)`) is of what it builds — a library's class
     /// (`Bundler::Fetcher`), whose `fetch_spec` is none of the project's,
-    /// not even the method the call sits in.
+    /// not even the method the call sits in. The bare `fetcher` itself is
+    /// a call of the class's own method.
     #[test]
     fn a_ruby_method_building_a_library_class_calls_the_library() {
         let src = "module DependencyParser\n  class Parse\n    def fetch_spec(name:, version: nil)\n      full_spec = fetcher.fetch_spec([name, version])\n    end\n\n    def fetcher\n      @fetcher ||= Bundler::Fetcher.new(Bundler::Source::Rubygems::Remote.new(\"x\"))\n    end\n  end\nend\n";
@@ -26782,7 +26935,12 @@ def main():
         let at = (0..g.node_count())
             .find(|&n| g.node(n).name == "fetch_spec")
             .unwrap();
-        assert!(g.callees_of(at).is_empty(), "{:?}", edges(&g));
+        let callees: Vec<&str> = g
+            .callees_of(at)
+            .iter()
+            .map(|&c| g.node(c).name.as_str())
+            .collect();
+        assert_eq!(callees, ["fetcher"], "{:?}", edges(&g));
     }
 
     /// Audit 18's: a Ruby method of the calling file's own (`fetcher`)
@@ -26847,7 +27005,13 @@ def main():
             out
         };
         let none: Vec<String> = Vec::new();
-        assert_eq!(callees("parse.rb", "fetch_spec"), none, "{:?}", edges(&g));
+        // (Its own class's `fetcher`, called bare — never `Repo`'s.)
+        assert_eq!(
+            callees("parse.rb", "fetch_spec"),
+            ["/p/lib/dependency_parser/ruby/parse.rb:9"],
+            "{:?}",
+            edges(&g)
+        );
         assert_eq!(
             callees("host_authorization_test.rb", "test_bad_host"),
             none,
@@ -33777,5 +33941,193 @@ impl B {
         };
         assert!(ProjectCallGraph::from_wire(bad, |rel| PathBuf::from(rel)).is_err());
         assert!(back.get(5).is_none());
+    }
+}
+
+#[cfg(test)]
+mod shell_sql_and_bare_ruby_tests {
+    use super::*;
+
+    /// Each call site of `source` as its caller and what it calls, in
+    /// order, without repeats.
+    fn calls(source: &str, lang: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for site in calls_of(source, lang) {
+            let pair = (site.caller.unwrap_or_default(), site.callee);
+            if !out.contains(&pair) {
+                out.push(pair);
+            }
+        }
+        out
+    }
+
+    fn has(calls: &[(String, String)], caller: &str, callee: &str) -> bool {
+        calls.iter().any(|(a, b)| a == caller && b == callee)
+    }
+
+    /// A shell function is run as a command is — in a substitution too —
+    /// in either spelling of its definition, and a `trap` runs the handler
+    /// it names. A command read from a variable is no call, nor is a word
+    /// a command is handed.
+    #[test]
+    fn a_shell_function_calls_the_functions_it_runs() {
+        let src = "with_tax() {\n  echo $(( $1 + 1 ))\n}\n\nfunction total_of {\n  local sum\n  \
+                   sum=$(with_tax \"$1\")\n  echo \"$sum\"\n}\n\ncleanup() { :; }\n\nmain() {\n  \
+                   trap cleanup EXIT\n  trap 'on-int' INT\n  total_of 3\n  \"$cmd\" x\n  \
+                   echo with_tax\n  shop::report\n}\n";
+        let calls = calls(src, "bash");
+        assert!(has(&calls, "total_of", "with_tax"), "{calls:?}");
+        assert!(has(&calls, "main", "total_of"), "{calls:?}");
+        assert!(has(&calls, "main", "cleanup"), "{calls:?}");
+        assert!(has(&calls, "main", "on-int"), "{calls:?}");
+        assert!(has(&calls, "main", "shop::report"), "{calls:?}");
+        assert!(!has(&calls, "main", "with_tax"), "{calls:?}");
+        assert!(!has(&calls, "main", "trap"), "{calls:?}");
+    }
+
+    /// A SQL function calls the functions its body invokes, whichever
+    /// language the body says it is in, by their names without quotes.
+    #[test]
+    fn a_sql_function_calls_the_functions_its_body_invokes() {
+        let src = "CREATE FUNCTION with_tax(cents integer) RETURNS integer AS $$\n  \
+                   SELECT cents + cents / 10;\n$$ LANGUAGE sql;\n\n\
+                   CREATE OR REPLACE FUNCTION total_of(wanted integer) RETURNS integer AS $$\n\
+                   BEGIN\n  RETURN with_tax((SELECT sum(cents) FROM order_lines));\nEND;\n\
+                   $$ LANGUAGE plpgsql;\n\n\
+                   CREATE FUNCTION \"Grand Total\"() RETURNS integer AS $$\n  \
+                   SELECT billing.total_of(1) + \"with_tax\"(2);\n$$ LANGUAGE sql;\n";
+        let calls = calls(src, "sql");
+        assert!(has(&calls, "total_of", "with_tax"), "{calls:?}");
+        assert!(has(&calls, "total_of", "sum"), "{calls:?}");
+        assert!(has(&calls, "Grand Total", "total_of"), "{calls:?}");
+        assert!(has(&calls, "Grand Total", "with_tax"), "{calls:?}");
+        assert!(
+            !calls.iter().any(|(caller, _)| caller == "with_tax"),
+            "{calls:?}"
+        );
+    }
+
+    /// A bare Ruby name is a call of a method on `self` — as a statement,
+    /// in an expression, as a call's receiver, as a hash's value or a
+    /// parameter's default — unless the method has bound the name before
+    /// it, as Ruby itself reads it: a parameter, a name it assigns, a
+    /// rescued exception's, a pattern's. What a block binds is the block's
+    /// own: past it the name is the method's again. Each call is said once.
+    #[test]
+    fn a_bare_ruby_name_calls_a_method_where_no_local_has_the_name() {
+        let src = r#"class Cart
+  def total
+    subtotal + tax
+  end
+
+  def subtotal
+    items.sum
+  end
+
+  def tax
+    rate = 2
+    rate * subtotal
+  end
+
+  def rate
+    1
+  end
+
+  def each_line(lines, scale = base_scale)
+    lines.each { |tax| puts tax }
+    scale
+  end
+
+  def refresh
+    reload
+    self.total = subtotal
+  rescue => error
+    error
+  end
+
+  def late
+    discount
+    discount = 3
+    discount
+  end
+
+  def blocks
+    items.each do |line|
+      seen = line
+      seen
+    end
+    line
+    seen
+  end
+
+  def shapes(order)
+    render json: payload, status: status_of(order)
+    case order
+    in [first, *rest]
+      first
+      rest
+    in { name:, lines: [only] }
+      name
+      only
+    end
+    first_of_all
+  end
+
+  def short = subtotal
+end
+"#;
+        let sites = calls_of(src, "ruby");
+        let calls = calls(src, "ruby");
+        for (caller, callee) in [
+            ("total", "subtotal"),
+            ("total", "tax"),
+            ("subtotal", "items"),
+            ("tax", "subtotal"),
+            ("each_line", "base_scale"),
+            ("refresh", "reload"),
+            ("refresh", "subtotal"),
+            // Before its assignment the name is the method's.
+            ("late", "discount"),
+            // Past the block, what the block bound is no local.
+            ("blocks", "line"),
+            ("blocks", "seen"),
+            ("shapes", "payload"),
+            ("shapes", "first_of_all"),
+            ("short", "subtotal"),
+        ] {
+            assert!(
+                has(&calls, caller, callee),
+                "{caller} -> {callee}: {calls:?}"
+            );
+        }
+        for (caller, local) in [
+            ("tax", "rate"),
+            ("each_line", "tax"),
+            ("each_line", "lines"),
+            ("each_line", "scale"),
+            ("refresh", "error"),
+            ("shapes", "order"),
+            ("shapes", "first"),
+            ("shapes", "rest"),
+            ("shapes", "name"),
+            ("shapes", "only"),
+        ] {
+            assert!(
+                !has(&calls, caller, local),
+                "{caller} -> {local}: {calls:?}"
+            );
+        }
+        // One call of `discount` (the first line's), one of each name the
+        // block had bound, and `reload` once: no site said twice.
+        let count = |caller: &str, callee: &str| {
+            sites
+                .iter()
+                .filter(|s| s.caller.as_deref() == Some(caller) && s.callee == callee)
+                .count()
+        };
+        assert_eq!(count("late", "discount"), 1, "{calls:?}");
+        assert_eq!(count("blocks", "line"), 1, "{calls:?}");
+        assert_eq!(count("blocks", "seen"), 1, "{calls:?}");
+        assert_eq!(count("refresh", "reload"), 1, "{calls:?}");
     }
 }

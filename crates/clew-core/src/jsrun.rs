@@ -402,16 +402,17 @@ pub fn test_command(
             runtime(search, "bun")?
         }
         Runner::Node => {
+            let node = runtime(search, "node")?;
             // As a person reads it (`✔ adds`), not the TAP a pipe gets.
             args.extend(["--test".into(), "--test-reporter=spec".into()]);
             if is_typescript(file) {
-                args.push("--experimental-strip-types".into());
+                args.extend(strip_types_args(&node, root, file, Then::Run)?);
             }
             if let Some(p) = pattern {
                 args.push(format!("--test-name-pattern={p}"));
             }
             args.push(rel);
-            runtime(search, "node")?
+            node
         }
         Runner::Deno => {
             args.extend(["test".into(), "--allow-all".into()]);
@@ -543,9 +544,30 @@ pub fn runtime_of(root: &Path, file: &Path) -> &'static str {
 /// types stripped (Node 22.6 and later), or by the project's own `tsx`,
 /// which JSX needs ([`node_loader`]). `Err` says why it cannot run.
 pub fn main_command(root: &Path, file: &Path, search: &OsStr) -> Result<JsCommand, String> {
+    main_command_in(root, file, search, None)
+}
+
+/// [`main_command`], the program run in `folder` where one is given, not
+/// in its package's: the file is then named by its whole path, which the
+/// runtime finds from anywhere.
+pub fn main_command_in(
+    root: &Path,
+    file: &Path,
+    search: &OsStr,
+    folder: Option<&Path>,
+) -> Result<JsCommand, String> {
     let dirs = package_dirs(root, file);
-    let cwd = dirs.first().cloned().unwrap_or_else(|| root.to_path_buf());
-    let rel = rel_arg(&cwd, file);
+    let package = dirs.first().cloned().unwrap_or_else(|| root.to_path_buf());
+    let (cwd, rel) = match folder {
+        Some(folder) => (
+            folder.to_path_buf(),
+            file.to_string_lossy().replace('\\', "/"),
+        ),
+        None => {
+            let rel = rel_arg(&package, file);
+            (package, rel)
+        }
+    };
     let command = |program: PathBuf, args: Vec<String>| JsCommand {
         program,
         args,
@@ -563,13 +585,67 @@ pub fn main_command(root: &Path, file: &Path, search: &OsStr) -> Result<JsComman
         return Ok(command(runtime(search, "bun")?, vec!["run".into(), rel]));
     }
     let mut args = Vec::new();
-    match node_loader(root, file, Then::Run)? {
-        NodeLoader::Tsx(tsx) => return Ok(command(tsx, vec![rel])),
-        NodeLoader::StripTypes => args.push("--experimental-strip-types".to_string()),
-        NodeLoader::Plain => {}
+    let loader = node_loader(root, file, Then::Run)?;
+    if let NodeLoader::Tsx(tsx) = loader {
+        return Ok(command(tsx, vec![rel]));
+    }
+    let node = runtime(search, "node")?;
+    if loader == NodeLoader::StripTypes {
+        args.extend(strip_types_args(&node, root, file, Then::Run)?);
     }
     args.push(rel);
-    Ok(command(runtime(search, "node")?, args))
+    Ok(command(node, args))
+}
+
+/// What the Node at `node` is given to run the TypeScript file `file` by
+/// itself: the flag that strips its types from 22.6, nothing from 22.18
+/// and 23.6, which strip them unasked. An older one cannot, and `Err` says
+/// so, with the two ways on: asked anyway, Node 22.2 answered `bad option:
+/// --experimental-strip-types` and nothing else. A Node that does not tell
+/// its version is asked as before.
+pub fn strip_types_args(
+    node: &Path,
+    root: &Path,
+    file: &Path,
+    then: Then,
+) -> Result<Vec<String>, String> {
+    let flag = || vec!["--experimental-strip-types".to_string()];
+    let Some(version) = node_version(node) else {
+        return Ok(flag());
+    };
+    match version {
+        (major, _) if major >= 24 => Ok(Vec::new()),
+        (23, minor) if minor >= 6 => Ok(Vec::new()),
+        (22, minor) if minor >= 18 => Ok(Vec::new()),
+        (23, _) => Ok(flag()),
+        (22, minor) if minor >= 6 => Ok(flag()),
+        (major, minor) => {
+            let cwd = package_dirs(root, file)
+                .first()
+                .cloned()
+                .unwrap_or_else(|| root.to_path_buf());
+            let add = add_dev_command(root, &cwd, "tsx");
+            Err(match then {
+                Then::Run => format!(
+                    "Node.js {major}.{minor} cannot run TypeScript by itself (22.6 and later can): update Node.js or add tsx to the project ({add}), then run again."
+                ),
+                Then::Debug => format!(
+                    "Node.js {major}.{minor} cannot run TypeScript by itself (22.6 and later can): update Node.js or add tsx to the project ({add}), then debug again."
+                ),
+            })
+        }
+    }
+}
+
+/// The version of the Node at `node` (`node --version`), as (major,
+/// minor): `None` where it does not answer with one in time.
+fn node_version(node: &Path) -> Option<(u32, u32)> {
+    let mut cmd = crate::spawn::command(node);
+    cmd.arg("--version").stdin(std::process::Stdio::null());
+    let out = crate::lsp::store::run_bounded(cmd, std::time::Duration::from_secs(10)).ok()?;
+    let said = String::from_utf8_lossy(&out.stdout);
+    let mut parts = said.trim().trim_start_matches('v').split('.');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
 /// Where the dependencies of `file`'s package are to be installed, when
@@ -725,12 +801,13 @@ pub fn run(
 ) -> Result<crate::spawn::RunEnd, String> {
     let mut cmd = crate::spawn::command(&command.program);
     cmd.args(&command.args).current_dir(&command.cwd);
+    // Its colours, as in a terminal: the run's output draws them. They
+    // were turned off here (`NO_COLOR`) while that output showed an escape
+    // code as text; a runner's reds and greens then came out black.
+    crate::spawn::in_colour(&mut cmd);
     for (k, v) in &command.env {
         cmd.env(k, v);
     }
-    // A runner that sees no terminal still colours its output where it is
-    // told to: it is read here as text.
-    cmd.env("NO_COLOR", "1").env("FORCE_COLOR", "0");
     crate::spawn::run_streaming(cmd, said, cancel)
 }
 
@@ -1010,6 +1087,53 @@ mod tests {
         assert_eq!(add_dev_command(&root, &root, "tsx"), "pnpm add -D tsx");
     }
 
+    /// A Node too old to strip TypeScript's types is not asked to: the
+    /// reader is told what it is and the two ways on, where Node's own
+    /// "bad option" said neither. One that strips them unasked gets no flag.
+    #[test]
+    fn typescript_is_run_by_a_node_that_can() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = crate::testutil::TempDir::new("jsrun-strip");
+        write(&root, "package.json", "{}");
+        let ts = write(&root, "src/main.ts", "console.log(1)\n");
+        let node_saying = |version: &str| {
+            let dir = crate::testutil::TempDir::new("jsrun-strip-node");
+            let p = write(&dir, "node", &format!("#!/bin/sh\necho {version}\n"));
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            dir
+        };
+        let run = |version: &str| {
+            let dir = node_saying(version);
+            main_command(&root, &ts, dir.as_os_str()).map(|c| c.args)
+        };
+        let old = run("v22.2.0").unwrap_err();
+        assert_eq!(
+            old,
+            "Node.js 22.2 cannot run TypeScript by itself (22.6 and later can): update Node.js or add tsx to the project (npm install --save-dev tsx), then run again."
+        );
+        assert!(run("v20.11.1").is_err());
+        let flagged = ["--experimental-strip-types", "./src/main.ts"];
+        assert_eq!(run("v22.6.0").unwrap(), flagged);
+        assert_eq!(run("v23.5.0").unwrap(), flagged);
+        for unasked in ["v22.18.0", "v23.6.1", "v24.0.0", "v26.1.0"] {
+            assert_eq!(run(unasked).unwrap(), ["./src/main.ts"], "{unasked}");
+        }
+        // And its tests, by Node's own runner.
+        let test = write(
+            &root,
+            "src/sum.test.ts",
+            "import { test } from 'node:test'\ntest('adds', () => {})\n",
+        );
+        let source = std::fs::read_to_string(&test).unwrap();
+        let dir = node_saying("v22.2.0");
+        let refused = test_command(&root, &test, "typescript", &source, 2, dir.as_os_str());
+        assert!(
+            refused
+                .unwrap_err()
+                .starts_with("Node.js 22.2 cannot run TypeScript")
+        );
+    }
+
     #[test]
     fn a_program_runs_by_its_projects_runtime() {
         let root = crate::testutil::TempDir::new("jsrun-main");
@@ -1057,6 +1181,19 @@ mod tests {
         );
         let cmd = main_command(&root, &ts, &search).unwrap();
         assert_eq!(cmd.args, ["run", "--allow-all", "./src/main.ts"]);
+        // Run in a folder the reader gives, not its package's: the file
+        // by its whole path, which its runtime finds from anywhere —
+        // `./src/main.ts` was looked for in that folder, and not found.
+        let there = root.path().join("data");
+        let cmd = main_command_in(&root, &ts, &search, Some(&there)).unwrap();
+        assert_eq!(cmd.cwd, there);
+        assert_eq!(
+            cmd.args,
+            ["run", "--allow-all", ts.to_string_lossy().as_ref()]
+        );
+        let cmd = main_command_in(&root, &ts, &search, None).unwrap();
+        assert_eq!(cmd.args, ["run", "--allow-all", "./src/main.ts"]);
+        assert_ne!(cmd.cwd, there);
     }
 
     /// A package's scripts, run by the package manager its lockfile (or its

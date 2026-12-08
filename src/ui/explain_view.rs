@@ -15,7 +15,40 @@ pub(crate) fn render_prepared<'a>(
     app: &'a App,
     segments: &'a [crate::PreparedSeg],
 ) -> Vec<Element<'a, Message>> {
-    render_segments(app, segments, None)
+    render_segments(app, segments, Type::Plain)
+}
+
+/// [`render_prepared`] where its figures have `room`: a diagram as wide as
+/// it was drawn, up to the room, its height following — a walkthrough's
+/// step in the sidebar, narrower than the side panel a figure is sized
+/// for (where it stood small between two blank bands).
+pub(crate) fn render_prepared_in<'a>(
+    app: &'a App,
+    segments: &'a [crate::PreparedSeg],
+    room: f32,
+) -> Vec<Element<'a, Message>> {
+    render_segments_in(app, segments, Type::Plain, Some(room))
+}
+
+/// [`render_page`] where its figures have `room` ([`render_prepared_in`]):
+/// a walkthrough's step in the bottom panel, wider than the side panel.
+pub(crate) fn render_page_in<'a>(
+    app: &'a App,
+    segments: &'a [crate::PreparedSeg],
+    room: f32,
+) -> Vec<Element<'a, Message>> {
+    render_segments_in(app, segments, Type::Prose(ANSWER), Some(room))
+}
+
+/// [`render_prepared`] as a document is read — a notebook's markdown cell:
+/// in a markdown file's type ([`theme::DOCUMENT_SIZE`], a document's
+/// headings), as the same words in a `.md` file are. In the prose of an
+/// explanation, a notebook's text was set smaller than the file's.
+pub(crate) fn render_document<'a>(
+    app: &'a App,
+    segments: &'a [crate::PreparedSeg],
+) -> Vec<Element<'a, Message>> {
+    render_segments(app, segments, Type::Document)
 }
 
 /// [`render_prepared`] in a margin note's type: the design's 13 px, its
@@ -27,27 +60,73 @@ pub(crate) fn render_note<'a>(
     render_segments(
         app,
         segments,
-        Some(Prose {
+        Type::Prose(Prose {
             size: NOTE_SIZE,
             line_height: NOTE_LINE_HEIGHT,
+            depth: 0,
         }),
     )
 }
 
-/// [`render_prepared`] in an answer's type: the design's 13.5 px, its lines
-/// set 1.6 apart.
+/// What a note says of the node the explanation follows: what was prepared
+/// for it, in a note's type ([`render_note`]) — or, while that node is not
+/// explained yet, the words that say so, in the same size and leading but
+/// faint, as a placeholder is set. Drawn as an explanation, "Not explained
+/// yet." read as one, larger than the card's own title.
+pub(crate) fn note_said(app: &App) -> Vec<Element<'_, Message>> {
+    let explain = &app.proj.explain;
+    let unexplained = !explain.showing_detail
+        && explain
+            .view
+            .as_ref()
+            .is_some_and(|n| !explain.cache.contains_key(n));
+    if !unexplained {
+        return render_note(app, &explain.prepared);
+    }
+    // The line a note's paragraph sets ([`Prose::paragraph`]).
+    let line = (NOTE_SIZE * NOTE_LINE_HEIGHT * 64.0).floor() / 64.0;
+    vec![
+        text(tr!("Not explained."))
+            .size(NOTE_SIZE)
+            .line_height(iced::widget::text::LineHeight::Absolute(line.into()))
+            .font(crate::fonts::UI)
+            .color(theme::dim())
+            .wrapping(Wrapping::WordOrGlyph)
+            .into(),
+    ]
+}
+
+/// An answer's type: the design's 13.5 px, its lines set 1.6 apart.
+const ANSWER: Prose = Prose {
+    size: theme::PROSE_SIZE,
+    line_height: 1.6,
+    depth: 0,
+};
+
+/// How tall a line of an answer's type ([`ANSWER`]) is, in pixels.
+#[cfg(test)]
+pub(crate) fn answer_line_px() -> f32 {
+    ANSWER.line_px()
+}
+
+/// [`render_prepared`] in an answer's type ([`ANSWER`]).
 pub(crate) fn render_answer<'a>(
     app: &'a App,
     segments: &'a [crate::PreparedSeg],
 ) -> Vec<Element<'a, Message>> {
-    render_segments(
-        app,
-        segments,
-        Some(Prose {
-            size: theme::PROSE_SIZE,
-            line_height: 1.6,
-        }),
-    )
+    render_segments(app, segments, Type::Prose(ANSWER))
+}
+
+/// [`render_prepared`] as a page of Clew's own prose is read — the
+/// Overview's sections: in an answer's type ([`ANSWER`]), the same words
+/// set the same way. In iced's own leading a long paragraph's lines —
+/// Chinese above all — sat so close that one line's code chips touched
+/// the next's.
+pub(crate) fn render_page<'a>(
+    app: &'a App,
+    segments: &'a [crate::PreparedSeg],
+) -> Vec<Element<'a, Message>> {
+    render_segments(app, segments, Type::Prose(ANSWER))
 }
 
 /// A cited path's words held on one line: a path broke after a `/`
@@ -59,6 +138,17 @@ pub(crate) fn held_together<L>(
     mut span: iced::widget::text::Span<'static, L>,
     code: iced::Font,
 ) -> iced::widget::text::Span<'static, L> {
+    // Bold in the interface's face is its semibold, the heaviest Clew
+    // carries, as a document's is (`document::words`): asked for bold, the
+    // shaper fell back to the code face's, and a note's **words** — the
+    // name of each block of an explanation in blocks — stood in JetBrains
+    // Mono among Inter.
+    if let Some(font) = span.font.as_mut()
+        && font.family == crate::fonts::UI.family
+        && font.weight == iced::font::Weight::Bold
+    {
+        font.weight = iced::font::Weight::Semibold;
+    }
     if span.link.is_some() && span.font == Some(code) && span.text.contains(['/', '\\', ':']) {
         let mut held = String::with_capacity(span.text.len() + 12);
         for c in span.text.chars() {
@@ -104,13 +194,13 @@ impl<'a> iced::widget::markdown::Viewer<'a, Message> for Plain {
     }
 }
 
-/// A margin note's text size.
-pub(crate) const NOTE_SIZE: f32 = 13.0;
+/// A margin note's text size: what is read, Clew's prose.
+pub(crate) const NOTE_SIZE: f32 = ts::READING;
 /// A margin note's line height, relative to its size.
 pub(crate) const NOTE_LINE_HEIGHT: f32 = 1.55;
 /// Code inside prose, as the design sets it: a size of its own, under the
-/// words around it.
-const PROSE_CODE_SIZE: f32 = 12.0;
+/// words around it — the panels' body text.
+const PROSE_CODE_SIZE: f32 = ts::BODY;
 
 /// Room either side of code in prose, inside its chip: the design's 5 px,
 /// as an en space (half the size it is set at).
@@ -122,6 +212,36 @@ const PROSE_CODE_ROOM: f32 = 10.0;
 /// it, uncounted (cosmic-text's way with trailing white space), so the
 /// line took up to 5 px more than the design's and wrapped a word later.
 const PROSE_CODE_ROOM_TEXT: &str = "\u{2002}\u{2060}";
+
+/// Where a line may break before a chip of code in prose: a zero-width
+/// space, ahead of its room. The room holds to the code on both sides,
+/// and so to the words either side of it; chips joined by "、" alone
+/// (`Request`、`Response`、`Router`…) were one unbreakable run that went
+/// to the next line whole, the line before it ending a quarter short.
+const BREAK_BEFORE_CODE: &str = "\u{200B}";
+
+/// Whether prose ending in `c` keeps the code after it on its line: an
+/// opening bracket or quote does not end a line.
+fn holds_next(c: char) -> bool {
+    matches!(
+        c,
+        '(' | '['
+            | '{'
+            | '"'
+            | '\''
+            | '“'
+            | '‘'
+            | '（'
+            | '［'
+            | '｛'
+            | '「'
+            | '『'
+            | '【'
+            | '《'
+            | '〈'
+            | '〔'
+    )
+}
 
 /// The design's padding of a chip of code in prose, above and below it.
 const PROSE_CODE_PAD_Y: f32 = 1.0;
@@ -145,12 +265,16 @@ fn chip_inset(size: f32, line: f32) -> (f32, f32) {
 /// How the markdown widget sets prose of a type of its own (a note, an
 /// answer): its paragraphs at their size and line height, the code in them
 /// at [`PROSE_CODE_SIZE`] on a chip with room of its own either side (a
-/// span's padding is drawn, not laid out, so the room is an en space);
-/// everything else as in any explanation.
+/// span's padding is drawn, not laid out, so the room is an en space); its
+/// lists as a README's are, in proportion; everything else as in any
+/// explanation.
 #[derive(Clone, Copy)]
 struct Prose {
     size: f32,
     line_height: f32,
+    /// How deep in lists it is: a nested list's marker is a ring, then a
+    /// square.
+    depth: usize,
 }
 
 impl<'a> iced::widget::markdown::Viewer<'a, Message> for Prose {
@@ -163,32 +287,129 @@ impl<'a> iced::widget::markdown::Viewer<'a, Message> for Prose {
         settings: iced::widget::markdown::Settings,
         text: &iced::widget::markdown::Text,
     ) -> Element<'a, Message> {
-        use iced::widget::text::{LineHeight, Span};
-        // Every span its line height in pixels: a line takes its height from
-        // the spans that state one, so code (sized apart) would otherwise
-        // set the lines it is on closer than the rest.
-        // In the design's renderer's unit of layout, a 64th of a pixel,
-        // rounded down: line after line, a paragraph's lines fall where
-        // the design's do.
-        let line_px = (self.size * self.line_height * 64.0).floor() / 64.0;
-        let line = LineHeight::Absolute(line_px.into());
-        let (inset_top, inset_bottom) = chip_inset(self.size, line_px);
-        let room = || {
-            Span::new(PROSE_CODE_ROOM_TEXT)
-                .size(PROSE_CODE_ROOM)
-                .line_height(line)
+        let spans = self.spans(
+            text.spans(settings.style).iter().cloned(),
+            settings.style.inline_code_font,
+        );
+        iced::widget::rich_text(spans)
+            .size(settings.text_size)
+            .line_height(self.line())
+            .wrapping(Wrapping::WordOrGlyph)
+            .on_link_click(Self::on_link_click)
+            .into()
+    }
+
+    fn unordered_list(
+        &self,
+        settings: iced::widget::markdown::Settings,
+        bullets: &'a [iced::widget::markdown::Bullet],
+    ) -> Element<'a, Message> {
+        self.list(settings, bullets, None)
+    }
+
+    fn ordered_list(
+        &self,
+        settings: iced::widget::markdown::Settings,
+        start: u64,
+        bullets: &'a [iced::widget::markdown::Bullet],
+    ) -> Element<'a, Message> {
+        self.list(settings, bullets, Some(start))
+    }
+}
+
+impl Prose {
+    /// A list as a README sets one, in proportion to this type: its markers
+    /// in a column of their own, each on its item's first line. iced's own
+    /// set a dot in its own leading, off the line it marked, and its items
+    /// a paragraph's gap apart.
+    fn list<'a>(
+        self,
+        settings: iced::widget::markdown::Settings,
+        bullets: &'a [iced::widget::markdown::Bullet],
+        start: Option<u64>,
+    ) -> Element<'a, Message> {
+        use super::document::{LIST_SPACING, list_item, list_mark, marker_gap, marker_width};
+        use iced::widget::markdown::Bullet;
+        let inner = Prose {
+            depth: self.depth + 1,
+            ..self
         };
-        let mut spans = Vec::new();
-        let code = settings.style.inline_code_font;
-        for span in text
-            .spans(settings.style)
-            .iter()
-            .cloned()
-            .map(|span| held_together(span, code))
-        {
+        let line = self.line();
+        let line_px = self.line_px();
+        let marker_w = marker_width(self.size, start.map(|s| s + bullets.len() as u64));
+        let items_settings = iced::widget::markdown::Settings {
+            spacing: LIST_SPACING.into(),
+            ..settings
+        };
+        Column::with_children(bullets.iter().enumerate().map(|(i, bullet)| {
+            let (items, marker): (&'a [iced::widget::markdown::Item], Element<'a, Message>) =
+                match bullet {
+                    Bullet::Point { items } => (
+                        items,
+                        text(list_mark(start, i, self.depth))
+                            .size(self.size)
+                            .line_height(line)
+                            .color(theme::fg())
+                            .into(),
+                    ),
+                    Bullet::Task { items, done } => (
+                        items,
+                        container(
+                            iced::widget::checkbox(*done)
+                                .size(super::document::task_box_size(self.size))
+                                .style(theme::check),
+                        )
+                        .height(line_px)
+                        .center_y(line_px)
+                        .into(),
+                    ),
+                };
+            let items = iced::widget::markdown::view_with(items, items_settings, &inner);
+            list_item(marker, items, marker_w, marker_gap(self.size))
+        }))
+        .spacing(LIST_SPACING)
+        .width(Fill)
+        .into()
+    }
+
+    /// Its lines' height in pixels: in the design's renderer's unit of
+    /// layout, a 64th of a pixel, rounded down — line after line, a
+    /// paragraph's lines fall where the design's do.
+    fn line(self) -> iced::widget::text::LineHeight {
+        iced::widget::text::LineHeight::Absolute(self.line_px().into())
+    }
+
+    /// [`Self::line`], in pixels.
+    fn line_px(self) -> f32 {
+        (self.size * self.line_height * 64.0).floor() / 64.0
+    }
+
+    /// A paragraph's spans as it is set: every span its line height in
+    /// pixels (a line takes its height from the spans that state one, so
+    /// code, sized apart, would otherwise set the lines it is on closer than
+    /// the rest); each code (in `code`, its font) on its chip, with room
+    /// either side and a line free to break before it.
+    pub(crate) fn spans<L: Clone>(
+        self,
+        spans: impl IntoIterator<Item = iced::widget::text::Span<'static, L>>,
+        code: iced::Font,
+    ) -> Vec<iced::widget::text::Span<'static, L>> {
+        use iced::widget::text::Span;
+        let line = self.line();
+        let line_px = self.line_px();
+        let (inset_top, inset_bottom) = chip_inset(self.size, line_px);
+        let room = |text: String| Span::new(text).size(PROSE_CODE_ROOM).line_height(line);
+        let mut out = Vec::new();
+        let mut last: Option<char> = None;
+        for span in spans.into_iter().map(|span| held_together(span, code)) {
             if span.font == Some(code) {
-                spans.push(room());
-                spans.push(
+                let free = last.is_some_and(|c| !holds_next(c));
+                out.push(room(if free {
+                    format!("{BREAK_BEFORE_CODE}{PROSE_CODE_ROOM_TEXT}")
+                } else {
+                    PROSE_CODE_ROOM_TEXT.to_string()
+                }));
+                out.push(
                     span.size(PROSE_CODE_SIZE)
                         .line_height(line)
                         .padding(iced::Padding {
@@ -198,43 +419,69 @@ impl<'a> iced::widget::markdown::Viewer<'a, Message> for Prose {
                             right: PROSE_CODE_ROOM / 2.0,
                         }),
                 );
-                spans.push(room());
+                out.push(room(PROSE_CODE_ROOM_TEXT.to_string()));
+                last = Some('\u{2060}');
             } else {
-                spans.push(span.line_height(line));
+                last = span.text.chars().last().or(last);
+                out.push(span.line_height(line));
             }
         }
-        iced::widget::rich_text(spans)
-            .size(settings.text_size)
-            .line_height(line)
-            .wrapping(Wrapping::WordOrGlyph)
-            .on_link_click(Self::on_link_click)
-            .into()
+        out
     }
+}
+
+/// The type prepared segments are set in.
+#[derive(Clone, Copy)]
+enum Type {
+    /// iced's own look, at the prose size ([`Plain`]).
+    Plain,
+    /// A type of its own: a note's, an answer's ([`Prose`]).
+    Prose(Prose),
+    /// A markdown file's, read as a document.
+    Document,
 }
 
 fn render_segments<'a>(
     app: &'a App,
     segments: &'a [crate::PreparedSeg],
-    prose: Option<Prose>,
+    kind: Type,
+) -> Vec<Element<'a, Message>> {
+    render_segments_in(app, segments, kind, None)
+}
+
+/// [`render_segments`], its figures as wide as they were drawn up to
+/// `room` where there is one, else at the side panel's size.
+fn render_segments_in<'a>(
+    app: &'a App,
+    segments: &'a [crate::PreparedSeg],
+    kind: Type,
+    room: Option<f32>,
 ) -> Vec<Element<'a, Message>> {
     use crate::{PreparedInline, PreparedSeg};
+    let figure = |sv: &crate::ExplainSvg| match room {
+        Some(room) => svg_widget_in(sv, room),
+        None => svg_widget(sv),
+    };
     let mut out: Vec<Element<'_, Message>> = Vec::new();
     for seg in segments {
         match seg {
-            PreparedSeg::Markdown(items) if let Some(prose) = prose => {
-                out.push(iced::widget::markdown::view_with(
+            PreparedSeg::Markdown(items) => out.push(match kind {
+                Type::Prose(prose) => iced::widget::markdown::view_with(
                     items,
                     theme::markdown_settings_at(prose.size),
                     &prose,
-                ))
-            }
-            PreparedSeg::Markdown(items) => out.push(iced::widget::markdown::view_with(
-                items,
-                theme::markdown_settings(),
-                &Plain,
-            )),
+                ),
+                Type::Plain => {
+                    iced::widget::markdown::view_with(items, theme::markdown_settings(), &Plain)
+                }
+                Type::Document => iced::widget::markdown::view_with(
+                    items,
+                    theme::document_markdown_settings_at(theme::DOCUMENT_SIZE),
+                    &Plain,
+                ),
+            }),
             PreparedSeg::DisplayMath(key, tex) => out.push(match app.proj.explain.svgs.get(key) {
-                Some(sv) => container(svg_widget(sv))
+                Some(sv) => container(figure(sv))
                     .width(Fill)
                     .align_x(iced::Center)
                     .padding([6, 0])
@@ -246,7 +493,7 @@ fn render_segments<'a>(
                 ),
             }),
             PreparedSeg::Mermaid(key, src) => out.push(match app.proj.explain.svgs.get(key) {
-                Some(sv) => container(svg_widget(sv)).padding([8, 0]).into(),
+                Some(sv) => container(figure(sv)).padding([8, 0]).into(),
                 None => source_block(
                     src,
                     tr!("Could not render this diagram. Its source:"),
@@ -260,8 +507,8 @@ fn render_segments<'a>(
                     match p {
                         // The prose around an equation is markdown too
                         // (bold, code, `clew:` citation links), not raw text.
-                        PreparedInline::Text(piece) => line.push(
-                            iced::widget::rich_text({
+                        PreparedInline::Text(piece) => {
+                            let words = iced::widget::rich_text({
                                 let style = theme::markdown_settings().style;
                                 piece
                                     .spans(style)
@@ -271,9 +518,13 @@ fn render_segments<'a>(
                             })
                             .color(theme::fg())
                             .wrapping(Wrapping::WordOrGlyph)
-                            .on_link_click(|v| Message::Content(ContentMsg::OpenLink(v)))
-                            .into(),
-                        ),
+                            .on_link_click(|v| Message::Content(ContentMsg::OpenLink(v)));
+                            // In a document, at the size of the words round it.
+                            line.push(match kind {
+                                Type::Document => words.size(theme::DOCUMENT_SIZE).into(),
+                                _ => words.into(),
+                            })
+                        }
                         PreparedInline::Math(key, tex) => {
                             line.push(match app.proj.explain.svgs.get(key) {
                                 Some(sv) => svg_widget(sv),
@@ -308,13 +559,22 @@ fn render_segments<'a>(
 /// A fenced code block: per-line spans in the editor's own syntax palette, on
 /// the editor background, scrolling horizontally rather than wrapping.
 pub(crate) fn code_block<'a>(lines: &'a [crate::highlight::HlLine]) -> Element<'a, Message> {
+    code_block_at(lines, ts::BODY)
+}
+
+/// [`code_block`] at `size`: a notebook's code cell, at the editor's own
+/// size, as the code it is.
+pub(crate) fn code_block_at<'a>(
+    lines: &'a [crate::highlight::HlLine],
+    size: f32,
+) -> Element<'a, Message> {
     use crate::highlight::style_color;
     let rows: Vec<Element<'_, Message>> = lines
         .iter()
         .map(|l| {
             if l.spans.is_empty() {
                 // Keep blank lines from collapsing to zero height.
-                return text(" ").font(crate::fonts::CODE).size(ts::BODY).into();
+                return text(" ").font(crate::fonts::CODE).size(size).into();
             }
             let spans: Vec<iced::widget::text::Span<'_, Message>> = l
                 .spans
@@ -323,7 +583,7 @@ pub(crate) fn code_block<'a>(lines: &'a [crate::highlight::HlLine]) -> Element<'
                     iced::widget::span(t.as_str())
                         .color(style.and_then(style_color).unwrap_or(theme::code_fg()))
                         .font(crate::fonts::CODE)
-                        .size(ts::BODY)
+                        .size(size)
                 })
                 .collect();
             iced::widget::rich_text(spans)
@@ -331,14 +591,26 @@ pub(crate) fn code_block<'a>(lines: &'a [crate::highlight::HlLine]) -> Element<'
                 .into()
         })
         .collect();
+    // Its room under the code inside what scrolls, so the bar runs along
+    // the block's foot, clear of its last line: round what scrolls, the
+    // bar lay across that line.
     container(
-        scrollable(Column::with_children(rows).spacing(1))
-            .direction(sideways_scroll())
-            .style(theme::overlay_scrollbar)
-            .width(Fill),
+        scrollable(
+            Column::with_children(rows)
+                .spacing(1)
+                .padding(iced::padding::bottom(8.0)),
+        )
+        .direction(sideways_scroll())
+        .style(theme::overlay_scrollbar)
+        .width(Fill),
     )
     .width(Fill)
-    .padding([8, 10])
+    .padding(Padding {
+        top: 8.0,
+        right: 10.0,
+        bottom: 0.0,
+        left: 10.0,
+    })
     .style(theme::editor)
     .into()
 }
@@ -348,6 +620,16 @@ pub(crate) fn svg_widget<'a>(sv: &crate::ExplainSvg) -> Element<'a, Message> {
     iced::widget::svg(sv.handle.clone())
         .width(Length::Fixed(sv.width))
         .height(Length::Fixed(sv.height))
+        .into()
+}
+
+/// [`svg_widget`] with `room`: as wide as it was drawn, up to the room,
+/// and as tall as that makes it.
+pub(crate) fn svg_widget_in<'a>(sv: &crate::ExplainSvg, room: f32) -> Element<'a, Message> {
+    let width = sv.full_width.min(room.max(1.0));
+    iced::widget::svg(sv.handle.clone())
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(sv.height * width / sv.width))
         .into()
 }
 
@@ -405,18 +687,16 @@ pub(crate) fn call_flow_rows<'a>(
     };
     let g = &app.proj.project_calls.graph;
     let Some(id) = g.id_of_key(file, name, *ordinal) else {
-        // No node for this function yet — show a hint only while the graph builds.
+        // No node for this function yet: the mark of work under way, only
+        // while the graph builds.
         if app.proj.project_calls.building {
-            out.push(section_header(tr!("Call flow")));
-            out.push(
-                container(
-                    text(tr!("Building call graph…"))
-                        .size(ts::CAPTION)
-                        .color(theme::dim()),
-                )
-                .padding([1.0, SECTION_INSET])
-                .into(),
-            );
+            // Once the wait has lasted, as every view's is said — the mark
+            // alone: under a "Call Flow" heading it read as a section the
+            // tab has, and it has none of that name.
+            out.push(super::late::late(
+                "call-flow",
+                container(super::meter::working()).padding([1.0, SECTION_INSET]),
+            ));
         }
         return out;
     };
@@ -444,15 +724,41 @@ pub(crate) fn call_flow_rows<'a>(
         .partition(|(_, n)| app.is_test_symbol(&n.file, &n.name));
     let callees = sorted(g.callees_of(id));
     let green = theme::success();
+    // The calls to it at the top of its own file, in no function — a
+    // script's own steps, Python's `if __name__ == "__main__": main()`.
+    // The note counts them ("Called once"), and no row here showed them: a
+    // function so called had a count on its card and an empty tab.
+    let top_calls: Vec<usize> = if g.node(id).kind == "function" {
+        let sites = app.proj.calls_by_file.get(file).map_or(0, |calls| {
+            calls
+                .calls
+                .iter()
+                .filter(|s| s.callee == *name && s.caller.is_none() && !s.method)
+                .count()
+        });
+        app.proj
+            .panes
+            .iter()
+            .flatten()
+            .find(|v| v.abs == *file)
+            .map(|v| top_level_calls(v, name))
+            .unwrap_or_default()
+            .into_iter()
+            .take(sites)
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     // (header, arrow, nodes, jump-to-call-site, name colour). Tests and callees
     // open the symbol's definition; a plain caller jumps to the actual call line.
     for (label, arrow, items, to_call, name_color) in [
         (tr!("Tests"), "←", tests, false, green),
-        (tr!("Called by"), "←", callers, true, theme::accent()),
+        (tr!("Called By"), "←", callers, true, theme::accent()),
         (tr!("Calls"), "→", callees, false, theme::accent()),
     ] {
-        if items.is_empty() {
+        let top_calls: &[usize] = if to_call { &top_calls } else { &[] };
+        if items.is_empty() && top_calls.is_empty() {
             continue;
         }
         out.push(section_header(label));
@@ -472,10 +778,15 @@ pub(crate) fn call_flow_rows<'a>(
                     .get(j)
                     .is_some_and(|(_, m)| m.name == n.name && m.file == n.file)
             };
-            let place = if (k > 0 && twin(k - 1)) || twin(k + 1) {
-                format!("{}:{}", rel_of(app, &n.file), n.line)
-            } else {
-                rel_of(app, &n.file)
+            // Its place only where that says something: in the function's
+            // own file a row is by its name alone — "src/lib.rs" stood on
+            // every row of a file's own calls, the one path seven times.
+            let twins = (k > 0 && twin(k - 1)) || twin(k + 1);
+            let place = match (n.file == *file, twins) {
+                (true, true) => tr!("line {n}", n = n.line).to_string(),
+                (true, false) => String::new(),
+                (false, true) => format!("{}:{}", rel_of(app, &n.file), n.line),
+                (false, false) => rel_of(app, &n.file),
             };
             let summary = app
                 .proj
@@ -494,31 +805,48 @@ pub(crate) fn call_flow_rows<'a>(
             // on the line above, and ran past the margin's edge unmarked.
             // The place, wrapped, goes under them where the margin is
             // narrow: cut at its edge, the two read as one clipped word.
+            // The arrow keeps a column of its own, centred on the name's
+            // line: what wraps starts under the name, not under the arrow.
             let shown_name =
                 super::steady::cut(&n.name, call_name_room(app), ts::BODY, crate::fonts::UI);
             let name_cut = shown_name != n.name;
-            let mut r = row![
-                row![
-                    text(arrow)
-                        .size(ts::SMALL)
-                        .color(if is_live { live } else { theme::dim() }),
-                    text(shown_name)
-                        .size(ts::BODY)
-                        .color(name_color)
-                        .wrapping(iced::widget::text::Wrapping::None),
-                ]
-                .spacing(6)
-                .align_y(iced::Center),
-                text(place).size(ts::CAPTION).color(theme::dim()),
+            let name_line = iced::widget::text::LineHeight::default().to_absolute(ts::BODY.into());
+            let mut said = row![
+                text(shown_name)
+                    .size(ts::BODY)
+                    .color(name_color)
+                    .wrapping(iced::widget::text::Wrapping::None),
             ]
             .spacing(6);
+            if !place.is_empty() {
+                said = said.push(text(place).size(ts::CAPTION).color(theme::dim()));
+            }
             if is_live {
-                r = r.push(text(tr!("● live")).size(ts::CAPTION).color(live));
+                said = said.push(text(tr!("● live")).size(ts::CAPTION).color(live));
             }
-            let mut col = column![r.wrap()].spacing(1);
+            let arrow =
+                text(arrow)
+                    .size(ts::SMALL)
+                    .color(if is_live { live } else { theme::dim() });
+            // What is said of it under its name, in the name's own column:
+            // under the whole line, it began under the arrow, a step left
+            // of the name it was about.
+            // A place wrapped under its name stands as near it as the
+            // sentence under them does: with the line's own gap between
+            // its rows too, the place hung 6 under the name it was of.
+            let mut words = column![said.wrap().vertical_spacing(1)]
+                .spacing(1)
+                .width(Fill);
             if !summary.is_empty() {
-                col = col.push(one_line_desc(&summary, 64));
+                words = words.push(one_line_desc(&summary, 64));
             }
+            let col = row![
+                container(arrow)
+                    .height(Length::Fixed(name_line.0))
+                    .align_y(iced::Center),
+                words,
+            ]
+            .spacing(6);
             let msg = if to_call {
                 Message::Nav(NavMsg::JumpToCall {
                     caller_file: n.file.clone(),
@@ -540,8 +868,68 @@ pub(crate) fn call_flow_rows<'a>(
                 row_button.into()
             });
         }
+        // The calls from no function, each a jump to its line.
+        for &line in top_calls {
+            let name_line = iced::widget::text::LineHeight::default().to_absolute(ts::BODY.into());
+            out.push(
+                button(
+                    row![
+                        container(text("←").size(ts::SMALL).color(theme::dim()))
+                            .height(Length::Fixed(name_line.0))
+                            .align_y(iced::Center),
+                        row![
+                            text(tr!("Top Level"))
+                                .size(ts::BODY)
+                                .color(name_color)
+                                .wrapping(iced::widget::text::Wrapping::None),
+                            text(tr!("line {n}", n = line).to_string())
+                                .size(ts::CAPTION)
+                                .color(theme::dim()),
+                        ]
+                        .spacing(6),
+                    ]
+                    .spacing(6),
+                )
+                .style(theme::list_row(false))
+                .width(Fill)
+                .padding([3.0, SECTION_INSET])
+                .on_press(heard::said(
+                    tr!("Top Level"),
+                    Message::Editor(EditorMsg::OutlineJump(line)),
+                ))
+                .into(),
+            );
+        }
     }
     out
+}
+
+/// The lines (1-based) of `v` that call `name` outside every function: a
+/// bare `name(` that is no method call (`x.name(`) and no part of a longer
+/// name.
+pub(crate) fn top_level_calls(v: &Viewer, name: &str) -> Vec<usize> {
+    let inside = |line1: usize| {
+        v.symbols.iter().any(|s| {
+            matches!(s.kind.as_str(), "function" | "method")
+                && s.line <= line1
+                && line1 <= s.end_line
+        })
+    };
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    (0..v.line_count())
+        .filter(|&l| !inside(l + 1))
+        .filter(|&l| {
+            let Some(line) = v.source_line(l) else {
+                return false;
+            };
+            line.match_indices(name).any(|(at, _)| {
+                let before = line[..at].chars().next_back();
+                let after = line[at + name.len()..].trim_start();
+                after.starts_with('(') && before.is_none_or(|c| !word(c) && c != '.')
+            })
+        })
+        .map(|l| l + 1)
+        .collect()
 }
 
 /// The room a call-flow row's name has: the margin, less its padding, the
@@ -550,9 +938,10 @@ fn call_name_room(app: &App) -> f32 {
     (super::margin_w(app) - CALL_ROW_CHROME).max(48.0)
 }
 
-/// What of the margin's width a call-flow row's name does not get: its
-/// insets on the section's line, the arrow, and the scroller's lane.
-const CALL_ROW_CHROME: f32 = 64.0 + 2.0 * (SECTION_INSET - 6.0);
+/// What of the margin's width a call-flow row's name does not get: the
+/// margin's padding, its insets on the section's line, the arrow, and the
+/// scroller's lane.
+const CALL_ROW_CHROME: f32 = 56.0 + 2.0 * (SECTION_INSET - 6.0);
 
 /// How many "reached from" chains the panel shows, and how many calls deep
 /// the walk looks for an entry point.
@@ -582,7 +971,7 @@ fn reached_from_rows<'a>(
             .into()
     };
     if let Some(kind) = app.entry_kind_of(file, name) {
-        out.push(section_header(tr!("Reached from")));
+        out.push(section_header(tr!("Reached From")));
         out.push(
             container(
                 row![
@@ -639,7 +1028,7 @@ fn reached_from_rows<'a>(
     if chains.is_empty() && !paths.is_empty() {
         return out;
     }
-    out.push(section_header(tr!("Reached from")));
+    out.push(section_header(tr!("Reached From")));
     if chains.is_empty() {
         out.push(caption(tr!("No entry point reaches this").into()));
         return out;
@@ -767,9 +1156,10 @@ fn reached_from_rows<'a>(
 /// the Cmd+clicked file/folder) — its summary or block detail, the action
 /// buttons, and a drill-down into the summaries it contains.
 pub(crate) fn explain_content(app: &App) -> Element<'_, Message> {
+    use super::panes::{Explains, NOTE_ACTION_PAD_X, note_action, note_explain};
     use crate::explain::Node;
     let Some(node) = app.proj.explain.view.as_ref() else {
-        return compact_empty_state(Glyph::Lightbulb, tr!("Move the cursor into a function."));
+        return compact_empty_state(Glyph::Explanations, tr!("Move the Cursor Into a Function"));
     };
     // The note's head: what it is about, in the face it is written in (a
     // function's name as code), and what kind of thing that is.
@@ -784,11 +1174,20 @@ pub(crate) fn explain_content(app: &App) -> Element<'_, Message> {
             },
             true,
         ),
+        // A type is explained in the Type Graph's panel; shown here, by
+        // its name and where it is.
+        Node::Type { file, name, .. } => (name.clone(), rel_of(app, file), true),
     };
 
-    // Call-flow navigation first (callers/callees), then the explanation prose.
-    let mut rows: Vec<Element<'_, Message>> = call_flow_rows(app, node);
-    rows.extend(render_prepared(app, &app.proj.explain.prepared));
+    // What is written of it, then what it holds — in a note's type, as the
+    // raised card beside the code sets it. A function's calls are the
+    // margin's Calls, one tab over: listed here too, over its note, the
+    // note began halfway down its card.
+    let mut rows: Vec<Element<'_, Message>> = vec![
+        container(Column::with_children(note_said(app)).spacing(6).width(Fill))
+            .padding([0.0, SECTION_INSET])
+            .into(),
+    ];
 
     // The children come from a scan of the WHOLE cache, sorted by label —
     // memoized per cache generation (`cache_seq`, bumped by every change to
@@ -831,113 +1230,164 @@ pub(crate) fn explain_content(app: &App) -> Element<'_, Message> {
         }
     }
 
-    let act = |label: &str, msg: Message| {
-        button(text(label.to_string()).size(ts::SMALL))
-            .style(theme::toolbar_button)
-            .padding([2, 8])
-            .on_press(heard::said(label, msg))
+    // What to do with it, under what it says, as on the raised card:
+    // Explain, and Ask. Explain under one name in every state — it was
+    // "Explain All" for a function with no note, "Re-explain" for one with
+    // a note, and gone with no AI set up; over the note, with "Summary" and
+    // "Explain Blocks", which are the View menu's Explanation in Blocks.
+    let explain = &app.proj.explain;
+    let explained = explain.cache.contains_key(node);
+    // Code is explained by itself, in one call. A folder's note is written
+    // from the notes on what it holds: Explain All writes those first.
+    let alone = explained || matches!(node, Node::Function { .. } | Node::File(_));
+    let one_call = Some(tr!("Explain This with AI (One AI Call)"));
+    let state = if explain.running && explain.pass_target.as_ref() == Some(node) {
+        Explains::Busy
+    } else if explain.running {
+        Explains::Not
+    } else if explained {
+        Explains::Now(
+            Box::new(Message::Explain(ExplainMsg::ReexplainNode)),
+            one_call,
+        )
+    } else if matches!(node, Node::File(abs) if crate::highlight::detect(abs).is_none()) {
+        Explains::Not
+    } else if alone {
+        Explains::Now(
+            Box::new(Message::Explain(ExplainMsg::Explain(node.clone()))),
+            one_call,
+        )
+    } else {
+        Explains::Now(Box::new(super::toolbar::explain_all_message(app)), None)
     };
-    let mut actions: Vec<Element<'_, Message>> = Vec::new();
-    // Functions get a summary ⇄ per-block-detail toggle.
-    if matches!(node, Node::Function { .. }) {
-        actions.push(if app.proj.explain.showing_detail {
-            act(
-                tr!("Summary"),
-                Message::Explain(ExplainMsg::Show(node.clone())),
-            )
-            .into()
+    let explain = note_explain(
+        if alone {
+            tr!("Explain")
         } else {
-            act(
-                tr!("Explain blocks"),
-                Message::Explain(ExplainMsg::Blocks(node.clone())),
-            )
-            .into()
-        });
-    }
-    // Not explained yet: what explains it, where the note says so.
-    if !app.proj.explain.running && !app.proj.explain.cache.contains_key(node) {
-        actions.push(
-            act(
-                tr!("Explain All…"),
-                super::toolbar::explain_all_message(app),
-            )
-            .into(),
-        );
-    } else if app.llm_available {
-        actions.push(
-            act(
-                tr!("Re-explain"),
-                Message::Explain(ExplainMsg::ReexplainNode),
-            )
-            .into(),
-        );
-    }
+            tr!("Explain All")
+        },
+        state,
+        None,
+    );
+    let ask = note_action(
+        Glyph::AskAi,
+        tr!("Ask").into(),
+        true,
+        None,
+        true,
+        Message::Ask(AskMsg::Suggested(match node {
+            Node::Function { file, name, .. } | Node::Type { file, name, .. } => tr!(
+                "What does `{name}` in {file} do, and why is it written this way?",
+                name = name,
+                file = rel_of(app, file)
+            ),
+            Node::File(p) | Node::Folder(p) => tr!(
+                "What does {file} do, and why is it written this way?",
+                file = rel_of(app, p)
+            ),
+        })),
+    );
+    let foot = row![explain, ask]
+        .spacing(2)
+        .align_y(iced::Center)
+        .wrap()
+        .vertical_spacing(2);
 
-    // The header is padded, but the scrollable itself reaches the panel's right
-    // edge so its scrollbar lines up with the outline's below (content is padded
-    // inside instead). A thin bar keeps both looking tidy.
-    let pad = |l, r| Padding {
-        top: 0.0,
-        right: r as f32,
-        bottom: 0.0,
-        left: l as f32,
-    };
+    // What opens here has its × here: back to the note on what the caret
+    // is in. (Only moving the caret brought it back.)
+    let close = app.cursor_target().filter(|caret| caret != node).map(|_| {
+        let said = tr!("Close");
+        super::toolbar::tip_at(
+            button(
+                container(crate::glyph::icon(Glyph::Close, theme::fg_muted(), 14.0)).center(Fill),
+            )
+            .style(theme::icon_button(false))
+            .width(CARD_CLOSE)
+            .height(CARD_CLOSE)
+            .padding(0)
+            .on_press(heard::said(said, Message::Explain(ExplainMsg::Caret))),
+            said,
+            None,
+            tooltip::Position::Bottom,
+        )
+    });
+    // Its name as every note's head sets it: a card raised. One left edge
+    // for its name, what it says, its headings and its rows' words: they
+    // stood at 14, 12 and 22.
+    let edge = CARD_EDGE;
+    let head = row![
+        super::panes::note_name(title, code, true),
+        space().width(Fill),
+        text(meta)
+            .size(ts::SMALL)
+            .line_height(ts::normal_line(ts::SMALL))
+            .color(theme::dim())
+            .wrapping(Wrapping::None),
+    ]
+    .push(close)
+    .spacing(8)
+    .height(CARD_CLOSE)
+    .align_y(iced::Center);
     container(
         column![
-            container(
-                row![
-                    text(title)
-                        .size(if code { ts::BODY } else { ts::BASE })
-                        .font(if code {
-                            crate::fonts::CODE_BOLD
-                        } else {
-                            crate::fonts::UI_SEMIBOLD
-                        })
-                        .color(theme::fg_bright())
-                        .wrapping(Wrapping::None),
-                    space().width(Fill),
-                    text(meta)
-                        .size(ts::SMALL)
-                        .color(theme::dim())
-                        .wrapping(Wrapping::None),
-                ]
-                .spacing(8)
-                .align_y(iced::Center)
-            )
-            .padding(Padding {
-                top: 12.0,
-                right: 14.0,
-                bottom: 0.0,
-                left: 14.0,
-            }),
-            // left 4 so the button's own inner padding lands its text at ~12,
-            // aligned with the title above (not indented past it).
-            container(Row::with_children(actions).spacing(4)).padding(pad(4, 12)),
-            // From its top for each node it follows: one widget for all of
-            // them kept where the last was scrolled to, and the next one's
-            // text, when it came, opened partway down.
-            crate::ui::fresh::fresh_for(
-                node,
-                scrollable(
-                    Column::with_children(rows)
-                        .spacing(8)
-                        .width(Fill)
-                        .padding(Padding {
-                            top: 2.0,
-                            right: 10.0,
-                            bottom: 8.0,
-                            left: 12.0
-                        }),
-                )
-                .direction(thin_scroll())
-                .style(theme::overlay_scrollbar)
-                .height(iced::Length::Shrink),
-            ),
+            column![
+                container(head).padding(Padding {
+                    top: 0.0,
+                    right: if close_shown(app, node) {
+                        edge - (CARD_CLOSE - 14.0) / 2.0
+                    } else {
+                        edge
+                    },
+                    bottom: 0.0,
+                    left: edge,
+                }),
+                // From its top for each node it follows: one widget for all
+                // of them kept where the last was scrolled to, and the next
+                // one's text, when it came, opened partway down.
+                crate::ui::fresh::fresh_for(
+                    node,
+                    scrollable(
+                        Column::with_children(rows)
+                            .spacing(8)
+                            .width(Fill)
+                            .padding([0.0, edge - SECTION_INSET]),
+                    )
+                    .direction(thin_scroll())
+                    .style(theme::overlay_scrollbar)
+                    .height(Fill),
+                ),
+            ]
+            .spacing(6)
+            .height(Fill),
+            // Their icons under the words' edge: the buttons reach out
+            // into the card's padding by their own.
+            container(foot).padding([0.0, edge - NOTE_ACTION_PAD_X]),
         ]
-        .spacing(8),
+        .spacing(10),
     )
+    .width(Fill)
+    .height(Fill)
+    .padding(Padding {
+        top: 9.0,
+        right: 1.0,
+        bottom: 13.0,
+        left: 1.0,
+    })
+    .style(theme::note_card)
     .into()
 }
+
+/// Whether the card of what is elsewhere has its ×: the caret is in
+/// something else.
+fn close_shown(app: &App, node: &crate::explain::Node) -> bool {
+    app.cursor_target().is_some_and(|caret| &caret != node)
+}
+
+/// The side of the ×'s square on the card of what is elsewhere, and how far
+/// in from the card's edge its words stand: the raised card's 14, and the
+/// pixel of its edge.
+const CARD_CLOSE: f32 = 24.0;
+const CARD_EDGE: f32 = 15.0;
 
 /// The explained nodes directly inside `node` (a folder's files and folders,
 /// a file's functions) as `(label, node)`, sorted by label. The label is both
@@ -961,10 +1411,20 @@ pub(crate) fn explain_children(
 /// A section's heading. The label is copied (uppercased), so the element
 /// borrows nothing from it: a `format!`ed label may be a temporary.
 pub(crate) fn section_header<'a>(label: &str) -> Element<'a, Message> {
+    section_header_marked(label, None)
+}
+
+/// [`section_header`], with `mark` after its words: what the rows under
+/// it are marked with elsewhere (an import cycle's ring on the map).
+pub(crate) fn section_header_marked<'a>(
+    label: &str,
+    mark: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
     container(
-        text(crate::i18n::caps(label))
-            .size(ts::CAPTION)
-            .color(theme::fg_muted()),
+        row![section_label(label)]
+            .push(mark)
+            .spacing(6)
+            .align_y(iced::Center),
     )
     .padding(Padding {
         top: 12.0,
@@ -973,6 +1433,17 @@ pub(crate) fn section_header<'a>(label: &str) -> Element<'a, Message> {
         left: SECTION_INSET,
     })
     .into()
+}
+
+/// [`section_header`]'s words alone, in no padding of their own: the
+/// heading of a column that sets its own edge — the debugger's columns,
+/// the welcome page's recent folders — in the one style every panel's
+/// headings are set in.
+pub(crate) fn section_label<'a>(label: &str) -> Element<'a, Message> {
+    text(crate::i18n::caps(label))
+        .size(ts::CAPTION)
+        .color(theme::fg_muted())
+        .into()
 }
 
 /// How far a panel list's section heading, and every line under it, stands
@@ -1115,11 +1586,11 @@ pub(crate) fn lsp_consent_modal(
             row![
                 more_questions(waiting),
                 space().width(Fill),
-                button(text(tr!("Not now")).size(ts::BASE))
+                button(text(tr!("Not Now")).size(ts::BASE))
                     .style(theme::toolbar_button)
                     .padding([6, 16])
                     .on_press(heard::answer(
-                        tr!("Not now"),
+                        tr!("Not Now"),
                         heard::Answer::No,
                         Message::Lsp(LspMsg::ConsentDismissed(number))
                     )),
@@ -1148,12 +1619,12 @@ pub(crate) fn lsp_consent_modal(
                 ),
                 use_path.then(|| crate::ui::fresh::allow(
                     ready,
-                    button(text(tr!("Use that one")).size(ts::BASE))
+                    button(text(tr!("Use That One")).size(ts::BASE))
                         .style(theme::primary_button)
                         .padding([6, 16])
                         .on_press_maybe(heard::answer_when(
                             ready,
-                            tr!("Use that one"),
+                            tr!("Use That One"),
                             heard::Answer::Yes,
                             Message::Lsp(LspMsg::ConsentUsePath(number))
                         ))
@@ -1237,12 +1708,19 @@ pub(crate) fn lsp_command_modal(
         );
         blocks.push(
             container(
+                // The app's own bar, shown at rest where there is more to
+                // read, its room kept clear of the options.
                 scrollable(
-                    text(options)
-                        .size(ts::BODY)
-                        .color(theme::warn())
-                        .font(crate::fonts::CODE),
+                    container(
+                        text(options)
+                            .size(ts::BODY)
+                            .color(theme::warn())
+                            .font(crate::fonts::CODE),
+                    )
+                    .padding(iced::padding::right(super::chrome::BAR_GUTTER)),
                 )
+                .direction(thin_scroll())
+                .style(theme::cue_scrollbar)
                 .height(Length::Fixed(160.0)),
             )
             .padding(8)
@@ -1251,12 +1729,12 @@ pub(crate) fn lsp_command_modal(
             .into(),
         );
     }
-    // Name the actual decision: "Run it" is a lie for a config that only sends
+    // Name the actual decision: "Run It" is a lie for a config that only sends
     // options, and a button whose label does not match what happens is how a
     // consent prompt stops being consent.
     let (decline, accept) = match pending.command.is_some() {
-        true => (tr!("Don't run"), tr!("Run it")),
-        false => (tr!("Don't allow"), tr!("Allow")),
+        true => (tr!("Don't Run"), tr!("Run It")),
+        false => (tr!("Don't Allow"), tr!("Allow")),
     };
     let panel = container(
         column![
@@ -1318,4 +1796,84 @@ pub(crate) fn lsp_command_modal(
     // of its own — a press held on the last one's Allow is not this one's.
     let panel = crate::ui::placed::placed(&asked, crate::ui::fresh::fresh(number, panel));
     modal(panel, Placement::Center, Backdrop::Dim(None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::Size;
+    use iced::advanced::text::{self as core_text, Paragraph as _};
+
+    /// `markdown`'s first paragraph, its spans set as an answer's are.
+    fn set(markdown: &str) -> Vec<iced::widget::text::Span<'static, String>> {
+        let settings = theme::markdown_settings_at(ANSWER.size);
+        let items: Vec<iced::widget::markdown::Item> =
+            iced::widget::markdown::parse(markdown).collect();
+        let Some(iced::widget::markdown::Item::Paragraph(text)) = items.first() else {
+            panic!("no paragraph in {markdown:?}");
+        };
+        ANSWER.spans(
+            text.spans(settings.style).iter().cloned(),
+            settings.style.inline_code_font,
+        )
+    }
+
+    /// `spans` laid out `width` wide: its widest line's width, and its
+    /// height.
+    fn laid_out(spans: &[iced::widget::text::Span<'static, String>], width: f32) -> Size {
+        <iced::Renderer as core_text::Renderer>::Paragraph::with_spans(core_text::Text {
+            content: spans,
+            bounds: Size::new(width, f32::INFINITY),
+            size: ANSWER.size.into(),
+            line_height: ANSWER.line(),
+            font: crate::fonts::UI,
+            align_x: core_text::Alignment::Left,
+            align_y: iced::alignment::Vertical::Top,
+            shaping: core_text::Shaping::Advanced,
+            wrapping: core_text::Wrapping::WordOrGlyph,
+        })
+        .min_bounds()
+    }
+
+    /// Code joined by "、" alone breaks between its chips: the line before
+    /// it is filled, not ended where the run of them starts — the run went
+    /// to the next line whole.
+    #[test]
+    fn a_run_of_code_breaks_between_its_chips() {
+        crate::fonts::load();
+        let words = "Salvo 是一个 Rust 后端 Web 框架，工作区由核心库、门面、过程宏和一组中间件组成，核心库提供";
+        let run = "`Request`、`Response`、`Router`、`Depot`、`Handler`、`Service`";
+        let alone = |md: &str| laid_out(&set(md), f32::INFINITY).width;
+        let (words_w, run_w) = (alone(words), alone(run));
+        assert!(run_w * 0.75 < words_w, "words {words_w}, run {run_w}");
+        // Room for the words and over half the run after them.
+        let width = words_w + run_w * 0.6;
+        let line = ANSWER.size * ANSWER.line_height;
+        let both = laid_out(&set(&format!("{words}{run}。")), width);
+        assert!(
+            both.width > words_w + run_w * 0.25,
+            "the first line ended at the run: {both:?} in {width}, words {words_w}"
+        );
+        assert!(both.height < 2.5 * line, "two lines: {both:?}");
+    }
+
+    /// An opening bracket or quote is never left at a line's end, away from
+    /// the code it opens; after other words a line may break before code.
+    #[test]
+    fn code_is_kept_with_the_bracket_opening_it() {
+        let breaks = |md: &str| {
+            set(md)
+                .iter()
+                .filter(|s| s.text.contains(BREAK_BEFORE_CODE))
+                .count()
+        };
+        assert_eq!(breaks("中间件（`Handler`）"), 0);
+        assert_eq!(breaks("called “`Handler`”"), 0);
+        assert_eq!(
+            breaks("`Handler` first"),
+            0,
+            "nothing before it to break from"
+        );
+        assert_eq!(breaks("提供`Request`、`Response`"), 2);
+    }
 }

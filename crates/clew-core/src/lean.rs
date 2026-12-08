@@ -997,9 +997,11 @@ pub use crate::spawn::RunEnd;
 /// The calls of a Lean file's functions and theorems, read from its text
 /// for the project's call graph: each name a declaration's body uses,
 /// under the innermost declaration around it — a `where` helper's under
-/// the helper. A qualified name (`Voice.toModel`) is the namespace's;
-/// one on a value (`xs.map`) and one the declaration binds (`fun x`,
-/// `(n : Nat)`, `intro h`) are none.
+/// the helper. A qualified name (`Voice.toModel`) is the namespace's, and
+/// so is one on a parameter of a type the signature declares (`o.price`
+/// with `(o : Order)` is `Order.price o`); one on any other value
+/// (`xs.map`) and one the declaration binds (`fun x`, `(n : Nat)`, `intro
+/// h`) are none.
 pub(crate) fn calls(
     source: &str,
     symbols: &[crate::outline::Located],
@@ -1020,6 +1022,7 @@ pub(crate) fn calls(
         let (start, end) = l.declaration;
         let from = l.signature_end.clamp(start, end);
         let bound = bound_names(&code[start..from], &code[from..end]);
+        let typed = typed_binders(&code[start..from]);
         for (at, word) in crate::maps::lean::idents(&code[from..end]) {
             let at = from + at;
             // The innermost declaration around it says whose call it is.
@@ -1059,12 +1062,51 @@ pub(crate) fn calls(
                     push(word, None);
                     push(name, Some(Receiver::Type(namespace.to_string())));
                 }
-                // On a value: its type's, which the text does not say.
-                Some(_) => {}
+                // On a value: its type's — which the signature says of a
+                // parameter (`(o : Order)`), and nothing says of another.
+                Some(_) => {
+                    let mut parts = word.split('.');
+                    if let (Some(value), Some(name)) = (parts.next(), parts.next())
+                        && let Some(ty) = typed.get(value)
+                        && !name.is_empty()
+                    {
+                        push(&format!("{ty}.{name}"), None);
+                        push(name, Some(Receiver::Type(ty.to_string())));
+                    }
+                }
             }
         }
     }
     out
+}
+
+/// The type each parameter of a Lean signature is declared as, where it is
+/// a named one: `o` is `Order` in `(o : Order)`, `a` and `b` in `{a b :
+/// Shop.Order}`; `(xs : List Order)` is a `List`.
+fn typed_binders(signature: &str) -> std::collections::HashMap<&str, &str> {
+    use crate::maps::lean::idents;
+    let mut typed = std::collections::HashMap::new();
+    for (at, _) in idents(signature) {
+        if !signature[..at].trim_end().ends_with(['(', '{', '[', '⦃']) {
+            continue;
+        }
+        let rest = &signature[at..];
+        let close = rest.find([')', '}', ']', '⦄']).unwrap_or(rest.len());
+        let Some(colon) = rest[..close].find(':') else {
+            continue;
+        };
+        let Some(&(_, ty)) = idents(&rest[colon + 1..close]).first() else {
+            continue;
+        };
+        if ty.starts_with(|c: char| c.is_uppercase()) {
+            typed.extend(
+                idents(&rest[..colon])
+                    .into_iter()
+                    .map(|(_, name)| (name, ty)),
+            );
+        }
+    }
+    typed
 }
 
 /// The names a Lean declaration binds: its parameters, in its signature
@@ -1252,6 +1294,23 @@ pub fn run_main(
     lake: &Path,
     project: &Path,
     file: &Path,
+    said: impl FnMut(&str, bool),
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<RunEnd, String> {
+    let given = crate::tasks::Given::default();
+    run_main_given(lake, project, file, &given, said, cancel)
+}
+
+/// [`run_main`], the `main` given what the reader gives it: its arguments
+/// after the file, variables of its own, and the folder it runs in. Lake
+/// itself is started in its project either way — its toolchain is that
+/// folder's — and Lean in the folder given by a shell between the two;
+/// with no `sh` to do it (Windows), the `main` runs in its project.
+pub fn run_main_given(
+    lake: &Path,
+    project: &Path,
+    file: &Path,
+    given: &crate::tasks::Given<'_>,
     mut said: impl FnMut(&str, bool),
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<RunEnd, String> {
@@ -1273,11 +1332,20 @@ pub fn run_main(
         }
     }
     let mut command = crate::spawn::command(lake);
+    match given.cwd.filter(|_| cfg!(unix)) {
+        Some(cwd) => command
+            .args(["env", "/bin/sh", "-c", r#"cd "$0" && exec lean --run "$@""#])
+            .arg(cwd)
+            .arg(file),
+        None => command.args(["env", "lean", "--run"]).arg(file),
+    };
     command
-        .args(["env", "lean", "--run"])
-        .arg(file)
+        .args(given.args)
         .current_dir(project)
         .env("PATH", crate::linerpc::child_path());
+    for (name, value) in given.env {
+        command.env(name, value);
+    }
     // Lean runs under Lake: stopping one stops both.
     crate::spawn::run_streaming(command, said, cancel)
 }
@@ -1352,8 +1420,12 @@ mod tests {
         assert!(!got.iter().any(|c| c.0 == "quad" && c.3 == 5), "{got:?}");
         assert!(got.contains(&("t", "Voice.toModel", false, 10)), "{got:?}");
         assert!(got.contains(&("t", "toModel", true, 10)), "{got:?}");
-        // Bound, on a value, in a comment, or one letter: none.
-        for name in ["n", "xs", "hx", "length", "xs.length", "h"] {
+        // On a parameter of a declared type: the type's (`List.length xs`).
+        assert!(got.contains(&("t", "List.length", false, 8)), "{got:?}");
+        assert!(got.contains(&("t", "length", true, 8)), "{got:?}");
+        // Bound, on a value of no declared type (`hx.succ` would be), in a
+        // comment, or one letter: none.
+        for name in ["n", "xs", "hx", "xs.length", "h"] {
             assert!(!got.iter().any(|c| c.1 == name), "{name}: {got:?}");
         }
         assert_eq!(got.iter().filter(|c| c.1 == "double").count(), 2, "{got:?}");
@@ -1620,6 +1692,72 @@ mod tests {
         eprintln!("{said:#?}");
         assert_eq!(end, RunEnd::Exited(0), "{said:?}");
         assert!(said.iter().any(|l| l == "two is 2"), "{said:?}");
+    }
+
+    /// What the reader gives a `main` reaches it: its arguments after the
+    /// file, its variables, and the folder it runs in — by a shell between
+    /// Lake and Lean, Lake itself still started in its project, whose
+    /// toolchain it runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_main_is_given_its_arguments_its_folder_and_its_variables() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::AtomicBool;
+        let dir = crate::testutil::TempDir::new("lean-run-given");
+        let project = dir.path().join("proj");
+        let there = project.join("data");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&there).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let tool = |path: &Path, text: &str| {
+            std::fs::write(path, text).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // Lake's `env`: what follows it, run with Lake's Lean on the PATH.
+        let lake = dir.path().join("lake");
+        tool(
+            &lake,
+            &format!(
+                "#!/bin/sh\necho \"lake in: $(basename \"$PWD\")\"\nshift\nPATH=\"{}:$PATH\" exec \"$@\"\n",
+                bin.display()
+            ),
+        );
+        tool(
+            &bin.join("lean"),
+            "#!/bin/sh\necho \"lean: $*\"\necho \"in: $(basename \"$PWD\")\"\necho \"PORT: $PORT\"\n",
+        );
+        let file = project.join("Main.lean");
+        std::fs::write(&file, "def main (_ : List String) : IO Unit := pure ()\n").unwrap();
+        let args = vec!["--since".to_string(), "last year".into()];
+        let env = vec![("PORT".to_string(), "9".to_string())];
+        let run = |cwd: Option<&Path>| {
+            let mut said = Vec::new();
+            let given = crate::tasks::Given {
+                args: &args,
+                cwd,
+                env: &env,
+            };
+            let end = run_main_given(
+                &lake,
+                &project,
+                &file,
+                &given,
+                |line, _| said.push(line.to_string()),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            assert_eq!(end, RunEnd::Exited(0), "{said:?}");
+            said
+        };
+        let ran = format!("lean: --run {} --since last year", file.display());
+        let said = run(None);
+        for line in [ran.as_str(), "lake in: proj", "in: proj", "PORT: 9"] {
+            assert!(said.iter().any(|l| l == line), "{line} in {said:?}");
+        }
+        let said = run(Some(&there));
+        for line in [ran.as_str(), "lake in: proj", "in: data", "PORT: 9"] {
+            assert!(said.iter().any(|l| l == line), "{line} in {said:?}");
+        }
     }
 
     /// A Lean file's `main` runs through `lake env lean --run`, in its

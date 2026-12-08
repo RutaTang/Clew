@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 
 use crate::app::prelude::*;
+use crate::app::state::PerFile;
 use crate::*;
 
 /// How many commits back the change-frequency overlay looks.
@@ -65,15 +66,19 @@ pub(crate) fn import_graph_language(path: &std::path::Path) -> bool {
 /// `ensure_call_graph` retries instead of trusting it.
 pub(crate) const CALLS_REV_STALE: u64 = u64::MAX;
 
-/// What the status line says to do once a refinement was handed back to the
-/// name-based build (`App::drop_refinement`) with its servers still ready.
-pub(crate) const REFINE_AGAIN: &str = tr_noop!("refine it with LSP for exact calls");
+/// What the status line says comes next once a refinement was handed back
+/// to the name-based build (`App::drop_refinement`): nothing for the reader
+/// to do — "refine it with LSP" pointed at a button there no longer is —
+/// since the Call Graph checks its calls each time it is opened
+/// (`App::check_calls_unasked`).
+pub(crate) const REFINE_AGAIN: &str =
+    tr_noop!("its calls are checked again the next time the Call Graph is opened");
 
 /// Why a refinement is handed back when the project's index lands after it
 /// began: it read only what was indexed by then, and nothing notes what the
 /// index adds.
 pub(crate) const REFINED_BEFORE_INDEXED: &str =
-    tr_noop!("The project finished indexing after refinement began");
+    tr_noop!("The project finished indexing after the check of its calls began");
 
 /// How long the refine holds the changed files of a language whose server is
 /// starting — restarted, or replacing one that died — before it hands the
@@ -125,17 +130,17 @@ impl GaveUp {
     fn to_refine(self, lang: &str) -> String {
         match self {
             GaveUp::NotStarted => tr!(
-                "The {language} server did not start within {time} to refine the files that changed",
+                "The {language} server did not start within {time} to check the calls of the files that changed",
                 language = crate::app::languages::language_name(lang),
                 time = in_words(REFINE_WAIT_LIMIT)
             ),
             GaveUp::NotLoaded => tr!(
-                "The {language} server did not load the project within {time} to refine the files that changed",
+                "The {language} server did not load the project within {time} to check the calls of the files that changed",
                 language = crate::app::languages::language_name(lang),
                 time = in_words(REFINE_LOAD_LIMIT)
             ),
             GaveUp::Silent => tr!(
-                "The {language} server reported nothing for {time} while loading the project to refine the files that changed",
+                "The {language} server reported nothing for {time} while loading the project to check the calls of the files that changed",
                 language = crate::app::languages::language_name(lang),
                 time = in_words(REFINE_WAIT_LIMIT)
             ),
@@ -284,7 +289,12 @@ pub(crate) fn handed_off() -> usize {
 /// with the window (`App::refresh_graph_layout`).
 enum LayoutInput {
     Imports(Arc<imports::ImportGraph>),
-    Calls(Arc<projectcalls::ProjectCallGraph>),
+    /// The call graph, and the symbol index its functions are named from
+    /// (a share of the window's map, let go once they are).
+    Calls(
+        Arc<projectcalls::ProjectCallGraph>,
+        PerFile<Arc<Vec<SymbolEntry>>>,
+    ),
     Types(Arc<typegraph::TypeGraph>),
     /// One of the project's maps, its paths under the project's root.
     Map(Arc<Vec<clew_protocol::ProjectMap>>, usize, PathBuf),
@@ -295,7 +305,7 @@ impl LayoutInput {
     fn lay_out(&self) -> graphlayout::Layout {
         match self {
             LayoutInput::Imports(graph) => import_graph_layout(graph),
-            LayoutInput::Calls(graph) => calls_graph_layout(graph),
+            LayoutInput::Calls(graph, index) => calls_graph_layout(graph, index.clone()),
             LayoutInput::Types(graph) => types_graph_layout(graph),
             LayoutInput::Map(maps, at, root) => maps
                 .get(*at)
@@ -347,42 +357,217 @@ fn import_graph_layout(g: &imports::ImportGraph) -> graphlayout::Layout {
     graphlayout::layout(nodes, edge_set.into_iter().collect())
 }
 
-/// Force-directed layout of the file-aggregated call graph `g`: nodes are
-/// files sized by call degree; edges are cross-file call flow.
-fn calls_graph_layout(g: &projectcalls::ProjectCallGraph) -> graphlayout::Layout {
-    let (all_files, all_edges) = g.file_graph();
-    // Keep only the fully-supported languages, remapping edge indices onto
-    // the filtered node set.
-    let mut remap = vec![usize::MAX; all_files.len()];
-    let mut files: Vec<PathBuf> = Vec::new();
-    for (i, f) in all_files.iter().enumerate() {
-        if graph_language(f) {
-            remap[i] = files.len();
-            files.push(f.clone());
-        }
-    }
-    let edges: Vec<(usize, usize)> = all_edges
-        .into_iter()
-        .filter(|&(a, b)| remap[a] != usize::MAX && remap[b] != usize::MAX)
-        .map(|(a, b)| (remap[a], remap[b]))
+/// Force-directed layout of the call graph `g`: a node per function that
+/// calls another or is called by one, named as it is called from outside
+/// its owner (`Regex::new`, from `index`) and sized by how many it calls
+/// and is called by; an edge from each to what it calls.
+///
+/// It drew the files, an edge where a function of one called one of
+/// another: the import map over again, which said of no function who calls
+/// it. A function that neither calls nor is called has nothing to say here
+/// (the list names those nothing calls).
+///
+/// A project of more functions than a map holds ([`MAX_LAYOUT_NODES`]) is
+/// drawn from the top: its entry points, what they call, what those call
+/// ([`called_from_the_top`]). `Layout::total` says how many there were.
+///
+/// [`MAX_LAYOUT_NODES`]: graphlayout::MAX_LAYOUT_NODES
+pub(super) fn calls_graph_layout(
+    g: &projectcalls::ProjectCallGraph,
+    index: PerFile<Arc<Vec<SymbolEntry>>>,
+) -> graphlayout::Layout {
+    let count = g.node_count();
+    // Only the fully-supported languages' functions, so every node has a
+    // real language colour.
+    let graphed: Vec<bool> = (0..count)
+        .map(|i| graph_language(&g.node(i).file))
         .collect();
-    let mut degree = vec![0usize; files.len()];
-    for &(a, b) in &edges {
-        degree[a] += 1;
-        degree[b] += 1;
-    }
-    let nodes = files
-        .iter()
-        .enumerate()
-        .map(|(i, f)| graphlayout::NodeInput {
-            label: file_label(f),
-            file: f.clone(),
-            line: 1,
-            weight: (degree[i] + 1) as f32,
-            cyclic: false,
+    // A call of itself is no call between functions.
+    let linked: Vec<usize> = (0..count)
+        .filter(|&i| {
+            graphed[i]
+                && g.callers_of(i)
+                    .iter()
+                    .chain(g.callees_of(i))
+                    .any(|&j| j != i && graphed[j])
         })
         .collect();
-    graphlayout::layout(nodes, edges)
+    // What the index says of a function: how it is named, and whether
+    // the program starts at it or it is a test.
+    let said = |i: usize| -> Option<&SymbolEntry> {
+        let node = g.node(i);
+        index
+            .get(&node.file)?
+            .iter()
+            .find(|e| e.line == node.line && e.name == node.name)
+    };
+    let drawn = if linked.len() > graphlayout::MAX_LAYOUT_NODES {
+        let start = |i: usize| -> CallStart {
+            let node = g.node(i);
+            let entry = said(i);
+            if entry.is_some_and(|e| e.entry.is_some()) {
+                CallStart::Entry
+            } else if !g.callers_of(i).is_empty() {
+                CallStart::Called
+            } else if projectcalls::calls_only(&node.kind) || entry.is_some_and(|e| e.is_test) {
+                CallStart::Test
+            } else {
+                CallStart::Uncalled
+            }
+        };
+        called_from_the_top(g, &linked, &graphed, start, graphlayout::MAX_LAYOUT_NODES)
+    } else {
+        linked.clone()
+    };
+    let mut at = vec![usize::MAX; count];
+    for (k, &i) in drawn.iter().enumerate() {
+        at[i] = k;
+    }
+    let nodes: Vec<graphlayout::NodeInput> = drawn
+        .iter()
+        .map(|&i| {
+            let node = g.node(i);
+            graphlayout::NodeInput {
+                label: said(i).map_or_else(|| node.name.clone(), SymbolEntry::shown_name),
+                file: node.file.clone(),
+                line: node.line,
+                weight: (g.callers_of(i).len() + g.callees_of(i).len() + 1) as f32,
+                cyclic: false,
+            }
+        })
+        .collect();
+    // The window's index is not held while the map is laid out: a file
+    // saved meanwhile would copy it whole to change it (`PerFile`).
+    drop(index);
+    let edges: Vec<(usize, usize)> = drawn
+        .iter()
+        .flat_map(|&i| g.callees_of(i).iter().map(move |&j| (i, j)))
+        .filter(|&(i, j)| i != j && at[j] != usize::MAX)
+        .map(|(i, j)| (at[i], at[j]))
+        .collect();
+    let mut layout = graphlayout::layout(nodes, edges);
+    layout.total = linked.len();
+    layout
+}
+
+/// Whether the language servers of `ready` cover enough of the call graph
+/// `g` for it to be checked with them unasked: nine in ten of its
+/// functions are in their languages.
+///
+/// A checked graph holds the functions of the languages checked and no
+/// others (`ProjectCallsState::refined_langs`). Checked with the one server
+/// running, a project of two languages lost the half of its map nobody
+/// had opened a file of yet; a project with a build script in another
+/// language loses the script's, and is told so.
+fn covers_enough(g: &projectcalls::ProjectCallGraph, ready: &BTreeSet<String>) -> bool {
+    let count = g.node_count();
+    let covered = (0..count)
+        .filter(|&i| highlight::detect(&g.node(i).file).is_some_and(|lang| ready.contains(lang)))
+        .count();
+    covered > 0 && covered * 10 >= count * 9
+}
+
+/// Where a walk of the call graph from the top starts, first to last: at
+/// the program's entry points, then at what else nothing calls, then at
+/// the tests; what is left is only ever called (a ring of functions that
+/// call one another, nothing calling into it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum CallStart {
+    Entry,
+    Uncalled,
+    Test,
+    Called,
+}
+
+/// The `most` functions of `linked` at the top of the call graph `g`: the
+/// start that leads to the most of it (see [`CallStart`]), what it calls,
+/// what those call — a level at a time, the functions that call the most
+/// first, the ones the rest hangs from — then the next start's, while
+/// there is room.
+///
+/// One call tree whole says who calls whom; the top of every one says
+/// nothing. A project of a hundred examples has a hundred `main`s, which
+/// alone filled the map: 160 functions with three calls between them. And
+/// the most connected (`graphlayout::layout`'s own cap) are the helpers
+/// everything calls, most of whose callers are not on the map.
+fn called_from_the_top(
+    g: &projectcalls::ProjectCallGraph,
+    linked: &[usize],
+    graphed: &[bool],
+    start: impl Fn(usize) -> CallStart,
+    most: usize,
+) -> Vec<usize> {
+    // What `from` calls, a level at a time, each function once: `visit`
+    // says whether to go on.
+    let walk = |from: usize, seen: &mut [bool], visit: &mut dyn FnMut(usize) -> bool| {
+        let mut level = vec![from];
+        while !level.is_empty() {
+            level.sort_by_key(|&i| {
+                (
+                    std::cmp::Reverse(g.callees_of(i).len()),
+                    std::cmp::Reverse(g.callers_of(i).len()),
+                    i,
+                )
+            });
+            let mut next: Vec<usize> = Vec::new();
+            for i in level {
+                if seen[i] {
+                    continue;
+                }
+                seen[i] = true;
+                if !visit(i) {
+                    return;
+                }
+                next.extend(
+                    g.callees_of(i)
+                        .iter()
+                        .copied()
+                        .filter(|&j| graphed[j] && !seen[j]),
+                );
+            }
+            next.sort_unstable();
+            next.dedup();
+            level = next;
+        }
+    };
+    // How much of the graph each start leads to, counted no further than
+    // the map holds: past that, one start is as good as another.
+    let mut starts: Vec<(CallStart, usize, usize)> = linked
+        .iter()
+        .map(|&i| {
+            let mut reached: HashSet<usize> = HashSet::new();
+            let mut level = vec![i];
+            while !level.is_empty() && reached.len() < most {
+                let mut next = Vec::new();
+                for j in level {
+                    if reached.len() == most || !reached.insert(j) {
+                        continue;
+                    }
+                    next.extend(
+                        g.callees_of(j)
+                            .iter()
+                            .copied()
+                            .filter(|&k| graphed[k] && !reached.contains(&k)),
+                    );
+                }
+                level = next;
+            }
+            (start(i), reached.len(), i)
+        })
+        .collect();
+    starts.sort_by_key(|&(kind, reached, i)| (kind, std::cmp::Reverse(reached), i));
+    let mut seen = vec![false; g.node_count()];
+    let mut picked: Vec<usize> = Vec::with_capacity(most);
+    for (_, _, from) in starts {
+        if picked.len() == most {
+            break;
+        }
+        walk(from, &mut seen, &mut |i| {
+            picked.push(i);
+            picked.len() < most
+        });
+    }
+    picked
 }
 
 /// The type map's layout: a node per type, labelled by its name and opening
@@ -405,7 +590,13 @@ fn types_graph_layout(g: &typegraph::TypeGraph) -> graphlayout::Layout {
 }
 
 /// A project map's layout: a node per map node, opening where it is defined
-/// (a node defined nowhere opens nothing), weighted by its arrows.
+/// (a node defined nowhere opens nothing), weighted by its arrows — all of
+/// them, drawn or not: a hub is as large as it is in the graph.
+///
+/// A map of more nodes than one holds ([`graphlayout::MAX_LAYOUT_NODES`])
+/// draws its hubs, each with some of what it is linked with
+/// ([`graphlayout::hubs_with_neighbours`]). `Layout::origin` says which of
+/// the map's nodes each drawn one is, and `Layout::total` how many it has.
 pub(crate) fn project_map_layout(
     map: &clew_protocol::ProjectMap,
     root: &Path,
@@ -421,22 +612,39 @@ pub(crate) fn project_map_layout(
         degree[a] += 1;
         degree[b] += 1;
     }
-    let nodes = map
-        .nodes
+    let kept =
+        graphlayout::hubs_with_neighbours(map.nodes.len(), &edges, graphlayout::MAX_LAYOUT_NODES);
+    let mut drawn_at = vec![usize::MAX; map.nodes.len()];
+    for (k, &i) in kept.iter().enumerate() {
+        drawn_at[i] = k;
+    }
+    let nodes = kept
         .iter()
-        .enumerate()
-        .map(|(i, n)| graphlayout::NodeInput {
-            label: n.label.clone(),
-            file: match n.file.is_empty() {
-                true => PathBuf::new(),
-                false => root.join(&n.file),
-            },
-            line: n.line.max(1),
-            weight: (degree[i] + 1) as f32,
-            cyclic: false,
+        .map(|&i| {
+            let n = &map.nodes[i];
+            graphlayout::NodeInput {
+                label: n.label.clone(),
+                file: match n.file.is_empty() {
+                    true => PathBuf::new(),
+                    false => root.join(&n.file),
+                },
+                line: n.line.max(1),
+                weight: (degree[i] + 1) as f32,
+                cyclic: false,
+            }
         })
         .collect();
-    graphlayout::layout(nodes, edges)
+    let edges = edges
+        .into_iter()
+        .filter(|&(a, b)| drawn_at[a] != usize::MAX && drawn_at[b] != usize::MAX)
+        .map(|(a, b)| (drawn_at[a], drawn_at[b]))
+        .collect();
+    let mut layout = graphlayout::layout(nodes, edges);
+    // Its nodes were the kept ones, in their order: each is where the map
+    // has it.
+    layout.origin = layout.origin.iter().map(|&k| kept[k]).collect();
+    layout.total = map.nodes.len();
+    layout
 }
 
 /// Mark the nodes of `layout` that are members of `cycles` — its cycle
@@ -489,7 +697,7 @@ impl App {
     ) -> Task<Message> {
         self.proj.churn_loading = false;
         self.proj.churn_at = Some(std::time::Instant::now());
-        match result {
+        let churn = match result {
             Ok(files) => {
                 let root = self
                     .proj
@@ -497,19 +705,30 @@ impl App {
                     .as_ref()
                     .map(|p| p.root.clone())
                     .unwrap_or_default();
-                self.proj.churn = Some(Arc::new(Churn::from_files(&root, files, CHURN_COMMITS)));
-                self.proj.churn_rev += 1;
+                Some(Arc::new(Churn::from_files(&root, files, CHURN_COMMITS)))
             }
             Err(e) => {
                 // No git, no history: nothing to colour by, and nothing to
                 // say. Any other failure is worth a line.
-                self.proj.churn = None;
-                self.proj.churn_rev += 1;
                 if !e.contains("not a git repository") {
                     self.status = tr!("Couldn't read the change history: {error}", error = e);
                 }
+                None
             }
+        };
+        // Weak Spots are ranked with how often each file changes: measured
+        // with another history — none, where the page was opened before it
+        // was read — they are measured again (by `sync_read_pages` under
+        // the page, or as it opens). A pass under way is of the history
+        // before: its answer is not taken (`on_weak_built`).
+        if self.proj.churn.as_deref() != churn.as_deref()
+            && (self.proj.weak.spots.is_some() || self.proj.weak.building)
+        {
+            self.proj.weak.rev = u64::MAX;
+            self.proj.reread.weak = None;
         }
+        self.proj.churn = churn;
+        self.proj.churn_rev += 1;
         Task::none()
     }
 
@@ -539,71 +758,11 @@ impl App {
     /// `ui::graph_matches`).
     pub(crate) fn graph_matches(&self) -> Vec<usize> {
         match (&self.proj.graph_layout, self.proj.overlay) {
-            (Some(layout), Some(kind)) if self.proj.graph_layout_for == self.proj.overlay => {
-                let mut found = ui::graph_matches(layout, &self.graph_search);
-                // The Call Graph draws files, and its search found only
-                // their names: "No matches" for a function its list showed.
-                // A function found goes to the file it is in.
-                if kind == Overlay::ProjectCalls {
-                    let files = self.call_graph_files_of(&self.graph_search);
-                    if !files.is_empty() {
-                        let mut seen: std::collections::HashSet<usize> =
-                            found.iter().copied().collect();
-                        let node_of: std::collections::HashMap<&std::path::Path, usize> = layout
-                            .nodes
-                            .iter()
-                            .enumerate()
-                            .map(|(i, n)| (n.file.as_path(), i))
-                            .collect();
-                        for file in files {
-                            if let Some(&i) = node_of.get(file.as_path())
-                                && seen.insert(i)
-                            {
-                                found.push(i);
-                            }
-                        }
-                    }
-                }
-                found
+            (Some(layout), Some(_)) if self.proj.graph_layout_for == self.proj.overlay => {
+                ui::graph_matches(layout, &self.graph_search)
             }
             _ => Vec::new(),
         }
-    }
-
-    /// The files of the project's functions whose name `query` finds — the
-    /// whole name first, then its start, then anywhere in it — in that
-    /// order, each once.
-    fn call_graph_files_of(&self, query: &str) -> Vec<std::path::PathBuf> {
-        let query = query.trim().to_lowercase();
-        if query.is_empty() {
-            return Vec::new();
-        }
-        let graph = &self.proj.project_calls.graph;
-        let mut ranked: Vec<(u8, &std::path::Path)> = (0..graph.node_count())
-            .filter_map(|i| {
-                let node = graph.node(i);
-                let name = node.name.to_lowercase();
-                let rank = if name == query {
-                    0
-                } else if name.starts_with(&query) {
-                    1
-                } else if name.contains(&query) {
-                    2
-                } else {
-                    return None;
-                };
-                Some((rank, node.file.as_path()))
-            })
-            .collect();
-        ranked.sort_by_key(|(rank, _)| *rank);
-        // Each file once — through a set: a query of one letter finds most of
-        // the functions, and the list it was checked against grew with them.
-        let mut seen: std::collections::HashSet<&std::path::Path> = Default::default();
-        ranked
-            .into_iter()
-            .filter(|(_, file)| seen.insert(file))
-            .map(|(_, file)| file.to_path_buf())
-            .collect()
     }
 
     /// The search moved to another match, or was cleared: the camera goes
@@ -618,6 +777,77 @@ impl App {
             }
             _ => None,
         };
+        if let Some(pick) = &self.proj.graph_pick {
+            self.proj.graph_trail.show(pick, true);
+        }
+        Task::none()
+    }
+
+    /// No node of the map is picked, and none was: the map is another, or
+    /// put away. (A node put down on a map still shown keeps the way back
+    /// to it.)
+    pub(crate) fn drop_graph_pick(&mut self) {
+        self.proj.graph_pick = None;
+        self.proj.graph_trail.clear();
+    }
+
+    /// Whether Back and Forward are the map's: its dialog is open on the
+    /// map, over the files they step along otherwise.
+    pub(crate) fn steps_graph_picks(&self) -> bool {
+        self.proj.overlay.is_some() && self.graph_mode
+    }
+
+    /// Whether there is somewhere to go back to — a node of the map in its
+    /// dialog, else a file read before — and on to.
+    pub(crate) fn can_go_back(&self) -> bool {
+        if self.proj.overlay.is_some() {
+            return self.graph_mode && self.proj.graph_trail.can_back();
+        }
+        self.proj.history.can_back()
+    }
+
+    pub(crate) fn can_go_forward(&self) -> bool {
+        if self.proj.overlay.is_some() {
+            return self.graph_mode && self.proj.graph_trail.can_forward();
+        }
+        self.proj.history.can_forward()
+    }
+
+    /// `pick` as the map shown now has it: the map may have been laid out
+    /// again since, its nodes at other places — or without this one.
+    fn pick_as_laid_out(
+        &self,
+        pick: &crate::app::model::GraphPick,
+    ) -> Option<crate::app::model::GraphPick> {
+        let kind = self.proj.overlay?;
+        let layout = self
+            .proj
+            .graph_layout
+            .as_ref()
+            .filter(|_| self.proj.graph_layout_for == Some(kind))?;
+        let same = |n: &crate::graphlayout::LNode| n.label == pick.label && n.file == pick.file;
+        let i = match layout.nodes.get(pick.node) {
+            Some(n) if same(n) => pick.node,
+            _ => layout.nodes.iter().position(same)?,
+        };
+        ui::node_pick(layout, kind, i)
+    }
+
+    /// Back, or Forward, along the nodes picked on the map: the node
+    /// before, or after, is picked and the camera goes to it. One the map
+    /// no longer has is passed over.
+    pub(crate) fn step_graph_picks(&mut self, forward: bool) -> Task<Message> {
+        while let Some(entry) = self.proj.graph_trail.step(forward).cloned() {
+            match self.pick_as_laid_out(&entry) {
+                Some(pick) => {
+                    self.proj.graph_trail.relaid(&pick);
+                    self.proj.graph_pick = Some(pick);
+                    self.graph_focus_rev += 1;
+                    break;
+                }
+                None => self.proj.graph_trail.forget(forward),
+            }
+        }
         Task::none()
     }
 
@@ -633,7 +863,7 @@ impl App {
             self.graph_found = 0;
         }
         self.proj.overlay = Some(which);
-        self.proj.graph_pick = None;
+        self.drop_graph_pick();
         // A map laid out for another overlay is not shown under this one:
         // until its own lands, the map says what it waits for. One laid out
         // for this overlay is shown until a fresh one replaces it.
@@ -651,11 +881,25 @@ impl App {
             self.rebuild_type_graph();
         }
         if which == Overlay::ProjectMaps {
+            // What a graph's node is to Explain All is found among the
+            // project's types (`ui::map_explained`), as the Type Graph
+            // knows them: read where anything is explained to say of one,
+            // and the graph built from what is here now. Known only once
+            // the Type Graph had been opened, a trait's panel said what
+            // was written of it in one session and nothing in the next.
+            if !self.proj.explain.cache.is_empty() {
+                self.ensure_docs();
+            }
+            self.rebuild_type_graph();
             // Read when stale; the map shown until then is the last one read.
             // A plugin's graph chosen is built again if the project moved.
             task = Task::batch([task, self.ensure_maps(), self.ensure_plugin_map()]);
         }
         if which == Overlay::ProjectCalls {
+            // Its calls are checked with the language servers by itself
+            // (`check_calls_unasked`), once the graph is here.
+            self.proj.project_calls.check_due = true;
+            self.proj.project_calls.check_weighed = None;
             // The call graph is brought up to date on demand
             // (`ensure_call_graph`): rebuilt if what it was built from moved,
             // never twice at once — or, while the LSP refine owns it, refined
@@ -696,7 +940,10 @@ impl App {
             ),
             Some(Overlay::ProjectCalls) => (
                 Overlay::ProjectCalls,
-                LayoutInput::Calls(self.proj.project_calls.graph.clone()),
+                LayoutInput::Calls(
+                    self.proj.project_calls.graph.clone(),
+                    self.proj.symbol_index_by_file.clone(),
+                ),
             ),
             Some(Overlay::ProjectTypes) => (
                 Overlay::ProjectTypes,
@@ -1246,22 +1493,74 @@ impl App {
         self.active_viewer().map(|v| v.abs.clone())
     }
 
-    /// Rebuild the import tree for the focus file, preserving the current
-    /// direction and "expand all" state. Cheap — pure in-memory graph lookups.
-    pub(crate) fn refresh_import_tree(&mut self) {
-        let (Some(root), Some(focus)) = (
-            self.proj.project.as_ref().map(|p| p.root.clone()),
-            self.import_focus(),
-        ) else {
-            self.proj.import_tree = None;
+    /// The Imports view is of the file being read: it follows the reader to
+    /// the file they go to themselves, and stays through the files its own
+    /// rows show ([`crate::graph::tree::Follow`]) — built anew on each file
+    /// a row opened, the tree being read was gone at the first press. Run
+    /// after every update; cheap — pure in-memory graph lookups.
+    pub(crate) fn sync_import_tree(&mut self) {
+        let now = self.import_focus();
+        let step = self
+            .proj
+            .import_follow
+            .step(now.clone().map(|file| (file, None)));
+        match (now, &self.proj.import_tree) {
+            (None, None) => {}
+            (None, Some(_)) => {
+                self.proj.import_tree = None;
+                self.proj.import_tree_token = self.mint_request_id();
+                self.proj.import_follow.reset();
+            }
+            (Some(file), None) => self.root_import_tree(file),
+            (Some(file), Some(tree)) => {
+                if step == crate::graph::tree::Step::Moved && tree.root_path != file {
+                    self.root_import_tree(file);
+                }
+            }
+        }
+    }
+
+    /// The import tree of `focus`, new: one level open, the places the tree
+    /// before it sent the reader forgotten.
+    fn root_import_tree(&mut self, focus: PathBuf) {
+        let Some(root) = self.proj.project.as_ref().map(|p| p.root.clone()) else {
             return;
         };
-        let was_full = self.proj.import_tree.as_ref().is_some_and(|t| t.full);
-        let mut tree =
-            imports::ImportTree::new(&self.proj.import_graph, &root, focus, self.import_dir);
-        if was_full {
-            tree.expand_all(&self.proj.import_graph, &root);
-        }
+        let tree = imports::ImportTree::new(&self.proj.import_graph, &root, focus, self.import_dir);
+        self.proj.import_tree = Some(tree);
+        // A new tree: clicks drawn from the one it replaces name its nodes.
+        self.proj.import_tree_token = self.mint_request_id();
+        self.proj.import_follow.reset();
+    }
+
+    /// The import tree made again from the graph as it is now: of the file
+    /// it was of, in the direction now picked, and — where that is the one
+    /// it had — with the rows the reader opened open again. A change
+    /// anywhere in the project's imports folded every one of them. Cheap —
+    /// pure in-memory graph lookups.
+    pub(crate) fn refresh_import_tree(&mut self) {
+        let Some(old) = self.proj.import_tree.take() else {
+            // None shown: one of the file being read.
+            if let Some(focus) = self.import_focus() {
+                self.root_import_tree(focus);
+            }
+            return;
+        };
+        let Some(root) = self.proj.project.as_ref().map(|p| p.root.clone()) else {
+            return;
+        };
+        let open = if old.direction == self.import_dir {
+            old.open_rows()
+        } else {
+            Vec::new()
+        };
+        let mut tree = imports::ImportTree::new(
+            &self.proj.import_graph,
+            &root,
+            old.root_path.clone(),
+            self.import_dir,
+        );
+        tree.reopen(&open, &self.proj.import_graph, &root);
         self.proj.import_tree = Some(tree);
         // A new tree: clicks drawn from the one it replaces name its nodes.
         self.proj.import_tree_token = self.mint_request_id();
@@ -1648,7 +1947,8 @@ impl App {
     ///   * down — failed, gone, or dead while still marked ready — the
     ///     refinement cannot follow the change, and it is handed back: the
     ///     name-based graph is rebuilt while in use, the status says which
-    ///     server it waited on, and "Refine with LSP" is offered again.
+    ///     server it waited on, and its calls are checked again the next
+    ///     time the Call Graph is opened.
     ///     Waiting instead would show the file's old edges as exact for as
     ///     long as that server stays down, which nothing bounds.
     fn fold_refine_pending(&mut self) -> Task<Message> {
@@ -1683,10 +1983,10 @@ impl App {
         if let Some(lang) = down.first() {
             self.drop_refinement(
                 &tr!(
-                    "No {language} server is ready to refine the files that changed",
+                    "No {language} server is ready to check the calls of the files that changed",
                     language = crate::app::languages::language_name(lang)
                 ),
-                tr!("refine it with LSP once a server is ready"),
+                REFINE_AGAIN,
             );
             return self.refresh_call_graph_in_use();
         }
@@ -1885,10 +2185,7 @@ impl App {
             Some((*lang, why))
         });
         if let Some((lang, why)) = gave_up {
-            self.drop_refinement(
-                &why.to_refine(lang),
-                tr!("refine it with LSP once the server is ready"),
-            );
+            self.drop_refinement(&why.to_refine(lang), REFINE_AGAIN);
             return self.refresh_call_graph_in_use();
         }
         let (renewed, timer) = self.arm_refine_wait(late.iter().copied(), Some(held.since));
@@ -1948,6 +2245,57 @@ impl App {
             .into_iter()
             .any(|lang| matches!(self.refine_server(lang), RefineServer::Starting));
         (!starting).then(|| self.fold_refine_pending())
+    }
+
+    /// The Call Graph open, its calls are checked with the language servers
+    /// without being asked: once per opening, as soon as the graph matched
+    /// by name is here and the servers that are ready cover the project
+    /// ([`covers_enough`]). A button offered it, "Check calls with the
+    /// language server" — a step between the reader and the graph they
+    /// opened, for something there is no reason not to do.
+    ///
+    /// Checked after every message (`App::update`), since a server's start
+    /// lands as a message the graph does not see: at the cost of a flag
+    /// read while nothing is due.
+    pub(crate) fn check_calls_unasked(&mut self) -> Option<Task<Message>> {
+        if !self.proj.project_calls.check_due {
+            return None;
+        }
+        if self.proj.overlay != Some(Overlay::ProjectCalls) {
+            self.proj.project_calls.check_due = false;
+            return None;
+        }
+        // A pass running, held or landed: the check is made or on its way.
+        if self.refine_owns_call_graph() || self.proj.project_calls.refine_full_wait.is_some() {
+            self.proj.project_calls.check_due = false;
+            return None;
+        }
+        // The graph matched by name first: it is what is shown meanwhile,
+        // and what the servers' share of the project is measured in.
+        if self.proj.project_calls.building || !self.call_graph_current() {
+            return None;
+        }
+        let ready: BTreeSet<String> = self
+            .proj
+            .link
+            .lsp
+            .iter()
+            .filter(|(_, slot)| matches!(slot, LspSlot::Ready(c) if c.call_hierarchy && c.alive()))
+            .map(|(lang, _)| lang.clone())
+            .collect();
+        if ready.is_empty() {
+            return None;
+        }
+        let weighed = (self.proj.project_calls.graph_rev, ready);
+        if self.proj.project_calls.check_weighed.as_ref() == Some(&weighed) {
+            return None;
+        }
+        if !covers_enough(&self.proj.project_calls.graph, &weighed.1) {
+            self.proj.project_calls.check_weighed = Some(weighed);
+            return None;
+        }
+        self.proj.project_calls.check_due = false;
+        Some(self.update_graph(GraphMsg::RefineProjectCalls))
     }
 
     /// What an input of the call graph moving does to it — the symbol index
@@ -2031,8 +2379,9 @@ impl App {
     ) -> Task<Message> {
         self.proj.project_calls.building = false;
         // Started before the LSP refine took the graph over — nothing starts
-        // a build while it owns it, but "Refine with LSP" is offered while
-        // one runs. The refine is the newer, and the pass runs on to its own
+        // a build while it owns it, but a pass held for its servers to load
+        // the project (`settle_refine_wait`) may start while one runs. The
+        // refine is the newer, and the pass runs on to its own
         // result: this one never passes for the graph it is current for (not
         // `built`), and leaves the refine's state alone. Until the first pass
         // lands, though, the name-based graph is all there is to show, and it
@@ -2067,7 +2416,7 @@ impl App {
         // no longer valid, and no precise result is in effect. A refine still
         // running is STOPPED, not merely outdated by the generation below: it
         // would go on querying the language servers for a graph nothing will
-        // accept, while the "Refine with LSP" button offers a second pass.
+        // accept, while the Call Graph, opened again, starts a second pass.
         self.abort_refine();
         self.proj.project_calls.precise = false;
         self.proj.project_calls.refine_progress = None;
@@ -2117,83 +2466,11 @@ impl App {
         clients
     }
 
-    /// What the Calls map's header says of the refine pass running: how far
-    /// it has got — or, while an incremental one has yet to list what it
-    /// queries, what it refines. It read "Refining 0/0…" until then. A full
-    /// pass held for its servers to load the project says what it waits
-    /// for, where the button offered it again.
-    pub(crate) fn refine_progress_label(&self) -> Option<String> {
-        let calls = &self.proj.project_calls;
-        let Some((done, total)) = calls.refine_progress else {
-            let held = calls.refine_full_wait.as_ref()?;
-            let mut waiting: Vec<&str> = held.heard.keys().map(String::as_str).collect();
-            waiting.sort_unstable();
-            return Some(match waiting.as_slice() {
-                [] => tr!("Waiting for the language servers to load the project…").to_string(),
-                langs => tr!(
-                    "Waiting for the language servers ({languages}) to load the project…",
-                    languages = crate::app::languages::language_names(langs)
-                ),
-            });
-        };
-        Some(match total {
-            0 => tr!("Refining the files that changed…").to_string(),
-            _ => tr!("Refining {done}/{total}…", done = done, total = total),
-        })
-    }
-
-    /// What the Calls map's header says of a refined graph: which languages
-    /// its exact edges are for — it holds their functions, and only theirs —
-    /// which of the project's it leaves out, and which server it waits for.
-    /// A pass started while a server was down left that language out, and
-    /// the map said "● LSP-precise" all the same.
-    pub(crate) fn precise_label(&self) -> Option<String> {
-        let calls = &self.proj.project_calls;
-        if !calls.precise {
-            return None;
-        }
-        // Each sentence after the first says one thing whole.
-        let mut label = match self.refined_languages().as_slice() {
-            [] => tr!("● LSP-precise").to_string(),
-            covered => tr!(
-                "● LSP-precise: {languages}",
-                languages = crate::app::languages::language_names(covered)
-            ),
-        };
-        let left = self.languages_left_out();
-        if !left.is_empty() {
-            label = crate::i18n::sentences(
-                &label,
-                &tr!(
-                    "{languages} left out",
-                    languages = crate::app::languages::language_names(&left)
-                ),
-            );
-        }
-        match calls.unrefined.len() {
-            0 => {}
-            n => {
-                label = crate::i18n::sentences(
-                    &label,
-                    &trn!("1 function not refined", "{n} functions not refined", n),
-                );
-            }
-        }
-        let waiting = self.refine_waiting_for();
-        if !waiting.is_empty() {
-            let names =
-                crate::app::languages::language_names(&waiting.into_iter().collect::<Vec<_>>());
-            label =
-                crate::i18n::sentences(&label, &tr!("Waiting for {languages}", languages = names));
-        }
-        Some(label)
-    }
-
     /// What the Calls list says of a refined graph: what it leaves out —
     /// the languages no server refined, the functions none could — or
-    /// `None` when nothing is. How precise it is, and for which languages,
-    /// is the header's badge (`precise_label`); said here again, it was a
-    /// line under it describing it.
+    /// `None` when nothing is. That its calls are checked, and for which
+    /// languages, is said nowhere on the page: a line of it stood on the
+    /// map and on the list, text of the app's over the project's own.
     pub(crate) fn precise_summary(&self) -> Option<String> {
         if !self.proj.project_calls.precise {
             return None;
@@ -2203,7 +2480,7 @@ impl App {
         let left = self.languages_left_out();
         if !left.is_empty() {
             summary.push_str(&tr!(
-                "Functions in {languages} are left out because no server was ready to refine them.",
+                "Functions in {languages} are left out because no language server was ready to check them.",
                 languages = crate::app::languages::language_names(&left)
             ));
         }
@@ -2219,33 +2496,20 @@ impl App {
                 }
                 summary.push_str(&if out_too {
                     trn!(
-                        "1 function could not be refined, so calls into and out of it may be missing.",
-                        "{n} functions could not be refined, so calls into and out of them may be missing.",
+                        "1 function could not be checked, so calls into and out of it may be missing.",
+                        "{n} functions could not be checked, so calls into and out of them may be missing.",
                         n
                     )
                 } else {
                     trn!(
-                        "1 function could not be refined, so calls into it may be missing.",
-                        "{n} functions could not be refined, so calls into them may be missing.",
+                        "1 function could not be checked, so calls into it may be missing.",
+                        "{n} functions could not be checked, so calls into them may be missing.",
                         n
                     )
                 });
             }
         }
         (!summary.is_empty()).then_some(summary)
-    }
-
-    /// The languages the refinement covers (`refined_langs`), sorted.
-    fn refined_languages(&self) -> Vec<&str> {
-        let mut langs: Vec<&str> = self
-            .proj
-            .project_calls
-            .refined_langs
-            .iter()
-            .map(String::as_str)
-            .collect();
-        langs.sort_unstable();
-        langs
     }
 
     /// The project's call-graph languages the refinement does not cover:
@@ -2270,8 +2534,8 @@ impl App {
     }
 
     /// Every callable function whose language has a ready call-hierarchy
-    /// server: a walk of the whole index, for the "Refine with LSP" button
-    /// only — an incremental pass lists its own, off the UI thread.
+    /// server: a walk of the whole index, for a full pass only — an
+    /// incremental one lists its own, off the UI thread.
     pub(crate) fn refinable_defs(
         &self,
         clients: &HashMap<String, lsp::client::LspClient>,
@@ -2285,8 +2549,9 @@ impl App {
         )
     }
 
-    /// Full LSP refine (the "Refine with LSP" button): query every project
-    /// function and rebuild the precise graph from scratch.
+    /// Full LSP refine (what the Call Graph starts when it is opened,
+    /// `check_calls_unasked`): query every project function and rebuild the
+    /// precise graph from scratch.
     ///
     /// A server still loading the project answers from what it has read so
     /// far — callers missing, an error for a file it has not read — which
@@ -2307,8 +2572,8 @@ impl App {
     fn hold_full_refine(&mut self, loading: &BTreeSet<String>) -> Task<Message> {
         let names = crate::app::languages::language_names(&loading.iter().collect::<Vec<_>>());
         self.status = trn!(
-            "Waiting for the {names} server to load the project before refining the call graph",
-            "Waiting for the {names} servers to load the project before refining the call graph",
+            "Waiting for the {names} server to load the project before checking the calls",
+            "Waiting for the {names} servers to load the project before checking the calls",
             loading.len(),
             names = names
         );
@@ -2332,16 +2597,17 @@ impl App {
             // one is started. "Open a file" was said with one open.
             let open = self.proj.panes.iter().flatten().next().is_some();
             self.status = if open {
-                tr!("No language server is running. Start one in Settings → Language servers, then retry.")
+                tr!("No language server is running. Start one in Settings → Language Servers, then open the Call Graph again.")
             } else {
-                tr!("No language server is ready. Open a file to start one, then retry.")
+                tr!("No language server is ready. Open a file to start one, then open the Call Graph again.")
             }
             .into();
             return Task::none();
         }
         let all = self.refinable_defs(&clients);
         if all.is_empty() {
-            self.status = tr!("No functions to refine for the servers that are ready").into();
+            self.status =
+                tr!("The language servers that are ready have no functions to check").into();
             return Task::none();
         }
         // A full pass reads every function as it stands now: nothing noted
@@ -2414,13 +2680,13 @@ impl App {
                 let left = self.languages_left_out();
                 self.status = match left.is_empty() {
                     true => trn!(
-                        "Refining 1 function with LSP…",
-                        "Refining {n} functions with LSP…",
+                        "Checking the calls of 1 function with the language server…",
+                        "Checking the calls of {n} functions with the language server…",
                         defs.len()
                     ),
                     false => trn!(
-                        "Refining 1 function with LSP… ({languages} skipped because no server is ready)",
-                        "Refining {n} functions with LSP… ({languages} skipped because no server is ready)",
+                        "Checking the calls of 1 function with the language server… ({languages} skipped because no server is ready)",
+                        "Checking the calls of {n} functions with the language server… ({languages} skipped because no server is ready)",
                         defs.len(),
                         languages = crate::app::languages::language_names(&left)
                     ),
@@ -2489,7 +2755,10 @@ impl App {
             // status says why.
             Err(e) => {
                 self.drop_refinement(
-                    &tr!("LSP refinement failed ({error})", error = e),
+                    &tr!(
+                        "Checking calls with the language server failed ({error})",
+                        error = e
+                    ),
                     REFINE_AGAIN,
                 );
                 return self.refresh_call_graph_in_use();
@@ -2519,13 +2788,13 @@ impl App {
         {
             let why = match highlight::detect(file) {
                 Some(lang) => tr!(
-                    "The {language} server stopped while refining {file} ({reason})",
+                    "The {language} server stopped while checking the calls of {file} ({reason})",
                     language = crate::app::languages::language_name(lang),
                     file = self.rel_of(file),
                     reason = why
                 ),
                 None => tr!(
-                    "The language server stopped while refining {file} ({reason})",
+                    "The language server stopped while checking the calls of {file} ({reason})",
                     file = self.rel_of(file),
                     reason = why
                 ),
@@ -2595,7 +2864,7 @@ impl App {
         (calls.rev, calls.index_rev) = calls.refine_read;
         calls.scope_rev = self.proj.import_scope_rev;
         calls.built = true;
-        let mut refined = tr!("Call graph refined with LSP").to_string();
+        let mut refined = tr!("Calls checked by the language server").to_string();
         if !unanswering.is_empty() {
             let count = unanswering.len();
             let names =
@@ -2634,14 +2903,14 @@ impl App {
 
     /// What the status says of the functions the refinement could not refine
     /// (`ProjectCallsState::unrefined`), if any: how many, and the first by
-    /// file, name and place, with why — "1 function unrefined (c in tool.py:
-    /// the server is busy)".
+    /// file, name and place, with why — "1 function not checked (c in
+    /// tool.py: the server is busy)".
     fn unrefined_note(&self) -> Option<String> {
         let unrefined = &self.proj.project_calls.unrefined;
         let ((file, name, _), why) = unrefined.iter().min_by(|a, b| a.0.cmp(b.0))?;
         Some(trn!(
-            "1 function not refined ({name} in {file}: {reason})",
-            "{n} functions not refined ({name} in {file}: {reason}, and {more} more)",
+            "1 function not checked ({name} in {file}: {reason})",
+            "{n} functions not checked ({name} in {file}: {reason}, and {more} more)",
             unrefined.len(),
             name = name,
             file = self.rel_of(file),
@@ -2663,8 +2932,8 @@ impl App {
     }
 
     /// What the status says a wait for starting servers is for, if one is
-    /// on: "for the python server to start to refine the files that
-    /// changed", or for one that has started to load the project.
+    /// on: "for the Python server to start before checking the calls of the
+    /// files that changed", or for one that has started to load the project.
     fn refine_wait_note(&self) -> Option<String> {
         let (loading, starting): (Vec<&str>, Vec<&str>) = self
             .refine_waiting_for()
@@ -2674,19 +2943,19 @@ impl App {
         match (starting.as_slice(), loading.as_slice()) {
             ([], []) => None,
             (starting, []) => Some(trn!(
-                "for the {languages} server to start before refining the files that changed",
-                "for the {languages} servers to start before refining the files that changed",
+                "for the {languages} server to start before checking the calls of the files that changed",
+                "for the {languages} servers to start before checking the calls of the files that changed",
                 starting.len(),
                 languages = crate::app::languages::language_names(starting)
             )),
             ([], loading) => Some(trn!(
-                "for the {languages} server to load the project before refining the files that changed",
-                "for the {languages} servers to load the project before refining the files that changed",
+                "for the {languages} server to load the project before checking the calls of the files that changed",
+                "for the {languages} servers to load the project before checking the calls of the files that changed",
                 loading.len(),
                 languages = crate::app::languages::language_names(loading)
             )),
             (starting, loading) => Some(tr!(
-                "for servers to start ({starting}) and to finish loading the project ({loading}) before refining the files that changed",
+                "for servers to start ({starting}) and to finish loading the project ({loading}) before checking the calls of the files that changed",
                 starting = crate::app::languages::language_names(starting),
                 loading = crate::app::languages::language_names(loading)
             )),
@@ -2707,12 +2976,19 @@ impl App {
             GraphMsg::ImportExpand { token, id } => self.on_import_expand(token, id),
             GraphMsg::ImportDirection => {
                 self.import_dir = self.import_dir.toggled();
-                // A direction flip resets the (now meaningless) expand-all state.
-                if let Some(t) = &mut self.proj.import_tree {
-                    t.full = false;
-                }
                 self.refresh_import_tree();
                 Task::none()
+            }
+            GraphMsg::ImportOpen { abs, line } => {
+                // The tree's own doing: it stays as the reader lands — at
+                // a package's first file, where the row is a package's.
+                let lands = self
+                    .proj
+                    .import_graph
+                    .package_file(&abs)
+                    .unwrap_or_else(|| abs.clone());
+                self.proj.import_follow.press(lands);
+                self.open_file(abs, line, true)
             }
             GraphMsg::ToggleImportNote(note) => {
                 let open = &mut self.proj.import_notes_open;
@@ -2758,14 +3034,28 @@ impl App {
             }
             GraphMsg::CloseOverlay => {
                 self.proj.overlay = None;
-                self.proj.graph_pick = None;
+                self.drop_graph_pick();
                 self.graph_search.clear();
                 // A plugin graph being built for it is not built on unseen.
                 self.stop_plugin_map_builds(None);
                 Task::none()
             }
+            // Clicked on the map, or put down: the camera stays where it
+            // is. Sent to the node, the whole map moved at a click on what
+            // was already under the pointer.
             GraphMsg::Picked(pick) => {
+                if let Some(pick) = &pick {
+                    self.proj.graph_trail.show(pick, false);
+                }
                 self.proj.graph_pick = pick;
+                Task::none()
+            }
+            // Picked from the panel's rows, where it may be off the
+            // screen: the camera goes to it (`GraphCanvas::with_panel`).
+            GraphMsg::GoTo(pick) => {
+                self.proj.graph_trail.show(&pick, false);
+                self.proj.graph_pick = Some(pick);
+                self.graph_focus_rev += 1;
                 Task::none()
             }
             GraphMsg::FitView => {
@@ -2793,7 +3083,7 @@ impl App {
             }
             GraphMsg::OverlayOpenImports(path) => {
                 self.proj.overlay = None;
-                self.proj.graph_pick = None;
+                self.drop_graph_pick();
                 self.stop_plugin_map_builds(None);
                 // The sidebar stays as the reader had it: opening a module
                 // from a map swapped their Files for the Imports view.
@@ -2801,7 +3091,7 @@ impl App {
             }
             GraphMsg::OverlayOpenAt { abs, line } => {
                 self.proj.overlay = None;
-                self.proj.graph_pick = None;
+                self.drop_graph_pick();
                 self.stop_plugin_map_builds(None);
                 self.open_file(abs, Some(line), true)
             }
@@ -2821,7 +3111,11 @@ impl App {
                     .and_then(|at| self.proj.maps.get(at))
                     .is_some_and(|m| m.id == id);
                 if !shown {
-                    self.proj.graph_pick = None;
+                    self.drop_graph_pick();
+                    // Nor is a search typed over another graph this one's
+                    // (`on_open_overlay`).
+                    self.graph_search.clear();
+                    self.graph_found = 0;
                 }
                 self.proj.maps_selected = Some(id);
                 let built = self.ensure_plugin_map();

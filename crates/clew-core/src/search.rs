@@ -309,7 +309,24 @@ fn build_matcher(query: &str, opts: &SearchOptions) -> Result<RegexMatcher, Stri
     } else {
         builder.case_smart(true);
     }
-    builder.build(&pattern).map_err(|e| e.to_string())
+    builder
+        .build(&pattern)
+        .map_err(|e| pattern_error(&e.to_string()))
+}
+
+/// What is wrong with a pattern, in a line. The parser says it in four:
+/// the pattern, a caret under where it went wrong, and what is wrong — in
+/// a sidebar's proportional face the caret points at nothing, and the
+/// pattern it draws is the one built from what was typed ("(?:fn ()"), not
+/// what was typed. Its last line says what is wrong.
+fn pattern_error(error: &str) -> String {
+    let last = error
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or(error.trim());
+    last.strip_prefix("error: ").unwrap_or(last).to_string()
 }
 
 /// A sink that records every matching line of `file` into `hits`. Lossy: a
@@ -853,6 +870,22 @@ mod tests {
         no_rs.exclude = "*.rs".into();
         let out = search_in(&dir, files, no_rs);
         assert!(out.hits.iter().all(|h| h.rel != "c.rs"));
+    }
+
+    /// A pattern that cannot be read is said in a line, as what is wrong
+    /// with it: the parser's four — the pattern as built from what was
+    /// typed, a caret under it — were shown whole in the sidebar.
+    #[test]
+    fn a_bad_pattern_is_said_in_a_line() {
+        let (dir, files) = fixture("badpattern");
+        let mut bad = literal("fn (");
+        bad.regex = true;
+        let out = search_in(&dir, files, bad);
+        assert_eq!(
+            out.error.as_deref(),
+            Some("Invalid pattern: unclosed group")
+        );
+        assert_eq!(pattern_error("unclosed group"), "unclosed group");
     }
 
     /// A binary file — one holding a NUL byte — is passed over from the

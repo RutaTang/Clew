@@ -88,7 +88,7 @@ impl Provider {
             Provider::Anthropic => "Anthropic",
             Provider::OpenAI => "OpenAI",
             Provider::DeepSeek => "DeepSeek",
-            Provider::Custom => "Custom (OpenAI-compatible)",
+            Provider::Custom => "Custom (OpenAI-Compatible)",
         }
     }
 

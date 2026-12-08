@@ -196,10 +196,10 @@ pub struct Viewer {
     pub collapsed: HashSet<usize>,
     /// Per-line git blame + change status, once loaded for this file.
     pub git: Option<Arc<crate::git::GitInfo>>,
-    /// Rendered-markdown items for a `.md`/`.markdown` file (`None` otherwise),
+    /// A `.md`/`.markdown` file read as a document (`None` otherwise),
     /// parsed once so the view doesn't re-parse per frame. Shown instead of the
     /// code view unless `show_source` is set.
-    pub md: Option<Arc<Vec<iced::widget::markdown::Item>>>,
+    pub md: Option<Arc<super::mddoc::Doc>>,
     /// For a markdown file, show the raw source instead of the rendered view;
     /// for a notebook, its cells as one script in the code view.
     pub show_source: bool,
@@ -253,12 +253,13 @@ pub struct Viewer {
     in_cargo: std::cell::OnceCell<bool>,
 }
 
-/// Parse markdown items for `.md`-family files, so a readme renders as a
-/// document instead of raw source. `None` for every other extension.
+/// Read `.md`-family files as documents, so a readme renders as GitHub
+/// shows it instead of raw source. `None` for every other extension.
 fn parse_markdown(
     abs: &std::path::Path,
+    rel: &str,
     source: &str,
-) -> Option<Arc<Vec<iced::widget::markdown::Item>>> {
+) -> Option<Arc<super::mddoc::Doc>> {
     let ext = abs
         .extension()
         .and_then(|e| e.to_str())?
@@ -267,7 +268,7 @@ fn parse_markdown(
         // Single-threaded UI state; Arc only for cheap clones into
         // iced widgets (markdown items are not Sync).
         #[allow(clippy::arc_with_non_send_sync)]
-        Arc::new(iced::widget::markdown::parse(source).collect())
+        Arc::new(super::mddoc::parse(source, rel))
     })
 }
 
@@ -328,7 +329,7 @@ impl Viewer {
         let max_cols = max_cols_of(&lines);
         let folds = folds_of(lang_key, &source, &lines);
         let fold_header_set = folds.iter().map(|&(h, _)| h).collect();
-        let md = parse_markdown(&abs, &source);
+        let md = parse_markdown(&abs, &rel, &source);
         Self {
             md,
             show_source: false,
@@ -495,7 +496,19 @@ impl Viewer {
     /// caret is clamped to the new bounds and stale collapsed headers dropped;
     /// symbols/highlighting are refreshed asynchronously afterwards.
     pub fn reload(&mut self, source: Arc<String>, lines: Vec<HlLine>) {
-        self.md = parse_markdown(&self.abs, &source);
+        // What is folded, by what its first line says (below).
+        let said = |lines: &[HlLine], line: usize| -> String {
+            lines
+                .get(line)
+                .map(|l| l.spans.iter().map(|(t, _)| t.as_str()).collect())
+                .unwrap_or_default()
+        };
+        let folded: Vec<(usize, String)> = self
+            .collapsed
+            .iter()
+            .map(|&h| (h, said(&self.lines, h)))
+            .collect();
+        self.md = parse_markdown(&self.abs, &self.rel, &source);
         self.line_starts = Arc::new(line_starts_of(&source));
         self.source = source;
         self.set_lines(Arc::new(lines)); // recomputes folds / header set / visible / max_cols
@@ -508,10 +521,29 @@ impl Viewer {
             let line = line.min(self.lines.len().saturating_sub(1));
             self.caret = Some((line, col.min(self.line_len(line))));
         }
-        // Drop collapsed headers that no longer head a fold, then reproject.
-        self.collapsed.retain(|h| self.fold_header_set.contains(h));
-        self.recompute_visible();
-        self.refresh_annotations();
+        // Each folded block where its first line is now: the line that
+        // says the same, nearest where it was, if it heads a fold. Kept by
+        // its number, a line added above (an import) left every fold one
+        // line over its signature: most were dropped — a skimmed file
+        // opened — and one that fell on another header folded that block.
+        let mut heads: HashMap<String, Vec<usize>> = HashMap::new();
+        if !folded.is_empty() {
+            for &(h, _) in &self.folds {
+                heads.entry(said(&self.lines, h)).or_default().push(h);
+            }
+        }
+        self.collapsed = folded
+            .into_iter()
+            .filter_map(|(was, line)| {
+                heads
+                    .get(&line)?
+                    .iter()
+                    .copied()
+                    .min_by_key(|h| h.abs_diff(was))
+            })
+            .collect();
+        // Reprojected, and the caret out of what is folded now.
+        self.after_fold_change();
     }
 
     /// Replace the highlighted lines (same line count) and refresh `max_cols`.
@@ -565,7 +597,14 @@ impl Viewer {
 
     /// The fold headed exactly by `line`, if any.
     pub fn fold_at(&self, line: usize) -> Option<(usize, usize)> {
-        self.folds.iter().copied().find(|&(h, _)| h == line)
+        // In the order of their headers, each heading one fold
+        // (`folds_of`): Skim asks this of a dozen lines a function, at
+        // every repaint, and a scan of every fold for each was a million
+        // steps a frame in a long file.
+        self.folds
+            .binary_search_by_key(&line, |&(h, _)| h)
+            .ok()
+            .map(|at| self.folds[at])
     }
 
     /// Whether `line` heads a foldable region.
@@ -681,12 +720,16 @@ impl Viewer {
 
     /// Skim: fold every function/method body down to its signature, so the file
     /// reads as a list of signatures (each still showing its inline summary).
-    /// `sig_lines` are 0-based signature lines from the symbol index; each maps
-    /// to the fold it heads (the signature line, or a few lines down for a
-    /// multi-line signature). Toggles — if most targets are already folded this
-    /// way, it expands them instead, so the same action enters and leaves skim.
-    /// Unlike `collapse_all`, it leaves container folds (impl/mod) open so every
-    /// signature stays visible.
+    /// `functions` are the outline's, each its first and last line (0-based);
+    /// each maps to the fold of its body (headed on the signature line, or a
+    /// few lines down for a multi-line signature). A toggle: with every body
+    /// folded and every signature in sight it opens them again, and short of
+    /// that it folds the rest. (It went by most of them: one body of two
+    /// folded by hand lit Skim, and pressing it then opened that one.)
+    ///
+    /// A block folded around a signature — an `impl`, a class, a `mod` — is
+    /// opened, so every signature shows: after Fold All the bodies folded
+    /// inside blocks that stayed shut, and nothing on screen changed.
     pub fn skim_bodies(&mut self, functions: &[(usize, usize)]) {
         let headers = self.skim_headers(functions);
         if headers.is_empty() {
@@ -697,18 +740,25 @@ impl Viewer {
                 self.collapsed.remove(h);
             }
         } else {
-            for &h in &headers {
-                self.collapsed.insert(h);
+            for h in self.folded_around(&headers) {
+                self.collapsed.remove(&h);
             }
+            self.collapsed.extend(headers);
         }
         self.after_fold_change();
     }
 
-    /// Whether the bodies [`Self::skim_bodies`] folds are (mostly) folded:
-    /// what pressing Skim again would undo, so the button shows it pressed.
-    pub fn skimmed(&self, functions: &[(usize, usize)]) -> bool {
+    /// What Skim finds here: `None` with no body to fold, else whether the
+    /// file is skimmed — what pressing Skim again would undo, so its button
+    /// shows it pressed.
+    pub fn skim_state(&self, functions: &[(usize, usize)]) -> Option<bool> {
         let headers = self.skim_headers(functions);
-        !headers.is_empty() && self.skimmed_among(&headers)
+        (!headers.is_empty()).then(|| self.skimmed_among(&headers))
+    }
+
+    /// Whether every body [`Self::skim_bodies`] folds is folded.
+    pub fn skimmed(&self, functions: &[(usize, usize)]) -> bool {
+        self.skim_state(functions) == Some(true)
     }
 
     /// The fold headers of the `functions` (each its first and last line,
@@ -747,12 +797,27 @@ impl Viewer {
             .collect()
     }
 
+    /// Every body folded, and every signature in sight.
     fn skimmed_among(&self, headers: &[usize]) -> bool {
-        let folded = headers
+        headers.iter().all(|h| self.collapsed.contains(h)) && self.folded_around(headers).is_empty()
+    }
+
+    /// The folded blocks that hide a line of `headers` — each a body's
+    /// first — and are no body themselves.
+    fn folded_around(&self, headers: &[usize]) -> Vec<usize> {
+        let mut bodies = headers.to_vec();
+        bodies.sort_unstable();
+        self.collapsed
             .iter()
-            .filter(|h| self.collapsed.contains(h))
-            .count();
-        folded * 2 >= headers.len()
+            .filter(|h| bodies.binary_search(h).is_err())
+            .filter_map(|&h| self.fold_at(h))
+            .filter(|&(h, end)| {
+                // The first body headed after `h`: in this block, if any is.
+                let next = bodies.partition_point(|&b| b <= h);
+                bodies.get(next).is_some_and(|&b| b <= end)
+            })
+            .map(|(h, _)| h)
+            .collect()
     }
 
     /// Expand every fold.
@@ -1308,6 +1373,79 @@ mod tests {
             [3],
             "its end not known"
         );
+    }
+
+    /// Skim is on with every body folded and every signature in sight, and
+    /// pressed short of that it folds the rest: one body of two folded by
+    /// hand lit it, and the press then opened that one. A block folded
+    /// round the functions (Fold All) is opened: the bodies folded inside
+    /// it, unseen, and nothing changed on screen.
+    #[test]
+    fn skim_is_every_body_folded_and_every_signature_in_sight() {
+        let source = "impl A {\n    fn one() -> u32 {\n        1\n    }\n    \
+                      fn two() -> u32 {\n        2\n    }\n}\n";
+        let mut v = Viewer::new(
+            PathBuf::from("/tmp/skim.rs"),
+            "skim.rs".into(),
+            Some("rust"),
+            Arc::new(source.to_string()),
+            plain_lines(source),
+        );
+        let functions = [(1, 3), (4, 6)];
+        assert_eq!(v.skim_state(&functions), Some(false));
+        // One of the two, folded by hand.
+        v.toggle_fold(1);
+        assert_eq!(v.skim_state(&functions), Some(false), "half is not all");
+        v.skim_bodies(&functions);
+        assert!(v.collapsed.contains(&1) && v.collapsed.contains(&4));
+        assert_eq!(v.skim_state(&functions), Some(true));
+        // Fold All shuts the `impl` over them: no list of signatures.
+        v.collapse_all();
+        assert_eq!(v.skim_state(&functions), Some(false));
+        v.skim_bodies(&functions);
+        assert!(
+            !v.collapsed.contains(&0),
+            "the block round them stayed shut"
+        );
+        assert!(v.collapsed.contains(&1) && v.collapsed.contains(&4));
+        assert_eq!(v.skim_state(&functions), Some(true));
+        // Pressed again, it opens them.
+        v.skim_bodies(&functions);
+        assert!(v.collapsed.is_empty(), "{:?}", v.collapsed);
+        // No body to fold: nothing for Skim to do.
+        assert_eq!(v.skim_state(&[]), None);
+        assert_eq!(v.skim_state(&[(7, 7)]), None);
+    }
+
+    /// What is folded stays folded where its lines go: a line added above
+    /// (an import, by another editor) left each fold a line over its
+    /// signature, and a skimmed file came back open.
+    #[test]
+    fn folds_follow_their_lines_through_a_reload() {
+        let source = "fn one() -> u32 {\n    1\n}\nfn two() -> u32 {\n    2\n}\n";
+        let mut v = Viewer::new(
+            PathBuf::from("/tmp/reload.rs"),
+            "reload.rs".into(),
+            Some("rust"),
+            Arc::new(source.to_string()),
+            plain_lines(source),
+        );
+        let folded = |v: &Viewer| {
+            let mut at: Vec<usize> = v.collapsed.iter().copied().collect();
+            at.sort_unstable();
+            at
+        };
+        v.skim_bodies(&[(0, 2), (3, 5)]);
+        assert_eq!(folded(&v), [0, 3]);
+        let edited = format!("use std::fmt;\n\n{source}");
+        v.caret = Some((1, 0));
+        v.reload(Arc::new(edited.clone()), plain_lines(&edited));
+        assert_eq!(folded(&v), [2, 5]);
+        assert!(v.skimmed(&[(2, 4), (5, 7)]));
+        // A folded block gone from the file is folded no more.
+        let less = "use std::fmt;\n\nfn two() -> u32 {\n    2\n}\n".to_string();
+        v.reload(Arc::new(less.clone()), plain_lines(&less));
+        assert_eq!(folded(&v), [2]);
     }
 
     /// The code view's caches know a document by its generation, which moves

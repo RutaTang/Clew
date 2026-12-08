@@ -1,5 +1,5 @@
-//! Waiting to be called ([`clew_voice::wake`]): with "Start listening when
-//! you say “Hey, Clew”" on, the microphone waits whenever it is not
+//! Waiting to be called ([`clew_voice::wake`]): with "Start Listening When
+//! You Say “Hey, Clew”" on, the microphone waits whenever it is not
 //! listening, and "Hey, Clew" starts listening; "Bye, Clew"
 //! ([`crate::app::spoken::stops_listening`]) — or a while with nothing said
 //! ([`IDLE`]) — has it wait again. Both are said as they are in every
@@ -155,7 +155,14 @@ pub(crate) enum Step {
     Nothing,
     Called,
     Failed(String),
+    /// The microphone it listened on is gone — unplugged, the system's
+    /// changed: not the waiting's own failure, which would fail again.
+    Lost(String),
 }
+
+/// How soon after a microphone lost another lost ends the waiting: one
+/// opened anew that is gone at once is no microphone to wait on.
+pub(crate) const LOST_AGAIN: Duration = Duration::from_secs(10);
 
 /// One waiting: what its subscription is made of, and known by.
 #[derive(Clone)]
@@ -198,7 +205,7 @@ impl Wait {
             };
             if let Some(e) = mic.error() {
                 hearing.told = true;
-                return Step::Failed(e);
+                return Step::Lost(e);
             }
             let heard = mic.take();
             let took = Instant::now();
@@ -325,6 +332,7 @@ pub(crate) fn told(id: u64, step: Step) -> Option<VoiceMsg> {
         Step::Nothing => None,
         Step::Called => Some(VoiceMsg::Called(id)),
         Step::Failed(error) => Some(VoiceMsg::WaitFailed { wait: id, error }),
+        Step::Lost(error) => Some(VoiceMsg::WaitLost { wait: id, error }),
     }
 }
 
@@ -448,6 +456,9 @@ pub(crate) struct WakeState {
     /// apart from [`WakeState::error`]: Settings' Try again, beside it,
     /// begins waiting again, not a download.
     pub(crate) failed: Option<String>,
+    /// When the microphone waiting listened on was last lost
+    /// ([`Step::Lost`]), and waited for again on one opened anew.
+    pub(crate) lost_at: Option<Instant>,
 }
 
 impl WakeState {
@@ -474,6 +485,7 @@ impl WakeState {
             echo: None,
             calls: 0,
             failed: None,
+            lost_at: None,
         }
     }
 
@@ -860,6 +872,30 @@ impl App {
         Task::none()
     }
 
+    /// The microphone waiting `wait` listened on is gone — unplugged, the
+    /// system's changed to another: it waits on, on one opened anew, as
+    /// listening that loses its microphone goes back to waiting. It ended
+    /// "Hey, Clew" until it was turned on again in Settings, headphones
+    /// taken off. With none to open, or the new one lost at once
+    /// ([`LOST_AGAIN`]), it ends, saying why.
+    fn on_wait_lost(&mut self, wait: u64, error: String) -> Task<Message> {
+        if self.voice.wake.wait().is_none_or(|w| w.id != wait) {
+            return Task::none();
+        }
+        self.stop_waiting();
+        let again = self
+            .voice
+            .wake
+            .lost_at
+            .replace(Instant::now())
+            .is_some_and(|at| at.elapsed() < LOST_AGAIN);
+        // One that cannot be opened says why itself ([`App::wait_with`]).
+        if (again || !self.resume_waiting()) && self.voice.wake.failed.is_none() {
+            self.wait_failed(error);
+        }
+        Task::none()
+    }
+
     /// Turn waiting on or off.
     fn set_wake(&mut self, on: bool) {
         self.voice.prefs.wake = on;
@@ -922,6 +958,7 @@ impl App {
             }
             VoiceMsg::Called(wait) => self.on_called(wait),
             VoiceMsg::WaitFailed { wait, error } => self.on_wait_failed(wait, error),
+            VoiceMsg::WaitLost { wait, error } => self.on_wait_lost(wait, error),
             VoiceMsg::DownloadWake => self.start_wake_download(),
             VoiceMsg::CancelWakeDownload => {
                 if let Some(d) = self.voice.wake.download.take() {

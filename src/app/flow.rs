@@ -14,7 +14,10 @@
 //! columns land where they point. When a traced file changes, each
 //! occurrence follows its line by the line's text (`App::reanchor_flow`);
 //! one whose line reads differently now is marked changed, moved as far as
-//! its nearest followed neighbour, and the tab offers to trace again.
+//! its nearest followed neighbour — and the trace is made again by itself,
+//! a moment after the change, the one shown standing until its successor
+//! is found (`App::sync_flow`). A note said "A traced file changed", with
+//! "Trace again" to press.
 //!
 //! Line text comes from the open panes when the file is open, else off disk
 //! for a local project. A remote project's occurrences in files not open
@@ -31,8 +34,66 @@ use crate::*;
 
 pub(crate) use crate::flow::{Role, Use};
 
+/// A path outside the project as a row names it: from the package it is of
+/// on — a crate of Cargo's registry (`tempfile-3.16.0/src/file/mod.rs`),
+/// Rust's own library, a module under `node_modules` or `site-packages`, a
+/// Go module — or, in none of them, from the home folder (`home`). Whole, a
+/// registry path took five lines of a sidebar row, the crate's name on the
+/// fourth.
+pub(crate) fn outside_place(abs: &Path, home: Option<&Path>) -> String {
+    let whole = abs.to_string_lossy().replace('\\', "/");
+    // Cargo's registry: `registry/src/<index>/<crate>-<version>/…`.
+    if let Some((_, rest)) = whole.split_once("/registry/src/")
+        && let Some((_, rest)) = rest.split_once('/')
+        && !rest.is_empty()
+    {
+        return rest.to_string();
+    }
+    // Where what was fetched or installed is kept: what follows names the
+    // package, then the file in it.
+    const STORES: [&str; 6] = [
+        "/lib/rustlib/src/rust/library/",
+        "/git/checkouts/",
+        "/node_modules/",
+        "/site-packages/",
+        "/dist-packages/",
+        "/pkg/mod/",
+    ];
+    for store in STORES {
+        if let Some(at) = whole.rfind(store)
+            && whole.len() > at + store.len()
+        {
+            return whole[at + store.len()..].to_string();
+        }
+    }
+    match home.and_then(|home| abs.strip_prefix(home).ok()) {
+        Some(rel) => format!("~/{}", rel.to_string_lossy().replace('\\', "/")),
+        None => whole,
+    }
+}
+
+impl App {
+    /// `abs` as a row names it: inside the project, from its root; outside
+    /// it, from its package on ([`outside_place`]).
+    pub(crate) fn place_of(&self, abs: &Path) -> String {
+        let inside = self
+            .proj
+            .project
+            .as_ref()
+            .and_then(|p| abs.strip_prefix(&p.root).ok());
+        match inside {
+            Some(rel) => rel.to_string_lossy().replace('\\', "/"),
+            None => outside_place(abs, clew_core::home_dir().as_deref()),
+        }
+    }
+}
+
 /// Occurrences a trace keeps at most (per level).
 pub(crate) const MAX_FLOW_NODES: usize = 400;
+
+/// How long after a traced file changes its trace is made again: time for
+/// the language server to have read the change.
+const FLOW_SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// Lines a callee's declaration is read over to find a parameter: a
 /// parameter list wrapped one per line, as rustfmt and black wrap long ones.
@@ -100,10 +161,10 @@ pub struct FlowTree {
     pub origin: (PathBuf, usize),
     /// The identifier's display column in the pane, with tabs expanded.
     pub origin_col: usize,
-    /// A note for the reader (occurrences left unclassified, a cap hit).
-    pub note: Option<String>,
-    /// A traced file changed and some occurrence could not be followed to
-    /// its new line (see `App::reanchor_flow`).
+    /// How many places the cap left out of the list ([`MAX_FLOW_NODES`]).
+    pub more: usize,
+    /// A traced file changed (see `App::reanchor_flow`): the trace is to
+    /// be made again (`App::sync_flow`).
     pub stale: bool,
     nodes: Vec<FlowNode>,
     roots: Vec<usize>,
@@ -117,7 +178,7 @@ impl FlowTree {
             lang,
             origin,
             origin_col: 0,
-            note: None,
+            more: 0,
             stale: false,
             nodes: Vec::new(),
             roots: Vec::new(),
@@ -156,6 +217,27 @@ impl FlowTree {
         self.origin.0 == path || self.nodes.iter().any(|n| n.abs == path)
     }
 
+    /// The root occurrences followed into their callee and open: each by
+    /// its file and line, to be followed again in the trace made anew.
+    pub fn open_roots(&self) -> Vec<(PathBuf, usize)> {
+        self.roots
+            .iter()
+            .filter_map(|&id| self.nodes.get(id))
+            .filter(|n| n.expanded && n.children.as_ref().is_some_and(|c| !c.is_empty()))
+            .map(|n| (n.abs.clone(), n.line))
+            .collect()
+    }
+
+    /// The root occurrence on `line` of `path` that can be followed into
+    /// its callee and has not been.
+    pub fn root_to_follow(&self, path: &Path, line: usize) -> Option<usize> {
+        self.roots.iter().copied().find(|&id| {
+            self.nodes.get(id).is_some_and(|n| {
+                n.abs == path && n.line == line && n.callee.is_some() && n.children.is_none()
+            })
+        })
+    }
+
     /// The root occurrences under each role, in the roles' order, roles
     /// without any left out.
     pub fn grouped_roots(&self) -> Vec<(Role, Vec<usize>)> {
@@ -168,6 +250,48 @@ impl FlowTree {
                     .copied()
                     .filter(|&id| self.nodes[id].role == role)
                     .collect();
+                (!ids.is_empty()).then_some((role, ids))
+            })
+            .collect()
+    }
+
+    /// The rows the view lists under each role, in the roles' order: every
+    /// root occurrence and what is open under it — or, with `words` typed
+    /// in the view's search (each in small letters), the ones whose line or
+    /// place (`place`) holds every word, in any case, each under the rows
+    /// it was reached through. A role left without a row is left out.
+    pub fn listed(
+        &self,
+        words: &[String],
+        place: impl Fn(&FlowNode) -> String,
+    ) -> Vec<(Role, Vec<usize>)> {
+        let holds = |node: &FlowNode| {
+            let (line, place) = (node.text.to_lowercase(), place(node).to_lowercase());
+            words
+                .iter()
+                .all(|word| line.contains(word.as_str()) || place.contains(word.as_str()))
+        };
+        self.grouped_roots()
+            .into_iter()
+            .filter_map(|(role, roots)| {
+                let mut ids = Vec::new();
+                for root in roots {
+                    let under = self.visible_under(root);
+                    if words.is_empty() {
+                        ids.extend(under);
+                        continue;
+                    }
+                    let mut keep = HashSet::new();
+                    for &id in &under {
+                        if holds(&self.nodes[id]) {
+                            let mut at = Some(id);
+                            while let Some(id) = at.filter(|id| keep.insert(*id)) {
+                                at = self.nodes[id].parent;
+                            }
+                        }
+                    }
+                    ids.extend(under.into_iter().filter(|id| keep.contains(id)));
+                }
                 (!ids.is_empty()).then_some((role, ids))
             })
             .collect()
@@ -326,6 +450,14 @@ impl App {
     /// Trace the identifier at `(line, col)` of `pane`: its definition and
     /// references from the language server, then their lines.
     pub(crate) fn flow_at(&mut self, pane: usize, line: usize, col: usize) -> Task<Message> {
+        self.ask_flow(pane, line, col, false)
+    }
+
+    /// Trace the identifier at (`line`, `col`) of `pane`. `again`: the
+    /// trace shown, made anew after its code changed — unasked, so nothing
+    /// is said of it, the view in front stays in front, and the trace
+    /// shown stands until its successor is found.
+    fn ask_flow(&mut self, pane: usize, line: usize, col: usize, again: bool) -> Task<Message> {
         let Some((lang, path, word, start, source_line)) = self
             .proj
             .panes
@@ -344,28 +476,39 @@ impl App {
                 ))
             })
         else {
-            self.status = tr!("Put the cursor on an identifier to trace it").into();
+            if !again {
+                self.status = tr!("Put the cursor on a name to see its value flow").into();
+            }
             return Task::none();
         };
         let client = match self.proj.link.lsp.get(lang) {
             Some(LspSlot::Ready(c)) => c.clone(),
             _ => {
-                self.status = tr!(
-                    "No {language} server is ready. Tracing a value needs one.",
-                    language = crate::app::languages::language_name(lang)
-                );
+                if !again {
+                    self.status = tr!(
+                        "No {language} server is ready. Value Flow needs one.",
+                        language = crate::app::languages::language_name(lang)
+                    );
+                }
                 return Task::none();
             }
         };
         let character = viewer::Col(start).to_offset(&source_line, client.encoding);
-        self.status = tr!("Tracing `{name}`…", name = word);
         self.flow_token += 1;
         let token = self.flow_token;
         self.proj.flow_pending = Some(token);
         let mut tree = FlowTree::new(token, word.clone(), lang, (path.clone(), line));
         tree.origin_col = start;
-        self.proj.flow = Some(tree);
-        self.sidebar = SidebarTab::Flow;
+        if again {
+            self.proj.flow_next = Some(tree);
+        } else {
+            self.status = tr!("Finding where `{name}` flows…", name = word);
+            self.proj.flow = Some(tree);
+            self.proj.flow_next = None;
+            // Another name's places: nothing is typed of them.
+            self.proj.flow_query.clear();
+            self.sidebar = SidebarTab::Flow;
+        }
         let stamp = self.stamp();
         Task::perform(
             async move {
@@ -399,7 +542,11 @@ impl App {
             return Task::none();
         }
         self.proj.flow_pending = None;
-        let Some(lang) = self.proj.flow.as_ref().map(|t| t.lang) else {
+        // The trace shown, made anew: its successor waits here, and takes
+        // its place only once it has something to show.
+        let next = self.proj.flow_next.take().filter(|t| t.token == token);
+        let again = next.is_some();
+        let Some(lang) = next.as_ref().or(self.proj.flow.as_ref()).map(|t| t.lang) else {
             return Task::none();
         };
         let encoding = match self.proj.link.lsp.get(lang) {
@@ -408,12 +555,27 @@ impl App {
         };
         let (defs, refs) = match result {
             Ok(found) => found,
+            // Unasked, and unanswered: the trace shown stays.
+            Err(_) if again => return Task::none(),
             Err(e) => {
-                self.status = tr!("Trace failed: {error}", error = e);
+                self.status = tr!("Value Flow failed: {error}", error = e);
                 self.proj.flow = None;
                 return Task::none();
             }
         };
+        if again && defs.is_empty() && refs.is_empty() {
+            return Task::none();
+        }
+        // What the reader had followed into its callee is followed again.
+        let mut reopen = Vec::new();
+        if let Some(mut next) = next {
+            let shown = self.proj.flow.as_ref();
+            reopen = shown.map(|t| t.open_roots()).unwrap_or_default();
+            // Its code changed again while this one was being found: it
+            // is made again in its turn.
+            next.stale = shown.is_some_and(|t| t.stale);
+            self.proj.flow = Some(next);
+        }
         let mut nodes: Vec<FlowNode> = Vec::new();
         let mut to_read: Vec<(usize, PathBuf, usize)> = Vec::new();
         let mut seen: HashSet<(PathBuf, usize, usize)> = HashSet::new();
@@ -448,51 +610,49 @@ impl App {
         for node in nodes {
             tree.push_root(node);
         }
-        // Definitions and references share the cap: the note counts both,
-        // the declaration once (references are asked for with it).
+        // Definitions and references share the cap: what it left out counts
+        // both, the declaration once (references are asked for with it).
         let total = defs
             .iter()
             .chain(&refs)
             .map(|t| (&t.path, t.line, t.character))
             .collect::<HashSet<_>>()
             .len();
-        if total > MAX_FLOW_NODES {
-            tree.note = Some(tr!(
-                "Showing the first {shown} of {total} occurrences",
-                total = total,
-                shown = MAX_FLOW_NODES
-            ));
-        } else if !local && !to_read.is_empty() {
-            tree.note = Some(trn!(
-                "1 occurrence in a file that isn't open is shown by location only. Open the file to see how it's used.",
-                "{n} occurrences in files that aren't open are shown by location only. Open a file to see how they're used.",
-                to_read.len()
+        tree.more = total.saturating_sub(n);
+        if !again {
+            self.status = trn!(
+                "1 occurrence of `{symbol}`",
+                "{n} occurrences of `{symbol}`",
+                n,
+                symbol = symbol
+            );
+        }
+        let follow: Vec<usize> = reopen
+            .iter()
+            .filter_map(|(path, line)| tree.root_to_follow(path, *line))
+            .collect();
+        let mut tasks: Vec<Task<Message>> = follow
+            .into_iter()
+            .map(|id| self.on_flow_expand(token, id))
+            .collect();
+        if !to_read.is_empty() && local {
+            let stamp = self.stamp();
+            tasks.push(Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || read_location_lines(to_read))
+                        .await
+                        .unwrap_or_default()
+                },
+                move |lines| {
+                    Message::Flow(FlowMsg::Lines {
+                        stamp: stamp.clone(),
+                        token,
+                        lines,
+                    })
+                },
             ));
         }
-        self.status = trn!(
-            "1 occurrence of `{symbol}`",
-            "{n} occurrences of `{symbol}`",
-            n,
-            symbol = symbol
-        );
-        if to_read.is_empty() || !local {
-            return Task::none();
-        }
-        let stamp = self.stamp();
-        Task::perform(
-            async move {
-                tokio::task::spawn_blocking(move || read_location_lines(to_read))
-                    .await
-                    .unwrap_or_default()
-            },
-            move |lines| {
-                Message::Flow(FlowMsg::Lines {
-                    stamp: stamp.clone(),
-                    token,
-                    lines,
-                })
-            },
-        )
+        Task::batch(tasks)
     }
 
     /// The text of line `line` (0-based) of `path`, from an open pane.
@@ -788,8 +948,9 @@ impl App {
     /// `content` (`None`: the file is gone): each by its own line's text,
     /// nearest where it was, so a row still opens where its line now is. An
     /// occurrence whose line reads differently now is marked changed, moved
-    /// as far as its nearest followed neighbour, and the trace stale — the
-    /// tab offers to trace again.
+    /// as far as its nearest followed neighbour; and the trace is stale —
+    /// made again by itself ([`App::sync_flow`]): a line added that uses
+    /// the value belongs to it as much as one that went.
     pub(crate) fn reanchor_flow(&mut self, path: &Path, content: Option<&str>) {
         let Some(lang) = self
             .proj
@@ -847,7 +1008,7 @@ impl App {
                 None => lost.push(i),
             }
         }
-        tree.stale |= !lost.is_empty();
+        tree.stale = true;
         for i in lost {
             let node = &mut tree.nodes[i];
             node.changed = true;
@@ -863,8 +1024,40 @@ impl App {
         }
     }
 
+    /// A trace whose code changed is made again, a moment after the change
+    /// ([`FLOW_SETTLE`]): run after every update.
+    pub(crate) fn sync_flow(&mut self) -> Option<Task<Message>> {
+        if self.proj.flow_settle.is_some() || self.proj.flow_pending.is_some() {
+            return None;
+        }
+        if !self
+            .proj
+            .flow
+            .as_mut()
+            .is_some_and(|t| std::mem::take(&mut t.stale))
+        {
+            return None;
+        }
+        self.flow_token += 1;
+        let token = self.flow_token;
+        self.proj.flow_settle = Some(token);
+        let stamp = self.stamp();
+        Some(Task::perform(
+            async { tokio::time::sleep(FLOW_SETTLE).await },
+            move |()| {
+                Message::Flow(FlowMsg::Settled {
+                    stamp: stamp.clone(),
+                    token,
+                })
+            },
+        ))
+    }
+
     /// Trace the same identifier again from where it was asked for, found
     /// in the file as it is now (nearest the line and column it was at).
+    /// Unasked: where it cannot be — the file it was asked in no longer
+    /// open, the name gone from it — the trace shown stays, its rows
+    /// following their lines.
     fn retrace_flow(&mut self) -> Task<Message> {
         let Some((path, line, col, symbol, lang)) = self.proj.flow.as_ref().map(|t| {
             (
@@ -887,14 +1080,6 @@ impl App {
             .iter()
             .position(|p| p.as_ref().is_some_and(|v| v.abs == path))
         else {
-            self.status = tr!(
-                "Open {file} to trace `{symbol}` again",
-                file = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                symbol = symbol
-            );
             return Task::none();
         };
         let found = self.proj.panes[pane].as_ref().and_then(|v| {
@@ -916,11 +1101,8 @@ impl App {
             })
         });
         match found {
-            Some((l, c)) => self.flow_at(pane, l, c),
-            None => {
-                self.status = tr!("`{symbol}` is no longer in that file", symbol = symbol);
-                Task::none()
-            }
+            Some((l, c)) => self.ask_flow(pane, l, c, true),
+            None => Task::none(),
         }
     }
 
@@ -936,12 +1118,12 @@ impl App {
                 // A past revision on screen: its names are not the live
                 // file's, and the trace ran from the hidden live caret.
                 if ui::time_travel_pane(self).is_some() {
-                    self.status = tr!("Exit Time Travel to trace values").into();
+                    self.status = tr!("Exit Time Travel to use Value Flow").into();
                     return Task::none();
                 }
                 let pane = self.proj.active;
                 let Some((line, col)) = self.active_viewer().and_then(|v| v.caret) else {
-                    self.status = tr!("Put the cursor on a name to trace its value").into();
+                    self.status = tr!("Put the cursor on a name to see its value flow").into();
                     return Task::none();
                 };
                 self.flow_at(pane, line, col)
@@ -957,16 +1139,34 @@ impl App {
             FlowMsg::Expanded {
                 token, id, result, ..
             } => self.on_flow_expanded(token, id, result),
-            FlowMsg::Retrace => self.retrace_flow(),
+            FlowMsg::Settled { token, .. } => {
+                if self.proj.flow_settle.take_if(|t| *t == token).is_none() {
+                    return Task::none();
+                }
+                // Asked for since: that answer is the newer.
+                if self.proj.flow_pending.is_some() {
+                    return Task::none();
+                }
+                self.retrace_flow()
+            }
             FlowMsg::Toggle { token, id } => {
                 if let Some(tree) = self.proj.flow.as_mut().filter(|t| t.token == token) {
                     tree.toggle(id);
                 }
                 Task::none()
             }
+            FlowMsg::Search(query) => {
+                self.proj.flow_query = query;
+                // What it finds — and the whole list again, with nothing
+                // typed — is read from its top.
+                operation::scroll_to(ui::flow_scroll_id(), AbsoluteOffset { x: 0.0, y: 0.0 })
+            }
             FlowMsg::Clear => {
                 self.proj.flow = None;
+                self.proj.flow_query.clear();
+                self.proj.flow_next = None;
                 self.proj.flow_pending = None;
+                self.proj.flow_settle = None;
                 Task::none()
             }
         }

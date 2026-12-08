@@ -207,6 +207,15 @@ pub struct DebugState {
     /// what its end is said as ("Test adds passed"). `None` for a run of
     /// the launch file's program or a script as it is.
     pub plan: Option<crate::app::runplan::RunPlan>,
+    /// What the run was asked for from Run's menu, or by Run with nothing
+    /// chosen: its row and what the reader gave it — what Run Again asks
+    /// for again, and what its header's settings are of. `None` for a run
+    /// asked for another way (a test, a margin ▶).
+    pub ran: Option<crate::app::runchoice::Asked>,
+    /// What is being asked for while a run starts ([`App::run_choice`]):
+    /// read as it starts, and kept as its [`Self::ran`]. Not a run's own:
+    /// it stays as the run on screen is put aside for the new one.
+    pub asking: Option<crate::app::runchoice::Asked>,
     /// The test Run Test or Debug Test was asked for (its 1-based line, and
     /// whether to run it without the debugger) while the project's
     /// dependencies were being installed: asked for again once they are.
@@ -296,6 +305,10 @@ pub struct DebugState {
     /// The tabs whose program was built, and whose test was then not found
     /// in it: said "not run" — "build failed" said of a build that worked.
     pub not_run: std::collections::HashSet<u64>,
+    /// The debugger of this computer's own programs (lldb-dap) crashed
+    /// before the program it was given had started: a plain Run runs its
+    /// program by itself from then on ([`App::on_debug_failed`]).
+    pub native_debugger_crashed: bool,
     /// What the adapter said of a breakpoint (`breakpoint` events) before
     /// its answer gave the handle it is known by — sent while it was being
     /// configured (Clew's Erlang adapter, setting an Elixir test file's as
@@ -323,6 +336,39 @@ impl RunTab {
     }
 }
 
+/// What a view of the reader's own record lists — the Notes view, the
+/// Progress view: the open file's, or the whole project's. Each has its
+/// own, switched at its head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReadLevel {
+    File,
+    Project,
+}
+
+/// Which of a Progress list's symbols show: all of them, those still to
+/// tick, or those ticked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReadFilter {
+    All,
+    ToDo,
+    Done,
+}
+
+/// What the bottom panel holds, and shows one of at a time: its runs (of
+/// the program, and worked out by the model), its terminals — each with
+/// tabs of its own — or the step of the walkthrough being walked, read
+/// under the code it is about. The head's selector picks between them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PanelKind {
+    #[default]
+    Runs,
+    Terminals,
+    /// The open tour's step, as wide as the panel (`App::walk_in_panel`):
+    /// in the sidebar a figure is too small to read, and in a dialog over
+    /// the window the code the step is about could not be read beside it.
+    Walk,
+}
+
 /// A run of the program in a tab not on screen: all [`DebugState`] and the
 /// [`App`] hold of the one on screen that is a run's own — its session,
 /// its children, its trace, its run and stop counters and the token that
@@ -338,6 +384,7 @@ pub struct ParkedDebug {
     pub session: Option<DebugSession>,
     pub no_debug: bool,
     pub plan: Option<crate::app::runplan::RunPlan>,
+    pub ran: Option<crate::app::runchoice::Asked>,
     pub trace: Vec<TraceStop>,
     pub trace_cut: bool,
     pub trace_program: Option<String>,
@@ -546,8 +593,8 @@ pub struct ProjectCallsState {
     /// The wait for a starting server that changed files are held for
     /// (`App::fold_refine_pending`), while one is armed.
     pub refine_wait: Option<RefineWait>,
-    /// The wait of a full pass ("Refine with LSP") held for its servers to
-    /// load the project (`App::refine_project_calls`): started once none of
+    /// The wait of a full pass held for its servers to load the project
+    /// (`App::refine_project_calls`): started once none of
     /// them is loading. Apart from `refine_wait`, which the refinement on
     /// screen holds its changed files under, and which a name-based build
     /// landing drops.
@@ -563,6 +610,14 @@ pub struct ProjectCallsState {
     /// Bumped on every change to `graph` (see `App::set_project_calls_graph`):
     /// the generation the overlay's derived rankings are memoized by.
     pub graph_rev: u64,
+    /// The Call Graph was opened and its calls have yet to be checked with
+    /// the language servers (`App::check_calls_unasked`): once per opening,
+    /// as soon as servers that cover the project are ready.
+    pub check_due: bool,
+    /// The graph (`graph_rev`) and the ready servers' languages a check was
+    /// last weighed for and not started: weighed again only when either
+    /// has changed, not at every message.
+    pub check_weighed: Option<(u64, std::collections::BTreeSet<String>)>,
     /// The functions of the refined graph its passes could not refine — the
     /// server answered them with an error, or not in time, even asked again
     /// — each with why (`RefineDone::unrefined`): calls into them may be
@@ -620,11 +675,12 @@ pub struct OverviewState {
     /// and the folders' summaries while the overview is shown, and let go
     /// while it is not, to be read afresh on Show.
     pub architecture: Option<Arc<crate::architecture::Architecture>>,
+    /// What `architecture` was read from: kept for the architecture page's
+    /// levels, each read from a component's files alone.
+    pub arch_facts: Option<Arc<crate::archlevel::Facts>>,
     /// The revision of `architecture` (`ui::next_layout_rev`), bumped where
     /// it is read: what tells the diagram's layout and hover it is stale.
     pub arch_rev: u64,
-    /// How far the architecture diagram is zoomed.
-    pub arch_zoom: ArchZoom,
     /// The overview's prose prepared for display (markdown + math/mermaid
     /// SVG segments): what it does, why it exists, how it works.
     pub prose: OverviewProse,
@@ -645,63 +701,13 @@ pub struct OverviewState {
     pub seq: u64,
 }
 
-/// One of the parts of the overview the regenerate menu lists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RegenPart {
-    /// The diagram, read again from the project: no model call.
-    Architecture,
-    /// What it does, why it exists, how it works.
-    Summary,
-    Walkthroughs,
-}
-
-/// The regenerate menu: open or not, what it has ticked, and the language
-/// it writes in (`None`: the overview's own, else the interface's).
-#[derive(Debug, Clone)]
+/// The regenerate menu: open or not, and the language it writes in
+/// (`None`: the overview's own, else the interface's). It regenerates the
+/// whole overview: a part ticked alone was a choice nobody needed.
+#[derive(Debug, Clone, Default)]
 pub struct RegenChoice {
     pub open: bool,
-    pub architecture: bool,
-    pub summary: bool,
-    pub walkthroughs: bool,
     pub language: Option<String>,
-}
-
-impl Default for RegenChoice {
-    fn default() -> Self {
-        RegenChoice {
-            open: false,
-            architecture: true,
-            summary: true,
-            walkthroughs: true,
-            language: None,
-        }
-    }
-}
-
-impl RegenChoice {
-    pub fn has(&self, part: RegenPart) -> bool {
-        match part {
-            RegenPart::Architecture => self.architecture,
-            RegenPart::Summary => self.summary,
-            RegenPart::Walkthroughs => self.walkthroughs,
-        }
-    }
-
-    pub fn set(&mut self, part: RegenPart, on: bool) {
-        match part {
-            RegenPart::Architecture => self.architecture = on,
-            RegenPart::Summary => self.summary = on,
-            RegenPart::Walkthroughs => self.walkthroughs = on,
-        }
-    }
-
-    /// The written parts it has ticked.
-    pub fn parts(&self) -> crate::overview::Parts {
-        crate::overview::Parts {
-            summary: self.summary,
-            walkthroughs: self.walkthroughs,
-        }
-    }
 }
 
 /// What a generation writes and in what language (`None`: the
@@ -727,10 +733,23 @@ pub struct OverviewProse {
     pub what: Vec<PreparedSeg>,
     pub why: Vec<PreparedSeg>,
     pub how: Vec<PreparedSeg>,
+    /// Its main flow's names, each where the symbol index finds it defined
+    /// (`App::sync_overview_flow`).
+    pub flow: Vec<FlowStop>,
+    /// The overview and the symbol index's revision `flow` was found for.
+    pub flow_for: Option<(usize, u64)>,
 }
 
-/// How far the overview's architecture diagram is zoomed: 1 is the size it
-/// is laid out to the page at.
+/// A name the overview's main flow passes through, and the file and line
+/// (1-based) it is defined at, where the symbol index finds one place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowStop {
+    pub name: String,
+    pub at: Option<(String, usize)>,
+}
+
+/// How far the architecture page's diagram is zoomed: 1 is the size it is
+/// laid out to the page at.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ArchZoom {
     pub zoom: f32,
@@ -738,6 +757,9 @@ pub struct ArchZoom {
     /// it was: the pointer's, for the wheel; `None`, the frame's middle,
     /// for the buttons and the keys.
     pub about: Option<iced::Point>,
+    /// Zoomed to fit the frame, as a level opens: `zoom` is then not what
+    /// is drawn — the frame decides ([`crate::ui::arch_shown_zoom`]).
+    pub fit: bool,
 }
 
 impl Default for ArchZoom {
@@ -745,6 +767,7 @@ impl Default for ArchZoom {
         ArchZoom {
             zoom: 1.0,
             about: None,
+            fit: true,
         }
     }
 }
@@ -762,6 +785,9 @@ pub struct StatsState {
     /// (a created / deleted / edited file) marks them stale. `u64::MAX` on
     /// project load forces one background refresh over the warm disk cache.
     pub rev: u64,
+    /// The languages past the colours' series listed one by one, not folded
+    /// into the one row of "N more" the bar's grey stretch stands for.
+    pub all_langs: bool,
 }
 
 impl Default for StatsState {
@@ -771,6 +797,7 @@ impl Default for StatsState {
             showing: false,
             building: false,
             rev: u64::MAX,
+            all_langs: false,
         }
     }
 }
@@ -795,9 +822,9 @@ pub struct WalkState {
     pub trail: Vec<usize>,
     /// Where the open step actually landed, when that is not where it meant to
     /// (its symbol is missing: shown at its own line, or at the top of the
-    /// file). Kept WITH the step and shown under it in the WALK panel: the
-    /// status line that used to carry it is overwritten by the very file load
-    /// the step starts.
+    /// file). Kept WITH the step and said on its file's name in the WALK
+    /// panel (`ui::sidebar::step_file`): the status line that used to carry
+    /// it is overwritten by the very file load the step starts.
     pub anchor_note: Option<String>,
     /// A step whose file was opened before that file's own symbols were known
     /// (the index had not reached it, or skipped it), to resolve again — and
@@ -829,6 +856,11 @@ pub struct WalkState {
     /// mermaid diagrams and math rendered as inline SVGs — same pipeline as the
     /// overview and explanations).
     pub prepared: Vec<PreparedSeg>,
+    /// What was walked of the open tour is not saved yet where the project
+    /// is remote: an earlier change to the library still waits for the
+    /// host, and this one is sent once the tour is stepped again or put
+    /// away (`App::keep_walk_record`).
+    pub record_waits: bool,
 }
 
 /// A walkthrough step waiting for its file's own symbols (see
@@ -976,7 +1008,7 @@ pub struct ExplainState {
     /// failed: said on its note, with a way to try again, until it is
     /// explained or asked for again. Said only on the status line, a
     /// failure was gone in seconds, and the card where Explain was pressed
-    /// still said "Not explained yet." as if it had never been. With it,
+    /// still said "Not explained." as if it had never been. With it,
     /// the Language model setting the failure is about, if one is: the
     /// card's way there.
     pub node_failed: Option<(explain::Node, SayAgain, Option<LlmField>)>,
@@ -994,9 +1026,16 @@ pub struct ExplainState {
     /// Whether this session already said the stored cache is over its size
     /// cap (said once, not on every save).
     pub cap_reported: bool,
-    /// Abort handle for the running explain pass, so a long project pass can be
-    /// cancelled (the bottom-up pass over a big repo is thousands of LLM calls).
+    /// Abort handle for the running explain pass: what stops it with its
+    /// project (`App::drop_project_work`), taking what it holds with it.
     pub abort: Option<iced::task::Handle>,
+    /// The word to the running pass that it is to stop, handing over what
+    /// it has paid for: what the reader's Cancel sends
+    /// (`App::on_cancel_explain`).
+    pub stop: Option<crate::app::tasks::StopPass>,
+    /// The reader stopped the pass whose end is still to come: said as
+    /// that when it does, not as a failure, and nothing is built on it.
+    pub cancel_asked: bool,
     /// The file/folder whose explanation overlay is open (Cmd+click a tree node).
     pub view: Option<explain::Node>,
     /// The open explanation's content, prepared as ordered segments (markdown
@@ -1017,6 +1056,16 @@ pub struct ExplainState {
     /// True when the overlay is showing a function's per-block detail rather than
     /// its summary (toggled by the `Explain blocks` / `Summary` button).
     pub showing_detail: bool,
+    /// The cache generation (`cache_seq`) the note on screen was laid out
+    /// at, and what it said then, hashed: the cache changed under it, the
+    /// note is laid out again where it would say something else
+    /// (`App::sync_shown_note`).
+    pub shown_seq: u64,
+    pub shown_said: u64,
+    /// The blocks written of a function that has no summary to keep them
+    /// with (`Cached::detail`), for this session: asked for again, they were
+    /// paid for again. Dropped when their file changes.
+    pub loose_blocks: HashMap<explain::Node, String>,
 }
 
 /// What the Language model page's Test connection found, for the fields as
@@ -1060,7 +1109,7 @@ pub enum LlmField {
 
 impl FailureNotice {
     /// Whether trying again asks first — Explain All's cost, a key, a fake
-    /// run's inputs to look at — and is said so ("Try again…"). Pressed,
+    /// run's inputs to look at — and is said so ("Try Again…"). Pressed,
     /// it leaves the failure standing until the work is started again:
     /// put away there, it was gone with nothing tried.
     pub fn asks_first(&self) -> bool {
@@ -1155,8 +1204,8 @@ pub enum ConnectionTest {
 
 /// The gutter line the pointer rests on (0-based, in pane `pane`), where
 /// in the window it is, and whether it has rested long enough for its tip
-/// (`shown`) — a breakpoint's condition, a bookmark's note: the dot and the
-/// bar said neither, a condition was read only by opening its dialog again.
+/// (`shown`) — a breakpoint's condition, the reader's note: the dot and the
+/// ribbon said neither, a condition was read only by opening its dialog again.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GutterTip {
     pub pane: usize,
@@ -1314,6 +1363,9 @@ pub struct SettingsDraft {
     pub models: ModelList,
     /// The number of the last model list asked for.
     pub model_lists: u64,
+    /// The list asked for opens as it comes: asked from its well, and
+    /// nothing typed in the field since.
+    pub models_open: bool,
 }
 
 /// The models a key can call ([`SettingsDraft::models`]).
@@ -1409,14 +1461,14 @@ impl SettingsPage {
         match self {
             SettingsPage::Appearance => tr_noop!("Appearance"),
             SettingsPage::Updates => tr_noop!("Updates"),
-            SettingsPage::LanguageModel => tr_noop!("Language model"),
+            SettingsPage::LanguageModel => tr_noop!("Language Model"),
             SettingsPage::Embeddings => tr_noop!("Embeddings"),
             SettingsPage::Voice => tr_noop!("Voice"),
             SettingsPage::Integrations => tr_noop!("Integrations"),
             SettingsPage::Plugins => tr_noop!("Plugins"),
-            SettingsPage::Languages => tr_noop!("Language servers"),
-            SettingsPage::Shortcuts => tr_noop!("Keyboard shortcuts"),
-            SettingsPage::Usage => tr_noop!("Usage and cost"),
+            SettingsPage::Languages => tr_noop!("Language Servers"),
+            SettingsPage::Shortcuts => tr_noop!("Keyboard Shortcuts"),
+            SettingsPage::Usage => tr_noop!("Usage and Cost"),
         }
     }
 }
@@ -1457,6 +1509,7 @@ impl Default for SettingsDraft {
             shortcuts_filter: String::new(),
             models: ModelList::Unasked,
             model_lists: 0,
+            models_open: false,
         }
     }
 }
@@ -1488,6 +1541,20 @@ pub struct DocsState {
     /// The doc page rendered in the main pane, with the selected item's doc
     /// markdown pre-parsed (the markdown widget borrows it). `None` = no page.
     pub page: Option<DocPage>,
+    /// Why the build asked for last gave no index, in the server's words,
+    /// until one is asked for again: what the Type Graph, which is drawn
+    /// from the index and asks for it by itself, says in place of a graph.
+    pub failed: Option<String>,
+}
+
+/// The registry revision each page read from the project's files was last
+/// read again at, unasked: once for a revision, so a reading that cannot be
+/// had (no server, a pass that fails) is not asked for over and over.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Reread {
+    pub docs: Option<u64>,
+    pub stats: Option<u64>,
+    pub weak: Option<u64>,
 }
 
 /// The DOCS tab's view options. The window's, not the project's: they shape
@@ -1605,6 +1672,13 @@ pub struct App {
     pub pending_consent: Option<PathBuf>,
     /// The setup sheet on screen, if any (see `crate::app::setup`).
     pub setup: Option<crate::app::setup::ProjectSetup>,
+    /// A sheet asked for over the open project, waiting off screen for its
+    /// look at the project ([`crate::app::setup::SHEET_HOLD`]): on screen,
+    /// as `setup`, once the look is in or the wait is up.
+    pub setup_held: Option<crate::app::setup::ProjectSetup>,
+    /// Which asking for the sheet is the latest: the wait of an earlier one,
+    /// run out, puts nothing on screen.
+    pub setup_seq: u64,
     /// When the sheet's estimate came in (`setup`'s census): Enter presses
     /// its Explain only once it has stood a moment to be read
     /// ([`crate::app::setup::SHEET_READ`]).
@@ -1664,8 +1738,16 @@ pub struct App {
     /// in [`Self::debug`], the fake one the one in `proj.fake`: shown, a
     /// tab's run is swapped in.
     pub run_shown: Option<RunTab>,
+    /// Which of the bottom panel's two kinds was picked last. What is
+    /// drawn is [`App::panel_kind_shown`]: the terminals only while one is
+    /// open.
+    pub panel_kind: PanelKind,
     /// Persisted Imports/Importers direction preference across focus changes.
     pub import_dir: imports::Dir,
+    /// The way the Call hierarchy reads, kept from one function to the
+    /// next: every new tree opened on "Called By", whichever the reader had
+    /// been reading.
+    pub call_dir: callgraph::Direction,
     /// Writes the reading trail off the UI thread, one write at a time (see
     /// `App::save_history`). Window-level: the trail of a project just left
     /// still reaches its disk.
@@ -1675,7 +1757,7 @@ pub struct App {
     /// target, which is how an in-app Connect switches between local and remote.
     pub connection: connect::ConnTarget,
     /// The local project this window had open when it switched to a remote
-    /// host: "Disconnect and read local code" opens it again. Going remote
+    /// host: "Disconnect and Read Local Code" opens it again. Going remote
     /// closes it, and a connect that failed left the window empty, the
     /// project it was reading a folder pick away.
     pub left_local: Option<std::path::PathBuf>,
@@ -1814,6 +1896,10 @@ pub struct App {
     /// when a project opens, and when the window regains focus (another
     /// window may have saved Settings meanwhile). See `App::llm_config`.
     pub llm_config_cache: Option<Option<llm::Config>>,
+    /// The pictures on the web the documents read show, by address: being
+    /// downloaded, downloaded, or not (`app::webpics`). Kept for the run:
+    /// a README opened again draws them at once.
+    pub web_pictures: HashMap<String, crate::app::webpics::WebPicture>,
     /// Test connection of the saved model, as the tour's sheet asked for it.
     pub model_check: ModelCheck,
     /// Whether the toolbar's "More" overflow menu is open.
@@ -1865,10 +1951,6 @@ pub struct App {
     pub rebinding: Option<keymap::Action>,
     /// Transient message in the shortcuts modal (conflict / invalid key).
     pub keymap_notice: Option<String>,
-    /// Show each function's one-line summary inline past its signature.
-    pub show_inline_summaries: bool,
-    /// Show a one-line "what is this file" banner at the top of the code view.
-    pub show_file_banner: bool,
     /// Show LSP inlay hints (inferred types, parameter names) inline.
     pub show_inlay_hints: bool,
     /// Show the code minimap on the right edge of the editor.
@@ -1877,7 +1959,7 @@ pub struct App {
     /// blame"). Off as the design has it: when a function last changed is
     /// the margin's note, and History's.
     pub show_inline_blame: bool,
-    /// Lines down the code's indentation (the View menu's "Indent guides").
+    /// Lines down the code's indentation (the View menu's "Indent Guides").
     /// Off as the design has it.
     pub show_indent_guides: bool,
     /// Code info (the peek: a word's docs, type, diagnostic) shows when the
@@ -1892,7 +1974,7 @@ pub struct App {
     /// Off, the status bar says the explanations are out of date, and
     /// refreshing them asks first, with what it would cost.
     pub keep_explanations_fresh: bool,
-    /// Whether Ask's "Try asking" questions are written by the model for
+    /// Whether Ask's "Try Asking" questions are written by the model for
     /// where the reader is (one small call a place), or templates.
     pub suggest_questions: bool,
     /// The LLM settings modal: whether it's open and its draft fields (see
@@ -2481,6 +2563,9 @@ pub struct ProjectSession {
     /// (`GraphMsg::ImportExpand`), so a click drawn from a replaced tree is
     /// recognized and dropped.
     pub import_tree_token: u64,
+    /// The reader as the Imports view last saw them, and where its rows
+    /// sent them (see [`crate::graph::tree::Follow`]).
+    pub import_follow: crate::graph::tree::Follow,
     /// Import cycles in the project, recomputed when the graph changes (cached so
     /// the sidebar banner doesn't re-run cycle detection every frame).
     pub import_cycles: Vec<Vec<PathBuf>>,
@@ -2571,6 +2656,14 @@ pub struct ProjectSession {
     /// The cursor is inside the hover tooltip — keep it open (so you can move into
     /// it and scroll it) and ignore code-view hover events until it leaves.
     pub hover_pinned: bool,
+    /// The peek Show Info asked for, by its `hover_gen`: the caret's word's,
+    /// which goes when the caret leaves the word or the code scrolls from
+    /// under it, and says so when there is nothing to show. The pointer's is
+    /// the code view's own to move and put away.
+    pub hover_keyed: Option<u64>,
+    /// The peek ⌥ pressed over a word asked for, by its `hover_gen`: a key
+    /// pressed with ⌥ still down makes it a chord, and the peek goes.
+    pub hover_alt: Option<u64>,
     /// The pointer has left the open peek's word for elsewhere in the code:
     /// the peek goes once [`HoverMsg::Left`] says the grace is over, unless
     /// the pointer is back on the word (or in the peek) by then.
@@ -2598,7 +2691,7 @@ pub struct ProjectSession {
     /// wants them ([`crate::app::RustSrc`]).
     pub rust_src: crate::app::RustSrc,
     /// The gutter line the pointer rests on, and whether its tip is due:
-    /// what a breakpoint or a bookmark there says (`ui::gutter_tip`).
+    /// what a breakpoint or a note there says (`ui::gutter_tip`).
     pub gutter_tip: Option<GutterTip>,
     /// Counts the gutter lines rested on, for [`GutterTip::generation`]:
     /// kept apart from the tip, which leaving the gutter takes away.
@@ -2638,6 +2731,21 @@ pub struct ProjectSession {
     /// The commit the next Time Travel session lands on (the margin's
     /// History, a commit picked), and not the newest.
     pub time_travel_at: Option<String>,
+    /// The "what & why" each commit of a file was given, by the file: kept
+    /// past the session that asked, so leaving Time Travel and coming back
+    /// asks (and pays for) none of them again.
+    pub time_why: HashMap<PathBuf, HashMap<String, String>>,
+    /// The file of each "what & why" being written, by the session and the
+    /// commit it was asked of: its answer is kept for the file even where
+    /// the session is gone as it lands.
+    pub time_why_asked: HashMap<(u64, String), PathBuf>,
+    /// The stories told, by block and newest commit
+    /// ([`crate::StoryKey`]): a scope left and taken up again, or Time
+    /// Travel left and entered again, has its story still.
+    pub time_stories: HashMap<crate::StoryKey, String>,
+    /// What each story being written is of, by the scope it was asked in
+    /// (`TimeTravel::scoped`).
+    pub time_story_asked: HashMap<u64, crate::StoryKey>,
     /// A file asked for from the History view, opened to be read as a
     /// commit left it: Time Travel starts at that commit once it opens.
     pub time_travel_after_open: Option<(PathBuf, String)>,
@@ -2646,19 +2754,24 @@ pub struct ProjectSession {
     pub diff_after_open: Option<PathBuf>,
     /// The History view: the project's commits (`crate::app::history`).
     pub git_log: crate::app::history::HistoryView,
-    /// The project's newest commit as last read: when it moves (a commit,
-    /// a checkout, a pull made elsewhere), what was read of the history —
-    /// the gutter's blame, the margin's History, the History view — is
-    /// read anew.
+    /// What the repository's names point at, as last read (`GitOp::Tip`):
+    /// when it changes (a commit, a checkout, a pull, a fetch, a branch
+    /// made elsewhere), what was read of the history — the gutter's blame,
+    /// the margin's History, the History view — is read anew.
     pub repo_tip: Option<String>,
     /// Whether it may have moved since: a new project, the window back in
-    /// front, a file changed.
+    /// front, a file changed, the History view shown or on screen a while.
     pub repo_tip_stale: bool,
     /// A read of it on its way.
     pub repo_tip_loading: bool,
     /// The commits that touched the file being read, for the margin's
     /// History: its file, and them once they come.
     pub margin_history: Option<(PathBuf, Option<FileHistory>)>,
+    /// They are to be read again when the margin's History next shows: a
+    /// commit may have come while it did not. Kept meanwhile, and shown
+    /// until the new ones come: dropped, the tab blinked empty each time it
+    /// was picked, and its rows came in under the pointer.
+    pub margin_history_stale: bool,
     /// The file the Files view's tree was last opened and scrolled to, so
     /// it is revealed once a file, as it comes on the sheet.
     pub tree_revealed: Option<String>,
@@ -2709,6 +2822,9 @@ pub struct ProjectSession {
     pub overlay: Option<Overlay>,
     /// The node of the map the reader picked (see [`GraphPick`]).
     pub graph_pick: Option<crate::app::model::GraphPick>,
+    /// The nodes picked on the map one after another: Back and Forward
+    /// step along them while the map's dialog is open.
+    pub graph_trail: crate::app::model::PickTrail,
     /// Precomputed force-directed layout for the current overlay's map.
     pub graph_layout: Option<graphlayout::Layout>,
     /// The overlay `graph_layout` was laid out for: shown again when that
@@ -2742,6 +2858,9 @@ pub struct ProjectSession {
     pub trail_fn: HashMap<(PathBuf, usize), String>,
     /// Trail nodes whose subtree is collapsed in the TRAIL view.
     pub trail_collapsed: std::collections::HashSet<usize>,
+    /// The trail as it was when it was last cleared, to be brought back
+    /// while no new one has begun (`ReadingMsg::HistoryRestore`).
+    pub trail_cleared: Option<crate::history::History>,
     /// Files gone to and found no longer there: the trail leaves them out.
     /// A deleted file stayed in it, and a press on it said only an error
     /// of the system's ("cannot resolve path: No such file or directory").
@@ -2751,13 +2870,34 @@ pub struct ProjectSession {
     /// survivors, a clear empties the tree) the marks are dropped (see
     /// `App::sync_trail_collapsed`).
     pub trail_renumbering: u64,
+    /// The reader's notes on lines (`bookmarks.json`: a note on a line was
+    /// a bookmark's, and the store keeps the name).
     pub bookmarks: Vec<Bookmark>,
-    /// Editing a bookmark note: (rel path, 1-based line, draft note text).
+    /// Editing a line's note: (rel path, 1-based line, draft note text).
     pub note_edit: Option<(String, usize, String)>,
-    /// Per-project reading notes / progress, anchored by (rel, symbol name).
+    /// The reader's notes on symbols, and what is ticked as understood,
+    /// each kept by (rel, symbol name).
     pub notes: Vec<notes::Note>,
-    /// Editing a reading note: (rel path, symbol name, draft note text).
+    /// Editing a symbol's note: (rel path, symbol name, draft note text).
     pub reading_note_edit: Option<(String, String, String)>,
+    /// What is typed in the Notes view's search: the notes it finds are
+    /// listed in the list's place.
+    pub notes_query: String,
+    /// Whether the Notes view lists the open file's notes or the project's.
+    pub notes_level: ReadLevel,
+    /// What is typed in the Reading trail's search, of its stops.
+    pub trail_query: String,
+    /// Whether the Progress view shows the open file's outline or every
+    /// file's.
+    pub progress_level: ReadLevel,
+    /// What is typed in the Progress view's search, of its symbols.
+    pub progress_query: String,
+    /// Which of the Progress view's symbols show: all, those to tick, or
+    /// those ticked.
+    pub progress_filter: ReadFilter,
+    /// How far down the Progress view's list of the project is scrolled:
+    /// only its rows in view are built.
+    pub progress_scroll: f32,
     /// Target the `#[cfg]` dimming is evaluated against (host, or one the reader
     /// picks to study another platform's branches). Persisted per project.
     pub reading_target: inactive::Target,
@@ -2765,6 +2905,14 @@ pub struct ProjectSession {
     /// Anchored to a file of this project, so it goes with it (the
     /// breakpoints themselves persist, in `DebugState`).
     pub bp_cond_edit: Option<(PathBuf, usize, String)>,
+    /// What the reader set for this project's runs: what a row of Run's
+    /// menu is given, and the configurations added beside one
+    /// ([`crate::app::runchoice`]). Kept with the project, read as it opens.
+    pub run_kept: Vec<crate::app::runchoice::Kept>,
+    /// Run's menu, or Debug's, while it is up: what there is to run.
+    pub run_chooser: Option<crate::app::runchoice::RunChooser>,
+    /// The sheet setting what a row of it is given, while it is open.
+    pub run_edit: Option<crate::app::runchoice::RunEdit>,
     // -- Navigation --------------------------------------------------------------
     pub finder: Finder,
     pub search: SearchState,
@@ -2809,10 +2957,41 @@ pub struct ProjectSession {
     pub call_graph: Option<callgraph::CallTree>,
     /// The token of the `CallsMsg::Prepared` currently awaited, if any.
     pub call_pending: Option<u64>,
+    /// The reader as the Calls view last saw them, and where its rows sent
+    /// them (see [`crate::graph::tree::Follow`]).
+    pub call_follow: crate::graph::tree::Follow,
+    /// The function the caret was in when the tree was asked for — the one
+    /// it is of, when it followed the caret there. The caret moving on
+    /// inside it changes nothing.
+    pub call_for: Option<explain::Node>,
+    /// Why there is no tree for that function, when there is none.
+    pub call_why: Option<callgraph::NoTree>,
+    /// The rows open in the tree being traced again, for the one that
+    /// replaces it ([`callgraph::CallTree::reopen`]).
+    pub call_reopen: Vec<Vec<callgraph::Key>>,
+    /// The wait after a change to the tree's code, before it is traced
+    /// again ([`CallsMsg::Settled`]): the latest one's token.
+    pub call_settle: Option<u64>,
+    /// How many times in a row tracing it again got no answer.
+    pub call_retries: u8,
+    /// The function one of the tree's rows last sent the reader into: the
+    /// tree stays while the caret stays in it.
+    pub call_held: Option<explain::Node>,
+    /// The wait after the caret went into another function, before that
+    /// one's tree is asked for ([`CallsMsg::Rested`]): its token.
+    pub call_due: Option<u64>,
     /// The value trace shown in the FLOW sidebar tab, if any.
     pub flow: Option<crate::app::flow::FlowTree>,
     /// The token of the `FlowMsg::Found` currently awaited, if any.
     pub flow_pending: Option<u64>,
+    /// The trace shown being made anew after its code changed: its
+    /// successor, empty until found, when it takes `flow`'s place.
+    pub flow_next: Option<crate::app::flow::FlowTree>,
+    /// The wait after a change to a traced file, before the trace is made
+    /// again ([`FlowMsg::Settled`]): its token.
+    pub flow_settle: Option<u64>,
+    /// What is typed in the Value Flow view's search, of its places.
+    pub flow_query: String,
     // -- Generated understanding -------------------------------------------------
     /// The Explain feature's state — the explanation cache and the open
     /// explanation overlay (see [`ExplainState`]).
@@ -2828,6 +3007,9 @@ pub struct ProjectSession {
     pub fake: crate::app::fakerun::FakeRun,
     /// A Lean proof being stepped through (`app::proof`).
     pub proof: Option<crate::app::proof::ProofWalk>,
+    /// The bottom panel's terminals (`app::terminal`): their shells go
+    /// with the project.
+    pub terminals: crate::app::terminal::Terminals,
     /// The Lean goals at the cursor, the margin's Goals tab
     /// (`app::proof`).
     pub lean_goals: Option<crate::app::proof::LeanGoals>,
@@ -2851,6 +3033,11 @@ pub struct ProjectSession {
     pub lean_restarting: Option<(PathBuf, u64)>,
     /// The weak spots page (`app::weakspots`).
     pub weak: crate::app::weakspots::WeakSpots,
+    /// The revision of the project's files each page read from them was
+    /// last read again at unasked (see `App::sync_read_pages`).
+    pub reread: Reread,
+    /// The architecture page (`app::archpage`).
+    pub arch: crate::app::archpage::ArchPage,
     /// The API documentation view's state (see [`DocsState`]).
     pub docs: DocsState,
     /// The Glossary page (`app::glossary`).
@@ -2886,11 +3073,26 @@ pub struct ProjectSession {
     /// A build asked for while one was running: it goes out once that one
     /// lands (see `App::on_build_embeddings`).
     pub embed_build_pending: bool,
+    /// How many entries the running build took with the index it holds:
+    /// what the view goes on saying is indexed while the slot is empty.
+    pub embed_held: usize,
+    /// Why the last build of the index failed, until one is started again:
+    /// with no index to show for it, the view says so.
+    pub embed_build_error: Option<String>,
     /// The Semantic-tab query box and its ranked results.
     pub semantic_query: String,
     pub semantic_results: Vec<(explain::Node, f32)>,
+    /// The query `semantic_results` answer — with none listed, nothing
+    /// matched it — until it is searched for again or the results go.
+    pub semantic_ran: Option<String>,
+    /// Why the last semantic search failed, for the view to say in the
+    /// results' place: it was said in the status bar alone, for a moment.
+    pub semantic_error: Option<String>,
     /// True while a semantic query is being embedded/searched.
     pub searching_semantic: bool,
+    /// A search asked for while the index was being built, which holds it:
+    /// run once the build lands.
+    pub semantic_waiting: bool,
     /// Mints semantic-search submissions (see `SemanticMsg::Results::seq`).
     pub semantic_seq: u64,
     // -- Ask ---------------------------------------------------------------------
@@ -2921,7 +3123,7 @@ pub struct ProjectSession {
     /// out in the view, the config was read on every redraw, and compared
     /// with words in the language spoken then.
     pub ask_notice_embeddings: bool,
-    /// The model's questions for "Try asking", by where they were written
+    /// The model's questions for "Try Asking", by where they were written
     /// for (`app::suggest`): a reply for a place the reader has left is
     /// kept for it, not put in place of the questions for where they are.
     pub suggestions: std::collections::HashMap<crate::app::suggest::SuggestKey, Vec<String>>,
@@ -3110,6 +3312,7 @@ impl Default for ProjectSession {
             import_work: Default::default(),
             import_tree: Default::default(),
             import_tree_token: Default::default(),
+            import_follow: Default::default(),
             import_cycles: Default::default(),
             import_notes_open: Vec::new(),
             churn: None,
@@ -3141,6 +3344,8 @@ impl Default for ProjectSession {
             hover: Default::default(),
             hover_gen: Default::default(),
             hover_pinned: Default::default(),
+            hover_keyed: None,
+            hover_alt: None,
             hover_leaving: Default::default(),
             hover_leave: Default::default(),
             hover_seen: None,
@@ -3160,6 +3365,10 @@ impl Default for ProjectSession {
             insight: Default::default(),
             time_travel: Default::default(),
             time_travel_at: None,
+            time_why: Default::default(),
+            time_why_asked: Default::default(),
+            time_stories: Default::default(),
+            time_story_asked: Default::default(),
             time_travel_after_open: None,
             diff_after_open: None,
             git_log: Default::default(),
@@ -3167,6 +3376,7 @@ impl Default for ProjectSession {
             repo_tip_stale: true,
             repo_tip_loading: false,
             margin_history: None,
+            margin_history_stale: false,
             tree_revealed: None,
             tree_scroll: None,
             git_status: HashMap::new(),
@@ -3180,6 +3390,7 @@ impl Default for ProjectSession {
             time_start: Default::default(),
             overlay: Default::default(),
             graph_pick: None,
+            graph_trail: Default::default(),
             graph_layout: Default::default(),
             graph_layout_for: Default::default(),
             graph_layout_rev: Default::default(),
@@ -3190,14 +3401,28 @@ impl Default for ProjectSession {
             history: Default::default(),
             trail_fn: Default::default(),
             trail_collapsed: Default::default(),
+            trail_cleared: None,
             gone_files: Default::default(),
             trail_renumbering: Default::default(),
             bookmarks: Default::default(),
             note_edit: Default::default(),
             notes: Default::default(),
             reading_note_edit: Default::default(),
+            notes_query: Default::default(),
+            // Every note there is, until the reader narrows them: a file's
+            // own already show beside its code. The outline to tick through
+            // is the open file's.
+            notes_level: ReadLevel::Project,
+            trail_query: Default::default(),
+            progress_level: ReadLevel::File,
+            progress_query: Default::default(),
+            progress_filter: ReadFilter::All,
+            progress_scroll: 0.0,
             reading_target: inactive::Target::host(),
             bp_cond_edit: Default::default(),
+            run_kept: Vec::new(),
+            run_chooser: None,
+            run_edit: None,
             finder: Default::default(),
             search: Default::default(),
             search_seq: Default::default(),
@@ -3212,14 +3437,26 @@ impl Default for ProjectSession {
             landing_next: None,
             call_graph: Default::default(),
             call_pending: Default::default(),
+            call_follow: Default::default(),
+            call_for: Default::default(),
+            call_why: Default::default(),
+            call_reopen: Default::default(),
+            call_settle: Default::default(),
+            call_retries: Default::default(),
+            call_held: None,
+            call_due: None,
             flow: None,
             flow_pending: None,
+            flow_next: None,
+            flow_settle: None,
+            flow_query: String::new(),
             explain: Default::default(),
             overview: Default::default(),
             stats: Default::default(),
             walk: Default::default(),
             fake: Default::default(),
             proof: None,
+            terminals: Default::default(),
             lean_goals: None,
             mathlib: Default::default(),
             mathlib_root: None,
@@ -3227,6 +3464,8 @@ impl Default for ProjectSession {
             lean_outer: None,
             lean_restarting: None,
             weak: Default::default(),
+            reread: Default::default(),
+            arch: Default::default(),
             docs: Default::default(),
             glossary: Default::default(),
             plugin_page: None,
@@ -3236,9 +3475,14 @@ impl Default for ProjectSession {
             embed_index: Default::default(),
             building_embeddings: Default::default(),
             embed_build_pending: Default::default(),
+            embed_held: Default::default(),
+            embed_build_error: Default::default(),
             semantic_query: Default::default(),
             semantic_results: Default::default(),
+            semantic_ran: Default::default(),
+            semantic_error: Default::default(),
             searching_semantic: Default::default(),
+            semantic_waiting: Default::default(),
             semantic_seq: Default::default(),
             ask_input: Default::default(),
             ask_editor: Default::default(),

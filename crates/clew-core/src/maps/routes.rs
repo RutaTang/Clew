@@ -124,6 +124,7 @@ pub fn maps(corpus: &Corpus) -> Vec<ProjectMap> {
     }
     js::trpc(&mut routes, corpus);
     js::file_routes(&mut routes, corpus);
+    routes.map.tell_apart("route");
     routes.map.finish().into_iter().collect()
 }
 
@@ -166,7 +167,7 @@ impl Routes<'_> {
     ) {
         let path = normalize(path);
         let label = format!("{} {path}", method.to_ascii_uppercase());
-        let route = self.map.node("route", &label, &label);
+        let route = self.map.node("route", &route_key(&label, rel), &label);
         self.map.place(route, rel, at);
         if self
             .map
@@ -207,6 +208,18 @@ impl Routes<'_> {
         };
         self.map.edge(route, target, "handled by");
     }
+}
+
+/// What a route's node is known by: its method and path, and the file
+/// that declares it. By its method and path alone, two applications of one
+/// repository that each serve `/` — two examples side by side — were one
+/// node, each one's page an arrow from the other's route; and so were the
+/// `/` of two routers whose mounts were not read. A route two files of one
+/// application declare is two declarations, and is shown as two. Those
+/// that share a label are told apart when the map is done
+/// ([`MapBuilder::tell_apart`]).
+pub(super) fn route_key(label: &str, rel: &str) -> String {
+    format!("{label}\n{rel}")
 }
 
 /// A path with one leading `/`, `//` folded, no trailing `/` but the root's.
@@ -755,7 +768,9 @@ fn django(routes: &mut Routes, source: &Source, root: Node<'_>) {
                 .and_then(|m| string(*m, src))
                 .unwrap_or_else(|| text(*view, src).to_string());
             let label = format!("ANY {}", normalize(&path));
-            let at = routes.map.node("route", &label, &label);
+            let at = routes
+                .map
+                .node("route", &route_key(&label, &source.rel), &label);
             routes.map.place(at, &source.rel, line(call));
             routes.map.detail(at, "Django");
             let rel = format!("{}.py", module.replace('.', "/"));
@@ -3186,8 +3201,12 @@ mod tests {
                 "<template><p>about</p></template>\n",
             ),
         ]);
+        // The two applications' `/` are two routes, each with its own
+        // page and told apart by its folder: as one node, the React
+        // application's `/` led to the Vue one's Home.
         for (route, handler) in [
-            ("PAGE /", "Root"),
+            ("PAGE / (src)", "Root"),
+            ("PAGE / (web)", "Home"),
             ("PAGE /posts/:id", "Post"),
             ("PAGE /shop", "Shop"),
             ("PAGE /shop/cart", "Cart"),
@@ -3198,6 +3217,10 @@ mod tests {
                 "{route} → {handler} in {got:?}"
             );
         }
+        assert!(
+            !got.iter().any(|(r, ..)| r == "PAGE /"),
+            "no `/` of both applications in {got:?}"
+        );
         let pages = route_labels(&[
             ("nuxt.config.ts", "export default defineNuxtConfig({})\n"),
             ("pages/index.vue", "<template/>\n"),

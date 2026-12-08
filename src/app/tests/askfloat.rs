@@ -116,7 +116,7 @@ fn asking_opens_the_card_and_debug_keeps_the_bottom_panel() {
         .map(|c| c.title)
         .collect();
     assert!(
-        titles.iter().any(|t| t == "View: Hide Debug Panel"),
+        titles.iter().any(|t| t == "View: Hide Bottom Panel"),
         "{titles:?}"
     );
     let _ = app.update(Message::Window(WindowMsg::CollapseBottom));
@@ -125,7 +125,7 @@ fn asking_opens_the_card_and_debug_keeps_the_bottom_panel() {
         .into_iter()
         .map(|c| c.title)
         .collect();
-    assert!(titles.iter().any(|t| t == "View: Show Debug Panel"));
+    assert!(titles.iter().any(|t| t == "View: Show Bottom Panel"));
 }
 
 /// The card stands in the window's bottom-right corner wherever the caret
@@ -228,7 +228,7 @@ fn the_tour_shows_the_ask_card() {
     assert_eq!(app.ask_view, AskView::Hidden);
     let debug_step = crate::app::tutorial::steps(&app)
         .iter()
-        .position(|s| s.title == "Run and debug")
+        .position(|s| s.title == "Run and Debug")
         .expect("a Run and debug step");
     // Before Ask on the strip: stepped back to, the card goes again.
     assert!(debug_step < ask_step, "the strip from its top down");
@@ -267,7 +267,7 @@ fn ask_keeps_its_sessions() {
     let derived = app.proj.derived_dir.clone().expect("a derived dir");
     let _ = std::fs::remove_file(derived.join("ask-sessions.json"));
     app.proj.ask_sessions.clear();
-    assert_eq!(app.ask_session_title(), "New session");
+    assert_eq!(app.ask_session_title(), "New Session");
     answered(&mut app, "Where is the origin?", "In `origin.rs`.");
     assert_eq!(app.proj.ask_sessions.len(), 1);
     let first = app.proj.ask_session.expect("a session once answered");
@@ -284,7 +284,7 @@ fn ask_keeps_its_sessions() {
     assert!(app.proj.ask_turns.is_empty());
     assert_eq!(app.proj.ask_session, None);
     assert_eq!(app.ask_view, AskView::Compact, "the card, open on it");
-    assert_eq!(app.ask_session_title(), "New session");
+    assert_eq!(app.ask_session_title(), "New Session");
     answered(&mut app, "How is a host connected?", "Over SSH.");
     assert_eq!(app.proj.ask_sessions.len(), 2);
     assert_eq!(

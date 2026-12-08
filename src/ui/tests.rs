@@ -106,6 +106,44 @@ impl Operation for ScrollProbe {
     }
 }
 
+/// Reads where the scrollable `target` is drawn.
+struct BoundsProbe {
+    target: Id,
+    found: Option<Rectangle>,
+}
+
+impl Operation for BoundsProbe {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        _content_bounds: Rectangle,
+        _translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        if id == Some(&self.target) {
+            self.found = Some(bounds);
+        }
+    }
+}
+
+/// Where pane 0's code is drawn in `app`'s window, if it is: the code view
+/// paints its own glyphs, which no search for a text finds.
+fn code_drawn_at(app: &App) -> Option<Rectangle> {
+    let mut renderer = renderer();
+    let mut ui = UserInterface::build(super::view(app), WINDOW, Cache::default(), &mut renderer);
+    let mut probe = BoundsProbe {
+        target: super::code_scroll_id(0),
+        found: None,
+    };
+    ui.operate(&renderer, &mut probe);
+    probe.found
+}
+
 /// Run `op` over `ui` to completion (following chained operations) and return
 /// its output.
 fn run_operation<T: Send + 'static>(
@@ -201,25 +239,11 @@ fn panels_coming_and_going_never_reset_the_code_scroll() {
         Some(scrolled)
     );
 
-    let summary_arrives = |app: &mut App| {
-        app.show_file_banner = true;
-        let abs = app.proj.panes[0].as_ref().map(|v| v.abs.clone()).unwrap();
-        app.proj.explain.cache.insert(
-            crate::explain::Node::File(abs),
-            crate::explain::Cached {
-                summary: "Reads lines. More detail here.".into(),
-                prompt_hash: crate::incremental::content_hash(b"test"),
-                detail: None,
-                basis: None,
-            },
-        );
-    };
     let toggles: Vec<Toggle> = vec![
         (
             "opening the find bar",
             Box::new(|a| a.proj.find.open = true),
         ),
-        ("the file summary arriving", Box::new(summary_arrives)),
         (
             "opening the left sidebar",
             Box::new(|a| a.show_left_sidebar = true),
@@ -261,7 +285,6 @@ fn panels_coming_and_going_never_reset_the_code_scroll() {
             "closing everything again",
             Box::new(|a| {
                 a.proj.find.open = false;
-                a.show_file_banner = false;
                 a.show_left_sidebar = false;
                 a.show_bottom = false;
                 a.ask_view = crate::AskView::Hidden;
@@ -489,6 +512,8 @@ fn a_time_travel_scrub_keeps_the_place_on_both_axes() {
         why_pending: std::collections::HashSet::new(),
         story: None,
         story_loading: false,
+        reading: Default::default(),
+        shown: None,
     });
     let mut renderer = renderer();
     let (cache, _, _) = turn(
@@ -632,6 +657,8 @@ fn leaving_a_view_that_replaced_the_code_puts_the_reader_back() {
         why_pending: std::collections::HashSet::new(),
         story: None,
         story_loading: false,
+        reading: Default::default(),
+        shown: None,
     });
     let (next, _, _) = turn(
         &app,
@@ -643,12 +670,17 @@ fn leaving_a_view_that_replaced_the_code_puts_the_reader_back() {
     let (next, _, historical) = turn(&app, next, &mut renderer, &wheel, over_code);
     let read_to = historical.expect("the historical view is on screen");
     assert!(read_to.y > 100.0 && read_to.x > 100.0, "{read_to:?}");
-    app.proj.time_travel.as_mut().unwrap().story = Some(Vec::new());
-    // The story of a block with no name of its own says so, not quoted as
-    // if it were one.
+    let (story, _) = app.prepare_segments("It began small.");
+    {
+        let tt = app.proj.time_travel.as_mut().unwrap();
+        tt.story = Some(story);
+        tt.reading = crate::TimeReading::Story;
+    }
+    // The story is read under the code, with no heading of the app's own
+    // over it: the scrubber's Story, lit, names it.
+    assert!(!sent_by_the_one_named(&app, "Hide Story").is_empty());
     let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "Story of this block"));
-    assert!(!shows(&mut sim, "“this block”"));
+    assert!(!shows(&mut sim, "Story of"));
     drop(sim);
     let (next, _, offset) = turn(
         &app,
@@ -768,6 +800,8 @@ fn split_with_history() -> App {
         why_pending: std::collections::HashSet::new(),
         story: None,
         story_loading: false,
+        reading: Default::default(),
+        shown: None,
     });
     app
 }
@@ -1129,11 +1163,13 @@ fn a_sidebar_banner_appearing_keeps_the_trees_scroll() {
     }
 }
 
-/// A11 / E2-4, the Calls tab: its "code changed" banner sits in a slot that
-/// is always there too. Appearing while the reader is deep in a call tree
-/// (a watched file changed), it must not move the tree's scrollable.
+/// A11 / E2-4, the Calls tab: code the tree was traced from changing while
+/// the reader is deep in it does not move the tree's scrollable — and the
+/// view says nothing of it and has nothing to press for it: the tree is
+/// traced again by itself. A banner said "Code changed since this was
+/// traced", with a Refresh.
 #[test]
-fn the_call_trees_stale_banner_keeps_the_trees_scroll() {
+fn a_call_tree_whose_code_changed_keeps_its_scroll_and_says_nothing() {
     let mut app = reader_app();
     app.show_left_sidebar = true;
     app.sidebar = crate::SidebarTab::Calls;
@@ -1146,6 +1182,7 @@ fn the_call_trees_stale_banner_keeps_the_trees_scroll() {
         line: 1,
         character: 0,
         raw: serde_json::json!({}),
+        site: None,
     };
     let mut tree = crate::callgraph::CallTree::new(
         1,
@@ -1175,18 +1212,12 @@ fn the_call_trees_stale_banner_keeps_the_trees_scroll() {
     assert_eq!(
         offset,
         Some(deep),
-        "the stale banner reset the tree's scroll"
+        "the tree's scroll was reset as its code changed"
     );
-    // It says what changed, and refreshes by a press — no key to be told of.
     let mut tab = sim_elem(super::calls_tab(&app));
-    assert!(shows(&mut tab, "Code changed since this was traced"));
-    assert!(!shows(&mut tab, "press"));
-    let _ = tab.click("Refresh");
-    let sent: Vec<Message> = tab.into_messages().collect();
-    assert!(
-        matches!(sent.as_slice(), [Message::Calls(CallsMsg::Refresh)]),
-        "{sent:?}"
-    );
+    for word in ["Code changed since this was traced", "Refresh", "press"] {
+        assert!(!shows(&mut tab, word), "{word:?}");
+    }
 }
 
 /// A16 / E2-7: at the smallest window the app allows, the Settings modal
@@ -1263,7 +1294,7 @@ fn settings_shows_one_page_at_a_time() {
                 page.title()
             );
         }
-        assert!(shows(&mut sim, "Light theme"));
+        assert!(shows(&mut sim, "Light Theme"));
         assert!(!shows(&mut sim, "Base URL"), "two pages at once");
     }
     let _ = app.update(Message::Settings(crate::SettingsMsg::Page(
@@ -1272,7 +1303,7 @@ fn settings_shows_one_page_at_a_time() {
     {
         let mut sim = sim_of(&app);
         assert!(shows(&mut sim, "Base URL"));
-        assert!(!shows(&mut sim, "Light theme"));
+        assert!(!shows(&mut sim, "Light Theme"));
     }
     // Closed and opened again, it is where it was.
     let _ = app.update(Message::Settings(crate::SettingsMsg::Close));
@@ -1283,8 +1314,16 @@ fn settings_shows_one_page_at_a_time() {
         SettingsPage::Shortcuts,
     )));
     let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "Click a shortcut, then press new keys"));
+    // No line over them saying how to change one: each key says so where
+    // the pointer rests.
+    assert!(!shows(&mut sim, "Click a shortcut"));
     assert!(shows(&mut sim, "Commands"));
+    // Under the commands, past the window's foot: looked for on the page
+    // drawn whole.
+    assert!(shows(
+        &mut sim_tall(super::connect::shortcuts_body(&app)),
+        "Reading Motions"
+    ));
 }
 
 /// Each Settings page opens at its top: the pages share one scroll, and
@@ -1392,17 +1431,17 @@ fn settings_say_what_closing_keeps_and_offer_to_discard_it() {
     ] {
         let _ = app.update(Message::Settings(crate::SettingsMsg::OpenAt(page)));
         let _ = app.update(Message::Settings(crate::SettingsMsg::Discard));
-        assert!(!shows(&mut sim_of(&app), "Not saved yet"), "{page:?}");
-        assert!(!shows(&mut sim_of(&app), "Discard changes"), "{page:?}");
+        assert!(!shows(&mut sim_of(&app), "Not Saved"), "{page:?}");
+        assert!(!shows(&mut sim_of(&app), "Discard Changes"), "{page:?}");
         app.settings.embed_key = "typed".into();
         app.settings.model = "typed".into();
         let mut sim = sim_of(&app);
-        assert!(shows(&mut sim, "Not saved yet"), "{page:?}");
+        assert!(shows(&mut sim, "Not Saved"), "{page:?}");
         // When it is saved: behind its ⓘ, not a line under it.
         assert!(!shows(&mut sim, "Saved when Settings closes."), "{page:?}");
         assert!(
             matches!(
-                click(sim_of(&app), "Discard changes").as_slice(),
+                click(sim_of(&app), "Discard Changes").as_slice(),
                 [Message::Settings(crate::SettingsMsg::Discard)]
             ),
             "{page:?}"
@@ -1422,15 +1461,15 @@ fn indexing_and_explain_progress_say_what_is_happening_once() {
     };
     let mut app = reader_app();
     app.proj.indexing = true;
-    assert!(imports_say(&app, "Indexing the project…"));
-    assert!(!imports_say(&app, "No imports found"));
+    assert!(imports_say(&app, "Indexing the Project…"));
+    assert!(!imports_say(&app, "No Imports Found"));
     app.proj.indexing = false;
     // The index is in; the import job that resolves it has not landed.
     app.proj.import_work.running = true;
-    assert!(imports_say(&app, "Resolving imports…"));
-    assert!(!imports_say(&app, "No imports found"));
+    assert!(imports_say(&app, "Resolving Imports…"));
+    assert!(!imports_say(&app, "No Imports Found"));
     app.proj.import_work.running = false;
-    assert!(imports_say(&app, "No imports found in this project."));
+    assert!(imports_say(&app, "No Imports Found"));
 
     // A refresh chip would show here (a key, something explained) — but not
     // while the pass it would start is running.
@@ -1438,6 +1477,7 @@ fn indexing_and_explain_progress_say_what_is_happening_once() {
     app.proj.explain.cache.insert(
         crate::explain::Node::File(PathBuf::from("/nonexistent/clew-ui-test/src/lib.rs")),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "s".into(),
             prompt_hash: 1,
             detail: None,
@@ -1458,7 +1498,7 @@ fn indexing_and_explain_progress_say_what_is_happening_once() {
         );
         // A click asks first: the Explain sheet, with what it would cost,
         // not a pass of every function not yet explained.
-        let sent = click(sim_of(&app), "↻ No changes to explain");
+        let sent = click(sim_of(&app), "No changes to explain");
         assert!(
             sent.iter().any(|m| matches!(
                 m,
@@ -1485,7 +1525,14 @@ fn indexing_and_explain_progress_say_what_is_happening_once() {
             assert!(shows(&mut sim, "Explanations out of date"));
             assert!(!shows(&mut sim, "No changes to explain"));
         }
+        // Kept fresh, and still said: a pass stopped short left what it
+        // had not reached under "No changes to explain".
         app.keep_explanations_fresh = true;
+        {
+            let mut sim = sim_of(&app);
+            assert!(shows(&mut sim, "Explanations out of date"));
+            assert!(!shows(&mut sim, "No changes to explain"));
+        }
         app.proj.explain.changed_sources.clear();
     }
     app.proj.explain.running = true;
@@ -1513,13 +1560,13 @@ fn an_empty_call_graph_says_what_is_happening() {
     };
     let mut app = reader_app();
     app.proj.indexing = true;
-    assert!(calls_say(&app, "Indexing the project…"));
-    assert!(!calls_say(&app, "No functions found"));
+    assert!(calls_say(&app, "Indexing the Project…"));
+    assert!(!calls_say(&app, "No Functions Found"));
     app.proj.project_calls.building = true;
-    assert!(calls_say(&app, "Building call graph…"));
+    assert!(calls_say(&app, "Building the Call Graph…"));
     app.proj.project_calls.building = false;
     app.proj.indexing = false;
-    assert!(calls_say(&app, "No functions found in this project."));
+    assert!(calls_say(&app, "No Functions Found"));
 }
 
 /// A17 / E2-9: the tutorial's spotlight regions start under what is DRAWN
@@ -1766,13 +1813,11 @@ fn the_files_view_marks_what_changed() {
         (u.center_y() - new.center_y()).abs() < 2.0,
         "on new.rs's row"
     );
-    let src = row_of(&mut sim, "src");
-    let dot = text_at(&mut sim, |t| t == "●", 0).expect("the folder holding them");
-    assert!((dot.center_y() - src.center_y()).abs() < 2.0);
-    assert!(
-        text_at(&mut sim, |t| t == "●", 1).is_none(),
-        "the top holds no change"
-    );
+    // The folder holding them is marked by a drawn dot, which says how
+    // many it holds in its tip: what it counts is asked of the tree.
+    let tree = &app.proj.project.as_ref().unwrap().tree;
+    let (_, src) = &tree.dirs[0];
+    assert_eq!(super::sidebar::changed_inside(&app, "src", src), 2);
 }
 
 /// The Files view's tree takes the keyboard as a field does: a press on it
@@ -2354,7 +2399,7 @@ fn tab_walks_the_controls_and_fields_and_enter_presses() {
     );
     // Each named as a control is: a field by what it asks for — the
     // status bar was left blank on one.
-    assert_eq!(said[0], "Filter files", "the filter named");
+    assert_eq!(said[0], "Search Files", "the search named");
     assert!(!said[1].is_empty(), "the tree named");
     assert!(
         ring_at(&app).2.is_none(),
@@ -3128,7 +3173,7 @@ fn the_ring_says_each_controls_own_name() {
         "a switch said as one of its states: {said:#?}"
     );
     assert!(
-        said.iter().any(|s| s == "Run spoken commands"),
+        said.iter().any(|s| s == "Run Spoken Commands"),
         "a switch, by its name: {said:#?}"
     );
 }
@@ -3421,6 +3466,7 @@ fn skim_keeps_the_code_in_view() {
                     rel: "src/lib.rs".into(),
                     abs: abs.clone(),
                     line: i * 4 + 1,
+                    end_line: 0,
                     is_test: false,
                     entry: None,
                 })
@@ -3667,14 +3713,14 @@ fn an_empty_file_says_so_and_offers_nothing_to_explain() {
         }
         n
     };
-    assert_eq!(count(&app, "This file is empty"), 0);
+    assert_eq!(count(&app, "This File Is Empty"), 0);
     // The file's card, with its Explain (the header's is its glyph).
     assert_eq!(count(&app, "file"), 1, "a file's card");
     assert_eq!(count(&app, "Explain"), 1);
     if let Some(v) = app.proj.panes[0].as_mut() {
         v.source = std::sync::Arc::new(String::new());
     }
-    assert_eq!(count(&app, "This file is empty"), 1);
+    assert_eq!(count(&app, "This File Is Empty"), 1);
     assert_eq!(count(&app, "file"), 0, "no card");
     assert_eq!(count(&app, "Explain"), 0, "the card's gone");
 }
@@ -3726,14 +3772,14 @@ fn a_folded_fork_says_how_many_stops_it_hides() {
     let folds = |app: &App| -> Vec<(String, Message)> {
         crate::ui::heard::gather_of(|| super::sidebar::trail_tab(app))
             .into_iter()
-            .filter(|t| t.title.contains("its branches"))
+            .filter(|t| t.title.contains("Its Branches"))
             .map(|t| (t.title, t.message))
             .collect()
     };
     let open = folds(&app);
     assert_eq!(
         open.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(),
-        ["Hide its branches: Fork"]
+        ["Hide Its Branches: Fork"]
     );
     assert!(!shows(&mut sim_elem(super::sidebar::trail_tab(&app)), "+3"));
     let _ = app.update(open[0].1.clone());
@@ -3742,12 +3788,267 @@ fn a_folded_fork_says_how_many_stops_it_hides() {
             .iter()
             .map(|(t, _)| t.as_str())
             .collect::<Vec<_>>(),
-        ["Show its branches: Fork"]
+        ["Show Its Branches: Fork"]
     );
     let mut tab = sim_elem(super::sidebar::trail_tab(&app));
     // First, Next and Other: under it, on either branch.
     assert!(shows(&mut tab, "+3"));
     assert!(!shows(&mut tab, "Other"));
+}
+
+/// The Reading trail begins with a search of it — no name over it, and no
+/// word "Clear" — and lists its stops one to a line: a stop says its file only
+/// where the trail comes to it from another. Each took two lines, its
+/// file's path under its name, the same path down a run of stops in one
+/// file.
+#[test]
+fn the_reading_trail_is_a_rail_under_its_search() {
+    let mut app = reader_app();
+    let abs = app.active_viewer().unwrap().abs.clone();
+    let disk = abs.with_file_name("disk.rs");
+    let at = |path: &std::path::Path, line: Option<usize>| crate::history::Loc {
+        path: path.to_path_buf(),
+        line,
+    };
+    let has_field = |app: &App| {
+        sim_elem(super::sidebar::trail_tab(app))
+            .find(|c: iced_test::selector::Candidate<'_>| match c {
+                iced_test::selector::Candidate::TextInput { .. } => Some(()),
+                _ => None,
+            })
+            .is_ok()
+    };
+    // How many texts of the view say exactly `what`.
+    let count = |app: &App, what: &str| {
+        let mut tab = sim_elem(super::sidebar::trail_tab(app));
+        let mut n = 0;
+        loop {
+            let what = what.to_string();
+            if text_at(&mut tab, move |t| t == what, n).is_none() {
+                break n;
+            }
+            n += 1;
+        }
+    };
+    // The stops, by what a press on each says and the stop it goes to.
+    let stops = |app: &App| -> Vec<(String, usize)> {
+        crate::ui::heard::gather_of(|| super::sidebar::trail_tab(app))
+            .into_iter()
+            .filter_map(|t| match t.message {
+                Message::Reading(ReadingMsg::HistoryJump { id, .. }) => Some((t.title, id)),
+                _ => None,
+            })
+            .collect()
+    };
+    let named =
+        |app: &App| -> Vec<String> { stops(app).into_iter().map(|(name, _)| name).collect() };
+
+    // No stops: the search all the same, over the view's empty state.
+    assert!(has_field(&app), "the search, with no stops");
+    assert_eq!(count(&app, "No Reading Trail"), 1);
+
+    app.proj.history.push(at(&abs, None), None);
+    app.proj
+        .history
+        .push(at(&abs, Some(40)), Some("line_39".into()));
+    app.proj
+        .history
+        .push(at(&disk, Some(5)), Some("open".into()));
+    app.proj
+        .history
+        .push(at(&disk, Some(40)), Some("flush".into()));
+    assert!(has_field(&app));
+    {
+        let mut tab = sim_elem(super::sidebar::trail_tab(&app));
+        for gone in ["Reading Trail", "READING TRAIL", "Clear"] {
+            assert!(!shows(&mut tab, gone), "{gone:?} over the list");
+        }
+        assert_eq!(named(&app), ["lib.rs", "line_39", "open", "flush"]);
+        // One line each, a tree row's.
+        let y = |tab: &mut Sim<'_>, what: &'static str| {
+            text_at(tab, move |t| t == what, 0)
+                .unwrap_or_else(|| panic!("{what} shown"))
+                .center_y()
+        };
+        assert_eq!(
+            y(&mut tab, "open") - y(&mut tab, "line_39"),
+            super::sidebar::TREE_ROW_H
+        );
+        assert_eq!(
+            y(&mut tab, "flush") - y(&mut tab, "open"),
+            super::sidebar::TREE_ROW_H
+        );
+    }
+    // A file's own stop says its folder; a stop in the file the trail is
+    // in, nothing; the first in another file, that file.
+    assert_eq!(count(&app, "src"), 1);
+    assert_eq!(count(&app, "src/lib.rs"), 0);
+    assert_eq!(count(&app, "src/disk.rs"), 1);
+
+    // A search lists the stops it names in the trail's place — by name or
+    // by path, every word typed — the newest first, each saying its file.
+    let _ = app.update(Message::Reading(ReadingMsg::TrailSearch("disk".into())));
+    assert_eq!(named(&app), ["flush", "open"]);
+    assert_eq!(count(&app, "src/disk.rs"), 2);
+    let _ = app.update(Message::Reading(ReadingMsg::TrailSearch("disk fl".into())));
+    assert_eq!(named(&app), ["flush"]);
+    let _ = app.update(Message::Reading(ReadingMsg::TrailSearch("LINE".into())));
+    assert_eq!(named(&app), ["line_39"]);
+    // Nothing named: said in the list's place, under the search still.
+    let _ = app.update(Message::Reading(ReadingMsg::TrailSearch("zzz".into())));
+    assert!(named(&app).is_empty());
+    assert_eq!(count(&app, "No Matches"), 1);
+    assert!(has_field(&app));
+
+    // A place gone to again is two stops, and found once: by the stop
+    // being read, else its newest.
+    app.proj
+        .history
+        .push(at(&disk, Some(5)), Some("open".into()));
+    let _ = app.update(Message::Reading(ReadingMsg::TrailSearch("disk".into())));
+    assert_eq!(
+        stops(&app),
+        [("open".to_string(), 4), ("flush".to_string(), 3)]
+    );
+    app.proj.history.back();
+    app.proj.history.back();
+    assert_eq!(
+        stops(&app),
+        [("flush".to_string(), 3), ("open".to_string(), 2)]
+    );
+
+    // What a folded fork hides is found too.
+    app.proj
+        .history
+        .push(at(&abs, Some(90)), Some("line_89".into()));
+    let fork = at(&disk, Some(5));
+    let _ = app.update(Message::Reading(ReadingMsg::TrailToggleCollapse {
+        id: 2,
+        loc: fork,
+    }));
+    let _ = app.update(Message::Reading(ReadingMsg::TrailSearch(String::new())));
+    assert_eq!(named(&app), ["lib.rs", "line_39", "open"], "folded");
+    let _ = app.update(Message::Reading(ReadingMsg::TrailSearch("flush".into())));
+    assert_eq!(named(&app), ["flush"]);
+}
+
+/// The trail is emptied from beside its search, in one press with nothing
+/// asked first, and brought back from the same place until a new trail
+/// begins. With no stop to clear, the control stays, with nothing to
+/// press.
+#[test]
+fn the_trail_is_cleared_beside_its_search_and_brought_back() {
+    let mut app = reader_app();
+    let abs = app.active_viewer().unwrap().abs.clone();
+    let at = |line| crate::history::Loc {
+        path: abs.clone(),
+        line: Some(line),
+    };
+    // What the control beside the search is named, and what a press sends.
+    let tool = |app: &App| -> Vec<(String, Message)> {
+        crate::ui::heard::gather_of(|| super::sidebar::trail_tab(app))
+            .into_iter()
+            .filter(|t| {
+                matches!(
+                    t.message,
+                    Message::Reading(ReadingMsg::HistoryClear | ReadingMsg::HistoryRestore)
+                )
+            })
+            .map(|t| (t.title, t.message))
+            .collect()
+    };
+    let named =
+        |app: &App| -> Vec<String> { tool(app).into_iter().map(|(name, _)| name).collect() };
+    // Where the search field ends: short of the view's edge by the
+    // control's square and the gap before it.
+    let field_end = |app: &App| {
+        sim_elem(super::sidebar::trail_tab(app))
+            .find(|c: iced_test::selector::Candidate<'_>| match c {
+                iced_test::selector::Candidate::TextInput { bounds, .. } => {
+                    Some(bounds.x + bounds.width)
+                }
+                _ => None,
+            })
+            .expect("the search")
+    };
+    // No stops: nothing to press, and the control in its place all the
+    // same — the field no wider for it.
+    assert!(named(&app).is_empty(), "nothing to clear");
+    let empty_end = field_end(&app);
+
+    for line in [1, 40, 80] {
+        app.proj.history.push(at(line), None);
+    }
+    assert_eq!(named(&app), ["Clear the Trail"]);
+    assert_eq!(field_end(&app), empty_end, "the field keeps its width");
+    let current = app.proj.history.current_path();
+
+    // Cleared in one press: nothing listed, and the way back in its place.
+    let _ = app.update(tool(&app).remove(0).1);
+    assert!(app.proj.history.current_loc().is_none());
+    assert_eq!(named(&app), ["Bring the Trail Back"]);
+    assert_eq!(field_end(&app), empty_end);
+    assert!(shows(
+        &mut sim_elem(super::sidebar::trail_tab(&app)),
+        "No Reading Trail"
+    ));
+    // Brought back whole: its stops, and the place being read.
+    let _ = app.update(tool(&app).remove(0).1);
+    assert_eq!(app.proj.history.flatten().len(), 3);
+    assert_eq!(app.proj.history.current_path(), current);
+    assert!(app.proj.trail_cleared.is_none());
+    assert_eq!(named(&app), ["Clear the Trail"]);
+
+    // A trail begun after a clear is not thrown away for the one before
+    // it: that one is let go.
+    let _ = app.update(Message::Reading(ReadingMsg::HistoryClear));
+    assert!(app.proj.trail_cleared.is_some());
+    app.proj.history.push(at(200), None);
+    let _ = app.update(Message::Reading(ReadingMsg::TrailSearch(String::new())));
+    assert!(app.proj.trail_cleared.is_none(), "let go");
+    assert_eq!(named(&app), ["Clear the Trail"]);
+    let _ = app.update(Message::Reading(ReadingMsg::HistoryRestore));
+    assert_eq!(app.proj.history.flatten().len(), 1, "the new trail stands");
+
+    // Clearing an empty trail keeps what the last clear kept.
+    let _ = app.update(Message::Reading(ReadingMsg::HistoryClear));
+    let _ = app.update(Message::Reading(ReadingMsg::HistoryClear));
+    assert_eq!(named(&app), ["Bring the Trail Back"]);
+    let _ = app.update(Message::Reading(ReadingMsg::HistoryRestore));
+    assert_eq!(app.proj.history.flatten().len(), 1);
+}
+
+/// Typing in the trail's search brings what it finds to its top; emptied,
+/// the trail is back at the place being read. Opened with a search typed,
+/// the view is left where what it found begins.
+#[test]
+fn the_trails_search_is_read_from_its_top() {
+    let mut app = reader_app();
+    let abs = app.active_viewer().unwrap().abs.clone();
+    for line in [1, 40, 80] {
+        app.proj.history.push(
+            crate::history::Loc {
+                path: abs.clone(),
+                line: Some(line),
+            },
+            None,
+        );
+    }
+    let typed = |app: &mut App, query: &str| {
+        app.update(Message::Reading(ReadingMsg::TrailSearch(query.into())))
+            .units()
+    };
+    assert_eq!(typed(&mut app, "lib"), 1, "to the list's top");
+    assert_eq!(app.proj.trail_query, "lib");
+    assert_eq!(
+        app.update(Message::Window(WindowMsg::SidebarTabPicked(
+            crate::SidebarTab::Trail
+        )))
+        .units(),
+        0,
+        "what it found is not scrolled to the current stop's place"
+    );
+    assert_eq!(typed(&mut app, ""), 1, "back to the place being read");
 }
 
 /// A stop named for what is on its line — a type gone to — keeps its name
@@ -3773,7 +4074,8 @@ fn a_types_stop_keeps_its_name_while_the_caret_is_on_it() {
 
 /// A new walkthrough being made — a first tour, a change review — can be
 /// stopped from its row, as one being made again can: its row had no
-/// control at all.
+/// control at all. The row is its name, with no "Generating…" under it:
+/// Regenerate's mark turns beside it.
 #[test]
 fn a_new_walkthrough_being_made_has_a_stop() {
     let mut app = reader_app();
@@ -3787,17 +4089,21 @@ fn a_new_walkthrough_being_made_has_a_stop() {
                     title: "Review".into(),
                     scope: scope.into(),
                     steps: Vec::new(),
+                    walked: None,
                 }]
             })
             .unwrap_or_default();
         app.proj.walk.generating = Some(scope.into());
         app.proj.walk.pending = Some(1);
+        let name = super::sidebar::scope_label(scope);
         let sent = click_right_of(
             || sim_elem(super::sidebar::walk_library(&app)),
-            "Generating…",
+            &name,
             |m| matches!(m, Message::Walk(crate::WalkMsg::Cancel)),
         );
         assert!(!sent.is_empty(), "{scope}: no Stop");
+        let mut sim = sim_elem(super::sidebar::walk_library(&app));
+        assert!(!shows(&mut sim, "Generating"), "{scope}: a progress word");
     }
 }
 
@@ -3896,22 +4202,38 @@ fn finder_rows_stay_aligned_with_their_results() {
     );
 }
 
-/// The overview opens on the project's architecture, under a heading as
-/// its written sections' are — no ⓘ beside it — and, once written, its
-/// sections in order: what it does, why it exists (and where that was
-/// read), how it works (and its main flow), and its walkthroughs, each
-/// with the button that walks it.
+/// An overview not written yet says so as every empty page does — the
+/// page under its header was blank — with no button under that: the icon
+/// at the header's right writes it.
 #[test]
-fn the_overview_opens_on_the_architecture() {
+fn an_overview_not_written_says_so() {
     let mut app = overview_app();
     app.proj.overview.content = None;
     let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "Architecture"));
+    assert!(shows(&mut sim, "No Overview"));
     assert!(
-        !shows(&mut sim, "Each box is"),
-        "no explanation behind an ⓘ"
+        !shows(&mut sim, "Generate Overview"),
+        "a second way to write it, under the header's"
     );
-    assert!(!shows(&mut sim, "What it does"), "nothing written yet");
+    drop(sim);
+    // Being written: that.
+    app.proj.overview.generating = true;
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "Generating Overview…"));
+    assert!(!shows(&mut sim, "No Overview"));
+}
+
+/// The overview is its prose — the architecture has a page of its own —
+/// and, once written, its sections in order: what it does, why it exists
+/// (and where that was read), how it works (and its main flow). Its
+/// walkthroughs are the Walkthroughs tab's, not repeated on the page.
+#[test]
+fn the_overview_says_its_sections_in_order() {
+    let mut app = overview_app();
+    app.proj.overview.content = None;
+    let mut sim = sim_of(&app);
+    assert!(!shows(&mut sim, "What It Does"), "nothing written yet");
+    assert!(!shows(&mut sim, "100%"), "no diagram on the overview");
     drop(sim);
     let step = |symbol: &str, file: &str| crate::walkthrough::Step {
         title: format!("{symbol} runs."),
@@ -3946,6 +4268,7 @@ fn the_overview_opens_on_the_architecture() {
                 when: Some("if no route".into()),
             },
         ],
+        walked: None,
     };
     app.proj.overview.content = Some(std::sync::Arc::new(crate::overview::Overview {
         what: "A thing.".into(),
@@ -3963,35 +4286,153 @@ fn the_overview_opens_on_the_architecture() {
             .unwrap_or_else(|| panic!("{words:?} is not on screen"))
             .y
     };
-    let order: Vec<f32> = [
-        "Architecture",
-        "What it does",
-        "Why it exists",
-        "How it works",
-        "Walkthroughs",
-    ]
-    .iter()
-    .map(|h| y_of(h))
-    .collect();
+    let order: Vec<f32> = ["What It Does", "Why It Exists", "How It Works"]
+        .iter()
+        .map(|h| y_of(h))
+        .collect();
     assert!(order.windows(2).all(|w| w[0] < w[1]), "in order: {order:?}");
     assert!(shows(&mut sim, "README.md"), "where the why was read");
-    assert!(shows(&mut sim, "serve  →  route"), "the main flow");
-    // Its title plain: no line of its kind or count, no badge.
-    assert!(shows(&mut sim, "A request"));
-    assert!(!shows(&mut sim, "Main walkthrough · 3 stops"));
-    assert!(shows(
-        &mut sim,
-        "One request, both ways it can be answered."
-    ));
-    drop(sim);
-    let sent = click(sim_of(&app), "Walk through");
+    assert!(shows(&mut sim, "Main Flow"), "the main flow, named");
+    assert!(shows(&mut sim, "route"), "its names");
+    assert!(!shows(&mut sim, "Walkthroughs"), "no walkthroughs section");
+    assert!(!shows(&mut sim, "A request"));
+    assert!(!shows(&mut sim, "Walk Through"));
+}
+
+/// The overview's lines run the page's width, as its header does, on the
+/// page's left edge under its headings: in a wide window its main flow,
+/// longer than a README's line, is one line.
+#[test]
+fn the_overviews_lines_run_the_pages_width() {
+    let mut app = overview_app();
+    let names = [
+        "Server::try_serve",
+        "Acceptor::accept",
+        "Service::handle",
+        "Router::detect",
+        "Handler::handle",
+        "Writer::write",
+        "Response::into_hyper",
+        "Response::finish",
+        "Server::shutdown",
+    ];
+    app.proj.overview.content = Some(std::sync::Arc::new(crate::overview::Overview {
+        what: "A thing.".into(),
+        how: "It serves.".into(),
+        flow: names.iter().map(|n| n.to_string()).collect(),
+        ..Default::default()
+    }));
+    let size = Size::new(2400.0, 900.0);
+    app.window_width = size.width;
+    app.window_height = size.height;
+    let mut sim = sim_sized(&app, size);
+    let mut at = |words: &str| {
+        let w = words.to_string();
+        text_at(&mut sim, move |t| t == w, 0)
+            .unwrap_or_else(|| panic!("{words:?} is not on screen"))
+    };
+    let heading = at("How It Works");
+    let label = at("Main Flow");
+    let first = at(names[0]);
+    let last = at(names[names.len() - 1]);
     assert!(
-        sent.iter().any(|m| matches!(
-            m,
-            Message::Overview(crate::OverviewMsg::StartWalk(scope)) if scope == crate::overview::MAIN_SCOPE
-        )),
-        "{sent:?}"
+        last.x + last.width > heading.x + super::document::MEASURE,
+        "{last:?} held to a README's {} from {heading:?}",
+        super::document::MEASURE
     );
+    assert!(
+        (last.y - first.y).abs() < 4.0,
+        "one line: {first:?} {last:?}"
+    );
+    assert!(
+        label.x - heading.x < 16.0,
+        "under its heading, on the page's edge: {label:?} {heading:?}"
+    );
+}
+
+/// The main flow says what it is, and each name the symbol index finds
+/// defined in one place opens it there — found once the index is built,
+/// if the overview was read before it; a name it does not find is not a
+/// link.
+#[test]
+fn the_main_flow_opens_where_its_names_are_defined() {
+    let mut app = overview_app();
+    app.proj.overview.content = Some(std::sync::Arc::new(crate::overview::Overview {
+        what: "A thing.".into(),
+        how: "It serves.".into(),
+        flow: vec!["Server::serve".into(), "route".into()],
+        ..Default::default()
+    }));
+    let links = |app: &App| -> Vec<(String, Message)> {
+        super::heard::gather_of(|| super::overview_home(app))
+            .into_iter()
+            .filter(|t| t.title == "Server::serve" || t.title == "route")
+            .map(|t| (t.title, t.message))
+            .collect()
+    };
+    app.sync_overview_flow();
+    assert!(links(&app).is_empty(), "nothing indexed, nothing linked");
+
+    let main = PathBuf::from("/nonexistent/clew-ui-test/app/main.rs");
+    let symbol = |name: &str, owner: Option<&str>, line: usize| crate::index::SymbolEntry {
+        owner: owner.map(str::to_string),
+        name: name.into(),
+        kind: "function".into(),
+        rel: "app/main.rs".into(),
+        abs: main.clone(),
+        line,
+        end_line: 0,
+        is_test: false,
+        entry: None,
+    };
+    app.proj.symbol_index_by_file.insert(
+        main.clone(),
+        Arc::new(vec![symbol("serve", Some("Server"), 12)]),
+    );
+    app.proj.symbol_index_rev += 1;
+    app.sync_overview_flow();
+    let links = links(&app);
+    assert!(
+        matches!(
+            links.as_slice(),
+            [(name, Message::Editor(EditorMsg::OpenRel { rel, line: Some(12) }))]
+                if name == "Server::serve" && rel == "app/main.rs"
+        ),
+        "{links:?}"
+    );
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "Main Flow"));
+    assert!(
+        shows(&mut sim, "route"),
+        "a name not found, said all the same"
+    );
+}
+
+/// A list in the overview's prose is set as a README's: each marker on its
+/// item's first line, in the prose's own leading, the items a step apart;
+/// a nested list's marker a ring.
+#[test]
+fn the_overviews_lists_are_set_as_a_readmes() {
+    let mut app = overview_app();
+    let _ = app.install_overview(crate::overview::Overview {
+        what: "A thing.".into(),
+        how: "It serves.\n\n- `Handler`: one trait.\n- `Depot`: a store.\n  - nested".into(),
+        ..Default::default()
+    });
+    let mut sim = sim_of(&app);
+    let dot = |sim: &mut Sim<'_>, nth| text_at(sim, |t| t == "•", nth).expect("a dot");
+    let (first, second) = (dot(&mut sim, 0), dot(&mut sim, 1));
+    let line = super::explain_view::answer_line_px();
+    assert!(
+        (first.height - line).abs() < 0.5,
+        "the dot in the prose's leading, {line}: {first:?}"
+    );
+    assert!(
+        (second.y - first.y - (line + super::document::LIST_SPACING)).abs() < 0.5,
+        "a line and a step apart: {first:?} {second:?}"
+    );
+    let ring = text_at(&mut sim, |t| t == "◦", 0).expect("a nested list's ring");
+    assert!(ring.x > second.x + 8.0, "nested, further in: {ring:?}");
 }
 
 /// The overview of a small project: `app` over `core`, each opening its
@@ -4032,113 +4473,6 @@ fn overview_app() -> App {
     app
 }
 
-/// The architecture says how far it is zoomed, over its end; beside it,
-/// out and in step through the zooms, the zoom itself goes back to the
-/// diagram's own size and the last fits all of it in — each faint and
-/// doing nothing where it would change nothing. Over the overview, the
-/// zoom keys zoom the diagram, not the code's letters.
-#[test]
-fn the_architecture_zooms_from_its_buttons_and_the_zoom_keys() {
-    let mut app = overview_app();
-    // What a click `dx` from the zoom's middle asks the diagram's zoom to be.
-    let zoomed_to = |app: &App, dx: f32| -> Option<f32> {
-        let mut sim = sim_of(app);
-        let percent = text_at(
-            &mut sim,
-            |t| t.ends_with('%') && t.starts_with(|c: char| c.is_ascii_digit()),
-            0,
-        )
-        .expect("the zoom over the diagram");
-        sim.point_at(Point::new(percent.center_x() + dx, percent.center_y()));
-        let _ = sim.simulate(iced_test::simulator::click());
-        sent_by(sim).into_iter().find_map(|m| match m {
-            Message::Overview(crate::OverviewMsg::ArchZoom { zoom, about: None }) => Some(zoom),
-            _ => None,
-        })
-    };
-    // The buttons: out, the zoom, in, fit — 24 wide, 2 apart, the zoom 48.
-    let (out, in_, fit) = (-38.0, 38.0, 64.0);
-    assert!(shows(&mut sim_of(&app), "100%"));
-    assert_eq!(zoomed_to(&app, in_), Some(1.1));
-    assert_eq!(zoomed_to(&app, out), Some(0.9));
-    assert_eq!(zoomed_to(&app, 0.0), None, "at its own size already");
-    assert_eq!(zoomed_to(&app, fit), None, "shown whole already");
-    app.proj.overview.arch_zoom.zoom = 2.0;
-    assert!(shows(&mut sim_of(&app), "200%"));
-    assert_eq!(zoomed_to(&app, 0.0), Some(1.0));
-    assert_eq!(
-        zoomed_to(&app, fit),
-        Some(1.0),
-        "no larger than its own size"
-    );
-    app.proj.overview.arch_zoom.zoom = crate::ui::ARCH_MAX_ZOOM;
-    assert_eq!(zoomed_to(&app, in_), None, "zoomed in all the way");
-    // The keys, over the overview: the diagram's zoom.
-    let font = app.font_size;
-    app.proj.overview.arch_zoom.zoom = 1.0;
-    let _ = app.run_command_action(crate::keymap::Action::ZoomIn);
-    assert_eq!(app.proj.overview.arch_zoom.zoom, 1.1);
-    let _ = app.run_command_action(crate::keymap::Action::ZoomOut);
-    let _ = app.run_command_action(crate::keymap::Action::ZoomOut);
-    assert_eq!(app.proj.overview.arch_zoom.zoom, 0.9);
-    let _ = app.run_command_action(crate::keymap::Action::ZoomReset);
-    assert_eq!(app.proj.overview.arch_zoom.zoom, 1.0);
-    assert_eq!(app.font_size, font, "the code's letters are as they were");
-    // The overview put away: the code's letters again.
-    app.proj.overview.showing = false;
-    let _ = app.run_command_action(crate::keymap::Action::ZoomIn);
-    assert_eq!(app.proj.overview.arch_zoom.zoom, 1.0);
-    assert!(app.font_size > font);
-}
-
-/// A click on a card of the architecture opens where it starts — on its
-/// release, so a press that becomes a drag opens nothing.
-#[test]
-fn a_click_on_an_architecture_card_opens_it() {
-    let app = overview_app();
-    let mut sim = sim_of(&app);
-    let title = text_at(&mut sim, |t| t == "Architecture", 0).expect("the title");
-    let card = text_at(&mut sim, |t| t == "app", 0);
-    assert!(
-        card.is_none(),
-        "the diagram's words are drawn, not laid out"
-    );
-    // The first card: past the rows' names, under the legend, in the
-    // diagram's room inside its frame.
-    let percent = text_at(&mut sim, |t| t == "100%", 0).expect("the zoom");
-    let at = Point::new(
-        title.x + 1.0 + 14.0 + 130.0 + 40.0,
-        percent.y + percent.height + 8.0 + 1.0 + 14.0 + 26.0 + 30.0,
-    );
-    let mut sim = sim_of(&app);
-    sim.point_at(at);
-    let _ = sim.simulate([
-        Event::Mouse(iced::mouse::Event::CursorMoved { position: at }),
-        Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
-    ]);
-    let pressed: Vec<Message> = sent_by(sim);
-    assert!(
-        !pressed
-            .iter()
-            .any(|m| matches!(m, Message::Editor(EditorMsg::OpenRel { .. }))),
-        "not on the press"
-    );
-    let mut sim = sim_of(&app);
-    sim.point_at(at);
-    let _ = sim.simulate([
-        Event::Mouse(iced::mouse::Event::CursorMoved { position: at }),
-        Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
-        Event::Mouse(iced::mouse::Event::ButtonReleased(
-            iced::mouse::Button::Left,
-        )),
-    ]);
-    let opened = sent_by(sim).into_iter().find_map(|m| match m {
-        Message::Editor(EditorMsg::OpenRel { rel, .. }) => Some(rel),
-        _ => None,
-    });
-    assert_eq!(opened.as_deref(), Some("app/main.rs"));
-}
-
 /// E2-12: the chrome geometry the tutorial's spotlight places its holes with
 /// is checked against the DRAWN chrome — a click at each computed strip
 /// tool's centre reaches that tool's own action, one at the chat field's
@@ -4159,9 +4493,12 @@ fn the_chrome_geometry_matches_what_is_drawn() {
         end_line: 1,
     }];
     let app = app;
-    let expected: [(StripTool, Sends); 15] = [
+    let expected: [(StripTool, Sends); 16] = [
         (StripTool::Overview, |m| {
             matches!(m, Message::Overview(crate::OverviewMsg::Show))
+        }),
+        (StripTool::Architecture, |m| {
+            matches!(m, Message::Arch(crate::ArchMsg::Show))
         }),
         (StripTool::Stats, |m| {
             matches!(m, Message::Overview(crate::OverviewMsg::ShowStats))
@@ -4170,13 +4507,13 @@ fn the_chrome_geometry_matches_what_is_drawn() {
             matches!(m, Message::Weak(crate::WeakMsg::Show))
         }),
         (StripTool::Run, |m| {
-            matches!(m, Message::Debug(DebugMsg::Run))
+            matches!(m, Message::Debug(DebugMsg::Choose { debug: false }))
         }),
         (StripTool::FakeRun, |m| {
             matches!(m, Message::Fake(crate::FakeMsg::AtCaret { debug: false }))
         }),
         (StripTool::Debug, |m| {
-            matches!(m, Message::Debug(DebugMsg::Start))
+            matches!(m, Message::Debug(DebugMsg::Choose { debug: true }))
         }),
         (StripTool::FakeDebug, |m| {
             matches!(m, Message::Fake(crate::FakeMsg::AtCaret { debug: true }))
@@ -4252,10 +4589,6 @@ fn the_chrome_geometry_matches_what_is_drawn() {
                         [Message::Tutorial(crate::TutorialMsg::Start)]
                     )
                 }
-                super::ToolsRow::Glossary => matches!(
-                    sent.as_slice(),
-                    [Message::Glossary(crate::GlossaryMsg::Open)]
-                ),
                 // The rest: something, and only one thing, is pressed.
                 _ => sent.len() <= 1,
             };
@@ -4284,8 +4617,8 @@ fn the_chrome_geometry_matches_what_is_drawn() {
     app.window_height = TOOLS_IN_MENU_H;
     assert!(!super::tools_on_strip(&app));
     for (row, label) in [
-        (super::ToolsRow::ExplainAll, "Explain All…"),
-        (super::ToolsRow::SetUp, "Set Up Project…"),
+        (super::ToolsRow::ExplainAll, "Explain All"),
+        (super::ToolsRow::SetUp, "Set Up Project"),
         (super::ToolsRow::Tutorial, "Tutorial"),
     ] {
         let rect = super::tools_menu_rows_rect(&app, row.index(), 1);
@@ -4303,7 +4636,7 @@ fn the_chrome_geometry_matches_what_is_drawn() {
     app.show_view_menu = true;
     let rect = super::region_rect(&app, crate::app::tutorial::Anchor::ViewMenu).unwrap();
     let mut sim = sim_of(&app);
-    for label in ["Outline summaries", "Minimap"] {
+    for label in ["Explanation in Blocks", "Minimap"] {
         let at = text_at(&mut sim, move |t| t == label, 0)
             .unwrap_or_else(|| panic!("{label} is not drawn"));
         assert!(
@@ -4326,22 +4659,9 @@ fn the_spotlight_frames_the_regions_the_view_draws() {
     let mut app = reader_app();
     app.show_left_sidebar = true;
     app.show_right_panel = true;
-    // The file-summary banner: text the simulator can see in the reader (the
-    // code view paints its own glyphs).
-    app.show_file_banner = true;
-    let abs = app.proj.panes[0].as_ref().unwrap().abs.clone();
-    app.proj.explain.cache.insert(
-        crate::explain::Node::File(abs),
-        crate::explain::Cached {
-            summary: "Spotlight heading. More here.".into(),
-            prompt_hash: crate::incremental::content_hash(b"test"),
-            detail: None,
-            basis: None,
-        },
-    );
     // Nothing explained under the caret: the margin says how to get a note.
     app.proj.explain.view = None;
-    let margin_hint = |t: &str| t.contains("Move the cursor into a function");
+    let margin_hint = |t: &str| t.contains("Move the Cursor Into a Function");
     let mut sim = sim_of(&app);
     let hint = text_at(&mut sim, margin_hint, 0).expect("the margin is drawn");
     let margin = region_rect(&app, Anchor::RightTop).expect("a margin hole");
@@ -4349,8 +4669,7 @@ fn the_spotlight_frames_the_regions_the_view_draws() {
         margin.contains(hint.center()),
         "{hint:?} outside {margin:?}"
     );
-    let code =
-        text_at(&mut sim, |t| t.contains("Spotlight heading"), 0).expect("the document is drawn");
+    let code = code_drawn_at(&app).expect("the document is drawn");
     let main = region_rect(&app, Anchor::Main).unwrap();
     assert!(main.contains(code.center()), "{code:?} outside {main:?}");
     let sidebar = region_rect(&app, Anchor::Sidebar).unwrap();
@@ -4392,7 +4711,7 @@ fn the_spotlight_frames_the_regions_the_view_draws() {
         hide(&mut hidden);
         let mut sim = sim_of(&hidden);
         assert!(
-            !shows(&mut sim, "Move the cursor into a function"),
+            !shows(&mut sim, "Move the Cursor Into a Function"),
             "{why}: the view hides the panel"
         );
         assert!(
@@ -4402,36 +4721,43 @@ fn the_spotlight_frames_the_regions_the_view_draws() {
     }
 }
 
-/// While Explain All runs, the ⋯ menu's row says how far it has got, and the
-/// menu is as wide as that takes, in every language: it was measured for
-/// "Cancel explaining" alone, and the count ran past its edge.
+/// While Explain All runs it is Explain All still, and nothing to press:
+/// on the strip, in the ⋯ menu, in the ☰ menu and by its keys. The pass has
+/// one stop, at its count on the status bar. The control was its stop too —
+/// a × that read as closing something, then a square in a ring — and its
+/// keys, pressed a second time, ended a pass that had been paid for.
 #[test]
-fn the_tools_menu_holds_the_explain_all_count() {
-    use crate::i18n::{Lang, with_lang};
+fn explain_all_is_no_stop_while_it_runs() {
     let mut app = reader_app();
+    app.llm_available = true;
     open_tools_menu(&mut app);
+    let width = super::tools_menu_w(&app);
     app.proj.explain.running = true;
     app.proj.explain.progress = Some((1200, 12040));
-    for lang in Lang::ALL {
-        with_lang(lang, || {
-            let label = crate::tr!(
-                "Cancel explaining ({done}/{total})",
-                done = 1200,
-                total = 12040
-            );
-            let row = super::tools_menu_rows_rect(&app, super::ToolsRow::ExplainAll.index(), 1);
-            let mut sim = sim_of(&app);
-            let wanted = label.clone();
-            let at = text_at(&mut sim, move |t| t == wanted, 0)
-                .unwrap_or_else(|| panic!("{label} is not drawn"));
-            let end = at.x + super::sheet::text_width(&label, super::ts::BASE, crate::fonts::UI);
-            assert!(
-                end <= row.x + row.width,
-                "{label} runs to {end}, past the menu's edge at {}",
-                row.x + row.width
-            );
-        });
+    let (glyph, label, message) = super::tools_row(&app, super::ToolsRow::ExplainAll);
+    assert!(matches!(glyph, crate::ui::Glyph::TextLines), "{glyph:?}");
+    assert_eq!(label, "Explain All");
+    assert!(message.is_none(), "{message:?}");
+    assert!(!super::menu_action_able(
+        &app,
+        crate::keymap::Action::ExplainAll
+    ));
+    assert_eq!(super::tools_menu_w(&app), width, "the menu changed width");
+    {
+        let mut sim = sim_of(&app);
+        assert!(shows(&mut sim, "Explain All"));
+        assert!(!shows(&mut sim, "Stop Explaining"));
     }
+    let sent = click(sim_of(&app), "Explain All");
+    assert!(sent.is_empty(), "{sent:?}");
+    // Its keys: the pass runs on.
+    let _ = app.run_command_action(crate::keymap::Action::ExplainAll);
+    assert!(app.proj.explain.running && !app.proj.explain.cancel_asked);
+    assert!(app.setup.is_none());
+    assert_ne!(app.status, "Explaining stopped");
+    // The stop it has: the status bar's.
+    let _ = app.update(Message::Explain(ExplainMsg::Cancel));
+    assert!(!app.proj.explain.running);
 }
 
 /// What clew-core said, drawn outside the status line, is said in the
@@ -4666,7 +4992,7 @@ type Sim<'a> = iced_test::Simulator<'a, Message, iced::Theme, iced::Renderer>;
 /// The whole window, at the app's test size.
 /// A window short enough that the ⋯ menu's tools are in its menu, not laid
 /// on the strip ([`super::tools_on_strip`]): there is a ⋯ to open it from.
-const TOOLS_IN_MENU_H: f32 = 520.0;
+const TOOLS_IN_MENU_H: f32 = 552.0;
 
 /// `app`'s ⋯ menu open — in a window short enough to have one.
 fn open_tools_menu(app: &mut App) {
@@ -4997,7 +5323,9 @@ fn the_weak_spots_page_lists_each_spot_with_why() {
     let mut sim = sim_of(&app);
     for words in [
         "Weak Spots",
-        "3 spots in 12 files checked",
+        // What was found, as chips beside the title.
+        "3 spots",
+        "12 files",
         "load",
         "src/load.rs:4",
         "87 lines",
@@ -5018,13 +5346,29 @@ fn the_weak_spots_page_lists_each_spot_with_why() {
         "no paragraph saying what the page is"
     );
     drop(sim);
+    // A list cut at the most the page shows says it is the worst of more,
+    // not all there are.
+    app.proj.weak.more = true;
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "3 weakest spots"));
+    assert!(text_at(&mut sim, |t| t == "3 spots", 0).is_none());
+    // Beside the title, not on a line of their own under it.
+    let title = text_at(&mut sim, |t| t == "Weak Spots", 0).unwrap();
+    let chip = text_at(&mut sim, |t| t == "3 weakest spots", 0).unwrap();
+    assert!(
+        chip.y < title.y + title.height && chip.x > title.x + title.width,
+        "the count at {chip:?} is not beside the title at {title:?}"
+    );
+    assert!(!shows(&mut sim, "files checked"), "a sentence of counts");
+    drop(sim);
+    app.proj.weak.more = false;
     let sent = click(sim_of(&app), "load");
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::Weak(crate::WeakMsg::Open(0)))),
         "{sent:?}"
     );
-    let sent = click_nth(sim_of(&app), "Ask why", 1);
+    let sent = click_nth(sim_of(&app), "Ask Why", 1);
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::Weak(crate::WeakMsg::AskWhy(1)))),
@@ -5091,12 +5435,13 @@ fn the_proof_panel_marks_what_each_tactic_did() {
     ));
 }
 
-/// The Your notes view's count stands on its section's line, at its other
-/// end — it stood under the name, 4 to the left of it — and a row's circle
-/// is centred on the name it belongs to: top-aligned beside the row's
-/// column, it sat 3 below it.
+/// The Progress view's count stands on a line of its own under the view's
+/// switch, after the bar it counts — it stood at the end of a heading, and
+/// before that under the heading's name — and a row's circle is centred on
+/// the name it belongs to: top-aligned beside the row's column, it sat 3
+/// below it.
 #[test]
-fn the_notes_count_and_circles_sit_on_their_lines() {
+fn the_progress_count_and_circles_sit_on_their_lines() {
     let mut app = reader_app();
     app.proj.panes[0].as_mut().unwrap().symbols = vec![clew_protocol::Symbol {
         name: "OutOfStock".into(),
@@ -5104,14 +5449,18 @@ fn the_notes_count_and_circles_sit_on_their_lines() {
         line: 1,
         end_line: 4,
     }];
-    let view = || sim_elem(super::sidebar::notes_tab(&app));
-    let label = text_at(&mut view(), |t| t == "In this file", 0).expect("the section");
-    let count = text_at(&mut view(), |t| t == "0/1 understood", 0).expect("its count");
+    let view = || sim_elem(super::sidebar::progress_tab(&app));
+    let switch = text_at(&mut view(), |t| t == "This File", 0).expect("the switch");
+    let count = text_at(&mut view(), |t| t == "0/1", 0).expect("its count");
+    let row = text_at(&mut view(), |t| t == "OutOfStock", 0).expect("the row");
     assert!(
-        (label.center_y() - count.center_y()).abs() < 1.0,
-        "{label:?} / {count:?}"
+        switch.y + switch.height <= count.y && count.y + count.height <= row.y,
+        "{switch:?} / {count:?} / {row:?}"
     );
-    assert!(count.x > label.x + label.width, "{label:?} / {count:?}");
+    assert!(
+        text_at(&mut view(), |t| t == "IN THIS FILE", 0).is_none(),
+        "a heading over the outline"
+    );
     // The circle: left of the name, where a press marks it understood.
     let name = text_at(&mut view(), |t| t == "OutOfStock", 0).expect("the row");
     let toggles = |at: Point| {
@@ -5136,11 +5485,6 @@ fn the_notes_count_and_circles_sit_on_their_lines() {
         "circle {top}..{bottom}, name at {}",
         name.center_y()
     );
-    // The section's name starts where the view's words do.
-    assert!(
-        (label.x - super::sidebar::SIDE_TEXT_X).abs() < 1.5,
-        "{label:?}"
-    );
 }
 
 /// A tree view heads its root once — "give_back loans.py:45" over its
@@ -5164,11 +5508,12 @@ fn a_tree_view_heads_its_root_once_with_rows_like_the_files() {
         "the root said twice"
     );
     assert!(shows(&mut view(), "x.rs:1"), "where the root is");
+    // Its own message: the tree stays as the reader lands there.
     let sent = click(view(), "give_back");
     assert!(
         sent.iter().any(|m| matches!(
             m,
-            Message::Editor(EditorMsg::OpenAbs { abs, line: Some(1), .. })
+            Message::Calls(CallsMsg::Open { abs, line: 1 })
                 if abs.as_path() == std::path::Path::new("/p/x.rs")
         )),
         "{sent:?}"
@@ -5183,7 +5528,7 @@ fn a_tree_view_heads_its_root_once_with_rows_like_the_files() {
     );
     // A press on the band, right of the words, goes to the caller.
     let sent = click_right_of(view, "main", |m| {
-        matches!(m, Message::Editor(EditorMsg::OpenAbs { .. }))
+        matches!(m, Message::Calls(CallsMsg::Open { .. }))
     });
     assert!(!sent.is_empty(), "the band is not pressed past its words");
 
@@ -5203,36 +5548,11 @@ fn a_tree_view_heads_its_root_once_with_rows_like_the_files() {
     );
 }
 
-/// A view chosen from ⋯ is named over it, with no × beside its name: "back
-/// to the files" read as closing something, and is the views' switch's
-/// to do, as it is for every other view.
-#[test]
-fn a_view_from_more_views_has_no_close_beside_its_name() {
-    let mut app = reader_app();
-    app.sidebar = crate::SidebarTab::Imports;
-    let view = || sim_elem(super::sidebar::sidebar(&app));
-    let title = text_at(&mut view(), |t| t == "Imports", 0).expect("the view's name");
-    // Pressed anywhere along the name's line, nothing goes back to the files.
-    let back = (0..(app.sidebar_width / 3.0) as usize)
-        .map(|i| i as f32 * 3.0 + 1.0)
-        .find(|&x| {
-            let mut sim = view();
-            sim.point_at(Point::new(x, title.center_y()));
-            let _ = sim.simulate(iced_test::simulator::click());
-            sent_by(sim).iter().any(|m| {
-                matches!(
-                    m,
-                    Message::Window(WindowMsg::SidebarTabPicked(crate::SidebarTab::Files))
-                )
-            })
-        });
-    assert_eq!(back, None, "a × beside the view's name");
-}
-
 /// The sidebar's views start their fields at its line for boxes, under
 /// the views' switch, as the Files view's filter does — Search, Find by
 /// meaning and the reading guide's stood 8 in, 2 wider than the switch —
-/// and the Reading trail's name at its line for words.
+/// and the Reading trail's search where the Notes view's is, under its
+/// magnifier.
 #[test]
 fn the_sidebar_views_start_on_its_lines() {
     let app = reader_app();
@@ -5244,15 +5564,25 @@ fn the_sidebar_views_start_on_its_lines() {
         })
         .expect("a field")
     };
-    for (view, x) in [
-        ("search", first_field_x(super::sidebar::search_tab(&app))),
-        ("meaning", first_field_x(super::semantic_tab(&app))),
-    ] {
-        assert!(
-            (x - super::sidebar::SIDE_PAD).abs() < 0.5,
-            "{view}'s field at {x}"
-        );
-    }
+    // Each field is a well at the line for boxes, as the Files filter's
+    // is, its words set in from it by the well's own padding: the same in
+    // every view.
+    let search = first_field_x(super::sidebar::search_tab(&app));
+    let meaning = first_field_x(super::semantic_tab(&app));
+    assert!(
+        (search - meaning).abs() < 0.5,
+        "search's at {search}, meaning's at {meaning}"
+    );
+    assert!(
+        search > super::sidebar::SIDE_PAD && search < super::sidebar::SIDE_PAD + 16.0,
+        "search's words at {search}, in a well at the line"
+    );
+    let notes = first_field_x(super::sidebar::notes_tab(&app));
+    let trail = first_field_x(super::sidebar::trail_tab(&app));
+    assert!(
+        (notes - trail).abs() < 0.5,
+        "the notes' at {notes}, the trail's at {trail}"
+    );
 }
 
 /// A run's tab holds its ×: pressed just past the ×, it is still the tab —
@@ -5342,6 +5672,163 @@ fn a_run_tab_holds_its_close_button() {
     assert!(text_at(&mut sim, |t| t == "Debug main.py (ended)", 0).is_some());
 }
 
+/// The panel under the code is shown and put away from the status bar's
+/// right end, where it stays as the panel comes and goes, saying which it
+/// will do where the pointer rests: the panel came back only by running
+/// something again. The strip has no such tool. With no folder open it is
+/// there, faded, and says why; the panel up all the same, it puts it away,
+/// and the four ways to run in the empty panel are faded as on the strip.
+#[test]
+fn the_status_bar_shows_and_hides_the_panel_under_the_code() {
+    use crate::ui::StripTool;
+    let mut app = reader_app();
+    app.show_bottom = false;
+    let rect = |app: &App| super::statusbar::panel_toggle_rect(app);
+    let at = rect(&app).center();
+    assert!(
+        at.y > WINDOW.height - super::STATUSBAR_H,
+        "in the status bar"
+    );
+    // The bar's last word, after what it says of the file: under the
+    // panel's own ×, clear of the tool strip's column.
+    let built =
+        text_at(&mut sim_of(&app), |t| t.starts_with("Built for"), 0).expect("the platform picker");
+    assert!(at.x > built.x + built.width, "after it: {at:?} {built:?}");
+    let strip = super::strip_tool_center(&app, StripTool::Settings).x;
+    assert!(
+        at.x < strip - super::ICON_BTN,
+        "clear of the strip's column"
+    );
+    app.show_bottom = true;
+    let close = Point::new(
+        at.x,
+        WINDOW.height - super::STATUSBAR_H - app.bottom_shown_height()
+            + 2.0
+            + super::chrome::CLOSE_SIDE / 2.0,
+    );
+    assert!(
+        press_at(&app, close)
+            .iter()
+            .any(|m| matches!(m, Message::Window(WindowMsg::CollapseBottom))),
+        "the panel's × is over it"
+    );
+    app.show_bottom = false;
+    // What the bubble over it says, the pointer resting on it.
+    let says = |app: &App, said: &str| {
+        super::tip::warm_now();
+        let mut sim = sim_of(app);
+        sim.point_at(at);
+        let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: at,
+        })]);
+        shows(&mut sim, said)
+    };
+    assert!(says(&app, "Show the Bottom Panel"));
+    let sent = press_at(&app, at);
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Message::Window(WindowMsg::ShowDebugPanel)]
+        ),
+        "{sent:?}"
+    );
+    for message in sent {
+        let _ = app.update(message);
+    }
+    assert!(app.show_bottom);
+    assert!(shows(&mut sim_of(&app), "Nothing Is Running"));
+    assert_eq!(rect(&app).center(), at, "where it was pressed");
+    assert!(says(&app, "Hide the Bottom Panel"));
+    let sent = press_at(&app, at);
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Message::Window(WindowMsg::CollapseBottom)]
+        ),
+        "{sent:?}"
+    );
+    for message in sent {
+        let _ = app.update(message);
+    }
+    assert!(!app.show_bottom);
+    assert!(!shows(&mut sim_of(&app), "Nothing Is Running"));
+    // What the bar says before it does not move it.
+    app.proj.panes[0].as_mut().unwrap().caret = Some((120, 7));
+    assert_eq!(rect(&app).center(), at);
+    assert!(
+        press_at(&app, at)
+            .iter()
+            .any(|m| matches!(m, Message::Window(WindowMsg::ShowDebugPanel))),
+        "still under the pointer"
+    );
+
+    // No folder open: nothing to run, nothing run to read.
+    let mut none = blank_app();
+    none.window_width = WINDOW.width;
+    none.window_height = WINDOW.height;
+    assert!(!super::statusbar::panel_toggle_able(&none));
+    assert!(press_at(&none, at).is_empty(), "pressed with no folder");
+    // Faded, it is named as it ever is, with no line saying why.
+    assert!(says(&none, "Show the Bottom Panel"));
+    assert!(!says(&none, "Open a folder first"));
+    // The panel up all the same: it can be put away.
+    none.show_bottom = true;
+    assert!(super::statusbar::panel_toggle_able(&none));
+    assert!(
+        press_at(&none, at)
+            .iter()
+            .any(|m| matches!(m, Message::Window(WindowMsg::CollapseBottom)))
+    );
+    assert!(!super::strip_tool_able(&none, StripTool::Run));
+    assert!(shows(&mut sim_of(&none), "Nothing Is Running"));
+    // The ways to run are there, faded, and do nothing; no hint over
+    // one says why.
+    for way in ["Run", "Fake Run", "Debug", "Fake Debug"] {
+        assert!(click(sim_of(&none), way).is_empty(), "{way} pressed");
+        let mut sim = sim_of(&none);
+        let on = text_at(&mut sim, |t| t == way, 0).expect(way).center();
+        super::tip::warm_now();
+        let mut sim = sim_of(&none);
+        sim.point_at(on);
+        let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: on,
+        })]);
+        assert!(!shows(&mut sim, "Open a folder first"), "{way} hints");
+    }
+    // A folder open and nothing a fake run could run: its two ways faded,
+    // Run and Debug ready.
+    app.show_bottom = true;
+    assert!(click(sim_of(&app), "Fake Run").is_empty());
+    assert!(click(sim_of(&app), "Fake Debug").is_empty());
+    assert!(
+        click(sim_of(&app), "Run")
+            .iter()
+            .any(|m| matches!(m, Message::Debug(DebugMsg::Run)))
+    );
+    // With a function under the cursor, all four are.
+    let viewer = app.proj.panes[0].as_mut().unwrap();
+    viewer.symbols = vec![crate::outline::Symbol {
+        name: "line_3".into(),
+        kind: "function".into(),
+        line: 4,
+        end_line: 4,
+    }];
+    viewer.caret = Some((3, 2));
+    for tool in [
+        StripTool::Run,
+        StripTool::FakeRun,
+        StripTool::Debug,
+        StripTool::FakeDebug,
+    ] {
+        assert!(super::strip_tool_able(&app, tool), "{tool:?}");
+    }
+    assert!(
+        click(sim_of(&app), "Fake Run")
+            .iter()
+            .any(|m| matches!(m, Message::Fake(crate::FakeMsg::AtCaret { debug: false })))
+    );
+}
+
 /// The bottom panel has a tab for each run, named by what it runs — the
 /// second of two Debugs of one program numbered — each pressed to show it
 /// and closed by its ×; with none, it offers the four ways to run.
@@ -5350,8 +5837,8 @@ fn the_panel_has_a_tab_for_each_run() {
     use crate::app::state::RunTab;
     let mut app = reader_app();
     app.show_bottom = true;
-    assert!(shows(&mut sim_of(&app), "Nothing is running"));
-    let sent = click(sim_of(&app), "Start Debugging");
+    assert!(shows(&mut sim_of(&app), "Nothing Is Running"));
+    let sent = click(sim_of(&app), "Debug");
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::Debug(DebugMsg::Start))),
@@ -5418,12 +5905,12 @@ fn the_panel_has_a_tab_for_each_run() {
 fn behind_the_first_open_sheet_the_files_view_says_it_is_opening() {
     let mut app = blank_app();
     let mut sim = sim_elem(super::sidebar::files_tab(&app));
-    assert!(shows(&mut sim, "No folder open"));
+    assert!(shows(&mut sim, "No Folder Open"));
     drop(sim);
     app.pending_consent = Some(std::path::PathBuf::from("/somewhere/teashop"));
     let mut sim = sim_elem(super::sidebar::files_tab(&app));
     assert!(shows(&mut sim, "Opening teashop…"));
-    assert!(!shows(&mut sim, "No folder open"));
+    assert!(!shows(&mut sim, "No Folder Open"));
 }
 
 /// L15: a hover peek near the code's foot opens above the point, not over
@@ -5519,7 +6006,7 @@ fn a_gutter_line_rested_on_says_its_breakpoint_and_bookmark() {
 }
 
 /// L5: the code menu shows Toggle Breakpoint's key, F9, on its row, as it
-/// shows Toggle Bookmark's.
+/// shows Add Note's.
 #[test]
 fn the_code_menu_shows_the_breakpoints_key() {
     let mut app = reader_app();
@@ -5564,7 +6051,7 @@ fn a_lean_files_menus_offer_no_breakpoint() {
     };
     app.proj.context_menu = Some(menu(None));
     let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "Toggle Bookmark"));
+    assert!(shows(&mut sim, "Add Note…"));
     assert!(!shows(&mut sim, "Toggle Breakpoint"));
     assert!(!shows(&mut sim, "Conditional Breakpoint…"));
     drop(sim);
@@ -5622,29 +6109,31 @@ fn the_walkthrough_player_stops_at_its_ends_and_closes() {
         title: "tour".into(),
         scope: "t".into(),
         steps: (1..=n).map(step).collect(),
+        walked: None,
     };
-    let sent = |app: &App, n: usize, label: &str| {
+    // Its ‹, › and × are drawn icons named by their tips: what it offers is
+    // read off the controls it draws (one at an end offers nothing).
+    let offers = |app: &App, n: usize| {
         let tour = tour(n);
-        click(
-            sim_elem(super::sidebar::walk_narration(app, &tour, 320.0, 240.0)),
-            label,
-        )
+        let (targets, _) = crate::ui::heard::gather_all_of(|| {
+            super::sidebar::walk_narration(app, &tour, 320.0, 240.0)
+        });
+        targets.into_iter().map(|t| t.message).collect::<Vec<_>>()
     };
     let stepped = |m: &Message, by: i32| matches!(m, Message::Walk(WalkMsg::Step(d)) if *d == by);
     app.proj.walk.step = 0;
-    assert!(!sent(&app, 1, "‹").iter().any(|m| stepped(m, -1)));
-    assert!(!sent(&app, 1, "›").iter().any(|m| stepped(m, 1)));
-    assert!(sent(&app, 2, "›").iter().any(|m| stepped(m, 1)));
+    assert!(!offers(&app, 1).iter().any(|m| stepped(m, -1)));
+    assert!(!offers(&app, 1).iter().any(|m| stepped(m, 1)));
+    assert!(offers(&app, 2).iter().any(|m| stepped(m, 1)));
     app.proj.walk.step = 1;
-    assert!(sent(&app, 2, "‹").iter().any(|m| stepped(m, -1)));
-    assert!(!sent(&app, 2, "›").iter().any(|m| stepped(m, 1)));
-    let tour = tour(1);
-    let closed = click_right_of(
-        || sim_elem(super::sidebar::walk_narration(&app, &tour, 320.0, 240.0)),
-        "›",
-        |m| matches!(m, Message::Walk(WalkMsg::Back)),
+    assert!(offers(&app, 2).iter().any(|m| stepped(m, -1)));
+    assert!(!offers(&app, 2).iter().any(|m| stepped(m, 1)));
+    assert!(
+        offers(&app, 1)
+            .iter()
+            .any(|m| matches!(m, Message::Walk(WalkMsg::Back))),
+        "the × puts the tour away"
     );
-    assert!(!closed.is_empty(), "the × after › puts the tour away");
 }
 
 /// L12: with no condition typed, the dialog's button says what it does —
@@ -5660,7 +6149,7 @@ fn an_empty_condition_says_it_sets_a_plain_breakpoint() {
         );
         let mut sim = sim_elem(super::dialogs::bp_condition_modal(&app, &edit));
         (
-            shows(&mut sim, "Set without condition"),
+            shows(&mut sim, "Set Without Condition"),
             text_at(&mut sim, |t| t == "Set", 0).is_some(),
         )
     };
@@ -5669,11 +6158,12 @@ fn an_empty_condition_says_it_sets_a_plain_breakpoint() {
     assert_eq!(at("i == 3"), (false, true));
 }
 
-/// M9: Fake Run and Fake Debug, dimmed with no file open, say why where
-/// the pointer rests — named only, clicked, they did nothing and said
-/// nothing; only the shortcut explained.
+/// Fake Run and Fake Debug, faded while the cursor is in nothing they
+/// could run, are named only where the pointer rests: the sentence on
+/// where to put the cursor is gone. With no file open they say what the
+/// tools beside them say.
 #[test]
-fn a_dimmed_fake_run_says_why_where_the_pointer_rests() {
+fn a_faded_fake_run_is_named_only_where_the_pointer_rests() {
     use crate::ui::StripTool;
     let mut app = reader_app();
     app.proj.panes[0].as_mut().unwrap().symbols = vec![crate::outline::Symbol {
@@ -5682,41 +6172,70 @@ fn a_dimmed_fake_run_says_why_where_the_pointer_rests() {
         line: 4,
         end_line: 4,
     }];
-    let why = "Open a file and put the cursor in a function, class or struct to fake-run it";
-    let off = "Put the cursor in a function, class or struct to fake-run it";
-    let hovered = |app: &App, why: &str| {
-        let at = super::strip_tool_center(app, StripTool::FakeRun);
+    let cursor = |of: &str| format!("Put the cursor in a function, class or struct to {of} it");
+    // What the bubble over a tool of the strip says: its name, and
+    // whether each of `said` is in it.
+    let hovered = |app: &App, tool: StripTool, name: &str, said: [&str; 2]| {
+        let at = super::strip_tool_center(app, tool);
         super::tip::warm_now();
         let mut sim = sim_of(app);
         sim.point_at(at);
         let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
             position: at,
         })]);
-        (shows(&mut sim, "Fake Run…"), shows(&mut sim, why))
+        (
+            shows(&mut sim, name),
+            said.map(|said| shows(&mut sim, said)),
+        )
     };
-    assert_eq!(
-        hovered(&app, off),
-        (true, false),
-        "a function in view: named only"
-    );
+    let run = cursor("fake-run");
+    let debug = cursor("fake-debug");
     assert!(super::strip_tool_able(&app, StripTool::FakeRun));
-    // M18: the cursor off any function — it looked ready, and pressed,
-    // only then said to put the cursor in one.
+    // M18: the cursor off any function — faded, where it looked ready.
     app.proj.panes[0].as_mut().unwrap().caret = Some((9, 0));
-    assert!(!super::strip_tool_able(&app, StripTool::FakeRun));
-    assert!(!super::strip_tool_able(&app, StripTool::FakeDebug));
-    assert_eq!(
-        hovered(&app, off),
-        (true, true),
-        "the cursor off a function: and why"
-    );
+    for (tool, name, cursor) in [
+        (StripTool::FakeRun, "Fake Run", &run),
+        (StripTool::FakeDebug, "Fake Debug", &debug),
+    ] {
+        assert!(!super::strip_tool_able(&app, tool));
+        assert_eq!(
+            hovered(&app, tool, name, [cursor, "Open a file first"]),
+            (true, [false, false]),
+            "the cursor off a function: named only"
+        );
+    }
     app.proj.panes[0].as_mut().unwrap().caret = Some((3, 2));
     assert!(super::strip_tool_able(&app, StripTool::FakeRun), "in one");
     for pane in app.proj.panes.iter_mut() {
         *pane = None;
     }
     assert!(app.active_viewer().is_none(), "precondition");
-    assert_eq!(hovered(&app, why), (true, true), "no file open: and why");
+    assert_eq!(
+        hovered(
+            &app,
+            StripTool::FakeRun,
+            "Fake Run",
+            [&run, "Open a file first"]
+        ),
+        (true, [false, false]),
+        "no file open: named only"
+    );
+    // No folder open: every tool that reads one faded, and named only.
+    let mut blank = blank_app();
+    blank.window_width = WINDOW.width;
+    blank.window_height = WINDOW.height;
+    for (tool, name) in [
+        (StripTool::FakeRun, "Fake Run"),
+        (StripTool::FakeDebug, "Fake Debug"),
+        (StripTool::Run, "Run"),
+    ] {
+        assert!(!super::strip_tool_able(&blank, tool), "{name}");
+        assert_eq!(
+            hovered(&blank, tool, name, [&run, "Open a folder first"]),
+            (true, [false, false]),
+            "{name}, no folder open: named only"
+        );
+    }
 }
 
 /// M4: the code menu says "Edit Condition…" on a line whose breakpoint has
@@ -5750,7 +6269,7 @@ fn a_breakpoints_condition_dialog_edits_and_removes_it() {
     }
     let _ = app.update(Message::Debug(DebugMsg::ConditionalBreakpointFromMenu));
     assert!(
-        !shows(&mut sim_of(&app), "Remove breakpoint"),
+        !shows(&mut sim_of(&app), "Remove Breakpoint"),
         "no breakpoint there to remove"
     );
     let _ = app.update(Message::Debug(DebugMsg::BpConditionInput("i == 3".into())));
@@ -5765,7 +6284,17 @@ fn a_breakpoints_condition_dialog_edits_and_removes_it() {
     menu(&mut app);
     assert!(shows(&mut sim_of(&app), "Edit Condition…"));
     let _ = app.update(Message::Debug(DebugMsg::ConditionalBreakpointFromMenu));
-    let sent = click(sim_of(&app), "Remove breakpoint");
+    // At the left of its foot, apart from Cancel and Set.
+    let mut sim = sim_of(&app);
+    let remove = text_at(&mut sim, |t| t == "Remove Breakpoint", 0).expect("its Remove");
+    let cancel = text_at(&mut sim, |t| t == "Cancel", 0).expect("Cancel");
+    assert!(remove.x + remove.width < cancel.x, "left of Cancel");
+    assert!(
+        (remove.center().y - cancel.center().y).abs() < 2.0,
+        "on its row"
+    );
+    drop(sim);
+    let sent = click(sim_of(&app), "Remove Breakpoint");
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::Debug(DebugMsg::BpConditionRemove))),
@@ -5791,7 +6320,10 @@ fn a_breakpoints_condition_dialog_edits_and_removes_it() {
 #[test]
 fn the_app_menu_draws_off_what_needs_a_project_or_a_file() {
     use crate::keymap::Action;
-    let app = blank_app();
+    // The menu whole: in a window tall enough for every row of it, however
+    // many it comes to hold.
+    let mut app = blank_app();
+    app.window_height = 3000.0;
     assert!(app.proj.project.is_none(), "precondition");
     for action in [
         Action::StartDebug,
@@ -5801,13 +6333,13 @@ fn the_app_menu_draws_off_what_needs_a_project_or_a_file() {
     ] {
         assert!(!super::menu_action_able(&app, action), "{action:?}");
     }
-    for action in [Action::FindInFile, Action::FakeRun, Action::ToggleBookmark] {
+    for action in [Action::FindInFile, Action::FakeRun, Action::AddNote] {
         assert!(!super::menu_action_able(&app, action), "{action:?}");
     }
     for action in [Action::ZoomIn, Action::CommandPalette, Action::Tutorial] {
         assert!(super::menu_action_able(&app, action), "{action:?}");
     }
-    let sent = click(sim_elem(super::app_menu(&app)), "Start Debugging");
+    let sent = click(sim_tall(super::app_menu(&app)), "Debug");
     assert!(sent.is_empty(), "{sent:?}");
     // M3: the strip's (and the ⋯ menu's) Explain All with it — it stood
     // lit, and pressed, did nothing.
@@ -5819,15 +6351,11 @@ fn the_app_menu_draws_off_what_needs_a_project_or_a_file() {
     // R16-4: Back and Forward as the top bar's arrows: nowhere to go.
     assert!(!super::menu_action_able(&app, Action::GoBack));
     assert!(!super::menu_action_able(&app, Action::GoForward));
-    assert_eq!(super::menu_action_why(&app, Action::GoBack), None);
-    // A greyed row says why where the pointer rests, as the strip does.
-    assert_eq!(
-        super::menu_action_why(&app, Action::StartDebug),
-        Some("Open a folder first")
-    );
+    // A greyed row says nothing where the pointer rests: it is named,
+    // and faded, as the strip's tools are.
     let rested_on = |menu: Element<'_, Message>, row: &str, why: &str| {
         super::tip::warm_now();
-        let mut sim = sim_elem(menu);
+        let mut sim = sim_tall(menu);
         let at = text_at(&mut sim, |t| t == row, 0)
             .expect("the row")
             .center();
@@ -5837,22 +6365,18 @@ fn the_app_menu_draws_off_what_needs_a_project_or_a_file() {
         })]);
         shows(&mut sim, why)
     };
-    assert!(rested_on(
+    assert!(!rested_on(
         super::app_menu(&app),
-        "Start Debugging",
+        "Debug",
         "Open a folder first"
     ));
     let mut app = reader_app();
-    for action in [
-        Action::StartDebug,
-        Action::FindInFile,
-        Action::ToggleBookmark,
-    ] {
+    app.window_height = 3000.0;
+    for action in [Action::StartDebug, Action::FindInFile, Action::AddNote] {
         assert!(super::menu_action_able(&app, action), "{action:?}");
-        assert_eq!(super::menu_action_why(&app, action), None);
     }
-    // The cursor off any function: Fake Run greyed in both menus, saying
-    // what it waits for — the strip alone said it.
+    // The cursor off any function: Fake Run greyed in both menus, and
+    // named only, as on the strip.
     app.proj.panes[0].as_mut().unwrap().symbols = vec![crate::outline::Symbol {
         name: "line_3".into(),
         kind: "function".into(),
@@ -5861,12 +6385,23 @@ fn the_app_menu_draws_off_what_needs_a_project_or_a_file() {
     }];
     app.proj.panes[0].as_mut().unwrap().caret = Some((9, 0));
     let why = "Put the cursor in a function, class or struct to fake-run it";
-    assert_eq!(super::menu_action_why(&app, Action::FakeRun), Some(why));
-    assert!(rested_on(super::app_menu(&app), "Fake Run…", why));
-    assert!(rested_on(super::run_menu(&app), "Fake Run…", why));
-    // In a function: no words, in either.
-    app.proj.panes[0].as_mut().unwrap().caret = Some((3, 2));
-    assert!(!rested_on(super::run_menu(&app), "Fake Run…", why));
+    for action in [Action::FakeRun, Action::FakeDebug] {
+        assert!(!super::menu_action_able(&app, action), "{action:?}");
+    }
+    assert!(!rested_on(super::app_menu(&app), "Fake Run", why));
+    assert!(!rested_on(super::run_menu(&app), "Fake Run", why));
+    // No file open: the rows that need one greyed, and saying nothing.
+    for pane in app.proj.panes.iter_mut() {
+        *pane = None;
+    }
+    for action in [Action::FakeRun, Action::FindInFile] {
+        assert!(!super::menu_action_able(&app, action), "{action:?}");
+    }
+    assert!(!rested_on(
+        super::app_menu(&app),
+        "Fake Run",
+        "Open a file first"
+    ));
 }
 
 /// In a window too short for the four ways to run, they fold into the bug,
@@ -5878,9 +6413,11 @@ fn the_app_menu_draws_off_what_needs_a_project_or_a_file() {
 fn in_a_short_window_the_bug_opens_a_menu_of_the_four_runs() {
     use crate::keymap::Action;
     use crate::ui::StripTool;
+    // Too short for the four on the strip, tall enough for their menu to
+    // hang from the bug.
     let short = Size {
         width: 1280.0,
-        height: 540.0,
+        height: 580.0,
     };
     let mut app = reader_app();
     // A function in view, for the fake runs to work out.
@@ -5904,10 +6441,10 @@ fn in_a_short_window_the_bug_opens_a_menu_of_the_four_runs() {
     );
     let mut sim = sim_sized(&app, short);
     for (label, action) in [
-        ("Run Without Debugging", Action::Run),
-        ("Start Debugging", Action::StartDebug),
-        ("Fake Run…", Action::FakeRun),
-        ("Fake Debug…", Action::FakeDebug),
+        ("Run", Action::Run),
+        ("Debug", Action::StartDebug),
+        ("Fake Run", Action::FakeRun),
+        ("Fake Debug", Action::FakeDebug),
     ] {
         let wanted = label.to_string();
         let row = text_at(&mut sim, move |t| t == wanted, 0)
@@ -5922,10 +6459,10 @@ fn in_a_short_window_the_bug_opens_a_menu_of_the_four_runs() {
         );
     }
     drop(sim);
-    let sent = click(sim_sized(&app, short), "Run Without Debugging");
+    let sent = click(sim_sized(&app, short), "Run");
     assert!(
         sent.iter()
-            .any(|m| matches!(m, Message::Debug(DebugMsg::Run))),
+            .any(|m| matches!(m, Message::Debug(DebugMsg::Choose { debug: false }))),
         "{sent:?}"
     );
     for m in sent {
@@ -5933,7 +6470,7 @@ fn in_a_short_window_the_bug_opens_a_menu_of_the_four_runs() {
     }
     assert!(!app.show_run_menu, "picked, it goes");
     let _ = app.update(Message::Window(WindowMsg::ToggleRunMenu));
-    let sent = click(sim_sized(&app, short), "Fake Debug…");
+    let sent = click(sim_sized(&app, short), "Fake Debug");
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::Fake(crate::FakeMsg::AtCaret { debug: true }))),
@@ -6010,7 +6547,7 @@ fn the_four_ways_to_run_are_buttons_on_the_strip() {
 
 /// Every tool on the strip — and every row of the ⋯ menu, laid on the strip
 /// where there is room, and of the Run menu — has a shortcut, and its tip
-/// says it: Overview, Stats and the menu's Glossary, Set Up Project… and
+/// says it: Overview, Stats and the menu's Glossary, Set Up Project and
 /// Tutorial had none. The ⋯ and the bug, menus, are the ones without. No
 /// two share a chord, and none is one the menu bar keeps.
 #[test]
@@ -6058,7 +6595,7 @@ fn every_tool_on_the_strip_has_a_shortcut() {
 }
 
 /// The tour goes over the strip once, from its top down — the overview,
-/// the graphs, running, the glossary in the ⋯ menu, Ask at its foot — and
+/// the glossary, the graphs, running, Ask at its foot — and
 /// the sidebar in at most two runs: it pointed at the strip, went to the
 /// sidebar and the code, and came back to the strip, and again.
 #[test]
@@ -6081,7 +6618,6 @@ fn the_tour_goes_down_the_strip_once_and_round_the_window_in_order() {
             let at = match s.anchor {
                 Anchor::Strip(t) => pos(t),
                 Anchor::RunTools => pos(StripTool::Run),
-                Anchor::ToolbarMenu { .. } => pos(StripTool::More),
                 Anchor::AskCorner => super::STRIP_TOP.len(),
                 _ => return None,
             };
@@ -6136,6 +6672,7 @@ fn the_tutorial_points_at_each_tool_and_leaves_no_field_holding_its_keys() {
         let reads = matches!(
             tool,
             StripTool::Overview
+                | StripTool::Glossary
                 | StripTool::ProjectMaps
                 | StripTool::CallGraph
                 | StripTool::TypeMap
@@ -6149,11 +6686,11 @@ fn the_tutorial_points_at_each_tool_and_leaves_no_field_holding_its_keys() {
         1
     );
     let at = |title: &str| all.iter().position(|s| s.title == title).unwrap();
-    assert!(all[at("Types and their kinds")].anchor == Anchor::Strip(StripTool::TypeMap));
+    assert!(all[at("Types and Their Kinds")].anchor == Anchor::Strip(StripTool::TypeMap));
     assert!(all.iter().any(|s| s.anchor == Anchor::AskCorner));
     assert!(all.iter().any(|s| s.anchor == Anchor::FileTools));
     assert!(all.iter().any(|s| s.anchor == Anchor::ViewMenu));
-    let search = at("Search the project");
+    let search = at("Search the Project");
 
     // The search box holds the keys as the step before is left.
     app.sidebar = crate::SidebarTab::Search;
@@ -6222,9 +6759,9 @@ fn reading_panels_are_drawn_fresh_for_what_they_show() {
         app.sidebar = tab;
         keys_in(&super::sidebar::sidebar(app))
     };
-    let marks = tab(&mut app, crate::SidebarTab::Marks);
-    assert_ne!(marks, tab(&mut app, crate::SidebarTab::Notes));
-    assert_eq!(marks, tab(&mut app, crate::SidebarTab::Marks));
+    let notes = tab(&mut app, crate::SidebarTab::Notes);
+    assert_ne!(notes, tab(&mut app, crate::SidebarTab::Progress));
+    assert_eq!(notes, tab(&mut app, crate::SidebarTab::Notes));
     // The explain panel, by its node.
     let explained = |app: &mut App, name: &str| {
         app.proj.explain.view = Some(clew_core::explain::Node::Function {
@@ -6254,6 +6791,7 @@ fn reading_panels_are_drawn_fresh_for_what_they_show() {
         title: "tour".into(),
         scope: String::new(),
         steps: vec![step(1), step(2)],
+        walked: None,
     };
     let at = |app: &mut App, n| {
         app.proj.walk.step = n;
@@ -6443,11 +6981,11 @@ fn the_unknown_host_prompt_shows_the_fingerprint_and_trust_names_it() {
         ..Default::default()
     });
     let mut sim = sim_of(&app);
-    assert!(sim.find("Unknown host key").is_ok());
+    assert!(sim.find("Unknown Host Key").is_ok());
     assert!(sim.find("ED25519 key").is_ok());
     assert!(sim.find("SHA256:Ed25519PrintForTests").is_ok());
     assert!(shows(&mut sim, "Trust it only if this fingerprint matches"));
-    let sent = click(sim, "Trust and connect");
+    let sent = click(sim, "Trust and Connect");
     assert!(
         matches!(sent.as_slice(), [Message::Connect(ConnectMsg::TrustHost { fingerprint })]
             if fingerprint == "SHA256:Ed25519PrintForTests"),
@@ -6605,7 +7143,7 @@ fn the_tap_that_raises_the_window_answers_nothing() {
         let mut ui = UserInterface::build(super::view(&app), WINDOW, cache, &mut renderer);
         let mut find = (|c: Candidate<'_>| match c {
             Candidate::Text {
-                content: "Trust and connect",
+                content: "Trust and Connect",
                 visible_bounds,
                 ..
             } => visible_bounds,
@@ -6706,9 +7244,9 @@ fn a_changed_key_clew_recorded_is_forgotten_only_by_a_click_on_the_prompt() {
             if forget_host == "[example.com]:2222"
     ));
     let mut sim = sim_of(&app);
-    assert!(sim.find("Host key changed").is_ok());
+    assert!(sim.find("Host Key Changed").is_ok());
     assert!(shows(&mut sim, "refused: the host key changed"));
-    let sent = click(sim, "Forget the old key");
+    let sent = click(sim, "Forget the Old Key");
     assert!(
         matches!(sent.as_slice(), [Message::Connect(ConnectMsg::ForgetHostKey { host })]
             if host == "[example.com]:2222"),
@@ -6788,7 +7326,7 @@ fn forgetting_a_key_keeps_the_discard_notice() {
     assert!(app.status.contains("old key. Connecting"), "{}", app.status);
     assert!(
         app.status
-            .contains("Changes not yet saved on the remote host were discarded: notes.json"),
+            .contains("Changes not saved on the remote host were discarded: notes.json"),
         "{}",
         app.status
     );
@@ -6843,7 +7381,7 @@ fn the_download_question_offers_the_program_already_here() {
     {
         let mut sim = sim_elem(super::lsp_consent_modal(&consent, 4, 0, true));
         assert!(shows(&mut sim, "Download"));
-        assert!(!shows(&mut sim, "Use that one"));
+        assert!(!shows(&mut sim, "Use That One"));
         assert!(!shows(&mut sim, "already on this computer"));
     }
 
@@ -6854,7 +7392,7 @@ fn the_download_question_offers_the_program_already_here() {
         "rust-analyzer is already on this computer, at /opt/tools/rust-analyzer."
     ));
     assert!(matches!(
-        click(sim, "Use that one").as_slice(),
+        click(sim, "Use That One").as_slice(),
         [Message::Lsp(crate::LspMsg::ConsentUsePath(4))]
     ));
     // The program already here is the primary answer: a spoken "yes" picks
@@ -6878,7 +7416,7 @@ fn the_download_question_offers_the_program_already_here() {
         [Message::Lsp(crate::LspMsg::ConsentAllowed(4))]
     ));
     let sim = sim_elem(super::lsp_consent_modal(&consent, 4, 0, false));
-    assert!(click(sim, "Use that one").is_empty(), "not yet read");
+    assert!(click(sim, "Use That One").is_empty(), "not yet read");
     // Not yet read, both are offered to voice as waiting: what is said for
     // them waits, and is not sent on to Ask.
     let waiting: Vec<String> =
@@ -6888,7 +7426,7 @@ fn the_download_question_offers_the_program_already_here() {
             .map(|t| t.shown)
             .collect();
     assert!(
-        waiting.iter().any(|s| s == "Use that one") && waiting.iter().any(|s| s == "Download"),
+        waiting.iter().any(|s| s == "Use That One") && waiting.iter().any(|s| s == "Download"),
         "{waiting:?}"
     );
 }
@@ -6905,14 +7443,14 @@ fn the_same_build_again_is_not_offered_as_an_update() {
     {
         let mut sim = sim_elem(super::plugins::plugin_install_modal(&pending, 1, 0, true));
         assert!(shows(&mut sim, "Install “Word count” again?"));
-        assert!(shows(&mut sim, "Install again") && shows(&mut sim, "Don't install"));
+        assert!(shows(&mut sim, "Install Again") && shows(&mut sim, "Don't Install"));
         assert!(!shows(&mut sim, "Update"));
     }
     previous.record.fingerprint = "an older build".into();
     pending.previous = Some(previous);
     let mut sim = sim_elem(super::plugins::plugin_install_modal(&pending, 1, 0, true));
     assert!(shows(&mut sim, "Update “Word count”?"));
-    assert!(shows(&mut sim, "Don't update") && !shows(&mut sim, "again"));
+    assert!(shows(&mut sim, "Don't Update") && !shows(&mut sim, "again"));
 }
 
 /// F#8: consent questions are asked one at a time, and the modal says when
@@ -6947,7 +7485,7 @@ fn the_consent_modal_says_how_many_more_wait() {
     ));
     let sim = sim_elem(super::lsp_consent_modal(&consent, 7, 0, false));
     assert!(matches!(
-        click(sim, "Not now").as_slice(),
+        click(sim, "Not Now").as_slice(),
         [Message::Lsp(crate::LspMsg::ConsentDismissed(7))]
     ));
 }
@@ -6999,11 +7537,11 @@ fn open_sheet(
 }
 
 /// A first open's Open, held a moment so the sheet is read before it is
-/// pressed (or while the window is behind another), says why where the
-/// pointer rests: a press then did nothing, with no word why. Once it
-/// counts, nothing is said.
+/// pressed (or while the window is behind another), says nothing of why
+/// where the pointer rests — held or not: a hint over a button was the
+/// app explaining itself.
 #[test]
-fn a_held_open_says_why_it_waits() {
+fn a_held_open_says_nothing_where_the_pointer_rests() {
     let root = std::path::Path::new("/nonexistent/clew-held");
     let why = "Ready in a moment, once this window is in front";
     let says_why = |ready: bool| {
@@ -7021,13 +7559,14 @@ fn a_held_open_says_why_it_waits() {
         })]);
         shows(&mut sim, why)
     };
-    assert!(says_why(false), "a held Open says nothing of why");
+    assert!(!says_why(false), "a held Open says why");
     assert!(!says_why(true), "a ready Open says it waits");
 }
 
 /// The setup sheet says, in a line each, where clew keeps its data, what
-/// its servers take and what explaining costs; its ticks and buttons send
-/// what they say.
+/// its servers take and what explaining costs — and no more than that: not
+/// where the figures come from, nor what else explaining builds. Its ticks
+/// and buttons send what they say.
 #[test]
 fn the_setup_sheet_says_what_each_choice_takes() {
     use crate::app::setup::{Census, Fetch, ProjectSetup, SetupMode, SetupServer};
@@ -7050,6 +7589,8 @@ fn the_setup_sheet_says_what_each_choice_takes() {
                 builds: true,
             }],
             calls: Some(3617),
+            left: None,
+            nodes: 0,
         }),
     });
     fn sheet<'a>(
@@ -7062,30 +7603,31 @@ fn the_setup_sheet_says_what_each_choice_takes() {
     for said in [
         "Open iced",
         ".clew",
-        "Its bookmarks, notes and project settings can be committed with the project. Your own reading state stays out of git.",
-        "Language servers",
+        "Its notes and project settings can be committed with the project. Your own reading state stays out of git.",
+        "Language Servers",
         "rust-analyzer: download, builds the project (runs its code)",
-        "Explain the project",
-        "Also builds the semantic index.",
-        "Open without setup",
+        "Explain All",
+        "Open Without Setup",
     ] {
         assert!(shows(&mut sim, said), "{said:?}");
     }
+    assert!(!shows(&mut sim, "semantic index"), "the app on itself");
     // The data folder by its name, in the folder the sheet is named for:
     // its whole path, which wrapped mid-name, only where the pointer asks.
     assert!(!shows(&mut sim, "/nonexistent/iced/.clew"));
-    // And what those calls are likely to cost, with their count, in one
-    // sentence of one weight.
-    let estimate = app.explain_estimate(3617).expect("an estimate");
-    let said = estimate.said(3617);
-    assert!(said.starts_with("About 3,600 AI calls using "), "{said:?}");
+    // And what those calls are likely to cost, with their count: three
+    // figures on one line.
+    let estimate = app.explain_estimate(3617, 0).expect("an estimate");
+    let said = estimate.figures(3618);
+    assert!(said.starts_with("About 3,600 AI calls, "), "{said:?}");
+    assert!(!said.ends_with('.'), "figures, not a sentence: {said:?}");
     assert!(shows(&mut sim, &said), "{said:?}");
     assert!(matches!(
-        click(sim_elem(sheet(&app, &root)), "Language servers").as_slice(),
+        click(sim_elem(sheet(&app, &root)), "Language Servers").as_slice(),
         [Message::Project(ProjectMsg::SetupServers(false))]
     ));
     assert!(matches!(
-        click(sim_elem(sheet(&app, &root)), "Explain the project").as_slice(),
+        click(sim_elem(sheet(&app, &root)), "Explain All").as_slice(),
         [Message::Project(ProjectMsg::SetupExplain(true))]
     ));
     assert!(matches!(
@@ -7097,20 +7639,22 @@ fn the_setup_sheet_says_what_each_choice_takes() {
     app.setup.as_mut().unwrap().mode = SetupMode::Explain;
     app.setup.as_mut().unwrap().explain = true;
     let mut sim = sim_elem(sheet(&app, &root));
-    assert!(shows(&mut sim, "Explain iced?"));
-    assert!(!shows(&mut sim, "Language servers"));
+    assert!(shows(&mut sim, "Explain All"));
+    assert!(!shows(&mut sim, "Explain iced?"), "a second name for it");
+    assert!(!shows(&mut sim, "Language Servers"));
     // Asking first: the calls, their tokens and their money as three
-    // figures of one weight, and where they come from.
+    // figures of one weight, each over its name — and nothing under them.
     for said in [
         "3,600".to_string(),
-        "AI calls".to_string(),
+        "AI Calls".to_string(),
         crate::app::usage::tokens(estimate.tokens),
         "Tokens".to_string(),
-        "Estimated cost".to_string(),
-        estimate.basis(),
-        "Also builds the semantic index.".to_string(),
+        "Estimated Cost".to_string(),
     ] {
         assert!(shows(&mut sim, &said), "{said:?}");
+    }
+    for gone in ["Estimated from", "semantic index", "prices"] {
+        assert!(!shows(&mut sim, gone), "{gone:?}");
     }
     assert!(matches!(
         click(sim_elem(sheet(&app, &root)), "Explain").as_slice(),
@@ -7158,6 +7702,8 @@ fn the_setup_sheets_apply_answers_no_question() {
             builds: false,
         }],
         calls: Some(40),
+        left: None,
+        nodes: 0,
     });
     assert_eq!(apply(&app), [(None, false)]);
     // Explain All on a folder with no code: held, saying so — not that
@@ -7169,6 +7715,8 @@ fn the_setup_sheets_apply_answers_no_question() {
     explain.census = Some(Census {
         servers: Vec::new(),
         calls: Some(0),
+        left: None,
+        nodes: 0,
     });
     let mut no_code = reader_app();
     no_code.setup = Some(explain);
@@ -7184,11 +7732,160 @@ fn the_setup_sheets_apply_answers_no_question() {
     app.setup.as_mut().unwrap().census = Some(Census {
         servers: Vec::new(),
         calls: Some(40),
+        left: None,
+        nodes: 0,
     });
     assert_eq!(
         apply(&app),
         [(Some("The language servers are already set up."), false)]
     );
+}
+
+/// Explain All's sheet stands still while a count that runs long is on its
+/// way: its three figures' places are there from the first frame, each
+/// over its label, and the count fills them in — a line saying "Counting…"
+/// stood there, and the figures took its place all at once. Whatever the
+/// count finds, the sheet keeps its size; and with nothing to explain, its
+/// Cancel — nothing to cancel — is Close.
+#[test]
+fn explain_alls_sheet_stands_still_while_it_counts() {
+    use crate::app::setup::{Census, ProjectSetup, SetupMode};
+    let mut app = reader_app();
+    app.llm_available = true;
+    let root = PathBuf::from("/nonexistent/iced");
+    app.setup = Some(ProjectSetup {
+        mode: SetupMode::Explain,
+        root: root.clone(),
+        servers: false,
+        servers_declined: false,
+        explain: true,
+        no_code: false,
+        census: None,
+    });
+    fn sheet<'a>(
+        app: &'a crate::app::state::App,
+        root: &'a std::path::Path,
+    ) -> Element<'a, Message> {
+        super::setup::setup_sheet(app, root, app.setup.as_ref(), true)
+    }
+    let at = |app: &crate::app::state::App, what: &str| {
+        let mut sim = sim_elem(sheet(app, &root));
+        text_at(&mut sim, |t| t == what, 0)
+    };
+    let stands = ["AI Calls", "Tokens", "Estimated Cost", "Cancel", "Explain"];
+    let counting: Vec<_> = stands
+        .iter()
+        .map(|what| at(&app, what).unwrap_or_else(|| panic!("no {what} while it counts")))
+        .collect();
+    let mut sim = sim_elem(sheet(&app, &root));
+    assert!(!shows(&mut sim, "Counting"), "the app on itself");
+    drop(sim);
+    assert!(
+        click(sim_elem(sheet(&app, &root)), "Explain").is_empty(),
+        "Explain waits for the count"
+    );
+
+    // The count in: its figures, where their places stood.
+    let counted = |calls: usize| Census {
+        servers: Vec::new(),
+        calls: Some(calls),
+        left: None,
+        nodes: 0,
+    };
+    app.setup.as_mut().unwrap().census = Some(counted(40));
+    let landed: Vec<_> = stands.iter().map(|what| at(&app, what)).collect();
+    assert_eq!(
+        landed,
+        counting.iter().copied().map(Some).collect::<Vec<_>>(),
+        "the count landing moved the sheet"
+    );
+    assert!(matches!(
+        click(sim_elem(sheet(&app, &root)), "Explain").as_slice(),
+        [Message::Project(ProjectMsg::SetupApply)]
+    ));
+
+    // Nothing left: said in the figures' room, the buttons where they were.
+    app.setup.as_mut().unwrap().census = Some(counted(0));
+    let mut sim = sim_elem(sheet(&app, &root));
+    assert!(shows(&mut sim, "Nothing left to explain"));
+    assert!(!shows(&mut sim, "AI Calls"));
+    assert!(
+        text_at(&mut sim, |t| t == "Cancel", 0).is_none(),
+        "Cancel, with nothing to cancel"
+    );
+    drop(sim);
+    assert_eq!(
+        at(&app, "Explain"),
+        Some(counting[4]),
+        "the sheet closed up under the pointer"
+    );
+    let close = at(&app, "Close").expect("Close");
+    assert_eq!(close.y, counting[3].y);
+    assert!(click(sim_elem(sheet(&app, &root)), "Explain").is_empty());
+}
+
+/// Servers whose toolchain is not installed are listed with how to get it
+/// and nothing to tick: ticked over those alone, Apply was lit, and pressed,
+/// set nothing up. With one Clew can set up beside them, the row is ticked
+/// and Apply sets that one up.
+#[test]
+fn a_missing_toolchain_is_said_and_not_ticked() {
+    use crate::app::setup::{Census, Fetch, ProjectSetup, SetupMode, SetupServer};
+    let mut app = reader_app();
+    app.llm_available = false;
+    let root = PathBuf::from("/nonexistent/proofs");
+    let lean = SetupServer {
+        language: "lean".into(),
+        name: "lean".into(),
+        fetch: Fetch::Missing("Install Lean with elan."),
+        builds: false,
+    };
+    app.setup = Some(ProjectSetup {
+        mode: SetupMode::Manage,
+        root: root.clone(),
+        servers: false,
+        servers_declined: false,
+        explain: false,
+        no_code: false,
+        census: Some(Census {
+            servers: vec![lean.clone()],
+            calls: Some(10),
+            left: None,
+            nodes: 0,
+        }),
+    });
+    fn sheet<'a>(
+        app: &'a crate::app::state::App,
+        root: &'a std::path::Path,
+    ) -> Element<'a, Message> {
+        super::setup::setup_sheet(app, root, app.setup.as_ref(), true)
+    }
+    let row = |app: &crate::app::state::App| {
+        super::setup::servers_row(app.setup.as_ref(), false)
+            .map(|(on, changeable, _)| (on, changeable))
+    };
+    assert_eq!(row(&app), Some((false, false)));
+    let mut sim = sim_elem(sheet(&app, &root));
+    assert!(shows(&mut sim, "lean: not installed"));
+    assert!(text_at(&mut sim, |t| t == "Close", 0).is_some());
+    drop(sim);
+    assert!(click(sim_elem(sheet(&app, &root)), "Language Servers").is_empty());
+    assert!(click(sim_elem(sheet(&app, &root)), "Apply").is_empty());
+
+    // One Clew can set up, beside it.
+    let setup = app.setup.as_mut().unwrap();
+    setup.servers = true;
+    setup.census.as_mut().unwrap().servers.push(SetupServer {
+        language: "rust".into(),
+        name: "rust-analyzer".into(),
+        fetch: Fetch::Download,
+        builds: false,
+    });
+    assert_eq!(row(&app), Some((true, true)));
+    assert!(matches!(
+        click(sim_elem(sheet(&app, &root)), "Apply").as_slice(),
+        [Message::Project(ProjectMsg::SetupApply)]
+    ));
 }
 
 /// The first-open sheet holds still while it looks at the project: the
@@ -7222,12 +7919,12 @@ fn the_setup_sheet_holds_still_while_it_looks() {
         text_at(&mut sim, |t| t == "Open", 0).expect("Open")
     };
     let mut sim = sim_elem(sheet(&app, &root));
-    assert!(shows(&mut sim, "Language servers"));
-    assert!(shows(&mut sim, "Checking the project"));
-    assert!(!shows(&mut sim, "Not now"));
+    assert!(shows(&mut sim, "Language Servers"));
+    assert!(!shows(&mut sim, "Checking the project"), "a progress word");
+    assert!(!shows(&mut sim, "Not Now"));
     drop(sim);
     let row = |app: &crate::app::state::App| {
-        super::setup::servers_row(app.setup.as_ref(), SetupMode::Open, false)
+        super::setup::servers_row(app.setup.as_ref(), false)
             .map(|(on, changeable, _)| (on, changeable))
     };
     assert_eq!(row(&app), Some((true, false)), "ticked as it will be");
@@ -7236,15 +7933,15 @@ fn the_setup_sheet_holds_still_while_it_looks() {
         "Open waits for the look"
     );
     assert!(
-        click(sim_elem(sheet(&app, &root)), "Language servers").is_empty(),
+        click(sim_elem(sheet(&app, &root)), "Language Servers").is_empty(),
         "nothing to choose yet"
     );
     assert!(matches!(
-        click(sim_elem(sheet(&app, &root)), "Open without setup").as_slice(),
+        click(sim_elem(sheet(&app, &root)), "Open Without Setup").as_slice(),
         [Message::Project(ProjectMsg::OpenWithoutSetup(r))] if *r == root
     ));
     let looking = open_at(&app);
-    // Held, Open says why where the pointer rests (L24).
+    // Held, Open says nothing of why where the pointer rests.
     let why = "Ready once the project is checked";
     let says_why = |app: &crate::app::state::App| {
         let at = open_at(app).center();
@@ -7256,7 +7953,7 @@ fn the_setup_sheet_holds_still_while_it_looks() {
         })]);
         shows(&mut sim, why)
     };
-    assert!(says_why(&app), "a held Open says nothing of why");
+    assert!(!says_why(&app), "a held Open says why");
 
     // A server to set up: listed, still ticked, Open where it was.
     app.setup.as_mut().unwrap().census = Some(Census {
@@ -7267,50 +7964,67 @@ fn the_setup_sheet_holds_still_while_it_looks() {
             builds: false,
         }],
         calls: Some(40),
+        left: None,
+        nodes: 0,
     });
     let mut sim = sim_elem(sheet(&app, &root));
     assert!(shows(&mut sim, "rust-analyzer: download"));
     drop(sim);
     assert_eq!(open_at(&app), looking, "the look landing moved Open");
     assert_eq!(row(&app), Some((true, true)));
-    // Servers a line and more long: still in the room the line kept.
-    let two = Census {
-        servers: vec![
-            SetupServer {
-                language: "rust".into(),
-                name: "rust-analyzer".into(),
-                fetch: Fetch::Download,
-                builds: true,
-            },
-            SetupServer {
-                language: "c".into(),
-                name: "clangd".into(),
-                fetch: Fetch::Download,
-                builds: false,
-            },
-            SetupServer {
-                language: "zig".into(),
-                name: "zls".into(),
-                fetch: Fetch::Download,
-                builds: true,
-            },
-        ],
-        calls: Some(40),
+    // Two servers, each on a line of its own: still in the room kept.
+    let server = |language: &str, name: &str, builds: bool| SetupServer {
+        language: language.into(),
+        name: name.into(),
+        fetch: Fetch::Download,
+        builds,
     };
-    let one = app.setup.as_mut().unwrap().census.replace(two);
-    let lines = {
-        let mut sim = sim_elem(sheet(&app, &root));
+    let listed = |app: &crate::app::state::App| {
+        let mut sim = sim_elem(sheet(app, &root));
         text_at(&mut sim, |t| t.starts_with("rust-analyzer: download"), 0).expect("the list")
     };
+    let census = |servers: Vec<SetupServer>| Census {
+        servers,
+        calls: Some(40),
+        left: None,
+        nodes: 0,
+    };
+    let two = census(vec![
+        server("rust", "rust-analyzer", true),
+        server("c", "clangd", false),
+    ]);
+    let one = app.setup.as_mut().unwrap().census.replace(two);
+    let lines = listed(&app);
     assert!(
         lines.height > 20.0 && lines.height < 40.0,
         "the list takes two lines: {lines:?}"
     );
     assert_eq!(open_at(&app), looking, "two lines of servers moved Open");
+    {
+        let mut sim = sim_elem(sheet(&app, &root));
+        assert!(
+            shows(&mut sim, "(runs its code)\nclangd: download"),
+            "a server shares another's line"
+        );
+        assert!(!shows(&mut sim, "; clangd"), "the servers run on");
+    }
+    // A third is a line more, none of them hidden: what is set up is
+    // what the reader is asked to allow.
+    app.setup.as_mut().unwrap().census = Some(census(vec![
+        server("rust", "rust-analyzer", true),
+        server("c", "clangd", false),
+        server("zig", "zls", true),
+    ]));
+    let lines = listed(&app);
+    assert!(
+        lines.height > 40.0 && lines.height < 60.0,
+        "the list takes three lines: {lines:?}"
+    );
+    assert!(shows(&mut sim_elem(sheet(&app, &root)), "zls: download"));
     app.setup.as_mut().unwrap().census = one;
     assert!(
         matches!(
-            click(sim_elem(sheet(&app, &root)), "Language servers").as_slice(),
+            click(sim_elem(sheet(&app, &root)), "Language Servers").as_slice(),
             [Message::Project(ProjectMsg::SetupServers(false))]
         ),
         "ticked as it was"
@@ -7325,20 +8039,19 @@ fn the_setup_sheet_holds_still_while_it_looks() {
     app.setup.as_mut().unwrap().census = Some(Census {
         servers: Vec::new(),
         calls: Some(40),
+        left: None,
+        nodes: 0,
     });
     app.setup.as_mut().unwrap().servers = false;
     let mut sim = sim_elem(sheet(&app, &root));
-    assert!(shows(&mut sim, "Language servers"));
-    assert!(shows(&mut sim, "Ready."));
+    assert!(shows(&mut sim, "Language Servers"));
+    assert!(shows(&mut sim, "Ready"));
     drop(sim);
     assert_eq!(open_at(&app), looking, "the row left from under Open");
     assert_eq!(row(&app), Some((true, false)), "done, not declined");
     // On another machine the look has nothing to say from the first frame:
     // no row, which is no change.
-    assert_eq!(
-        super::setup::servers_row(app.setup.as_ref(), SetupMode::Open, true),
-        None
-    );
+    assert_eq!(super::setup::servers_row(app.setup.as_ref(), true), None);
 
     // The ×: closes without opening, and says so.
     let title = {
@@ -7354,7 +8067,7 @@ fn the_setup_sheet_holds_still_while_it_looks() {
         let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
             position: at,
         })]);
-        if shows(&mut sim, "Close without opening") {
+        if shows(&mut sim, "Close Without Opening") {
             said = true;
             let _ = sim.simulate(iced_test::simulator::click());
             assert!(matches!(
@@ -7382,10 +8095,10 @@ fn an_unread_questions_allow_sends_nothing() {
     // A first open's Open without setup opens the project too, with nothing set
     // up: an answer as Open is, pressed only once it can have been read.
     let sim = sim_elem(open_sheet(&root, false));
-    assert!(click(sim, "Open without setup").is_empty());
+    assert!(click(sim, "Open Without Setup").is_empty());
     let sim = sim_elem(open_sheet(&root, true));
     assert!(matches!(
-        click(sim, "Open without setup").as_slice(),
+        click(sim, "Open Without Setup").as_slice(),
         [Message::Project(ProjectMsg::OpenWithoutSetup(r))] if *r == root
     ));
     let pending = crate::PendingLspCommand {
@@ -7400,25 +8113,25 @@ fn an_unread_questions_allow_sends_nothing() {
         init_options: None,
     };
     let sim = sim_elem(super::lsp_command_modal(&pending, 4, 0, false));
-    assert!(click(sim, "Run it").is_empty());
+    assert!(click(sim, "Run It").is_empty());
     let sim = sim_elem(super::lsp_command_modal(&pending, 4, 0, false));
     assert!(matches!(
-        click(sim, "Don't run").as_slice(),
+        click(sim, "Don't Run").as_slice(),
         [Message::Lsp(crate::LspMsg::CommandDismissed(4))]
     ));
     let target = port_2222_target();
     let key = scanned_key();
     let sim = sim_elem(super::connect::trust_host_prompt(&target, &key, false));
-    assert!(click(sim, "Trust and connect").is_empty());
+    assert!(click(sim, "Trust and Connect").is_empty());
     let sim = sim_elem(super::connect::host_key_changed_prompt(
         &target, "changed", "host", false,
     ));
-    assert!(click(sim, "Forget the old key").is_empty());
+    assert!(click(sim, "Forget the Old Key").is_empty());
     let sim = sim_elem(super::connect::host_key_changed_prompt(
         &target, "changed", "host", true,
     ));
     assert!(matches!(
-        click(sim, "Forget the old key").as_slice(),
+        click(sim, "Forget the Old Key").as_slice(),
         [Message::Connect(ConnectMsg::ForgetHostKey { host })] if host == "host"
     ));
     let approval = crate::app::model::Approval {
@@ -8277,7 +8990,7 @@ fn many_answers_or_a_low_panel_leave_the_card_answerable() {
     assert!(text_at(&mut sim, |t| t == "Deny 2", 0).is_some());
     let sim = sim_elem(super::panels::approval_card(9, &approval, true, 200.0, 0));
     assert!(matches!(
-        click(sim, "More answers (1 of 3)").as_slice(),
+        click(sim, "More Answers (1 of 3)").as_slice(),
         [Message::Ask(AskMsg::AnswersPage {
             stream: 9,
             page: 1,
@@ -8286,7 +8999,7 @@ fn many_answers_or_a_low_panel_leave_the_card_answerable() {
     ));
     let sim = sim_elem(super::panels::approval_card(9, &approval, true, 200.0, 2));
     assert!(matches!(
-        click(sim, "More answers (3 of 3)").as_slice(),
+        click(sim, "More Answers (3 of 3)").as_slice(),
         [Message::Ask(AskMsg::AnswersPage {
             stream: 9,
             page: 0,
@@ -9182,7 +9895,7 @@ fn a_press_held_while_its_allow_stops_counting_answers_nothing() {
         ("Download", |m| {
             matches!(m, Message::Lsp(LspMsg::ConsentAllowed(7)))
         }),
-        Some(("Not now", |m| {
+        Some(("Not Now", |m| {
             matches!(m, Message::Lsp(LspMsg::ConsentDismissed(7)))
         })),
     );
@@ -9203,7 +9916,7 @@ fn a_press_held_while_its_allow_stops_counting_answers_nothing() {
         ("Allow", |m| {
             matches!(m, Message::Lsp(LspMsg::CommandAllowed(8)))
         }),
-        Some(("Don't allow", |m| {
+        Some(("Don't Allow", |m| {
             matches!(m, Message::Lsp(LspMsg::CommandDismissed(8)))
         })),
     );
@@ -9219,7 +9932,7 @@ fn a_press_held_while_its_allow_stops_counting_answers_nothing() {
     );
     check(
         |ready| open_sheet(&root, ready),
-        ("Open without setup", |m| {
+        ("Open Without Setup", |m| {
             matches!(m, Message::Project(ProjectMsg::OpenWithoutSetup(_)))
         }),
         None,
@@ -9228,7 +9941,7 @@ fn a_press_held_while_its_allow_stops_counting_answers_nothing() {
     let key = scanned_key();
     check(
         |ready| super::connect::trust_host_prompt(&target, &key, ready),
-        ("Trust and connect", |m| {
+        ("Trust and Connect", |m| {
             matches!(m, Message::Connect(ConnectMsg::TrustHost { .. }))
         }),
         Some(("Cancel", |m| {
@@ -9237,7 +9950,7 @@ fn a_press_held_while_its_allow_stops_counting_answers_nothing() {
     );
     check(
         |ready| super::connect::host_key_changed_prompt(&target, "changed", "host", ready),
-        ("Forget the old key", |m| {
+        ("Forget the Old Key", |m| {
             matches!(m, Message::Connect(ConnectMsg::ForgetHostKey { .. }))
         }),
         Some(("Cancel", |m| {
@@ -9594,7 +10307,7 @@ fn a_cut_variable_is_whole_in_its_tip() {
     session.scopes = vec![crate::app::model::DebugScope {
         name: "Locals".into(),
         vars: vec![crate::dap::Variable {
-            name: "subtotal".into(),
+            name: "total".into(),
             value: value.into(),
             type_name: None,
             variables_reference: 0,
@@ -9617,7 +10330,7 @@ fn a_cut_variable_is_whole_in_its_tip() {
         position: at,
     })]);
     assert!(
-        shows(&mut sim, &format!("subtotal = {value}")),
+        shows(&mut sim, &format!("total = {value}")),
         "cut, and whole nowhere"
     );
 }
@@ -9641,7 +10354,7 @@ fn the_debug_panel_removes_watches_by_identity_and_offers_hover_evaluation() {
     );
 
     app.debug.hover_safe = false;
-    let sent = click(sim_elem(super::debug_panel(&app)), "Evaluate on hover");
+    let sent = click(sim_elem(super::debug_panel(&app)), "Evaluate on Hover");
     assert!(
         matches!(sent.as_slice(), [Message::Debug(DebugMsg::ToggleHoverEval)]),
         "{sent:?}"
@@ -9650,7 +10363,7 @@ fn the_debug_panel_removes_watches_by_identity_and_offers_hover_evaluation() {
     let mut safe = sim_elem(super::debug_panel(&app));
     assert!(safe.find("hover shows values").is_err(), "no caption");
     assert!(
-        safe.find("Evaluate on hover").is_err(),
+        safe.find("Evaluate on Hover").is_err(),
         "no switch is needed"
     );
 }
@@ -9706,21 +10419,24 @@ fn call_item(name: &str) -> crate::lsp::client::CallItem {
         line: 0,
         character: 0,
         raw: serde_json::json!({}),
+        site: None,
     }
 }
 
-/// The empty call-hierarchy view says how to fill it: the tab alone gave no
-/// way in, the menu item that does lives on the code's right-click menu.
+/// The empty call-hierarchy view says there is none yet, in its title
+/// alone: no sentence under it, as under no empty view's title.
 #[test]
-fn the_empty_call_hierarchy_says_how_to_fill_it() {
+fn the_empty_call_hierarchy_says_so_in_its_title_alone() {
     let app = reader_app();
     assert!(app.proj.call_graph.is_none());
     let mut sim = sim_elem(super::calls_tab(&app));
-    assert!(shows(&mut sim, "choose Call Hierarchy"));
-    // Value flow says how to fill it too.
+    assert!(shows(&mut sim, "No Call Hierarchy"));
+    assert!(text_at(&mut sim, |t| t.contains("Right-click"), 0).is_none());
+    // Value flow likewise.
     assert!(app.proj.flow.is_none());
     let mut sim = sim_elem(super::panels::flow_tab(&app));
-    assert!(shows(&mut sim, "choose Trace Value"));
+    assert!(shows(&mut sim, "No Value Flow"));
+    assert!(text_at(&mut sim, |t| t.contains("Right-click"), 0).is_none());
 }
 
 /// A language server's list in the Search sidebar is a list of its own:
@@ -9739,7 +10455,10 @@ fn a_reference_list_is_named_in_the_search_sidebar() {
     }];
     let view = || sim_elem(super::sidebar::search_tab(&app));
     assert!(shows(&mut view(), "References to “origin”"));
-    assert!(shows(&mut view(), "1 match"));
+    assert!(
+        text_at(&mut view(), |t| t.contains("1 match"), 0).is_none(),
+        "a count in small print under its heading"
+    );
     assert!(
         text_at(&mut view(), |t| t.contains("Search in project"), 0).is_none(),
         "the search's empty field under the list"
@@ -9769,31 +10488,55 @@ fn a_reference_list_is_named_in_the_search_sidebar() {
     assert!(!shows(&mut sim, "References to"), "the list is still up");
 }
 
-/// One letter in the search field is searched only on Enter, and the
-/// sidebar says so: it stayed blank, as if nothing matched.
+/// The Search view is its fields and its list, with no line of small print
+/// between them: not a hint after one letter (searched on Enter, or with
+/// the next letter), not that a search is under way (a mark turns in the
+/// field), not how many matches (the status bar says it), and why a search
+/// could not be made is said in the results' place.
 #[test]
-fn a_one_letter_search_says_it_waits_for_enter() {
+fn the_search_view_has_no_line_under_its_fields() {
     let mut app = reader_app();
+    let said = |app: &App, words: &str| {
+        text_at(
+            &mut sim_elem(super::sidebar::search_tab(app)),
+            |t| t.contains(words),
+            0,
+        )
+        .is_some()
+    };
     app.proj.search.query = "f".into();
-    assert!(shows(
-        &mut sim_elem(super::sidebar::search_tab(&app)),
-        "Keep typing to search"
-    ));
-    app.proj.search.query = "fn".into();
-    assert!(!shows(
-        &mut sim_elem(super::sidebar::search_tab(&app)),
-        "Keep typing to search"
-    ));
+    assert!(!said(&app, "Keep typing"));
+    assert!(!said(&app, "No Matches"), "one letter was not searched for");
+    app.proj.search.query = "origin".into();
+    app.proj.search.running = true;
+    assert!(!said(&app, "Searching"));
+    app.proj.search.running = false;
+    app.proj.search.ran = true;
+    app.proj.search.hits = vec![crate::search::SearchHit {
+        abs: app.proj.project.as_ref().unwrap().root.join("src/lib.rs"),
+        rel: "src/lib.rs".into(),
+        line: 3,
+        preview: "pub fn origin() -> Point {".into(),
+    }];
+    assert!(said(&app, "lib.rs"), "what it found is listed");
+    assert!(!said(&app, "1 match"));
+    // A pattern that cannot be read: in the list's place, with why.
+    app.proj.search.error = Some("Invalid pattern: unclosed group".into());
+    assert!(said(&app, "Could Not Search"));
+    assert!(said(&app, "Invalid pattern: unclosed group"));
+    assert!(!said(&app, "lib.rs"), "over what an older search found");
 }
 
-/// A function with no callers (or callees) says so under its name: the
-/// panel showed the name and nothing else, as if it were still loading.
+/// A function with no callers (or callees) says so under its head, as
+/// every empty view does — its icon over a title, in the view's middle:
+/// the panel showed the name and nothing else, as if it were still
+/// loading, and then "No callers found" in small print under it.
 #[test]
 fn a_call_tree_with_nothing_under_its_root_says_so() {
     let mut app = reader_app();
     for (direction, said) in [
-        (crate::callgraph::Direction::Incoming, "No callers found"),
-        (crate::callgraph::Direction::Outgoing, "No calls found"),
+        (crate::callgraph::Direction::Incoming, "No Callers"),
+        (crate::callgraph::Direction::Outgoing, "No Calls"),
     ] {
         let mut tree =
             crate::callgraph::CallTree::new(7, direction, "python", vec![call_item("root")]);
@@ -9809,10 +10552,26 @@ fn a_call_tree_with_nothing_under_its_root_says_so() {
         vec![call_item("root")],
     );
     app.proj.call_graph = Some(tree);
-    assert!(!shows(
-        &mut sim_elem(super::calls_tab(&app)),
-        "No callers found"
-    ));
+    assert!(!shows(&mut sim_elem(super::calls_tab(&app)), "No Callers"));
+
+    // A file with no imports, or that nothing imports, likewise: the
+    // Imports view stood empty under its switch.
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    for (dir, said) in [
+        (crate::imports::Dir::Imports, "No Imports"),
+        (crate::imports::Dir::Importers, "No Importers"),
+    ] {
+        app.proj.import_tree = Some(crate::imports::ImportTree::new(
+            &crate::imports::ImportGraph::default(),
+            &root,
+            root.join("src/lib.rs"),
+            dir,
+        ));
+        assert!(
+            shows(&mut sim_elem(super::imports_tab(&app)), said),
+            "{said}"
+        );
+    }
 }
 
 /// I1 / E1-11: a call-tree arrow names its tree (token) as well as the node,
@@ -9832,11 +10591,29 @@ fn the_call_tree_names_its_tree_and_shows_what_the_cap_hid() {
     // The arena holds MAX_NODES: the root plus 799 callers, 6 held back.
     tree.set_children(0, many);
     app.proj.call_graph = Some(tree);
-    let mut sim = sim_elem(super::calls_tab(&app));
+    // Said as every list cut short ends, after the rows it follows: "6
+    // more callers not shown (tree limit 800)" stood in orange over them.
+    // (Drawn tall enough for its last row to be on screen.)
+    crate::app::tests::isolated_data_dir();
+    let mut sim = iced_test::Simulator::with_size(
+        Default::default(),
+        Size::new(320.0, 30_000.0),
+        super::calls_tab(&app),
+    );
     assert!(
-        shows(&mut sim, "6 more callers not shown (tree limit 800)"),
+        shows(&mut sim, "… and 6 more"),
         "the cap's note is not under its node"
     );
+    // Where the rows it follows have their names: it stood 4 past them.
+    let note = text_at(&mut sim, |t| t.contains("… and 6 more"), 0).expect("the note");
+    let name = text_at(&mut sim, |t| t == "caller_0", 0).expect("a caller");
+    assert!(
+        (note.x - name.x).abs() < 0.5,
+        "the note begins at {}, the names at {}",
+        note.x,
+        name.x
+    );
+    assert!(text_at(&mut sim, |t| t.contains("tree limit"), 0).is_none());
     drop(sim);
     // The root heads the tree; its first caller's arrow opens that caller.
     let sent = click_left_of(
@@ -10372,9 +11149,9 @@ fn the_goals_margin_offers_mathlibs_build_cache() {
     app.proj.mathlib = MathlibCache::Ready;
     assert!(!shows(&mut sim_of(&app), "Get Mathlib's Build Cache"));
     app.proj.mathlib = MathlibCache::Missing;
-    assert!(shows(&mut sim_of(&app), "Mathlib isn't compiled here yet"));
+    assert!(shows(&mut sim_of(&app), "Mathlib isn't compiled here"));
     // It can be put by, and then is not offered here.
-    let sent = click(sim_of(&app), "Not now");
+    let sent = click(sim_of(&app), "Not Now");
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::Proof(crate::ProofMsg::DismissMathlibCache))),
@@ -10408,7 +11185,7 @@ fn the_goals_margin_offers_mathlibs_build_cache() {
     assert!(shows(&mut sim, "Could not get Mathlib's build cache"));
     assert!(shows(&mut sim, "no network"));
     drop(sim);
-    let sent = click(sim_of(&app), "Try again");
+    let sent = click(sim_of(&app), "Try Again");
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::Proof(crate::ProofMsg::GetMathlibCache))),
@@ -10473,6 +11250,7 @@ fn the_explain_children_follow_the_cache_generation() {
     let mut app = reader_app();
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let cached = |s: &str| crate::explain::Cached {
+        calls: Vec::new(),
         summary: s.into(),
         prompt_hash: crate::incremental::content_hash(s.as_bytes()),
         detail: None,
@@ -10506,14 +11284,14 @@ fn the_explain_children_follow_the_cache_generation() {
 }
 
 /// A summary kept from an earlier clew unchecked is marked wherever it is
-/// shown — the file banner, a folder's CONTAINS and the sidebar's search
-/// results here — as it is in the explanation overlay. They showed it as if
-/// it were current.
+/// shown — a folder's CONTAINS and the sidebar's search results here — as
+/// it is in the explanation overlay. They showed it as if it were current.
 #[test]
 fn an_unchecked_summary_is_marked_where_it_is_shown() {
     let mut app = reader_app();
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let unchecked = crate::explain::Cached {
+        calls: Vec::new(),
         summary: "Kept from before. More.".into(),
         prompt_hash: 1,
         detail: None,
@@ -10524,62 +11302,338 @@ fn an_unchecked_summary_is_marked_where_it_is_shown() {
             recipe: crate::explain::BASIS_RECIPE,
         }),
     };
-    app.show_file_banner = true;
     app.explain_cache_mut()
         .insert(explain_file(&root, "src/lib.rs"), unchecked);
     let marked = format!("{} Kept from before", crate::app::UNCHECKED_MARK);
-    let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, &marked), "the file banner");
-    drop(sim);
     app.proj.explain.view = Some(crate::explain::Node::Folder(root.join("src")));
     let mut sim = sim_elem(super::explain_content(&app));
     assert!(shows(&mut sim, &marked), "CONTAINS");
     drop(sim);
+    // (Listed only with a model to search with.)
+    app.embed_available = true;
     app.proj.semantic_results = vec![(explain_file(&root, "src/lib.rs"), 0.9)];
     let mut sim = sim_elem(super::semantic_tab(&app));
     assert!(shows(&mut sim, &marked), "the search results");
 }
 
-/// A click on the file banner shows the file's explanation in the margin, from
-/// whichever of its pages the margin was on. Open on Calls (or History),
-/// the margin stayed there: the note was chosen to be shown on Notes, the
-/// banner stayed above the code, and the click seemed to do nothing.
+/// Probe: the rows that say something under a name — the margin's calls,
+/// a stopped run's stack, a doc page's entries — to `PAIRS_SHOT` (light
+/// with `PROBE_LIGHT`). Not a test of anything: a way to look at them.
+/// Without `PAIRS_SHOT`, it passes.
 #[test]
-fn the_file_banner_shows_the_note_from_any_page_of_the_margin() {
+#[ignore = "a probe: writes screenshots to PAIRS_SHOT"]
+fn probe_the_rows_with_a_line_under_their_name() {
+    let Some(shots) = std::env::var_os("PAIRS_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: PAIRS_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let size = Size::new(1100.0, 640.0);
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let mut app = reader_app();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let lib = root.join("src/lib.rs");
+    app.window_width = size.width;
+    app.window_height = size.height;
+
+    // The margin's calls: `line_1`, called by two and a test, calling two.
+    let node = |name: &str| crate::explain::Node::Function {
+        file: lib.clone(),
+        name: name.into(),
+        ordinal: 0,
+    };
+    let call = |name: &str, line: usize, callers: Vec<usize>, callees: Vec<usize>| {
+        clew_protocol::CallGraphNode {
+            name: name.into(),
+            kind: "function".into(),
+            file: "src/lib.rs".into(),
+            line,
+            callers,
+            callees,
+        }
+    };
+    app.proj.project_calls.graph = std::sync::Arc::new(
+        crate::projectcalls::ProjectCallGraph::from_wire(
+            clew_protocol::CallGraph {
+                nodes: vec![
+                    call("line_0", 1, vec![1], vec![]),
+                    call("line_1", 2, vec![2, 3], vec![0, 4]),
+                    call("line_2", 3, vec![], vec![1]),
+                    call(
+                        "line_3_with_a_name_longer_than_the_margin",
+                        4,
+                        vec![],
+                        vec![1],
+                    ),
+                    call("line_4", 5, vec![1], vec![]),
+                ],
+            },
+            |rel| root.join(rel),
+        )
+        .expect("a call graph"),
+    );
+    for name in [
+        "line_0",
+        "line_2",
+        "line_3_with_a_name_longer_than_the_margin",
+        "line_4",
+    ] {
+        app.explain_cache_mut().insert(
+            node(name),
+            crate::explain::Cached {
+                calls: Vec::new(),
+                summary: format!(
+                    "Sets the value of {name} and hands it on to whoever asked. More."
+                ),
+                prompt_hash: 1,
+                detail: None,
+                basis: None,
+            },
+        );
+    }
+    app.show_right_panel = true;
+    app.margin_tab = crate::MarginTab::Calls;
+    app.proj.explain.view = Some(node("line_1"));
+    shoot(&app, "01-margin-calls");
+    app.show_right_panel = false;
+
+    // A stopped run's stack.
+    let frame = |id: i64, name: &str, line: usize| crate::dap::StackFrame {
+        id,
+        name: name.into(),
+        path: Some(lib.clone()),
+        line,
+        column: 1,
+    };
+    app.debug.session = Some(crate::DebugSession {
+        client: None,
+        status: crate::DebugStatus::Stopped,
+        exit_code: None,
+        thread_id: None,
+        frames: vec![
+            frame(1, "line_3", 4),
+            frame(2, "line_2", 3),
+            frame(3, "line_1", 2),
+            crate::dap::StackFrame {
+                id: 4,
+                name: "std::rt::lang_start".into(),
+                path: None,
+                line: 0,
+                column: 0,
+            },
+        ],
+        scopes: Vec::new(),
+        watches: Vec::new(),
+        output: Vec::new(),
+        current: Some((lib.clone(), 3)),
+        program: root.join("app"),
+        args: Vec::new(),
+        cwd: root.clone(),
+        addr: None,
+        takes_input: false,
+    });
+    app.show_bottom = true;
+    shoot(&app, "02-debug-stack");
+    app.debug.session = None;
+    app.show_bottom = false;
+
+    // A doc page: a type, its members, one of them with nothing written.
+    let entry =
+        |name: &str, kind: &str, signature: &str, depth: usize, doc: &str| crate::DocEntryView {
+            name: name.into(),
+            kind: kind.into(),
+            signature: signature.into(),
+            line: 1,
+            depth,
+            doc_items: iced::widget::markdown::parse(doc).collect(),
+        };
+    app.proj.docs.page = Some(crate::DocPage {
+        rel: "src/lib.rs".into(),
+        entries: vec![
+            entry(
+                "NanoVectorDB",
+                "struct",
+                "pub struct NanoVectorDB",
+                0,
+                "A small vector store kept in one file, read whole and written whole.",
+            ),
+            entry(
+                "new",
+                "function",
+                "pub fn new(dim: usize, path: &str) -> Result<Self>",
+                1,
+                "Opens the store at `path`, or starts an empty one of `dim` dimensions.",
+            ),
+            entry("capacity", "field", "pub capacity: usize", 1, ""),
+            entry(
+                "upsert",
+                "function",
+                "pub fn upsert(&mut self, rows: Vec<Row>) -> Result<Report>",
+                1,
+                "Writes each row over the one of its id, or after the last.",
+            ),
+            entry(
+                "query",
+                "function",
+                "pub fn query(&self, q: &[f32]) -> Vec<Hit>",
+                1,
+                "",
+            ),
+        ],
+    });
+    shoot(&app, "03-docs-page");
+}
+
+/// Probe: the top of the code under the sheet's header, in a file that has
+/// a note — beside an open margin, alone, and under the View menu — to
+/// `READER_SHOT` (light with `PROBE_LIGHT`). Not a test of anything: a way
+/// to look at it. Without `READER_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to READER_SHOT"]
+fn probe_the_top_of_the_code() {
+    let Some(shots) = std::env::var_os("READER_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: READER_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let size = Size::new(1000.0, 460.0);
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
     let mut app = reader_app();
     let root = app.proj.project.as_ref().unwrap().root.clone();
     app.explain_cache_mut().insert(
         explain_file(&root, "src/lib.rs"),
         crate::explain::Cached {
+            calls: Vec::new(),
+            summary: "This integration test suite exercises the public NanoVectorDB API end to \
+                      end rather than unit-testing its parts one at a time. More."
+                .into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    app.window_width = size.width;
+    app.window_height = size.height;
+    app.show_right_panel = true;
+    app.margin_tab = crate::MarginTab::Calls;
+    app.show_left_sidebar = true;
+    shoot(&app, "01-sidebar-and-margin");
+    app.show_left_sidebar = false;
+    // As the caret outside every function brings it: the file's own note.
+    let _ = app.update(Message::Explain(crate::ExplainMsg::Show(explain_file(
+        &root,
+        "src/lib.rs",
+    ))));
+    shoot(&app, "02-the-files-note-in-the-margin");
+    app.show_right_panel = false;
+    shoot(&app, "03-alone");
+    app.show_view_menu = true;
+    shoot(&app, "04-view-menu");
+    // The caret in a function nothing is written of: its blocks are an AI
+    // call, marked so; every aid on.
+    let node = a_function_under_the_caret(&mut app);
+    app.show_inline_blame = true;
+    app.show_indent_guides = true;
+    app.peek_on_rest = true;
+    app.show_minimap = true;
+    shoot(&app, "05-view-menu-in-a-function");
+    // Its blocks written, and shown: the margin on its notes, the row ticked.
+    app.proj.explain.cache.insert(
+        node,
+        crate::explain::Cached {
+            calls: Vec::new(),
+            summary: "Makes the point at zero.".into(),
+            prompt_hash: 1,
+            detail: Some(
+                "**Sets up.** Builds the point at zero.\n\n**Hands back.** Returns it to the caller."
+                    .into(),
+            ),
+            basis: None,
+        },
+    );
+    let _ = app.update(Message::Explain(crate::ExplainMsg::ToggleBlocks));
+    shoot(&app, "06-view-menu-in-blocks");
+    app.show_view_menu = false;
+    shoot(&app, "07-in-blocks");
+}
+
+/// A note asked for is shown in the margin from whichever of its pages the
+/// margin was on. Open on Calls (or History), the margin stayed there: the
+/// note was chosen to be shown on Notes, and asking seemed to do nothing.
+#[test]
+fn a_note_asked_for_is_shown_from_any_page_of_the_margin() {
+    let mut app = reader_app();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    app.explain_cache_mut().insert(
+        explain_file(&root, "src/lib.rs"),
+        crate::explain::Cached {
+            calls: Vec::new(),
             summary: "Reads every line. More.".into(),
             prompt_hash: 1,
             detail: None,
             basis: None,
         },
     );
-    app.show_file_banner = true;
     app.show_right_panel = true;
     app.margin_tab = crate::MarginTab::Calls;
-    // The banner says the note's first sentence.
-    let sent = click(sim_of(&app), "Reads every line");
-    assert!(
-        sent.iter()
-            .any(|m| matches!(m, Message::Explain(crate::ExplainMsg::Show(..)))),
-        "{sent:?}"
-    );
-    for message in sent {
-        let _ = app.update(message);
-    }
+    let _ = app.update(Message::Explain(crate::ExplainMsg::Show(explain_file(
+        &root,
+        "src/lib.rs",
+    ))));
     assert_eq!(app.margin_tab, crate::MarginTab::Notes);
     assert_eq!(
         app.proj.explain.view,
         Some(explain_file(&root, "src/lib.rs"))
-    );
-    // The margin says it now, and the banner no longer says it twice.
-    let mut sim = sim_of(&app);
-    assert!(
-        text_at(&mut sim, |t| t == "Reads every line", 0).is_none(),
-        "the banner stayed"
     );
 }
 
@@ -10597,6 +11651,7 @@ fn an_unchecked_summary_is_marked_in_the_outline_and_the_call_flow() {
         ordinal: 0,
     };
     let unchecked = crate::explain::Cached {
+        calls: Vec::new(),
         summary: "Kept from before. More.".into(),
         prompt_hash: 1,
         detail: None,
@@ -10612,7 +11667,6 @@ fn an_unchecked_summary_is_marked_in_the_outline_and_the_call_flow() {
     app.explain_cache_mut().insert(node("line_1"), unchecked);
     let marked = format!("{} Kept from before", crate::app::UNCHECKED_MARK);
 
-    app.show_inline_summaries = true;
     let symbol = |name: &str, line: usize| clew_protocol::Symbol {
         name: name.into(),
         kind: "function".into(),
@@ -10649,6 +11703,16 @@ fn an_unchecked_summary_is_marked_in_the_outline_and_the_call_flow() {
     let rows = super::call_flow_rows(&app, &node("line_1"));
     let mut sim = sim_elem(iced::widget::Column::with_children(rows).into());
     assert!(shows(&mut sim, &marked), "CALLS");
+    // What is said of a row begins under its name: under the whole line,
+    // it began under the arrow, a step left of the name it was about.
+    let name = text_at(&mut sim, |t| t == "line_0", 0).expect("the callee");
+    let said = text_at(&mut sim, |t| t.contains("Kept from before"), 0).expect("its summary");
+    assert!(
+        (name.x - said.x).abs() < 0.5 && said.y > name.y,
+        "the name begins at {}, what is said of it at {}",
+        name.x,
+        said.x
+    );
 }
 
 /// A feature is called the same wherever it is named: a sidebar view and
@@ -10669,7 +11733,7 @@ fn a_feature_is_called_the_same_wherever_it_is_named() {
         T::Files,
         T::Search,
         T::Semantic,
-        T::Marks,
+        T::Progress,
         T::Trail,
         T::Calls,
         T::Flow,
@@ -10744,7 +11808,7 @@ fn an_icon_stands_for_one_thing() {
         T::Files,
         T::Search,
         T::Semantic,
-        T::Marks,
+        T::Progress,
         T::Trail,
         T::Calls,
         T::Flow,
@@ -10791,6 +11855,8 @@ fn the_maps_header_says_its_views_in_words() {
     let header = |app: &App| {
         super::graph::graph_modal_frame(
             "Call Graph",
+            None,
+            None,
             true,
             false,
             app.graph_3d,
@@ -10798,7 +11864,7 @@ fn the_maps_header_says_its_views_in_words() {
             false,
             None,
             None,
-            None,
+            super::PickShown::Row(None),
             WINDOW,
             iced::widget::space().into(),
         )
@@ -10825,9 +11891,9 @@ fn the_maps_header_says_its_views_in_words() {
 }
 
 /// The margin's History lists the file's commits (subject, then who and
-/// when), each one opening Time Travel at it; and it says so while they
-/// come, and when there are none — not links that do what the sheet's
-/// header buttons already do.
+/// when), each one opening Time Travel at it; while they come it shows
+/// the mark of work under way and no words, and when there are none it
+/// says so — not links that do what the sheet's header buttons already do.
 #[test]
 fn the_margin_history_lists_the_files_commits() {
     let mut app = reader_app();
@@ -10835,15 +11901,21 @@ fn the_margin_history_lists_the_files_commits() {
     app.show_right_panel = true;
     app.margin_tab = crate::MarginTab::History;
     let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "Reading the file's history"));
-    assert!(shows(&mut sim, "Why is this here?"));
-    assert!(!shows(&mut sim, "Changes since the last commit"));
+    assert!(!shows(&mut sim, "Reading the file's history"));
+    assert!(
+        !shows(&mut sim, "No Commits for This File"),
+        "a history still being read is not an empty one"
+    );
+    // Nothing over a list that is not there: the tab's own actions stood
+    // here, and went down it under the pointer as the commits came.
+    assert!(!shows(&mut sim, "Travel Function"));
+    assert!(!shows(&mut sim, "Changes Since the Last Commit"));
     assert!(!shows(&mut sim, "This file through time"));
     drop(sim);
 
     app.proj.margin_history = Some((abs.clone(), Some(Ok(vec![]))));
     let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "No commit has touched this file yet."));
+    assert!(shows(&mut sim, "No Commits for This File"));
     drop(sim);
 
     let commit = |sha: &str, subject: &str| crate::git::HistCommit {
@@ -10868,6 +11940,16 @@ fn the_margin_history_lists_the_files_commits() {
     );
     // Headed as the Calls tab's lists are, in the margin's one style.
     assert!(shows(&mut sim, "COMMITS TO THIS FILE"));
+    // What the tab offers of its own is over its commits, in two short
+    // names. "Why Is This Here?" is the code's own menu's, not the tab's.
+    let action = |sim: &mut Sim<'_>, name: &'static str| {
+        text_at(sim, move |t| t == name, 0).unwrap_or_else(|| panic!("{name}"))
+    };
+    let heading = action(&mut sim, "COMMITS TO THIS FILE");
+    for name in ["Travel Function", "History"] {
+        assert!(action(&mut sim, name).y < heading.y, "{name}");
+    }
+    assert!(!shows(&mut sim, "Why Is This Here?"));
     drop(sim);
     let sent = click(sim_of(&app), "First reader");
     assert!(
@@ -10906,13 +11988,13 @@ fn the_margin_history_lists_the_files_commits() {
     ));
     let mut sim = sim_of(&app);
     assert!(!shows(&mut sim, "Elsewhere"));
-    assert!(shows(&mut sim, "Reading the file's history"));
+    assert!(!shows(&mut sim, "No Commits for This File"));
 }
 
 /// A function no commit has yet — every line of it added since HEAD — has
-/// no history of its own: the margin says so over the file's commits, which
-/// are not its, and offers no "This function through time", which only
-/// answered that git had none.
+/// no history of its own: the margin's "Travel Function" stays in its
+/// place, faded, and is not pressed — it only answered that git had none
+/// — with no sentence over the file's commits and no hint over the row.
 #[test]
 fn the_margin_history_says_a_new_function_is_not_committed() {
     let mut app = reader_app();
@@ -10934,7 +12016,16 @@ fn the_margin_history_says_a_new_function_is_not_committed() {
         name: "helper".into(),
         ordinal: 0,
     });
-    app.proj.margin_history = Some((abs.clone(), Some(Ok(vec![]))));
+    app.proj.margin_history = Some((
+        abs.clone(),
+        Some(Ok(vec![crate::git::HistCommit {
+            sha: "aaaaaaa1111".into(),
+            author: "Ada".into(),
+            time: 0,
+            subject: "First reader".into(),
+            path: "src/lib.rs".into(),
+        }])),
+    ));
     let git = |kind: clew_protocol::ChangeKind| {
         let mut status = vec![None; 400];
         for line in status.iter_mut().take(5).skip(2) {
@@ -10949,31 +12040,48 @@ fn the_margin_history_says_a_new_function_is_not_committed() {
 
     // Committed and since changed: its history is there to read.
     app.proj.panes[0].as_mut().unwrap().git = git(clew_protocol::ChangeKind::Modified);
-    let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "This function through time"));
-    assert!(!shows(&mut sim, "is not in any commit yet"));
-    drop(sim);
-
-    // All of it new.
-    app.proj.panes[0].as_mut().unwrap().git = git(clew_protocol::ChangeKind::Added);
-    let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "“helper” is not in any commit yet."));
-    drop(sim);
-    // Its own history is not offered — but its link keeps its place,
-    // inert, so the paid one never comes under a click aimed at it.
-    assert!(click(sim_of(&app), "This function through time").is_empty());
-    assert!(shows(&mut sim_of(&app), "Why is this here?"));
-    // On a blank line there is nothing to ask why of: nothing to pay for.
-    {
-        let v = app.proj.panes[0].as_mut().unwrap();
-        Arc::make_mut(&mut v.lines)[3] = crate::highlight::plain_lines("    \n")[0].clone();
-    }
-    assert!(click(sim_of(&app), "Why is this here?").is_empty());
-    app.proj.panes[0].as_mut().unwrap().caret = Some((4, 0));
     assert!(matches!(
-        click(sim_of(&app), "Why is this here?").as_slice(),
-        [Message::TimeTravel(crate::TimeTravelMsg::WhyIsThisHere)]
+        click(sim_of(&app), "Travel Function").as_slice(),
+        [Message::TimeTravel(crate::TimeTravelMsg::Start {
+            symbol: true
+        })]
     ));
+
+    // All of it new: its own history is not offered — its row keeps its
+    // place, faded — and no sentence over the file's commits says so again.
+    app.proj.panes[0].as_mut().unwrap().git = git(clew_protocol::ChangeKind::Added);
+    assert!(click(sim_of(&app), "Travel Function").is_empty());
+    let mut sim = sim_of(&app);
+    assert!(!shows(&mut sim, "is not in any commit"));
+    drop(sim);
+    // Nor with the caret in no function.
+    app.proj.panes[0].as_mut().unwrap().git = git(clew_protocol::ChangeKind::Modified);
+    app.proj.panes[0].as_mut().unwrap().caret = Some((40, 0));
+    assert!(click(sim_of(&app), "Travel Function").is_empty());
+    // The file's whole history is always there to open.
+    assert!(matches!(
+        click(sim_of(&app), "History").as_slice(),
+        [Message::History(crate::HistoryMsg::Show { path: Some(_) })]
+    ));
+
+    // No repository: said as the History view says it, alone — git's own
+    // "fatal: …" stood here, over links that could only fail.
+    app.proj.margin_history = Some((
+        abs.clone(),
+        Some(Err(
+            "fatal: not a git repository (or any of the parent directories): .git".into(),
+        )),
+    ));
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "Not a Git Repository"));
+    assert!(!shows(&mut sim, "fatal"));
+    assert!(!shows(&mut sim, "Travel Function"));
+    drop(sim);
+    // A file no commit holds: that alone.
+    app.proj.margin_history = Some((abs, Some(Ok(vec![]))));
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "No Commits for This File"));
+    assert!(!shows(&mut sim, "Travel Function"));
 }
 
 /// A call row in a narrow margin puts its place under the name instead of
@@ -10997,7 +12105,10 @@ fn a_call_row_wraps_its_place_in_a_narrow_margin() {
             clew_protocol::CallGraph {
                 nodes: vec![
                     call("work", vec![1], vec![]),
-                    call("read_lines_lazily", vec![], vec![0]),
+                    clew_protocol::CallGraphNode {
+                        file: "src/reader.rs".into(),
+                        ..call("read_lines_lazily", vec![], vec![0])
+                    },
                 ],
             },
             |rel| root.join(rel),
@@ -11018,7 +12129,7 @@ fn a_call_row_wraps_its_place_in_a_narrow_margin() {
         .into(),
     );
     let name = text_at(&mut sim, |t| t == "read_lines_lazily", 0).expect("the caller");
-    let place = text_at(&mut sim, |t| t == "src/lib.rs", 0).expect("its place");
+    let place = text_at(&mut sim, |t| t == "src/reader.rs", 0).expect("its place");
     assert!(
         place.x + place.width <= NARROW + 0.5,
         "inside the margin: {place:?}"
@@ -11135,6 +12246,7 @@ fn a_long_entry_puts_its_chain_under_it() {
             rel: "src/lib.rs".into(),
             abs: lib.clone(),
             line,
+            end_line: 0,
             is_test: false,
             entry,
         }
@@ -11220,6 +12332,7 @@ fn an_entrys_tag_stays_on_one_line_in_chinese() {
             rel: "src/lib.rs".into(),
             abs: lib.clone(),
             line,
+            end_line: 0,
             is_test: name == long_entry,
             entry,
         }
@@ -11318,6 +12431,7 @@ fn the_call_flow_shows_how_an_entry_point_reaches_the_function() {
                 rel: "src/lib.rs".into(),
                 abs: lib.clone(),
                 line,
+                end_line: 0,
                 is_test,
                 entry,
             }
@@ -11440,7 +12554,8 @@ fn the_call_flow_shows_how_an_entry_point_reaches_the_function() {
 }
 
 /// The graph overlays' MOST CHANGED section lists the hottest files with
-/// their counts (a loading note before the history arrives, nothing for a
+/// their counts (its heading over the mark of work under way before the
+/// history arrives, nothing for a
 /// project without one), and the calls overlay files entry points under
 /// their own heading, out of the "uncalled" list.
 #[test]
@@ -11449,8 +12564,10 @@ fn the_overlays_list_the_most_changed_files_and_the_entry_points() {
     let root = app.proj.project.as_ref().unwrap().root.clone();
     assert!(super::churn_rows(&app).is_empty(), "no history: no section");
     app.proj.churn_loading = true;
+    assert_eq!(super::churn_rows(&app).len(), 2, "its heading and the mark");
     let mut sim = sim_elem(iced::widget::Column::with_children(super::churn_rows(&app)).into());
-    assert!(shows(&mut sim, "Reading the change history"));
+    assert!(shows(&mut sim, "MOST CHANGED"));
+    assert!(!shows(&mut sim, "Reading the change history"));
     drop(sim);
     app.proj.churn_loading = false;
     app.proj.churn = Some(std::sync::Arc::new(crate::Churn::from_files(
@@ -11507,6 +12624,7 @@ fn the_overlays_list_the_most_changed_files_and_the_entry_points() {
                 rel: "src/lib.rs".into(),
                 abs: lib.clone(),
                 line,
+                end_line: 0,
                 is_test,
                 entry,
             }
@@ -11655,24 +12773,22 @@ fn a_project_graphs_words_are_translated() {
     });
 }
 
-/// The Maps overlay's list: the map's counts and its line on how to read
-/// it, its nodes by kind with their detail and their arrows, each opening
-/// where it is defined; nothing yet says so, a failed read says why; the
-/// picker names each map with its size; a node defined nowhere opens
-/// nothing from the graph.
+/// The Maps overlay's list: the map's counts, and no line on how to read
+/// it; its nodes by kind, a row each, with how each is linked at its
+/// row's end and nothing under it; nothing yet says so, a failed read
+/// says why; the picker names each map; a node defined nowhere is picked
+/// from the graph, and opens nothing.
 #[test]
 fn the_maps_overlay_lists_a_maps_nodes_by_kind() {
     let mut app = reader_app();
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let mut sim = sim_elem(super::project_maps_body(&app));
-    assert!(shows(&mut sim, "No graphs for this project."));
+    assert!(shows(&mut sim, "No Graphs for This Project"));
     drop(sim);
     app.proj.maps_error = Some("the host refused".into());
     let mut sim = sim_elem(super::project_maps_body(&app));
-    assert!(shows(
-        &mut sim,
-        "Couldn't read the project's graphs: the host refused"
-    ));
+    assert!(shows(&mut sim, "Couldn't Read the Project's Graphs"));
+    assert!(shows(&mut sim, "the host refused"));
     drop(sim);
     app.proj.maps_error = None;
     let node =
@@ -11687,7 +12803,7 @@ fn the_maps_overlay_lists_a_maps_nodes_by_kind() {
     app.proj.maps = Arc::new(vec![
         clew_protocol::ProjectMap {
             id: "sql.schema".into(),
-            title: "Database schema".into(),
+            title: "Database Schema".into(),
             description: "an arrow is a foreign key".into(),
             nodes: vec![
                 node(
@@ -11714,20 +12830,44 @@ fn the_maps_overlay_lists_a_maps_nodes_by_kind() {
             edges: Vec::new(),
         },
     ]);
+    // How many nodes and arrows, the chips beside the title say: which
+    // graph it is, the picker beside them does.
+    let maps = crate::Overlay::ProjectMaps;
+    assert_eq!(
+        super::listed(&app, maps),
+        Some(vec!["2 nodes".to_string(), "1 arrow".to_string()])
+    );
     let mut sim = sim_elem(super::project_maps_body(&app));
-    assert!(shows(&mut sim, "Database schema, 2 nodes, 1 arrow"));
-    // Said as a sentence, its first letter a capital (L15): the
-    // extractors write it lower case.
-    assert!(shows(&mut sim, "An arrow is a foreign key"));
+    assert!(!shows(&mut sim, "Database schema, 2 nodes, 1 arrow"));
+    // Its line on how to read it is not over the list, in either case.
+    assert!(
+        text_at(
+            &mut sim,
+            |t| t.to_lowercase().contains("an arrow is a foreign key"),
+            0
+        )
+        .is_none(),
+        "a sentence over the list"
+    );
     assert!(shows(&mut sim, "TABLE"));
     assert!(shows(&mut sim, "db/schema.sql:7"));
-    assert!(shows(&mut sim, "user_id int → users"));
-    // What the arrow says, then where it goes (L4).
+    // A row a node: its detail was a block of lines under it, a page of
+    // them for a graph of any size. It is in the node's panel on the map.
+    assert!(
+        text_at(&mut sim, |t| t.contains("id int"), 0).is_none(),
+        "a node's detail under its row"
+    );
+    // At its row's end what the arrow says, then where it goes (L4); and
+    // of the table it leads to, how many lead to it.
     assert!(shows(&mut sim, "user_id → users"));
+    assert!(shows(&mut sim, "linked from 1"));
     drop(sim);
     app.proj.maps_selected = Some("routes".into());
+    assert_eq!(
+        super::listed(&app, maps),
+        Some(vec!["1 node".to_string(), "0 arrows".to_string()])
+    );
     let mut sim = sim_elem(super::project_maps_body(&app));
-    assert!(shows(&mut sim, "Routes, 1 node, 0 arrows"));
     assert!(shows(&mut sim, "GET /users"));
     drop(sim);
     assert!(super::map_picker(&app).is_some());
@@ -11758,7 +12898,7 @@ fn the_maps_overlay_lists_a_maps_nodes_by_kind() {
     // and a route and its handler are not two routes (L4).
     assert_eq!(
         super::MapChoice::of(&app.proj.maps[0]).to_string(),
-        "Database schema"
+        "Database Schema"
     );
     let mut routes = app.proj.maps[1].clone();
     routes
@@ -11789,6 +12929,12 @@ fn the_maps_overlay_lists_a_maps_nodes_by_kind() {
     let canvas =
         super::GraphCanvas::new(&layout, 1, crate::Overlay::ProjectMaps, true, true, false);
     assert!(canvas.open_message(0).is_none());
+    // It is picked all the same: what it is linked with is what there is
+    // to read of it.
+    assert!(matches!(
+        canvas.pick_message(0),
+        Some(Message::Graph(GraphMsg::Picked(Some(pick)))) if pick.open.is_none()
+    ));
 }
 
 /// The type map's list: the counts, the most referenced types, the base
@@ -11801,7 +12947,7 @@ fn the_type_map_lists_the_most_referenced_and_base_types() {
     // An index built, and no types in it.
     app.proj.docs.generation = 1;
     let mut sim = sim_elem(super::project_types_body(&app));
-    assert!(shows(&mut sim, "No types found in this project."));
+    assert!(shows(&mut sim, "No Types Found"));
     drop(sim);
     let item = |name: &str, kind: &str, line: usize, signature: &str, refs: &[&str]| {
         clew_protocol::DocItem {
@@ -11841,15 +12987,27 @@ fn the_type_map_lists_the_most_referenced_and_base_types() {
     app.proj.type_graph = std::sync::Arc::new(crate::typegraph::TypeGraph::build(
         &root, &files, &structure,
     ));
+    // How many of each: the chips beside the title, not a line of the
+    // list.
+    let types = crate::Overlay::ProjectTypes;
+    assert_eq!(
+        super::listed(&app, types).expect("types listed"),
+        ["4 types", "4 relations", "1 inheritance link"]
+    );
     let mut sim = sim_elem(super::project_types_body(&app));
-    assert!(shows(&mut sim, "4 types, 4 relations, 1 inheritance link"));
-    assert!(shows(&mut sim, "MOST REFERENCED (USED BY THE MOST TYPES)"));
+    assert!(!shows(&mut sim, "4 types, 4 relations, 1 inheritance link"));
+    // Each ranking headed in plain words, as the Import Graph's are: a
+    // heading said its ranking twice, once in brackets.
+    assert!(shows(&mut sim, "MOST USED"));
     assert!(shows(&mut sim, "Customer"));
-    assert!(shows(&mut sim, "2 ←"), "Customer is named twice");
-    assert!(shows(&mut sim, "BASE TYPES (MOST SUBTYPES)"));
+    // In words, as its panel heads them: "2 ←" and "→ 2" were arrows to
+    // a number.
+    assert!(shows(&mut sim, "used by 2"), "Customer is named twice");
+    assert!(shows(&mut sim, "BASE TYPES"));
     assert!(shows(&mut sim, "1 subtype"));
-    assert!(shows(&mut sim, "MOST DEPENDENCIES (USES THE MOST TYPES)"));
-    assert!(shows(&mut sim, "→ 2"), "Order names two");
+    assert!(shows(&mut sim, "USES THE MOST"));
+    assert!(!shows(&mut sim, "("), "no heading in brackets");
+    assert!(shows(&mut sim, "uses 2"), "Order names two");
     drop(sim);
     // None inherits: the count says none — in French too, where nought takes
     // the singular.
@@ -11861,12 +13019,10 @@ fn the_type_map_lists_the_most_referenced_and_base_types() {
             &Default::default(),
         )),
     );
-    let mut sim = sim_elem(super::project_types_body(&app));
-    assert!(shows(&mut sim, ", 0 inheritance links"));
-    drop(sim);
+    let links = |app: &App| super::listed(app, types).expect("types listed").pop();
+    assert_eq!(links(&app).as_deref(), Some("0 inheritance links"));
     crate::i18n::with_lang(crate::i18n::Lang::Fr, || {
-        let mut sim = sim_elem(super::project_types_body(&app));
-        assert!(shows(&mut sim, ", 0 lien d’héritage"));
+        assert_eq!(links(&app).as_deref(), Some("0 lien d’héritage"));
     });
     app.proj.type_graph = structured;
     // A node of the type map opens its definition at its line.
@@ -11962,7 +13118,7 @@ fn a_plain_runs_panel_is_its_output_and_how_it_ended() {
         assert!(shows(&mut sim, "Debug"));
         assert!(shows(&mut sim, "terminated"));
         assert!(
-            pressing(|| super::debug_panel(&app), "Debug again")
+            pressing(|| super::debug_panel(&app), "Debug Again")
                 .iter()
                 .any(|m| matches!(m, Message::Debug(DebugMsg::Again)))
         );
@@ -11981,7 +13137,7 @@ fn a_plain_runs_panel_is_its_output_and_how_it_ended() {
     {
         let mut sim = sim_elem(super::debug_panel(&app));
         assert!(!shows(&mut sim, "CALL STACK"));
-        assert!(shows(&mut sim, "Walk this run"));
+        assert!(shows(&mut sim, "Walk This Run"));
     }
     // One that stopped and still shows where keeps its columns.
     let mut stopped = session(crate::DebugStatus::Terminated, None);
@@ -12092,12 +13248,12 @@ fn a_call_stack_frames_line_number_fits_its_column() {
 }
 
 /// A tour is named as the action that made it, in the language spoken
-/// now: "Review changes" makes a change review of the branch, or of the
-/// last commit; "Where to start reading" makes one named so; a run's plain
+/// now: a change review of the branch, or of the last commit, as "Review
+/// changes"; a reading guide as "Where to Start Reading"; a run's plain
 /// tour, made in English, is said in French once French is spoken. They
-/// said "Review branch changes" over "Change review (last commit)" (and
-/// "Change review" under the button "Review changes"),
-/// "Reading guide", and "Run: main.py" among French words.
+/// said "Review branch changes" over "Change review (last commit)",
+/// "Reading guide", and "Run: main.py" among French words. An overview's
+/// tour is not named by its key ("@overview/main").
 #[test]
 fn walkthroughs_are_named_as_their_actions_in_the_language_spoken_now() {
     use crate::i18n::{Lang, with_lang};
@@ -12105,17 +13261,19 @@ fn walkthroughs_are_named_as_their_actions_in_the_language_spoken_now() {
     let mut app = reader_app();
     app.sidebar = crate::SidebarTab::Walk;
     app.show_left_sidebar = true;
-    let mut sim = sim_elem(super::walk_tab(&app));
-    assert!(shows(&mut sim, "Review changes"));
-    assert!(!shows(&mut sim, "Review branch changes"));
-    assert_eq!(super::scope_label(GUIDE_SCOPE), "Where to start reading");
+    assert_eq!(
+        super::scope_label(crate::app::DIFF_SCOPE_PENDING),
+        "Review Changes"
+    );
+    assert_eq!(super::scope_label(GUIDE_SCOPE), "Where to Start Reading");
+    assert_eq!(super::scope_label("@overview/main"), "Overview");
     assert_eq!(
         super::scope_label("@diff last commit"),
-        "Review changes (last commit)"
+        "Review Changes (Last Commit)"
     );
     assert_eq!(
         super::scope_label("@diff vs main"),
-        "Review changes (vs main)"
+        "Review Changes (vs main)"
     );
     let run = Walkthrough {
         about: None,
@@ -12124,8 +13282,9 @@ fn walkthroughs_are_named_as_their_actions_in_the_language_spoken_now() {
         title: crate::walkthrough::plain_run_title("main.py"),
         scope: "@trace main.py".into(),
         steps: Vec::new(),
+        walked: None,
     };
-    assert_eq!(super::walk_title(&run), "Debug run of main.py");
+    assert_eq!(super::walk_title(&run), "Debug Run of main.py");
     with_lang(Lang::Fr, || {
         assert_eq!(super::walk_title(&run), "Exécution de débogage de main.py");
         assert_eq!(
@@ -12216,6 +13375,7 @@ fn a_run_tour_says_why_it_has_fewer_steps_than_stops() {
         title: crate::walkthrough::plain_run_title("main.py"),
         scope: "@trace main.py".into(),
         steps: vec![step(1), step(4)],
+        walked: None,
     };
     let said = "2 steps from 4 stops. A function stepped through counts as one step, and stops outside the project are left out.";
     assert_eq!(super::folded_stops(&run).as_deref(), Some(said));
@@ -12279,6 +13439,7 @@ fn a_short_windows_tour_keeps_room_for_its_steps() {
             step(7, "gamma"),
             step(10, "delta"),
         ],
+        walked: None,
     };
     let mut app = reader_app();
     app.sidebar = crate::SidebarTab::Walk;
@@ -12291,14 +13452,17 @@ fn a_short_windows_tour_keeps_room_for_its_steps() {
     crate::i18n::with_lang(crate::i18n::Lang::Fr, || {
         let mut sim = sim_sized(&app, size);
         let nav = text_at(&mut sim, |t| t == "teashop/delta.py", 0).expect("the narration's head");
-        for name in ["alpha", "beta"] {
-            let row = text_at(&mut sim, |t| t.ends_with(name), 0)
-                .unwrap_or_else(|| panic!("no step {name}"));
-            assert!(
-                row.y + row.height <= nav.y,
-                "step {name} under the narration: {row:?} {nav:?}"
-            );
-        }
+        // Its steps are drawn on their rail, under why they are fewer
+        // than the run's stops: the first two, at least, over the
+        // narration.
+        let why = super::folded_stops(&run).expect("fewer steps than stops");
+        let why = text_at(&mut sim, |t| t == why, 0).expect("why, over the steps");
+        let rail = super::walkgraph::laid(&run, app.sidebar_width - 8.0);
+        let two = rail.rows[1].top + rail.rows[1].height;
+        assert!(
+            why.y + why.height + 4.0 + two <= nav.y,
+            "the second step under the narration: {why:?} {two} {nav:?}"
+        );
     });
     // Laid out for the room it has, it is still offered to a voice: the
     // window gathered without a layout built none of it.
@@ -12306,14 +13470,14 @@ fn a_short_windows_tour_keeps_room_for_its_steps() {
         .into_iter()
         .map(|t| t.title)
         .collect();
-    for word in ["Previous step", "Close"] {
+    for word in ["Previous Step", "Close"] {
         assert!(
             heard.iter().any(|t| t == word),
             "{word} not heard: {heard:?}"
         );
     }
     assert!(
-        heard.iter().any(|t| t.contains("Debug run of main.py")),
+        heard.iter().any(|t| t.contains("Debug Run of main.py")),
         "the tour's row not heard: {heard:?}"
     );
     // Tall windows keep the narration as tall as it was; a height set by
@@ -12338,13 +13502,12 @@ fn the_call_graphs_title_keeps_one_room_beside_it() {
     assert_eq!(super::graph::graph_extra_w(&app, calls), idle, "refining");
     app.proj.project_calls.refine_progress = None;
     app.proj.project_calls.precise = true;
-    assert!(app.precise_label().is_some());
     assert_eq!(super::graph::graph_extra_w(&app, calls), idle, "refined");
 }
 
 /// A tour's row, and its Regenerate and Delete, are heard by the title its
-/// row shows — the Tab ring and the voice said "Debug run (main.py)" and
-/// "Delete: Debug run (main.py)" beside a row that read "Debug run of
+/// row shows — the Tab ring and the voice said "Debug Run (main.py)" and
+/// "Delete: Debug Run (main.py)" beside a row that read "Debug run of
 /// main.py".
 #[test]
 fn a_tours_row_is_heard_by_the_title_it_shows() {
@@ -12359,6 +13522,7 @@ fn a_tours_row_is_heard_by_the_title_it_shows() {
         title: crate::walkthrough::plain_run_title("main.py"),
         scope: "@trace main.py".into(),
         steps: Vec::new(),
+        walked: None,
     });
     let heard: Vec<String> = super::heard::gather(&app)
         .into_iter()
@@ -12366,15 +13530,15 @@ fn a_tours_row_is_heard_by_the_title_it_shows() {
         .map(|t| t.shown)
         .collect();
     assert!(
-        heard.iter().any(|s| s == "Debug run of main.py"),
+        heard.iter().any(|s| s == "Debug Run of main.py"),
         "the row: {heard:?}"
     );
     assert!(
-        heard.iter().any(|s| s == "Delete: Debug run of main.py"),
+        heard.iter().any(|s| s == "Delete: Debug Run of main.py"),
         "its Delete: {heard:?}"
     );
     assert!(
-        !heard.iter().any(|s| s.contains("Debug run (main.py)")),
+        !heard.iter().any(|s| s.contains("Debug Run (main.py)")),
         "another name than the one shown: {heard:?}"
     );
 }
@@ -12383,17 +13547,17 @@ fn a_tours_row_is_heard_by_the_title_it_shows() {
 fn the_last_runs_trace_is_offered_as_a_walkthrough_and_listed_on_the_call_graph() {
     let mut app = reader_app();
     let root = app.proj.project.as_ref().unwrap().root.clone();
-    assert_eq!(super::scope_label("@trace app"), "Debug run (app)");
-    assert_eq!(super::scope_label("@trace"), "Debug run");
+    assert_eq!(super::scope_label("@trace app"), "Debug Run (app)");
+    assert_eq!(super::scope_label("@trace"), "Debug Run");
     // With no stops, Walk this run is there, faded, and can do nothing:
     // its tip says why.
-    assert_eq!(super::trace_count(&app), "No stops traced yet");
+    assert_eq!(super::trace_count(&app), "No stops traced");
     assert!(shows(
         &mut sim_elem(super::trace_control(&app)),
-        "Walk this run"
+        "Walk This Run"
     ));
-    assert!(pressing(|| super::trace_control(&app), "Walk this run").is_empty());
-    // A run that ended without stopping has no stops, not "yet".
+    assert!(pressing(|| super::trace_control(&app), "Walk This Run").is_empty());
+    // A run that ended without stopping says the same.
     app.debug.session = Some(crate::DebugSession {
         client: None,
         status: crate::DebugStatus::Terminated,
@@ -12436,17 +13600,19 @@ fn the_last_runs_trace_is_offered_as_a_walkthrough_and_listed_on_the_call_graph(
     // Said where Walk this run's tip is, not on the header's row.
     let mut sim = sim_elem(super::trace_control(&app));
     assert!(!shows(&mut sim, "3 stops traced"));
-    let _ = sim.click("Walk this run");
+    let _ = sim.click("Walk This Run");
     let sent: Vec<Message> = sent_by(sim).into_iter().collect();
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::Walk(WalkMsg::GenerateTrace))),
         "{sent:?}"
     );
+    // Walked from the run's own panel only: the Walkthroughs view said it
+    // again over its tours ("Walk the last run (3 stops)").
     app.sidebar = crate::SidebarTab::Walk;
     app.show_left_sidebar = true;
     let mut sim = sim_elem(super::walk_tab(&app));
-    assert!(shows(&mut sim, "Walk the last run (3 stops)"));
+    assert!(!shows(&mut sim, "Walk the last run"));
     drop(sim);
 
     let call =
@@ -12493,7 +13659,7 @@ fn the_flow_tab_lists_occurrences_under_their_roles() {
     let mut app = reader_app();
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let mut sim = sim_elem(super::flow_tab(&app));
-    assert!(shows(&mut sim, "No value trace yet"));
+    assert!(shows(&mut sim, "No Value Flow"));
     drop(sim);
     let node = |role: Role, detail: &str, line: usize, text: &str| FlowNode {
         symbol: "total".into(),
@@ -12546,15 +13712,27 @@ fn the_flow_tab_lists_occurrences_under_their_roles() {
     assert!(shows(&mut sim, "total"));
     assert!(shows(&mut sim, "4 places"));
     assert!(shows(&mut sim, "ASSIGNED"));
-    assert!(shows(&mut sim, "= compute()"));
+    assert!(shows(&mut sim, "let total = compute();"));
     assert!(shows(&mut sim, "PASSED TO"));
-    assert!(shows(&mut sim, "→ render"));
+    assert!(shows(&mut sim, "render(total)"));
+    // What is assigned and what it is passed to are in the line of code:
+    // not said again under it.
+    for again in ["= compute()", "→ render"] {
+        assert!(text_at(&mut sim, |t| t == again, 0).is_none(), "{again}");
+    }
     assert!(shows(&mut sim, "src/lib.rs:4"));
     assert!(shows(&mut sim, "(line not read)"));
     drop(sim);
+    // A row's role is its section's heading, not a tag on the row again.
+    let mut sim = sim_elem(super::flow_tab(&app));
+    for tag in ["read", "decl", "set", "param"] {
+        assert!(text_at(&mut sim, |t| t == tag, 0).is_none(), "{tag}");
+    }
+    drop(sim);
+    // The arrow stands beside the line of code, the row's first.
     let sent = click_left_of(
         || sim_elem(super::flow_tab(&app)),
-        "→ render",
+        "render(total)",
         0,
         |m| matches!(m, Message::Flow(_)),
     );
@@ -12582,25 +13760,721 @@ fn the_flow_tab_lists_occurrences_under_their_roles() {
         test: None,
         gutter: None,
     });
-    assert!(shows(&mut sim_of(&app), "Trace Value"));
+    assert!(text_at(&mut sim_of(&app), |t| t == "Value Flow", 0).is_some());
     app.proj.context_menu = None;
+    assert!(text_at(&mut sim_of(&app), |t| t == "Value Flow", 0).is_none());
 
-    // A traced file changed and a line is gone: the row says so, and the
-    // tab offers to trace again.
+    // A traced file changed and a line is gone: the row says so. The tab
+    // offers nothing to press for it — the trace is made again by itself —
+    // where it said "A traced file changed", with "Trace again".
     {
         let tree = app.proj.flow.as_mut().unwrap();
         tree.stale = true;
         tree.node_mut(1).unwrap().changed = true;
     }
-    assert!(shows(&mut sim_elem(super::flow_tab(&app)), "changed"));
     let mut sim = sim_elem(super::flow_tab(&app));
-    let _ = sim.click("Trace again");
+    assert!(shows(&mut sim, "changed"));
+    for word in ["A traced file changed", "Trace again"] {
+        assert!(!shows(&mut sim, word), "{word:?}");
+    }
+}
+
+/// A node of a Value Flow tree, for a view to draw.
+fn flow_node(
+    role: crate::app::flow::Role,
+    detail: &str,
+    abs: &std::path::Path,
+    line: usize,
+    code: &str,
+) -> crate::app::flow::FlowNode {
+    use crate::app::flow::{FlowNode, Role};
+    FlowNode {
+        symbol: "file".into(),
+        role,
+        detail: detail.into(),
+        argument: (role == Role::Passed).then_some(0),
+        callee: (role == Role::Passed).then(|| (detail.to_string(), 4)),
+        abs: abs.to_path_buf(),
+        rel: abs.display().to_string(),
+        line,
+        character: 0,
+        col: 0,
+        text: code.into(),
+        classified: !code.is_empty(),
+        indent: 0,
+        changed: false,
+        depth: 0,
+        parent: None,
+        children: None,
+        expanded: false,
+        loading: false,
+    }
+}
+
+/// A Value Flow row names its place on one line, short: a file of the
+/// project from its root, one outside it from its package on — and, where
+/// the sidebar is narrower still, with its middle let go, inside the row.
+/// A crate of Cargo's registry was named by its whole path, over five
+/// lines of the row and under the sidebar's edge. A row inside a callee,
+/// which no heading stands over, says what its line does with the value in
+/// its section's word; the band is pressed as a whole.
+#[test]
+fn a_value_flow_row_names_its_place_on_one_line() {
+    use crate::app::flow::{FlowTree, Role, outside_place};
+    let home = std::path::Path::new("/Users/reader");
+    for (abs, said) in [
+        (
+            "/Users/reader/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tempfile-3.16.0/src/file/mod.rs",
+            "tempfile-3.16.0/src/file/mod.rs",
+        ),
+        (
+            "/Users/reader/.rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/src/rust/library/std/src/fs.rs",
+            "std/src/fs.rs",
+        ),
+        (
+            "/Users/reader/.cargo/git/checkouts/iced-a1b2c3/0d1e2f3/core/src/lib.rs",
+            "iced-a1b2c3/0d1e2f3/core/src/lib.rs",
+        ),
+        ("/srv/app/node_modules/react/index.js", "react/index.js"),
+        (
+            "/srv/app/node_modules/a/node_modules/b/index.js",
+            "b/index.js",
+        ),
+        (
+            "/opt/py/lib/python3.12/site-packages/requests/api.py",
+            "requests/api.py",
+        ),
+        (
+            "/Users/reader/go/pkg/mod/github.com/pkg/errors@v0.9.1/errors.go",
+            "github.com/pkg/errors@v0.9.1/errors.go",
+        ),
+        ("/Users/reader/notes/scratch.rs", "~/notes/scratch.rs"),
+        ("/etc/hosts", "/etc/hosts"),
+    ] {
+        assert_eq!(outside_place(std::path::Path::new(abs), Some(home)), said);
+    }
+
+    let mut app = reader_app();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    assert_eq!(app.place_of(&root.join("src/lib.rs")), "src/lib.rs");
+    let registry = std::path::Path::new(
+        "/Users/reader/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tempfile-3.16.0/src/file/mod.rs",
+    );
+    let mut tree = FlowTree::new(3, "file".into(), "rust", (root.join("src/lib.rs"), 0));
+    tree.push_root(flow_node(
+        Role::Declared,
+        "",
+        registry,
+        451,
+        "pub struct NamedTempFile<F = File> {",
+    ));
+    let passed = tree.push_root(flow_node(
+        Role::Passed,
+        "persist",
+        &root.join("src/lib.rs"),
+        3,
+        "persist(file)",
+    ));
+    tree.set_children(
+        passed,
+        vec![flow_node(
+            Role::Returned,
+            "",
+            &root.join("src/lib.rs"),
+            9,
+            "file",
+        )],
+    );
+    app.proj.flow = Some(tree);
+    app.sidebar = crate::SidebarTab::Flow;
+    for width in [200.0, 260.0, 420.0] {
+        app.sidebar_width = width;
+        let mut sim = sim_elem(super::flow_tab(&app));
+        let place = text_at(&mut sim, |t| t.ends_with("mod.rs:452"), 0).expect("its place");
+        assert!(place.x + place.width <= width, "{width}: {place:?}");
+        assert!(place.height < 20.0, "on one line at {width}: {place:?}");
+        assert!(
+            !shows(&mut sim, "/Users/reader"),
+            "its whole path at {width}"
+        );
+        // Under its line of code, at the edge that line begins at.
+        let code = text_at(&mut sim, |t| t.starts_with("pub struct"), 0).unwrap();
+        assert_eq!(place.x, code.x, "{width}");
+        assert!(place.y > code.y && place.y - (code.y + code.height) < 4.0);
+    }
+    let mut sim = sim_elem(super::flow_tab(&app));
+    assert!(shows(&mut sim, "tempfile-3.16.0/src/file/mod.rs:452"));
+    // Inside the callee, the row says what its line does with the value.
+    assert!(shows(&mut sim, "RETURNED"));
+    drop(sim);
+    // The band is the row: a press at its left end, in the arrow's column
+    // of a row with no arrow, opens the line.
+    let mut sim = sim_elem(super::flow_tab(&app));
+    let code = text_at(&mut sim, |t| t.starts_with("pub struct"), 0).unwrap();
+    sim.point_at(Point::new(super::sidebar::SIDE_PAD + 6.0, code.center_y()));
+    let _ = sim.simulate(iced_test::simulator::click());
     let sent: Vec<Message> = sent_by(sim).into_iter().collect();
     assert!(
-        sent.iter()
-            .any(|m| matches!(m, Message::Flow(crate::FlowMsg::Retrace))),
+        sent.iter().any(|m| matches!(
+            m,
+            Message::Editor(EditorMsg::OpenAbs {
+                line: Some(452),
+                ..
+            })
+        )),
         "{sent:?}"
     );
+}
+
+/// Renders the Value Flow view in each of its states into the folder named
+/// by `FLOW_SHOT` (light with `PROBE_LIGHT`). Not a test of anything: a way
+/// to look at it. Without `FLOW_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to FLOW_SHOT"]
+fn probe_the_value_flow() {
+    use crate::app::flow::{FlowTree, Role};
+    let Some(shots) = std::env::var_os("FLOW_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: FLOW_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            Size::new(900.0, 760.0),
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let mut app = reader_app();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Flow;
+    app.sidebar_width = 300.0;
+    shoot(&app, "1-empty");
+
+    let lib = root.join("src/lib.rs");
+    let tests = root.join("tests/common/mod.rs");
+    let registry = PathBuf::from(
+        "/Users/reader/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tempfile-3.16.0/src/file/mod.rs",
+    );
+    let std_fs = PathBuf::from(
+        "/Users/reader/.rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/src/rust/library/std/src/fs.rs",
+    );
+    // Asked for, nothing found so far.
+    app.proj.flow = Some(FlowTree::new(
+        1,
+        "NamedTempFile".into(),
+        "rust",
+        (lib.clone(), 0),
+    ));
+    app.proj.flow_pending = Some(1);
+    shoot(&app, "2-pending");
+    app.proj.flow_pending = None;
+
+    let mut tree = FlowTree::new(2, "NamedTempFile".into(), "rust", (lib.clone(), 0));
+    tree.push_root(flow_node(
+        Role::Declared,
+        "",
+        &registry,
+        451,
+        "pub struct NamedTempFile<F = File> {",
+    ));
+    tree.push_root(flow_node(
+        Role::Assigned,
+        "NamedTempFile::new()",
+        &tests,
+        11,
+        "let file = NamedTempFile::new().expect(\"a temp file\");",
+    ));
+    tree.push_root(flow_node(
+        Role::Parameter,
+        "",
+        &lib,
+        40,
+        "pub fn open(file: &NamedTempFile) -> Result<Self> {",
+    ));
+    let passed = tree.push_root(flow_node(
+        Role::Passed,
+        "NanoVectorDB::open_with_storage",
+        &tests,
+        14,
+        "let db = NanoVectorDB::open_with_storage(&file, 8)?;",
+    ));
+    let mut inner = vec![
+        flow_node(Role::Parameter, "", &lib, 61, "storage: &NamedTempFile,"),
+        flow_node(
+            Role::Passed,
+            "std::fs::read",
+            &lib,
+            66,
+            "let bytes = std::fs::read(storage.path())?;",
+        ),
+        flow_node(Role::Returned, "", &lib, 80, "Ok(storage)"),
+    ];
+    inner[1].loading = true;
+    tree.set_children(passed, inner);
+    tree.push_root(flow_node(
+        Role::Passed,
+        "persist",
+        &lib,
+        90,
+        "persist(file)",
+    ));
+    tree.push_root(flow_node(
+        Role::Returned,
+        "",
+        &registry,
+        520,
+        "Ok(NamedTempFile { path, file })",
+    ));
+    tree.push_root(flow_node(
+        Role::Branched,
+        "",
+        &lib,
+        120,
+        "if file.path().exists() {",
+    ));
+    tree.push_root(flow_node(
+        Role::Member,
+        "",
+        &std_fs,
+        300,
+        "file.as_file().metadata()",
+    ));
+    tree.push_root(flow_node(Role::Read, "", &lib, 130, "drop(file);"));
+    let changed = tree.push_root(flow_node(
+        Role::Read,
+        "",
+        &tests,
+        30,
+        "assert!(file.path().starts_with(std::env::temp_dir()), \"in the temp dir\");",
+    ));
+    tree.node_mut(changed).unwrap().changed = true;
+    tree.push_root(flow_node(Role::Read, "", &registry, 700, ""));
+    app.proj.flow = Some(tree);
+    shoot(&app, "3-places");
+    app.sidebar_width = 200.0;
+    shoot(&app, "4-narrow");
+    app.sidebar_width = 420.0;
+    shoot(&app, "5-wide");
+    app.sidebar_width = 300.0;
+    // Searched: by a file, by a word of a line, and nothing found.
+    app.proj.flow_query = "lib.rs".into();
+    shoot(&app, "6-searched");
+    app.proj.flow_query = "storage".into();
+    shoot(&app, "7-searched-inside");
+    app.proj.flow_query = "tempdir".into();
+    shoot(&app, "8-no-matches");
+    app.proj.flow_query.clear();
+    // Cut at its cap: said at the list's end.
+    let mut tree = FlowTree::new(3, "NamedTempFile".into(), "rust", (lib.clone(), 0));
+    tree.push_root(flow_node(
+        Role::Declared,
+        "",
+        &registry,
+        451,
+        "pub struct NamedTempFile<F = File> {",
+    ));
+    tree.push_root(flow_node(Role::Read, "", &lib, 130, "drop(file);"));
+    tree.push_root(flow_node(
+        Role::Read,
+        "",
+        &tests,
+        30,
+        "assert!(file.path().exists());",
+    ));
+    tree.more = 60;
+    app.proj.flow = Some(tree);
+    shoot(&app, "9-capped");
+    // A name with no place found.
+    app.proj.flow = Some(FlowTree::new(
+        4,
+        "NamedTempFile".into(),
+        "rust",
+        (lib.clone(), 0),
+    ));
+    shoot(&app, "10-no-places");
+}
+
+/// Value Flow is headed by a search of its places, where the Reading Trail
+/// has its own, with what clears the view beside it and the name asked
+/// about under them: the name stood at the view's top, a bin at its end,
+/// and nothing to search its places with. What is typed narrows the list
+/// to the places whose line or file holds it; a list cut at its cap says
+/// so at its end, as every list cut short does — a sentence stood over its
+/// first row, "Showing the first 400 of 460 occurrences", on two lines.
+#[test]
+fn value_flow_is_headed_by_a_search_as_the_reading_trail_is() {
+    use crate::app::flow::{FlowTree, Role};
+    use iced_test::selector::Candidate;
+    let mut app = reader_app();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Flow;
+    app.sidebar_width = 300.0;
+    // The search's field, where it stands.
+    fn field(view: Element<'_, Message>) -> Rectangle {
+        sim_elem(view)
+            .find(|c: Candidate<'_>| match c {
+                Candidate::TextInput { bounds, .. } => Some(bounds),
+                _ => None,
+            })
+            .expect("the search")
+    }
+    // What the control beside the search is named.
+    let clear = |app: &App| -> Vec<String> {
+        crate::ui::heard::gather_of(|| super::flow_tab(app))
+            .into_iter()
+            .filter(|t| matches!(t.message, Message::Flow(crate::FlowMsg::Clear)))
+            .map(|t| t.title)
+            .collect()
+    };
+    // The places listed, top to bottom, by the line each opens.
+    let lines = |app: &App| -> Vec<usize> {
+        crate::ui::heard::gather_of(|| super::flow_tab(app))
+            .into_iter()
+            .filter_map(|t| match t.message {
+                Message::Editor(EditorMsg::OpenAbs {
+                    line: Some(line), ..
+                }) => Some(line),
+                _ => None,
+            })
+            .collect()
+    };
+    let search = |app: &mut App, typed: &str| {
+        let _ = app.update(Message::Flow(crate::FlowMsg::Search(typed.into())));
+    };
+
+    // No flow: the search all the same, where the Reading Trail's is, over
+    // the view's empty state — and its bin in its place, nothing to press.
+    let empty = field(super::flow_tab(&app));
+    assert_eq!(
+        empty,
+        field(super::sidebar::trail_tab(&app)),
+        "where the trail's search is"
+    );
+    assert!(shows(&mut sim_elem(super::flow_tab(&app)), "No Value Flow"));
+    assert!(clear(&app).is_empty(), "nothing to clear");
+    // F6 reaches it, as it reaches the trail's.
+    app.code_focused = true;
+    let _ = app.cycle_region(true);
+    assert_eq!(app.region, crate::app::keys::Region::Sidebar);
+
+    let lib = root.join("src/lib.rs");
+    let tests = root.join("tests/common/mod.rs");
+    let mut tree = FlowTree::new(4, "file".into(), "rust", (lib.clone(), 0));
+    tree.push_root(flow_node(
+        Role::Declared,
+        "",
+        &lib,
+        2,
+        "let file = NamedTempFile::new()?;",
+    ));
+    let passed = tree.push_root(flow_node(
+        Role::Passed,
+        "persist",
+        &tests,
+        13,
+        "persist(file)",
+    ));
+    tree.set_children(
+        passed,
+        vec![flow_node(Role::Returned, "", &lib, 40, "Ok(storage)")],
+    );
+    tree.push_root(flow_node(Role::Read, "", &lib, 8, "drop(file);"));
+    tree.push_root(flow_node(Role::Read, "", &tests, 20, ""));
+    app.proj.flow = Some(tree);
+
+    // The field keeps its place and its width; the name and its count of
+    // places under it; the bin named for what it clears.
+    assert_eq!(field(super::flow_tab(&app)), empty, "the field moved");
+    let mut sim = sim_elem(super::flow_tab(&app));
+    let name = text_at(&mut sim, |t| t == "file", 0).expect("the name asked about");
+    assert!(
+        name.y > empty.y + empty.height,
+        "under the search: {name:?}"
+    );
+    assert!(shows(&mut sim, "5 places"));
+    drop(sim);
+    // How many, at the end of the name's line: under the mark of the bin
+    // over it, where the Progress view's count ends. Beside the name, with
+    // nothing after it, it read as the name's last words.
+    fn sized(app: &App) -> Sim<'_> {
+        crate::app::tests::isolated_data_dir();
+        iced_test::Simulator::with_size(
+            Default::default(),
+            Size::new(app.sidebar_width, 700.0),
+            super::flow_tab(app),
+        )
+    }
+    let mut sim = sized(&app);
+    let name = text_at(&mut sim, |t| t == "file", 0).unwrap();
+    let count = text_at(&mut sim, |t| t == "5 places", 0).unwrap();
+    assert_eq!(name.x, super::sidebar::SIDE_TEXT_X);
+    let end = app.sidebar_width - super::sidebar::SIDE_TEXT_X - 4.0;
+    assert!((count.x + count.width - end).abs() < 1.0, "{count:?}");
+    assert!(
+        (count.center_y() - name.center_y()).abs() < 1.5,
+        "on the name's line: {name:?} {count:?}"
+    );
+    drop(sim);
+    // A name that leaves it no room: the name, cut inside the view, and no
+    // count cut short beside it.
+    app.proj.flow.as_mut().unwrap().symbol =
+        "a_name_far_longer_than_the_sidebar_it_is_shown_in_is_wide".into();
+    let mut sim = sized(&app);
+    assert!(!shows(&mut sim, "places"), "no room for its count");
+    let name = text_at(
+        &mut sim,
+        |t| t.starts_with("a_name_far") && t.ends_with('…'),
+        0,
+    )
+    .expect("the name, cut");
+    assert!(name.x + name.width <= app.sidebar_width - super::sidebar::SIDE_TEXT_X + 0.5);
+    drop(sim);
+    app.proj.flow.as_mut().unwrap().symbol = "file".into();
+    assert_eq!(clear(&app), ["Clear Value Flow"]);
+    assert_eq!(lines(&app), [3, 14, 41, 9, 21]);
+
+    // What is typed in the field is the search.
+    let mut sim = sim_elem(super::flow_tab(&app));
+    sim.point_at(empty.center());
+    let _ = sim.simulate(iced_test::simulator::click());
+    let _ = sim.typewrite("d");
+    let sent = sent_by(sim);
+    assert!(
+        sent.iter()
+            .any(|m| matches!(m, Message::Flow(crate::FlowMsg::Search(q)) if q == "d")),
+        "{sent:?}"
+    );
+
+    // Typed: the places whose line or file holds every word, in any case,
+    // each under the row it was reached through — the sections left
+    // without one gone, and the field where it was.
+    search(&mut app, "DROP");
+    assert_eq!(app.proj.flow_query, "DROP");
+    assert_eq!(lines(&app), [9]);
+    let mut sim = sim_elem(super::flow_tab(&app));
+    assert!(shows(&mut sim, "READ"));
+    for gone in ["DECLARED", "PASSED TO"] {
+        assert!(!shows(&mut sim, gone), "{gone}");
+    }
+    drop(sim);
+    let now = field(super::flow_tab(&app));
+    assert_eq!((now.x, now.y, now.height), (empty.x, empty.y, empty.height));
+    search(&mut app, "storage");
+    assert_eq!(lines(&app), [14, 41], "under the call it was reached by");
+    search(&mut app, "common/mod.rs");
+    assert_eq!(lines(&app), [14, 21], "by its file, a line never read too");
+    search(&mut app, "file lib.rs");
+    assert_eq!(lines(&app), [3, 9]);
+
+    // Nothing found: said in the view's middle, under the name.
+    search(&mut app, "nothing-like-this");
+    assert!(lines(&app).is_empty());
+    let mut sim = sim_elem(super::flow_tab(&app));
+    assert!(shows(&mut sim, "No Matches"));
+    assert!(
+        text_at(&mut sim, |t| t == "file", 0).is_some(),
+        "the name stays"
+    );
+    drop(sim);
+
+    // A list cut at its cap says so at its end — of the whole list: after
+    // what a search found it read as that many more found.
+    search(&mut app, "");
+    app.proj.flow.as_mut().unwrap().more = 60;
+    let mut sim = sim_elem(super::flow_tab(&app));
+    let more = text_at(&mut sim, |t| t == "… and 60 more", 0).expect("what the cap left out");
+    let last = text_at(&mut sim, |t| t == "(line not read)", 0).unwrap();
+    assert!(more.y > last.y, "at the list's end: {more:?} {last:?}");
+    // Where the lines of code begin.
+    let code = text_at(&mut sim, |t| t == "drop(file);", 0).unwrap();
+    assert_eq!(more.x, code.x);
+    assert!(!shows(&mut sim, "Showing the first"));
+    drop(sim);
+    search(&mut app, "drop");
+    assert!(!shows(
+        &mut sim_elem(super::flow_tab(&app)),
+        "… and 60 more"
+    ));
+
+    // A name with no place found says so in the view's middle, where
+    // "0 places" stood beside it over nothing — once it has been looked for.
+    app.proj.flow = Some(FlowTree::new(5, "file".into(), "rust", (lib.clone(), 0)));
+    let mut sim = sim_elem(super::flow_tab(&app));
+    assert!(shows(&mut sim, "No Places") && !shows(&mut sim, "0 places"));
+    drop(sim);
+    app.proj.flow_pending = Some(5);
+    let mut sim = sim_elem(super::flow_tab(&app));
+    assert!(!shows(&mut sim, "No Places") && !shows(&mut sim, "No Matches"));
+    drop(sim);
+    app.proj.flow_pending = None;
+
+    // Cleared in one press from beside the search: what was typed of it
+    // goes with it, and the field stays where it was.
+    assert_eq!(app.proj.flow_query, "drop");
+    let _ = app.update(Message::Flow(crate::FlowMsg::Clear));
+    assert!(app.proj.flow.is_none() && app.proj.flow_query.is_empty());
+    assert_eq!(field(super::flow_tab(&app)), empty);
+}
+
+/// Value Flow drawn over itself, on the one tree the app keeps between
+/// repaints, as its list changes under its search: found, narrowed,
+/// nothing found, cleared, shown again. The field is the view's first in
+/// every state, so what is typed in it keeps the keys.
+#[test]
+fn value_flow_is_redrawn_over_itself_as_its_list_changes() {
+    use crate::app::flow::{FlowTree, Role};
+    use iced_test::runtime::user_interface::{Cache, UserInterface};
+    let mut app = reader_app();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    app.sidebar = crate::SidebarTab::Flow;
+    let lib = root.join("src/lib.rs");
+    let places = |token: u64| {
+        let mut tree = FlowTree::new(token, "file".into(), "rust", (lib.clone(), 0));
+        for line in 0..40 {
+            let role = [Role::Declared, Role::Passed, Role::Read][line % 3];
+            let id = tree.push_root(flow_node(
+                role,
+                "persist",
+                &lib,
+                line,
+                &format!("persist(file, {line})"),
+            ));
+            if role == Role::Passed {
+                tree.set_children(
+                    id,
+                    vec![flow_node(
+                        Role::Returned,
+                        "",
+                        &lib,
+                        100 + line,
+                        "Ok(storage)",
+                    )],
+                );
+            }
+        }
+        tree.more = 7;
+        tree
+    };
+    let mut renderer = iced_test::futures::futures::executor::block_on(
+        <iced::Renderer as iced::advanced::renderer::Headless>::new(
+            crate::fonts::UI,
+            iced::Pixels(13.0),
+            None,
+        ),
+    )
+    .expect("a headless renderer");
+    let size = Size::new(300.0, 700.0);
+    let mut cache = Cache::default();
+    let mut redraw = |app: &App, cache: Cache| {
+        UserInterface::build(super::flow_tab(app), size, cache, &mut renderer).into_cache()
+    };
+    let searched = |q: &str| Message::Flow(crate::FlowMsg::Search(q.into()));
+    cache = redraw(&app, cache);
+    app.proj.flow = Some(places(1));
+    cache = redraw(&app, cache);
+    for step in [
+        searched("p"),
+        searched("persist"),
+        searched("storage"),
+        searched("file, 3"),
+        searched("nothing-like-this"),
+        searched("lib.rs:1"),
+        Message::Flow(crate::FlowMsg::Toggle { token: 1, id: 1 }),
+        searched(""),
+        Message::Flow(crate::FlowMsg::Toggle { token: 1, id: 1 }),
+        searched("ok"),
+        Message::Flow(crate::FlowMsg::Clear),
+        searched("x"),
+    ] {
+        let _ = app.update(step);
+        cache = redraw(&app, cache);
+    }
+    app.proj.flow = Some(places(2));
+    cache = redraw(&app, cache);
+    app.proj.flow = Some(FlowTree::new(3, "file".into(), "rust", (lib.clone(), 0)));
+    app.proj.flow_pending = Some(3);
+    cache = redraw(&app, cache);
+    app.proj.flow_pending = None;
+    cache = redraw(&app, cache);
+    let _ = cache;
+}
+
+/// What names something is written as a title — "Value Flow", "Go to
+/// File", "Run and Debug" — wherever it is named: a shortcut's action and
+/// its menu item, a view of the sidebar, a page of Settings, a command of
+/// the command bar, a graph of the project. "Call hierarchy", "Value
+/// flow" and "API docs" stood in the views' menu under "Progress" and
+/// "History", and "Reading trail" where the pointer rested on its button.
+/// What says something — a status line, a failure, why a control is faded —
+/// stays a sentence.
+#[test]
+fn what_names_something_is_written_as_a_title() {
+    use crate::keymap::{Action, MenuSection};
+    let mut names: Vec<String> = Vec::new();
+    for action in Action::ALL {
+        names.push(action.label().into());
+        names.push(action.menu().title.into());
+    }
+    names.extend(MenuSection::ALL.map(|menu| menu.title().to_string()));
+    names.extend(crate::SettingsPage::ALL.map(|page| page.title().to_string()));
+    names.extend(
+        super::sidebar::SIDEBAR_TABS
+            .iter()
+            .map(|(_, tab)| super::sidebar::tab_name(*tab).to_string()),
+    );
+    for list in [
+        crate::miscellaneous::extern_text::MAP_TITLES,
+        crate::miscellaneous::extern_text::APPROVE,
+        crate::miscellaneous::extern_text::PROVIDERS,
+    ] {
+        names.extend(list.iter().map(|name| name.to_string()));
+    }
+    let app = reader_app();
+    names.extend(app.palette_commands().into_iter().map(|c| c.title));
+    assert!(names.len() > 150, "{}", names.len());
+    let wrong: Vec<&String> = names
+        .iter()
+        .filter(|name| !crate::i18n::is_title(name))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // The rule itself.
+    for title in [
+        "Value Flow",
+        "Go to File…",
+        "Run and Debug",
+        "Search Files, Symbols and Commands",
+        "Copy ID",
+        "Folder Containing compile_commands.json",
+        "Debug Run of {program}",
+        "Zoom In",
+    ] {
+        assert!(crate::i18n::is_title(title), "{title}");
+    }
+    for sentence in ["Value flow", "Go To file", "No call hierarchy", "Zoom in"] {
+        assert!(!crate::i18n::is_title(sentence), "{sentence}");
+    }
 }
 
 fn doc_file(rel: &str, items: &[(&str, bool)]) -> clew_protocol::DocFile {
@@ -12715,18 +14589,18 @@ fn the_docs_grouping_follows_the_installed_index() {
     );
 }
 
-/// L8: a bookmark on a blank line says so — its row showed its number
-/// and nothing else.
+/// L8: a note on a blank line says so — its row showed its number and
+/// nothing else.
 #[test]
-fn a_bookmark_on_a_blank_line_says_so() {
+fn a_note_on_a_blank_line_says_so() {
     let mut app = reader_app();
     app.proj.bookmarks = vec![crate::Bookmark {
         rel: "a.rs".into(),
         line: 13,
         preview: "    ".into(),
-        note: None,
+        note: Some("why the gap".into()),
     }];
-    app.sidebar = crate::SidebarTab::Marks;
+    app.sidebar = crate::SidebarTab::Notes;
     app.show_left_sidebar = true;
     let mut sim = sim_of(&app);
     let number = text_at(&mut sim, |t| t == "13", 0).expect("its line");
@@ -12742,7 +14616,7 @@ fn a_bookmark_on_a_blank_line_says_so() {
 fn rows_send_the_identity_of_what_they_show() {
     let mut app = reader_app();
     let root = app.proj.project.as_ref().unwrap().root.clone();
-    // Bookmarks: the ✕ of the second row names that bookmark.
+    // Notes: the ✕ of the second row names that note.
     app.proj.bookmarks = vec![
         crate::Bookmark {
             rel: "a.rs".into(),
@@ -12757,18 +14631,22 @@ fn rows_send_the_identity_of_what_they_show() {
             note: None,
         },
     ];
-    app.sidebar = crate::SidebarTab::Marks;
+    app.sidebar = crate::SidebarTab::Notes;
     app.show_left_sidebar = true;
     let mut sim = sim_of(&app);
-    let row = text_at(&mut sim, |t| t == "fn b()", 0).expect("the bookmark rows are on screen");
-    // The ✕ is the row's last control, at the sidebar's right edge (an SVG
-    // glyph, so it is found by position rather than by text).
-    let close = Point::new(app.sidebar_width - 14.0, row.center_y());
+    let row = text_at(&mut sim, |t| t == "fn b()", 0).expect("the note rows are on screen");
+    // The ✕ is the row's last control, in from the sidebar's right edge as
+    // its rows are (an SVG glyph, so it is found by position rather than
+    // by text).
+    let close = Point::new(
+        app.sidebar_width - super::sidebar::SIDE_PAD - super::chrome::REMOVE_SIDE / 2.0,
+        row.center_y(),
+    );
     sim.point_at(close);
     let _ = sim.simulate(iced_test::simulator::click());
     let sent: Vec<Message> = sent_by(sim).into_iter().collect();
     assert!(
-        matches!(sent.as_slice(), [Message::Reading(ReadingMsg::BookmarkRemoved { rel, line: 7 })] if rel == "b.rs"),
+        matches!(sent.as_slice(), [Message::Reading(ReadingMsg::LineNoteRemove { rel, line: 7 })] if rel == "b.rs"),
         "{sent:?}"
     );
     app.show_left_sidebar = false;
@@ -12782,7 +14660,7 @@ fn rows_send_the_identity_of_what_they_show() {
     };
     app.proj.ask_pins = vec![pin.clone()];
     app.ask_view = crate::AskView::Compact;
-    let sent = click(sim_of(&app), "📎 src/lib.rs:4");
+    let sent = click(sim_of(&app), "src/lib.rs:4");
     assert!(
         matches!(sent.as_slice(), [Message::Ask(AskMsg::PinGoto(k))] if *k == pin.key()),
         "{sent:?}"
@@ -12831,6 +14709,7 @@ fn rows_send_the_identity_of_what_they_show() {
         rel: "src/lib.rs".into(),
         abs: root.join("src/lib.rs"),
         line: 12,
+        end_line: 0,
         is_test: false,
         entry: None,
     }]);
@@ -12872,6 +14751,7 @@ fn tour(scope: &str) -> crate::walkthrough::Walkthrough {
                 stop: None,
             },
         ],
+        walked: None,
     }
 }
 
@@ -12983,7 +14863,7 @@ fn the_remote_welcome_says_whether_the_host_was_reached() {
     app.handshake_failure = None;
     app.server.ready = true;
     assert!(shows(&mut sim_of(&app), "Connected to root@h.example"));
-    assert!(shows(&mut sim_of(&app), "Browse folders"));
+    assert!(shows(&mut sim_of(&app), "Browse Folders"));
 }
 
 /// I9: a remote project's tsconfig/jsconfig path mappings, once fetched from
@@ -13093,32 +14973,86 @@ fn other_viewer(root: &std::path::Path) -> Viewer {
     )
 }
 
-/// A split shows both files, each under a header naming it; unsplit, the
-/// second pane (and every header) is gone.
+/// A split shows both files, each under a tab naming it — its name, its
+/// folder beside that; unsplit, the second pane (and every tab) is gone.
 #[test]
 fn a_split_shows_each_file_under_its_own_header() {
     let mut app = reader_app();
     let root = app.proj.project.as_ref().unwrap().root.clone();
     app.proj.panes[1] = Some(other_viewer(&root));
     app.proj.split = true;
+    let folders = |app: &App| {
+        let mut n = 0;
+        while text_at(&mut sim_of(app), |t| t == "src", n).is_some() {
+            n += 1;
+        }
+        n
+    };
+    // The file's header names the folder once; each tab, once more.
+    let unsplit = {
+        app.proj.split = false;
+        let n = folders(&app);
+        app.proj.split = true;
+        n
+    };
     {
         let mut sim = sim_of(&app);
-        assert!(shows(&mut sim, "src/lib.rs"), "the first pane's header");
-        assert!(shows(&mut sim, "src/other.rs"), "the second pane's header");
+        assert!(shows(&mut sim, "lib.rs"), "the first pane's tab");
+        assert!(shows(&mut sim, "other.rs"), "the second pane's tab");
+        assert_eq!(folders(&app), unsplit + 2, "each tab's folder");
     }
 
     app.proj.split = false;
     let mut sim = sim_of(&app);
     assert!(
-        !shows(&mut sim, "src/other.rs"),
-        "the hidden pane still drew its header"
+        !shows(&mut sim, "other.rs"),
+        "the hidden pane still drew its tab"
     );
 }
 
+/// A tab in a pane too narrow for it gives up its folder, then the end of
+/// its name — never its ×.
+#[test]
+fn a_split_tab_gives_up_its_folder_then_the_end_of_its_name() {
+    let mut app = reader_app();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let long = "src/a_name_far_too_long_for_half_of_a_narrow_window.rs";
+    let source = "pub fn other() {}\n".to_string();
+    app.proj.panes[1] = Some(Viewer::new(
+        root.join(long),
+        long.into(),
+        Some("rust"),
+        Arc::new(source.clone()),
+        crate::highlight::plain_lines(&source),
+    ));
+    app.proj.split = true;
+    let folders = |app: &App| {
+        let mut n = 0;
+        while text_at(&mut sim_of(app), |t| t == "src", n).is_some() {
+            n += 1;
+        }
+        n
+    };
+    let roomy = folders(&app);
+    // Half of a window this narrow: the short name whole and alone, the
+    // long one cut at its end.
+    app.window_width = 330.0;
+    app.show_left_sidebar = false;
+    let half = super::panes::pane_width(&app);
+    assert!((100.0..160.0).contains(&half), "{half}");
+    assert_eq!(folders(&app), roomy - 2, "each tab's folder gives way");
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "lib.rs"), "a name that fits is whole");
+    let cut = text_at(&mut sim, |t| t.starts_with("a_name") && t.ends_with('…'), 0);
+    assert!(cut.is_some(), "the long name, cut at its end");
+    assert_eq!(sent_by_the_one_named(&app, "Close Pane").len(), 2);
+}
+
 /// A notebook renders as cells, through the path a server reply lands on
-/// (`apply_notebook_content`): the shape strip, a code cell's execution
-/// badge, a markdown cell as prose, and outputs folded until asked for —
-/// the header's one click unfolds them.
+/// (`apply_notebook_content`): a code cell's execution badge, a markdown
+/// cell as prose, and outputs folded until asked for — one click on the
+/// glyph beside Script, in the file's header, unfolds them all. No strip
+/// over the cells counts them.
 #[test]
 fn a_notebook_shows_its_cells_and_folds_its_outputs() {
     let mut app = reader_app();
@@ -13158,11 +15092,18 @@ fn a_notebook_shows_its_cells_and_folds_its_outputs() {
     assert!(app.proj.panes[0].as_ref().unwrap().notebook.is_some());
     {
         let mut sim = sim_of(&app);
-        assert!(shows(&mut sim, "2 cells, 1 with output, python"));
+        // Nothing counts its cells over them.
+        assert!(!shows(&mut sim, "2 cells"));
+        assert!(!shows(&mut sim, "with output"));
         assert!(shows(&mut sim, "In [3]"), "the code cell's execution badge");
-        assert!(shows(&mut sim, "▸ output (1)"), "outputs start folded");
-        assert!(shows(&mut sim, "Expand all outputs"));
+        // Folded: its chevron is drawn, its words are the count alone.
+        assert!(shows(&mut sim, "output (1)"), "outputs start folded");
+        // Said by its glyph, its name where the pointer rests.
+        assert!(!shows(&mut sim, "Expand All Outputs"));
     }
+    let unfolded =
+        |app: &App| super::notebook::outputs_unfolded(app.proj.panes[0].as_ref().unwrap());
+    assert_eq!(unfolded(&app), Some((true, false)));
     // The markdown cell is prose (iced's markdown widget, whose text the
     // simulator's selectors do not reach): it was prepared for it.
     let doc = app.proj.panes[0]
@@ -13176,13 +15117,39 @@ fn a_notebook_shows_its_cells_and_folds_its_outputs() {
         "the markdown cell was not prepared"
     );
 
-    let expand = click(sim_of(&app), "Expand all outputs");
+    let expand = click_right_of(
+        || sim_of(&app),
+        "Script",
+        |m| {
+            matches!(
+                m,
+                Message::Editor(crate::EditorMsg::NbExpandAll { expand: true, .. })
+            )
+        },
+    );
+    assert!(!expand.is_empty(), "nothing beside Script unfolds them");
     for msg in expand {
         let _ = app.update(msg);
     }
     let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "▾ output (1)"), "the output unfolded");
-    assert!(shows(&mut sim, "Collapse all outputs"));
+    assert!(shows(&mut sim, "output (1)"), "the output unfolded");
+    assert_eq!(unfolded(&app), Some((true, true)));
+    drop(sim);
+    // Pressed again, it folds them.
+    let fold = click_right_of(
+        || sim_of(&app),
+        "Script",
+        |m| {
+            matches!(
+                m,
+                Message::Editor(crate::EditorMsg::NbExpandAll { expand: false, .. })
+            )
+        },
+    );
+    assert!(!fold.is_empty(), "nothing beside Script folds them again");
+    // Read as a script, there are no outputs to unfold, and no glyph.
+    app.proj.panes[0].as_mut().unwrap().show_source = true;
+    assert_eq!(unfolded(&app), None);
 }
 
 /// Time travel takes over the active pane: the banner names the commit being
@@ -13221,6 +15188,8 @@ fn time_travel_shows_the_commit_being_read() {
         why_pending: std::collections::HashSet::new(),
         story: None,
         story_loading: false,
+        reading: Default::default(),
+        shown: None,
     });
     let mut sim = sim_of(&app);
     assert!(
@@ -13231,10 +15200,6 @@ fn time_travel_shows_the_commit_being_read() {
     assert!(shows(&mut sim, "Teach the parser about raw strings"));
     assert!(!shows(&mut sim, "Exit"), "the Time Travel button ends it");
     assert!(shows(&mut sim, "Scope: whole file"));
-    assert!(
-        !shows(&mut sim, "Loading revision…"),
-        "the live file stays on screen until the revision loads"
-    );
     // Its glyph in the header, pressed again, leaves.
     let at = super::file_tool_rect(&app, 3).expect("the header's Time Travel");
     let mut sim = sim_of(&app);
@@ -13314,6 +15279,7 @@ fn the_glossary_page_lists_terms_by_kind() {
     app.explain_cache_mut().insert(
         crate::explain::Node::File(root.join("src/net.rs")),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "Talks to the server.".into(),
             prompt_hash: 1,
             detail: None,
@@ -13323,6 +15289,7 @@ fn the_glossary_page_lists_terms_by_kind() {
     app.explain_cache_mut().insert(
         crate::explain::Node::Folder(root.join("src/wire")),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "The wire format.".into(),
             prompt_hash: 1,
             detail: None,
@@ -13349,6 +15316,23 @@ fn the_glossary_page_lists_terms_by_kind() {
     ] {
         assert!(on_page(&app, shown), "{shown:?} is not on the page");
     }
+    // The acronyms first — the few terms no declaration lists — then the
+    // types, then the modules.
+    {
+        let mut sim = sim_of(&app);
+        let y = |sim: &mut iced_test::Simulator<'_, Message>, heading: &str| {
+            text_at(sim, |t| t == heading, 0).expect("a heading").y
+        };
+        let (acronyms, types, modules) = (
+            y(&mut sim, "Acronyms"),
+            y(&mut sim, "Types"),
+            y(&mut sim, "Modules"),
+        );
+        assert!(
+            acronyms < types && types < modules,
+            "Acronyms {acronyms}, Types {types}, Modules {modules}"
+        );
+    }
     // A term is a button to its definition.
     let sent = click(sim_of(&app), "Client");
     assert!(
@@ -13358,6 +15342,37 @@ fn the_glossary_page_lists_terms_by_kind() {
         ),
         "{sent:?}"
     );
+    // The whole row is that button, its definition and its place as its
+    // name: only the name pressed, and lit under the pointer, the rest of
+    // the row was prose that did nothing.
+    for part in ["A connection to one server", "src/net.rs:4"] {
+        let sent = click(sim_of(&app), part);
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [Message::Editor(EditorMsg::OpenRel { rel, line: Some(4) })] if rel == "src/net.rs"
+            ),
+            "{part}: {sent:?}"
+        );
+    }
+    // Its band reaches as far past its words at the right as at the left,
+    // from one margin of the page to the other.
+    {
+        let width = 1000.0;
+        let mut sim = iced_test::Simulator::with_size(
+            Default::default(),
+            Size::new(width, 700.0),
+            super::glossary_home(&app),
+        );
+        let name = text_at(&mut sim, |t| t == "Client", 0).expect("the name");
+        let place = text_at(&mut sim, |t| t == "src/net.rs:4", 0).expect("its place");
+        let left = name.x;
+        let right = width - (place.x + place.width);
+        assert!(
+            (left - right).abs() < 0.5 && (left - 28.0).abs() < 0.5,
+            "its words {left} from the left and {right} from the right"
+        );
+    }
     // A folder is shown, with its explanation, not opened as a file.
     let sent = click(sim_of(&app), "src/wire");
     assert!(
@@ -13369,19 +15384,14 @@ fn the_glossary_page_lists_terms_by_kind() {
         "{sent:?}"
     );
     // The filter narrows the list, by name or definition.
-    let _ = app.update(Message::Glossary(GlossaryMsg::FilterChanged(
-        "procedure".into(),
-    )));
+    let _ = app.update(Message::Glossary(GlossaryMsg::Searched("procedure".into())));
     assert!(on_page(&app, "RPC"));
     assert!(!on_page(&app, "Client"), "Client survived the filter");
     assert!(!on_page(&app, "Types"), "an empty section kept its heading");
-    let _ = app.update(Message::Glossary(GlossaryMsg::FilterChanged(
+    let _ = app.update(Message::Glossary(GlossaryMsg::Searched(
         "nothing-like-this".into(),
     )));
-    assert!(on_page(
-        &app,
-        "No term matches \u{201c}nothing-like-this\u{201d}"
-    ));
+    assert!(on_page(&app, "No Term Matches"));
     // Its × leaves the page.
     let sent = click_right_of(
         || sim_of(&app),
@@ -13399,30 +15409,118 @@ fn the_glossary_page_lists_terms_by_kind() {
     }
     assert!(!app.proj.glossary.showing);
 
-    // With no terms the page says so and offers to look again: not to
-    // rebuild what was never built (L17).
+    // With no terms the page says so, and has nothing to press: the
+    // project is read again by itself when its files change.
     app.proj.docs.files.clear();
     app.proj.docs.generation += 1;
     app.explain_cache_mut().clear();
     let _ = app.update(Message::Glossary(GlossaryMsg::Open));
-    assert!(on_page(&app, "No terms found"));
-    assert!(!on_page(&app, "Rebuild"));
-    let sent = click(sim_of(&app), "Scan again");
-    assert!(
-        sent.iter()
-            .any(|m| matches!(m, Message::Docs(DocsMsg::Refresh))),
-        "{sent:?}"
-    );
+    assert!(on_page(&app, "No Terms Found"));
+    for word in ["Rebuild", "Scan again"] {
+        assert!(!on_page(&app, word), "{word:?}");
+    }
 }
 
-/// The glossary caps each section on its own: a project with more types than
-/// the page draws still shows its modules, and the long section says how
-/// many it left out.
+/// The Glossary page drawn over itself, on the one tree the app keeps
+/// between repaints, as what its list sets changes: a search that narrows
+/// it, another, none, a scroll, a search that finds nothing. Each other
+/// test builds the page anew, and so missed it: the list told its rows
+/// apart by a key, which iced's keyed column takes on trust — a heading
+/// was laid out over a row's state where rows had left, and the app fell
+/// over at a letter typed in its search (2026-12-05).
 #[test]
-fn a_long_glossary_section_does_not_hide_the_next() {
+fn the_glossary_page_is_redrawn_over_itself_as_its_list_changes() {
+    use iced_test::runtime::user_interface::{Cache, UserInterface};
     let mut app = reader_app();
     let root = app.proj.project.as_ref().unwrap().root.clone();
-    let many = super::GLOSSARY_ROWS_SHOWN + 5;
+    let mut items: Vec<clew_protocol::DocItem> = (0..300)
+        .map(|i| clew_protocol::DocItem {
+            name: format!("Type{i:03}"),
+            kind: "struct".into(),
+            signature: String::new(),
+            doc: "A type of the server's.".into(),
+            line: i + 1,
+            public: true,
+            children: Vec::new(),
+            refs: Vec::new(),
+        })
+        .collect();
+    items.push(clew_protocol::DocItem {
+        name: "frame".into(),
+        kind: "function".into(),
+        signature: String::new(),
+        doc: "Frames a Remote Procedure Call (RPC) for the wire.".into(),
+        line: 900,
+        public: true,
+        children: Vec::new(),
+        refs: Vec::new(),
+    });
+    app.proj.docs.files = vec![clew_protocol::DocFile {
+        doc: String::new(),
+        rel: "src/types.rs".into(),
+        items,
+    }];
+    app.proj.docs.generation += 1;
+    app.explain_cache_mut().insert(
+        crate::explain::Node::File(root.join("src/net.rs")),
+        crate::explain::Cached {
+            calls: Vec::new(),
+            summary: "Talks to the server.".into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    let _ = app.update(Message::Glossary(GlossaryMsg::Open));
+    let mut renderer = iced_test::futures::futures::executor::block_on(
+        <iced::Renderer as iced::advanced::renderer::Headless>::new(
+            crate::fonts::UI,
+            iced::Pixels(13.0),
+            None,
+        ),
+    )
+    .expect("a headless renderer");
+    let size = Size::new(1000.0, 700.0);
+    let searched = |q: &str| Message::Glossary(GlossaryMsg::Searched(q.into()));
+    let scrolled = |to: f32| Message::Glossary(GlossaryMsg::Scrolled(to));
+    let steps = [
+        searched("t"),
+        searched("ty"),
+        searched("type29"),
+        searched("rpc"),
+        searched("server"),
+        searched("nothing-like-this"),
+        searched("net"),
+        searched(""),
+        scrolled(300.0),
+        scrolled(5_000.0),
+        scrolled(1.0e9),
+        searched("type1"),
+        scrolled(2_000.0),
+        searched(""),
+        scrolled(0.0),
+    ];
+    let mut cache = Cache::default();
+    let mut redraw = |app: &App, cache: Cache| {
+        UserInterface::build(super::glossary_home(app), size, cache, &mut renderer).into_cache()
+    };
+    cache = redraw(&app, cache);
+    for step in steps {
+        let _ = app.update(step);
+        cache = redraw(&app, cache);
+    }
+    let _ = cache;
+}
+
+/// The glossary lists every term, however many, and builds only the rows
+/// in view: a project with five hundred types shows its last, and its
+/// modules after them, where the list is scrolled to them. It drew the
+/// first 200 of a kind and said to narrow the rest down.
+#[test]
+fn a_long_glossary_lists_every_term_and_builds_the_rows_in_view() {
+    let mut app = reader_app();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let many = 500;
     let items: Vec<clew_protocol::DocItem> = (0..many)
         .map(|i| clew_protocol::DocItem {
             name: format!("Type{i:03}"),
@@ -13444,6 +15542,7 @@ fn a_long_glossary_section_does_not_hide_the_next() {
     app.explain_cache_mut().insert(
         crate::explain::Node::File(root.join("src/net.rs")),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "Talks to the server.".into(),
             prompt_hash: 1,
             detail: None,
@@ -13451,19 +15550,73 @@ fn a_long_glossary_section_does_not_hide_the_next() {
         },
     );
     let _ = app.update(Message::Glossary(GlossaryMsg::Open));
-    // Tall enough that the whole list is on screen.
-    let mut sim = iced_test::Simulator::with_size(
-        Default::default(),
-        Size::new(1000.0, 40_000.0),
-        super::glossary_home(&app),
-    );
-    assert!(shows(&mut sim, "5 more. Narrow the filter to see them."));
-    assert!(
-        shows(&mut sim, "Modules"),
-        "the modules after a capped section"
-    );
-    assert!(shows(&mut sim, "Talks to the server"));
-    drop(sim);
+    // The page with its list scrolled to where the app was told it is, as
+    // the app's own list is.
+    fn page(app: &App, tall: f32) -> iced_test::Simulator<'_, Message> {
+        let mut sim = iced_test::Simulator::with_size(
+            Default::default(),
+            Size::new(1000.0, tall),
+            super::glossary_home(app),
+        );
+        if app.proj.glossary.scroll > 0.0 {
+            sim.point_at(iced::Point::new(500.0, tall / 2.0));
+            let _ = sim.simulate([Event::Mouse(iced::mouse::Event::WheelScrolled {
+                delta: iced::mouse::ScrollDelta::Pixels {
+                    x: 0.0,
+                    y: -app.proj.glossary.scroll,
+                },
+            })]);
+        }
+        sim
+    }
+    // Tall enough that the whole list is in view: all of it is there.
+    {
+        let mut sim = page(&app, 40_000.0);
+        for shown in ["Type000", "Type499", "Modules", "Talks to the server"] {
+            assert!(shows(&mut sim, shown), "{shown} of the whole list");
+        }
+    }
+    // In a window, what is in view and near it, not the rest.
+    {
+        let mut sim = page(&app, 700.0);
+        assert!(shows(&mut sim, "Type000"));
+        assert!(
+            !shows(&mut sim, "Type499"),
+            "a row far under the view was built"
+        );
+        assert!(!shows(&mut sim, "Modules"));
+    }
+    // Scrolled far down, the rows there — a row is 52 tall — and no longer
+    // the first; at its end, the modules after the last type.
+    let _ = app.update(Message::Glossary(GlossaryMsg::Scrolled(400.0 * 52.0)));
+    {
+        let mut sim = page(&app, 700.0);
+        assert!(shows(&mut sim, "Type400"));
+        assert!(
+            !shows(&mut sim, "Type000"),
+            "a row far over the view was built"
+        );
+    }
+    let _ = app.update(Message::Glossary(GlossaryMsg::Scrolled(1.0e9)));
+    {
+        let mut sim = page(&app, 700.0);
+        for shown in ["Type499", "Modules", "Talks to the server"] {
+            assert!(shows(&mut sim, shown), "{shown} at the list's end");
+        }
+    }
+    // A search begins at its top again: what it finds is read from its best.
+    let _ = app.update(Message::Glossary(GlossaryMsg::Searched("type4".into())));
+    assert_eq!(app.proj.glossary.scroll, 0.0);
+    {
+        let mut sim = page(&app, 700.0);
+        assert!(
+            text_at(&mut sim, |t| t.contains("of 501 terms"), 0).is_none(),
+            "a count in small print under the search"
+        );
+        assert!(shows(&mut sim, "Type400"));
+        assert!(!shows(&mut sim, "Type399"));
+    }
+    let _ = app.update(Message::Glossary(GlossaryMsg::Searched(String::new())));
     // On a wide page the glossary is as wide as the page: held to a
     // column, its sides were bands of nothing.
     let wide = 1600.0;
@@ -13553,7 +15706,7 @@ fn the_languages_section_offers_each_languages_build_choices() {
         "/p/build",
         "The lake found on the PATH",
         "elan (set by the project)",
-        "Add a server program",
+        "Add a Server Program",
     ] {
         assert!(sim.find(shown).is_ok(), "{shown:?} is shown");
     }
@@ -13628,7 +15781,7 @@ fn the_languages_section_picks_a_typescript_and_a_zig() {
     let mut sim = sim_tall(super::connect::languages_section(&app));
     for shown in [
         "TypeScript and JavaScript",
-        "Clew's built-in TypeScript 5",
+        "Clew's Built-In TypeScript 5",
         "The project's TypeScript 5.4.5 — runs the project's own code",
         "Zig",
         "Zig 0.13.0 (zvm)",
@@ -13816,7 +15969,7 @@ fn the_languages_section_picks_a_jdk_a_php_a_solution_and_programs() {
     let mut sim = sim_tall(super::connect::languages_section(&app));
     assert!(sim.find("elp in /opt/elp/bin").is_ok());
     assert!(
-        sim.find("Your own program").is_err(),
+        sim.find("Your Own Program").is_err(),
         "the chosen ELP is the one found"
     );
 }
@@ -13854,7 +16007,7 @@ fn pressing_your_own_program_again_keeps_its_arguments() {
     };
     let chosen: Vec<LanguageChoices> = click(
         sim_elem(super::connect::languages_section(&app)),
-        "Your own program",
+        "Your Own Program",
     )
     .into_iter()
     .filter_map(|m| match m {
@@ -13878,7 +16031,7 @@ fn explain_all_without_a_key_opens_settings_where_the_key_goes() {
     let mut app = reader_app();
     app.llm_available = false;
     open_tools_menu(&mut app);
-    let sent = click(sim_of(&app), "Explain All…");
+    let sent = click(sim_of(&app), "Explain All");
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::Settings(crate::SettingsMsg::NeedKey))),
@@ -13957,23 +16110,20 @@ fn the_shortcuts_page_finds_a_shortcut_by_name_or_keys() {
         |app: &App, said: &str| shows(&mut sim_elem(super::connect::shortcuts_body(app)), said);
     // By name: the commands that zoom, and no reading motion at all.
     narrowed(&mut app, "zoom");
-    for shown in ["Commands", "Zoom in", "Zoom out"] {
+    for shown in ["Commands", "Zoom In", "Zoom Out"] {
         assert!(page_shows(&app, shown), "{shown}");
     }
-    for gone in ["Go to file", "Reading motions", "Toggle fold"] {
+    for gone in ["Go to File", "Reading Motions", "Toggle Fold"] {
         assert!(!page_shows(&app, gone), "{gone}");
     }
     // By its keys: gd is Go to definition's.
     narrowed(&mut app, "gd");
-    assert!(page_shows(&app, "Go to definition"));
-    assert!(!page_shows(&app, "Toggle fold"));
+    assert!(page_shows(&app, "Go to Definition"));
+    assert!(!page_shows(&app, "Toggle Fold"));
     // Nothing: said so, and no group's title over nothing.
     narrowed(&mut app, "nothing-like-this");
-    assert!(page_shows(
-        &app,
-        "No shortcut matches \u{201c}nothing-like-this\u{201d}"
-    ));
-    assert!(!page_shows(&app, "Commands") && !page_shows(&app, "Reading motions"));
+    assert!(page_shows(&app, "No Matches"));
+    assert!(!page_shows(&app, "Commands") && !page_shows(&app, "Reading Motions"));
     // Escape in the filled filter empties it, and that press closes nothing.
     let _ = app.update(Message::Settings(SettingsMsg::ShortcutsFilterEscaped));
     assert!(app.settings.shortcuts_filter.is_empty());
@@ -14008,11 +16158,11 @@ fn appearance_sets_the_codes_text_size() {
         let size = format!("{size:.0}");
         sim_of(app).find(size.as_str()).is_ok()
     };
-    assert!(shows(&mut sim_of(&app), "Code text size"));
+    assert!(shows(&mut sim_of(&app), "Code Text Size"));
     assert!(size_shown(&app, DEFAULT_FONT_SIZE));
     // As shipped: no way back to where it is already.
-    assert!(sent_by_pressing(&app, "Actual size").is_empty());
-    let sent = sent_by_pressing(&app, "Zoom in");
+    assert!(sent_by_pressing(&app, "Actual Size").is_empty());
+    let sent = sent_by_pressing(&app, "Zoom In");
     assert!(
         matches!(sent.as_slice(), [Message::Editor(EditorMsg::FontSizeDelta(d))] if *d == 1.0),
         "{sent:?}"
@@ -14022,17 +16172,17 @@ fn appearance_sets_the_codes_text_size() {
     }
     assert_eq!(app.font_size, DEFAULT_FONT_SIZE + 1.0);
     assert!(size_shown(&app, DEFAULT_FONT_SIZE + 1.0));
-    let sent = sent_by_pressing(&app, "Actual size");
+    let sent = sent_by_pressing(&app, "Actual Size");
     assert!(
         matches!(sent.as_slice(), [Message::Editor(EditorMsg::FontSizeReset)]),
         "{sent:?}"
     );
     // At the largest, no larger.
     app.font_size = MAX_FONT_SIZE;
-    assert!(sent_by_pressing(&app, "Zoom in").is_empty());
-    assert!(!sent_by_pressing(&app, "Zoom out").is_empty());
+    assert!(sent_by_pressing(&app, "Zoom In").is_empty());
+    assert!(!sent_by_pressing(&app, "Zoom Out").is_empty());
     app.font_size = crate::theme::MIN_TEXT_SIZE;
-    assert!(sent_by_pressing(&app, "Zoom out").is_empty());
+    assert!(sent_by_pressing(&app, "Zoom Out").is_empty());
 }
 
 /// The model was a field to type a name into, with no way to learn the
@@ -14054,7 +16204,13 @@ fn the_model_field_offers_the_models_the_key_can_call() {
     app.settings.base_url = crate::llm::Provider::DeepSeek.default_base_url().into();
     app.settings.model = "my-own-model".into();
     let page_shows = |app: &App, said: &str| shows(&mut sim_of(app), said);
-    assert!(page_shows(&app, "Show available models"));
+    // Asked for from the well at the field's end, and no button under it.
+    let well = |app: &App| pressing(|| super::settings_modal(app), "Available Models");
+    assert!(!page_shows(&app, "Show Available Models"));
+    assert!(matches!(
+        well(&app).as_slice(),
+        [Message::Settings(SettingsMsg::ListModels)]
+    ));
     // No key: said so, nothing asked.
     let _ = app.update(Message::Settings(SettingsMsg::ListModels));
     if std::env::var("DEEPSEEK_API_KEY").is_err() {
@@ -14070,7 +16226,8 @@ fn the_model_field_offers_the_models_the_key_can_call() {
     let ModelList::Listing(number) = app.settings.models else {
         panic!("{:?}", app.settings.models);
     };
-    assert!(page_shows(&app, "Listing models\u{2026}"));
+    // On its way: its mark turns, and a second press asks nothing.
+    assert!(well(&app).is_empty(), "{:?}", well(&app));
     // An answer to an older asking is dropped.
     let _ = app.update(Message::Settings(SettingsMsg::ModelsListed {
         number: number - 1,
@@ -14082,13 +16239,38 @@ fn the_model_field_offers_the_models_the_key_can_call() {
         result: Ok(vec!["deepseek-v4-flash".into(), "deepseek-v4-pro".into()]),
     }));
     assert!(matches!(&app.settings.models, ModelList::Listed(m) if m.len() == 2));
-    // A name of the reader's own, not in the list: the list asks for a pick
-    // and the field keeps the name.
-    assert!(page_shows(&app, "Pick a model"));
+    // The press that asked opens the list as it comes; a name of the
+    // reader's own, not in it, stays in the field.
+    let open = app.picker.clone().expect("the list opens as it comes");
+    assert_eq!(open.picks.len(), 2);
+    assert_eq!(open.chosen, None);
     assert_eq!(app.settings.model, "my-own-model");
-    // One in it: the list shows it picked.
-    app.settings.model = "deepseek-v4-pro".into();
-    assert!(!page_shows(&app, "Pick a model"));
+    // A pick fills the field.
+    let _ = app.update(Message::Picker(crate::app::pickers::PickerMsg::Pick(1)));
+    assert_eq!(app.settings.model, "deepseek-v4-pro");
+    assert!(app.picker.is_none());
+    // Listed, the well opens the same list, the model in the field ticked.
+    match well(&app).as_slice() {
+        [Message::Picker(crate::app::pickers::PickerMsg::Open(again))] => {
+            assert_eq!(again.key, open.key, "the list drawn is the one opened");
+            assert_eq!(again.chosen, Some(1));
+        }
+        other => panic!("{other:?}"),
+    }
+    // Typed in while a list is on its way: it does not open under the
+    // typing and take the keys.
+    let _ = app.update(Message::Settings(SettingsMsg::KeyChanged("sk-two".into())));
+    let _ = app.update(Message::Settings(SettingsMsg::ListModels));
+    let ModelList::Listing(number) = app.settings.models else {
+        panic!("{:?}", app.settings.models);
+    };
+    let _ = app.update(Message::Settings(SettingsMsg::ModelChanged("mine".into())));
+    let _ = app.update(Message::Settings(SettingsMsg::ModelsListed {
+        number,
+        result: Ok(vec!["deepseek-v4-flash".into()]),
+    }));
+    assert!(matches!(&app.settings.models, ModelList::Listed(_)));
+    assert!(app.picker.is_none(), "{:?}", app.picker);
     // Another key: the list was that key's.
     let _ = app.update(Message::Settings(SettingsMsg::KeyChanged(
         "sk-other".into(),
@@ -14169,6 +16351,65 @@ fn the_target_picker_shows_for_languages_the_platform_dims() {
     }
 }
 
+/// The platform picker leads with its system's mark — the apple, the
+/// penguin, the four panes — and says which in the bar's own weight: a
+/// system is known by its mark before its name is read, and the words in
+/// the medium face stood out of a bar of quiet ones. Every system the
+/// picker lists has a mark of its own; one it does not know, a bare
+/// screen.
+#[test]
+fn the_platform_picker_leads_with_its_systems_mark() {
+    use crate::glyph::Glyph;
+    use crate::inactive::Target;
+    crate::fonts::load();
+    let mark = |os: &str, family: &str| {
+        super::statusbar::target_glyph(&Target {
+            label: "x".into(),
+            os: os.into(),
+            arch: "x86_64".into(),
+            family: family.into(),
+            env: None,
+        })
+    };
+    assert_eq!(mark("macos", "unix"), Glyph::Apple);
+    assert_eq!(mark("ios", "unix"), Glyph::Apple);
+    assert_eq!(mark("linux", "unix"), Glyph::Penguin);
+    assert_eq!(mark("windows", "windows"), Glyph::Panes);
+    assert_eq!(mark("android", "unix"), Glyph::Android);
+    assert_eq!(mark("unknown", "wasm"), Glyph::Remote);
+    assert_eq!(mark("freebsd", "unix"), Glyph::Machine);
+    for target in Target::presets() {
+        assert_ne!(
+            super::statusbar::target_glyph(&target),
+            Glyph::Machine,
+            "{}",
+            target.label
+        );
+    }
+
+    // In the picker: its padding, the mark, a gap, then the words, as wide
+    // as the regular face sets them.
+    let mut app = reader_app();
+    app.proj.panes[0].as_mut().unwrap().lang_key = Some("rust");
+    let label = format!(
+        "Built for {}",
+        super::statusbar::target_name(&app.proj.reading_target)
+    );
+    let mut sim = sim_elem(super::statusbar::platform_picker(&app));
+    let words = text_at(&mut sim, |t| t == label, 0).expect("the picker's words");
+    assert_eq!(words.x, 6.0 + 11.0 + 5.0, "after its mark");
+    let wide =
+        |font| super::steady::width_of(&label, super::ts::SMALL, crate::fonts::in_control(font));
+    // (A measured width is rounded up to a whole point.)
+    let (regular, medium) = (wide(crate::fonts::UI), wide(crate::fonts::UI_MEDIUM));
+    assert!(regular < medium, "{regular} {medium}");
+    assert!(
+        words.width <= regular && regular - words.width < 1.0,
+        "in the regular face: {} {regular}",
+        words.width
+    );
+}
+
 /// A file whose language has its own action gets it in the context menu,
 /// under the go-tos; one whose language has none does not.
 #[test]
@@ -14204,7 +16445,8 @@ fn the_context_menu_offers_the_languages_own_action() {
     }
 }
 
-/// The popup waits with "Asking…", then shows the answer; Open Definition
+/// The popup waits with the mark of work under way and no words, then
+/// shows the answer; Open Definition
 /// is there only when the answer points somewhere, and Escape closes it.
 #[test]
 fn the_insight_popup_shows_the_answer_and_where_it_points() {
@@ -14221,9 +16463,9 @@ fn the_insight_popup_shows_the_answer_and_where_it_points() {
     {
         let mut sim = sim_of(&app);
         assert!(shows(&mut sim, "Expansion of MAX"));
-        assert!(shows(&mut sim, "Asking…"));
+        assert!(!shows(&mut sim, "Asking…"));
     }
-    assert!(!shows(&mut sim_of(&app), "Open definition"));
+    assert!(!shows(&mut sim_of(&app), "Open Definition"));
     assert!(matches!(
         super::escape_message(&app),
         Some(Message::Hover(HoverMsg::InsightClose))
@@ -14270,7 +16512,7 @@ fn the_insight_popup_shows_the_answer_and_where_it_points() {
         let mut sim = sim_of(&app);
         assert!(!shows(&mut sim, "Asking…"));
     }
-    let sent = click(sim_of(&app), "Open definition");
+    let sent = click(sim_of(&app), "Open Definition");
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::Hover(HoverMsg::InsightOpenDefinition))),
@@ -14300,6 +16542,7 @@ fn a_margin_note_sits_level_with_its_function() {
             ordinal: 0,
         },
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "Makes the point at zero.".into(),
             prompt_hash: crate::incremental::content_hash(b"t"),
             detail: None,
@@ -14402,6 +16645,7 @@ fn a_plain_note_ends_in_an_ellipsis_and_keeps_its_head_whole() {
             ordinal: 0,
         },
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: summary.trim().to_string(),
             prompt_hash: crate::incremental::content_hash(b"t"),
             detail: None,
@@ -14607,6 +16851,7 @@ fn a_diff_in_the_codes_place_leaves_the_margin_its_raised_note_alone() {
     app.proj.explain.cache.insert(
         node("other"),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "Does the other thing.".into(),
             prompt_hash: crate::incremental::content_hash(b"t"),
             detail: None,
@@ -14659,6 +16904,8 @@ fn a_diff_in_the_codes_place_leaves_the_margin_its_raised_note_alone() {
         why_pending: std::collections::HashSet::new(),
         story: None,
         story_loading: false,
+        reading: Default::default(),
+        shown: None,
     });
     let (in_time_travel, other_shown) = margin(&app);
     let in_time_travel = in_time_travel.expect("the raised note in Time Travel");
@@ -14705,6 +16952,7 @@ fn the_explanation_in_blocks_has_the_margin_to_be_read_in() {
     app.proj.explain.cache.insert(
         node.clone(),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "Makes the point at zero.".into(),
             prompt_hash: crate::incremental::content_hash(b"t"),
             detail: Some(
@@ -14768,6 +17016,7 @@ fn the_raised_card_holds_a_long_explanation_whole() {
         app.proj.explain.cache.insert(
             node.clone(),
             crate::explain::Cached {
+                calls: Vec::new(),
                 summary: summary.into(),
                 prompt_hash: crate::incremental::content_hash(b"t"),
                 detail: None,
@@ -14940,10 +17189,16 @@ fn the_files_filter_lights_its_edge_while_it_has_the_keyboard() {
 #[test]
 fn a_commit_day_reads_as_month_and_day() {
     let now = 1_793_793_600; // 2026-11-04T12:00Z
-    assert_eq!(super::short_date(now, now), "Nov 4");
-    assert_eq!(super::short_date(1_767_225_600, now), "Jan 1"); // 2026-01-01
-    assert_eq!(super::short_date(1_709_251_199, now), "Feb 29, 2024");
-    assert_eq!(super::short_date(946_598_400, now), "Dec 31, 1999");
+    assert_eq!(super::short_date(now, now), "Nov\u{a0}4");
+    assert_eq!(super::short_date(1_767_225_600, now), "Jan\u{a0}1"); // 2026-01-01
+    assert_eq!(
+        super::short_date(1_709_251_199, now),
+        "Feb\u{a0}29,\u{a0}2024"
+    );
+    assert_eq!(
+        super::short_date(946_598_400, now),
+        "Dec\u{a0}31,\u{a0}1999"
+    );
 }
 
 /// The note on what the caret is in says when its function last changed,
@@ -14993,7 +17248,7 @@ fn the_raised_note_says_when_its_function_changed() {
             blame(946_598_400, false),
         ],
     );
-    assert!(shows(&mut sim_of(&app), "Feb 29, 2024"));
+    assert!(shows(&mut sim_of(&app), "Feb\u{a0}29,\u{a0}2024"));
     // A line of it edited since: its commits still date it — "Uncommitted"
     // read as if it were new.
     set(
@@ -15006,7 +17261,7 @@ fn the_raised_note_says_when_its_function_changed() {
             blame(946_598_400, false),
         ],
     );
-    assert!(shows(&mut sim_of(&app), "Feb 29, 2024"));
+    assert!(shows(&mut sim_of(&app), "Feb\u{a0}29,\u{a0}2024"));
     // None of it committed yet: said so.
     set(
         &mut app,
@@ -15156,7 +17411,7 @@ fn the_right_panels_empty_sections_are_centered_notes() {
     let mut sim = sim_of(&app);
     let hint = text_at(
         &mut sim,
-        |t| t.contains("Move the cursor into a function"),
+        |t| t.contains("Move the Cursor Into a Function"),
         0,
     )
     .expect("the explain hint");
@@ -15170,30 +17425,26 @@ fn the_right_panels_empty_sections_are_centered_notes() {
     );
 }
 
-/// An empty Ask shows what to ask, not a paragraph about asking; the hint
-/// that answers have nothing to stand on yet is a quiet line, and only for
-/// a project open with no server to run the agent, no index, nothing pinned.
+/// An empty Ask shows what to ask, not a paragraph about asking, and not a
+/// line on what answers draw on: with no server to run the agent, no index
+/// and nothing pinned it said "Answers draw on the open file. To ask about
+/// the whole project, run …" over the questions.
 #[test]
 fn an_empty_ask_shows_questions_not_instructions() {
     let mut app = reader_app();
+    assert!(!app.server.is_up() && app.proj.embed_index.entries.is_empty());
     {
         let mut sim = sim_elem(super::ask_panel(&app, 560.0));
         assert!(!shows(&mut sim, "Ask a question about this codebase"));
-        assert!(!shows(&mut sim, "Run “Explain All”"));
-        assert!(shows(&mut sim, "Answers draw on the open file"));
+        assert!(!shows(&mut sim, "Explain\u{a0}All"));
+        assert!(!shows(&mut sim, "Answers draw on"));
     }
     // A question that could not be asked says why there.
     app.proj.ask_notice = Some("Open a file to ask about it".into());
     {
         let mut sim = sim_elem(super::ask_panel(&app, 560.0));
         assert!(shows(&mut sim, "Open a file to ask about it"));
-        assert!(!shows(&mut sim, "Answers draw on the open file"));
     }
-    app.proj.ask_notice = None;
-    app.proj.project = None;
-    let mut sim = sim_elem(super::ask_panel(&app, 560.0));
-    assert!(!shows(&mut sim, "Answers draw on the open file"));
-    drop(sim);
 
     // H2: asked with no folder open — said so, with the way to one; it
     // said to configure embeddings, as plain words, under questions about
@@ -15224,7 +17475,7 @@ fn an_empty_ask_shows_questions_not_instructions() {
     );
     assert!(!shows(
         &mut sim_elem(super::ask_panel(&app, 560.0)),
-        "Try asking"
+        "Try Asking"
     ));
     // The embeddings it is about, where they are what is missing: their
     // page of Settings, a click away.
@@ -15269,7 +17520,7 @@ fn the_palette_lists_commands_with_their_keys() {
     );
     app.proj.finder.query = ">nothing like this".into();
     app.refresh_palette();
-    assert!(shows(&mut sim_of(&app), "No matching command"));
+    assert!(shows(&mut sim_of(&app), "No Matching Command"));
 }
 
 /// Where Ask's pill and card stand, in window coordinates: their right
@@ -15322,7 +17573,7 @@ fn a_question_to_try_sets_its_names_as_code() {
         .insert(app.suggest_key(), vec![q.clone()]);
     let _ = app.update(Message::Ask(AskMsg::Open));
     let mut sim = sim_of(&app);
-    let caption = text_at(&mut sim, |t| t == "Try asking", 0).expect("Try asking");
+    let caption = text_at(&mut sim, |t| t == "Try Asking", 0).expect("Try Asking");
     assert!(!shows(&mut sim, "`"), "a backtick is shown to the reader");
     // Its name in the code font, its backticks not drawn (rich text is not
     // seen by the simulator, so the pieces are checked as they are made); a
@@ -15357,7 +17608,7 @@ fn the_floating_ask_is_driven_from_the_screen() {
     assert_eq!(app.ask_view, crate::AskView::Hidden, "the pill, at first");
     // The field at the top is search: it opens the finder.
     assert!(matches!(
-        click(sim_of(&app), "Search files, symbols and commands").as_slice(),
+        click(sim_of(&app), "Search Files, Symbols and Commands").as_slice(),
         [Message::Nav(crate::NavMsg::FinderOpened(
             crate::session::finder::FinderMode::Files
         ))]
@@ -15521,7 +17772,7 @@ fn the_card_names_its_session_and_lists_the_others() {
         let mut sim = sim_of(&app);
         // A new session is the header's +, beside the menu: not a second
         // time in it.
-        assert!(!shows(&mut sim, "New session"));
+        assert!(!shows(&mut sim, "New Session"));
         assert!(shows(&mut sim, "How is a host connected?"));
         assert!(shows(&mut sim, "2 min ago, 1 question"));
         assert!(shows(&mut sim, "2 h ago, 2 questions"));
@@ -15537,7 +17788,9 @@ fn the_card_names_its_session_and_lists_the_others() {
     app.ask_sessions_query = "ssh".into();
     {
         let mut sim = sim_of(&app);
-        assert!(shows(&mut sim, "1 session found"));
+        // Headed as it was before a letter was typed, not by a count.
+        assert!(!shows(&mut sim, "session found"));
+        assert!(shows(&mut sim, "Sessions in"));
         assert!(shows(&mut sim, "How is a host connected?"));
         assert!(shows(&mut sim, "Over SSH, with the user's own keys."));
         assert!(
@@ -15575,7 +17828,7 @@ fn a_long_chinese_session_name_leaves_the_cards_buttons_in_reach() {
         .expect("the session's name on the card");
     type Sent = fn(&Message) -> bool;
     let wanted: [(&str, Sent); 3] = [
-        ("New session", |m| {
+        ("New Session", |m| {
             matches!(m, Message::Ask(AskMsg::NewSession))
         }),
         ("Expand", |m| matches!(m, Message::Ask(AskMsg::Expand))),
@@ -15660,7 +17913,7 @@ fn the_sessions_search_stays_while_it_filters_the_menu() {
     assert!(field.is_ok(), "the search that filters the menu is gone");
 }
 
-/// The margin's "not explained yet" note speaks the language just chosen:
+/// The margin's "not explained" note speaks the language just chosen:
 /// laid out once, it stayed in the one spoken when the file opened.
 #[test]
 fn the_unexplained_note_follows_a_language_switch() {
@@ -15669,11 +17922,11 @@ fn the_unexplained_note_follows_a_language_switch() {
     let abs = app.active_viewer().unwrap().abs.clone();
     let said = |app: &App| format!("{:?}", app.proj.explain.prepared);
     let _ = app.show_explanation(crate::explain::Node::File(abs));
-    assert!(said(&app).contains("Not explained yet"), "{}", said(&app));
+    assert!(said(&app).contains("Not explained"), "{}", said(&app));
     with_lang(Lang::Fr, || {
         let _ = app.respeak_explanation();
     });
-    assert!(said(&app).contains("Pas encore expliqué"), "{}", said(&app));
+    assert!(said(&app).contains("Non expliqué"), "{}", said(&app));
 }
 
 /// Smart Turn in Voice settings: its download says its size; once it is
@@ -15736,11 +17989,10 @@ fn the_wake_phrase_is_offered_in_voice_settings() {
     let store = clew_voice::models::Store::new(dir);
     app.voice.store = Some(store.clone());
     let mut sim = sim_elem(super::voice_section(&app));
-    assert!(shows(&mut sim, "Start listening when you say “Hey, Clew”"));
-    assert!(shows(
-        &mut sim,
-        "goes only to a small model on this computer"
-    ));
+    assert!(shows(&mut sim, "Start Listening When You Say “Hey, Clew”"));
+    // What it hears and where that goes is behind the switch's ⓘ, not a
+    // grey line under its name.
+    assert!(!shows(&mut sim, "on this computer"));
     assert!(shows(&mut sim, "Keyword Spotter"));
     assert!(matches!(
         click(sim, "Download (33 MB)").as_slice(),
@@ -15758,7 +18010,7 @@ fn the_wake_phrase_is_offered_in_voice_settings() {
     let mut sim = sim_elem(super::voice_section(&app));
     assert!(shows(&mut sim, "the folder could not be removed"));
     assert!(!shows(&mut sim, "Download (33 MB)"));
-    assert!(!shows(&mut sim, "Try again"), "tried again by itself");
+    assert!(!shows(&mut sim, "Try Again"), "tried again by itself");
     drop(sim);
     // Waiting ended by failing, its switch still on: that it stopped, and
     // why — and Try again begins it.
@@ -15771,7 +18023,7 @@ fn the_wake_phrase_is_offered_in_voice_settings() {
         "Stopped waiting for “Hey, Clew”: the keyword spotter could not keep up"
     ));
     assert!(matches!(
-        click(sim, "Try again").as_slice(),
+        click(sim, "Try Again").as_slice(),
         [Message::Voice(VoiceMsg::SetWake(true))]
     ));
     // A download's failure after it is said as such, not with Try again,
@@ -15779,7 +18031,7 @@ fn the_wake_phrase_is_offered_in_voice_settings() {
     app.voice.wake.error = Some("the connection was reset".into());
     let mut sim = sim_elem(super::voice_section(&app));
     assert!(shows(&mut sim, "the connection was reset"));
-    let again = text_at(&mut sim, |t| t == "Try again", 0).expect("Try again");
+    let again = text_at(&mut sim, |t| t == "Try Again", 0).expect("Try Again");
     let error = text_at(&mut sim, |t| t == "the connection was reset", 0).unwrap();
     assert!(again.y > error.y, "beside the waiting's failure, under it");
     drop(sim);
@@ -15804,10 +18056,10 @@ fn the_wake_phrase_is_offered_in_voice_settings() {
     assert_eq!(super::askfloat::talk_tint(&app, rest), rest);
     crate::app::wake::testing::ready(&mut app, store.clone());
     assert!(app.resume_waiting());
-    assert_eq!(super::askfloat::talk_tip(&app), "Talk, or say “Hey, Clew”");
+    assert_eq!(super::askfloat::talk_tip(&app), "Talk, or Say “Hey, Clew”");
     assert_eq!(
         super::askfloat::stop_listening_tip(&app),
-        "Stop listening, or say “Bye, Clew”"
+        "Stop Listening, or Say “Bye, Clew”"
     );
     assert_eq!(
         super::askfloat::talk_tint(&app, rest),
@@ -15817,14 +18069,16 @@ fn the_wake_phrase_is_offered_in_voice_settings() {
     let _ = std::fs::remove_dir_all(store.dir());
 }
 
-/// The tour's sheet says a language model is "All set" only once it has
-/// answered: a key alone is checked first, with one tiny call; a provider
-/// that could not be reached is said as such. With a key and nothing
-/// reachable it said "All set", and the tour then set up 45 calls that
-/// failed.
+/// The tour's sheet ticks a language model only once it has answered: a
+/// key alone is checked first, with one tiny call; a provider that could
+/// not be reached is said as such. With a key and nothing reachable it was
+/// said all set, and the tour then set up 45 calls that failed. And it
+/// says no more than that: a step is its name and its buttons, with no
+/// sentence on what it is for, nor that it is "All set."
 #[test]
-fn the_tour_sheet_says_all_set_only_of_a_model_that_answered() {
+fn the_tour_sheet_ticks_only_a_model_that_answered() {
     use crate::app::state::ConnectionTest;
+    use crate::app::tutorial::Need;
     let mut app = reader_app();
     app.llm_available = true;
     let prep = crate::app::tutorial::TourPrep::default();
@@ -15834,41 +18088,62 @@ fn the_tour_sheet_says_all_set_only_of_a_model_that_answered() {
             words,
         )
     };
+    // Where Test connection is, down the sheet: what is said of the step
+    // must not move it under the pointer that pressed it.
+    let test_at = |app: &App| {
+        let mut sim = sim_elem(super::tutorial::tour_prep_sheet(app, &prep));
+        text_at(&mut sim, |t| t == "Test Connection", 0).expect("Test Connection")
+    };
     app.model_check.result = ConnectionTest::Untried;
-    assert!(says(&app, "Key added."));
-    assert!(says(&app, "Test connection"));
-    assert!(!says(&app, "All set."));
+    assert!(says(&app, "Before the Tour"));
+    for gone in ["Key added", "All set", "The tour runs", "Search code by"] {
+        assert!(!says(&app, gone), "{gone:?}");
+    }
+    assert!(says(&app, "Test Connection"));
     // Not ticked, so the step to do — and Start waits for it.
-    assert_eq!(prep.current(&app), Some(crate::app::tutorial::Need::Model));
+    assert_eq!(prep.current(&app), Some(Need::Model));
     assert!(!prep.ready(&app));
+    let untried = test_at(&app);
+    // Being asked: said beside its name, the button where it was.
+    app.model_check.result = ConnectionTest::Testing(1);
+    assert!(says(&app, "Checking…"));
+    assert_eq!(test_at(&app), untried, "the check moved its own button");
     app.model_check.result =
         ConnectionTest::Failed(crate::app::state::TestFailure::Said("Couldn't reach 127.0.0.1:9 (nothing answered at that address). Check the base URL and your network.".into()));
     assert!(says(&app, "Couldn't reach 127.0.0.1:9"));
-    assert!(!says(&app, "All set."));
-    assert_eq!(prep.current(&app), Some(crate::app::tutorial::Need::Model));
+    assert_eq!(prep.current(&app), Some(Need::Model));
     // Said as a failure, in its colour: it stood in the grey of the help.
-    assert!(super::tutorial::step_failed(
-        &app,
-        &prep,
-        crate::app::tutorial::Need::Model
-    ));
+    assert!(super::tutorial::step_failed(&app, &prep, Need::Model));
     app.model_check.result = ConnectionTest::Answered("m".into());
-    assert!(says(&app, "All set."));
-    assert!(!says(&app, "Test connection"));
-    assert!(!super::tutorial::step_failed(
-        &app,
-        &prep,
-        crate::app::tutorial::Need::Model
-    ));
-    assert_ne!(prep.current(&app), Some(crate::app::tutorial::Need::Model));
+    assert!(!says(&app, "Test Connection"));
+    assert!(!says(&app, "All set"));
+    assert!(!super::tutorial::step_failed(&app, &prep, Need::Model));
+    assert_ne!(prep.current(&app), Some(Need::Model));
     // Settings, opened from the sheet's next step, tests its own form: the
-    // sheet's check stands. It went back to "Check that it answers".
+    // sheet's check stands. It went back to asking for one.
     let _ = app.update(Message::Tutorial(crate::TutorialMsg::SetUp(
         crate::SettingsPage::Embeddings,
     )));
-    assert!(says(&app, "All set."));
+    assert_ne!(prep.current(&app), Some(Need::Model));
     let _ = app.update(Message::Settings(crate::SettingsMsg::TestConnection));
-    assert!(says(&app, "All set."));
+    assert_ne!(prep.current(&app), Some(Need::Model));
+    assert!(!says(&app, "Test Connection"));
+
+    // Semantic search: the reader's to leave out, said so while it is still
+    // to choose, and that it was once it is.
+    assert!(says(&app, "Optional") && says(&app, "Skip"));
+    let skipped = crate::app::tutorial::TourPrep {
+        skip_embeddings: true,
+        ..Default::default()
+    };
+    let mut sim = sim_elem(super::tutorial::tour_prep_sheet(&app, &skipped));
+    assert!(shows(&mut sim, "Skipped"));
+    assert!(!shows(&mut sim, "Optional") && !shows(&mut sim, "without results"));
+    drop(sim);
+    app.embed_available = true;
+    assert!(!says(&app, "Optional") && !says(&app, "Skipped"));
+    // Tea Shop: what it is, beside its name.
+    assert!(says(&app, "Sample Project"));
 }
 
 /// What the tour still waits for is said by its steps, the next one lit —
@@ -15891,11 +18166,11 @@ fn the_tour_sheet_says_what_it_waits_for_on_its_steps() {
     assert!(!says(&app, "The tour needs"));
     app.llm_available = true;
     app.model_check.result = ConnectionTest::Untried;
-    assert!(says(&app, "Test connection"));
+    assert!(says(&app, "Test Connection"));
     assert!(!says(&app, "The tour starts once"));
     app.model_check.result = ConnectionTest::Answered("m".into());
     assert!(!prep.ready(&app), "Tea Shop is not ready in a reader's app");
-    assert!(says(&app, "Getting Tea Shop ready…"));
+    assert!(says(&app, "Getting ready…"));
     assert!(!says(&app, "The tour starts once"));
     // Tea Shop could not be written: said on its step, with Try again.
     let prep = crate::app::tutorial::TourPrep {
@@ -15909,7 +18184,7 @@ fn the_tour_sheet_says_what_it_waits_for_on_its_steps() {
     assert!(matches!(
         click(
             sim_elem(super::tutorial::tour_prep_sheet(&app, &prep)),
-            "Try again"
+            "Try Again"
         )
         .as_slice(),
         [Message::Tutorial(crate::TutorialMsg::RetrySample)]
@@ -15939,12 +18214,22 @@ fn the_jump_hint_is_said_whole_beside_a_failure() {
     let hint = "Type the code shown on a control to click it. Press Esc to stop.";
     app.jump = Some(String::new());
     app.status = hint.into();
-    let mut sim = sim_elem(super::statusbar::statusbar(&app));
+    // The bar in the app's own faces, 1140 wide: with the panel's toggle at
+    // its right end, the hint, the controls and what failed need that much
+    // (narrower, what failed is cut, whole where the pointer rests). In
+    // whatever face the suite had loaded so far, the bar measured its
+    // words one way run alone and another run with the rest.
+    crate::fonts::load();
+    let mut sim = iced_test::Simulator::with_size(
+        Default::default(),
+        Size::new(1140.0, 768.0),
+        super::statusbar::statusbar(&app),
+    );
     assert!(
         text_at(&mut sim, |t| t == hint, 0).is_some(),
         "the hint, whole"
     );
-    let again = text_at(&mut sim, |t| t == "Try again", 0).expect("Try again");
+    let again = text_at(&mut sim, |t| t == "Try Again", 0).expect("Try Again");
     let failed = text_at(&mut sim, |t| t == "Couldn't explain lib.rs", 0)
         .expect("what failed, before its controls");
     assert!(failed.x < again.x);
@@ -15985,12 +18270,12 @@ fn a_failures_controls_stay_put_on_the_status_line() {
     for first in [failed, "Copied 2 lines"] {
         app.status = first.into();
         hover(&mut app, true);
-        let before = (at(&app, "Try again"), at(&app, "Settings"));
+        let before = (at(&app, "Try Again"), at(&app, "Settings"));
         assert!(before.0.is_some() && before.1.is_some(), "{before:?}");
         for said in ["Copied 2 lines", "Code statistics ready", ""] {
             app.status = said.into();
             assert_eq!(
-                (at(&app, "Try again"), at(&app, "Settings")),
+                (at(&app, "Try Again"), at(&app, "Settings")),
                 before,
                 "moved for {said:?} under the pointer, which came to {first:?}"
             );
@@ -16005,7 +18290,7 @@ fn a_failures_controls_stay_put_on_the_status_line() {
         );
         app.status = "Code statistics ready".into();
         assert_eq!(
-            (at(&app, "Try again"), at(&app, "Settings")),
+            (at(&app, "Try Again"), at(&app, "Settings")),
             before,
             "the next failure moved under the pointer"
         );
@@ -16014,16 +18299,16 @@ fn a_failures_controls_stay_put_on_the_status_line() {
     // Away from it: all the room is the failure's while nothing else is
     // said, and half of it, about, is given to what is.
     app.status = String::new();
-    let alone = at(&app, "Try again").expect("Try again");
+    let alone = at(&app, "Try Again").expect("Try Again");
     app.status = "Copied 2 lines".into();
-    let beside = at(&app, "Try again").expect("Try again");
+    let beside = at(&app, "Try Again").expect("Try Again");
     assert!(beside < alone, "no room given: {beside} {alone}");
     let mut sim = sim_elem(super::statusbar::statusbar(&app));
     assert!(text_at(&mut sim, |t| t == "Copied 2 lines", 0).is_some());
     drop(sim);
     app.status = String::new();
     assert_eq!(
-        at(&app, "Try again"),
+        at(&app, "Try Again"),
         Some(alone),
         "the room not taken back"
     );
@@ -16035,16 +18320,18 @@ fn a_failures_controls_stay_put_on_the_status_line() {
         Some(Message::Explain(crate::ExplainMsg::Refresh)),
         crate::app::state::FailureOf::Explain,
     );
-    let first = at(&app, "Try again");
+    let first = at(&app, "Try Again");
     app.status = "Copied 2 lines".into();
-    assert_eq!(at(&app, "Try again"), first, "moved under the pointer");
+    assert_eq!(at(&app, "Try Again"), first, "moved under the pointer");
     hover(&mut app, false);
     assert_eq!(app.failure_notice.as_ref().and_then(|f| f.held), None);
 }
 
 /// A failure with nothing said beside it is said whole where the window has
 /// the room, at the widths a window is used at: the room kept for what
-/// might be said next cut it to what failed, beside nothing.
+/// might be said next cut it to what failed, beside nothing. (From 1320:
+/// the panel's toggle at the bar's right end, and the corner it leaves
+/// empty under the tool strip, take the room this one had at 1280.)
 #[test]
 fn a_failure_alone_is_said_whole() {
     let mut app = reader_app();
@@ -16054,13 +18341,13 @@ fn a_failure_alone_is_said_whole() {
         Some(Message::Explain(crate::ExplainMsg::Refresh)),
         crate::app::state::FailureOf::Explain,
     );
-    for width in [1280.0, 1440.0] {
+    for width in [1320.0, 1440.0] {
         let mut sim = sim_sized(&app, Size::new(width, 800.0));
         assert!(
             text_at(&mut sim, |t| t == failed, 0).is_some(),
             "cut at {width}"
         );
-        assert!(text_at(&mut sim, |t| t == "Try again", 0).is_some());
+        assert!(text_at(&mut sim, |t| t == "Try Again", 0).is_some());
         assert!(text_at(&mut sim, |t| t == "Settings", 0).is_some());
     }
 }
@@ -16089,7 +18376,7 @@ fn what_is_under_way_is_said_whole_beside_an_older_failure() {
             text_at(&mut sim, |t| t.starts_with("Couldn't explain lib.rs"), 0).is_some(),
             "what failed is gone at {width}"
         );
-        assert!(text_at(&mut sim, |t| t == "Try again", 0).is_some());
+        assert!(text_at(&mut sim, |t| t == "Try Again", 0).is_some());
     }
     // Said in Chinese, with the full-width colon: what failed is told from
     // its reason by that, and the room kept for what is said now is kept
@@ -16149,7 +18436,7 @@ fn what_failed_is_said_whole_before_the_setup_offer() {
         assert!(
             text_at(
                 &mut sim,
-                |t| t == "2" || t == "Set up 2 language servers",
+                |t| t == "2" || t == "Set Up 2 Language Servers",
                 0
             )
             .is_some(),
@@ -16157,9 +18444,9 @@ fn what_failed_is_said_whole_before_the_setup_offer() {
         );
         // Nothing is said beside it: why it failed is said before the
         // offer is — "List TODOs did not finish: the plu…" stood beside
-        // "Set up 2 language servers" said whole.
+        // "Set Up 2 Language Servers" said whole.
         let whole = text_at(&mut sim, |t| t == failed, 0).is_some();
-        let offer_whole = text_at(&mut sim, |t| t == "Set up 2 language servers", 0).is_some();
+        let offer_whole = text_at(&mut sim, |t| t == "Set Up 2 Language Servers", 0).is_some();
         assert!(
             whole || !offer_whole,
             "why it failed is cut beside the offer said whole at {width}"
@@ -16167,8 +18454,10 @@ fn what_failed_is_said_whole_before_the_setup_offer() {
     }
     // With nothing said beside it, it is said whole where there is the room:
     // kept empty for what might be said, it was "Oldest TODO did not
-    // finish: it crashed: inde…" beside nothing.
-    for width in [1280.0, 1440.0] {
+    // finish: it crashed: inde…" beside nothing. (From 1380: the bar's
+    // right end has the panel's toggle, and at 1280 this failure, the
+    // offer and a server's refusal at the right no longer all fit.)
+    for width in [1380.0, 1440.0] {
         let mut sim = sim_sized(&app, Size::new(width, 800.0));
         assert!(
             text_at(&mut sim, |t| t == failed, 0).is_some(),
@@ -16178,7 +18467,7 @@ fn what_failed_is_said_whole_before_the_setup_offer() {
     // With room for both, the offer is said whole.
     {
         let mut sim = sim_sized(&app, Size::new(2400.0, 800.0));
-        assert!(text_at(&mut sim, |t| t == "Set up 2 language servers", 0).is_some());
+        assert!(text_at(&mut sim, |t| t == "Set Up 2 Language Servers", 0).is_some());
         assert!(text_at(&mut sim, |t| t == failed, 0).is_some());
     }
 
@@ -16191,7 +18480,7 @@ fn what_failed_is_said_whole_before_the_setup_offer() {
     for width in [1000.0, 1100.0, 1280.0, 1440.0] {
         let mut sim = sim_sized(&app, Size::new(width, 800.0));
         let whole = text_at(&mut sim, |t| t == said, 0).is_some();
-        let offer_whole = text_at(&mut sim, |t| t == "Set up 2 language servers", 0).is_some();
+        let offer_whole = text_at(&mut sim, |t| t == "Set Up 2 Language Servers", 0).is_some();
         assert!(
             whole || !offer_whole,
             "what was said is cut beside the offer said whole at {width}"
@@ -16203,7 +18492,7 @@ fn what_failed_is_said_whole_before_the_setup_offer() {
     }
     {
         let mut sim = sim_sized(&app, Size::new(2400.0, 800.0));
-        assert!(text_at(&mut sim, |t| t == "Set up 2 language servers", 0).is_some());
+        assert!(text_at(&mut sim, |t| t == "Set Up 2 Language Servers", 0).is_some());
         assert!(text_at(&mut sim, |t| t == said, 0).is_some());
     }
     // What an install says is said whole at 1280, beside the offer and the
@@ -16220,7 +18509,7 @@ fn what_failed_is_said_whole_before_the_setup_offer() {
     // A short word beside it leaves the offer whole.
     app.status = "Copied".into();
     let mut sim = sim_sized(&app, Size::new(1280.0, 800.0));
-    assert!(text_at(&mut sim, |t| t == "Set up 2 language servers", 0).is_some());
+    assert!(text_at(&mut sim, |t| t == "Set Up 2 Language Servers", 0).is_some());
 }
 
 /// An Ask answer's failure, raised with Ask put away, is said in the
@@ -16589,11 +18878,9 @@ fn the_voice_settings_offer_each_model_and_its_size() {
             shows(&mut sim, "Download (190 MB)"),
             "its size, before anything"
         );
-        // The one chosen, not here yet, says what being chosen does.
-        assert!(shows(
-            &mut sim,
-            "Voice uses this model once it is downloaded."
-        ));
+        // The one chosen, not here yet: its Download says so, and no
+        // sentence about what a download does.
+        assert!(!shows(&mut sim, "once it is downloaded"));
     }
     app.voice.prefs.model = "base.en".into();
     assert!(
@@ -16616,7 +18903,9 @@ fn the_voice_settings_offer_each_model_and_its_size() {
     app.voice.prefs.model = "small-q5_1".into();
     {
         let mut sim = sim_elem(super::voice_section(&app));
-        assert!(shows(&mut sim, "Downloaded"));
+        // Its Remove says it is here: no "Downloaded" beside it for good.
+        assert!(shows(&mut sim, "Remove"));
+        assert!(!shows(&mut sim, "Downloaded"));
         assert!(shows(&mut sim, "Language"));
     }
     // The one chosen here too: nothing to say about it.
@@ -16685,27 +18974,38 @@ fn the_window_resizes_from_its_edges_and_corners() {
 
 /// The sidebar's strip holds its six everyday views and nothing else; a
 /// view opened by what shows it (a function's calls, a value traced, the
-/// import graph, a symbol's docs) is named over it, with the way back to
-/// the files.
+/// import graph, a symbol's docs) has no name over it: the strip's last
+/// button wears its icon, and is named for it. Its name stood over the
+/// view, a heading where its search or its tree begins.
 #[test]
-fn a_view_off_the_strip_is_named_over_it() {
+fn a_view_off_the_strip_is_named_by_the_strips_last_button() {
     let mut app = reader_app();
     app.show_left_sidebar = true;
-    assert_eq!(super::sidebar::STRIP_VIEWS, 6);
-    assert!(!shows(&mut sim_of(&app), "Value flow"));
-    for (tab, name) in [
-        (crate::SidebarTab::Flow, "Value flow"),
-        (crate::SidebarTab::Imports, "Imports"),
-        (crate::SidebarTab::Calls, "Call hierarchy"),
-        (crate::SidebarTab::Docs, "API docs"),
-        (crate::SidebarTab::Notes, "Your notes"),
-    ] {
-        app.sidebar = tab;
-        assert!(shows(&mut sim_of(&app), name), "{name} is named");
+    use super::sidebar::{SIDEBAR_TABS, STRIP_VIEWS, more_views_face, tab_glyph, tab_name};
+    use crate::ui::Glyph;
+    assert_eq!(STRIP_VIEWS, 6);
+    for (at, (_, tab)) in SIDEBAR_TABS.iter().enumerate() {
+        let (glyph, name) = more_views_face(*tab);
+        if at < STRIP_VIEWS {
+            assert_eq!((glyph, name), (Glyph::More, "More Views"), "{tab:?}");
+            continue;
+        }
+        assert_eq!((glyph, name), (tab_glyph(*tab), tab_name(*tab)), "{tab:?}");
+        assert_ne!(glyph, Glyph::More, "{tab:?}");
+        app.sidebar = *tab;
+        assert!(
+            text_at(
+                &mut sim_elem(super::sidebar::sidebar(&app)),
+                |t| t == name,
+                0
+            )
+            .is_none(),
+            "{name}: a heading where the view begins"
+        );
     }
-    app.sidebar = crate::SidebarTab::Marks;
+    app.sidebar = crate::SidebarTab::Notes;
     assert!(
-        !shows(&mut sim_of(&app), "Marks"),
+        text_at(&mut sim_of(&app), |t| t == "Notes", 0).is_none(),
         "a view on the strip needs no title"
     );
 }
@@ -16733,6 +19033,7 @@ fn blocks_are_the_view_menus_not_the_notes() {
     app.proj.explain.cache.insert(
         node.clone(),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "Makes the point at zero.".into(),
             prompt_hash: crate::incremental::content_hash(b"t"),
             detail: Some("**Block 1.** Builds the point.".into()),
@@ -16747,7 +19048,7 @@ fn blocks_are_the_view_menus_not_the_notes() {
     }
     // The View menu: its row, enabled.
     app.show_view_menu = true;
-    let sent = click(sim_of(&app), "Explanation in blocks");
+    let sent = click(sim_of(&app), "Explanation in Blocks");
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::Explain(crate::ExplainMsg::ToggleBlocks))),
@@ -16760,49 +19061,62 @@ fn blocks_are_the_view_menus_not_the_notes() {
     assert!(
         app.palette_commands()
             .iter()
-            .any(|c| c.title == "Explain: Summary"),
-        "and the palette offers the way back"
+            .any(|c| c.title == "View: Hide Explanation in Blocks"),
+        "and the palette offers the way back, by the row's name"
     );
     let _ = app.update(Message::Explain(crate::ExplainMsg::ToggleBlocks));
     assert!(!app.proj.explain.showing_detail, "the summary again");
     // No function explained: the row is inert.
     app.proj.explain.view = None;
     app.show_view_menu = true;
-    let sent = click(sim_of(&app), "Explanation in blocks");
+    let sent = click(sim_of(&app), "Explanation in Blocks");
     assert!(
         !sent.iter().any(|m| matches!(m, Message::Explain(_))),
         "{sent:?}"
     );
 }
 
-/// The margin is shown and hidden from the View menu — the bars carry no
-/// toggle for it — and the menu stays up for the next switch (L21).
+/// The margin is shown and hidden by its own toggle, at the header's end,
+/// and by nothing in the View menu: a Margin row there was a second switch
+/// for the one thing.
 #[test]
-fn the_view_menu_shows_and_hides_the_margin() {
+fn the_margin_is_shown_and_hidden_by_its_own_toggle_alone() {
     let mut app = reader_app();
+    app.show_right_panel = true;
     app.show_view_menu = true;
-    let shown = app.show_right_panel;
-    let sent = click(sim_of(&app), "Margin");
-    assert!(
-        sent.iter()
-            .any(|m| matches!(m, Message::Window(WindowMsg::ToggleRightPanel))),
-        "{sent:?}"
-    );
-    for m in sent {
-        let _ = app.update(m);
-    }
-    assert_eq!(app.show_right_panel, !shown, "toggled");
-    assert!(app.show_view_menu, "the switch put the menu away");
     let mut sim = sim_of(&app);
-    assert!(!shows(&mut sim, "Toggle panel"), "no toggle in the bars");
+    assert!(shows(&mut sim, "Minimap"), "the menu is up");
+    assert!(!shows(&mut sim, "Margin"), "a row for the margin");
+    drop(sim);
+    assert!(
+        super::toolbar::VIEW_MENU_ROWS
+            .iter()
+            .all(|r| !matches!(r.message(), Message::Window(WindowMsg::ToggleRightPanel)))
+    );
+    app.show_view_menu = false;
+    for (name, shown_after) in [("Hide the Margin", false), ("Show the Margin", true)] {
+        let sent = sent_by_the_one_named(&app, name);
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [Message::Window(WindowMsg::ToggleRightPanel)]
+            ),
+            "{name}: {sent:?}"
+        );
+        for m in sent {
+            let _ = app.update(m);
+        }
+        assert_eq!(app.show_right_panel, shown_after, "{name}");
+    }
 }
 
 /// M9: the margin, asked for, is hidden while the code is split — and its
-/// View menu row says so beside its tick, where it went with no word.
+/// toggle stays at the header's end, faded and named, with no hint of
+/// what to do first where the pointer rests.
 /// Once the split closes, its card is of the caret in the pane left: it
 /// went on telling of the closed pane's ("subtotal, line 11" over line 1).
 #[test]
-fn the_margin_says_why_it_is_hidden_and_follows_the_pane_left() {
+fn the_margins_toggle_stays_faded_and_its_card_follows_the_pane_left() {
     let mut app = reader_app();
     app.show_right_panel = true;
     let sym = |name: &str, line: usize| crate::outline::Symbol {
@@ -16813,23 +19127,35 @@ fn the_margin_says_why_it_is_hidden_and_follows_the_pane_left() {
     };
     app.proj.panes[0].as_mut().unwrap().symbols = vec![sym("line_0", 1), sym("line_10", 11)];
     app.proj.panes[0].as_mut().unwrap().caret = Some((0, 0));
-    app.show_view_menu = true;
-    assert!(!shows(&mut sim_of(&app), "hidden while split"));
+    // What the margin's toggle says where the pointer rests on it.
+    let toggle_says = |app: &App, words: &str| {
+        let at = super::sheet::margin_toggle_rect(app);
+        super::tip::warm_now();
+        let mut sim = sim_of(app);
+        sim.point_at(at.center());
+        let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: at.center(),
+        })]);
+        shows(&mut sim, words)
+    };
+    assert!(toggle_says(&app, "Hide the Margin"));
+    assert!(!toggle_says(&app, "Close the split first"));
     let _ = app.update(Message::Editor(crate::EditorMsg::ToggleSplit));
     assert!(app.proj.split);
-    let mut sim = sim_of(&app);
     assert!(
-        shows(&mut sim, "hidden while split"),
-        "the row says nothing"
+        toggle_says(&app, "Show the Margin"),
+        "still there, and named"
     );
-    let margin = text_at(&mut sim, |t| t == "Margin", 0).expect("its row");
-    let why = text_at(&mut sim, |t| t == "hidden while split", 0).unwrap();
     assert!(
-        (why.center_y() - margin.center_y()).abs() < 2.0,
-        "on its row"
+        !toggle_says(&app, "Close the split first"),
+        "the toggle hints at what to do first"
     );
-    drop(sim);
-    app.show_view_menu = false;
+    for name in ["Show the Margin", "Hide the Margin"] {
+        assert!(
+            sent_by_the_one_named(&app, name).is_empty(),
+            "{name}: pressed with no place for the margin"
+        );
+    }
     // The right half read, its caret on line 11, and its card with it.
     app.proj.panes[1].as_mut().unwrap().caret = Some((10, 0));
     let _ = app.follow_caret(iced::Task::none());
@@ -16856,10 +19182,13 @@ fn the_margin_says_why_it_is_hidden_and_follows_the_pane_left() {
     let _ = app.update(Message::Editor(crate::EditorMsg::ToggleSplit));
     assert!(!app.proj.split);
     assert_eq!(named(&app), "line_0", "the card of the pane closed");
-    // A narrow window says why too.
-    app.show_view_menu = true;
+    // A narrow window has no place for it either (drawn here at the
+    // tests' own width, so asked of what the toggle goes by).
     app.window_width = 900.0;
-    assert!(shows(&mut sim_of(&app), "hidden (window too narrow)"));
+    assert!(super::sheet::margin_has_no_place(&app));
+    for name in ["Show the Margin", "Hide the Margin"] {
+        assert!(sent_by_the_one_named(&app, name).is_empty(), "{name}");
+    }
 }
 
 /// On Linux and Windows the window is borderless and Clew draws the design's
@@ -16968,14 +19297,166 @@ fn a_diff_tints_its_rows_across_the_pane() {
         1.0,
         iced::Color::TRANSPARENT,
     );
-    // Far right of the pane, below its header: the tinted rows are there,
-    // and the context line between them is not.
+    // Far right of the pane: the tinted rows are there, and the context
+    // line between them is not.
     let x = size.width as u32 - 20;
-    let tinted = (40..size.height as u32)
+    let tinted = (0..size.height as u32)
         .filter(|&y| rgba[((y * size.width as u32 + x) * 4 + 3) as usize] > 0)
         .count();
     assert!(tinted >= 20, "{tinted} tinted pixels at x = {x}");
     assert!(tinted < 120, "the whole column is tinted: {tinted}");
+}
+
+/// Ask's bubble is as large as the strip's other glyphs, and stands where
+/// they do: drawn at three quarters to keep its corner clear of the spark,
+/// it read a size under the gear below it. Its ink, the spark's included,
+/// fills the box Layout's does.
+#[test]
+fn asks_glyph_is_as_large_as_the_strips_others() {
+    use crate::glyph::{self, Glyph};
+    use iced::advanced::renderer::Headless as _;
+    const SIDE: u32 = 96;
+    // The box a glyph's ink fills, drawn `SIDE` across: left, top, right,
+    // bottom.
+    let ink = |glyph: Glyph| -> (u32, u32, u32, u32) {
+        let size = Size::new(SIDE as f32, SIDE as f32);
+        let drawn: Element<'_, Message> = glyph::icon(glyph, iced::Color::WHITE, SIDE as f32);
+        let mut renderer = renderer();
+        let mut ui = UserInterface::build(drawn, size, Cache::default(), &mut renderer);
+        let _ = ui.update(
+            &[Event::Window(window::Event::RedrawRequested(
+                std::time::Instant::now(),
+            ))],
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut Vec::new(),
+        );
+        ui.draw(
+            &mut renderer,
+            &crate::theme::app_theme(),
+            &iced::advanced::renderer::Style {
+                text_color: iced::Color::BLACK,
+            },
+            mouse::Cursor::Unavailable,
+        );
+        let rgba = renderer.screenshot(Size::new(SIDE, SIDE), 1.0, iced::Color::TRANSPARENT);
+        let lit = |x: u32, y: u32| rgba[((y * SIDE + x) * 4 + 3) as usize] > 128;
+        let across: Vec<u32> = (0..SIDE)
+            .filter(|&x| (0..SIDE).any(|y| lit(x, y)))
+            .collect();
+        let down: Vec<u32> = (0..SIDE)
+            .filter(|&y| (0..SIDE).any(|x| lit(x, y)))
+            .collect();
+        assert!(!across.is_empty(), "{glyph:?} is not drawn");
+        (
+            across[0],
+            down[0],
+            *across.last().unwrap(),
+            *down.last().unwrap(),
+        )
+    };
+    let near = |a: u32, b: u32| a.abs_diff(b) <= 2;
+    let ask = ink(Glyph::AskAi);
+    let layout = ink(Glyph::Layout);
+    assert!(
+        near(ask.0, layout.0)
+            && near(ask.1, layout.1)
+            && near(ask.2, layout.2)
+            && near(ask.3, layout.3),
+        "Ask's ink {ask:?}, Layout's {layout:?}"
+    );
+}
+
+/// A list many times its room keeps a scroller long enough to see and to
+/// take hold of, one that still ends where its bar does when the list is
+/// at its end (the patched `iced_widget`, `vendor/README.md`): at its share
+/// of the bar, the scroller of a large project's Glossary — 168 of its
+/// rooms long — was a dot 4 px tall. A list a few rooms long keeps a
+/// scroller its share of the bar long.
+#[test]
+fn a_long_lists_scroller_keeps_a_length() {
+    use iced::advanced::renderer::Headless as _;
+    use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, scroll_to};
+    const ROOM: f32 = 200.0;
+    let size = Size::new(60.0, ROOM);
+    // The scroller of a list holding `holds`, gone `gone` down it: where
+    // down its bar it starts, and how long it is.
+    let scroller = |holds: f32, gone: f32| -> (f32, f32) {
+        let id = Id::new("a-long-list");
+        let list: Element<'_, Message> = scrollable(space().width(20).height(holds))
+            .id(id.clone())
+            .direction(super::thin_scroll())
+            .style(|theme: &iced::Theme, status| {
+                let mut style = scrollable::default(theme, status);
+                style.vertical_rail.background = None;
+                style.vertical_rail.scroller.background = iced::Color::WHITE.into();
+                style
+            })
+            .width(iced::Fill)
+            .height(iced::Fill)
+            .into();
+        let mut renderer = renderer();
+        let mut ui = UserInterface::build(list, size, Cache::default(), &mut renderer);
+        let mut scroll = scroll_to::<()>(
+            id,
+            AbsoluteOffset {
+                x: Some(0.0),
+                y: Some(gone),
+            },
+        );
+        ui.operate(&renderer, &mut scroll);
+        let _ = ui.update(
+            &[Event::Window(window::Event::RedrawRequested(
+                std::time::Instant::now(),
+            ))],
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut Vec::new(),
+        );
+        ui.draw(
+            &mut renderer,
+            &crate::theme::app_theme(),
+            &iced::advanced::renderer::Style {
+                text_color: iced::Color::BLACK,
+            },
+            mouse::Cursor::Unavailable,
+        );
+        let (w, h) = (size.width as u32, size.height as u32);
+        let rgba = renderer.screenshot(Size::new(w, h), 1.0, iced::Color::TRANSPARENT);
+        // Down the middle of the bar, at the list's right edge.
+        let x = w - (super::chrome::SCROLLBAR_W / 2.0) as u32;
+        let lit: Vec<u32> = (0..h)
+            .filter(|&y| rgba[((y * w + x) * 4 + 3) as usize] > 128)
+            .collect();
+        assert!(!lit.is_empty(), "no scroller is drawn");
+        (lit[0] as f32, lit.len() as f32)
+    };
+    let near = |a: f32, b: f32| (a - b).abs() <= 1.0;
+
+    // Two hundred rooms long: its share of the bar is a pixel.
+    let holds = ROOM * 200.0;
+    let (top, long) = scroller(holds, 0.0);
+    assert!(near(top, 0.0), "at the list's top: {top}");
+    assert!(near(long, 24.0), "{long} long");
+    let (top, long) = scroller(holds, holds - ROOM);
+    assert!(near(top + long, ROOM), "at its end: {top} + {long}");
+    let (top, long) = scroller(holds, (holds - ROOM) / 2.0);
+    assert!(
+        near(top + long / 2.0, ROOM / 2.0),
+        "halfway: {top} + {long}"
+    );
+
+    // Four rooms long: a quarter of the bar, as it was.
+    let holds = ROOM * 4.0;
+    let (top, long) = scroller(holds, 0.0);
+    assert!(near(top, 0.0) && near(long, ROOM / 4.0), "{top}, {long}");
+    let (top, long) = scroller(holds, holds - ROOM);
+    assert!(
+        near(top, ROOM * 0.75) && near(long, ROOM / 4.0),
+        "{top}, {long}"
+    );
 }
 
 /// Rounded, the window's corners are clear and what is inside them is not
@@ -17067,6 +19548,7 @@ fn what_is_missing_to_make_embeddings_is_shown() {
     app.explain_cache_mut().insert(
         explain_file(&root, "src/lib.rs"),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "Sums the cart.".into(),
             prompt_hash: 1,
             detail: None,
@@ -17119,12 +19601,16 @@ fn what_is_missing_to_make_embeddings_is_shown() {
 }
 
 /// The Stats page reads cleanly: the project's files counted beside its
-/// code files (the status bar counts the first); a language past the
-/// colours' series greyed as the rest, not a colour another one has; a
-/// sliver of a share as under a tenth, not 0.00%; a long language name cut,
-/// not wrapped; and room under the last row clear of the Ask pill.
+/// code files (the status bar counts the first); the languages past the
+/// colours' series one grey row of their sums, as their stretch of the bar
+/// is, listed when it is opened; a sliver of a share as under a tenth, not
+/// 0.00%; a long language name cut, not wrapped; and room under the last
+/// row clear of the Ask pill.
 #[test]
 fn the_stats_page_reads_cleanly() {
+    // Measured in the app's own fonts: in another's, narrower, the long
+    // name fitted, and this passed only after a test that loaded them.
+    crate::fonts::load();
     let mut app = reader_app();
     let files: Vec<crate::fs_scan::FileEntry> = (0..120)
         .map(|i| crate::fs_scan::FileEntry {
@@ -17180,19 +19666,41 @@ fn the_stats_page_reads_cleanly() {
     app.proj.stats.showing = true;
     app.ask_view = crate::AskView::Hidden;
     listening(&mut app);
-    let view = || iced_test::Simulator::with_size(Default::default(), size, super::pane_area(&app));
-    let mut sim = view();
+    fn view_of(app: &crate::App, size: Size) -> Sim<'_> {
+        iced_test::Simulator::with_size(Default::default(), size, super::pane_area(app))
+    }
+    let mut sim = view_of(&app, size);
     assert!(shows(&mut sim, "120"), "the project's files");
     assert!(shows(&mut sim, "87"), "its code files");
+    // Lang7, Lang8 and the long one: folded, until opened.
+    assert!(shows(&mut sim, "3 more"));
+    assert!(!shows(&mut sim, "Visual Basic"), "folded");
+    drop(sim);
+    let sent = click(view_of(&app, size), "3 more");
+    assert!(
+        sent.iter()
+            .any(|m| matches!(m, Message::Overview(crate::OverviewMsg::ToggleAllLanguages))),
+        "{sent:?}"
+    );
+    for m in sent {
+        let _ = app.update(m);
+    }
+    let mut sim = view_of(&app, size);
     assert!(!shows(&mut sim, "0.00%"));
     assert!(shows(&mut sim, "<0.1%"), "a sliver said as one");
+    assert!(shows(&mut sim, "Visual Basic"), "listed once opened");
+    drop(sim);
+    // On a page too narrow for it, the long name is cut, on its one line.
+    let mut sim = view_of(&app, Size::new(560.0, 600.0));
     let long = text_at(&mut sim, |t| t.starts_with("Visual Basic"), 0).expect("the long name");
     let short = text_at(&mut sim, |t| t == "Lang0", 0).expect("a short one");
     assert!(long.height <= short.height + 0.5, "on one line: {long:?}");
     assert!(shows(&mut sim, "…"), "cut, and said so");
     drop(sim);
+    // Folded again, the largest files start on the page before any scroll.
+    app.proj.stats.all_langs = false;
     // Scrolled to its end: the last row stands clear of the pill's place.
-    let mut sim = view();
+    let mut sim = view_of(&app, size);
     sim.point_at(Point::new(size.width / 2.0, size.height / 2.0));
     let _ = sim.simulate([Event::Mouse(mouse::Event::WheelScrolled {
         delta: mouse::ScrollDelta::Pixels {
@@ -17208,7 +19716,7 @@ fn the_stats_page_reads_cleanly() {
     );
     drop(sim);
     // At rest too: a row on its way to the end was under it.
-    let mut sim = view();
+    let mut sim = view_of(&app, size);
     let lowest = (0..30)
         .filter_map(|i| {
             let name = format!("src/file{i:02}.rs");
@@ -17224,12 +19732,243 @@ fn the_stats_page_reads_cleanly() {
     );
 }
 
-/// Actions done again and again — refresh the statistics, rebuild the
-/// semantic index, expand every branch of a tree, close the diff — are
-/// icons named by their tooltips, not words; each does what its word did.
+/// The Statistics page sets data and configuration apart from the code,
+/// under their own heading and out of the shares; says the files it left
+/// out; marks each of the largest files with its language's square, not a
+/// column saying the language down every row; and its tables, one under
+/// another, span the page at any width: names from its left edge, each
+/// column's entries from its heading's left edge, the data's columns and
+/// the largest files' lines under the languages'.
+#[test]
+fn the_stats_page_sets_data_apart_and_spans_its_width() {
+    crate::fonts::load();
+    let mut app = reader_app();
+    let lang = |name: &str, code: usize| crate::stats::LangStat {
+        name: name.into(),
+        files: 1,
+        code,
+        comments: 0,
+        blanks: 0,
+    };
+    app.proj.stats.report = Some(crate::stats::StatsReport {
+        totals: clew_protocol::Totals {
+            files: 2,
+            code: 1000,
+            ..Default::default()
+        },
+        langs: vec![lang("Rust", 900), lang("Python", 100)],
+        data: vec![lang("JSON", 5000)],
+        top_files: vec![clew_protocol::FileStat {
+            rel: "src/main.rs".into(),
+            lang: "Rust".into(),
+            code: 900,
+            lines: 950,
+        }],
+        skipped: 2,
+    });
+    app.proj.stats.showing = true;
+    fn view_of(app: &crate::App, size: Size) -> Sim<'_> {
+        iced_test::Simulator::with_size(Default::default(), size, super::pane_area(app))
+    }
+    let count = |sim: &mut Sim<'_>, words: &str| {
+        let mut n = 0;
+        while text_at(sim, |t| t == words, n).is_some() {
+            n += 1;
+        }
+        n
+    };
+    let mut sim = view_of(&app, Size::new(1800.0, 800.0));
+    assert!(shows(&mut sim, "Data and Config"));
+    assert!(shows(&mut sim, "JSON"));
+    assert!(shows(
+        &mut sim,
+        "2 files were too large or unreadable to count"
+    ));
+    assert!(shows(&mut sim, "Languages"));
+    // Shares of the code alone: Rust's and Python's, JSON's lines in none.
+    assert!(shows(&mut sim, "90.0%") && shows(&mut sim, "10.0%"));
+    let mut shares = 0;
+    while text_at(&mut sim, |t| t.ends_with('%'), shares).is_some() {
+        shares += 1;
+    }
+    assert_eq!(shares, 2, "a share for each language, none for JSON");
+    // Rust named once, in its row: not again beside its largest file.
+    assert_eq!(count(&mut sim, "Rust"), 1);
+    drop(sim);
+    for width in [1800.0, 1100.0, 560.0] {
+        let mut sim = view_of(&app, Size::new(width, 800.0));
+        let at = |sim: &mut Sim<'_>, words: &str, nth: usize| {
+            text_at(sim, |t| t == words, nth).unwrap_or_else(|| panic!("{words} at {width}"))
+        };
+        let title = at(&mut sim, "Code Statistics", 0);
+        let by_lang = at(&mut sim, "By Language", 0);
+        let largest = at(&mut sim, "Largest Files", 0);
+        assert!(
+            largest.y > by_lang.y && (largest.x - by_lang.x).abs() < 0.5,
+            "one under the other at {width}: {by_lang:?} {largest:?}"
+        );
+        // The last column starts in the page's last quarter and ends
+        // within it: as far from its right edge as its title is from its
+        // left, or further.
+        let edge = width - title.x;
+        let right = |r: Rectangle| r.x + r.width;
+        let share = at(&mut sim, "Percentage", 0);
+        let lines = at(&mut sim, "Lines", 0);
+        assert!(
+            share.x > title.x + 0.75 * (edge - title.x) && right(share) <= edge + 0.5,
+            "the last column by the page's right edge {edge} at {width}: {share:?}"
+        );
+        // A column's entries start where its heading does, a count as a
+        // name: none stands at its column's right.
+        // ("Code" names a headline number first, then each table's column.)
+        for (head, nth, entry) in [
+            ("Percentage", 0, "90.0%"),
+            ("Percentage", 0, "10.0%"),
+            ("Code", 1, "900"),
+            ("Code", 2, "5,000"),
+            ("Lines", 0, "950"),
+        ] {
+            let (head_at, entry_at) = (at(&mut sim, head, nth), at(&mut sim, entry, 0));
+            assert!(
+                (head_at.x - entry_at.x).abs() < 0.5,
+                "{entry} under the start of {head} at {width}: {head_at:?} {entry_at:?}"
+            );
+        }
+        // The largest files' lines under the tables' last column.
+        assert!(
+            (lines.x - share.x).abs() < 0.5,
+            "one column at {width}: {share:?} {lines:?}"
+        );
+        // Names from its left edge, past their squares' room.
+        let rust = at(&mut sim, "Rust", 0);
+        let file = at(&mut sim, "src/main.rs", 0);
+        assert!(
+            (rust.x - file.x).abs() < 0.5 && rust.x > title.x && rust.x < title.x + 24.0,
+            "names on one edge at {width}: {rust:?} {file:?} {title:?}"
+        );
+        // The data's counts under the languages'.
+        let code_heads = (at(&mut sim, "Code", 1), at(&mut sim, "Code", 2));
+        assert!(
+            (code_heads.0.x - code_heads.1.x).abs() < 0.5,
+            "one column at {width}: {code_heads:?}"
+        );
+    }
+}
+
+/// On a page too narrow for its tables' columns at their ease — the
+/// smallest window's — the Statistics page keeps every column on it, in
+/// its order and clear of the next: the counts' parts give their room back and the gaps close, so the
+/// last heading is whole before the page's edge (it was cut there, and a
+/// right-set share lost its "%"). The headline numbers that do not fit go
+/// under the first: the languages' count ran off the page.
+#[test]
+fn the_stats_page_keeps_its_columns_on_a_narrow_page() {
+    crate::fonts::load();
+    let mut app = reader_app();
+    let lang = |name: &str, counts: [usize; 4]| crate::stats::LangStat {
+        name: name.into(),
+        files: counts[0],
+        code: counts[1],
+        comments: counts[2],
+        blanks: counts[3],
+    };
+    app.proj.stats.report = Some(crate::stats::StatsReport {
+        totals: clew_protocol::Totals {
+            files: 554,
+            code: 493_104,
+            comments: 27_708,
+            ..Default::default()
+        },
+        langs: vec![
+            lang("Rust", [486, 480_737, 25_868, 23_916]),
+            lang("WebGPU Shader Language", [11, 519, 19, 107]),
+        ],
+        data: vec![lang("JSON", [15, 100_545, 0, 0])],
+        top_files: vec![clew_protocol::FileStat {
+            rel: "crates/clew-core/src/projectcalls.rs".into(),
+            lang: "Rust".into(),
+            code: 30_000,
+            lines: 32_489,
+        }],
+        skipped: 0,
+    });
+    app.proj.stats.showing = true;
+    fn view_of(app: &crate::App, width: f32) -> Sim<'_> {
+        iced_test::Simulator::with_size(
+            Default::default(),
+            Size::new(width, 800.0),
+            super::pane_area(app),
+        )
+    }
+    // The last heading as wide as it is with all the room it wants.
+    let whole = text_at(&mut view_of(&app, 1400.0), |t| t == "Percentage", 0)
+        .expect("the heading on a wide page")
+        .width;
+    // The page's width in the smallest window the app opens (760 wide),
+    // beside the sidebar.
+    let width = 452.0;
+    let mut sim = view_of(&app, width);
+    let mut at = |words: &str, nth: usize| {
+        text_at(&mut sim, |t| t == words, nth).unwrap_or_else(|| panic!("{words} #{nth}"))
+    };
+    let right = |r: Rectangle| r.x + r.width;
+    let title = at("Code Statistics", 0);
+    let edge = width - title.x + 0.5;
+    // The columns' names in their order, each clear of the next, the last
+    // whole on the page. ("Files", "Code" and "Comments" name a headline
+    // number first.)
+    let heads = [
+        at("Language", 0),
+        at("Files", 1),
+        at("Code", 1),
+        at("Comments", 1),
+        at("Blanks", 0),
+        at("Percentage", 0),
+    ];
+    for pair in heads.windows(2) {
+        assert!(right(pair[0]) < pair[1].x, "one after another: {pair:?}");
+    }
+    assert!(right(heads[5]) <= edge, "{:?} within {edge}", heads[5]);
+    assert!(
+        heads[5].width >= whole - 0.5,
+        "whole, {whole} wide: {:?}",
+        heads[5]
+    );
+    // Their longest entries too.
+    let entries = [
+        at("486", 0),
+        at("480,737", 0),
+        at("25,868", 0),
+        at("23,916", 0),
+        at("97.5%", 0),
+    ];
+    for pair in entries.windows(2) {
+        assert!(right(pair[0]) < pair[1].x, "one after another: {pair:?}");
+    }
+    assert!(right(entries[4]) <= edge, "{:?} within {edge}", entries[4]);
+    for (head, entry) in heads[1..].iter().zip(entries) {
+        assert!((head.x - entry.x).abs() < 0.5, "{entry:?} under {head:?}");
+    }
+    let (lines, most) = (at("Lines", 0), at("32,489", 0));
+    assert!(
+        (lines.x - most.x).abs() < 0.5 && right(most) <= edge,
+        "{lines:?} {most:?} within {edge}"
+    );
+    // The headline numbers: the last under the first, on the page.
+    let (first, last) = (at("Files", 0), at("Languages", 0));
+    assert!(
+        last.y > first.y && right(last) <= edge,
+        "wrapped onto the page: {first:?} {last:?}"
+    );
+}
+
+/// Actions done again and again — expand every branch of a tree, close the
+/// diff — are icons named by their tooltips, not words; each does what its
+/// word did. (The statistics and the semantic index have none, word or
+/// icon: they are kept up to date unasked.)
 #[test]
 fn repeated_actions_are_icons_that_do_what_they_did() {
-    use crate::{CallsMsg, OverviewMsg, SemanticMsg};
+    use crate::CallsMsg;
     let mut app = reader_app();
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let words_gone = |sim: &mut Sim<'_>, words: &[&str]| {
@@ -17249,15 +19988,6 @@ fn repeated_actions_are_icons_that_do_what_they_did() {
         ..Default::default()
     });
     words_gone(&mut sim_elem(super::stats_home(&app)), &["Refresh"]);
-    let sent = click_right_of(
-        || sim_elem(super::stats_home(&app)),
-        "Code Statistics",
-        |m| matches!(m, Message::Overview(OverviewMsg::RefreshStats)),
-    );
-    assert!(
-        !sent.is_empty(),
-        "the statistics are refreshed from their icon"
-    );
 
     app.proj.embed_index = crate::embed::Index {
         model: "m".into(),
@@ -17268,30 +19998,11 @@ fn repeated_actions_are_icons_that_do_what_they_did() {
             vec: vec![1.0, 0.0],
         }],
     };
-    words_gone(&mut sim_elem(super::semantic_tab(&app)), &["Rebuild"]);
-    // At the start of the row the count ends.
-    let count = text_at(
-        &mut sim_elem(super::semantic_tab(&app)),
-        |t| t == "1 indexed",
-        0,
-    )
-    .expect("the count is on screen");
-    let rebuilt = (0..count.x as u32).step_by(3).any(|x| {
-        let mut sim = sim_elem(super::semantic_tab(&app));
-        sim.point_at(Point::new(x as f32, count.center_y()));
-        let _ = sim.simulate(iced_test::simulator::click());
-        sent_by(sim)
-            .into_iter()
-            .any(|m| matches!(m, Message::Semantic(SemanticMsg::BuildIndex)))
-    });
-    assert!(rebuilt, "the index is rebuilt from its icon");
-    // The first build is asked for in words (with a model to build with).
-    app.proj.embed_index = crate::embed::Index::default();
     app.embed_available = true;
-    assert!(shows(
+    words_gone(
         &mut sim_elem(super::semantic_tab(&app)),
-        "Build index"
-    ));
+        &["Rebuild", "Build index"],
+    );
 
     let item = crate::lsp::client::CallItem {
         name: "origin".into(),
@@ -17301,51 +20012,101 @@ fn repeated_actions_are_icons_that_do_what_they_did() {
         line: 1,
         character: 0,
         raw: serde_json::json!({}),
+        site: None,
     };
-    app.proj.call_graph = Some(crate::callgraph::CallTree::new(
+    let mut tree = crate::callgraph::CallTree::new(
         1,
         crate::callgraph::Direction::Incoming,
         "rust",
-        vec![item],
-    ));
-    words_gone(&mut sim_elem(super::calls_tab(&app)), &["Expand all"]);
-    let sent = click_right_of(
-        || sim_elem(super::calls_tab(&app)),
-        "origin",
-        |m| matches!(m, Message::Calls(CallsMsg::ExpandAll)),
+        vec![item.clone()],
     );
-    assert!(!sent.is_empty(), "the tree is expanded from its icon");
+    let callers = tree.set_children(
+        0,
+        vec![crate::lsp::client::CallItem {
+            name: "caller".into(),
+            ..item
+        }],
+    );
+    app.proj.call_graph = Some(tree);
+    words_gone(&mut sim_elem(super::calls_tab(&app)), &["Expand All"]);
+    let expand = |app: &App| {
+        click_right_of(
+            || sim_elem(super::calls_tab(app)),
+            "origin",
+            |m| matches!(m, Message::Calls(CallsMsg::ExpandAll)),
+        )
+    };
+    assert!(
+        !expand(&app).is_empty(),
+        "the tree is expanded from its icon"
+    );
+    // With nothing left to open it stays, faded, and does nothing: pressed
+    // over a tree of leaves, it had looked broken.
+    app.proj
+        .call_graph
+        .as_mut()
+        .unwrap()
+        .set_children(callers[0], Vec::new());
+    assert!(expand(&app).is_empty(), "expand all over a tree of leaves");
 
     let abs = root.join("src/lib.rs");
     app.proj.diff = Some(crate::DiffState::new(abs, "src/lib.rs".into(), Vec::new()));
-    let head = "src/lib.rs: changes since the last commit";
-    words_gone(&mut sim_of(&app), &["✕ Close"]);
-    let sent = click_right_of(
-        || sim_of(&app),
-        head,
-        |m| matches!(m, Message::Editor(EditorMsg::ToggleDiff)),
+    // No band over the diff, naming its file again over a × of its own:
+    // the header's Diff, lit, puts it away. With no line changed it says so
+    // in its middle, and no more.
+    words_gone(
+        &mut sim_of(&app),
+        &[
+            "✕ Close",
+            "changes since the last commit",
+            "No uncommitted changes",
+            "See Its History in Time Travel",
+        ],
     );
-    assert!(!sent.is_empty(), "the diff is closed from its icon");
+    assert!(shows(&mut sim_of(&app), "No Changes"));
+    let sent = press_file_tool(&app, 2);
+    assert!(
+        sent.iter()
+            .any(|m| matches!(m, Message::Editor(EditorMsg::ToggleDiff))),
+        "the diff is closed from the header's Diff: {sent:?}"
+    );
 }
 
-/// Rebuilding the index says so by its button's icon, turning in its place:
-/// the count it has stays said beside it, and no words come for the build
-/// ("Building…", "Building the index…") to move what is there.
+/// Semantic search says nothing of its index: not how much it holds — "48
+/// indexed" stood under the field in small grey print, the app's business
+/// and nothing a reader acts on — and not that it is being built again
+/// ("Building…", "Building the index…"). Nor is there anything to press
+/// for it: it is built unasked.
 #[test]
-fn rebuilding_the_index_turns_its_icon_and_says_nothing_new() {
+fn semantic_search_says_nothing_of_its_index() {
     let mut app = reader_app();
+    app.embed_available = true;
     app.proj.embed_index.entries.push(crate::embed::Entry {
         node: crate::explain::Node::File(std::path::PathBuf::from("/p/a.rs")),
         hash: 0,
         vec: vec![1.0, 0.0],
     });
-    for building in [false, true] {
-        app.proj.building_embeddings = building;
-        let mut sim = sim_elem(super::sidebar::semantic_tab(&app));
-        assert!(shows(&mut sim, "1 indexed"), "building: {building}");
-        assert!(!shows(&mut sim, "Building…"));
-        assert!(!shows(&mut sim, "Building the index…"));
-    }
+    let quiet = |app: &App| {
+        let mut sim = sim_elem(super::sidebar::semantic_tab(app));
+        for word in [
+            "1 indexed",
+            "indexed",
+            "Building…",
+            "Building the index…",
+            "Building the Index…",
+        ] {
+            assert!(
+                text_at(&mut sim, |t| t.contains(word), 0).is_none(),
+                "{word:?}"
+            );
+        }
+    };
+    quiet(&app);
+    // Built again: the build has the index for as long as it runs, and
+    // the view is as it was.
+    app.proj.embed_held = std::mem::take(&mut app.proj.embed_index).entries.len();
+    app.proj.building_embeddings = true;
+    quiet(&app);
 }
 
 /// A question answered with Ask put away to its pill (one said aloud is):
@@ -17480,7 +20241,7 @@ fn the_status_bars_chips_are_pressed_by_voice() {
     let targets = crate::ui::heard::gather(&app);
     let chip = targets
         .iter()
-        .find(|t| t.title == "Set up missing language servers")
+        .find(|t| t.title == "Set Up Missing Language Servers")
         .expect("the chip is gathered");
     assert!(matches!(
         chip.message,
@@ -17488,10 +20249,10 @@ fn the_status_bars_chips_are_pressed_by_voice() {
     ));
     let _ = app.update(chip.message.clone());
     assert!(
-        app.setup
+        app.setup_held
             .as_ref()
             .is_some_and(|s| s.mode == crate::app::setup::SetupMode::Manage),
-        "the setup sheet, asking"
+        "the setup sheet, asking once it has looked"
     );
     assert!(app.proj.setting_up.is_empty(), "nothing set up yet");
 }
@@ -17518,7 +20279,7 @@ fn the_tools_menu_fits_a_short_window() {
             "the last row runs past the foot at {height}: {last:?}"
         );
         assert!(
-            text_at(&mut sim, |t| t == "Explain All…", 0).is_some(),
+            text_at(&mut sim, |t| t == "Explain All", 0).is_some(),
             "and the first is there too"
         );
         sim.point_at(last.center());
@@ -17532,7 +20293,7 @@ fn the_tools_menu_fits_a_short_window() {
     }
     // Shorter than the menu: its rows scroll in what there is.
     let mut app = reader_app();
-    app.window_height = 240.0;
+    app.window_height = 200.0;
     assert!(super::tools_menu_h() > super::tools_menu_room(&app));
 }
 
@@ -17584,7 +20345,7 @@ fn an_unexplained_note_offers_explain_all() {
     // The note says so (its words are markdown, rendered as rich text), and
     // names no menu.
     let said = format!("{:?}", app.proj.explain.prepared);
-    assert!(said.contains("Not explained yet."), "{said}");
+    assert!(said.contains("Not explained."), "{said}");
     assert!(!said.contains('⋯'), "{said}");
     // Every "Explain" on screen (the file's header has one too): the
     // note's is the rightmost, in the margin.
@@ -17615,6 +20376,7 @@ fn an_unexplained_note_offers_explain_all() {
     app.proj.explain.cache.insert(
         node.clone(),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "The file's note.".into(),
             prompt_hash: 1,
             detail: None,
@@ -17630,12 +20392,12 @@ fn an_unexplained_note_offers_explain_all() {
 }
 
 /// The Overview is written, and its architecture read again, from one icon
-/// beside its close button, which opens a menu of what to regenerate and the
-/// language to write it in. No card where its words will be: a boxed note
-/// with a sparkle under the diagram read as an ad.
+/// beside its close button, which opens a menu of the language to write it
+/// in and the button that does — no parts to tick: it writes all of it. No
+/// card where its words will be: a boxed note with a sparkle under the
+/// diagram read as an ad.
 #[test]
 fn the_overview_regenerates_from_its_menu() {
-    use crate::app::state::RegenPart;
     let mut app = reader_app();
     app.llm_available = false;
     // Nothing written: no card under the diagram; the icon opens the menu.
@@ -17653,31 +20415,16 @@ fn the_overview_regenerates_from_its_menu() {
             .any(|m| matches!(m, Message::Overview(crate::OverviewMsg::RegenMenu(true)))),
         "{sent:?}"
     );
-    // Open: each part, ticked; the language; the button.
+    // Open: the language and the button, and no parts to tick.
     app.proj.overview.regen.open = true;
     let mut sim = sim_elem(super::overview_home(&app));
-    for part in [
-        "Architecture",
-        "Summary",
-        "Walkthroughs",
-        "Language",
-        "English",
-        "Regenerate",
-    ] {
+    for part in ["Language", "English", "Regenerate"] {
         assert!(shows(&mut sim, part), "{part} is not in the menu");
     }
+    for part in ["Summary", "Walkthroughs"] {
+        assert!(!shows(&mut sim, part), "{part} is ticked in the menu");
+    }
     drop(sim);
-    let sent = click(sim_elem(super::overview_home(&app)), "Summary");
-    assert!(
-        matches!(
-            sent.as_slice(),
-            [Message::Overview(crate::OverviewMsg::RegenPart(
-                RegenPart::Summary,
-                false
-            ))]
-        ),
-        "{sent:?}"
-    );
     let sent = click(sim_elem(super::overview_home(&app)), "Regenerate");
     assert!(
         matches!(
@@ -17686,23 +20433,13 @@ fn the_overview_regenerates_from_its_menu() {
         ),
         "{sent:?}"
     );
-    // Nothing ticked, nothing to do.
-    for part in [
-        RegenPart::Architecture,
-        RegenPart::Summary,
-        RegenPart::Walkthroughs,
-    ] {
-        app.proj.overview.regen.set(part, false);
-    }
-    let sent = click(sim_elem(super::overview_home(&app)), "Regenerate");
-    assert!(sent.is_empty(), "{sent:?}");
     // Writing it: a plain line where it will be, the menu shut.
     app.proj.overview.generating = true;
     let mut sim = sim_elem(super::overview_home(&app));
     assert!(shows(&mut sim, "Overview"));
-    assert!(shows(&mut sim, "Generating overview…"));
+    assert!(shows(&mut sim, "Generating Overview…"));
     assert!(
-        !shows(&mut sim, "Walkthroughs"),
+        !shows(&mut sim, "Language"),
         "the menu is shut while it writes"
     );
     drop(sim);
@@ -17724,8 +20461,8 @@ fn the_overview_regenerates_from_its_menu() {
         ..Default::default()
     }));
     let mut sim = sim_elem(super::overview_home(&app));
-    assert!(shows(&mut sim, "What it does"));
-    assert!(!shows(&mut sim, "Why it exists"));
+    assert!(shows(&mut sim, "What It Does"));
+    assert!(!shows(&mut sim, "Why It Exists"));
     assert!(!shows(&mut sim, "Generating overview"));
     drop(sim);
     let sent = click_right_of(
@@ -17738,20 +20475,130 @@ fn the_overview_regenerates_from_its_menu() {
 
 /// An empty type map says why: an API index never built — and, without
 /// Clew's server, that it cannot be — is no project without types. It
-/// said "No types found" of a project of a thousand.
+/// said "No types found" of a project of a thousand. Its map says what its
+/// list does: it said "Nothing to show." over an index its server never
+/// built.
 #[test]
 fn an_empty_type_map_says_why() {
     let mut app = reader_app();
+    app.proj.overlay = Some(crate::Overlay::ProjectTypes);
     assert_eq!(app.proj.docs.generation, 0);
-    {
-        let mut sim = sim_elem(super::project_types_body(&app));
-        assert!(shows(&mut sim, "isn't running"));
-        assert!(!shows(&mut sim, "No types found"));
-    }
+    // What the list says, and what the map does.
+    let says = |app: &App, words: &str| {
+        let listed = shows(&mut sim_elem(super::project_types_body(app)), words);
+        let mapped = shows(&mut sim_elem(super::graph_map_view(app)), words);
+        assert_eq!(listed, mapped, "the list and the map differ on {words:?}");
+        listed
+    };
+    assert!(says(&app, "The Server Isn't Running"));
+    assert!(!says(&app, "No Types Found"));
+    assert!(!says(&app, "Nothing to Show"));
+    // Asked for, and not here yet.
+    app.proj.link.pending_docs = Some(7);
+    assert!(says(&app, "Building the API Index…"));
+    app.proj.link.pending_docs = None;
     // Built, and empty: then there are none.
     app.proj.docs.generation = 1;
-    let mut sim = sim_elem(super::project_types_body(&app));
-    assert!(shows(&mut sim, "No types found in this project."));
+    assert!(says(&app, "No Types Found"));
+    assert!(!says(&app, "The Server Isn't Running"));
+}
+
+/// A graph page with nothing to draw or list says so in the middle of the
+/// page, under the page's icon, in a title's capitals and with no full
+/// stop: a line of dim words stood in its top left corner, a sentence. Its
+/// map and its list alike, and a search that finds nothing.
+#[test]
+fn a_graph_page_with_nothing_says_so_in_its_middle() {
+    use crate::Overlay;
+    crate::fonts::load();
+    let page = Size::new(1000.0, 600.0);
+    // The one text of the page, where it is.
+    let middle_of = |elem: Element<'_, Message>, title: &str| {
+        crate::app::tests::isolated_data_dir();
+        let mut sim = iced_test::Simulator::with_size(Default::default(), page, elem);
+        let wanted = title.to_string();
+        let at = text_at(&mut sim, move |t| t == wanted, 0)
+            .unwrap_or_else(|| panic!("{title:?} is not said"));
+        assert!(
+            (at.center_x() - page.width / 2.0).abs() < 1.0,
+            "{title:?} is at {at:?}, not across the middle"
+        );
+        // Its icon over it, the two about the page's middle.
+        assert!(
+            at.y > page.height / 2.0 && at.y < page.height / 2.0 + 40.0,
+            "{title:?} is at {at:?}, not down the middle"
+        );
+    };
+    let mut app = reader_app();
+    app.proj.docs.generation = 1;
+    for (overlay, title) in [
+        (Overlay::ProjectImports, "No Imports Found"),
+        (Overlay::ProjectCalls, "No Functions Found"),
+        (Overlay::ProjectTypes, "No Types Found"),
+        (Overlay::ProjectMaps, "No Graphs for This Project"),
+    ] {
+        app.proj.overlay = Some(overlay);
+        middle_of(super::graph_map_view(&app), title);
+        middle_of(
+            match overlay {
+                Overlay::ProjectImports => super::project_imports_body(&app),
+                Overlay::ProjectCalls => super::project_calls_body(&app),
+                Overlay::ProjectTypes => super::project_types_body(&app),
+                Overlay::ProjectMaps => super::project_maps_body(&app),
+            },
+            title,
+        );
+        // No sentence of it: written as a title, and no full stop.
+        assert!(crate::i18n::is_title(title) && !title.ends_with('.'));
+    }
+}
+
+/// The Type Graph has no button to build its index by: it is asked for
+/// unasked (`App::feed_type_graph`). A server up and not heard from yet is
+/// about to be asked; one that refused is said to have, in its own words —
+/// and one that is not there, why, where the window knows.
+#[test]
+fn a_type_graph_with_no_index_has_nothing_to_press() {
+    let mut app = reader_app();
+    app.proj.overlay = Some(crate::Overlay::ProjectTypes);
+    let views: [fn(&App) -> Element<'_, Message>; 2] =
+        [super::project_types_body, super::graph_map_view];
+    let says = |app: &App, words: &str| {
+        let said: Vec<bool> = views
+            .iter()
+            .map(|view| shows(&mut sim_elem(view(app)), words))
+            .collect();
+        assert_eq!(said[0], said[1], "the list and the map differ on {words:?}");
+        said[0]
+    };
+    let nothing_to_press = |app: &App| {
+        for view in views {
+            let (targets, _) = super::heard::gather_all_of(|| view(app));
+            assert!(
+                targets.is_empty(),
+                "{:?}",
+                targets.iter().map(|t| &t.shown).collect::<Vec<_>>()
+            );
+        }
+    };
+    // No server, and why: its words, not a sentence on what it is for.
+    app.handshake_failure = Some("clew-server uses protocol v37".into());
+    assert!(says(&app, "The Server Isn't Running"));
+    assert!(says(&app, "clew-server uses protocol v37"));
+    nothing_to_press(&app);
+    app.handshake_failure = None;
+    // Its link up, the handshake not yet answered: asked when it is.
+    let (tx, _far) = tokio::sync::mpsc::channel(8);
+    app.server = crate::app::server::ServerLink::connected(tx);
+    assert!(app.server.is_up() && !app.server.ready);
+    assert!(says(&app, "Building the API Index…"));
+    // Asked, and refused.
+    app.server.ready = true;
+    app.proj.docs.failed = Some("failed: the disk is full".into());
+    assert!(says(&app, "Couldn't Build the API Index"));
+    assert!(says(&app, "failed: the disk is full"));
+    assert!(!says(&app, "Build the API index"));
+    nothing_to_press(&app);
 }
 
 /// The Ask card's header has one way to put it away — Close, to the pill —
@@ -17890,6 +20737,8 @@ fn the_heat_toggle_keeps_its_width() {
     let heat_at = |on: bool| {
         let frame = super::graph_modal_frame(
             "Import Graph",
+            None,
+            None,
             true,
             false,
             false,
@@ -17897,7 +20746,7 @@ fn the_heat_toggle_keeps_its_width() {
             on,
             None,
             None,
-            None,
+            super::PickShown::Row(None),
             WINDOW,
             space().into(),
         );
@@ -17905,6 +20754,75 @@ fn the_heat_toggle_keeps_its_width() {
         text_at(&mut sim, |t| t.starts_with("Heat"), 0).expect("the toggle")
     };
     assert_eq!(heat_at(false), heat_at(true));
+}
+
+/// A panel's scrollbar is inside its frame: what scrolls starts under the
+/// curve of the corner at the panel's top, and ends over the one at its
+/// end where no foot does. As tall as the panel and flush with its edge,
+/// the bar lay over the hairline and stood out of the rounded corner.
+#[test]
+fn a_panels_scroll_is_inside_its_rounded_frame() {
+    use iced_test::selector::Candidate;
+    const H: f32 = 400.0;
+    let scroll_of = |foot: bool| {
+        let frame = super::archpage::panel_frame(
+            iced::widget::text("said"),
+            foot.then(|| iced::widget::text("foot").into()),
+            false,
+        )
+        .width(300)
+        .height(H);
+        let mut sim = sim_elem(frame.into());
+        sim.find(|c: Candidate<'_>| match c {
+            Candidate::Scrollable { bounds, .. } => Some(bounds),
+            _ => None,
+        })
+        .expect("what scrolls")
+    };
+    // Clear of the curve: 3 from the edge, a corner of this radius has
+    // turned by this much.
+    let r = crate::theme::SHEET_RADIUS;
+    let curve = r - (r * r - (r - 3.0) * (r - 3.0)).sqrt();
+    let alone = scroll_of(false);
+    assert!(alone.y > curve, "{alone:?}");
+    assert!(alone.y + alone.height < H - curve, "{alone:?}");
+    // A foot is its end: the foot's own room is over the corner.
+    let footed = scroll_of(true);
+    assert!(footed.y > curve, "{footed:?}");
+    assert!(footed.y + footed.height < alone.y + alone.height);
+}
+
+/// What stands beside a graph's title has a line of its own where the
+/// title's has no room for it — over a list, whose counts are said
+/// nowhere else. Over a map it is left out: its line would be the map's.
+#[test]
+fn a_lists_counts_go_under_its_title_where_they_do_not_fit() {
+    let counts_at = |graph: bool, width: f32| {
+        let frame = super::graph_modal_frame(
+            "Import Graph",
+            None,
+            Some((iced::widget::text("31 files").into(), width)),
+            graph,
+            false,
+            false,
+            false,
+            false,
+            None,
+            None,
+            super::PickShown::Row(None),
+            WINDOW,
+            space().into(),
+        );
+        let mut sim = sim_elem(frame);
+        let title = text_at(&mut sim, |t| t == "Import Graph", 0).expect("the title");
+        text_at(&mut sim, |t| t == "31 files", 0).map(|at| (at.y - title.y, at.x - title.x))
+    };
+    let (down, right) = counts_at(false, 60.0).expect("beside the title");
+    assert!(down.abs() < 12.0 && right > 60.0, "{down} {right}");
+    let (down, right) = counts_at(false, 4000.0).expect("under the title");
+    assert!(down > 20.0 && right.abs() < 1.0, "{down} {right}");
+    assert!(counts_at(true, 60.0).is_some());
+    assert!(counts_at(true, 4000.0).is_none());
 }
 
 /// Settings, opened from a project's sheet — the first open's, or one
@@ -17951,10 +20869,13 @@ fn settings_opened_from_the_projects_sheet_is_over_it() {
     ));
 }
 
-/// "Set up" says why its Apply waits beside it: greyed with nothing said
-/// when nothing ticked would do anything, it read as broken.
+/// "Set Up" with nothing to apply fades its Apply and says nothing beside
+/// it: "The language servers are already set up." stood there under
+/// "Ready", and "Tick what you want to set up." under an empty tick — the
+/// sheet's own ticks said again, as a sentence. (Why it waits is still told
+/// to what is said for it: `the_setup_sheets_apply_answers_no_question`.)
 #[test]
-fn the_set_up_sheet_says_why_apply_waits() {
+fn the_set_up_sheet_says_nothing_beside_a_faded_apply() {
     use crate::app::setup::{Census, ProjectSetup, SetupMode, SetupServer};
     let mut app = reader_app();
     let root = PathBuf::from("/nonexistent/teashop");
@@ -17969,9 +20890,22 @@ fn the_set_up_sheet_says_why_apply_waits() {
             words,
         )
     };
+    let apply = |app: &App| {
+        click(
+            sim_elem(super::setup::setup_sheet(
+                app,
+                &root,
+                app.setup.as_ref(),
+                true,
+            )),
+            "Apply",
+        )
+    };
     let census = |servers: Vec<SetupServer>| Census {
         servers,
         calls: Some(12),
+        left: None,
+        nodes: 0,
     };
     let setup = |servers: bool, explain: bool, census: Census| ProjectSetup {
         mode: SetupMode::Manage,
@@ -17982,12 +20916,15 @@ fn the_set_up_sheet_says_why_apply_waits() {
         no_code: false,
         census: Some(census),
     };
-    // Every server set up, Explain not ticked: nothing to apply, and why.
+    // Every server set up, Explain not ticked: nothing to apply.
     app.setup = Some(setup(true, false, census(Vec::new())));
-    assert!(says(&app, "The language servers are already set up."));
+    assert!(says(&app, "Set Up Project"), "its title, as a title");
+    assert!(says(&app, "Ready"));
+    assert!(!says(&app, "already set up"));
+    assert!(apply(&app).is_empty(), "a faded Apply applied");
     // Nothing it could do: the sheet only closes — no "Cancel" of nothing.
     assert!(says(&app, "Close") && !says(&app, "Cancel"));
-    // A server to set up, but unticked: tick it.
+    // A server to set up, but unticked.
     let pyright = SetupServer {
         language: "python".into(),
         name: "pyright".into(),
@@ -17995,14 +20932,60 @@ fn the_set_up_sheet_says_why_apply_waits() {
         builds: false,
     };
     app.setup = Some(setup(false, false, census(vec![pyright.clone()])));
-    assert!(says(&app, "Tick what you want to set up."));
+    assert!(!says(&app, "Tick what you want"));
+    assert!(apply(&app).is_empty(), "a faded Apply applied");
     assert!(says(&app, "Cancel"), "a tick undone is a choice cancelled");
-    // Something to do: nothing said.
+    // Something to do: applied.
     app.setup = Some(setup(true, false, census(vec![pyright])));
-    assert!(!says(&app, "Nothing to apply"));
+    assert!(matches!(
+        apply(&app).as_slice(),
+        [Message::Project(ProjectMsg::SetupApply)]
+    ));
 }
 
-/// L10: Explain on a folder with nothing left to explain says it once —
+/// Explain All and Set Up Project are named without a menu title's "…",
+/// on the strip where the pointer rests and in every menu: "Explain All"
+/// in a tip read as words cut short, and the two are named one way
+/// wherever they are named.
+#[test]
+fn explain_all_and_set_up_project_are_named_without_dots() {
+    let app = reader_app();
+    assert!(super::tools_on_strip(&app), "precondition");
+    for (row, action, name) in [
+        (
+            super::ToolsRow::ExplainAll,
+            crate::keymap::Action::ExplainAll,
+            "Explain All",
+        ),
+        (
+            super::ToolsRow::SetUp,
+            crate::keymap::Action::SetUpProject,
+            "Set Up Project",
+        ),
+    ] {
+        let at = super::strip_slot_center(&app, super::StripSlot::Row(row)).expect("on the strip");
+        super::tip::warm_now();
+        let mut sim = sim_of(&app);
+        sim.point_at(at);
+        let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: at,
+        })]);
+        assert!(
+            text_at(&mut sim, |t| t == name, 0).is_some(),
+            "{name} is not named"
+        );
+        assert!(
+            text_at(&mut sim, |t| t.starts_with(name) && t.ends_with('…'), 0).is_none(),
+            "{name} keeps its dots"
+        );
+        // The ⋯ menu's row, and the command as the menus, the command bar
+        // and the shortcuts list name it.
+        assert_eq!(super::tools_row_label(row), name);
+        assert_eq!(super::tools_row(&app, row).1, name);
+        assert_eq!(action.menu().title, name);
+    }
+}
+
 /// "Nothing left to explain." stood a line above "Nothing is left to
 /// explain." — and on a folder with no code at all, that there is none:
 /// "nothing left" read as if all of it had been explained. Its tree says
@@ -18036,6 +21019,8 @@ fn explain_with_nothing_to_explain_says_so_once() {
         census: Some(Census {
             servers: Vec::new(),
             calls: Some(0),
+            left: None,
+            nodes: 0,
         }),
     });
     // A project with code, all of it explained.
@@ -18053,25 +21038,21 @@ fn explain_with_nothing_to_explain_says_so_once() {
     assert_eq!(count(&app, "left to explain"), 0);
     assert_eq!(count(&app, "There is no code here to explain."), 1);
     let mut sim = sim_elem(super::sidebar::files_tab(&app));
-    assert!(shows(&mut sim, "Nothing here to read"));
-    assert!(
-        !shows(&mut sim, "This folder has no files Clew can read."),
-        "said twice, beside the pane that says it"
-    );
+    assert!(shows(&mut sim, "Nothing Here to Read"));
     drop(sim);
     // M3: nor does the overview offer an Explain All with nothing for it,
     // nor the pane send the reader to a tree with nothing in it.
     app.proj.code_languages.clear();
     let mut sim = sim_elem(super::docs_stats::overview_home(&app));
-    assert!(shows(&mut sim, "There is no code here for an overview."));
-    assert!(!shows(&mut sim, "Explain All…"), "a dead end offered");
+    assert!(shows(&mut sim, "No Code Here"));
+    assert!(!shows(&mut sim, "Explain All"), "a dead end offered");
     drop(sim);
     // The pane, with the setup sheet put aside: it stands over the window.
     let sheet = app.setup.take();
     app.proj.panes[0] = None;
     let mut sim = sim_of(&app);
-    assert!(!shows(&mut sim, "Pick a file from the tree."));
-    assert!(shows(&mut sim, "Nothing here to read"));
+    assert!(!shows(&mut sim, "No File Open"));
+    assert!(shows(&mut sim, "Nothing Here to Read"));
     drop(sim);
     let sent = click(sim_of(&app), "Open Folder…");
     assert!(
@@ -18082,7 +21063,7 @@ fn explain_with_nothing_to_explain_says_so_once() {
     app.setup = sheet;
     // A first open's sheet is about its own folder, whatever is open (or
     // nothing): it said "Nothing left to explain." of a folder with no
-    // code opened from the welcome screen — and "Ready." of its servers.
+    // code opened from the welcome screen — and "Ready" of its servers.
     app.proj.project = None;
     let setup = app.setup.as_mut().unwrap();
     setup.mode = SetupMode::Open;
@@ -18090,11 +21071,11 @@ fn explain_with_nothing_to_explain_says_so_once() {
     assert_eq!(count(&app, "There is no code here to explain."), 1);
     assert_eq!(count(&app, "left to explain"), 0);
     assert_eq!(count(&app, "No code here for them to read."), 1);
-    assert_eq!(count(&app, "Ready."), 0, "servers said ready for no code");
+    assert_eq!(count(&app, "Ready"), 0, "servers said ready for no code");
     // Nothing to set up: Open alone — beside it, Open without setup did
     // the same.
     assert_eq!(
-        count(&app, "Open without setup"),
+        count(&app, "Open Without Setup"),
         0,
         "two buttons that did the same"
     );
@@ -18137,20 +21118,44 @@ fn explain_on_an_empty_file_says_it_is_empty() {
     assert!(!app.proj.explain.running, "a pass began");
 }
 
-/// M4: a note written on a bookmark is among the reader's notes: it was in
-/// Bookmarks alone, and "Your notes" said there were none. Its row opens
-/// its line; with neither kind, the empty view says where notes come from.
+/// The Notes view is one list of what the reader wrote — on symbols and on
+/// lines, file by file and down each file: there were two, and a note on a
+/// line was in both. A symbol ticked with nothing written is not a note; a
+/// symbol gone from its file is still listed, after the file's others. A
+/// row opens its place; with none, the view says so in a title alone,
+/// under its head. No title stands over the list — the view's own tab had
+/// said "Notes" already — but a search of them, and the switch between the
+/// open file's and the project's.
 #[test]
-fn a_bookmarks_note_is_among_your_notes() {
+fn the_notes_view_lists_notes_on_symbols_and_on_lines() {
     let mut app = reader_app();
-    app.proj.panes[0] = None;
     let mut sim = sim_elem(super::sidebar::notes_tab(&app));
-    assert!(shows(&mut sim, "No notes of your own yet"));
-    assert!(shows(
-        &mut sim,
-        "A note you write on a symbol or a bookmark is listed here."
-    ));
+    assert!(shows(&mut sim, "No Notes"));
+    assert!(!shows(&mut sim, "No Notes Yet"), "not how an app says it");
+    assert!(!shows(&mut sim, "listed here"), "a sentence under it");
+    // Its head is there with nothing to list: the switch where it will be.
+    assert!(text_at(&mut sim, |t| t == "This File", 0).is_some());
+    assert!(text_at(&mut sim, |t| t == "Project", 0).is_some());
     drop(sim);
+    assert_eq!(app.proj.notes_level, crate::ReadLevel::Project);
+    let symbol = |name: &str, line: usize| clew_protocol::Symbol {
+        name: name.into(),
+        kind: "function".into(),
+        line,
+        end_line: line,
+    };
+    app.proj.panes[0].as_mut().unwrap().symbols = vec![symbol("line_0", 1), symbol("line_4", 5)];
+    let note = |symbol: &str, understood: bool, text: &str| crate::notes::Note {
+        rel: "src/lib.rs".into(),
+        symbol: symbol.into(),
+        understood,
+        text: text.into(),
+    };
+    app.proj.notes = vec![
+        note("gone", false, "Where did it go"),
+        note("line_0", true, ""),
+        note("line_4", false, "Adds the tax"),
+    ];
     app.proj.bookmarks = vec![
         crate::bookmarks::Bookmark {
             rel: "src/lib.rs".into(),
@@ -18166,10 +21171,26 @@ fn a_bookmarks_note_is_among_your_notes() {
         },
     ];
     let mut sim = sim_elem(super::sidebar::notes_tab(&app));
-    assert!(!shows(&mut sim, "No notes of your own yet"));
-    assert!(shows(&mut sim, "On bookmarks"));
+    assert!(!shows(&mut sim, "No Notes"));
+    assert!(
+        text_at(&mut sim, |t| t.eq_ignore_ascii_case("notes"), 0).is_none(),
+        "a title over its own list"
+    );
     assert!(shows(&mut sim, "Sum of all lines before any discount"));
-    assert!(!shows(&mut sim, "src/lib.rs:9"), "a bookmark with no note");
+    assert!(
+        text_at(&mut sim, |t| t == "line_0", 0).is_none(),
+        "a tick is no note"
+    );
+    // Down the file: line 3, `line_4` on 5, line 9, then the symbol gone.
+    let ys: Vec<f32> = ["fn line_2() {}", "line_4", "fn line_8() {}", "gone"]
+        .into_iter()
+        .map(|said| text_at(&mut sim, |t| t == said, 0).expect(said).y)
+        .collect();
+    assert!(ys.windows(2).all(|pair| pair[0] < pair[1]), "{ys:?}");
+    // Each with its line, the symbol's as the file has it now.
+    for line in ["3", "5", "9"] {
+        assert!(text_at(&mut sim, |t| t == line, 0).is_some(), "{line}");
+    }
     drop(sim);
     let sent = click(
         sim_elem(super::sidebar::notes_tab(&app)),
@@ -18182,13 +21203,518 @@ fn a_bookmarks_note_is_among_your_notes() {
         )),
         "{sent:?}"
     );
+    let sent = click(sim_elem(super::sidebar::notes_tab(&app)), "Adds the tax");
+    assert!(
+        sent.iter().any(|m| matches!(
+            m,
+            Message::Reading(ReadingMsg::NoteJump { rel, symbol })
+                if rel == "src/lib.rs" && symbol == "line_4"
+        )),
+        "{sent:?}"
+    );
+
+    // Its search: what is typed lists the notes it finds in the list's
+    // place — by what a note says, what it is on or its file, every word
+    // typed in it, in any case — and what finds none says so under the
+    // field, which stays.
+    let shown = |app: &App, said: &str| {
+        text_at(
+            &mut sim_elem(super::sidebar::notes_tab(app)),
+            |t| t == said,
+            0,
+        )
+        .is_some()
+    };
+    let _ = app.update(Message::Reading(ReadingMsg::NotesSearch("TAX".into())));
+    assert_eq!(app.proj.notes_query, "TAX");
+    assert!(shown(&app, "Adds the tax"));
+    assert!(!shown(&app, "Sum of all lines before any discount"));
+    assert!(!shown(&app, "gone"));
+    // What it is on, and every word of two.
+    app.proj.notes_query = "line_8".into();
+    assert!(shown(&app, "fn line_8() {}") && !shown(&app, "line_4"));
+    app.proj.notes_query = "lines sum".into();
+    assert!(shown(&app, "Sum of all lines before any discount"));
+    assert!(!shown(&app, "Adds the tax"));
+    // Its file's path finds every note in it.
+    app.proj.notes_query = "src/lib".into();
+    assert!(shown(&app, "Adds the tax") && shown(&app, "gone"));
+    app.proj.notes_query = "nowhere".into();
+    assert!(shown(&app, "No Matches"));
+    assert!(!shown(&app, "No Notes") && !shown(&app, "Adds the tax"));
+    // Emptied by its ×, the list is back.
+    let (targets, _) = crate::ui::heard::gather_all_of(|| super::sidebar::notes_tab(&app));
+    let clear = targets
+        .into_iter()
+        .find(|t| t.title == "Clear Search")
+        .expect("the field went with what it found");
+    let _ = app.update(clear.message);
+    assert!(app.proj.notes_query.is_empty() && shown(&app, "Adds the tax"));
+    // The switch: the open file's notes alone, or every file's.
+    app.proj.bookmarks.push(crate::bookmarks::Bookmark {
+        rel: "src/tax.rs".into(),
+        line: 2,
+        preview: "let rate = 0.2;".into(),
+        note: Some("The rate".into()),
+    });
+    assert!(shown(&app, "The rate") && shown(&app, "Adds the tax"));
+    let (targets, _) = crate::ui::heard::gather_all_of(|| super::sidebar::notes_tab(&app));
+    let this_file = targets
+        .into_iter()
+        .find(|t| t.title == "This File")
+        .expect("the switch");
+    let _ = app.update(this_file.message);
+    assert_eq!(app.proj.notes_level, crate::ReadLevel::File);
+    assert!(shown(&app, "Adds the tax") && !shown(&app, "The rate"));
+    // Searched as the project's are.
+    app.proj.notes_query = "rate".into();
+    assert!(shown(&app, "No Matches"));
+    app.proj.notes_query.clear();
+    // A file with none says so, the project's a press away.
+    app.proj.notes.clear();
+    app.proj.bookmarks.retain(|b| b.rel == "src/tax.rs");
+    assert!(shown(&app, "No Notes") && !shown(&app, "The rate"));
+    let _ = app.update(Message::Reading(ReadingMsg::NotesLevel(
+        crate::ReadLevel::Project,
+    )));
+    assert!(shown(&app, "The rate") && !shown(&app, "No Notes"));
+    // F6 reaches it, as it reaches the Files view's search.
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Notes;
+    app.code_focused = true;
+    let _ = app.cycle_region(true);
+    assert_eq!(app.region, crate::app::keys::Region::Sidebar);
+}
+
+/// The Progress view says how far the reader is: through the open file, by
+/// its outline, or through the project — every file over its symbols, each
+/// with its circle, as the open file's are — with the count of either on a
+/// line under the switch between them, a search of what is listed, and a
+/// filter to those ticked or those to tick. A file not open is listed from
+/// the symbol index. No heading stands over either list.
+#[test]
+fn the_progress_view_counts_the_file_and_the_project() {
+    let mut app = reader_app();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let symbol = |name: &str, kind: &str, line: usize| clew_protocol::Symbol {
+        name: name.into(),
+        kind: kind.into(),
+        line,
+        end_line: line,
+    };
+    app.proj.panes[0].as_mut().unwrap().symbols = vec![
+        symbol("Cart", "struct", 1),
+        // A field is read at a glance: no circle, and not counted.
+        symbol("items", "field", 2),
+        symbol("total", "function", 3),
+        symbol("add", "function", 4),
+    ];
+    let index = |app: &mut App, rel: &str, names: &[&str]| {
+        let abs = root.join(rel);
+        let entries = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| crate::index::SymbolEntry {
+                owner: None,
+                name: name.to_string(),
+                kind: "function".into(),
+                rel: rel.into(),
+                abs: abs.clone(),
+                line: i + 1,
+                end_line: 0,
+                is_test: false,
+                entry: None,
+            })
+            .collect();
+        app.proj.symbol_index_by_file.insert(abs, Arc::new(entries));
+        app.proj.symbol_index_rev += 1;
+    };
+    index(&mut app, "src/lib.rs", &["Cart", "total", "add"]);
+    index(
+        &mut app,
+        "src/tax.rs",
+        &["rate", "round", "apply", "exempt"],
+    );
+    let tick = |rel: &str, symbol: &str| crate::notes::Note {
+        rel: rel.into(),
+        symbol: symbol.into(),
+        understood: true,
+        text: String::new(),
+    };
+
+    let shown = |app: &App, said: &str| {
+        text_at(
+            &mut sim_elem(super::sidebar::progress_tab(app)),
+            |t| t == said,
+            0,
+        )
+        .is_some()
+    };
+    let level = |app: &mut App, level: crate::ReadLevel| {
+        let _ = app.update(Message::Reading(ReadingMsg::ProgressLevel(level)));
+    };
+    use crate::ReadLevel::{File, Project};
+
+    // Nothing ticked: the open file's outline and its count; the project's
+    // a press away, by the switch — every file over its symbols, with
+    // nothing ticked too: it listed the files begun, and so nothing.
+    assert_eq!(app.proj.progress_level, File);
+    assert!(shown(&app, "0/3") && shown(&app, "total"));
+    assert!(!shown(&app, "0/7"), "the project's, under the file's");
+    for heading in ["IN THIS FILE", "PROJECT", "Progress"] {
+        assert!(!shown(&app, heading), "{heading}");
+    }
+    let (targets, _) = crate::ui::heard::gather_all_of(|| super::sidebar::progress_tab(&app));
+    let project = targets
+        .into_iter()
+        .find(|t| t.title == "Project")
+        .expect("the switch");
+    let _ = app.update(project.message);
+    assert_eq!(app.proj.progress_level, Project);
+    for said in [
+        "0/7", "lib.rs", "0/3", "tax.rs", "0/4", "total", "rate", "exempt",
+    ] {
+        assert!(shown(&app, said), "{said}");
+    }
+    assert!(!shown(&app, "No Progress"), "nothing ticked listed nothing");
+    // A file's row opens it; a symbol's goes to its line there; its circle
+    // ticks it, under the name its file's outline keeps it by.
+    let sent = click(sim_elem(super::sidebar::progress_tab(&app)), "tax.rs");
+    assert!(
+        sent.iter().any(|m| matches!(
+            m,
+            Message::Editor(EditorMsg::OpenRel { rel, line: None }) if rel == "src/tax.rs"
+        )),
+        "{sent:?}"
+    );
+    let sent = click(sim_elem(super::sidebar::progress_tab(&app)), "round");
+    assert!(
+        sent.iter().any(|m| matches!(
+            m,
+            Message::Editor(EditorMsg::OpenRel { rel, line: Some(2) }) if rel == "src/tax.rs"
+        )),
+        "{sent:?}"
+    );
+    let (targets, _) = crate::ui::heard::gather_all_of(|| super::sidebar::progress_tab(&app));
+    assert!(
+        targets.iter().any(|t| matches!(
+            &t.message,
+            Message::Reading(ReadingMsg::NoteToggleUnderstood { rel, symbol })
+                if rel == "src/tax.rs" && symbol == "round"
+        )),
+        "a symbol of a file not open has its circle"
+    );
+    level(&mut app, File);
+
+    app.proj.notes = vec![
+        tick("src/lib.rs", "total"),
+        tick("src/tax.rs", "rate"),
+        tick("src/tax.rs", "apply"),
+        // A note with nothing ticked is no progress.
+        crate::notes::Note {
+            understood: false,
+            text: "why".into(),
+            ..tick("src/tax.rs", "round")
+        },
+        // A symbol gone from its file is not counted.
+        tick("src/tax.rs", "removed"),
+    ];
+    let progress = app.project_progress(&[], crate::ReadFilter::All);
+    let files: Vec<(&str, usize, usize)> = progress
+        .sections
+        .iter()
+        .map(|s| {
+            (
+                progress.outline.files[s.file].rel.as_str(),
+                s.ticked.done,
+                s.ticked.total,
+            )
+        })
+        .collect();
+    assert_eq!(files, [("src/lib.rs", 1, 3), ("src/tax.rs", 2, 4)]);
+    assert_eq!((progress.all.done, progress.all.total), (3, 7));
+    assert!(shown(&app, "1/3") && !shown(&app, "tax.rs"));
+    level(&mut app, Project);
+    for said in ["3/7", "1/3", "2/4", "tax.rs", "lib.rs"] {
+        assert!(shown(&app, said), "{said}");
+    }
+
+    // Its filter: those ticked, or those to tick — in the project, and in
+    // the open file — and the count stays the whole's.
+    let only = |app: &mut App, filter: crate::ReadFilter| {
+        app.proj.progress_scroll = 300.0;
+        let _ = app.update(Message::Reading(ReadingMsg::ProgressFilter(filter)));
+        assert_eq!(app.proj.progress_scroll, 0.0, "another list, from its top");
+    };
+    use crate::ReadFilter::{All, Done, ToDo};
+    let (targets, _) = crate::ui::heard::gather_all_of(|| super::sidebar::progress_tab(&app));
+    let done = targets
+        .into_iter()
+        .find(|t| t.title == "Done")
+        .expect("the filter");
+    let _ = app.update(done.message);
+    assert_eq!(app.proj.progress_filter, Done);
+    for said in ["total", "rate", "apply", "3/7", "lib.rs", "tax.rs"] {
+        assert!(shown(&app, said), "{said}");
+    }
+    for said in ["Cart", "add", "round", "exempt"] {
+        assert!(!shown(&app, said), "{said}");
+    }
+    only(&mut app, ToDo);
+    for said in ["Cart", "add", "round", "exempt", "3/7"] {
+        assert!(shown(&app, said), "{said}");
+    }
+    for said in ["total", "rate", "apply"] {
+        assert!(!shown(&app, said), "{said}");
+    }
+    level(&mut app, File);
+    // A field is not ticked: with those to tick, it is not listed.
+    assert!(shown(&app, "Cart") && shown(&app, "add") && shown(&app, "1/3"));
+    assert!(!shown(&app, "total") && !shown(&app, "items"));
+    only(&mut app, Done);
+    assert!(shown(&app, "total") && !shown(&app, "add") && !shown(&app, "Cart"));
+    // None of them: said in the list's place.
+    let kept = std::mem::take(&mut app.proj.notes);
+    assert!(shown(&app, "Nothing Done") && shown(&app, "0/3"));
+    level(&mut app, Project);
+    assert!(shown(&app, "Nothing Done") && shown(&app, "0/7") && !shown(&app, "tax.rs"));
+    app.proj.notes = ["Cart", "total", "add"]
+        .iter()
+        .map(|name| tick("src/lib.rs", name))
+        .collect();
+    only(&mut app, ToDo);
+    assert!(shown(&app, "tax.rs") && !shown(&app, "lib.rs"));
+    level(&mut app, File);
+    assert!(shown(&app, "All Done") && shown(&app, "3/3"));
+    app.proj.notes = kept;
+    only(&mut app, All);
+    level(&mut app, Project);
+
+    // Its search, of the symbols: by a name, or by any part of their
+    // file's path.
+    let _ = app.update(Message::Reading(ReadingMsg::ProgressSearch("TAX".into())));
+    assert!(shown(&app, "tax.rs") && shown(&app, "exempt") && !shown(&app, "lib.rs"));
+    assert!(
+        shown(&app, "3/7"),
+        "the count is the project's, not the search's"
+    );
+    app.proj.progress_query = "tax ra".into();
+    assert!(shown(&app, "rate") && !shown(&app, "round") && !shown(&app, "lib.rs"));
+    app.proj.progress_query = "tot".into();
+    assert!(shown(&app, "total") && shown(&app, "lib.rs") && !shown(&app, "tax.rs"));
+    app.proj.progress_query = "nowhere".into();
+    assert!(shown(&app, "No Matches") && !shown(&app, "tax.rs"));
+    // What was typed stays for the other list: both are of symbols.
+    app.proj.progress_query = "tot".into();
+    level(&mut app, File);
+    assert_eq!(app.proj.progress_query, "tot");
+    assert!(shown(&app, "total") && !shown(&app, "add") && !shown(&app, "Cart"));
+    assert!(shown(&app, "1/3"));
+    app.proj.progress_query = "nowhere".into();
+    assert!(shown(&app, "No Matches") && !shown(&app, "total"));
+    let (targets, _) = crate::ui::heard::gather_all_of(|| super::sidebar::progress_tab(&app));
+    let clear = targets
+        .into_iter()
+        .find(|t| t.title == "Clear Search")
+        .expect("the field went with what it found");
+    let _ = app.update(clear.message);
+    assert!(app.proj.progress_query.is_empty() && shown(&app, "add"));
+
+    // F6 reaches its search.
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Progress;
+    app.code_focused = true;
+    let _ = app.cycle_region(true);
+    assert_eq!(app.region, crate::app::keys::Region::Sidebar);
+
+    // No file open: said in the outline's place; the project's list is
+    // what it was, ticked or not.
+    app.proj.panes[0] = None;
+    assert!(shown(&app, "No File Open") && shown(&app, "This File"));
+    level(&mut app, Project);
+    assert!(shown(&app, "3/7") && shown(&app, "tax.rs"));
+    app.proj.notes.clear();
+    assert!(shown(&app, "0/7") && shown(&app, "exempt"));
+    assert!(!shown(&app, "No Progress") && !shown(&app, "No Progress Yet"));
+
+    // Only the rows in view are built: a project has thousands.
+    app.window_height = 600.0;
+    let many: Vec<String> = (0..400).map(|i| format!("f{i}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    index(&mut app, "src/big.rs", &many);
+    // (Told by the rows a voice is offered: those built, in view or not.)
+    let built = |app: &App, name: &str| {
+        crate::ui::heard::gather_all_of(|| super::sidebar::progress_tab(app))
+            .0
+            .iter()
+            .any(|t| t.title == name)
+    };
+    assert!(shown(&app, "0/407") && shown(&app, "big.rs") && shown(&app, "f0"));
+    assert!(built(&app, "f0") && built(&app, "src/big.rs"));
+    assert!(!built(&app, "f399") && !built(&app, "src/tax.rs"));
+    let _ = app.update(Message::Reading(ReadingMsg::ProgressScrolled(10_400.0)));
+    for name in ["f399", "src/lib.rs", "src/tax.rs", "exempt"] {
+        assert!(built(&app, name), "{name}");
+    }
+    assert!(!built(&app, "f0") && !built(&app, "src/big.rs"));
+    // What a search leaves is read from its top.
+    let _ = app.update(Message::Reading(ReadingMsg::ProgressSearch("f39".into())));
+    assert_eq!(app.proj.progress_scroll, 0.0);
+    assert!(shown(&app, "big.rs") && shown(&app, "f39") && shown(&app, "f399"));
+    assert!(!shown(&app, "f0") && !shown(&app, "tax.rs"));
+
+    // Nothing indexed to read through: said so.
+    app.proj.progress_query.clear();
+    app.proj.symbol_index_by_file.clear();
+    app.proj.symbol_index_rev += 1;
+    assert!(shown(&app, "No Symbols"));
+}
+
+/// The project's outline keeps each symbol as its file's own outline does:
+/// as deep as what holds it, a class's function its method, and its tick
+/// under the same name — two classes' `__init__` each inside its class, two
+/// `new`s inside nothing by their order. The index kept no symbol's end,
+/// and a file not open was counted "as near as the index can say".
+#[test]
+fn the_projects_outline_keeps_a_symbol_as_its_files_does() {
+    let entry = |name: &str, kind: &str, line: usize, end_line: usize| crate::index::SymbolEntry {
+        owner: None,
+        name: name.into(),
+        kind: kind.into(),
+        rel: "shop.py".into(),
+        abs: "/p/shop.py".into(),
+        line,
+        end_line,
+        is_test: false,
+        entry: None,
+    };
+    let entries = vec![
+        entry("Cart", "class", 1, 6),
+        entry("__init__", "function", 2, 3),
+        entry("items", "field", 4, 4),
+        entry("total", "function", 5, 6),
+        entry("Till", "class", 8, 10),
+        entry("__init__", "function", 9, 10),
+        entry("new", "function", 12, 13),
+        entry("new", "function", 15, 16),
+    ];
+    let outline = crate::app::ProjectOutline::of([entries.as_slice()].into_iter());
+    let file = &outline.files[0];
+    assert_eq!((file.rel.as_str(), file.total), ("shop.py", 7));
+    let listed: Vec<(&str, &str, usize, &str, bool)> = file
+        .symbols
+        .iter()
+        .map(|s| {
+            (
+                s.key.as_str(),
+                s.kind.as_str(),
+                s.depth,
+                s.lower.as_str(),
+                s.read_through,
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("Cart", "class", 0, "cart", true),
+            ("Cart.__init__", "method", 1, "__init__", true),
+            ("items", "field", 1, "items", false),
+            ("total", "method", 1, "total", true),
+            ("Till", "class", 0, "till", true),
+            ("Till.__init__", "method", 1, "__init__", true),
+            ("new", "function", 0, "new", true),
+            ("new#2", "function", 0, "new", true),
+        ]
+    );
+    // As the file's own outline keeps them, open.
+    let symbols: Vec<clew_protocol::Symbol> = entries
+        .iter()
+        .map(|s| clew_protocol::Symbol {
+            name: s.name.clone(),
+            kind: s.kind.clone(),
+            line: s.line,
+            end_line: s.end_line,
+        })
+        .collect();
+    let keys = crate::notes::note_keys(&symbols);
+    let placed = crate::app::outline_entries(&symbols, &[]);
+    for (at, symbol) in file.symbols.iter().enumerate() {
+        assert_eq!(symbol.key, keys[at]);
+        assert_eq!(symbol.kind, super::panes::shown_kind(&symbols, at));
+        assert_eq!(
+            placed[at],
+            crate::app::OutlineEntry::Symbol {
+                index: at,
+                depth: symbol.depth
+            }
+        );
+    }
+    // A file with nothing to read through is not listed.
+    let consts = vec![entry("LIMIT", "constant", 1, 1)];
+    assert!(
+        crate::app::ProjectOutline::of([consts.as_slice()].into_iter())
+            .files
+            .is_empty()
+    );
+}
+
+/// A search of the outline keeps what holds a symbol it finds: a method
+/// stays under its class.
+#[test]
+fn an_outline_search_keeps_what_holds_what_it_finds() {
+    use crate::app::OutlineEntry::{Group, Symbol};
+    let entries = [
+        Symbol { index: 0, depth: 0 },
+        Symbol { index: 1, depth: 1 },
+        Symbol { index: 2, depth: 1 },
+        Group { group: 0, depth: 0 },
+        Symbol { index: 3, depth: 1 },
+        Symbol { index: 4, depth: 0 },
+    ];
+    let names = ["Cart", "items", "total", "Display for Cart", "fmt", "add"];
+    let found = |typed: &str| {
+        let words: Vec<String> = typed.split_whitespace().map(str::to_lowercase).collect();
+        super::panes::outline_kept(&entries, |entry| {
+            let said = match *entry {
+                Symbol { index, .. } => names[[0, 1, 2, 4, 5][index]],
+                Group { .. } => names[3],
+            }
+            .to_lowercase();
+            words.iter().all(|word| said.contains(word.as_str()))
+        })
+    };
+    assert_eq!(found(""), [true; 6]);
+    assert_eq!(found("TOT"), [true, false, true, false, false, false]);
+    assert_eq!(found("fmt"), [false, false, false, true, true, false]);
+    assert_eq!(found("cart"), [true, false, false, true, false, false]);
+    assert_eq!(
+        found("for display"),
+        [false, false, false, true, false, false]
+    );
+    assert_eq!(found("nowhere"), [false; 6]);
+}
+
+/// A key bound when a note on a line was a bookmark still does what it
+/// did: its old name reads as Add Note's.
+#[test]
+fn a_keymap_from_before_keeps_its_note_key() {
+    use crate::keymap::Action;
+    assert_eq!(Action::from_id("toggle_bookmark"), Some(Action::AddNote));
+    assert_eq!(Action::from_id("add_note"), Some(Action::AddNote));
+    assert_eq!(Action::AddNote.id(), "add_note");
 }
 
 /// The setup sheet with no AI key offers where one is added, a click away:
-/// it said "Needs an API key in Settings." and left the reader to find it.
+/// it said "Needs an API key in Settings." and left the reader to find it
+/// — and then said both, the sentence over the button that says the same.
 #[test]
 fn the_setup_sheet_links_to_where_a_key_is_added() {
     let root = std::path::Path::new("/nonexistent/clew-sheet");
+    assert!(!shows(
+        &mut sim_elem(open_sheet(root, true)),
+        "Needs an API key"
+    ));
     let sent = click(sim_elem(open_sheet(root, true)), "Add an API Key…");
     assert!(
         sent.iter().any(|m| matches!(
@@ -18264,7 +21790,7 @@ fn every_page_over_the_code_has_its_close() {
     let closes_page = |m: &Message| matches!(m, Message::Docs(crate::DocsMsg::ClosePage));
     let sent = click_right_of(
         || sim_elem(super::docs_page(&page)),
-        "View source",
+        "View Source",
         closes_page,
     );
     assert!(sent.iter().any(closes_page), "{sent:?}");
@@ -18279,9 +21805,8 @@ fn every_page_over_the_code_has_its_close() {
 
 /// Each tool is where what it opens is: nothing on the strip down the
 /// right edge opens one of the left sidebar's views — walkthroughs are one
-/// of its everyday views — opening another project is the app menu's, the
-/// language servers are the status bar's and Settings', and the reader's
-/// notes are exported from where they are listed.
+/// of its everyday views — opening another project is the app menu's, and
+/// the language servers are the status bar's and Settings'.
 #[test]
 fn each_tool_is_on_the_side_it_opens() {
     use super::toolbar::{
@@ -18295,7 +21820,6 @@ fn each_tool_is_on_the_side_it_opens() {
                 | Message::Lsp(_)
                 | Message::Project(crate::ProjectMsg::OpenFolderPressed)
                 | Message::Connect(_)
-                | Message::Export(_)
         )
     };
     for tool in STRIP_TOP.into_iter().chain(STRIP_FOOT) {
@@ -18317,23 +21841,6 @@ fn each_tool_is_on_the_side_it_opens() {
             .iter()
             .any(|(.., m)| matches!(m, Message::Project(crate::ProjectMsg::OpenFolderPressed)))
     );
-    // Exported from the list of them, once there are any.
-    let mut app = reader_app();
-    app.sidebar = crate::SidebarTab::Notes;
-    assert!(!shows(
-        &mut sim_elem(super::sidebar::notes_tab(&app)),
-        "Export…"
-    ));
-    app.proj.notes.push(crate::notes::Note {
-        rel: "src/lib.rs".into(),
-        symbol: "origin".into(),
-        understood: true,
-        text: "Where it all starts.".into(),
-    });
-    assert!(matches!(
-        click(sim_elem(super::sidebar::notes_tab(&app)), "Export…").as_slice(),
-        [Message::Export(crate::ExportMsg::Start)]
-    ));
 }
 
 /// The ⋯ menu's rows name the keys that do what they do, on the row and,
@@ -18408,7 +21915,7 @@ fn the_context_menu_waits_for_the_language_server() {
             "{waits}: {sent:?}"
         );
     }
-    let sent = click(sim_of(&app), "Trace Value");
+    let sent = click(sim_of(&app), "Value Flow");
     assert!(
         sent.iter().any(|m| matches!(m, Message::Flow(_))),
         "{sent:?}"
@@ -18422,7 +21929,7 @@ fn the_context_menu_waits_for_the_language_server() {
     );
     // Each row names the keys that do it in the code, on its own line.
     let trace = app.keymap.chord(crate::keymap::Action::TraceValue).caps();
-    for (row, keys) in [("Go to Definition", "F12"), ("Trace Value", trace.as_str())] {
+    for (row, keys) in [("Go to Definition", "F12"), ("Value Flow", trace.as_str())] {
         let mut sim = sim_of(&app);
         let at = |sim: &mut Sim<'_>, t: &str| {
             let t = t.to_string();
@@ -18446,6 +21953,8 @@ fn the_set_up_sheet_has_its_close() {
     let _ = app.update(Message::Project(ProjectMsg::SetupShow(
         crate::app::setup::SetupMode::Manage,
     )));
+    // On screen once its look at the project is in, or has run long.
+    let _ = app.update(Message::Project(ProjectMsg::SetupReveal(app.setup_seq)));
     assert!(app.setup.is_some());
     let close = crate::ui::heard::gather(&app)
         .into_iter()
@@ -18457,26 +21966,33 @@ fn the_set_up_sheet_has_its_close() {
     ));
 }
 
-/// With no embedding model, Find by meaning says why it stays empty and
-/// where one is set up: a search showed nothing, its reason flashed in the
-/// status bar, and the link beside Build index was Explain All.
+/// With no embedding model, Semantic search says so in its title and where
+/// one is set up: a search showed nothing, its reason flashed in the status
+/// bar, and the link beside Build index was Explain All. Under the title
+/// goes only what in particular is missing, never a sentence that says the
+/// title again.
 #[test]
 fn find_by_meaning_with_no_model_says_where_to_set_one_up() {
     let mut app = reader_app();
     app.embed_available = false;
     app.embed_missing = "Configure an embedding endpoint in Settings".into();
     let mut sim = sim_elem(super::semantic_tab(&app));
+    assert!(shows(&mut sim, "No Embedding Model"), "why, in the panel");
     assert!(
-        shows(
-            &mut sim,
-            "Find by meaning needs an embedding model, on this computer or from a service."
-        ),
-        "why, in the panel, in one sentence"
+        !shows(&mut sim, "Configure an embedding endpoint in Settings"),
+        "the title said again under it"
     );
     assert!(!shows(&mut sim, "Build index"), "nothing greyed to press");
+    drop(sim);
+    // A model chosen and not here yet is more than the title says.
+    app.embed_missing = "EmbeddingGemma is not downloaded".into();
+    let mut sim = sim_elem(super::semantic_tab(&app));
+    assert!(shows(&mut sim, "No Embedding Model"));
+    assert!(shows(&mut sim, "EmbeddingGemma is not downloaded"));
+    drop(sim);
     let sent = click(
         sim_elem(super::semantic_tab(&app)),
-        "Set Up Find by Meaning…",
+        "Set Up Semantic Search…",
     );
     assert!(
         sent.iter().any(|m| matches!(
@@ -18487,42 +22003,217 @@ fn find_by_meaning_with_no_model_says_where_to_set_one_up() {
     );
 }
 
-/// Build index does nothing without notes to build from, and is drawn so,
-/// with the step that gets there beside it: it looked ready, and answered
-/// in the status bar. With notes and a model it builds.
+/// With nothing to search, Semantic search says what is missing in its
+/// middle and offers only the step that is the reader's to take: Explain
+/// All, with nothing explained. Its index it builds unasked — a greyed
+/// "Build index" stood there beside a link, and answered in the status bar.
 #[test]
-fn build_index_waits_for_notes_and_offers_explain_all() {
+fn semantic_search_says_what_it_waits_for() {
     let mut app = reader_app();
     app.llm_available = true;
     app.embed_available = true;
     assert!(app.proj.explain.cache.is_empty());
-    let builds = |m: &Message| matches!(m, Message::Semantic(crate::SemanticMsg::BuildIndex));
-    let sent = click(sim_elem(super::semantic_tab(&app)), "Build index");
-    assert!(!sent.iter().any(builds), "{sent:?}");
-    let sent = click(sim_elem(super::semantic_tab(&app)), "Explain All…");
+    let view = |app: &App, said: &str| shows(&mut sim_elem(super::semantic_tab(app)), said);
+    assert!(view(&app, "Nothing Explained"));
+    assert!(!view(&app, "Build index"), "nothing to press for the index");
+    let sent = click(sim_elem(super::semantic_tab(&app)), "Explain All");
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::Project(crate::ProjectMsg::SetupShow(_)))),
         "{sent:?}"
     );
+    // While the first pass runs there is nothing to press: it is what the
+    // view waits for.
+    app.proj.explain.running = true;
+    assert!(view(&app, "Explaining the Project…"));
+    assert!(!view(&app, "Explain All"));
+    app.proj.explain.running = false;
     let node = crate::explain::Node::File(app.active_viewer().unwrap().abs.clone());
     app.proj.explain.cache.insert(
         node,
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "A note.".into(),
             prompt_hash: 1,
             detail: None,
             basis: None,
         },
     );
-    let sent = click(sim_elem(super::semantic_tab(&app)), "Build index");
-    assert!(sent.iter().any(builds), "{sent:?}");
-    // No model to embed with: nothing to build with, and the way to one
-    // offered in its place.
+    // Notes, a model, and the index on its way.
+    app.proj.building_embeddings = true;
+    assert!(view(&app, "Building the Index…"));
+    assert!(!view(&app, "Build index"));
+    // A search asked for meanwhile waits for it, under the same words.
+    app.proj.semantic_query = "where is the total".into();
+    app.proj.searching_semantic = true;
+    assert!(view(&app, "Building the Index…"));
+    assert!(!view(&app, "Searching…"));
+    app.proj.semantic_query.clear();
+    app.proj.searching_semantic = false;
+    // It could not be built: why, under the title.
+    app.proj.building_embeddings = false;
+    app.proj.embed_build_error = Some("the endpoint did not answer".into());
+    assert!(view(&app, "Could Not Build the Index"));
+    assert!(view(&app, "the endpoint did not answer"));
+    // No model to embed with: the way to one, in the view's middle.
+    app.embed_available = false;
+    assert!(view(&app, "Set Up Semantic Search…"));
+}
+
+/// Semantic search is its field and its list, with no line between them:
+/// a search under way is said in the field (a mark turning at its end) and
+/// one that failed in the results' place, so the rows stay where they are
+/// whatever happens; and a search that found nothing says so in the view's
+/// middle, as the Files search does. "Searching…" came in as a line over
+/// the list and went, and a failure was a red line over the results of the
+/// search before it.
+#[test]
+fn semantic_search_has_no_line_under_its_field() {
+    let mut app = reader_app();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    app.embed_available = true;
+    app.proj.embed_index.entries.push(crate::embed::Entry {
+        node: explain_file(&root, "src/lib.rs"),
+        hash: 0,
+        vec: vec![1.0, 0.0],
+    });
+    app.proj.semantic_query = "where is the total".into();
+    app.proj.semantic_results = vec![(explain_file(&root, "src/lib.rs"), 0.9)];
+    app.proj.semantic_ran = Some("where is the total".into());
+    let row = |app: &App| {
+        text_at(
+            &mut sim_elem(super::semantic_tab(app)),
+            |t| t == "lib.rs",
+            0,
+        )
+        .expect("the row found")
+    };
+    let at_rest = row(&app);
+    // Right under the field (30 tall, a gap of 6, the row's own 5): no
+    // line's room is kept between them.
+    assert!(at_rest.y < 52.0, "{at_rest:?}");
+    app.proj.searching_semantic = true;
+    assert!(
+        !shows(&mut sim_elem(super::semantic_tab(&app)), "Searching…"),
+        "said in words"
+    );
+    assert_eq!(row(&app).y, at_rest.y, "the list moved for a search");
+    app.proj.searching_semantic = false;
+    // A build takes the index for as long as it runs.
+    let held = std::mem::take(&mut app.proj.embed_index);
+    app.proj.embed_held = held.entries.len();
+    app.proj.building_embeddings = true;
+    assert_eq!(row(&app).y, at_rest.y, "the list moved for a build");
+    app.proj.building_embeddings = false;
+    app.proj.embed_held = 0;
+    app.proj.embed_index = held;
+    // A search that failed: said where its results would be.
+    app.proj.semantic_results.clear();
+    app.proj.semantic_ran = None;
+    app.proj.semantic_error = Some("the embedding endpoint did not answer".into());
+    {
+        let mut sim = sim_elem(super::semantic_tab(&app));
+        assert!(shows(&mut sim, "Could Not Search"));
+        assert!(shows(&mut sim, "the embedding endpoint did not answer"));
+    }
+    // Nothing found for what is typed.
+    app.proj.semantic_error = None;
+    app.proj.semantic_ran = Some("where is the total".into());
+    assert!(shows(
+        &mut sim_elem(super::semantic_tab(&app)),
+        "No Matches"
+    ));
+    // Typed further since: that was about something else.
+    app.proj.semantic_query = "where is the total worked out".into();
+    assert!(!shows(
+        &mut sim_elem(super::semantic_tab(&app)),
+        "No Matches"
+    ));
+    // With no model, that is what the view says — over anything found
+    // before it went, too.
+    app.proj.semantic_results = vec![(explain_file(&root, "src/lib.rs"), 0.9)];
     app.embed_available = false;
     let mut sim = sim_elem(super::semantic_tab(&app));
-    assert!(!shows(&mut sim, "Build index"));
-    assert!(shows(&mut sim, "Set Up Find by Meaning…"));
+    assert!(shows(&mut sim, "No Embedding Model"));
+    assert!(!shows(&mut sim, "lib.rs"));
+}
+
+/// A long name found does not push the row's score off it, and a long
+/// note ends in whole words and an ellipsis: the name ran past the
+/// sidebar's edge with the score after it, and the note stopped mid-word.
+#[test]
+fn a_found_rows_long_name_and_note_are_cut_to_the_row() {
+    let mut app = reader_app();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    app.embed_available = true;
+    let node = crate::explain::Node::Function {
+        file: root.join("src/lib.rs"),
+        name: "a_function_with_a_name_much_longer_than_any_sidebar_is_wide".into(),
+        ordinal: 0,
+    };
+    app.proj.embed_index.entries.push(crate::embed::Entry {
+        node: node.clone(),
+        hash: 0,
+        vec: vec![1.0, 0.0],
+    });
+    app.explain_cache_mut().insert(
+        node.clone(),
+        crate::explain::Cached {
+            calls: Vec::new(),
+            summary: "Adds every line of the order up, takes the discount off, adds the tax \
+                      the buyer's country asks for, rounds to the cent and hands the total \
+                      back with the currency it is in, for the checkout page to show."
+                .into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    app.proj.semantic_results = vec![(node, 0.9)];
+    let width = app.sidebar_width;
+    let mut sim = iced_test::Simulator::with_size(
+        Default::default(),
+        Size::new(width, 600.0),
+        super::semantic_tab(&app),
+    );
+    let score = text_at(&mut sim, |t| t == "90%", 0).expect("the score is on the row");
+    assert!(
+        score.x + score.width <= width - super::sidebar::SIDE_PAD,
+        "the score ends inside the view: {score:?}"
+    );
+    let name = text_at(&mut sim, |t| t.starts_with("a_function_with"), 0).unwrap();
+    assert!(name.x + name.width < score.x, "{name:?} {score:?}");
+    let ellipsis = |sim: &mut Sim<'_>, begins: &'static str| {
+        text_at(sim, move |t| t.starts_with(begins) && t.ends_with('…'), 0).is_some()
+    };
+    assert!(ellipsis(&mut sim, "a_function_with"), "the name is cut");
+    assert!(ellipsis(&mut sim, "Adds every line"), "the note is cut");
+}
+
+/// A search of the text that found nothing says so in the view's middle,
+/// as the Files search does: "0 matches" in small print under the fields
+/// read as a count.
+#[test]
+fn a_text_search_that_found_nothing_says_no_matches() {
+    let mut app = reader_app();
+    app.proj.search.query = "nothing-like-this".into();
+    app.proj.search.ran = true;
+    let mut sim = sim_elem(super::sidebar::search_tab(&app));
+    assert!(shows(&mut sim, "No Matches"));
+    assert!(!shows(&mut sim, "0 matches"));
+    drop(sim);
+    // Not while it is still looking, nor over why it could not.
+    app.proj.search.running = true;
+    assert!(!shows(
+        &mut sim_elem(super::sidebar::search_tab(&app)),
+        "No Matches"
+    ));
+    app.proj.search.running = false;
+    app.proj.search.error = Some("Invalid pattern: unclosed group".into());
+    assert!(!shows(
+        &mut sim_elem(super::sidebar::search_tab(&app)),
+        "No Matches"
+    ));
 }
 
 /// H1: a graph dialog keeps its List toggle and its Close in reach in any
@@ -18558,8 +22249,15 @@ fn a_graph_dialog_keeps_list_and_close_in_french_at_1100() {
         );
         (placed(&mut sim, list), placed(&mut sim, heat).1)
     };
-    for (lang, list, heat) in [(Lang::Fr, "Liste", "Activité"), (Lang::En, "List", "Heat")] {
-        let size = Size::new(1100.0, 700.0);
+    // At 1100 px both fit on the title's line; at 900 the French do with
+    // the search field squeezed; at 760 they do not.
+    for (lang, list, heat, width) in [
+        (Lang::Fr, "Liste", "Activité", 760.0),
+        (Lang::Fr, "Liste", "Activité", 900.0),
+        (Lang::Fr, "Liste", "Activité", 1100.0),
+        (Lang::En, "List", "Heat", 1100.0),
+    ] {
+        let size = Size::new(width, 700.0);
         app.window_width = size.width;
         app.window_height = size.height;
         let ((list_laid, list_at), heat_at) = with_lang(lang, || header_at(&app, size, list, heat));
@@ -18575,10 +22273,15 @@ fn a_graph_dialog_keeps_list_and_close_in_french_at_1100() {
             "{lang:?}: Close past the edge: {list_at:?}"
         );
         assert!(heat_at.width > 0.0, "{lang:?}: the map's controls dropped");
-        if lang == Lang::Fr {
+        if width < 800.0 {
             assert!(
                 heat_at.y > list_at.y + 10.0,
                 "on its own line: {heat_at:?} {list_at:?}"
+            );
+        } else {
+            assert!(
+                (heat_at.y - list_at.y).abs() < 10.0,
+                "{lang:?} at {width}: a second line: {heat_at:?} {list_at:?}"
             );
         }
     }
@@ -18594,7 +22297,8 @@ fn a_graph_dialog_keeps_list_and_close_in_french_at_1100() {
 }
 
 /// A map opened with no project says why it is empty, not "Nothing to
-/// show." (a project with nothing in it), and has nothing to refine.
+/// show." (a project with nothing in it), and nothing of how its calls
+/// are known.
 #[test]
 fn a_map_with_no_project_says_why() {
     let mut app = blank_app();
@@ -18604,18 +22308,9 @@ fn a_map_with_no_project_says_why() {
     let calls = crate::Overlay::ProjectCalls;
     assert!(shows(
         &mut sim_elem(super::project_graph_modal(&app, calls)),
-        "Open a project to see its graph"
+        "Open a Project to See Its Graph"
     ));
-    let sent = click(
-        sim_elem(super::project_graph_modal(&app, calls)),
-        "Check calls with the language server",
-    );
-    assert!(
-        !sent
-            .iter()
-            .any(|m| matches!(m, Message::Graph(GraphMsg::RefineProjectCalls))),
-        "{sent:?}"
-    );
+    assert!(super::calls_drawn(&app).is_none());
 }
 
 /// The version is the app's name as written everywhere else: "Clew 0.2.1",
@@ -18744,6 +22439,8 @@ fn time_travel_says_each_thing_once_and_counts_as_its_slider_runs() {
         why_pending: std::collections::HashSet::new(),
         story: None,
         story_loading: false,
+        reading: Default::default(),
+        shown: None,
     });
     {
         let mut sim = sim_of(&app);
@@ -18841,39 +22538,250 @@ fn the_question_field_wraps_and_enter_asks() {
     );
 }
 
-/// The node picked on a map is said over it — its name, its place — with an
-/// Open beside it; and the map is as large as the window allows, not 760
-/// wide in any window.
+/// The map is the same map whether a node is picked or not, in a window
+/// with room for the panel or without: its camera, its turn and where its
+/// nodes have settled are kept. With the panel beside it in a row, the map
+/// was one widget alone and another inside the row — and began again at
+/// every click that picked a node, and every one that put it down.
 #[test]
-fn a_picked_node_is_said_over_the_map_which_fills_the_window() {
+fn the_map_is_kept_as_its_panel_comes_and_goes() {
+    use iced::advanced::widget::Tree;
+    crate::fonts::load();
     let mut app = reader_app();
+    app.graph_mode = true;
+    app.proj.overlay = Some(crate::Overlay::ProjectImports);
+    app.proj.graph_layout_for = Some(crate::Overlay::ProjectImports);
+    let file = PathBuf::from("/nonexistent/clew-ui-test/src/app/mod.rs");
+    let main = PathBuf::from("/nonexistent/clew-ui-test/src/main.rs");
+    let node = |label: &str, file: &PathBuf, x: f32| crate::graphlayout::LNode {
+        label: label.into(),
+        file: file.clone(),
+        line: 1,
+        x,
+        y: 0.5,
+        weight: 1.0,
+        cyclic: false,
+        depth: 0.5,
+    };
+    app.proj.graph_layout = Some(crate::graphlayout::Layout {
+        nodes: vec![node("app/mod.rs", &file, 0.3), node("main.rs", &main, 0.7)],
+        edges: vec![(1, 0)],
+        total: 2,
+        origin: Vec::new(),
+    });
+    let pick = crate::app::model::GraphPick {
+        node: 0,
+        label: "app/mod.rs".into(),
+        file: file.clone(),
+        open: Some(Box::new(Message::Graph(GraphMsg::OverlayOpenImports(
+            file.clone(),
+        )))),
+    };
+    app.window_width = 1600.0;
+    app.window_height = 1000.0;
+    fn dialog(app: &App) -> Element<'_, Message> {
+        crate::ui::project_graph_modal(app, crate::Overlay::ProjectImports)
+    }
+    let mut tree = Tree::new(dialog(&app));
+    let turn = 1.234;
+    assert_eq!(super::graph::map_turns(&mut tree, Some(turn)), [turn]);
+    let mut kept = |app: &App, what: &str| {
+        tree.diff(dialog(app));
+        assert_eq!(
+            super::graph::map_turns(&mut tree, None),
+            [turn],
+            "the map began again {what}"
+        );
+    };
+    app.proj.graph_pick = Some(pick.clone());
+    kept(&app, "as its panel came");
+    app.proj.graph_pick = None;
+    kept(&app, "as its panel went");
+    // A window too small for the panel: the row over the map.
+    app.window_width = 900.0;
+    kept(&app, "as the window lost the room for a panel");
+    app.proj.graph_pick = Some(pick);
+    kept(&app, "as its row named a node");
+    app.window_width = 1600.0;
+    kept(&app, "as the window had the room again");
+}
+
+/// Alt+drag moves the 3D map in its dialog: the modifier keys reach the
+/// map through the dialog's layers, and the drag through what stands over
+/// the map — its panel's layer, empty with no node picked.
+#[test]
+fn alt_drag_moves_the_3d_map_in_its_dialog() {
+    use iced::advanced::widget::Tree;
+    use iced::advanced::{Layout, Shell, layout};
+    crate::fonts::load();
+    let mut app = reader_app();
+    app.graph_mode = true;
+    app.graph_3d = true;
+    app.proj.overlay = Some(crate::Overlay::ProjectImports);
+    app.proj.graph_layout_for = Some(crate::Overlay::ProjectImports);
+    let node = |label: &str, x: f32| crate::graphlayout::LNode {
+        label: label.into(),
+        file: PathBuf::from(format!("/nonexistent/clew-ui-test/src/{label}")),
+        line: 1,
+        x,
+        y: 0.5,
+        weight: 1.0,
+        cyclic: false,
+        depth: 0.5,
+    };
+    app.proj.graph_layout = Some(crate::graphlayout::Layout {
+        nodes: vec![node("app/mod.rs", 0.3), node("main.rs", 0.7)],
+        edges: vec![(1, 0)],
+        total: 2,
+        origin: Vec::new(),
+    });
     let size = Size::new(1600.0, 1000.0);
     app.window_width = size.width;
     app.window_height = size.height;
+    let renderer = renderer();
+    let mut dialog = crate::ui::project_graph_modal(&app, crate::Overlay::ProjectImports);
+    let mut tree = Tree::new(&dialog);
+    let laid =
+        dialog
+            .as_widget_mut()
+            .layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, size));
+    // In the middle of the dialog, which the map fills under its header.
+    let from = Point::new(size.width / 2.0, size.height / 2.0 + 60.0);
+    let to = Point::new(from.x + 40.0, from.y - 25.0);
+    let drag = [
+        (
+            Event::Keyboard(keyboard::Event::ModifiersChanged(keyboard::Modifiers::ALT)),
+            from,
+        ),
+        (
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            from,
+        ),
+        (Event::Mouse(mouse::Event::CursorMoved { position: to }), to),
+        (
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            to,
+        ),
+    ];
+    let mut sent: Vec<Message> = Vec::new();
+    for (event, at) in drag {
+        let mut shell = Shell::new(&mut sent);
+        dialog.as_widget_mut().update(
+            &mut tree,
+            &event,
+            Layout::new(&laid),
+            mouse::Cursor::Available(at),
+            &renderer,
+            &mut clipboard::Null,
+            &mut shell,
+            &Rectangle::with_size(size),
+        );
+    }
+    assert_eq!(
+        super::graph::map_moves(&tree),
+        [Vector::new(40.0, -25.0)],
+        "the map did not move with the hand"
+    );
+    assert!(sent.is_empty(), "moving the map said {sent:?}");
+}
+
+/// The node picked on a map is said beside it, in a panel — its name, its
+/// place, what it is linked with, and the way into its code — and the
+/// dialog is as large as the window allows, not 760 wide in any window. In
+/// a window too small for the map and a panel, it is said in a row over
+/// the map: its name, its place, Open.
+#[test]
+fn a_picked_node_is_said_beside_the_map_which_fills_the_window() {
+    crate::fonts::load();
+    let mut app = reader_app();
     app.graph_mode = true;
     app.proj.overlay = Some(crate::Overlay::ProjectImports);
+    app.proj.graph_layout_for = Some(crate::Overlay::ProjectImports);
     let file = PathBuf::from("/nonexistent/clew-ui-test/src/app/mod.rs");
+    let node = |label: &str, file: &PathBuf, x: f32| crate::graphlayout::LNode {
+        label: label.into(),
+        file: file.clone(),
+        line: 1,
+        x,
+        y: 0.5,
+        weight: 1.0,
+        cyclic: false,
+        depth: 0.5,
+    };
+    let main = PathBuf::from("/nonexistent/clew-ui-test/src/main.rs");
+    app.proj.graph_layout = Some(crate::graphlayout::Layout {
+        nodes: vec![node("app/mod.rs", &file, 0.3), node("main.rs", &main, 0.7)],
+        // `main.rs` imports `app/mod.rs`.
+        edges: vec![(1, 0)],
+        total: 2,
+        origin: Vec::new(),
+    });
     app.proj.graph_pick = Some(crate::app::model::GraphPick {
         node: 0,
         label: "app/mod.rs".into(),
         file: file.clone(),
-        open: Box::new(Message::Graph(GraphMsg::OverlayOpenImports(file.clone()))),
+        open: Some(Box::new(Message::Graph(GraphMsg::OverlayOpenImports(
+            file.clone(),
+        )))),
     });
+    let opens = |sent: &[Message]| {
+        sent.iter()
+            .any(|m| matches!(m, Message::Graph(GraphMsg::OverlayOpenImports(f)) if *f == file))
+    };
+    let size = Size::new(1600.0, 1000.0);
+    app.window_width = size.width;
+    app.window_height = size.height;
+    {
+        let view = || sim_sized(&app, size);
+        assert!(shows(&mut view(), "app/mod.rs"));
+        // Its folder: its name is the node's own.
+        assert!(shows(&mut view(), "src/app"), "its place");
+        assert!(!shows(&mut view(), "src/app/mod.rs"), "its name twice");
+        assert!(shows(&mut view(), "IMPORTED BY"), "what imports it");
+        assert!(shows(&mut view(), "main.rs"));
+        assert!(!shows(&mut view(), "IMPORTS"), "it imports nothing");
+        let open = text_at(&mut view(), |t| t == "Open Code", 0).expect("Open Code");
+        assert!(
+            open.x + open.width > size.width / 2.0 + 760.0 / 2.0,
+            "the dialog is no wider than before: Open code ends at {}",
+            open.x + open.width
+        );
+        let sent = click(view(), "Open Code");
+        assert!(opens(&sent), "{sent:?}");
+        // The file that imports it is picked from its row, and the
+        // camera sent to it.
+        let sent = click(view(), "main.rs");
+        assert!(
+            sent.iter().any(|m| matches!(
+                m,
+                Message::Graph(GraphMsg::GoTo(p)) if p.label == "main.rs"
+            )),
+            "{sent:?}"
+        );
+    }
+    // What Explain All wrote of the file is under its name.
+    let about = "The app's state, and how a message changes it.";
+    assert!(!shows(&mut sim_sized(&app, size), about));
+    app.explain_cache_mut().insert(
+        crate::explain::Node::File(file.clone()),
+        crate::explain::Cached {
+            calls: Vec::new(),
+            summary: about.into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    assert!(shows(&mut sim_sized(&app, size), about));
+    let size = Size::new(900.0, 700.0);
+    app.window_width = size.width;
+    app.window_height = size.height;
     let view = || sim_sized(&app, size);
     assert!(shows(&mut view(), "app/mod.rs"));
-    assert!(shows(&mut view(), "src/app/mod.rs"), "its place");
-    let open = text_at(&mut view(), |t| t == "Open", 0).expect("Open");
-    assert!(
-        open.x + open.width > size.width / 2.0 + 760.0 / 2.0,
-        "the map is no wider than before: Open ends at {}",
-        open.x + open.width
-    );
+    assert!(shows(&mut view(), "src/app"), "its place");
+    assert!(!shows(&mut view(), "IMPORTED BY"), "no panel");
     let sent = click(view(), "Open");
-    assert!(
-        sent.iter()
-            .any(|m| matches!(m, Message::Graph(GraphMsg::OverlayOpenImports(f)) if *f == file)),
-        "{sent:?}"
-    );
+    assert!(opens(&sent), "{sent:?}");
 }
 
 /// L9: what a language's server says in the status bar opens the page that
@@ -18980,8 +22888,8 @@ fn the_connect_forms_error_stands_beside_connect() {
     };
     let why = "Host and user are required.";
     assert_eq!(
-        place(None, "Name (optional)").y,
-        place(Some(why), "Name (optional)").y,
+        place(None, "Name (Optional)").y,
+        place(Some(why), "Name (Optional)").y,
         "the form moved down for the error"
     );
     let said = place(Some(why), "Host and user are required.");
@@ -19071,7 +22979,7 @@ fn the_find_bar_hides_no_code() {
 /// it has with an ellipsis: clipped at its edge, it stopped mid-word.
 #[test]
 fn the_search_fields_words_end_in_an_ellipsis_when_cut() {
-    let label = "Search files, symbols and commands";
+    let label = "Search Files, Symbols and Commands";
     let shown = |width: f32| {
         let mut app = reader_app();
         app.window_width = width;
@@ -19112,32 +23020,34 @@ fn the_search_fields_words_end_in_an_ellipsis_when_cut() {
     );
 }
 
-/// L17: the Docs view with nothing in it offers to look again, not to
-/// rebuild what was never built.
+/// The Docs view with nothing in it says so, and has nothing to press:
+/// the project is read again by itself when its files change. A "Scan
+/// again" stood under it.
 #[test]
-fn an_empty_docs_view_offers_to_look_again() {
+fn an_empty_docs_view_says_so_with_nothing_to_press() {
     let mut app = reader_app();
     app.proj.docs.files.clear();
     app.proj.docs.generation = 0;
     assert!(!app.docs_loading(), "precondition");
+    let nothing_to_press = |sim: &mut Sim<'_>| {
+        for word in ["Rebuild", "Scan again"] {
+            assert!(!shows(sim, word), "{word:?}");
+        }
+    };
     {
         let mut sim = sim_elem(super::docs_stats::docs_tab(&app));
-        assert!(shows(&mut sim, "No documentation"));
-        assert!(!shows(&mut sim, "Rebuild"));
+        assert!(shows(&mut sim, "No Documentation"));
+        nothing_to_press(&mut sim);
     }
-    assert!(matches!(
-        click(sim_elem(super::docs_stats::docs_tab(&app)), "Scan again").as_slice(),
-        [Message::Docs(DocsMsg::Refresh)]
-    ));
-    // A build that came back empty says so, not "No documentation" again.
+    // A build that came back empty says so, not "No Documentation" again.
     app.proj.docs.generation = 1;
     let mut sim = sim_elem(super::docs_stats::docs_tab(&app));
-    assert!(shows(&mut sim, "Nothing documented"));
-    assert!(shows(&mut sim, "Scan again"));
+    assert!(shows(&mut sim, "Nothing Documented"));
+    nothing_to_press(&mut sim);
 }
 
 /// M10 (round 6): working without clew-server, the Docs view and the
-/// Glossary said "No documentation" / "No terms yet" on a documented project
+/// Glossary said "No Documentation" / "No Terms" on a documented project
 /// and offered a Look again that did nothing. They say what they need and
 /// why it is missing.
 #[test]
@@ -19150,26 +23060,30 @@ fn docs_without_their_server_say_what_they_need() {
     app.handshake_failure = Some(why.into());
     {
         let mut sim = sim_elem(super::docs_stats::docs_tab(&app));
-        assert!(shows(&mut sim, "API docs need clew-server"));
+        assert!(shows(&mut sim, "API Docs Need clew-server"));
         assert!(shows(&mut sim, why));
         assert!(!shows(&mut sim, "Scan again"));
     }
     let _ = app.update(Message::Glossary(GlossaryMsg::Open));
     let on_page = |app: &App, shown: &str| sim_of(app).find(shown).is_ok();
-    assert!(on_page(&app, "The glossary needs clew-server"));
+    assert!(on_page(&app, "The Glossary Needs clew-server"));
     assert!(on_page(&app, why));
     assert!(!on_page(&app, "Scan again"));
 }
 
-/// L21: the View menu's row that is inert — blocks, with no function
-/// explained — says why where the pointer rests.
+/// The View menu's row that is inert — blocks, with the caret in no
+/// function — is faded, pressed for nothing, and says nothing of what to
+/// do first where the pointer rests.
 #[test]
-fn the_view_menus_inert_row_says_why() {
+fn the_view_menus_inert_row_is_faded_with_no_hint() {
     let mut app = reader_app();
+    // No function for the caret to be in.
+    app.proj.panes[0].as_mut().unwrap().symbols.clear();
+    app.proj.explain.view = None;
     app.show_view_menu = true;
     let mut sim = sim_of(&app);
-    let row = text_at(&mut sim, |t| t == "Explanation in blocks", 0).expect("the row");
-    let why = "Explain a function to read its explanation in blocks";
+    let row = text_at(&mut sim, |t| t == "Explanation in Blocks", 0).expect("the row");
+    let why = "Move the cursor into a function first";
     assert!(!shows(&mut sim, why), "said before the pointer rests on it");
     super::tip::warm_now();
     let mut sim = sim_of(&app);
@@ -19177,7 +23091,9 @@ fn the_view_menus_inert_row_says_why() {
     let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
         position: row.center(),
     })]);
-    assert!(shows(&mut sim, why));
+    assert!(!shows(&mut sim, why));
+    assert!(!app.blocks_able());
+    assert!(click(sim_of(&app), "Explanation in Blocks").is_empty());
     // A row that does something says nothing of the kind.
     let minimap = text_at(&mut sim_of(&app), |t| t == "Minimap", 0).expect("the row");
     super::tip::warm_now();
@@ -19236,7 +23152,7 @@ fn the_headers_folder_is_cut_with_an_ellipsis_not_clipped() {
 fn the_welcome_screen_offers_recent_folders() {
     let mut app = blank_app();
     assert!(
-        !shows(&mut sim_of(&app), "Recent"),
+        !shows(&mut sim_of(&app), "RECENT"),
         "none yet: nothing said"
     );
     let dir = crate::app::tests::test_dir("ui-recent-folder");
@@ -19244,7 +23160,7 @@ fn the_welcome_screen_offers_recent_folders() {
     std::fs::create_dir_all(&shop).unwrap();
     app.recent_folders = vec![shop.clone()];
     let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "Recent"));
+    assert!(shows(&mut sim, "RECENT"));
     assert!(shows(&mut sim, "teashop"));
     drop(sim);
     let sent = click(sim_of(&app), "teashop");
@@ -19291,7 +23207,7 @@ fn the_welcome_screen_offers_recent_folders() {
     );
     let _ = app.update(Message::Project(ProjectMsg::ForgetRecent(shop2)));
     assert!(app.recent_folders.is_empty());
-    assert!(!shows(&mut sim_of(&app), "Recent"));
+    assert!(!shows(&mut sim_of(&app), "RECENT"));
 }
 
 /// M1: with a folder open, the folders opened before are still a click
@@ -19352,7 +23268,7 @@ fn recent_folders_and_close_folder_are_in_the_app_menu() {
     assert!(app.proj.project.is_none());
     assert_eq!(app.status, "Folder closed");
     let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "Recent"));
+    assert!(shows(&mut sim, "RECENT"));
     assert!(shows(&mut sim, "teashop"));
     drop(sim);
     // With no folder open, there is none to close.
@@ -19393,6 +23309,7 @@ fn a_files_card_offers_no_calls() {
     app.proj.explain.cache.insert(
         crate::explain::Node::File(abs.clone()),
         crate::explain::Cached {
+            calls: Vec::new(),
             summary: "What the whole file is for.".into(),
             prompt_hash: crate::incremental::content_hash(b"test"),
             detail: None,
@@ -19413,11 +23330,11 @@ fn a_files_card_offers_no_calls() {
     );
 }
 
-/// M7: an outline row's understood circle and note pencil say what they do
-/// where the pointer rests, as All notes' do — here, where they are first
-/// seen, they said nothing.
+/// M7: an outline row's understood circle says what it does where the
+/// pointer rests — here, where it is first seen, it said nothing. The row
+/// has no pencil: a note is written from the code, and listed in Notes.
 #[test]
-fn an_outline_rows_circle_and_pencil_say_what_they_do() {
+fn an_outline_rows_circle_says_what_it_does() {
     let mut app = reader_app();
     app.proj.panes[0].as_mut().unwrap().symbols = vec![clew_protocol::Symbol {
         name: "OutOfStock".into(),
@@ -19436,14 +23353,14 @@ fn an_outline_rows_circle_and_pencil_say_what_they_do() {
         })]);
         shows(&mut sim, said)
     };
-    // The circle, somewhere left of the name; the pencil at the row's end.
+    // The circle, somewhere left of the name.
     assert!(
         (8..120)
             .step_by(4)
-            .any(|dx| rests_on(-(dx as f32), "Mark understood")),
+            .any(|dx| rests_on(-(dx as f32), "Mark Understood")),
         "the circle says nothing"
     );
-    // The pencil at the row's end, by the panel's right edge (1024 wide).
+    // Nothing at the row's end, by the panel's right edge (1024 wide).
     let name_x = {
         let mut sim = sim_elem(super::outline_content(&app));
         text_at(&mut sim, |t| t == "OutOfStock", 0)
@@ -19451,10 +23368,10 @@ fn an_outline_rows_circle_and_pencil_say_what_they_do() {
             .x
     };
     assert!(
-        (980..1022)
+        !(980..1022)
             .step_by(3)
-            .any(|x| rests_on(x as f32 - name_x, "Add a note")),
-        "the pencil says nothing"
+            .any(|x| rests_on(x as f32 - name_x, "note")),
+        "a pencil at the row's end"
     );
 }
 
@@ -19491,6 +23408,237 @@ fn each_init_in_the_outline_has_a_note_of_its_own() {
     };
     assert_eq!(toggled(0).as_deref(), Some("OutOfStock.__init__"));
     assert_eq!(toggled(1).as_deref(), Some("Inventory.__init__"));
+}
+
+/// An outline for the tests of its rows' lines: a function, a class with
+/// a method in it, and a function whose name no sidebar has room for, each
+/// explained in a sentence longer than its line.
+fn outline_of_long_rows() -> (App, &'static str) {
+    let mut app = reader_app();
+    let lib = app.proj.project.as_ref().unwrap().root.join("src/lib.rs");
+    let symbol = |name: &str, kind: &str, line: usize, end_line: usize| clew_protocol::Symbol {
+        name: name.into(),
+        kind: kind.into(),
+        line,
+        end_line,
+    };
+    let long = "test_real_embeddings_with_cache_and_a_name_no_sidebar_has_room_for";
+    app.proj.panes[0].as_mut().unwrap().symbols = vec![
+        symbol("test_large_dataset", "function", 1, 2),
+        symbol("Desk", "class", 4, 9),
+        symbol("lend", "method", 5, 8),
+        symbol(long, "function", 11, 12),
+    ];
+    for name in ["test_large_dataset", "Desk", "lend", long] {
+        // A type's is kept as a type's.
+        let node = match name {
+            "Desk" => crate::explain::Node::Type {
+                file: lib.clone(),
+                name: name.into(),
+                ordinal: 0,
+            },
+            _ => crate::explain::Node::Function {
+                file: lib.clone(),
+                name: name.into(),
+                ordinal: 0,
+            },
+        };
+        app.explain_cache_mut().insert(
+            node,
+            crate::explain::Cached {
+                calls: Vec::new(),
+                summary: format!(
+                    "This {name} checks that a sentence far longer than a sidebar is wide \
+                     is cut where its row ends. More."
+                ),
+                prompt_hash: 1,
+                detail: None,
+                basis: None,
+            },
+        );
+    }
+    (app, long)
+}
+
+/// Each function, method and type of an outline says what it is under its
+/// name (a class stood bare among its explained methods), beginning where
+/// the name does —
+/// it stood a few pixels further in, two left edges in one row — and both
+/// end inside the row's band, each cut with a whole ellipsis: a long name
+/// ran on to the sidebar's edge, and the sentence under it was cut to more
+/// than its line had, its ellipsis sliced to two dots.
+#[test]
+fn an_outline_rows_summary_begins_and_ends_with_its_name() {
+    let (app, long) = outline_of_long_rows();
+    crate::fonts::load();
+    let width = app.sidebar_width;
+    let mut sim = iced_test::Simulator::with_size(
+        Default::default(),
+        Size::new(width, 600.0),
+        super::outline_content(&app),
+    );
+    let ui = crate::fonts::UI;
+    // Where a row's words may end: its band's edge, less the room it keeps.
+    let end = width - super::sidebar::SIDE_PAD - 8.0;
+    let mut starts = Vec::new();
+    for (row, name) in ["test_large_dataset", "Desk", "lend", &long[..12]]
+        .iter()
+        .enumerate()
+    {
+        let title = text_at(&mut sim, |t| t.starts_with(name), 0).expect("the name");
+        let under = text_at(&mut sim, |t| t.starts_with("This "), row).expect("its summary");
+        assert!(
+            (title.x - under.x).abs() < 0.5,
+            "{name}: the name begins at {}, what is said under it at {}",
+            title.x,
+            under.x
+        );
+        assert!(under.y > title.y, "{name}: the summary is under the name");
+        starts.push(title.x);
+    }
+    // A sentence stands close under its name, and well clear of the next
+    // row's: as far from the one as from the other, it was nobody's.
+    let lend = text_at(&mut sim, |t| t == "lend", 0).expect("the method");
+    let said = text_at(&mut sim, |t| t.starts_with("This lend"), 0).expect("its summary");
+    let next = text_at(&mut sim, |t| t.starts_with(&long[..12]), 0).expect("the next name");
+    let (pair, apart) = (
+        said.y - (lend.y + lend.height),
+        next.y - (said.y + said.height),
+    );
+    assert!(
+        (0.0..=3.0).contains(&pair) && apart >= 3.0 * pair.max(1.0),
+        "a sentence {pair} under its name, the next name {apart} under it"
+    );
+    // The method stands in a step from the function, its summary with it:
+    // the outline's one step, where the first was two wider than the rest.
+    assert!(
+        (starts[2] - starts[0] - 12.0).abs() < 0.5
+            && starts[1] == starts[0]
+            && starts[3] == starts[0],
+        "{starts:?}"
+    );
+
+    // Each line as it is drawn: whole, or cut with an ellipsis, and no wider
+    // than what is left of the row from where it begins.
+    let drawn = |sim: &mut Sim<'_>, begins: &'static str, nth: usize| {
+        use iced_test::selector::Candidate;
+        let mut seen = 0usize;
+        sim.find(move |c: Candidate<'_>| match c {
+            Candidate::Text { content, .. } if content.starts_with(begins) => {
+                if seen == nth {
+                    Some(content.to_string())
+                } else {
+                    seen += 1;
+                    None
+                }
+            }
+            _ => None,
+        })
+        .expect("the line")
+    };
+    let name = drawn(&mut sim, "test_real", 0);
+    assert!(name.ends_with('…') && name.len() < long.len(), "{name:?}");
+    assert!(
+        starts[3] + super::steady::width_of(&name, super::ts::BASE, ui) <= end + 0.5,
+        "the name runs past its row: {name:?}"
+    );
+    for (row, start) in starts.iter().enumerate() {
+        let said = drawn(&mut sim, "This ", row);
+        assert!(said.ends_with('…'), "{said:?}");
+        assert!(
+            start + super::steady::width_of(&said, super::ts::CAPTION, ui) <= end + 0.5,
+            "row {row}: the summary runs past its row: {said:?}"
+        );
+    }
+}
+
+/// Probe: the Progress view's outline with what is said under its names, to
+/// `OUTLINE_SHOT` (light with `PROBE_LIGHT`). Not a test of anything: a way
+/// to look at it. Without `OUTLINE_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to OUTLINE_SHOT"]
+fn probe_the_progress_outline() {
+    let Some(shots) = std::env::var_os("OUTLINE_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: OUTLINE_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let size = Size::new(620.0, 420.0);
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let (mut app, long) = outline_of_long_rows();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Progress;
+    app.proj.progress_level = crate::ReadLevel::File;
+    // The project's list: two files' symbols, a name too long among them.
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    for (rel, names) in [
+        ("src/lib.rs", vec!["test_large_dataset", "lend", long]),
+        ("src/store/disk.rs", vec!["open", "flush"]),
+    ] {
+        let abs = root.join(rel);
+        app.proj.symbol_index_by_file.insert(
+            abs.clone(),
+            Arc::new(
+                names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| crate::index::SymbolEntry {
+                        owner: None,
+                        name: name.to_string(),
+                        kind: "function".into(),
+                        rel: rel.into(),
+                        abs: abs.clone(),
+                        line: i * 5 + 1,
+                        end_line: 0,
+                        is_test: false,
+                        entry: None,
+                    })
+                    .collect(),
+            ),
+        );
+        app.proj.symbol_index_rev += 1;
+    }
+    shoot(&app, "01-file");
+    // The row the reader is in, lit.
+    let lib = app.proj.project.as_ref().unwrap().root.join("src/lib.rs");
+    app.proj.explain.view = Some(crate::explain::Node::Function {
+        file: lib,
+        name: "test_large_dataset".into(),
+        ordinal: 0,
+    });
+    shoot(&app, "02-file-lit");
+    app.sidebar_width = 340.0;
+    shoot(&app, "03-file-wide");
+    app.sidebar_width = 254.0;
+    app.proj.progress_level = crate::ReadLevel::Project;
+    shoot(&app, "04-project");
 }
 
 /// A Rust file's outline heads each `impl` block's items with what the
@@ -19553,7 +23701,7 @@ fn a_rust_outline_heads_each_impl_blocks_items() {
     // new, impl Display, then fmt.
     let v = app.active_viewer().unwrap();
     let y = app.outline_offset(v, "fmt", 0).expect("fmt in the outline");
-    assert!((y - 4.0 * 27.0).abs() < 0.5, "{y}");
+    assert!((y - 4.0 * 28.0).abs() < 0.5, "{y}");
 }
 
 /// A setting whose value is words — the interpreter in use — has them on
@@ -19561,11 +23709,11 @@ fn a_rust_outline_heads_each_impl_blocks_items() {
 #[test]
 fn a_fields_words_sit_on_its_labels_line() {
     let mut sim = sim_elem(super::form::field_text(
-        "In use",
+        "In Use",
         None,
         iced::widget::text("Chosen by the language server").size(super::ts::BASE),
     ));
-    let label = text_at(&mut sim, |t| t == "In use", 0).expect("the label");
+    let label = text_at(&mut sim, |t| t == "In Use", 0).expect("the label");
     let value = text_at(&mut sim, |t| t == "Chosen by the language server", 0).expect("the value");
     assert!(
         (label.center_y() - value.center_y()).abs() <= 1.5,
@@ -19575,7 +23723,7 @@ fn a_fields_words_sit_on_its_labels_line() {
 
 /// A field whose control starts with a checkbox or a line of chips has
 /// their words on its label's line: "Features" sat 7 below "All features
-/// of all packages", "Build tags" 4 below its first tag.
+/// of all packages", "Build Tags" 4 below its first tag.
 #[test]
 fn a_fields_checkbox_and_chips_sit_on_its_labels_line() {
     let app = reader_app();
@@ -19598,15 +23746,15 @@ fn a_fields_checkbox_and_chips_sit_on_its_labels_line() {
         project_sets: Vec::new(),
     };
     let mut sim = sim_elem(super::connect::rust_block(&app, Some(&rust)));
-    level(&mut sim, "Features", "All features of all packages");
+    level(&mut sim, "Features", "All Features of All Packages");
     let go = clew_protocol::GoOptions {
         tags: vec!["integration".into()],
         ..Default::default()
     };
     let mut sim = sim_elem(super::connect::go_block(&app, Some(&go)));
-    level(&mut sim, "Build tags", "integration");
+    level(&mut sim, "Build Tags", "integration");
     let mut sim = sim_elem(super::connect::go_block(&app, None));
-    level(&mut sim, "Build tags", "No build tags in this project.");
+    level(&mut sim, "Build Tags", "No build tags in this project.");
 }
 
 /// A file's card keeps its actions where they are while its history is
@@ -19679,56 +23827,203 @@ fn a_root_files_import_row_names_no_folder() {
         fan_in: 1,
         fan_out: 2,
     };
-    let mut sim = sim_elem(super::graph::import_file_row(&app, &row("main.py")));
+    let said = || "imported by 1".to_string();
+    let mut sim = sim_elem(super::graph::import_file_row(&app, &row("main.py"), said()));
     assert!(shows(&mut sim, "main.py"));
+    // Its count in words, at its end: "←1 →2" left the reader to guess
+    // which way each arrow pointed.
+    assert!(shows(&mut sim, "imported by 1"));
     assert!(
         text_at(&mut sim, |t| t.trim() == ".", 0).is_none(),
         "no folder for a root file"
     );
-    let mut sim = sim_elem(super::graph::import_file_row(&app, &row("shop/cart.py")));
+    let mut sim = sim_elem(super::graph::import_file_row(
+        &app,
+        &row("shop/cart.py"),
+        said(),
+    ));
     assert!(shows(&mut sim, "shop"), "a nested file's folder is named");
 }
 
-/// The header's file tools say what they do where the pointer rests:
-/// Explain that it asks the AI; the others, their glyphs alone, their
-/// names over what they do — Skim what it folds, Diff what it compares
-/// with, Time Travel where it goes.
+/// What pressing the header's `nth` tool sends: Explain, Skim, Diff, Time
+/// Travel.
+fn press_file_tool(app: &App, nth: usize) -> Vec<Message> {
+    let at = super::file_tool_rect(app, nth).expect("the header's tools");
+    let mut sim = sim_of(app);
+    sim.point_at(at.center());
+    let _ = sim.simulate(iced_test::simulator::click());
+    sent_by(sim)
+}
+
+/// Whether the header's `nth` tool says `words` where the pointer rests.
+fn file_tool_says(app: &App, nth: usize, words: &str) -> bool {
+    let at = super::file_tool_rect(app, nth).expect("the header's tools");
+    super::tip::warm_now();
+    let mut sim = sim_of(app);
+    sim.point_at(at.center());
+    let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
+        position: at.center(),
+    })]);
+    shows(&mut sim, words)
+}
+
+/// The header's file tools are their glyphs alone, each named where the
+/// pointer rests — and no more: under its name each said what it does in
+/// a line of its own ("Fold Every Body to Its Signature").
 #[test]
-fn the_file_tools_say_what_they_do() {
+fn the_file_tools_are_named_where_the_pointer_rests() {
     let mut app = reader_app();
     app.window_width = WINDOW.width;
-    for (nth, name, says) in [
-        (
-            0,
-            None,
-            "Explain this file with AI (an AI call for each part not yet explained)",
-        ),
-        (1, Some("Skim"), "Fold every body to its signature"),
-        (2, Some("Diff"), "Changes since the last commit"),
-        (
-            3,
-            Some("Time Travel"),
-            "Step back through the file's history",
-        ),
-    ] {
-        let at = super::file_tool_rect(&app, nth).expect("the header's tools");
-        let mut sim = sim_of(&app);
-        assert!(!shows(&mut sim, says), "{says}: said at rest");
-        if let Some(name) = name {
-            assert!(!shows(&mut sim, name), "{name}: a word at rest");
-        }
-        drop(sim);
-        super::tip::warm_now();
-        let mut sim = sim_of(&app);
-        sim.point_at(at.center());
-        let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
-            position: at.center(),
-        })]);
-        assert!(shows(&mut sim, says), "{says}");
-        if let Some(name) = name {
-            assert!(shows(&mut sim, name), "{name}: named in its tooltip");
+    for (nth, name) in [(1, "Skim"), (2, "Diff"), (3, "Time Travel")] {
+        assert!(!shows(&mut sim_of(&app), name), "{name}: a word at rest");
+        assert!(file_tool_says(&app, nth, name), "{name}");
+    }
+    assert!(file_tool_says(&app, 0, "Explain File"));
+    for nth in 0..4 {
+        for line in [
+            "with AI",
+            "Fold Every Body",
+            "Since the Last Commit",
+            "since the last commit",
+            "Step Back",
+        ] {
+            assert!(!file_tool_says(&app, nth, line), "tool {nth}: {line}");
         }
     }
+    // Nor the View menu's button, nor the margin's tabs.
+    app.show_right_panel = true;
+    let mut sim = sim_of(&app);
+    super::tip::warm_now();
+    let at = super::view_button_rect(&app).expect("the View menu's button");
+    sim.point_at(at.center());
+    let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
+        position: at.center(),
+    })]);
+    assert!(shows(&mut sim, "View"));
+    assert!(!shows(&mut sim, "Reading Aids"));
+    for said in [
+        "Explanations of this code",
+        "Who calls the function at the cursor",
+        "The commits that changed this file",
+    ] {
+        let heard = super::heard::gather_of(|| super::sheet::margin_tabs(&app));
+        assert!(
+            heard.iter().all(|t| !t.title.contains(said)),
+            "a margin tab still says {said}"
+        );
+        assert!(!shows(&mut sim_elem(super::sheet::margin_tabs(&app)), said));
+    }
+}
+
+/// The header's Explain File always does something: it shows the file's
+/// note, and over that note already on screen it writes it again, where
+/// the press did nothing to see. While the note is being written, a press
+/// only shows where it will stand. It has the one name throughout: over a
+/// shown note it was "Re-explain".
+#[test]
+fn the_headers_explain_shows_the_note_then_writes_it_again() {
+    let mut app = reader_app();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let node = explain_file(&root, "src/lib.rs");
+    let explains = |sent: &[Message]| {
+        sent.iter()
+            .any(|m| matches!(m, Message::Explain(crate::ExplainMsg::Explain(n)) if *n == node))
+    };
+    // Not explained: explained.
+    assert!(explains(&press_file_tool(&app, 0)));
+    assert!(file_tool_says(&app, 0, "Explain File"));
+    // Explained, its note not on screen: shown — the same message, which
+    // spends nothing on a note already written.
+    app.explain_cache_mut().insert(
+        node.clone(),
+        crate::explain::Cached {
+            calls: Vec::new(),
+            summary: "Four hundred little functions.".into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    assert!(explains(&press_file_tool(&app, 0)));
+    assert!(file_tool_says(&app, 0, "Explain File"));
+    // On screen: written again, under the same name.
+    let _ = app.update(Message::Explain(crate::ExplainMsg::Show(node.clone())));
+    assert!(file_tool_says(&app, 0, "Explain File"));
+    assert!(!file_tool_says(&app, 0, "Re-explain"));
+    let sent = press_file_tool(&app, 0);
+    assert!(
+        sent.iter()
+            .any(|m| matches!(m, Message::Explain(crate::ExplainMsg::ReexplainNode))),
+        "{sent:?}"
+    );
+    // The margin on another of its tabs: the note is not what shows.
+    app.margin_tab = crate::MarginTab::Calls;
+    assert!(explains(&press_file_tool(&app, 0)));
+    app.margin_tab = crate::MarginTab::Notes;
+    // The margin put away: the same.
+    app.show_right_panel = false;
+    assert!(explains(&press_file_tool(&app, 0)));
+    app.show_right_panel = true;
+    // Being written: a press shows it, and asks for nothing.
+    app.proj.explain.running = true;
+    app.proj.explain.pass_target = Some(node.clone());
+    let sent = press_file_tool(&app, 0);
+    assert!(
+        sent.iter()
+            .any(|m| matches!(m, Message::Explain(crate::ExplainMsg::Show(n)) if *n == node)),
+        "{sent:?}"
+    );
+    assert!(file_tool_says(&app, 0, "Explain File"));
+}
+
+/// A tool with nothing to do in the file stays, faded, and is not
+/// pressed: Skim with no body to fold, Diff with nothing changed since the
+/// last commit, Time Travel in a file no commit holds, Explain where
+/// there is no code. Each said so only once pressed, on the status line
+/// or in a pane with one line in it.
+#[test]
+fn a_file_tool_with_nothing_to_do_is_faded() {
+    let mut app = reader_app();
+    assert!(press_file_tool(&app, 1).is_empty(), "Skim, nothing to fold");
+
+    assert!(!press_file_tool(&app, 2).is_empty(), "not known unchanged");
+    let n = app.active_viewer().unwrap().lines.len();
+    let git = |status: Vec<Option<crate::git::ChangeKind>>| {
+        Some(Arc::new(crate::git::GitInfo {
+            blame: Vec::new(),
+            status,
+            deleted_at: Default::default(),
+        }))
+    };
+    app.proj.panes[0].as_mut().unwrap().git = git(vec![None; n]);
+    assert!(press_file_tool(&app, 2).is_empty(), "Diff, nothing changed");
+    assert!(file_tool_says(&app, 2, "Diff"), "still named");
+    let mut status = vec![None; n];
+    status[3] = Some(crate::git::ChangeKind::Added);
+    app.proj.panes[0].as_mut().unwrap().git = git(status);
+    assert!(!press_file_tool(&app, 2).is_empty());
+    // Its diff on screen is put away from it, whatever has changed since.
+    app.proj.panes[0].as_mut().unwrap().git = git(vec![None; n]);
+    let abs = app.active_viewer().unwrap().abs.clone();
+    app.proj.diff = Some(crate::DiffState::new(abs, "src/lib.rs".into(), Vec::new()));
+    assert!(
+        !press_file_tool(&app, 2).is_empty(),
+        "a diff with no way out"
+    );
+    app.proj.diff = None;
+
+    assert!(!press_file_tool(&app, 3).is_empty());
+    app.proj.git_status.insert("src/lib.rs".into(), 'U');
+    assert!(
+        press_file_tool(&app, 3).is_empty(),
+        "Time Travel, no commit"
+    );
+
+    assert!(!press_file_tool(&app, 0).is_empty());
+    let v = app.proj.panes[0].as_mut().unwrap();
+    v.abs = v.abs.with_file_name("notes.txt");
+    assert!(press_file_tool(&app, 0).is_empty(), "Explain File, no code");
+    assert!(file_tool_says(&app, 0, "Explain File"), "still named");
 }
 
 /// L16: the ☰ menu keeps its tools under a Tools heading of their own,
@@ -19751,12 +24046,7 @@ fn the_app_menu_keeps_its_tools_apart_and_shows_it_scrolls() {
     assert!(view < tools && tools < go, "{view} {tools} {go}");
     // Rows named nowhere else on screen (the file's header has its own
     // Time Travel).
-    for tool in [
-        "Call Graph",
-        "Project Graphs",
-        "Explain All…",
-        "Start Debugging",
-    ] {
+    for tool in ["Call Graph", "Project Graphs", "Explain All", "Debug"] {
         let at = y(&mut sim, tool);
         assert!(tools < at && at < go, "{tool} is not under Tools");
     }
@@ -19966,7 +24256,7 @@ fn the_why_popup_opens_at_the_line_it_is_about() {
     );
     // M1: failed, it is asked again from the popup — it offered only
     // Settings and Close — of the lines it was asked about.
-    assert!(!shows(&mut sim_of(&app), "Try again"), "not failed: none");
+    assert!(!shows(&mut sim_of(&app), "Try Again"), "not failed: none");
     let abs = app.proj.panes[0].as_ref().unwrap().abs.clone();
     app.proj.blame_why = Some(crate::app::model::BlameWhy {
         loading: false,
@@ -19974,7 +24264,7 @@ fn the_why_popup_opens_at_the_line_it_is_about() {
         asked: Some((abs, 2, 2)),
         ..why(None)
     });
-    let again = click(sim_of(&app), "Try again");
+    let again = click(sim_of(&app), "Try Again");
     assert!(
         again
             .iter()
@@ -19983,9 +24273,13 @@ fn the_why_popup_opens_at_the_line_it_is_about() {
     );
     app.status.clear();
     let _ = app.update(Message::TimeTravel(crate::TimeTravelMsg::BlameWhyAgain));
-    // Asked again of line 3, which holds code: as far as the key, which
-    // this window has none of.
-    assert_eq!(app.status, "Add an API key in Settings", "not asked again");
+    // Asked again of line 3, which holds code: as far as its history,
+    // which this file has none of — before any key is asked for, which
+    // the answer would never have used.
+    assert_eq!(
+        app.status, "No git history for this file",
+        "not asked again"
+    );
     // R16-6: the file it asked about no longer shown — another in its
     // pane: not asked of that one; said, and the popup put away.
     let other = app.proj.panes[0]
@@ -20057,7 +24351,7 @@ fn a_failed_fake_run_or_summary_shows_the_way_to_settings_when_unreached() {
     assert!(shows(&mut sim, "rate limited"));
     assert!(!shows(&mut sim, "Settings"));
     // Its Try again opens the inputs first: said with "…".
-    assert!(shows(&mut sim, "Try again…"));
+    assert!(shows(&mut sim, "Try Again…"));
 
     let commit = clew_protocol::HistCommit {
         sha: "aaaa1111".into(),
@@ -20088,23 +24382,25 @@ fn a_failed_fake_run_or_summary_shows_the_way_to_settings_when_unreached() {
         why_pending: std::collections::HashSet::new(),
         story: None,
         story_loading: false,
+        reading: Default::default(),
+        shown: None,
     };
     tt.why.insert("aaaa1111".into(), Err(refused.into()));
-    let mut sim = sim_elem(super::panes::time_travel_banner(&tt, Some(&commit)));
+    tt.reading = crate::TimeReading::Why;
+    fn read<'a>(app: &'a crate::App, tt: &'a crate::TimeTravel) -> Element<'a, Message> {
+        super::panes::time_travel_reading(app, tt, 0.0).expect("the failure, read")
+    }
+    let mut sim = sim_elem(read(&app, &tt));
     assert!(
         !shows(&mut sim, "tcp connect error"),
         "the client's own words"
     );
     assert!(shows(&mut sim, "Couldn't summarize: "));
     drop(sim);
-    let sent = click_nth(
-        sim_elem(super::panes::time_travel_banner(&tt, Some(&commit))),
-        "Settings",
-        0,
-    );
+    let sent = click_nth(sim_elem(read(&app, &tt)), "Settings", 0);
     assert!(fixes(&sent), "{sent:?}");
     tt.why.insert("aaaa1111".into(), Err("rate limited".into()));
-    let mut sim = sim_elem(super::panes::time_travel_banner(&tt, Some(&commit)));
+    let mut sim = sim_elem(read(&app, &tt));
     assert!(shows(&mut sim, "rate limited"));
     assert!(!shows(&mut sim, "Settings"));
 }
@@ -20153,7 +24449,7 @@ fn the_fake_debug_panel_shows_the_trace_and_steps_it() {
     });
     app.show_bottom = true;
     let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "Fake debug"));
+    assert!(shows(&mut sim, "Fake Debug"));
     assert!(
         !shows(&mut sim, "simulated"),
         "no caption saying what Fake debug is"
@@ -20162,13 +24458,13 @@ fn the_fake_debug_panel_shows_the_trace_and_steps_it() {
     assert!(shows(&mut sim, "value is set"));
     assert!(shows(&mut sim, "7"));
     assert!(shows(&mut sim, "nothing is called"));
-    let over = pressing(|| super::view(&app), "Step over");
+    let over = pressing(|| super::view(&app), "Step Over");
     assert!(
         over.iter()
             .any(|m| matches!(m, Message::Fake(crate::FakeMsg::Step(crate::SimCmd::Over)))),
         "{over:?}"
     );
-    let back = pressing(|| super::view(&app), "Step back");
+    let back = pressing(|| super::view(&app), "Step Back");
     assert!(
         back.iter()
             .any(|m| matches!(m, Message::Fake(crate::FakeMsg::Step(crate::SimCmd::Back)))),
@@ -20179,7 +24475,9 @@ fn the_fake_debug_panel_shows_the_trace_and_steps_it() {
     assert_eq!(app.fake_line(&abs), Some(1));
 }
 
-/// The inputs sheet names the target and each parameter, and Run runs it.
+/// The inputs sheet names the target in its title and each parameter over
+/// its field, everything on the fields' left edge; what a field takes is
+/// behind its ⓘ; and Run runs it.
 #[test]
 fn the_fake_run_sheet_asks_for_each_parameter() {
     use crate::fakerun::{Field, Target};
@@ -20205,44 +24503,83 @@ fn the_fake_run_sheet_asks_for_each_parameter() {
         debug: false,
     });
     let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "Fake run"));
-    assert!(shows(&mut sim, "total"));
-    assert!(shows(&mut sim, "cart"));
-    assert!(shows(&mut sim, "rules"));
-    // Its type, and its default as what an empty field leaves it: "ALL —
-    // a value, or say it in words" read the default as the type (L1).
-    let fields = &app.proj.fake.sheet.as_ref().unwrap().fields;
-    let hint = |i: usize| super::fakerun::field_words(&fields[i]).1;
-    assert_eq!(hint(0), "Cart (a value, or describe it in words)");
-    assert_eq!(
-        hint(1),
-        "list[Discount] (leave empty for ALL, or give a value)"
-    );
-    assert_eq!(hint(2), "leave empty for None, or give a value");
-    // Neither a type nor a default: what may be given, said alone.
-    let bare = Field::Param {
-        name: "x".into(),
-        hint: String::new(),
-        default: String::new(),
+    // Its title one phrase: what it is, and of what.
+    assert!(shows(&mut sim, "Fake Run total"));
+    // A parameter by its name, its type after it: there while the field is
+    // typed in, where as the field's hint it went with the first letter.
+    let named = |sim: &mut Sim<'_>, said: &'static str| {
+        text_at(sim, move |t| t == said, 0).unwrap_or_else(|| panic!("no {said}"))
     };
-    assert_eq!(
-        super::fakerun::field_words(&bare).1,
-        "a value, or describe it in words"
+    let (cart, of) = (named(&mut sim, "cart"), named(&mut sim, "Cart"));
+    assert_eq!(cart.center().y.round(), of.center().y.round());
+    assert!(of.x > cart.x + cart.width, "{cart:?} {of:?}");
+    assert!(shows(&mut sim, "rules"));
+    assert!(shows(&mut sim, "list[Discount]"));
+    // The hint in an empty field is what leaving it empty leaves it: its
+    // default, or nothing. "ALL — a value, or say it in words" read the
+    // default as the type (L1); the type is over the field now.
+    let fields = &app.proj.fake.sheet.as_ref().unwrap().fields;
+    let words = |i: usize| super::fakerun::field_words(&fields[i]);
+    assert_eq!(words(0).hint, "");
+    assert_eq!(words(1).hint, "ALL");
+    assert_eq!(words(2).hint, "None");
+    assert_eq!(words(3).hint, "");
+    // What a field takes, and what leaving it empty does, is behind its ⓘ
+    // (L7: the run started with nothing said of an input not given).
+    let made_up = "If you leave this empty, Clew assumes a typical cart and shows it in the run.";
+    assert!(words(0).info.ends_with(made_up), "{}", words(0).info);
+    assert!(
+        words(1).info.ends_with("it keeps its default, ALL."),
+        "{}",
+        words(1).info
     );
-    assert!(shows(&mut sim, "Anything else it depends on"));
-    assert!(shows(&mut sim, "Suggest inputs"));
-    // L7: an empty parameter with no default says it is made up — the run
-    // started with nothing said of it; one with a default, or given, not.
-    assert!(shows(
-        &mut sim,
-        "If you leave this empty, Clew assumes a typical cart and shows it in the run."
-    ));
-    assert!(!shows(&mut sim, "a typical rules is assumed"));
+    assert!(words(3).info.starts_with("Anything else it depends on"));
+    // The sheet itself says a name over each field and no more.
+    assert_eq!(words(3).label, "Extra Context");
+    for unsaid in [
+        "If you leave this empty",
+        "Anything else it depends on",
+        "describe it in words",
+        "(optional)",
+    ] {
+        assert!(!shows(&mut sim, unsaid), "{unsaid}");
+    }
+    // Everything starts on the fields' left edge: the title, each label,
+    // and Suggest's well — as bare words with a button's padding it began
+    // a step in, and read as shifted right.
+    let title = text_at(&mut sim, |t| t.starts_with("Fake Run"), 0).unwrap();
+    let context = named(&mut sim, "Extra Context");
+    assert_eq!(title.x, cart.x);
+    assert_eq!(context.x, cart.x);
+    let suggest = named(&mut sim, "Suggest Inputs");
+    let mark = (crate::ui::ts::BASE + 1.0).max(12.0) + 4.0;
+    assert_eq!(suggest.x - mark - 16.0, cart.x, "its well's edge");
     drop(sim);
+    // Every field's ⓘ at the end of its label's line, under the title's ×:
+    // what it says is shown where the pointer rests on it.
+    let rested = |app: &App, label: &'static str, says: &str| {
+        super::tip::warm_now();
+        let mut sim = sim_of(app);
+        let over = named(&mut sim, label);
+        let at = iced::Point::new(
+            (WINDOW.width + super::chrome::DIALOG_W) / 2.0
+                - super::chrome::CONFIRM_PAD
+                - super::chrome::CLOSE_SIDE / 2.0,
+            over.center().y,
+        );
+        sim.point_at(at);
+        let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: at,
+        })]);
+        shows(&mut sim, says)
+    };
+    assert!(rested(&app, "cart", made_up));
+    assert!(rested(&app, "rules", "it keeps its default, ALL."));
+    assert!(rested(&app, "note", "it keeps its default, None."));
+    assert!(rested(&app, "Extra Context", "Anything else it depends on"));
+    // Typed in, the field's ⓘ stays: nothing of the sheet moves.
     app.proj.fake.sheet.as_mut().unwrap().values[0] = "Cart(items=[])".into();
-    let mut sim = sim_of(&app);
-    assert!(!shows(&mut sim, "a typical cart is assumed"));
-    drop(sim);
+    assert!(rested(&app, "cart", made_up));
     let sim = sim_of(&app);
     let run = click(sim_of(&app), "Run");
     assert!(
@@ -20279,7 +24616,10 @@ fn the_shortcuts_are_in_the_app_menu_not_on_the_strip() {
     }
     app.show_tools_menu = false;
     app.show_app_menu = true;
-    let picked = click(sim_of(&app), "Keyboard Shortcuts…");
+    // The menu whole: its last rows are under the fold in a short window.
+    let tall = Size::new(WINDOW.width, 3000.0);
+    app.window_height = tall.height;
+    let picked = click(sim_sized(&app, tall), "Keyboard Shortcuts…");
     assert!(
         picked.iter().any(|m| matches!(
             m,
@@ -20289,23 +24629,18 @@ fn the_shortcuts_are_in_the_app_menu_not_on_the_strip() {
     );
 }
 
-/// The reading guide is offered first in the Walkthroughs view — written
-/// when there is none, opened when there is — and, open, its steps are a
-/// tree: each under the one it is read from.
+/// A reading guide in the Walkthroughs view is opened by its row, as any
+/// tour is — no row over the list writes or opens one — and, open, its
+/// steps are a tree on the rail every walkthrough's are drawn on: each a
+/// lane in from the one it is read from.
 #[test]
 fn the_reading_guide_is_a_tree_in_the_walkthroughs_view() {
     use crate::walkthrough::{GUIDE_SCOPE, Step, Walkthrough};
     let mut app = reader_app();
     app.sidebar = crate::SidebarTab::Walk;
     app.show_left_sidebar = true;
-    let label = "Where to start reading";
-    let write = click(sim_elem(super::walk_tab(&app)), label);
-    assert!(
-        write
-            .iter()
-            .any(|m| matches!(m, Message::Walk(WalkMsg::Generate(s)) if s == GUIDE_SCOPE)),
-        "{write:?}"
-    );
+    let label = "Where to Start Reading";
+    assert!(!shows(&mut sim_elem(super::walk_tab(&app)), label));
     let step = |title: &str, depth: usize| Step {
         title: title.into(),
         file: "src/lib.rs".into(),
@@ -20327,8 +24662,9 @@ fn the_reading_guide_is_a_tree_in_the_walkthroughs_view() {
             step("One handler", 2),
             step("The store", 1),
         ],
+        walked: None,
     }];
-    let open = click(sim_elem(super::walk_tab(&app)), label);
+    let open = click(sim_elem(super::walk_tab(&app)), "Where to start");
     assert!(
         open.iter()
             .any(|m| matches!(m, Message::Walk(WalkMsg::Open(s)) if s == GUIDE_SCOPE)),
@@ -20336,22 +24672,30 @@ fn the_reading_guide_is_a_tree_in_the_walkthroughs_view() {
     );
     app.proj.walk.open = Some(GUIDE_SCOPE.into());
     let mut sim = sim_elem(super::walk_tab(&app));
-    // Its row named as the action that made it.
-    assert!(text_at(&mut sim, |t| t == label, 1).is_some());
+    // Its row named as the action that made it, and nothing else is.
+    assert!(text_at(&mut sim, |t| t == label, 0).is_some());
+    assert!(text_at(&mut sim, |t| t == label, 1).is_none());
     assert!(!shows(&mut sim, "Reading guide"));
-    let x = |sim: &mut Sim<'_>, title: &str| {
-        text_at(sim, |t| t == title, 0)
-            .unwrap_or_else(|| panic!("{title} is drawn"))
-            .x
+    // Drawn as every walkthrough's stops are — dots on a rail — its tree
+    // a lane in, dot and words, for each step read from another.
+    let laid = super::walkgraph::laid(&app.proj.walk.library[0], 320.0);
+    let x = |title: &str| {
+        let row = laid
+            .rows
+            .iter()
+            .find(|row| row.lines == [title])
+            .unwrap_or_else(|| panic!("{title} is drawn: {:?}", laid.rows));
+        (row.dot_x, row.words_x)
     };
-    let root = x(&mut sim, "The entry point");
-    let child = x(&mut sim, "The router");
-    let grandchild = x(&mut sim, "One handler");
-    let sibling = x(&mut sim, "The store");
+    let root = x("The entry point");
+    let child = x("The router");
+    let grandchild = x("One handler");
+    let sibling = x("The store");
     assert!(
-        root < child && child < grandchild,
-        "{root} {child} {grandchild}"
+        root.0 < child.0 && child.0 < grandchild.0,
+        "{root:?} {child:?} {grandchild:?}"
     );
+    assert!(root.1 < child.1 && child.1 < grandchild.1);
     assert_eq!(child, sibling, "siblings line up");
 }
 
@@ -20379,7 +24723,7 @@ fn the_mcp_registry_is_searched_and_used_from_settings() {
     app.settings.integrations.registry.found = Some(Ok(entries));
     {
         let mut sim = sim_of(&app);
-        assert!(shows(&mut sim, "Find in the MCP registry"));
+        assert!(shows(&mut sim, "Find in the MCP Registry"));
         assert!(
             !shows(&mut sim, "tools for Clew's own agent"),
             "no paragraph saying what the servers are for"
@@ -20416,10 +24760,10 @@ fn the_mcp_registry_is_searched_and_used_from_settings() {
     // Add did not add — not at the top of the page, 400 px away.
     app.settings.integrations.registry.found = None;
     app.settings.integrations.new_mcp_target.clear();
-    assert!(click(sim_tall(super::view(&app)), "Add server").is_empty());
+    assert!(click(sim_tall(super::view(&app)), "Add Server").is_empty());
     app.settings.integrations.new_mcp_target = "npx -y x".into();
     assert!(matches!(
-        click(sim_tall(super::view(&app)), "Add server").as_slice(),
+        click(sim_tall(super::view(&app)), "Add Server").as_slice(),
         [Message::Integrations(M::McpAdd)]
     ));
     app.settings.integrations.mcp_add_error = Some("give the server a name".into());
@@ -20654,7 +24998,7 @@ fn the_window_buttons_of_macos_are_pressed_by_a_word_too() {
 
 /// The window drawn once, as the runtime draws it: the codes jump mode
 /// deals go out as it is.
-fn draw_window(app: &App) {
+pub(crate) fn draw_window(app: &App) {
     let mut renderer = renderer();
     let mut ui = UserInterface::build(super::view(app), WINDOW, Cache::default(), &mut renderer);
     let _ = ui.update(
@@ -20858,6 +25202,623 @@ fn a_dialog_takes_the_codes_from_what_is_under_it() {
     assert!(app.jump.is_some());
 }
 
+/// An app with two sessions of Ask, the card up on the first.
+fn two_sessions_app() -> App {
+    use crate::app::ask_sessions::{AskSession, SavedTurn, now};
+    let mut app = reader_app();
+    app.ask_view = crate::AskView::Compact;
+    let turn = || SavedTurn {
+        question: "q".into(),
+        spoken: false,
+        answer: "a".into(),
+    };
+    app.proj.ask_sessions = vec![
+        AskSession {
+            id: 1,
+            title: "Where is the origin?".into(),
+            updated: now() - 120,
+            turns: vec![turn()],
+        },
+        AskSession {
+            id: 2,
+            title: "How is a host connected?".into(),
+            updated: now() - 7_200,
+            turns: vec![turn(), turn()],
+        },
+    ];
+    app.proj.ask_session = Some(1);
+    app
+}
+
+fn jump_on(app: &mut App) {
+    let _ = app.update(Message::Editor(EditorMsg::RunAction(
+        crate::keymap::Action::Jump,
+    )));
+    assert!(app.jump.is_some(), "{}", app.status);
+}
+
+/// A menu dropped from a control — Ask's sessions, from the card's name —
+/// has the codes while it is down: on its rows and its search, a letter
+/// each, and on nothing under it. It had none: drawn over the window, after
+/// the codes were dealt. A row's code presses it.
+#[test]
+fn a_dropped_menus_rows_have_the_codes() {
+    let mut app = two_sessions_app();
+    app.ask_sessions_menu = true;
+    jump_on(&mut app);
+    draw_window(&app);
+    let dealt = crate::ui::jump::dealt(app.main_window);
+    let other = |m: &Message| matches!(m, Message::Ask(AskMsg::SwitchSession(2)));
+    assert!(dealt.iter().any(|(_, m)| other(m)), "its rows: {dealt:?}");
+    assert!(
+        dealt
+            .iter()
+            .any(|(_, m)| matches!(m, Message::Window(WindowMsg::JumpFocus(_)))),
+        "its search: {dealt:?}"
+    );
+    assert!(
+        !dealt
+            .iter()
+            .any(|(_, m)| matches!(m, Message::Weak(crate::WeakMsg::Show))),
+        "nothing under it"
+    );
+    assert!(dealt.iter().all(|(c, _)| c.len() == 1), "{dealt:?}");
+    let codes: std::collections::HashSet<&str> = dealt.iter().map(|(c, _)| c.as_str()).collect();
+    assert_eq!(codes.len(), dealt.len(), "each code is another");
+    let (code, _) = dealt.iter().find(|(_, m)| other(m)).unwrap().clone();
+    type_letters(&mut app, &code);
+    assert!(app.jump.is_none());
+    assert_eq!(app.proj.ask_session, Some(2), "the row pressed");
+    // Shut again, the window's own controls have the codes.
+    app.ask_sessions_menu = false;
+    jump_on(&mut app);
+    draw_window(&app);
+    let dealt = crate::ui::jump::dealt(app.main_window);
+    assert!(
+        dealt
+            .iter()
+            .any(|(_, m)| matches!(m, Message::Weak(crate::WeakMsg::Show))),
+        "the strip's tools"
+    );
+    assert!(!dealt.iter().any(|(_, m)| other(m)));
+}
+
+/// A drop-down's choices have the codes while it is open, as its well had
+/// one to open it by: a choice's code is its pick. (None is typed here: the
+/// first drop-down of the page is the display language, which is the whole
+/// program's — picked, every test running beside this one read Japanese.)
+#[test]
+fn an_open_drop_downs_choices_have_the_codes() {
+    use crate::app::pickers::PickerMsg;
+    let mut app = reader_app();
+    let _ = app.update(Message::Settings(crate::SettingsMsg::OpenAt(
+        crate::SettingsPage::Appearance,
+    )));
+    jump_on(&mut app);
+    draw_window(&app);
+    let dealt = crate::ui::jump::dealt(app.main_window);
+    let (code, _) = dealt
+        .iter()
+        .find(|(_, m)| matches!(m, Message::Picker(PickerMsg::Open(_))))
+        .expect("a drop-down on the page")
+        .clone();
+    type_letters(&mut app, &code);
+    assert!(app.picker.is_some(), "opened by its code");
+    jump_on(&mut app);
+    draw_window(&app);
+    let dealt = crate::ui::jump::dealt(app.main_window);
+    assert!(dealt.len() >= 2, "{dealt:?}");
+    assert!(
+        dealt
+            .iter()
+            .all(|(_, m)| matches!(m, Message::Picker(PickerMsg::Pick(_)))),
+        "its choices, and they alone: {dealt:?}"
+    );
+    for (i, (code, _)) in dealt.iter().enumerate() {
+        assert_eq!(code.len(), 1, "few choices, a letter each");
+        match crate::ui::jump::pressed(app.main_window, code) {
+            crate::ui::jump::Typed::Press(m) => assert!(
+                matches!(*m, Message::Picker(PickerMsg::Pick(n)) if n == i),
+                "{code}: {m:?}"
+            ),
+            other => panic!("{code}: {other:?}"),
+        }
+    }
+    // Esc puts the codes away, and the list stays to be walked.
+    type_key(
+        &mut app,
+        keyboard::Key::Named(keyboard::key::Named::Escape),
+        keyboard::Modifiers::empty(),
+    );
+    assert!(app.jump.is_none());
+    assert!(app.picker.is_some());
+}
+
+/// What lies under what floats over the window — Ask's card, in its
+/// corner — has no code: no click reaches it, and its badge showed through
+/// at the card's edge, or not at all, a code to type for nothing seen.
+/// What is on the card, and beside it, has one.
+#[test]
+fn nothing_under_what_floats_over_the_window_has_a_code() {
+    use iced::widget::{button, column, container, stack, text};
+    let under = Message::Nav(NavMsg::PaletteOpened);
+    let beside = Message::Project(ProjectMsg::SetUpMissing);
+    let on = Message::Weak(crate::WeakMsg::Show);
+    let view = |cards: bool| -> Element<'static, Message> {
+        super::jump::begin(true);
+        let mark = |name: &'static str, message: &Message| {
+            super::jump::mark(
+                button(text(name)).on_press(message.clone()),
+                message.clone(),
+            )
+        };
+        // Beside the card, at the window's top; under it, at its foot.
+        let base = column![
+            mark("beside", &beside),
+            iced::widget::space().height(iced::Length::Fill),
+            mark("under", &under),
+        ];
+        let card = container(mark("on", &on)).width(200).height(120);
+        let card: Element<'static, Message> = if cards {
+            super::jump::cover(card)
+        } else {
+            card.into()
+        };
+        let floating = container(card)
+            .width(iced::Length::Fill)
+            .height(iced::Length::Fill)
+            .align_y(iced::alignment::Vertical::Bottom);
+        super::jump::root(
+            stack![base, floating].into(),
+            Some(super::jump::Up::Codes("")),
+            false,
+            None,
+            false,
+            super::jump::OnTop {
+                layer: super::heard::Layer::Ask,
+                scene: None,
+            },
+        )
+    };
+    let dealt_by = |cards: bool| -> Vec<Message> {
+        let mut renderer = renderer();
+        super::jump::forget(None);
+        let mut ui = UserInterface::build(
+            view(cards),
+            Size::new(400.0, 300.0),
+            Cache::default(),
+            &mut renderer,
+        );
+        let _ = ui.update(
+            &redraw(),
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut Vec::new(),
+        );
+        ui.draw(
+            &mut renderer,
+            &crate::theme::app_theme(),
+            &iced::advanced::renderer::Style {
+                text_color: iced::Color::BLACK,
+            },
+            mouse::Cursor::Unavailable,
+        );
+        let dealt = super::jump::dealt(None)
+            .into_iter()
+            .map(|(_, m)| m)
+            .collect();
+        super::jump::forget(None);
+        dealt
+    };
+    let has =
+        |dealt: &[Message], m: &Message| dealt.iter().any(|d| format!("{d:?}") == format!("{m:?}"));
+    let dealt = dealt_by(true);
+    assert!(has(&dealt, &beside), "{dealt:?}");
+    assert!(has(&dealt, &on), "what is on it: {dealt:?}");
+    assert!(!has(&dealt, &under), "what is under it: {dealt:?}");
+    // Nothing floating over it, it has one.
+    assert!(has(&dealt_by(false), &under));
+}
+
+/// Before a window is drawn with its codes, a letter waits for them; drawn
+/// with nothing to put one on, no letter goes on — every key was taken
+/// for ever, and nothing said.
+#[test]
+fn a_window_with_no_control_takes_no_letter() {
+    use iced::widget::text;
+    let window = Some(window::Id::unique());
+    assert!(matches!(
+        super::jump::pressed(window, "a"),
+        super::jump::Typed::More
+    ));
+    super::jump::begin(true);
+    let view: Element<'static, Message> = super::jump::root(
+        text("nothing to press").into(),
+        Some(super::jump::Up::Codes("")),
+        false,
+        window,
+        false,
+        super::jump::OnTop {
+            layer: super::heard::Layer::Ask,
+            scene: None,
+        },
+    );
+    let mut renderer = renderer();
+    let mut ui = UserInterface::build(
+        view,
+        Size::new(300.0, 200.0),
+        Cache::default(),
+        &mut renderer,
+    );
+    let _ = ui.update(
+        &redraw(),
+        mouse::Cursor::Unavailable,
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut Vec::new(),
+    );
+    ui.draw(
+        &mut renderer,
+        &crate::theme::app_theme(),
+        &iced::advanced::renderer::Style {
+            text_color: iced::Color::BLACK,
+        },
+        mouse::Cursor::Unavailable,
+    );
+    assert!(matches!(
+        super::jump::pressed(window, "a"),
+        super::jump::Typed::Nothing
+    ));
+    super::jump::forget(window);
+}
+
+/// The letters of a Russian keyboard, by the Latin letter on each key.
+const RUSSIAN: &[(char, char)] = &[
+    ('q', 'й'),
+    ('w', 'ц'),
+    ('e', 'у'),
+    ('r', 'к'),
+    ('t', 'е'),
+    ('y', 'н'),
+    ('u', 'г'),
+    ('i', 'ш'),
+    ('o', 'щ'),
+    ('p', 'з'),
+    ('a', 'ф'),
+    ('s', 'ы'),
+    ('d', 'в'),
+    ('f', 'а'),
+    ('g', 'п'),
+    ('h', 'р'),
+    ('j', 'о'),
+    ('k', 'л'),
+    ('l', 'д'),
+    ('z', 'я'),
+    ('x', 'ч'),
+    ('c', 'с'),
+    ('v', 'м'),
+    ('b', 'и'),
+    ('n', 'т'),
+    ('m', 'ь'),
+];
+
+/// On a keyboard of another script the codes are typed by the same keys:
+/// a Russian keyboard types no Latin letter, and every key put the codes
+/// away.
+#[test]
+fn a_code_is_typed_on_a_keyboard_of_another_script() {
+    use keyboard::key::{Code, Physical};
+    let codes = [
+        Code::KeyQ,
+        Code::KeyW,
+        Code::KeyE,
+        Code::KeyR,
+        Code::KeyT,
+        Code::KeyY,
+        Code::KeyU,
+        Code::KeyI,
+        Code::KeyO,
+        Code::KeyP,
+        Code::KeyA,
+        Code::KeyS,
+        Code::KeyD,
+        Code::KeyF,
+        Code::KeyG,
+        Code::KeyH,
+        Code::KeyJ,
+        Code::KeyK,
+        Code::KeyL,
+        Code::KeyZ,
+        Code::KeyX,
+        Code::KeyC,
+        Code::KeyV,
+        Code::KeyB,
+        Code::KeyN,
+        Code::KeyM,
+    ];
+    // Learned as its keys are pressed: here, each once.
+    for ((_, russian), code) in RUSSIAN.iter().zip(codes) {
+        crate::shell::learn_latin(
+            &keyboard::Key::Character(russian.to_string().into()),
+            Physical::Code(code),
+        );
+    }
+    assert_eq!(crate::shell::latin_of('ф'), Some('a'));
+    assert_eq!(
+        crate::shell::latin_of('Ф'),
+        Some('a'),
+        "with Shift or Caps Lock"
+    );
+    let mut app = reader_app();
+    jump_on(&mut app);
+    draw_window(&app);
+    let (code, _) = crate::ui::jump::dealt(app.main_window)
+        .into_iter()
+        .find(|(_, m)| matches!(m, Message::Weak(crate::WeakMsg::Show)))
+        .expect("the strip's Weak Spots");
+    let typed: String = code
+        .chars()
+        .map(|c| RUSSIAN.iter().find(|(latin, _)| *latin == c).unwrap().1)
+        .collect();
+    type_letters(&mut app, &typed);
+    assert!(app.proj.weak.showing, "{}", app.status);
+    assert!(app.jump.is_none());
+    // A character on no letter's key puts the codes away, as it did.
+    jump_on(&mut app);
+    type_letters(&mut app, "。");
+    assert!(app.jump.is_none());
+}
+
+/// A press of the pointer puts the codes away, as it does the ring: left
+/// up, the keys stayed the codes' after a click had done what one of them
+/// was for.
+#[test]
+fn a_press_of_the_pointer_puts_the_codes_away() {
+    let mut app = reader_app();
+    let mut window = Driven::new(&app);
+    window.deliver(
+        &mut app,
+        Message::Editor(EditorMsg::RunAction(crate::keymap::Action::Jump)),
+    );
+    assert!(app.jump.is_some());
+    let _ = window.send(
+        &mut app,
+        &[Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Left,
+        ))],
+    );
+    assert!(app.jump.is_none());
+    assert!(app.status.is_empty(), "{}", app.status);
+}
+
+/// Another command's chord puts the codes away and runs — from the menu
+/// bar, as macOS sends it, or the window's keys: the codes stayed up over
+/// the command bar it opened, every key theirs.
+#[test]
+fn another_commands_chord_puts_the_codes_away_and_runs() {
+    let mut app = reader_app();
+    jump_on(&mut app);
+    let _ = app.on_menu_action(crate::keymap::Action::OpenFile);
+    assert!(app.jump.is_none());
+    assert!(app.proj.finder.open, "the command ran");
+    let mut app = reader_app();
+    jump_on(&mut app);
+    // Go to File's own: ⌘P.
+    let _ = app.handle_key(
+        keyboard::Key::Character("p".into()),
+        keyboard::Modifiers::COMMAND,
+    );
+    assert!(app.jump.is_none());
+    assert!(app.proj.finder.open, "the command ran");
+    // ⌘J's own only puts them away.
+    let mut app = reader_app();
+    jump_on(&mut app);
+    let _ = app.on_menu_action(crate::keymap::Action::Jump);
+    assert!(app.jump.is_none());
+    assert!(!app.proj.finder.open);
+}
+
+/// The field that held the keys when the codes came up has them again
+/// when they are put away with nothing pressed — Esc, a letter no code
+/// goes on with. They stayed nowhere: what was typed next went nowhere.
+#[test]
+fn the_keys_go_back_to_their_field_when_the_codes_are_put_away() {
+    let mut app = reader_app();
+    app.ask_view = crate::AskView::Compact;
+    app.code_focused = false;
+    let mut window = Driven::new(&app);
+    window.focus(&app, super::ask_input_id());
+    assert_eq!(window.focused(&app), Some(super::ask_input_id()));
+    window.deliver(
+        &mut app,
+        Message::Editor(EditorMsg::RunAction(crate::keymap::Action::Jump)),
+    );
+    assert_eq!(window.focused(&app), None, "the codes have the keys");
+    let escape = keyboard::Key::Named(keyboard::key::Named::Escape);
+    let _ = window.key(&mut app, escape.clone(), keyboard::Modifiers::empty());
+    assert!(app.jump.is_none());
+    assert_eq!(window.focused(&app), Some(super::ask_input_id()));
+    // A letter no code goes on with gives them back too.
+    window.deliver(
+        &mut app,
+        Message::Editor(EditorMsg::RunAction(crate::keymap::Action::Jump)),
+    );
+    draw_window(&app);
+    let dealt = crate::ui::jump::dealt(app.main_window);
+    let unused = ('a'..='z')
+        .find(|c| !dealt.iter().any(|(code, _)| code.starts_with(*c)))
+        .expect("a letter no code begins with");
+    let letter = keyboard::Key::Character(unused.to_string().into());
+    let _ = window.key(&mut app, letter, keyboard::Modifiers::empty());
+    assert!(app.jump.is_none());
+    assert_eq!(window.focused(&app), Some(super::ask_input_id()));
+    // A control pressed by its code does not: where the keys go is its to
+    // say, as after a click on it.
+    window.deliver(
+        &mut app,
+        Message::Editor(EditorMsg::RunAction(crate::keymap::Action::Jump)),
+    );
+    draw_window(&app);
+    let (code, _) = crate::ui::jump::dealt(app.main_window)
+        .into_iter()
+        .find(|(_, m)| matches!(m, Message::Weak(crate::WeakMsg::Show)))
+        .expect("the strip's Weak Spots");
+    for c in code.chars() {
+        let letter = keyboard::Key::Character(c.to_string().into());
+        let _ = window.key(&mut app, letter, keyboard::Modifiers::empty());
+    }
+    assert!(app.proj.weak.showing);
+    assert_eq!(window.focused(&app), None);
+}
+
+/// A field has a code too: typed, the field takes the keys, as a click on
+/// it gives them. Fields had none — the one thing on screen the codes
+/// could not reach.
+#[test]
+fn a_fields_code_gives_it_the_keys() {
+    let mut app = reader_app();
+    app.ask_view = crate::AskView::Compact;
+    app.code_focused = true;
+    let mut window = Driven::new(&app);
+    window.deliver(
+        &mut app,
+        Message::Editor(EditorMsg::RunAction(crate::keymap::Action::Jump)),
+    );
+    draw_window(&app);
+    let dealt = crate::ui::jump::dealt(app.main_window);
+    let fields: Vec<&(String, Message)> = dealt
+        .iter()
+        .filter(|(_, m)| matches!(m, Message::Window(WindowMsg::JumpField(_))))
+        .collect();
+    assert!(!fields.is_empty(), "{dealt:?}");
+    let codes: std::collections::HashSet<&str> = dealt.iter().map(|(c, _)| c.as_str()).collect();
+    assert_eq!(codes.len(), dealt.len(), "each code is another");
+    // Ask's, the last laid out.
+    let (code, _) = (*fields.last().unwrap()).clone();
+    for c in code.chars() {
+        let letter = keyboard::Key::Character(c.to_string().into());
+        let _ = window.key(&mut app, letter, keyboard::Modifiers::empty());
+    }
+    assert!(app.jump.is_none());
+    assert!(!app.code_focused, "the keys are the field's");
+    assert_eq!(window.focused(&app), Some(super::ask_input_id()));
+}
+
+/// `app`'s window as it is drawn, saved as `name` in `shots` (light with
+/// `PROBE_LIGHT`): for a probe to look at.
+pub(crate) fn shoot_window(app: &App, shots: &std::path::Path, name: &str) {
+    std::fs::create_dir_all(shots).unwrap();
+    crate::fonts::load();
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let theme = app.theme();
+    let mut sim = iced_test::Simulator::with_size(
+        iced::Settings {
+            default_font: crate::fonts::UI,
+            ..Default::default()
+        },
+        WINDOW,
+        super::view(app),
+    );
+    let shot = sim.snapshot(&theme).expect("a snapshot");
+    for old in std::fs::read_dir(shots).unwrap().flatten() {
+        if old
+            .file_name()
+            .to_string_lossy()
+            .starts_with(&format!("{name}-"))
+        {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    assert!(shot.matches_image(shots.join(name)).expect("saved"));
+}
+
+/// [`shoot_window`], the wheel turned `down` pixels over `at` first: what
+/// a page holds below its fold.
+pub(crate) fn shoot_window_scrolled(
+    app: &App,
+    shots: &std::path::Path,
+    name: &str,
+    at: Point,
+    down: f32,
+) {
+    std::fs::create_dir_all(shots).unwrap();
+    crate::fonts::load();
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let theme = app.theme();
+    let mut sim = iced_test::Simulator::with_size(
+        iced::Settings {
+            default_font: crate::fonts::UI,
+            ..Default::default()
+        },
+        WINDOW,
+        super::view(app),
+    );
+    sim.point_at(at);
+    let _ = sim.simulate([Event::Mouse(mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -down },
+    })]);
+    let shot = sim.snapshot(&theme).expect("a snapshot");
+    for old in std::fs::read_dir(shots).unwrap().flatten() {
+        if old
+            .file_name()
+            .to_string_lossy()
+            .starts_with(&format!("{name}-"))
+        {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    assert!(shot.matches_image(shots.join(name)).expect("saved"));
+}
+
+/// The window with jump mode's codes up — over the code, a page, a dialog
+/// and a dropped menu — drawn to PNGs in the directory named by
+/// `JUMP_SHOT` (light with `PROBE_LIGHT`). Not a test of anything: a way
+/// to look at it. Without `JUMP_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to JUMP_SHOT"]
+fn probe_the_jump_codes() {
+    let Some(shots) = std::env::var_os("JUMP_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: JUMP_SHOT is not set");
+        return;
+    };
+    let shoot = |app: &App, name: &str| shoot_window(app, &shots, name);
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    // Over the code, the sidebar and Ask's card up.
+    let (_, mut app) = audited_states()
+        .into_iter()
+        .find(|(name, _)| name == "a tree")
+        .expect("the tree state");
+    app.ask_view = crate::AskView::Compact;
+    app.jump = Some(String::new());
+    shoot(&app, "j01-the-window");
+    // A letter typed.
+    app.jump = Some("a".into());
+    shoot(&app, "j02-a-letter-typed");
+    // The sessions menu dropped.
+    let mut app = two_sessions_app();
+    app.ask_sessions_menu = true;
+    app.jump = Some(String::new());
+    shoot(&app, "j03-a-menu-dropped");
+    // A dialog, a drop-down open in it.
+    let mut app = reader_app();
+    let _ = app.update(Message::Settings(crate::SettingsMsg::OpenAt(
+        crate::SettingsPage::Appearance,
+    )));
+    app.jump = Some(String::new());
+    shoot(&app, "j04-a-dialog");
+    draw_window(&app);
+    if let Some((_, open)) = crate::ui::jump::dealt(app.main_window)
+        .into_iter()
+        .find(|(_, m)| matches!(m, Message::Picker(crate::app::pickers::PickerMsg::Open(_))))
+    {
+        app.jump = None;
+        let _ = app.update(open);
+        app.jump = Some(String::new());
+        shoot(&app, "j05-a-drop-down-open");
+    }
+}
+
 /// The chat F6 opened on its way round is put away again as F6 goes on,
 /// nothing typed in it — not left over the code — and kept, a question
 /// begun in it. One open before F6 came is left open.
@@ -20921,10 +25882,14 @@ fn f6_moves_the_keys_between_the_regions() {
     type_key(&mut app, f6(), keyboard::Modifiers::SHIFT);
     assert_eq!(app.region, crate::app::keys::Region::Chat);
     // A sidebar view with no field is passed over.
-    app.sidebar = crate::SidebarTab::Marks;
+    app.sidebar = crate::SidebarTab::Calls;
     app.code_focused = true;
     type_key(&mut app, f6(), keyboard::Modifiers::empty());
     assert_eq!(app.region, crate::app::keys::Region::Chat);
+    // The Reading trail's search is a field as the Files view's is.
+    app.sidebar = crate::SidebarTab::Trail;
+    type_key(&mut app, f6(), keyboard::Modifiers::SHIFT);
+    assert_eq!(app.region, crate::app::keys::Region::Sidebar);
 }
 
 /// The command bar lists what is on screen under it by name — a control
@@ -20939,7 +25904,7 @@ fn the_command_bar_lists_what_is_on_screen_for_the_reader_only() {
     let hide = app
         .palette
         .iter()
-        .find(|c| c.title == "Hide panel")
+        .find(|c| c.title == "Hide Panel")
         .expect("the panel's Hide is listed")
         .title
         .clone();
@@ -21038,27 +26003,30 @@ fn the_more_views_menu_lists_the_views_off_the_strip() {
     app.show_left_sidebar = true;
     let more = crate::ui::heard::gather(&app)
         .into_iter()
-        .find(|t| t.title == "More views")
+        .find(|t| t.title == "More Views")
         .expect("the ⋯ is offered");
     let _ = app.update(more.message);
     assert!(app.show_views_menu);
     let mut sim = sim_of(&app);
     for name in [
-        "Call hierarchy",
-        "Value flow",
+        "Progress",
+        "Call Hierarchy",
+        "Value Flow",
         "Imports",
-        "Your notes",
-        "API docs",
+        "API Docs",
     ] {
         assert!(shows(&mut sim, name), "{name} listed");
     }
-    assert!(!shows(&mut sim, "Bookmarks"), "a view on the strip is not");
+    assert!(
+        text_at(&mut sim, |t| t == "Notes", 0).is_none(),
+        "a view on the strip is not"
+    );
     drop(sim);
     assert!(matches!(
         super::escape_message(&app),
         Some(Message::Window(WindowMsg::ToggleViewsMenu))
     ));
-    let sent = click(sim_of(&app), "Call hierarchy");
+    let sent = click(sim_of(&app), "Call Hierarchy");
     for message in sent {
         let _ = app.update(message);
     }
@@ -21067,7 +26035,7 @@ fn the_more_views_menu_lists_the_views_off_the_strip() {
     // Its menu hangs under the ⋯, within the sidebar.
     let _ = app.update(Message::Window(WindowMsg::ToggleViewsMenu));
     let mut sim = sim_of(&app);
-    let row = text_at(&mut sim, |t| t == "API docs", 0).expect("listed");
+    let row = text_at(&mut sim, |t| t == "API Docs", 0).expect("listed");
     assert!(row.x + row.width <= app.sidebar_width, "{row:?}");
     assert!(row.y > super::toolbar::TOOLBAR_H + 30.0, "{row:?}");
 }
@@ -21330,7 +26298,7 @@ fn the_uncommitted_row_lines_up_with_the_commits() {
         .collect();
     app.proj.git_log.changes_open = true;
     let mut sim = sim_elem(super::history::history_tab(&app));
-    let words = text_at(&mut sim, |t| t == "Uncommitted changes", 0).expect("the row");
+    let words = text_at(&mut sim, |t| t == "Uncommitted Changes", 0).expect("the row");
     let subject = text_at(&mut sim, |t| t == "Start the shop", 0).expect("a commit");
     assert!(
         (words.x - subject.x).abs() < 0.5,
@@ -21379,10 +26347,10 @@ fn a_commits_dot_is_on_its_subjects_line() {
 }
 
 /// The History view lists the project's commits, newest first: the name
-/// that points at one, its subject, its short id, who and when. Pressed, a
-/// commit opens to its message and files, each file read as the commit
-/// left it — not a deleted one, which it did not leave — and its whole id
-/// is there to copy.
+/// that points at one, its subject, who and when. Pressed, a commit opens
+/// to its message and files, each file read as the commit left it — not a
+/// deleted one, which it did not leave — and to its id, with what copies
+/// it whole beside it.
 #[test]
 fn the_history_view_lists_commits_and_opens_one_to_its_files() {
     use crate::HistoryMsg;
@@ -21396,12 +26364,17 @@ fn the_history_view_lists_commits_and_opens_one_to_its_files() {
         "the subject said twice"
     );
     assert!(shows(&mut view(), "main"));
-    assert!(shows(&mut view(), "bbbbbbb by Mira Chen, 3 days ago"));
+    // Who, and when: each whole, the id left to the commit opened.
+    assert!(shows(&mut view(), "Mira Chen"));
+    assert!(shows(&mut view(), "3 days ago"));
+    assert!(shows(&mut view(), "bbbbbbb"), "the opened one's id");
+    assert!(!shows(&mut view(), "aaaaaaa"), "a closed one's is not said");
     assert!(
         shows(&mut view(), "Not each line."),
         "the body of the opened one"
     );
-    assert!(shows(&mut view(), "2 files changed"));
+    // Its files under it, with no count over them.
+    assert!(!shows(&mut view(), "files changed"));
 
     let sent = click(view(), "Start the shop");
     assert!(
@@ -21425,7 +26398,7 @@ fn the_history_view_lists_commits_and_opens_one_to_its_files() {
             .any(|m| matches!(m, Message::History(HistoryMsg::OpenAt { .. }))),
         "a file the commit deleted is not there to read: {sent:?}"
     );
-    let sent = click(view(), "Copy id");
+    let sent = pressing(|| super::history::history_tab(&app), "Copy ID");
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::History(HistoryMsg::CopyId(s)) if *s == new)),
@@ -21443,8 +26416,8 @@ fn the_branch_switch_spans_the_row() {
     let (app, ..) = history_app();
     let view = || sim_elem(super::history::history_tab(&app));
     let mut sim = view();
-    let this = text_at(&mut sim, |t| t == "This branch", 0).expect("This branch");
-    let all = text_at(&mut sim, |t| t == "All branches", 0).expect("All branches");
+    let this = text_at(&mut sim, |t| t == "This Branch", 0).expect("This Branch");
+    let all = text_at(&mut sim, |t| t == "All Branches", 0).expect("All Branches");
     // The simulator's 1024 wide, less the header's 10 a side: halves
     // centred near a quarter and three quarters across.
     let quarter = (1024.0 - 20.0) / 4.0 + 10.0;
@@ -21456,13 +26429,13 @@ fn the_branch_switch_spans_the_row() {
         (all.center_x() - 3.0 * quarter + 10.0).abs() < 16.0,
         "All branches centred in the right half: {all:?}"
     );
-    let sent = click(view(), "All branches");
+    let sent = click(view(), "All Branches");
     assert!(
         sent.iter()
             .any(|m| matches!(m, Message::History(HistoryMsg::AllBranches(true)))),
         "{sent:?}"
     );
-    let sent = click(view(), "This branch");
+    let sent = click(view(), "This Branch");
     assert!(
         !sent
             .iter()
@@ -21490,8 +26463,9 @@ fn a_filtered_history_draws_no_branches() {
             app.proj.git_log.commits[1].clone(),
         ],
         more: false,
+        elsewhere: None,
     };
-    app.proj.git_log.query = "tax".into();
+    let _ = app.update(Message::History(HistoryMsg::Query("tax".into())));
     let loaded = HistoryMsg::Loaded {
         stamp: app.stamp(),
         generation: app.proj.git_log.generation,
@@ -21503,7 +26477,7 @@ fn a_filtered_history_draws_no_branches() {
     assert_eq!(app.proj.git_log.commits[0].sha, new);
     assert!(g.iter().all(|r| r.dashed && r.col == 0), "{g:?}");
 
-    app.proj.git_log.query.clear();
+    let _ = app.update(Message::History(HistoryMsg::Query(String::new())));
     let loaded = HistoryMsg::Loaded {
         stamp: app.stamp(),
         generation: app.proj.git_log.generation,
@@ -21541,7 +26515,7 @@ fn the_usage_page_says_what_the_key_spent() {
     // Nothing called yet: the chart says so, not a row of empty stubs.
     let _ = app.update(Message::Usage(crate::UsageMsg::Read(Vec::new())));
     let mut page = sim_tall(super::usage::usage_page(&app));
-    assert!(shows(&mut page, "No AI calls in these 30 days yet."));
+    assert!(shows(&mut page, "No AI Calls"));
     drop(page);
     let now = crate::app::usage::now_secs();
     let call = |purpose: &str, input: u64, output: u64| Entry {
@@ -21560,12 +26534,12 @@ fn the_usage_page_says_what_the_key_spent() {
     let mut sim = sim_of(&app);
     for said in [
         "Today",
-        "This month",
+        "This Month",
         "2 calls, 2M tokens",
         "$0.75",
-        "This month by feature",
+        "This Month by Feature",
         "Explanations",
-        "Latest calls",
+        "Latest Calls",
     ] {
         assert!(shows(&mut sim, said), "{said:?}");
     }
@@ -21575,10 +26549,10 @@ fn the_usage_page_says_what_the_key_spent() {
     assert!(shows(&mut page, "Prices"));
     // The chart says what a bar measures and when it runs; each call says
     // when, to the minute.
-    for said in ["Cost per day", "Today, "] {
+    for said in ["Cost per Day", "Today, "] {
         assert!(shows(&mut page, said), "{said:?}");
     }
-    assert!(!shows(&mut page, "No AI calls in these 30 days yet."));
+    assert!(!shows(&mut page, "No AI Calls"));
     drop(page);
     // Prices Clew knows are said in a line, not three boxes to fill in;
     // Edit shows the boxes.
@@ -21627,26 +26601,39 @@ fn the_usage_page_says_what_the_key_spent() {
     );
 }
 
-/// An empty call hierarchy, with the caret in a function, offers that
-/// function's: it only said to right-click one (round-6 L17).
+/// The Calls view with no tree says why in a title alone, under its own
+/// icon, and has nothing to press: it shows the function the caret is in
+/// by itself. "Show for total()" stood under it as a button, and while
+/// the tree was asked for it said "No Call Hierarchy".
 #[test]
-fn an_empty_call_hierarchy_offers_the_carets_function() {
+fn an_empty_call_hierarchy_says_why_with_nothing_to_press() {
+    use crate::callgraph::NoTree;
     let mut app = reader_app();
     app.proj.call_graph = None;
-    app.proj.explain.view = None;
-    assert!(!shows(
-        &mut sim_elem(super::panels::calls_tab(&app)),
-        "Show for total()"
-    ));
     app.proj.explain.view = Some(crate::explain::Node::Function {
         file: "src/lib.rs".into(),
         name: "total".into(),
         ordinal: 0,
     });
-    assert!(matches!(
-        click(sim_elem(super::panels::calls_tab(&app)), "Show for total()").as_slice(),
-        [Message::Calls(CallsMsg::OfFunction)]
-    ));
+    let said = |app: &App, words: &str| shows(&mut sim_elem(super::panels::calls_tab(app)), words);
+    assert!(said(&app, "No Call Hierarchy"));
+    assert!(!said(&app, "Show for total()"));
+    // Its language has no server here.
+    app.proj.call_why = Some(NoTree::NoServer);
+    assert!(said(&app, "No Language Server"));
+    assert!(!said(&app, "No Call Hierarchy"));
+    // The function the caret is in has none.
+    app.proj.call_why = Some(NoTree::Nothing);
+    assert!(said(&app, "No Call Hierarchy"));
+    // Asked for, or waiting for its server: the mark of work under way,
+    // and no words.
+    for waiting in [0, 1] {
+        app.proj.call_why = (waiting == 0).then_some(NoTree::Waiting);
+        app.proj.call_pending = (waiting == 1).then_some(3);
+        for words in ["No Call Hierarchy", "No Language Server"] {
+            assert!(!said(&app, words), "{words:?} while waiting");
+        }
+    }
 }
 
 /// A balance that could not be checked for what Settings puts right has
@@ -21670,7 +26657,7 @@ fn a_balance_check_that_failed_leads_to_its_setting() {
     assert!(
         click(
             sim_tall(super::usage::usage_page(&app)),
-            "Check the base URL"
+            "Check the Base URL"
         )
         .iter()
         .any(|m| matches!(
@@ -21736,28 +26723,35 @@ fn a_reported_call_is_kept_and_counted_to_its_answer() {
 }
 
 /// Explaining says what it is likely to cost before it is asked for: the
-/// count of calls, and under it their tokens and money.
+/// count of calls, their tokens and their money.
 #[test]
 fn explaining_says_what_it_will_likely_cost() {
     let mut app = reader_app();
     app.llm_available = true;
-    let estimate = app.explain_estimate(45).expect("an estimate");
-    let said = estimate.said(45);
+    let estimate = app.explain_estimate(45, 0).expect("an estimate");
+    let said = estimate.figures(crate::app::setup::calls_in_all(45));
     assert!(
-        said.starts_with("About 45 AI calls using ") && said.contains("tokens"),
+        said.starts_with("About 46 AI calls, ") && said.contains("tokens"),
         "{said:?}"
     );
     assert!(!estimate.from_history, "no explanations in the ledger yet");
+    // The Overview written once the pass is done is one of the calls, and
+    // its tokens are among the figure's: a typical call for each of the
+    // pass's own, and the Overview's prompt and answer — longer by a line
+    // for each file and folder the pass explains.
+    assert_eq!(estimate.tokens, 45 * (1_400 + 300) + 2_400 + 6_500);
+    let of_twelve = app.explain_estimate(45, 12).expect("an estimate");
+    assert_eq!(of_twelve.tokens - estimate.tokens, 12 * 220);
     assert_eq!(
-        app.explain_estimate(0),
+        app.explain_estimate(0, 12),
         None,
         "nothing to explain, nothing to say"
     );
     app.llm_available = false;
-    assert_eq!(app.explain_estimate(45), None, "no key, no estimate");
+    assert_eq!(app.explain_estimate(45, 0), None, "no key, no estimate");
 }
 
-/// "Check now" says what it is doing, on the page it was pressed on: its
+/// "Check Now" says what it is doing, on the page it was pressed on: its
 /// answer went only to the status bar the Settings window covers, so it
 /// seemed to do nothing. While a check runs the button says "Checking…"
 /// and cannot be pressed again; after, the page says what it found.
@@ -21791,7 +26785,7 @@ fn check_now_says_what_it_found_on_its_page() {
     }));
     assert!(!app.update.checking);
     assert!(shows(&mut sim_of(&app), "Clew is up to date"));
-    assert!(shows(&mut sim_of(&app), "Check now"));
+    assert!(shows(&mut sim_of(&app), "Check Now"));
 
     let _ = app.update(Message::Updater(crate::UpdaterMsg::Checked {
         manual: true,
@@ -21864,20 +26858,20 @@ fn an_ai_action_without_a_key_says_why_settings_opened() {
     let _ = app.update(Message::Settings(crate::SettingsMsg::NeedKey));
     assert!(app.settings.open);
     assert_eq!(app.settings.page, crate::SettingsPage::LanguageModel);
-    assert!(shows(&mut sim_of(&app), "That needs an AI model"));
+    assert!(shows(&mut sim_of(&app), "This needs an API key."));
     let _ = app.update(Message::Settings(crate::SettingsMsg::Close));
     let _ = app.update(Message::Settings(crate::SettingsMsg::OpenAt(
         crate::SettingsPage::LanguageModel,
     )));
     assert!(
-        !shows(&mut sim_of(&app), "That needs an AI model"),
+        !shows(&mut sim_of(&app), "This needs an API key."),
         "opened by hand: nothing asked for it"
     );
 }
 
 /// Go to File (Ctrl+P, the key the field over the window shows) with no file
 /// by the name typed offers the commands that have it: "settings" said only
-/// "No matches", though that field says it searches commands too. A name
+/// "No Matches", though that field says it searches commands too. A name
 /// that is a file's lists the files as before.
 #[test]
 fn go_to_file_offers_the_commands_no_file_is_named_after() {
@@ -21893,7 +26887,7 @@ fn go_to_file_offers_the_commands_no_file_is_named_after() {
     assert!(!app.proj.finder.results.is_empty());
     {
         let mut sim = sim_of(&app);
-        assert!(!shows(&mut sim, "No matches"));
+        assert!(!shows(&mut sim, "No Matches"));
         assert!(shows(&mut sim, "Settings"), "a Settings command offered");
     }
     let _ = app.update(Message::Nav(NavMsg::FinderQueryChanged(":".into())));
@@ -21922,7 +26916,7 @@ fn history_page(app: &App, result: Result<clew_protocol::LogPage, String>) -> Me
 
 /// The History view reads what it shows whenever it shows and has not
 /// asked — after a new project, or a tutorial's sample put away, it stayed
-/// on "Reading the history…": nothing read it again.
+/// on "Reading the History…": nothing read it again.
 #[test]
 fn the_history_view_reads_again_once_it_has_not_asked() {
     let mut app = history_shown(reader_app());
@@ -21963,7 +26957,7 @@ fn the_history_filter_is_read_once_it_settles() {
 #[test]
 fn a_failed_or_followed_history_page_is_shown_for_what_it_is() {
     let (mut app, ..) = history_app();
-    app.proj.git_log.path = Some("teashop/legacy.py".into());
+    app.proj.git_log.filter.path = Some("teashop/legacy.py".into());
     let failed = history_page(&app, Err("refused".into()));
     let _ = app.update(failed);
     assert!(app.proj.git_log.commits.is_empty() && app.proj.git_log.graph.is_empty());
@@ -21973,17 +26967,285 @@ fn a_failed_or_followed_history_page_is_shown_for_what_it_is() {
     let page = clew_protocol::LogPage {
         commits: app.proj.git_log.commits.clone(),
         more: false,
+        elsewhere: None,
     };
     let project = app.proj.project.as_mut().unwrap();
     project.files = std::sync::Arc::new(vec![crate::fs_scan::FileEntry {
         abs: project.root.join("teashop/pricing.py"),
         rel: "teashop/pricing.py".into(),
     }]);
-    app.proj.git_log.path = Some("teashop/pricing.py".into());
+    app.proj.git_log.filter.path = Some("teashop/pricing.py".into());
     let loaded = history_page(&app, Ok(page));
     let _ = app.update(loaded);
     assert_eq!(app.proj.git_log.commits.len(), 2, "{new} {old}");
     assert!(app.proj.git_log.graph.iter().all(|r| r.dashed));
+}
+
+/// The switch between this branch and every one is faded, and pressed does
+/// nothing, where every commit there is is on this branch: it moved, and
+/// the list under it stayed as it was. A page that says so while every
+/// branch's commits are asked for puts the switch back on this branch.
+#[test]
+fn the_branch_switch_is_off_with_nothing_to_switch_to() {
+    let (mut app, ..) = history_app();
+    let switches = |app: &App| pressing(|| super::history::history_tab(app), "All Branches").len();
+    assert_eq!(switches(&app), 1, "not told: it switches");
+    app.proj.git_log.elsewhere = Some(true);
+    assert_eq!(switches(&app), 1);
+    app.proj.git_log.elsewhere = Some(false);
+    assert_eq!(switches(&app), 0, "nothing to switch to");
+    // In its place all the same: faded, not gone.
+    let mut sim = sim_elem(super::history::history_tab(&app));
+    assert!(shows(&mut sim, "This Branch") && shows(&mut sim, "All Branches"));
+    drop(sim);
+
+    app.proj.git_log.elsewhere = None;
+    app.proj.git_log.all = true;
+    let page = clew_protocol::LogPage {
+        commits: app.proj.git_log.commits.clone(),
+        more: false,
+        elsewhere: Some(false),
+    };
+    let loaded = history_page(&app, Ok(page));
+    let _ = app.update(loaded);
+    assert!(!app.proj.git_log.all, "every branch's are this branch's");
+    assert_eq!(app.proj.git_log.elsewhere, Some(false));
+
+    // No repository to hold a commit: nothing to switch to either. A read
+    // that failed some other way may yet be read the other way.
+    app.proj.git_log.elsewhere = None;
+    app.proj.git_log.commits.clear();
+    app.proj.git_log.graph.clear();
+    app.proj.git_log.error =
+        Some("fatal: not a git repository (or any of the parent directories): .git".into());
+    assert_eq!(switches(&app), 0, "no repository");
+    app.proj.git_log.error = Some("git log timed out after 20 seconds".into());
+    assert_eq!(switches(&app), 1, "a read that failed");
+}
+
+/// A folder made a repository while the view says it is none is read
+/// again at the first word read of it: "Not a Git Repository" stayed over a
+/// repository until its first commit.
+#[test]
+fn a_folder_made_a_repository_is_read_again() {
+    use crate::HistoryMsg;
+    let mut app = history_shown(reader_app());
+    app.proj.git_log.asked = true;
+    app.proj.git_log.error =
+        Some("fatal: not a git repository (or any of the parent directories): .git".into());
+    let read = app.proj.git_log.generation;
+    let first = Message::History(HistoryMsg::TipRead {
+        stamp: app.stamp(),
+        result: Ok(None),
+    });
+    let _ = app.update(first);
+    assert_eq!(app.proj.git_log.generation, read + 1, "read anew");
+    assert!(app.proj.git_log.error.is_none());
+}
+
+/// A commit's names give way to its subject in a narrow sidebar: a branch's
+/// long name and its "+1" were the whole line, the commit under them
+/// nameless. The count goes first, then the name's own letters; opened, the
+/// commit says every name whole.
+#[test]
+fn a_narrow_row_keeps_its_subject() {
+    use clew_protocol::{LogRef, RefKind};
+    let (mut app, ..) = history_app();
+    app.proj.git_log.open = None;
+    app.proj.git_log.commits[0].refs = vec![
+        LogRef {
+            kind: RefKind::Head,
+            name: "lazy-segments-compaction".into(),
+        },
+        LogRef {
+            kind: RefKind::Remote,
+            name: "origin/lazy-segments-compaction".into(),
+        },
+    ];
+    let said = |app: &App, what: fn(&str) -> bool| {
+        let mut sim = sim_elem(super::history::history_tab(app));
+        text_at(&mut sim, what, 0).is_some()
+    };
+    app.sidebar_width = 160.0;
+    assert!(
+        said(&app, |t| t.starts_with("Ta") && t != "Tax the total"),
+        "its subject, cut, at the narrowest"
+    );
+    assert!(
+        said(&app, |t| t.starts_with("la") && t.ends_with('…')),
+        "the name it has room for"
+    );
+    assert!(!said(&app, |t| t == "+1"), "no count over the subject");
+    // Opened, every name whole.
+    app.proj.git_log.open = Some(app.proj.git_log.commits[0].sha.clone());
+    assert!(said(&app, |t| t == "origin/lazy-segments-compaction"));
+    app.proj.git_log.open = None;
+
+    // With room: the name, the count of the rest, the subject whole.
+    app.sidebar_width = 420.0;
+    assert!(said(&app, |t| t == "+1") && said(&app, |t| t == "Tax the total"));
+}
+
+/// A commit's row says who made it and, at its end, when — whole at the
+/// sidebar's narrowest too: one line of id, name and time was cut at "1…",
+/// and no row said when.
+#[test]
+fn a_commits_row_says_when_whole() {
+    let (mut app, ..) = history_app();
+    for width in [160.0, 260.0, 420.0] {
+        app.sidebar_width = width;
+        let mut sim = sim_elem(super::history::history_tab(&app));
+        assert!(
+            text_at(&mut sim, |t| t == "3 days ago", 1).is_some(),
+            "each row's, at {width}"
+        );
+        if width >= 260.0 {
+            assert!(shows(&mut sim, "Mira Chen"), "who, at {width}");
+        }
+    }
+}
+
+/// The names a row counts in its "+2" are said, each whole, in the commit
+/// opened: they were said nowhere. A row that says each is not said again.
+#[test]
+fn the_names_a_row_counts_are_said_in_the_commit_opened() {
+    use clew_protocol::{LogRef, RefKind};
+    let (mut app, ..) = history_app();
+    app.sidebar_width = 260.0;
+    assert!(
+        text_at(
+            &mut sim_elem(super::history::history_tab(&app)),
+            |t| t == "main",
+            1
+        )
+        .is_none(),
+        "said whole in its row: not again under it"
+    );
+    // Its second too long for the row's half in any face the test is drawn
+    // in (the app's own are loaded by whichever test runs first).
+    let names = ["main", "origin/reading-order-by-date", "release/2026-12"];
+    app.proj.git_log.commits[0].refs = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| LogRef {
+            kind: if i == 0 {
+                RefKind::Head
+            } else {
+                RefKind::Remote
+            },
+            name: name.to_string(),
+        })
+        .collect();
+    let view = || sim_elem(super::history::history_tab(&app));
+    assert!(shows(&mut view(), "+2"), "counted in the row");
+    assert!(shows(&mut view(), "origin/reading-order-by-date"));
+    assert!(shows(&mut view(), "release/2026-12"));
+    assert!(
+        text_at(&mut view(), |t| t == "main", 1).is_some(),
+        "all of them, the one the row says too"
+    );
+    // Closed: the row's alone.
+    app.proj.git_log.open = None;
+    assert!(!shows(
+        &mut sim_elem(super::history::history_tab(&app)),
+        "release/2026-12"
+    ));
+}
+
+/// A commit found by its id is a commit's row as the list's are, its words
+/// where their subjects begin: it stood further in, with no dot.
+#[test]
+fn a_commit_found_by_its_id_lines_up_with_the_list() {
+    use clew_protocol::CommitDetail;
+    let (mut app, ..) = history_app();
+    let id = "c".repeat(40);
+    app.proj.git_log.by_id = Some((
+        id[..7].to_string(),
+        Ok(Some(CommitDetail {
+            sha: id.clone(),
+            parents: Vec::new(),
+            author: "Jo Park".into(),
+            time: 0,
+            message: "Weigh the tea\n\nBy the gram.".into(),
+            files: Vec::new(),
+            more_files: 0,
+        })),
+    ));
+    let mut sim = sim_elem(super::history::history_tab(&app));
+    let found = text_at(&mut sim, |t| t == "Weigh the tea", 0).expect("the commit found");
+    let listed = text_at(&mut sim, |t| t == "Start the shop", 0).expect("a commit listed");
+    assert!(
+        (found.x - listed.x).abs() < 0.5,
+        "found at {}, the list's at {}",
+        found.x,
+        listed.x
+    );
+}
+
+/// "History of This File" is the file in the search, and nothing else on
+/// the view says so: a chip under the switch said it a second time, with a
+/// × of its own. The whole project's history puts it away, and keeps words
+/// that are looked for.
+#[test]
+fn history_of_a_file_is_the_file_in_the_search() {
+    use crate::HistoryMsg;
+    let mut app = reader_app();
+    let rel = app.active_viewer().expect("a file open").rel.clone();
+    let _ = app.update(Message::History(HistoryMsg::Show {
+        path: Some(rel.clone()),
+    }));
+    assert_eq!(app.sidebar, crate::SidebarTab::History);
+    let h = &app.proj.git_log;
+    assert_eq!(
+        h.filter.path.as_deref(),
+        Some(rel.as_str()),
+        "{:?}",
+        h.query
+    );
+    assert!(!h.query.is_empty() && !h.filter.narrows(), "{:?}", h.query);
+    assert!(!shows(
+        &mut sim_elem(super::history::history_tab(&app)),
+        &format!("In {rel}")
+    ));
+    let _ = app.update(Message::History(HistoryMsg::Show { path: None }));
+    assert!(app.proj.git_log.query.is_empty());
+    assert_eq!(app.proj.git_log.filter.path, None);
+
+    let _ = app.update(Message::History(HistoryMsg::Query("tax".into())));
+    let _ = app.update(Message::History(HistoryMsg::Show { path: None }));
+    assert_eq!(app.proj.git_log.query, "tax", "words looked for stay");
+}
+
+/// The view on screen asks now and then whether its repository moved, and
+/// reads itself again when it did: a Refresh stood beside its field, for a
+/// commit or a fetch made in a terminal.
+#[test]
+fn the_history_view_reads_again_when_its_repository_moves() {
+    use crate::HistoryMsg;
+    let mut app = history_shown(reader_app());
+    app.proj.git_log.asked = true;
+    app.proj.repo_tip_stale = false;
+    app.proj.repo_tip_loading = false;
+    let _ = app.update(Message::History(HistoryMsg::Watch));
+    assert!(app.proj.repo_tip_loading, "asked again");
+    let tip = |app: &App, word: &str| {
+        Message::History(HistoryMsg::TipRead {
+            stamp: app.stamp(),
+            result: Ok(Some(word.into())),
+        })
+    };
+    let first = tip(&app, "aaaa 01");
+    let _ = app.update(first);
+    let read = app.proj.git_log.generation;
+    // As it was: nothing read again.
+    let same = tip(&app, "aaaa 01");
+    let _ = app.update(same);
+    assert_eq!(app.proj.git_log.generation, read);
+    // A branch moved, HEAD where it was: read again from the top.
+    let moved = tip(&app, "aaaa 02");
+    let _ = app.update(moved);
+    assert_eq!(app.proj.git_log.generation, read + 1);
+    assert!(app.proj.git_log.loading);
 }
 
 /// A changed file pressed while it is the one being read shows its Diff at
@@ -22183,9 +27445,9 @@ fn a_server_program_is_added_from_a_form_of_its_own() {
     app.proj.lang_drafts.server_language = Some("python".into());
     app.proj.lang_drafts.server_command = "pyright-langserver".into();
     let mut sim = sim_tall(super::connect::languages_section(&app));
-    assert!(sim.find("Add a server program").is_ok());
+    assert!(sim.find("Add a Server Program").is_ok());
     assert!(
-        sim.find("Server programs").is_err(),
+        sim.find("Server Programs").is_err(),
         "no list while none is chosen"
     );
     let _ = sim.click("Add");
@@ -22273,7 +27535,7 @@ fn ai_failures_are_said_where_the_action_was_taken() {
             shows(&mut sim, "couldn't reach the AI provider"),
             "the failed row is gone"
         );
-        assert!(shows(&mut sim, "Try again"));
+        assert!(shows(&mut sim, "Try Again"));
     }
     {
         // In a sidebar's width, its title and why it failed each run
@@ -22289,7 +27551,7 @@ fn ai_failures_are_said_where_the_action_was_taken() {
             Size::new(width, 400.0),
             super::sidebar::walk_library(&app),
         );
-        let again = text_at(&mut sim, |t| t == "Try again", 0).expect("Try again");
+        let again = text_at(&mut sim, |t| t == "Try Again", 0).expect("Try Again");
         let why = text_at(&mut sim, |t| t.starts_with("Failed: "), 0).expect("why");
         let title = text_at(&mut sim, |t| t.contains("checkout"), 0).expect("its title");
         assert!(
@@ -22445,10 +27707,11 @@ fn a_right_click_on_a_tree_row_opens_its_menu_at_the_pointer() {
         assert!(shows(&mut sim, label), "{label} is in the menu");
     }
     // It opens where the pointer was: its first row just below and right
-    // of it.
+    // of it, its words at every menu's inset (the panel's, the row's, the
+    // mark's room: 40).
     let open = text_at(&mut sim, |t| t == "Open", 0).unwrap();
     assert!(
-        open.x > at.x && open.x < at.x + 40.0 && open.y > at.y && open.y < at.y + 40.0,
+        open.x > at.x && open.x <= at.x + 40.5 && open.y > at.y && open.y < at.y + 40.0,
         "{open:?} vs {at:?}"
     );
     let sent = click_nth(sim_sized(&app, size), "Copy Relative Path", 0);
@@ -22945,7 +28208,7 @@ fn every_note_card_has_one_layout_under_its_words() {
     let file = crate::explain::Node::File(abs);
     for (node, calls, kind) in [(function, true, "function, line 3"), (file, false, "file")] {
         let _ = app.show_explanation(node);
-        assert!(format!("{:?}", app.proj.explain.prepared).contains("Not explained yet"));
+        assert!(format!("{:?}", app.proj.explain.prepared).contains("Not explained"));
         let mut sim = sim_sized(&app, size);
         let head = text_at(&mut sim, |t| t == kind, 0).expect("its head");
         let date = text_at(&mut sim, |t| t.contains("2025"), 0).expect("its date");
@@ -23008,48 +28271,89 @@ fn time_travel_in_a_splits_left_half_keeps_no_room_for_a_card_far_off() {
     assert!(super::panes::time_travel_bar_clear(&app) > 0.0);
 }
 
-/// The raised card counts the lines its rows of actions run on to: where
-/// the margin is too narrow for the date and the callers on one line, or
-/// for Explain and Ask, each line more is added to the card, not taken
-/// from what it says — "Not explained yet." and a failure's reason were
-/// drawn no lines high.
+/// The raised card is as tall as the lines its rows of actions run on to:
+/// where the margin is too narrow for the date and the callers on one
+/// line, the line more is added to the card, not taken from what it says —
+/// "Not explained." and a failure's reason were drawn no lines high.
 #[test]
 fn a_raised_cards_wrapped_rows_add_to_its_height() {
     let mut app = reader_app();
+    app.show_right_panel = true;
+    let root = app.proj.project.as_ref().unwrap().root.clone();
     let abs = app.proj.panes[0].as_ref().unwrap().abs.clone();
-    app.proj.panes[0].as_mut().unwrap().symbols = vec![crate::outline::Symbol {
-        name: "origin".into(),
-        kind: "function".into(),
-        line: 1,
-        end_line: 3,
-    }];
+    {
+        let v = app.proj.panes[0].as_mut().unwrap();
+        v.symbols = vec![crate::outline::Symbol {
+            name: "origin".into(),
+            kind: "function".into(),
+            line: 1,
+            end_line: 3,
+        }];
+        v.git = Some(Arc::new(clew_protocol::GitInfo {
+            blame: vec![
+                clew_protocol::BlameLine {
+                    commit: "a".repeat(40),
+                    author: "Ada".into(),
+                    time: 1_701_302_400,
+                    summary: "s".into(),
+                    uncommitted: false,
+                };
+                400
+            ],
+            status: Vec::new(),
+            deleted_at: Default::default(),
+        }));
+    }
+    // In the graph, with no one calling it: "No callers".
+    app.proj.project_calls.graph = std::sync::Arc::new(
+        crate::projectcalls::ProjectCallGraph::from_wire(
+            clew_protocol::CallGraph {
+                nodes: vec![clew_protocol::CallGraphNode {
+                    name: "origin".into(),
+                    kind: "function".into(),
+                    file: "src/lib.rs".into(),
+                    line: 1,
+                    callers: vec![],
+                    callees: vec![],
+                }],
+            },
+            |rel| root.join(rel),
+        )
+        .expect("a call graph"),
+    );
     let node = crate::explain::Node::Function {
         file: abs,
         name: "origin".into(),
         ordinal: 0,
     };
+    app.proj.explain.view = Some(node.clone());
+    // From the card's name down to its last action, and where its date and
+    // its callers stand.
+    let drawn = |app: &mut App, width: f32| {
+        app.right_width = width;
+        let mut sim = sim_of(app);
+        let name = text_at(&mut sim, |t| t == "origin", 0).expect("the card's name");
+        let ask = text_at(&mut sim, |t| t == "Ask", 0).expect("Ask");
+        let date = text_at(&mut sim, |t| t.contains("2023"), 0).expect("its date");
+        let callers = text_at(&mut sim, |t| t == "No callers", 0).expect("its callers");
+        let words = text_at(&mut sim, |t| t == "Not explained.", 0).expect("its words");
+        assert!(
+            words.y + words.height <= date.y,
+            "its words under its rows: {words:?} {date:?}"
+        );
+        (ask.y + ask.height - name.y, date, callers)
+    };
     // Not explained: one line of words at any width, so the difference is
-    // the rows' alone. Wide, each row is one line; at 150 the callers go
-    // under the date and Ask under Explain — two lines more.
-    let h = |width| super::panes::raised_card_h(&app, &node, width, 2000.0);
+    // the rows' alone. Wide, the date and the callers share a line; at the
+    // margin's least the callers go under the date — a line more.
+    let (wide, date, callers) = drawn(&mut app, 400.0);
+    assert!((date.center_y() - callers.center_y()).abs() < 2.0);
+    let (narrow, date, callers) = drawn(&mut app, 240.0);
+    assert!(callers.y > date.y + 20.0, "{date:?} {callers:?}");
     assert!(
-        (h(150.0) - h(600.0) - 2.0 * (26.0 + 2.0)).abs() < 0.01,
-        "{} vs {}",
-        h(150.0),
-        h(600.0)
+        (narrow - wide - (26.0 + 2.0)).abs() < 1.0,
+        "{narrow} vs {wide}"
     );
-    // Explained, there is no Explain: Ask has a line of its own no more.
-    app.proj.explain.cache.insert(
-        node.clone(),
-        crate::explain::Cached {
-            summary: "Zero.".into(),
-            prompt_hash: crate::incremental::content_hash(b"t"),
-            detail: None,
-            basis: None,
-        },
-    );
-    let h = |width| super::panes::raised_card_h(&app, &node, width, 2000.0);
-    assert!((h(150.0) - h(600.0) - (26.0 + 2.0)).abs() < 0.01);
 }
 
 /// An answer that failed for what Settings puts right — nothing answered
@@ -23078,7 +28382,7 @@ fn a_failed_answer_settings_can_fix_has_its_settings() {
             super::panels::ask_panel(app, 400.0),
         )
     }
-    assert!(shows(&mut panel(&app), "Try again"));
+    assert!(shows(&mut panel(&app), "Try Again"));
     assert!(!shows(&mut panel(&app), "Settings"), "no setting to fix");
     app.proj.ask_turns[0].extras.fix = Some(LlmField::BaseUrl);
     assert!(
@@ -23119,15 +28423,10 @@ fn a_notes_failure_settings_can_fix_has_its_settings() {
         }))
     };
     app.proj.explain.node_failed = Some((node.clone(), said(), None));
-    assert!(shows(&mut sim_of(&app), "Try again"));
+    assert!(shows(&mut sim_of(&app), "Try Again"));
     assert!(!shows(&mut sim_of(&app), "Settings"), "no setting to fix");
-    let widths: Vec<f32> = (150..=420).step_by(2).map(|w| w as f32).collect();
-    let plain: Vec<f32> = widths
-        .iter()
-        .map(|&w| super::panes::raised_card_h(&app, &node, w, 2000.0))
-        .collect();
     app.proj.explain.node_failed = Some((node.clone(), said(), Some(LlmField::BaseUrl)));
-    assert!(shows(&mut sim_of(&app), "Try again"));
+    assert!(shows(&mut sim_of(&app), "Try Again"));
     // In a margin with room for it, named.
     let usual = app.right_width;
     app.right_width = 480.0;
@@ -23138,24 +28437,24 @@ fn a_notes_failure_settings_can_fix_has_its_settings() {
         )),
         "Settings opens at the base URL"
     );
+    // Whatever Settings adds to its rows, the card is as tall as they
+    // take: at every width its reason is whole over them, and they are in
+    // the window.
+    for width in (240..=420).step_by(20) {
+        app.right_width = width as f32;
+        let mut sim = sim_of(&app);
+        let why = text_at(&mut sim, |t| t.starts_with("Couldn't reach"), 0).expect("the reason");
+        let again = text_at(&mut sim, |t| t == "Try Again", 0).expect("Try Again");
+        assert!(why.y + why.height < again.y, "{width}: {why:?} {again:?}");
+        assert!(again.y + again.height < app.window_height, "{width}");
+    }
     app.right_width = usual;
-    // Where it pushes Ask onto a line more, the card counts the line; it
-    // is never counted shorter.
-    let fixed: Vec<f32> = widths
-        .iter()
-        .map(|&w| super::panes::raised_card_h(&app, &node, w, 2000.0))
-        .collect();
-    assert!(plain.iter().zip(&fixed).all(|(p, f)| f >= p));
-    assert!(
-        plain.iter().zip(&fixed).any(|(p, f)| f > p),
-        "never counted"
-    );
     // L6: at the margin's width nothing falls onto a line of its own —
     // Ask fell under the two — and Settings says its name beside Try again
     // (a bare gear read as nothing the status bar and the Ask card call
     // "Settings"): Ask, which has its pill, is its icon alone first.
     let mut sim = sim_of(&app);
-    let again = text_at(&mut sim, |t| t == "Try again", 0).expect("Try again");
+    let again = text_at(&mut sim, |t| t == "Try Again", 0).expect("Try Again");
     let settings = text_at(&mut sim, |t| t == "Settings", 0).expect("Settings, by name");
     assert!(
         (again.center_y() - settings.center_y()).abs() < 2.0,
@@ -23203,7 +28502,7 @@ fn a_retry_that_asks_first_says_so() {
         crate::app::state::FailureOf::Explain,
     );
     let mut sim = sim_elem(super::statusbar::statusbar(&app));
-    assert!(text_at(&mut sim, |t| t == "Try again…", 0).is_some());
+    assert!(text_at(&mut sim, |t| t == "Try Again…", 0).is_some());
     drop(sim);
     // L2: pressed, it opens the cost sheet and the failure stands until
     // Explain All starts again: put away there, it was gone with nothing
@@ -23222,7 +28521,7 @@ fn a_retry_that_asks_first_says_so() {
         crate::app::state::FailureOf::Explain,
     );
     let mut sim = sim_elem(super::statusbar::statusbar(&app));
-    assert!(text_at(&mut sim, |t| t == "Try again", 0).is_some());
+    assert!(text_at(&mut sim, |t| t == "Try Again", 0).is_some());
     drop(sim);
     // A fake run's opens its inputs first.
     app.say_failure(
@@ -23231,7 +28530,7 @@ fn a_retry_that_asks_first_says_so() {
         crate::app::state::FailureOf::FakeRun,
     );
     let mut sim = sim_elem(super::statusbar::statusbar(&app));
-    assert!(text_at(&mut sim, |t| t == "Try again…", 0).is_some());
+    assert!(text_at(&mut sim, |t| t == "Try Again…", 0).is_some());
 }
 
 /// A function's own Explain that fails says why on its card, with Try
@@ -23276,7 +28575,7 @@ fn a_failed_explain_is_said_on_its_card_or_else_on_the_status_bar() {
     };
     fail(&mut app);
     assert!(app.failure_shown().is_none(), "said twice");
-    assert!(shows(&mut sim_of(&app), "Try again"), "its card says it");
+    assert!(shows(&mut sim_of(&app), "Try Again"), "its card says it");
     // The margin put away: only the status bar is left to say it.
     app.show_right_panel = false;
     fail(&mut app);
@@ -23346,8 +28645,8 @@ fn walk_this_run_is_never_cut_whatever_the_width() {
         app.window_width = size.width;
         app.window_height = size.height;
         let mut sim = sim_sized(&app, size);
-        text_at(&mut sim, |t| t == "Walk this run", 0)
-            .expect("Walk this run")
+        text_at(&mut sim, |t| t == "Walk This Run", 0)
+            .expect("Walk This Run")
             .width
     };
     let mut width = 1000.0;
@@ -23356,8 +28655,8 @@ fn walk_this_run_is_never_cut_whatever_the_width() {
         app.window_width = size.width;
         app.window_height = size.height;
         let mut sim = sim_sized(&app, size);
-        assert!(shows(&mut sim, "Evaluate on hover"), "{width}: the switch");
-        let walk = text_at(&mut sim, |t| t == "Walk this run", 0).expect("Walk this run");
+        assert!(shows(&mut sim, "Evaluate on Hover"), "{width}: the switch");
+        let walk = text_at(&mut sim, |t| t == "Walk This Run", 0).expect("Walk This Run");
         assert!(
             walk.width >= whole - 1.0,
             "{width}: cut to {walk:?} of {whole}"
@@ -23410,12 +28709,12 @@ fn the_debug_header_keeps_walk_this_run_beside_the_ask_card() {
         "the card is beside the panel"
     );
     let mut sim = sim_sized(&app, size);
-    let walk = text_at(&mut sim, |t| t == "Walk this run", 0).expect("Walk this run");
+    let walk = text_at(&mut sim, |t| t == "Walk This Run", 0).expect("Walk This Run");
     assert!(walk.width > 20.0, "drawn whole: {walk:?}");
     assert_eq!(super::trace_count(&app), "1 stop traced", "the trace");
     drop(sim);
     assert!(
-        !pressing(|| super::view(&app), "Debug again").is_empty(),
+        !pressing(|| super::view(&app), "Debug Again").is_empty(),
         "the controls"
     );
 }
@@ -23465,7 +28764,7 @@ fn the_debug_controls_share_the_headers_row_in_every_language() {
     app.window_height = size.height;
     for lang in crate::i18n::Lang::ALL {
         crate::i18n::with_lang(lang, || {
-            for name in ["Continue", "Step over", "Step into", "Step out", "Stop"] {
+            for name in ["Continue", "Step Over", "Step Into", "Step Out", "Stop"] {
                 assert_eq!(
                     pressing(|| super::view(&app), name).len(),
                     1,
@@ -23786,7 +29085,7 @@ fn the_debug_note_is_whole_in_french_where_there_is_room() {
 }
 
 /// At a laptop's width, the debug panel's header keeps its trace whole —
-/// "Trace: 1 stop" on one line and "Walk this run" there — and the note
+/// "Trace: 1 stop" on one line and "Walk This Run" there — and the note
 /// on what ran is said whole at every width, on the header's row where it
 /// fits, else on a line of its own: the count was squeezed to a word a line
 /// ("Tra / 1 / sto") and Walk this run pushed out of the panel. The window
@@ -23832,7 +29131,7 @@ fn a_narrow_debug_header_keeps_its_trace_and_walk_this_run() {
             Size::new(width, 260.0),
             super::debug_panel(&app),
         );
-        let walk = text_at(&mut sim, |t| t == "Walk this run", 0).expect("Walk this run");
+        let walk = text_at(&mut sim, |t| t == "Walk This Run", 0).expect("Walk This Run");
         assert!(walk.height < 20.0, "{width}: on one line: {walk:?}");
         assert!(
             walk.x + walk.width <= width,
@@ -23889,4 +29188,5282 @@ fn a_run_that_reads_input_has_an_input_line() {
     );
     app.debug.session.as_mut().unwrap().status = crate::DebugStatus::Terminated;
     assert!(field(&app).is_none(), "an ended program reads nothing");
+}
+
+/// The top of nano-vectordb-rs's README, as it is written: badges, a
+/// title centred in HTML, and code.
+const README: &str = "\
+[![Crates.io](https://img.shields.io/crates/v/nano-vectordb-rs?style=flat-square)](https://crates.io/crates/nano-vectordb-rs)
+[![Docs.rs](https://img.shields.io/badge/docs.rs-latest-blue?style=flat-square)](https://docs.rs/nano-vectordb-rs)
+<div align=\"center\">
+  <h1>nano-vectordb-rs</h1>
+  <p><strong>A simple, easy-to-hack vector database in rust</strong></p>
+</div>
+
+
+## Installation
+
+```bash
+cargo install nano-vectordb-rs
+```
+";
+
+/// A README reads as GitHub shows it: its badges are chips named by their
+/// words that open where they link; a code block has a copy button, named
+/// as every icon is, that copies its code. (Its title, centred in HTML,
+/// is `editor::mddoc`'s to read.)
+#[test]
+fn a_readme_reads_as_github_shows_it() {
+    let app = reader_app();
+    let doc = crate::editor::mddoc::parse(README, "README.md");
+    let view = || sim_elem(super::document::document(&app, &doc));
+    let mut sim = view();
+    for words in ["Crates.io", "Docs.rs"] {
+        assert!(shows(&mut sim, words), "{words:?} is not on the page");
+    }
+    drop(sim);
+    let sent = click(view(), "Docs.rs");
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Message::Content(ContentMsg::OpenLink(url))] if url == "https://docs.rs/nano-vectordb-rs"
+        ),
+        "{sent:?}"
+    );
+    let offered = super::heard::gather_of(|| super::document::document(&app, &doc));
+    let copies: Vec<&Message> = offered
+        .iter()
+        .filter(|t| t.title == "Copy")
+        .map(|t| &t.message)
+        .collect();
+    assert!(
+        matches!(
+            copies.as_slice(),
+            [Message::Content(ContentMsg::Copy(code))] if code == "cargo install nano-vectordb-rs"
+        ),
+        "{copies:?}"
+    );
+}
+
+/// A badge downloaded is drawn in its chip's place, and still opens where
+/// it links, named by its words.
+#[test]
+fn a_downloaded_badge_takes_its_chips_place() {
+    use crate::app::webpics::WebPicture;
+    let mut app = reader_app();
+    let doc = crate::editor::mddoc::parse(README, "README.md");
+    let badge = "https://img.shields.io/badge/docs.rs-latest-blue?style=flat-square";
+    assert!(doc.web.iter().any(|u| u == badge), "{:?}", doc.web);
+    let drawn = b"<svg xmlns='http://www.w3.org/2000/svg' width='88' height='20'>\
+                  <rect width='88' height='20' fill='#07c'/></svg>";
+    app.web_pictures.insert(
+        badge.to_string(),
+        WebPicture::Svg(iced::widget::svg::Handle::from_memory(drawn.to_vec())),
+    );
+    let mut sim = sim_elem(super::document::document(&app, &doc));
+    assert!(!shows(&mut sim, "Docs.rs"), "the chip is still drawn");
+    assert!(
+        shows(&mut sim, "Crates.io"),
+        "a badge not yet downloaded lost its chip"
+    );
+    drop(sim);
+    let offered = super::heard::gather_of(|| super::document::document(&app, &doc));
+    assert!(
+        offered.iter().any(|t| t.title == "Docs.rs"
+            && matches!(&t.message, Message::Content(ContentMsg::OpenLink(url))
+                if url == "https://docs.rs/nano-vectordb-rs")),
+        "{:?}",
+        offered.iter().map(|t| &t.title).collect::<Vec<_>>()
+    );
+}
+
+/// The Code Statistics page of a small project — three languages, a
+/// dozen files — drawn to a PNG in `STATS_SHOT`. Not a test of anything:
+/// a way to look at the page. Without it, it passes.
+#[test]
+#[ignore = "needs STATS_SHOT"]
+fn probe_the_statistics_page() {
+    let Some(shots) = std::env::var_os("STATS_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: STATS_SHOT is not set");
+        return;
+    };
+    let mut app = blank_app();
+    let lang = |name: &str, files, code, comments, blanks| clew_protocol::LangStat {
+        name: name.into(),
+        files,
+        code,
+        comments,
+        blanks,
+    };
+    let langs = vec![
+        lang("Rust", 6, 1163, 81, 195),
+        lang("YAML", 4, 189, 0, 32),
+        lang("TOML", 2, 41, 0, 4),
+    ];
+    let files = [
+        ("src/lib.rs", "Rust", 477),
+        ("src/storage.rs", "Rust", 278),
+        ("src/query.rs", "Rust", 224),
+        ("src/vector.rs", "Rust", 198),
+        ("tests/integration.rs", "Rust", 144),
+        ("examples/quickstart.rs", "Rust", 118),
+        (".github/workflows/code_checks.yml", "YAML", 102),
+        (".github/workflows/release.yml", "YAML", 52),
+        (".github/workflows/coverage.yml", "YAML", 48),
+        ("Cargo.toml", "TOML", 39),
+        (".github/dependabot.yml", "YAML", 19),
+        ("rustfmt.toml", "TOML", 6),
+    ];
+    let top_files = files
+        .iter()
+        .map(|(rel, lang, lines)| clew_protocol::FileStat {
+            rel: (*rel).into(),
+            lang: (*lang).into(),
+            code: *lines,
+            lines: *lines,
+        })
+        .collect();
+    let totals = clew_protocol::Totals {
+        files: 12,
+        code: langs.iter().map(|l| l.code).sum(),
+        comments: 81,
+        blanks: 231,
+    };
+    app.proj.stats.report = Some(crate::stats::StatsReport {
+        totals,
+        langs,
+        top_files,
+        ..Default::default()
+    });
+    app.proj.stats.showing = true;
+    crate::fonts::load();
+    let theme = app.theme();
+    let mut sim = iced_test::Simulator::with_size(
+        iced::Settings {
+            default_font: crate::fonts::UI,
+            ..Default::default()
+        },
+        Size::new(1100.0, 1100.0),
+        Element::<'_, Message>::from(
+            container(super::stats_home(&app)).style(crate::theme::editor),
+        ),
+    );
+    let shot = sim.snapshot(&theme).expect("a snapshot");
+    std::fs::create_dir_all(&shots).unwrap();
+    for old in std::fs::read_dir(&shots).unwrap().flatten() {
+        if old.file_name().to_string_lossy().starts_with("stats") {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    assert!(shot.matches_image(shots.join("stats")).expect("saved"));
+}
+
+/// The markdown file `README_PROBE` names, drawn as the reader draws it,
+/// to a PNG in `README_SHOT`. Not a test of anything: a way to look at
+/// the page. Without them, it passes.
+#[test]
+#[ignore = "needs README_PROBE and README_SHOT"]
+fn probe_a_readme() {
+    // The file's own folder is the project's, its pictures drawn.
+    let (Some(file), Some(shots)) = (
+        std::env::var_os("README_PROBE").map(PathBuf::from),
+        std::env::var_os("README_SHOT").map(PathBuf::from),
+    ) else {
+        eprintln!("skipped: README_PROBE or README_SHOT is not set");
+        return;
+    };
+    let source = std::fs::read_to_string(&file).unwrap();
+    let mut app = reader_app();
+    if let Some(project) = app.proj.project.as_mut() {
+        project.root = file.parent().unwrap().to_path_buf();
+    }
+    let doc = crate::editor::mddoc::parse(&source, "README.md");
+    crate::fonts::load();
+    let theme = app.theme();
+    let mut sim = iced_test::Simulator::with_size(
+        iced::Settings {
+            default_font: crate::fonts::UI,
+            ..Default::default()
+        },
+        Size::new(1100.0, 2600.0),
+        Element::<'_, Message>::from(
+            container(super::document::document(&app, &doc)).style(crate::theme::editor),
+        ),
+    );
+    let shot = sim.snapshot(&theme).expect("a snapshot");
+    std::fs::create_dir_all(&shots).unwrap();
+    for old in std::fs::read_dir(&shots).unwrap().flatten() {
+        if old.file_name().to_string_lossy().starts_with("readme") {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    assert!(shot.matches_image(shots.join("readme")).expect("saved"));
+}
+
+/// Run's menu of what there is to run floats left of the strip, level
+/// with the button it opened from: its heading (Run, or Debug), then a row
+/// for each thing — its name, and what it is given — with a gear at its
+/// end. A row sends its run and its gear its settings (a launch
+/// configuration's and a script's: their files), the + beside the heading
+/// a new configuration; in Debug's, a row no debugger runs is drawn and
+/// not pressed, the menu staying up. The settings sheet says what it is of
+/// in its title, has a field for each thing given, and a name — and
+/// Remove, at the left of its foot — for a configuration alone.
+#[test]
+fn the_run_menu_draws_what_there_is_to_run() {
+    use crate::app::runchoice::{Choice, EditOf, Given, RunChooser, RunEdit, RunTarget};
+    use crate::ui::StripTool;
+    let mut app = reader_app();
+    let file = RunTarget::File {
+        rel: "src/lib.rs".into(),
+    };
+    let launch = RunTarget::Launch {
+        index: 0,
+        name: "Serve".into(),
+    };
+    let script = RunTarget::Script {
+        dir: String::new(),
+        script: "dev".into(),
+    };
+    let choice = |target: &RunTarget, config, label: &str, detail: &str, group, debugs| Choice {
+        target: target.clone(),
+        config,
+        label: label.into(),
+        detail: detail.into(),
+        group,
+        debugs,
+    };
+    let rows = vec![
+        choice(&launch, None, "Serve", "", 0, true),
+        choice(&file, None, "lib.rs", "--port 8080", 1, true),
+        choice(&file, Some(7), "fast", "lib.rs --fast", 1, true),
+        choice(&script, None, "npm run dev", "", 4, false),
+    ];
+    for debug in [false, true] {
+        app.proj.run_chooser = Some(RunChooser {
+            debug,
+            rows: rows.clone(),
+        });
+        let (heading, tool) = match debug {
+            true => ("Debug", StripTool::Debug),
+            false => ("Run", StripTool::Run),
+        };
+        let button = super::strip_tool_center(&app, tool);
+        let mut sim = sim_of(&app);
+        let head = text_at(&mut sim, move |t| t == heading, 0)
+            .unwrap_or_else(|| panic!("no {heading} heading"));
+        assert!(
+            head.x + head.width < button.x,
+            "{heading}: left of the strip"
+        );
+        assert!(
+            (head.center().y - button.y).abs() < super::ICON_BTN,
+            "{heading}: level with its button"
+        );
+        for said in [
+            "Serve",
+            "--port 8080",
+            "fast",
+            "lib.rs --fast",
+            "npm run dev",
+        ] {
+            assert!(shows(&mut sim, said), "{heading}'s menu lacks {said}");
+        }
+        drop(sim);
+        let sent = click(sim_of(&app), "fast");
+        assert!(
+            sent.iter().any(|m| matches!(m,
+                Message::Debug(DebugMsg::RunChoice { target, config: Some(7), no_debug })
+                    if *target == file && *no_debug != debug)),
+            "{heading}: {sent:?}"
+        );
+        let sent = click(sim_of(&app), "npm run dev");
+        let ran = sent.iter().any(|m| {
+            matches!(m,
+                Message::Debug(DebugMsg::RunChoice { target, config: None, no_debug: true })
+                    if *target == script)
+        });
+        assert_eq!(ran, !debug, "{heading}: {sent:?}");
+        if debug {
+            assert!(sent.is_empty(), "not pressed, and the menu stays: {sent:?}");
+        }
+        let offered = crate::ui::heard::gather_of(|| super::view(&app));
+        let sends = |title: &str| -> Vec<&Message> {
+            offered
+                .iter()
+                .filter(|t| t.title == title)
+                .map(|t| &t.message)
+                .collect()
+        };
+        assert!(matches!(
+            sends("New Configuration").as_slice(),
+            [Message::Debug(DebugMsg::ConfigNew)]
+        ));
+        assert!(matches!(
+            sends("Open launch.json").as_slice(),
+            [Message::Debug(DebugMsg::Configure { target, config: None })] if *target == launch
+        ));
+        assert!(matches!(
+            sends("Open package.json").as_slice(),
+            [Message::Debug(DebugMsg::Configure { target, config: None })] if *target == script
+        ));
+        let gears = sends("Edit Configuration");
+        assert!(
+            matches!(
+                gears.as_slice(),
+                [
+                    Message::Debug(DebugMsg::Configure { config: None, .. }),
+                    Message::Debug(DebugMsg::Configure {
+                        config: Some(7),
+                        ..
+                    })
+                ]
+            ),
+            "{gears:?}"
+        );
+    }
+
+    // Its settings.
+    app.proj.run_chooser = None;
+    let edit = |of: EditOf, name: &str| RunEdit {
+        target: file.clone(),
+        of,
+        label: "lib.rs".into(),
+        name: name.into(),
+        given: Given {
+            args: "--port 8080".into(),
+            cwd: "data".into(),
+            env: "PORT=9".into(),
+        },
+    };
+    // A sheet's button's words start this far in from its edge.
+    const SHEET_PAD_X: f32 = 16.0;
+    let has =
+        |app: &App, said: &'static str| text_at(&mut sim_of(app), move |t| t == said, 0).is_some();
+    for (of, name, title, named, removed) in [
+        (EditOf::Own, "", "Configuration for lib.rs", false, false),
+        (EditOf::New, "", "New Configuration for lib.rs", true, false),
+        (
+            EditOf::Config(7),
+            "fast",
+            "Configuration for lib.rs",
+            true,
+            true,
+        ),
+    ] {
+        app.proj.run_edit = Some(edit(of, name));
+        assert!(has(&app, title), "{of:?}: {title}");
+        for field in [
+            "Arguments",
+            "Working Folder",
+            "Environment",
+            "Cancel",
+            "Save",
+        ] {
+            assert!(has(&app, field), "{of:?}: {field}");
+        }
+        assert_eq!(has(&app, "Name"), named, "{of:?}: its name");
+        // Remove, for a configuration alone: on the foot's row, its left
+        // edge on the fields', apart from Cancel and Save at the right.
+        assert_eq!(has(&app, "Remove"), removed, "{of:?}: Remove");
+        if removed {
+            let mut sim = sim_of(&app);
+            let at = |sim: &mut Sim<'_>, said: &'static str| {
+                text_at(sim, move |t| t == said, 0).unwrap_or_else(|| panic!("no {said}"))
+            };
+            let (remove, cancel) = (at(&mut sim, "Remove"), at(&mut sim, "Cancel"));
+            let label = at(&mut sim, "Arguments");
+            assert!((remove.center().y - cancel.center().y).abs() < 2.0);
+            assert!(remove.x + remove.width < cancel.x - 100.0, "apart");
+            assert!(
+                (remove.x - SHEET_PAD_X - label.x).abs() < 1.0,
+                "its well starts where the fields do: {remove:?} {label:?}"
+            );
+            drop(sim);
+            let sent = click(sim_of(&app), "Remove");
+            assert!(
+                matches!(sent.as_slice(), [Message::Debug(DebugMsg::ConfigRemove)]),
+                "{sent:?}"
+            );
+        }
+        let sent = click(sim_of(&app), "Save");
+        assert!(
+            matches!(sent.as_slice(), [Message::Debug(DebugMsg::ConfigSave)]),
+            "{sent:?}"
+        );
+        let sent = click(sim_of(&app), "Cancel");
+        assert!(
+            matches!(sent.as_slice(), [Message::Debug(DebugMsg::ConfigCancel)]),
+            "{sent:?}"
+        );
+    }
+}
+
+/// What a control of the bottom panel said `said` sends when pressed.
+fn panel_said(app: &App, said: &str) -> Vec<Message> {
+    crate::ui::heard::gather_of(|| super::panels::bottom_panel(app))
+        .into_iter()
+        .filter(|t| t.title == said)
+        .map(|t| t.message)
+        .collect()
+}
+
+/// The bottom panel's head picks between its two kinds, left of its ×: its
+/// runs and its terminals, each with tabs of its own. The terminals have
+/// no empty state — picked with none open, one is opened — and a + for
+/// another only where they are shown.
+#[test]
+fn the_terminal_and_the_runs_are_picked_between_in_the_panels_head() {
+    use crate::app::state::PanelKind;
+    let mut app = reader_app();
+    app.show_bottom = true;
+    assert!(shows(&mut sim_of(&app), "Nothing Is Running"));
+    assert!(
+        panel_said(&app, "New Terminal").is_empty(),
+        "no + among the runs"
+    );
+    let pick = panel_said(&app, "Terminal");
+    assert!(
+        matches!(
+            pick.as_slice(),
+            [Message::Window(WindowMsg::ShowPanel(PanelKind::Terminals))]
+        ),
+        "{pick:?}"
+    );
+    for message in pick {
+        let _ = app.update(message);
+    }
+    // Its tab in the runs' title's place, and no empty state of its own.
+    {
+        let mut sim = sim_of(&app);
+        assert!(shows(&mut sim, "Terminal"));
+        assert!(!shows(&mut sim, "Nothing Is Running"));
+        assert!(!shows(&mut sim, "Run and Debug"));
+    }
+    let more = panel_said(&app, "New Terminal");
+    assert!(
+        matches!(
+            more.as_slice(),
+            [Message::Terminal(crate::TerminalMsg::New)]
+        ),
+        "{more:?}"
+    );
+    for message in more {
+        let _ = app.update(message);
+    }
+    assert!(shows(&mut sim_of(&app), "Terminal (2)"));
+    // Each tab shows its terminal and has a × that closes it.
+    assert!(matches!(
+        panel_said(&app, "Terminal").as_slice(),
+        [
+            Message::Terminal(crate::TerminalMsg::Show(1)),
+            Message::Window(WindowMsg::ShowPanel(PanelKind::Terminals))
+        ]
+    ));
+    assert!(matches!(
+        panel_said(&app, "Close Terminal (2)").as_slice(),
+        [Message::Terminal(crate::TerminalMsg::Close(2))]
+    ));
+    // Back on the runs: the terminals go on behind them.
+    let runs = panel_said(&app, "Run and Debug");
+    assert!(
+        matches!(
+            runs.as_slice(),
+            [Message::Window(WindowMsg::ShowPanel(PanelKind::Runs))]
+        ),
+        "{runs:?}"
+    );
+    for message in runs {
+        let _ = app.update(message);
+    }
+    assert!(shows(&mut sim_of(&app), "Nothing Is Running"));
+    assert_eq!(app.proj.terminals.open.len(), 2);
+}
+
+/// With no folder open a shell has nowhere to start: the panel's Terminal
+/// stays, and can be pressed for nothing.
+#[test]
+fn the_terminal_cannot_be_picked_with_no_folder_open() {
+    let mut app = blank_app();
+    app.window_width = WINDOW.width;
+    app.window_height = WINDOW.height;
+    app.show_bottom = true;
+    assert!(panel_said(&app, "Terminal").is_empty());
+    assert_eq!(panel_said(&app, "Run and Debug").len(), 1);
+    assert!(!super::menu_action_able(
+        &app,
+        crate::keymap::Action::Terminal
+    ));
+}
+
+/// In a folder on another machine the Terminal is picked as on this one;
+/// and a terminal there whose connection failed says so where the pointer
+/// rests on its tab.
+#[test]
+fn the_terminal_is_picked_in_a_remote_folder_and_a_lost_one_says_so() {
+    let mut app = reader_app();
+    app.connection = crate::connect::ConnTarget::Ssh {
+        label: "me@host".into(),
+        args: vec!["me@host".into()],
+    };
+    app.show_bottom = true;
+    assert_eq!(panel_said(&app, "Terminal").len(), 1);
+    assert!(super::menu_action_able(
+        &app,
+        crate::keymap::Action::Terminal
+    ));
+    let stamp = app.stamp();
+    let _ = app.update(Message::Terminal(crate::TerminalMsg::Remote {
+        stamp: stamp.clone(),
+        program: "/usr/bin/ssh".into(),
+        args: Vec::new(),
+    }));
+    let tip = |app: &App| {
+        super::tip::warm_now();
+        let mut sim = sim_of(app);
+        let at = text_at(&mut sim, |t| t == "Terminal", 0)
+            .expect("its tab")
+            .center();
+        sim.point_at(at);
+        let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: at,
+        })]);
+        shows(&mut sim, "Terminal (failed)")
+    };
+    assert!(!tip(&app));
+    let _ = app.update(Message::Terminal(crate::TerminalMsg::Told {
+        stamp,
+        tab: 1,
+        told: crate::backend::terminal::Told::Ended(Some(255)),
+    }));
+    assert!(tip(&app));
+}
+
+/// In the window, a press on the terminal and what is typed after it reach
+/// its shell: the panel's body is the terminal's view.
+#[test]
+fn the_terminal_in_the_panel_takes_what_is_typed() {
+    let mut app = reader_app();
+    let _ = app.update(Message::Terminal(crate::TerminalMsg::New));
+    let mut sim = sim_of(&app);
+    let inside = Point::new(
+        WINDOW.width / 2.0,
+        WINDOW.height - super::STATUSBAR_H - app.bottom_shown_height() / 2.0,
+    );
+    sim.point_at(inside);
+    let _ = sim.simulate(iced_test::simulator::click());
+    let _ = sim.typewrite("ls");
+    let typed: Vec<u8> = sent_by(sim)
+        .into_iter()
+        .filter_map(|m| match m {
+            Message::Terminal(crate::TerminalMsg::Typed { tab: 1, bytes }) => Some(bytes),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(typed, b"ls");
+}
+
+/// The views that said what they were doing in words, or counted
+/// themselves on a line of their own, each drawn as it waits or counts
+/// now, to a PNG in `CLEAR_SHOT` (the window at `PROBE_SIZE`, light with
+/// `PROBE_LIGHT`). Not a test of anything: a way to look at them. Without
+/// `CLEAR_SHOT`, it passes.
+#[test]
+#[ignore = "needs CLEAR_SHOT"]
+fn probe_the_cleared_words() {
+    use crate::app::flow::{FlowNode, FlowTree, Role};
+    use crate::walkthrough::Walkthrough;
+    use clew_core::weakspots::{Reason, Risk, Spot};
+    let Some(shots) = std::env::var_os("CLEAR_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: CLEAR_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let size = std::env::var("PROBE_SIZE")
+        .ok()
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some(Size::new(w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or(Size::new(1200.0, 900.0));
+    let fresh = || {
+        let mut app = reader_app();
+        app.window_width = size.width;
+        app.window_height = size.height;
+        app
+    };
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old.file_name().to_string_lossy().starts_with(name) {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+
+    // Weak Spots: what was found, beside the title.
+    let mut app = fresh();
+    app.proj.weak.showing = true;
+    app.proj.weak.files = 312;
+    app.proj.weak.spots = Some(Arc::new(vec![
+        Spot {
+            rel: "src/load.rs".into(),
+            name: "load".into(),
+            line: 4,
+            end_line: 90,
+            score: 9,
+            reasons: vec![Reason::Long(87), Reason::Deep(5), Reason::Churn(24)],
+        },
+        Spot {
+            rel: "src/Post.vue".into(),
+            name: String::new(),
+            line: 1,
+            end_line: 1,
+            score: 4,
+            reasons: vec![Reason::Risky(Risk::RawHtml, 1), Reason::Marked(2)],
+        },
+    ]));
+    shoot(&app, "weak");
+    app.proj.weak.more = true;
+    shoot(&app, "weak-more");
+
+    // Walkthroughs: one being made, one being made again.
+    let tour = |title: &str, scope: &str| Walkthrough {
+        about: None,
+        links: Vec::new(),
+        made: None,
+        title: title.into(),
+        scope: scope.into(),
+        steps: Vec::new(),
+        walked: None,
+    };
+    let mut app = fresh();
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Walk;
+    app.proj.walk.library = vec![tour("Checkout", "checkout"), tour("Pricing", "pricing")];
+    app.proj.walk.generating = Some("refunds".into());
+    app.proj.walk.pending = Some(1);
+    shoot(&app, "walk-new");
+    app.proj.walk.generating = Some("pricing".into());
+    shoot(&app, "walk-again");
+
+    // Ask: an answer awaited.
+    let mut app = fresh();
+    app.ask_view = crate::AskView::Compact;
+    app.proj.ask_turns.push(crate::app::model::AskTurn {
+        stream: 3,
+        question: "What does it do?".into(),
+        streaming: true,
+        ..Default::default()
+    });
+    app.proj.link.agent_stream = Some(3);
+    shoot(&app, "ask-waiting");
+
+    // Value flow: traced, and being traced.
+    let mut app = fresh();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let node = |role: Role, detail: &str, line: usize, text: &str| FlowNode {
+        symbol: "total".into(),
+        role,
+        detail: detail.into(),
+        argument: None,
+        callee: None,
+        abs: root.join("src/lib.rs"),
+        rel: "src/lib.rs".into(),
+        line,
+        character: 0,
+        col: 0,
+        text: text.into(),
+        classified: !text.is_empty(),
+        indent: 0,
+        changed: false,
+        depth: 0,
+        parent: None,
+        children: None,
+        expanded: false,
+        loading: false,
+    };
+    let mut tree = FlowTree::new(7, "total".into(), "rust", (root.join("src/lib.rs"), 0));
+    tree.push_root(node(
+        Role::Assigned,
+        "compute()",
+        0,
+        "let total = compute();",
+    ));
+    tree.push_root(node(Role::Read, "", 9, "print(total)"));
+    app.proj.flow = Some(tree);
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Flow;
+    shoot(&app, "flow-traced");
+    app.proj.flow = Some(FlowTree::new(
+        8,
+        "total".into(),
+        "rust",
+        (root.join("src/lib.rs"), 0),
+    ));
+    app.proj.flow_pending = Some(8);
+    shoot(&app, "flow-tracing");
+
+    // Call hierarchy: its root's callers being asked for.
+    let mut app = fresh();
+    let mut tree = crate::callgraph::CallTree::new(
+        7,
+        crate::callgraph::Direction::Incoming,
+        "rust",
+        vec![call_item("render")],
+    );
+    tree.set_loading(0);
+    app.proj.call_graph = Some(tree);
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Calls;
+    shoot(&app, "calls-loading");
+
+    // Time travel: What & Why and Story both being written.
+    let mut app = fresh();
+    let abs = app.proj.panes[0].as_ref().unwrap().abs.clone();
+    let travel = |why_loading, story_loading| crate::TimeTravel {
+        abs: abs.clone(),
+        rel: "src/lib.rs".into(),
+        lang: Some("rust"),
+        scope: crate::TimeScope::Symbol {
+            name: "line_3".into(),
+            kind: "function".into(),
+            start: 3,
+            end: 3,
+            ordinal: 0,
+        },
+        commits: vec![crate::git::HistCommit {
+            sha: "0123456789abcdef0123456789abcdef01234567".into(),
+            author: "Ada".into(),
+            time: 0,
+            subject: "Teach the parser about raw strings".into(),
+            path: "src/lib.rs".into(),
+        }],
+        idx: 0,
+        viewer: None,
+        scroll_y: 0.0,
+        scroll_x: 0.0,
+        caret: None,
+        focus_line: None,
+        reveal_change: false,
+        loading: true,
+        generation: 0,
+        session: 0,
+        scoped: 0,
+        why: std::collections::HashMap::new(),
+        why_loading,
+        why_pending: std::collections::HashSet::new(),
+        story: None,
+        story_loading,
+        reading: Default::default(),
+        shown: None,
+    };
+    app.proj.time_travel = Some(travel(false, false));
+    shoot(&app, "travel-at-rest");
+    app.proj.time_travel = Some(travel(true, true));
+    shoot(&app, "travel-writing");
+
+    // The margin: a function being explained, and its history being read.
+    let mut app = fresh();
+    app.show_right_panel = true;
+    let abs = app.proj.panes[0].as_ref().unwrap().abs.clone();
+    app.proj.panes[0].as_mut().unwrap().symbols = vec![crate::outline::Symbol {
+        name: "origin".into(),
+        kind: "function".into(),
+        line: 1,
+        end_line: 3,
+    }];
+    let node = crate::explain::Node::Function {
+        file: abs,
+        name: "origin".into(),
+        ordinal: 0,
+    };
+    app.proj.explain.view = Some(node.clone());
+    shoot(&app, "note-unexplained");
+    app.proj.explain.running = true;
+    app.proj.explain.pass_target = Some(node);
+    shoot(&app, "note-explaining");
+    app.proj.explain.running = false;
+    app.margin_tab = crate::MarginTab::History;
+    shoot(&app, "margin-history-reading");
+
+    // History: an opened commit's files, and a long list cut.
+    let (mut app, new, _) = history_app();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::History;
+    shoot(&app, "history-commit");
+    if let Some(Ok(Some(detail))) = app.proj.git_log.details.get_mut(&new) {
+        detail.more_files = 14;
+    }
+    app.proj.git_log.loading = true;
+    shoot(&app, "history-cut-and-reading");
+
+    // A notebook: nothing counts its cells.
+    let mut app = fresh();
+    let code = "fit(data)\n";
+    let cells = vec![
+        clew_protocol::NotebookCell {
+            kind: "markdown".into(),
+            source: "The fit converges after twelve steps.\n".into(),
+            lines: Vec::new(),
+            proj_line: 1,
+            outputs: Vec::new(),
+            execution_count: None,
+        },
+        clew_protocol::NotebookCell {
+            kind: "code".into(),
+            source: code.into(),
+            lines: crate::highlight::plain_lines(code),
+            proj_line: 3,
+            outputs: vec![clew_protocol::NotebookOutput::Text {
+                spans: vec![("converged".into(), None)],
+                stderr: false,
+            }],
+            execution_count: Some(3),
+        },
+    ];
+    let _ = app.apply_notebook_content(
+        &[0],
+        None,
+        "analysis.ipynb".into(),
+        "python".into(),
+        cells.clone(),
+        Vec::new(),
+        "# %% [markdown]\n# The fit converges after twelve steps.\n# %%\nfit(data)\n".into(),
+        false,
+    );
+    shoot(&app, "notebook-outputs");
+    let mut app = fresh();
+    let mut bare = cells;
+    bare[1].outputs.clear();
+    let _ = app.apply_notebook_content(
+        &[0],
+        None,
+        "analysis.ipynb".into(),
+        "python".into(),
+        bare,
+        Vec::new(),
+        "# %% [markdown]\n# The fit converges after twelve steps.\n# %%\nfit(data)\n".into(),
+        false,
+    );
+    shoot(&app, "notebook-bare");
+
+    // A language's answer awaited.
+    let mut app = fresh();
+    app.proj.insight = Some(crate::Insight {
+        anchor: None,
+        token: 1,
+        kind: crate::InsightKind::ExpandMacro,
+        title: "Expansion of MAX".into(),
+        loading: true,
+        prepared: Vec::new(),
+        defined: None,
+    });
+    shoot(&app, "insight-waiting");
+
+    // The finder, its symbols still being read.
+    let mut app = fresh();
+    app.proj.finder.open = true;
+    app.proj.finder.mode = crate::finder::FinderMode::Symbols;
+    app.proj.finder.query = "zz".into();
+    app.proj.indexing = true;
+    shoot(&app, "finder-indexing");
+}
+
+/// The Walkthroughs view in each state — its list, a tour open as a path,
+/// a tree and a graph, a stop that forks, a step in its dialog with a
+/// figure — each drawn to a PNG in `WALK_SHOT` (the window at
+/// `PROBE_SIZE`, light with `PROBE_LIGHT`). Not a test of anything: a way
+/// to look at them. Without `WALK_SHOT`, it passes.
+#[test]
+#[ignore = "needs WALK_SHOT"]
+fn probe_the_walkthroughs() {
+    use crate::walkthrough::{GUIDE_SCOPE, Link, Step, Walked, Walkthrough};
+    let Some(shots) = std::env::var_os("WALK_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: WALK_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let size = std::env::var("PROBE_SIZE")
+        .ok()
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some(Size::new(w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or(Size::new(1200.0, 900.0));
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    let step = |title: &str, symbol: Option<&str>, narration: &str, depth: usize| Step {
+        title: title.into(),
+        file: "src/lib.rs".into(),
+        symbol: symbol.map(str::to_string),
+        line: Some(3),
+        narration: narration.into(),
+        depth,
+        stop: None,
+    };
+    let diagram = "flowchart LR\n  query --> dot_product\n  query --> print";
+    let long = format!(
+        "`query` embeds the question, then scores every stored vector against it. \
+         Only records that pass the **filter** and score above the threshold are kept.\n\n\
+         ```mermaid\n{diagram}\n```\n\n\
+         The scoring loop is the hot path: it runs once per stored record, so the store \
+         keeps its vectors in one contiguous matrix and the dot product is taken row by row.\n\n\
+         - An empty store returns at once.\n- A filter that rejects everything returns an empty list.\n\n\
+         ```rust\nlet scores = matrix.dot(&query);\nlet best = top_k(&scores, k);\n```\n\n\
+         What comes back is sorted, best first, and cut to `top_k`."
+    );
+    let path = Walkthrough {
+        title: "How a query is answered".into(),
+        scope: "query".into(),
+        steps: vec![
+            step(
+                "What the store is",
+                None,
+                "A store of vectors, each with its record.",
+                0,
+            ),
+            step(
+                "Loading the store from disk",
+                None,
+                "It reads one JSON file.",
+                0,
+            ),
+            step("Answering a query", Some("query"), &long, 0),
+            step(
+                "Scoring",
+                Some("dot_product"),
+                "One dot product per record.",
+                0,
+            ),
+            step("Saving", None, "It writes the file back.", 0),
+        ],
+        made: None,
+        about: None,
+        links: Vec::new(),
+        walked: Some(Walked {
+            at: 2,
+            stops: vec![0, 1, 2],
+            trail: vec![0, 1, 2],
+        }),
+    };
+    let graph = Walkthrough {
+        title: "A query, both ways it can end".into(),
+        scope: "@overview/main".into(),
+        steps: vec![
+            step(
+                "query scores the stored vectors",
+                Some("query"),
+                "`query` embeds the question and scores every stored vector against it. \
+                 What happens next depends on whether anything passes the filter.",
+                0,
+            ),
+            step(
+                "dot_product ranks them",
+                Some("dot_product"),
+                "One dot product per record.",
+                0,
+            ),
+            step(
+                "print says there is nothing",
+                Some("print"),
+                "An empty result is said.",
+                0,
+            ),
+            step(
+                "format_results writes the answer",
+                Some("format_results"),
+                "Sorted, best first.",
+                0,
+            ),
+        ],
+        made: None,
+        about: None,
+        links: vec![
+            Link {
+                from: 0,
+                to: 1,
+                calls: true,
+                when: Some("候选记录通过过滤并且分数高于阈值".into()),
+            },
+            Link {
+                from: 0,
+                to: 2,
+                calls: true,
+                when: Some("库为空或没有候选通过过滤，直接返回空结果".into()),
+            },
+            Link {
+                from: 1,
+                to: 3,
+                calls: true,
+                when: None,
+            },
+            Link {
+                from: 2,
+                to: 3,
+                calls: false,
+                when: Some("nothing was found".into()),
+            },
+        ],
+        walked: None,
+    };
+    let guide = Walkthrough {
+        title: "Where to start".into(),
+        scope: GUIDE_SCOPE.into(),
+        steps: vec![
+            step("The entry point", None, "Start here.", 0),
+            step("The store", None, "Then the store.", 1),
+            step("One query", None, "Then one query.", 2),
+            step("Saving", None, "And how it is saved.", 1),
+        ],
+        made: None,
+        about: None,
+        links: Vec::new(),
+        walked: Some(Walked {
+            at: 1,
+            stops: vec![0, 1],
+            trail: vec![0, 1],
+        }),
+    };
+    let unread = Walkthrough {
+        title: "Refunds".into(),
+        scope: "refunds".into(),
+        steps: vec![step("One", None, "n", 0), step("Two", None, "n", 0)],
+        made: None,
+        about: None,
+        links: Vec::new(),
+        walked: None,
+    };
+    let fresh = || {
+        let mut app = reader_app();
+        app.window_width = size.width;
+        app.window_height = size.height;
+        app.show_left_sidebar = true;
+        app.sidebar = crate::SidebarTab::Walk;
+        let project = app.proj.project.as_mut().unwrap();
+        project.files = Arc::new(vec![crate::fs_scan::FileEntry {
+            abs: project.root.join("src/lib.rs"),
+            rel: "src/lib.rs".into(),
+        }]);
+        app.proj.walk.library = vec![path.clone(), graph.clone(), guide.clone(), unread.clone()];
+        app
+    };
+    // A figure for the narration's diagram, as the renderer would bring it.
+    let figure = |app: &mut App| {
+        let raw = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 240" width="100%">
+            <rect x="10" y="90" width="170" height="60" rx="8" fill="#e2e8f0" stroke="#475569" stroke-width="2"/>
+            <rect x="560" y="20" width="190" height="60" rx="8" fill="#e2e8f0" stroke="#475569" stroke-width="2"/>
+            <rect x="560" y="160" width="190" height="60" rx="8" fill="#e2e8f0" stroke="#475569" stroke-width="2"/>
+            <path d="M180 120 C 360 120 380 50 560 50" fill="none" stroke="#475569" stroke-width="2"/>
+            <path d="M180 120 C 360 120 380 190 560 190" fill="none" stroke="#475569" stroke-width="2"/>
+            <text x="95" y="126" text-anchor="middle" font-size="18" fill="#0f172a">query</text>
+            <text x="655" y="56" text-anchor="middle" font-size="18" fill="#0f172a">dot_product</text>
+            <text x="655" y="196" text-anchor="middle" font-size="18" fill="#0f172a">print</text>
+            </svg>"##;
+        app.insert_svg(
+            crate::richmd::mermaid_key(diagram),
+            crate::richmd::prepare_svg(raw, false),
+        );
+    };
+
+    // The list: tours left part-way, one never opened.
+    let app = fresh();
+    shoot(&app, "list");
+    // A run to walk puts nothing over the list.
+    let mut app = fresh();
+    app.debug.trace = vec![crate::TraceStop {
+        reason: "breakpoint".into(),
+        frames: Vec::new(),
+    }];
+    app.debug.trace_rev += 1;
+    shoot(&app, "list-run");
+    // None yet.
+    let mut app = fresh();
+    app.proj.walk.library.clear();
+    shoot(&app, "none");
+    // One being made, one being made again.
+    let mut app = fresh();
+    app.proj.walk.generating = Some("pricing".into());
+    app.proj.walk.pending = Some(1);
+    shoot(&app, "making");
+    app.proj.walk.generating = Some("query".into());
+    shoot(&app, "making-again");
+
+    // A path, taken up where it was left: its figure in the narrow pane.
+    let down = || Message::Window(WindowMsg::ShowPanel(crate::app::state::PanelKind::Walk));
+    let mut app = fresh();
+    app.proj.walk.library[0].steps[4].title =
+        "Saving the store back to disk, and what happens when the file is gone".into();
+    let _ = app.update(Message::Walk(WalkMsg::Open("query".into())));
+    figure(&mut app);
+    shoot(&app, "path");
+    // The same step in the bottom panel, under the code.
+    let _ = app.update(down());
+    shoot(&app, "panel");
+    // A short step in it.
+    let _ = app.update(Message::Walk(WalkMsg::Step(1)));
+    shoot(&app, "panel-short");
+    // The panel put away: the step is the sidebar's again.
+    let _ = app.update(Message::Window(WindowMsg::CollapseBottom));
+    shoot(&app, "panel-hidden");
+    // Read in the panel, and the tour put away: the panel goes with it.
+    let _ = app.update(down());
+    let _ = app.update(Message::Walk(WalkMsg::Back));
+    shoot(&app, "panel-closed");
+    // The panel on its runs with no tour open: Walkthrough stays, faded.
+    let _ = app.update(Message::Window(WindowMsg::ShowPanel(
+        crate::app::state::PanelKind::Runs,
+    )));
+    shoot(&app, "runs-idle");
+    // The figure still on its way: its source.
+    let mut app = fresh();
+    let _ = app.update(Message::Walk(WalkMsg::Open("query".into())));
+    let _ = app.update(down());
+    shoot(&app, "panel-source");
+
+    // A graph at its fork, and where its ways join.
+    let mut app = fresh();
+    let _ = app.update(Message::Walk(WalkMsg::Open("@overview/main".into())));
+    shoot(&app, "fork");
+    let _ = app.update(down());
+    shoot(&app, "fork-panel");
+    let _ = app.update(Message::Window(WindowMsg::CollapseBottom));
+    let _ = app.update(Message::Walk(WalkMsg::Goto {
+        scope: "@overview/main".into(),
+        step: 1,
+    }));
+    let _ = app.update(Message::Walk(WalkMsg::Goto {
+        scope: "@overview/main".into(),
+        step: 3,
+    }));
+    shoot(&app, "join");
+
+    // A reading guide: a tree, its walked stops ticked.
+    let mut app = fresh();
+    let _ = app.update(Message::Walk(WalkMsg::Open(GUIDE_SCOPE.into())));
+    shoot(&app, "guide");
+
+    // A step whose file is not in the project: said on the file's name.
+    let mut app = fresh();
+    app.proj.walk.library[3].steps[0].file = "src/billing/refunds.rs".into();
+    let _ = app.update(Message::Walk(WalkMsg::Open("refunds".into())));
+    shoot(&app, "lost");
+    let _ = app.update(down());
+    shoot(&app, "lost-panel");
+}
+
+/// A walkthrough that forks at its first stop and joins at its last.
+fn forked_tour() -> crate::walkthrough::Walkthrough {
+    use crate::walkthrough::{Link, Step, Walkthrough};
+    let step = |title: &str| Step {
+        title: title.into(),
+        file: "src/lib.rs".into(),
+        symbol: None,
+        line: Some(1),
+        narration: "n".into(),
+        depth: 0,
+        stop: None,
+    };
+    let link = |from: usize, to: usize, when: Option<&str>| Link {
+        from,
+        to,
+        calls: false,
+        when: when.map(str::to_string),
+    };
+    Walkthrough {
+        about: None,
+        links: vec![
+            link(0, 1, Some("when it passes")),
+            link(0, 2, Some("when nothing passes")),
+            link(1, 3, None),
+            link(2, 3, None),
+        ],
+        made: None,
+        title: "Both ways".into(),
+        scope: "@overview/main".into(),
+        steps: vec![step("start"), step("score"), step("empty"), step("end")],
+        walked: None,
+    }
+}
+
+/// Nothing stands over the tours to write another: "Where to start
+/// reading" and "Review Changes" did, two tours yet to be written set over
+/// the ones there are. A reading guide there is still says what made it,
+/// under its title.
+#[test]
+fn no_tour_to_write_stands_over_the_walkthroughs() {
+    let mut app = reader_app();
+    app.sidebar = crate::SidebarTab::Walk;
+    app.show_left_sidebar = true;
+    {
+        let mut sim = sim_elem(super::walk_tab(&app));
+        assert!(!shows(&mut sim, "Where to Start Reading"));
+        assert!(!shows(&mut sim, "Review Changes"));
+    }
+    let mut guide = tour(crate::walkthrough::GUIDE_SCOPE);
+    guide.title = "Where to start".into();
+    app.proj.walk.library = vec![guide];
+    let mut sim = sim_elem(super::walk_tab(&app));
+    assert!(
+        text_at(&mut sim, |t| t == "Where to Start Reading", 0).is_some(),
+        "under its title"
+    );
+    assert!(
+        text_at(&mut sim, |t| t == "Where to Start Reading", 1).is_none(),
+        "and nowhere else"
+    );
+    assert!(!shows(&mut sim, "Review Changes"));
+}
+
+/// A tour's row says how far it was walked, after what it is of — until
+/// it is open, when the count beside its ‹ and › does; and an overview's
+/// tour is not named by its key.
+#[test]
+fn a_tours_row_says_how_far_it_was_walked() {
+    use crate::walkthrough::Walked;
+    let mut app = reader_app();
+    app.sidebar = crate::SidebarTab::Walk;
+    app.show_left_sidebar = true;
+    let mut left = tour("query");
+    left.walked = Some(Walked {
+        at: 1,
+        stops: vec![0, 1],
+        trail: vec![0, 1],
+    });
+    assert_eq!(super::sidebar::walk_left(&left).as_deref(), Some("2/2"));
+    assert_eq!(super::sidebar::walk_left(&tour("unread")), None);
+    // One opened and left at its first stop says nothing of it.
+    let mut opened = tour("opened");
+    opened.walked = Some(Walked {
+        at: 0,
+        stops: vec![0],
+        trail: vec![0],
+    });
+    assert_eq!(super::sidebar::walk_left(&opened), None);
+    assert_eq!(super::scope_label("@overview/main"), "Overview");
+    assert_eq!(super::scope_label("@overview/feature-2"), "Overview");
+
+    app.proj.walk.library = vec![left, tour("unread")];
+    {
+        let mut sim = sim_elem(super::walk_tab(&app));
+        assert!(shows(&mut sim, "query, 2/2"));
+        assert!(shows(&mut sim, "unread"));
+    }
+    // Open: taken up at its second stop.
+    let _ = app.update(Message::Walk(WalkMsg::Open("query".into())));
+    assert_eq!(app.proj.walk.step, 1);
+    let mut sim = sim_elem(super::walk_tab(&app));
+    assert!(
+        text_at(&mut sim, |t| t == "1" || t == "2", 0).is_none(),
+        "its stops are dots on a rail, not rows numbered"
+    );
+    // Open, its count stands beside its ‹ and ›, and not on its row too.
+    assert!(!shows(&mut sim, "query, 2/2"));
+    assert!(shows(&mut sim, "query"));
+    assert!(shows(&mut sim, "2/2"));
+}
+
+/// A walkthrough's step is read in the bottom panel, under the code: the
+/// stop's name and its file in the panel's head, with Start over, ‹ and ›
+/// — and the sidebar, which keeps the tour's steps, draws no pane for it
+/// meanwhile. In a dialog over the window the code it is about could not
+/// be read.
+#[test]
+fn a_walkthroughs_step_is_read_under_the_code() {
+    use crate::app::state::PanelKind;
+    let mut app = reader_app();
+    app.sidebar = crate::SidebarTab::Walk;
+    app.show_left_sidebar = true;
+    app.proj.walk.library = vec![tour("t")];
+    // With no tour open Walkthrough stays in the panel's head, faded.
+    app.show_bottom = true;
+    assert!(panel_said(&app, "Walkthrough").is_empty());
+    app.show_bottom = false;
+
+    let _ = app.update(Message::Walk(WalkMsg::Open("t".into())));
+    let expand: Vec<Message> = {
+        let wt = app.proj.walk.open_tour().unwrap();
+        let (targets, _) = crate::ui::heard::gather_all_of(|| {
+            super::sidebar::walk_narration(&app, wt, 320.0, 240.0)
+        });
+        targets
+            .into_iter()
+            .filter(|t| t.title == "Expand")
+            .map(|t| t.message)
+            .collect()
+    };
+    assert!(
+        matches!(
+            expand.as_slice(),
+            [Message::Window(WindowMsg::ShowPanel(PanelKind::Walk))]
+        ),
+        "{expand:?}"
+    );
+    {
+        let mut sim = sim_of(&app);
+        let count = text_at(&mut sim, |t| t == "1/2", 0).expect("the pane's count");
+        assert!(
+            count.x < app.sidebar_width + 60.0,
+            "in the sidebar: {count:?}"
+        );
+        assert!(text_at(&mut sim, |t| t == "1/2", 1).is_none());
+    }
+    for message in expand {
+        let _ = app.update(message);
+    }
+    assert!(app.walk_in_panel());
+    assert!(
+        super::active_overlay(&app).is_none(),
+        "nothing over the code"
+    );
+    {
+        let mut sim = sim_of(&app);
+        let count = text_at(&mut sim, |t| t == "1/2", 0).expect("the panel's count");
+        assert!(
+            text_at(&mut sim, |t| t == "1/2", 1).is_none(),
+            "no pane in the sidebar as well"
+        );
+        assert!(
+            count.x > app.sidebar_width + 60.0 && count.y > app.window_height / 2.0,
+            "in the panel's head, under the code: {count:?}"
+        );
+        // The stop named in the panel's head (in the sidebar its row is
+        // drawn on the tour's rail).
+        let named = text_at(&mut sim, |t| t == "t one", 0).expect("the stop's name");
+        assert!(
+            named.x > app.sidebar_width && named.y > app.window_height / 2.0,
+            "{named:?}"
+        );
+        assert!(!shows(&mut sim, "Nothing Is Running"));
+    }
+    let chosen = panel_said(&app, "Walkthrough");
+    assert!(
+        matches!(
+            chosen.as_slice(),
+            [Message::Window(WindowMsg::ShowPanel(PanelKind::Walk))]
+        ),
+        "{chosen:?}"
+    );
+
+    // The tour walked from the head: nothing before its first stop or
+    // after its last, and nothing to start over from until it is walked.
+    assert!(panel_said(&app, "Previous Step").is_empty());
+    assert!(panel_said(&app, "Start Over").is_empty());
+    let next = panel_said(&app, "Next Step");
+    assert!(
+        matches!(next.as_slice(), [Message::Walk(WalkMsg::Step(1))]),
+        "{next:?}"
+    );
+    for message in next {
+        let _ = app.update(message);
+    }
+    assert_eq!(app.proj.walk.step, 1);
+    assert!(panel_said(&app, "Next Step").is_empty());
+    assert!(matches!(
+        panel_said(&app, "Previous Step").as_slice(),
+        [Message::Walk(WalkMsg::Step(-1))]
+    ));
+    assert!(shows(&mut sim_of(&app), "2/2"));
+    let over = panel_said(&app, "Start Over");
+    assert!(
+        matches!(over.as_slice(), [Message::Walk(WalkMsg::ClearRecord(scope))] if scope == "t"),
+        "{over:?}"
+    );
+    for message in over {
+        let _ = app.update(message);
+    }
+    assert_eq!(app.proj.walk.step, 0);
+    assert!(app.walk_in_panel(), "started over where it is read");
+
+    // The panel's ×: the step is the sidebar's again.
+    let hide = panel_said(&app, "Hide Panel");
+    assert!(
+        matches!(
+            hide.as_slice(),
+            [Message::Window(WindowMsg::CollapseBottom)]
+        ),
+        "{hide:?}"
+    );
+    for message in hide {
+        let _ = app.update(message);
+    }
+    assert!(!app.walk_in_panel());
+    let mut sim = sim_of(&app);
+    let count = text_at(&mut sim, |t| t == "1/2", 0).expect("the pane's count");
+    assert!(count.x < app.sidebar_width + 60.0, "{count:?}");
+}
+
+/// Where a walkthrough forks, its ways on are rows under what the stop
+/// says — each the stop it leads to, when it is taken under that, pressed
+/// as a whole — in the sidebar's pane and in the bottom panel alike; and
+/// where ways join, the stops not walked that lead there. They were pills
+/// after a small "Next:".
+#[test]
+fn a_forks_ways_on_are_rows_under_what_the_stop_says() {
+    use crate::app::state::PanelKind;
+    let scope = "@overview/main";
+    let mut app = reader_app();
+    app.sidebar = crate::SidebarTab::Walk;
+    app.show_left_sidebar = true;
+    app.proj.walk.library = vec![forked_tour()];
+    let _ = app.update(Message::Walk(WalkMsg::Open(scope.into())));
+    let goes = |targets: Vec<Message>| -> Vec<usize> {
+        targets
+            .into_iter()
+            .filter_map(|m| match m {
+                Message::Walk(WalkMsg::Goto { step, .. }) => Some(step),
+                _ => None,
+            })
+            .collect()
+    };
+    let pane = |app: &App, said: &str| -> Vec<usize> {
+        let wt = app.proj.walk.open_tour().unwrap();
+        let (targets, _) = crate::ui::heard::gather_all_of(|| {
+            super::sidebar::walk_narration(app, wt, 320.0, 240.0)
+        });
+        goes(
+            targets
+                .into_iter()
+                .filter(|t| t.title == said)
+                .map(|t| t.message)
+                .collect(),
+        )
+    };
+    assert_eq!(pane(&app, "score"), [1]);
+    assert_eq!(pane(&app, "empty"), [2]);
+    {
+        let mut sim = sim_of(&app);
+        assert!(shows(&mut sim, "NEXT"));
+        assert!(!shows(&mut sim, "Next:"));
+        assert!(!shows(&mut sim, "ALSO REACHED FROM"));
+        // When a way is taken, under the stop it leads to and on its edge.
+        let when = text_at(&mut sim, |t| t == "when it passes", 0).expect("when it is taken");
+        let names: Vec<_> = (0..3)
+            .filter_map(|i| text_at(&mut sim, |t| t == "score", i))
+            .collect();
+        assert!(
+            names
+                .iter()
+                .any(|n| (n.x - when.x).abs() < 0.5 && n.y < when.y && when.y - n.y < 30.0),
+            "{names:?} over {when:?}"
+        );
+    }
+    // The same rows where the step is read in the bottom panel.
+    let _ = app.update(Message::Window(WindowMsg::ShowPanel(PanelKind::Walk)));
+    assert_eq!(goes(panel_said(&app, "score")), [1]);
+    assert_eq!(goes(panel_said(&app, "empty")), [2]);
+    assert!(shows(&mut sim_of(&app), "NEXT"));
+
+    // One way taken to where both join: the other is the way not walked.
+    for step in [1, 3] {
+        let _ = app.update(Message::Walk(WalkMsg::Goto {
+            scope: scope.into(),
+            step,
+        }));
+    }
+    assert_eq!(app.proj.walk.step, 3);
+    assert_eq!(goes(panel_said(&app, "empty")), [2]);
+    assert!(goes(panel_said(&app, "score")).is_empty(), "walked already");
+    {
+        let mut sim = sim_of(&app);
+        assert!(shows(&mut sim, "ALSO REACHED FROM"));
+        assert!(
+            !shows(&mut sim, "NEXT"),
+            "one way on is the › beside the count"
+        );
+    }
+}
+
+/// A step that did not land where it meant to says so on its file's name
+/// — why where the pointer rests on it — and not in a sentence of its own
+/// over what the step says.
+#[test]
+fn a_lost_step_is_marked_on_its_files_name() {
+    let mut app = reader_app();
+    app.sidebar = crate::SidebarTab::Walk;
+    app.show_left_sidebar = true;
+    let mut lost = tour("t");
+    lost.steps[0].file = "src/billing/refunds.rs".into();
+    app.proj.walk.library = vec![lost];
+    let _ = app.update(Message::Walk(WalkMsg::Open("t".into())));
+    let note = app
+        .proj
+        .walk
+        .anchor_note
+        .clone()
+        .expect("the step's file is not in the project");
+    let mut sim = sim_elem(super::walk_tab(&app));
+    assert!(!shows(&mut sim, &note), "no sentence of its own: {note}");
+    assert!(shows(&mut sim, "src/billing/refunds.rs"));
+}
+
+/// Every walkthrough's stops are drawn as the graph they are: a path is
+/// one rail of dots, not rows numbered 1, 2, 3 — each stop said by the
+/// name it shows and pressed to walk to it, its words whole on a second
+/// line where they run past the first.
+#[test]
+fn a_paths_stops_are_a_rail_of_dots() {
+    let mut app = reader_app();
+    app.sidebar = crate::SidebarTab::Walk;
+    app.show_left_sidebar = true;
+    let mut path = tour("t");
+    path.steps[1].title = "Loading the whole store from disk and checking every record".into();
+    app.proj.walk.library = vec![path];
+    let _ = app.update(Message::Walk(WalkMsg::Open("t".into())));
+    {
+        let mut sim = sim_elem(super::walk_tab(&app));
+        assert!(
+            text_at(&mut sim, |t| t == "1" || t == "2", 0).is_none(),
+            "no rows numbered"
+        );
+    }
+    let wt = app.proj.walk.open_tour().unwrap();
+    let width = 246.0;
+    let laid = super::walkgraph::laid(wt, width);
+    let (first, long) = (&laid.rows[0], &laid.rows[1]);
+    assert_eq!(first.lines, ["t one"]);
+    assert_eq!(
+        (first.dot_x, first.words_x),
+        (long.dot_x, long.words_x),
+        "one lane: a rail"
+    );
+    // The long one whole, on two lines, each in the room its row has.
+    assert_eq!(long.lines.len(), 2, "{long:?}");
+    assert_eq!(
+        long.lines.join(" "),
+        "Loading the whole store from disk and checking every record"
+    );
+    let room = width - long.words_x;
+    for line in &long.lines {
+        let wide = super::steady::width_of(line, crate::ui::ts::BODY, crate::fonts::UI);
+        assert!(wide <= room, "{line:?} is {wide} wide in {room}");
+    }
+    assert!(long.height > first.height);
+    assert_eq!(long.top, first.top + first.height);
+    assert_eq!(laid.height(), long.top + long.height);
+    // Given the room, it is on one line; with none past two, it is cut
+    // on the second.
+    assert_eq!(super::walkgraph::laid(wt, 900.0).rows[1].lines.len(), 1);
+    let narrow = super::walkgraph::laid(wt, 150.0);
+    assert_eq!(narrow.rows[1].lines.len(), 2);
+    assert!(
+        narrow.rows[1].lines[1].ends_with('…'),
+        "{:?}",
+        narrow.rows[1]
+    );
+    // Words with no space in them break where the line ends.
+    let mut packed = tour("cjk");
+    packed.steps[0].title = "查询先嵌入问题再对每一个已存储的向量逐一打分并且过滤".into();
+    let packed = super::walkgraph::laid(&packed, 200.0);
+    assert_eq!(packed.rows[0].lines.len(), 2, "{:?}", packed.rows[0]);
+
+    // Heard by the name each shows, and pressed to walk there.
+    let heard: Vec<Message> = crate::ui::heard::gather_of(|| super::walk_tab(&app))
+        .into_iter()
+        .filter(|t| t.title == "t one")
+        .map(|t| t.message)
+        .collect();
+    assert!(
+        heard
+            .iter()
+            .any(|m| matches!(m, Message::Walk(WalkMsg::Goto { step: 0, .. }))),
+        "{heard:?}"
+    );
+}
+
+/// The Notes and Progress views in each state — empty, listed, a symbol
+/// gone, a narrow panel; no file, none ticked, files begun — the ⋯ menu,
+/// the code's menu, a note's dialog and the gutter's ribbons, each drawn to
+/// a PNG in `NOTES_SHOT` (the window at `PROBE_SIZE`, light with
+/// `PROBE_LIGHT`). Not a test of anything: a way to look at them. Without
+/// `NOTES_SHOT`, it passes.
+#[test]
+#[ignore = "needs NOTES_SHOT"]
+fn probe_the_notes_and_progress() {
+    let Some(shots) = std::env::var_os("NOTES_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: NOTES_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let size = std::env::var("PROBE_SIZE")
+        .ok()
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some(Size::new(w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or(Size::new(1200.0, 900.0));
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    let mut app = reader_app();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    app.show_left_sidebar = true;
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let symbol = |name: &str, kind: &str, line: usize, end_line: usize| clew_protocol::Symbol {
+        name: name.into(),
+        kind: kind.into(),
+        line,
+        end_line,
+    };
+    app.proj.panes[0].as_mut().unwrap().symbols = vec![
+        symbol("Store", "struct", 1, 1),
+        symbol("capacity", "field", 2, 2),
+        symbol("load", "function", 3, 6),
+        symbol("query", "function", 8, 20),
+        symbol("dot_product", "function", 22, 30),
+        symbol("save", "function", 32, 40),
+        symbol("Filter", "enum", 42, 50),
+    ];
+    let index = |app: &mut App, rel: &str, names: &[&str]| {
+        let abs = root.join(rel);
+        app.proj.symbol_index_by_file.insert(
+            abs.clone(),
+            Arc::new(
+                names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| crate::index::SymbolEntry {
+                        owner: None,
+                        name: name.to_string(),
+                        kind: "function".into(),
+                        rel: rel.into(),
+                        abs: abs.clone(),
+                        line: i * 5 + 1,
+                        end_line: 0,
+                        is_test: false,
+                        entry: None,
+                    })
+                    .collect(),
+            ),
+        );
+        app.proj.symbol_index_rev += 1;
+    };
+    index(
+        &mut app,
+        "src/lib.rs",
+        &["Store", "load", "query", "dot_product", "save", "Filter"],
+    );
+    index(
+        &mut app,
+        "src/store/disk.rs",
+        &["open", "load", "flush", "compact"],
+    );
+    index(&mut app, "src/main.rs", &["main", "parse_args", "run"]);
+    for i in 0..14 {
+        index(
+            &mut app,
+            &format!("src/kinds/kind_{i}.rs"),
+            &["new", "apply", "undo", "describe", "merge"],
+        );
+    }
+
+    app.sidebar = crate::SidebarTab::Notes;
+    shoot(&app, "01-notes-empty");
+    app.sidebar = crate::SidebarTab::Walk;
+    shoot(&app, "01a-walk-empty");
+    app.sidebar = crate::SidebarTab::Notes;
+
+    let note = |rel: &str, symbol: &str, understood: bool, text: &str| crate::notes::Note {
+        rel: rel.into(),
+        symbol: symbol.into(),
+        understood,
+        text: text.into(),
+    };
+    let on_line = |rel: &str, line: usize, preview: &str, note: Option<&str>| crate::Bookmark {
+        rel: rel.into(),
+        line,
+        preview: preview.into(),
+        note: note.map(str::to_string),
+    };
+    app.proj.notes = vec![
+        note(
+            "src/lib.rs",
+            "query",
+            true,
+            "Embeds the question, then scores every stored vector against it. Only the top k are kept.",
+        ),
+        note(
+            "src/lib.rs",
+            "rebuild_index",
+            false,
+            "Gone since the refactor?",
+        ),
+        note(
+            "src/store/disk.rs",
+            "load",
+            false,
+            "Reads one JSON file; an empty store if there is none.",
+        ),
+    ];
+    app.proj.bookmarks = vec![
+        on_line(
+            "src/lib.rs",
+            12,
+            "let scores = matrix.dot(&query);",
+            Some("The hot path: once per stored record."),
+        ),
+        on_line("src/lib.rs", 27, "    ", Some("Why the gap?")),
+        on_line(
+            "src/main.rs",
+            4,
+            "let store = Store::open(path).with_context(|| format!(\"opening {path:?}\"))?;",
+            None,
+        ),
+        on_line(
+            "src/main.rs",
+            9,
+            "run(store, args)",
+            Some("Where it all starts."),
+        ),
+    ];
+    shoot(&app, "02-notes");
+    let wide = app.sidebar_width;
+    app.sidebar_width = 180.0;
+    shoot(&app, "03-notes-narrow");
+    app.sidebar_width = wide;
+    app.proj.notes_query = "store".into();
+    shoot(&app, "03a-notes-found");
+    app.proj.notes_query = "nowhere".into();
+    shoot(&app, "03b-notes-none-found");
+    app.proj.notes_query.clear();
+    // The open file's alone; and a file with none.
+    app.proj.notes_level = crate::ReadLevel::File;
+    shoot(&app, "03c-notes-this-file");
+    app.sidebar_width = 180.0;
+    shoot(&app, "03d-notes-this-file-narrow");
+    app.sidebar_width = wide;
+    let kept = std::mem::take(&mut app.proj.bookmarks);
+    let kept_notes = std::mem::take(&mut app.proj.notes);
+    app.proj.bookmarks = kept
+        .iter()
+        .filter(|b| b.rel != "src/lib.rs")
+        .cloned()
+        .collect();
+    shoot(&app, "03e-notes-this-file-none");
+    app.proj.bookmarks = kept;
+    app.proj.notes = kept_notes;
+    app.proj.notes_level = crate::ReadLevel::Project;
+
+    // The gutter's ribbons, and what one says where the pointer rests.
+    app.proj.gutter_tip = Some(crate::app::state::GutterTip {
+        pane: 0,
+        line: 11,
+        x: 30.0,
+        y: 300.0,
+        scroll: (0.0, 0.0),
+        generation: 1,
+        shown: true,
+    });
+    shoot(&app, "04-gutter-tip");
+    app.proj.gutter_tip = None;
+
+    // The code's menu: on a noted line inside a function, and on a bare one.
+    let menu = |line: usize| crate::ContextMenu {
+        pane: 0,
+        line,
+        col: 1,
+        x: 520.0,
+        y: 260.0,
+        insight: None,
+        served: true,
+        by_pointer: true,
+        line_top: None,
+        test: None,
+        gutter: None,
+    };
+    app.proj.context_menu = Some(menu(11));
+    shoot(&app, "05-menu-noted");
+    app.proj.context_menu = Some(menu(23));
+    shoot(&app, "06-menu-bare");
+    app.proj.context_menu = None;
+
+    // A note's dialog: new on a line, kept on a line, kept on a symbol.
+    app.proj.note_edit = Some(("src/lib.rs".into(), 24, String::new()));
+    shoot(&app, "07-line-note-new");
+    app.proj.note_edit = Some((
+        "src/lib.rs".into(),
+        12,
+        "The hot path: once per stored record.".into(),
+    ));
+    shoot(&app, "08-line-note-kept");
+    app.proj.note_edit = None;
+    app.proj.reading_note_edit = Some((
+        "src/lib.rs".into(),
+        "query".into(),
+        "Embeds the question, then scores every stored vector against it.".into(),
+    ));
+    shoot(&app, "09-symbol-note-kept");
+    app.proj.reading_note_edit = None;
+
+    // The ⋯ menu, with Progress in it.
+    app.show_views_menu = true;
+    shoot(&app, "10-views-menu");
+    app.show_views_menu = false;
+
+    // Progress: nothing ticked, the open file's outline; the project's.
+    use crate::{ReadFilter, ReadLevel};
+    app.proj.notes.clear();
+    app.sidebar = crate::SidebarTab::Progress;
+    shoot(&app, "11-progress-file-none");
+    app.proj.progress_level = ReadLevel::Project;
+    shoot(&app, "11a-progress-project-none");
+    app.proj.progress_filter = ReadFilter::Done;
+    shoot(&app, "11b-progress-project-nothing-done");
+    app.proj.progress_filter = ReadFilter::All;
+    app.proj.progress_level = ReadLevel::File;
+    app.proj.notes = vec![
+        note("src/lib.rs", "load", true, ""),
+        note("src/lib.rs", "query", true, "Embeds the question."),
+        note("src/main.rs", "main", true, ""),
+        note("src/store/disk.rs", "open", true, ""),
+        note("src/store/disk.rs", "load", true, ""),
+        note("src/store/disk.rs", "flush", true, ""),
+        note("src/store/disk.rs", "compact", true, ""),
+    ];
+    shoot(&app, "12-progress-file");
+    app.proj.progress_query = "o".into();
+    shoot(&app, "12a-progress-file-found");
+    app.proj.progress_query = "nowhere".into();
+    shoot(&app, "12b-progress-file-none-found");
+    app.proj.progress_query.clear();
+    app.proj.progress_filter = ReadFilter::ToDo;
+    shoot(&app, "12c-progress-file-to-do");
+    app.proj.progress_filter = ReadFilter::Done;
+    shoot(&app, "12d-progress-file-done");
+    app.proj.progress_filter = ReadFilter::All;
+    app.sidebar_width = 180.0;
+    shoot(&app, "13-progress-file-narrow");
+    app.proj.progress_level = ReadLevel::Project;
+    shoot(&app, "13a-progress-project-narrow");
+    app.sidebar_width = wide;
+    shoot(&app, "14-progress-project");
+    app.proj.progress_query = "store".into();
+    shoot(&app, "14a-progress-project-found");
+    app.proj.progress_query = "nowhere".into();
+    shoot(&app, "14b-progress-project-none-found");
+    app.proj.progress_query.clear();
+    app.proj.progress_filter = ReadFilter::ToDo;
+    shoot(&app, "14c-progress-project-to-do");
+    app.proj.progress_filter = ReadFilter::Done;
+    shoot(&app, "14d-progress-project-done");
+    app.proj.progress_filter = ReadFilter::All;
+
+    // No file open: said at the file's level; the project's list as it was.
+    let pane = app.proj.panes[0].take();
+    shoot(&app, "15-progress-project-no-file");
+    app.proj.progress_level = ReadLevel::File;
+    shoot(&app, "15a-progress-file-no-file");
+    app.proj.panes[0] = pane;
+    // All of a file ticked, with those to tick listed.
+    app.proj.notes = ["Store", "load", "query", "dot_product", "save", "Filter"]
+        .iter()
+        .map(|name| note("src/lib.rs", name, true, ""))
+        .collect();
+    app.proj.progress_filter = ReadFilter::ToDo;
+    shoot(&app, "16-progress-file-all-done");
+    app.proj.progress_filter = ReadFilter::All;
+    app.proj.progress_level = ReadLevel::Project;
+    let index_kept = std::mem::take(&mut app.proj.symbol_index_by_file);
+    app.proj.symbol_index_rev += 1;
+    shoot(&app, "16a-progress-project-no-symbols");
+    app.proj.symbol_index_by_file = index_kept;
+    app.proj.symbol_index_rev += 1;
+
+    // The views of the ⋯ menu, with no name over them: the strip's last
+    // button wears each one's icon.
+    app.sidebar = crate::SidebarTab::History;
+    shoot(&app, "20-history");
+    app.sidebar = crate::SidebarTab::Calls;
+    shoot(&app, "21-calls-none");
+    let mut tree = crate::callgraph::CallTree::new(
+        7,
+        crate::callgraph::Direction::Incoming,
+        "rust",
+        vec![call_item("query")],
+    );
+    tree.set_children(0, vec![call_item("main"), call_item("search")]);
+    app.proj.call_graph = Some(tree);
+    shoot(&app, "21a-calls");
+    app.sidebar = crate::SidebarTab::Flow;
+    shoot(&app, "22-flow-none");
+    app.sidebar = crate::SidebarTab::Imports;
+    shoot(&app, "23-imports-none");
+    app.proj.import_tree = Some(crate::imports::ImportTree::new(
+        &crate::imports::ImportGraph::default(),
+        &root,
+        root.join("src/lib.rs"),
+        crate::imports::Dir::Imports,
+    ));
+    shoot(&app, "23a-imports");
+    app.sidebar = crate::SidebarTab::Docs;
+    shoot(&app, "24-docs-none");
+}
+
+/// The Reading trail in each state — no stops, a run of them, forks, a
+/// fork folded, a search and what it finds, a narrow panel — each drawn to
+/// a PNG in `TRAIL_SHOT` (the window at `PROBE_SIZE`, light with
+/// `PROBE_LIGHT`). Not a test of anything: a way to look at them. Without
+/// `TRAIL_SHOT`, it passes.
+#[test]
+#[ignore = "needs TRAIL_SHOT"]
+fn probe_the_reading_trail() {
+    let Some(shots) = std::env::var_os("TRAIL_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: TRAIL_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let size = std::env::var("PROBE_SIZE")
+        .ok()
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some(Size::new(w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or(Size::new(1200.0, 900.0));
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    let mut app = reader_app();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Trail;
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let index = |app: &mut App, rel: &str, names: &[(&str, &str, usize)]| {
+        let abs = root.join(rel);
+        app.proj.symbol_index_by_file.insert(
+            abs.clone(),
+            Arc::new(
+                names
+                    .iter()
+                    .map(|(name, kind, line)| crate::index::SymbolEntry {
+                        owner: None,
+                        name: name.to_string(),
+                        kind: kind.to_string(),
+                        rel: rel.into(),
+                        abs: abs.clone(),
+                        line: *line,
+                        end_line: line + 8,
+                        is_test: false,
+                        entry: None,
+                    })
+                    .collect(),
+            ),
+        );
+        app.proj.symbol_index_rev += 1;
+    };
+    index(
+        &mut app,
+        "src/bin/benchmark.rs",
+        &[
+            ("main", "function", 10),
+            ("BenchmarkConfig", "struct", 30),
+            ("new", "function", 50),
+            ("run_insert", "function", 70),
+        ],
+    );
+    index(
+        &mut app,
+        "src/store/disk.rs",
+        &[
+            ("open", "function", 5),
+            ("flush", "function", 40),
+            ("compact_segments_older_than", "function", 80),
+        ],
+    );
+    index(
+        &mut app,
+        "src/query.rs",
+        &[
+            ("NanoVectorDB", "struct", 12),
+            ("query", "function", 40),
+            ("dot_product", "function", 90),
+            ("normalize", "function", 120),
+        ],
+    );
+    shoot(&app, "01-empty");
+
+    let go = |app: &mut App, rel: &str, line: Option<usize>, name: Option<&str>| {
+        app.proj.history.push(
+            crate::history::Loc {
+                path: root.join(rel),
+                line,
+            },
+            name.map(str::to_string),
+        );
+    };
+    // One run, as a session begins: files opened, then names followed.
+    go(&mut app, "src/bin/benchmark.rs", None, None);
+    go(&mut app, "src/lib.rs", None, None);
+    go(&mut app, "src/bin/benchmark.rs", Some(10), Some("main"));
+    go(
+        &mut app,
+        "src/bin/benchmark.rs",
+        Some(30),
+        Some("BenchmarkConfig"),
+    );
+    go(&mut app, "src/bin/benchmark.rs", Some(50), Some("new"));
+    go(&mut app, "src/query.rs", Some(12), Some("NanoVectorDB"));
+    go(&mut app, "src/query.rs", Some(40), Some("query"));
+    go(&mut app, "src/query.rs", Some(95), Some("dot_product"));
+    shoot(&app, "02-run");
+
+    // Back two, another way: a fork, and under one of its branches another.
+    app.proj.history.back();
+    app.proj.history.back();
+    go(&mut app, "src/store/disk.rs", Some(5), Some("open"));
+    go(&mut app, "src/store/disk.rs", Some(40), Some("flush"));
+    go(
+        &mut app,
+        "src/store/disk.rs",
+        Some(80),
+        Some("compact_segments_older_than"),
+    );
+    app.proj.history.back();
+    go(&mut app, "README.md", None, None);
+    go(&mut app, "src/query.rs", Some(120), Some("normalize"));
+    shoot(&app, "03-forks");
+
+    // The place being read part-way up.
+    app.proj.history.back();
+    app.proj.history.back();
+    app.proj.history.back();
+    shoot(&app, "04-current-above");
+
+    // A fork folded.
+    let fork = app
+        .proj
+        .history
+        .flatten()
+        .into_iter()
+        .find(|v| v.forks)
+        .expect("a fork");
+    let _ = app.update(Message::Reading(ReadingMsg::TrailToggleCollapse {
+        id: fork.id,
+        loc: fork.loc.clone(),
+    }));
+    shoot(&app, "05-folded");
+    let _ = app.update(Message::Reading(ReadingMsg::TrailToggleCollapse {
+        id: fork.id,
+        loc: fork.loc.clone(),
+    }));
+
+    let wide = app.sidebar_width;
+    app.sidebar_width = 180.0;
+    shoot(&app, "06-narrow");
+    app.sidebar_width = wide;
+
+    let _ = app.update(Message::Reading(ReadingMsg::TrailSearch("bench".into())));
+    shoot(&app, "07-found");
+    let _ = app.update(Message::Reading(ReadingMsg::TrailSearch("disk".into())));
+    shoot(&app, "07a-found-by-path");
+    app.sidebar_width = 180.0;
+    shoot(&app, "07b-found-narrow");
+    app.sidebar_width = wide;
+    let _ = app.update(Message::Reading(ReadingMsg::TrailSearch("zzz".into())));
+    shoot(&app, "08-none-found");
+    let _ = app.update(Message::Reading(ReadingMsg::TrailSearch(String::new())));
+
+    // A long one: many stops in one file, as reading down a file makes.
+    for i in 0..40 {
+        go(
+            &mut app,
+            "src/lib.rs",
+            Some(i * 9 + 1),
+            Some(&format!("line_{}", i * 9)),
+        );
+    }
+    shoot(&app, "09-long");
+
+    // Cleared: nothing listed, and the way back where the bin was.
+    let _ = app.update(Message::Reading(ReadingMsg::HistoryClear));
+    shoot(&app, "10-cleared");
+    let _ = app.update(Message::Reading(ReadingMsg::HistoryRestore));
+    shoot(&app, "11-brought-back");
+}
+
+/// The History view's states — the commits and their lanes, one opened, the
+/// branches' switch, a search and what it finds, the path it is narrowed
+/// to, each empty state, a narrow panel — each drawn to a PNG in
+/// `HISTORY_SHOT` (the window at `PROBE_SIZE`, light with `PROBE_LIGHT`).
+/// Not a test of anything: a way to look at them. Without `HISTORY_SHOT`,
+/// it passes.
+#[test]
+#[ignore = "needs HISTORY_SHOT"]
+fn probe_the_history_view() {
+    use clew_protocol::{CommitDetail, CommitFile, LogCommit, LogRef, RefKind};
+    let Some(shots) = std::env::var_os("HISTORY_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: HISTORY_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let size = std::env::var("PROBE_SIZE")
+        .ok()
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some(Size::new(w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or(Size::new(1200.0, 900.0));
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    let mut app = reader_app();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::History;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let sha = |n: usize| format!("{:07x}{}", n * 0x1f3_d5b7 + 0xa1_b2c3, "0".repeat(33));
+    let commit = |n: usize, parents: &[usize], author: &str, days: i64, subject: &str| LogCommit {
+        sha: sha(n),
+        parents: parents.iter().map(|p| sha(*p)).collect(),
+        author: author.into(),
+        time: now - days * 86_400,
+        subject: subject.into(),
+        refs: Vec::new(),
+    };
+    let named = |mut c: LogCommit, refs: &[(RefKind, &str)]| {
+        c.refs = refs
+            .iter()
+            .map(|(kind, name)| LogRef {
+                kind: *kind,
+                name: name.to_string(),
+            })
+            .collect();
+        c
+    };
+    // This branch: a line with two merged branches, as a small project's.
+    let mine = || {
+        vec![
+            named(
+                commit(20, &[19], "Amrit Krishnan", 400, "Update code_checks.yml"),
+                &[(RefKind::Head, "main"), (RefKind::Remote, "origin/main")],
+            ),
+            commit(19, &[18], "Amrit Krishnan", 400, "Update README.md"),
+            named(
+                commit(18, &[17], "Amrit Krishnan", 401, "Update Cargo.toml"),
+                &[(RefKind::Tag, "v0.2.0")],
+            ),
+            commit(
+                17,
+                &[15, 16],
+                "Amrit Krishnan",
+                402,
+                "Merge branch 'main' of github.com:VectorInstitute/nano-vectordb-rs",
+            ),
+            commit(
+                16,
+                &[13, 14],
+                "Amrit Krishnan",
+                430,
+                "Merge pull request #1 from VectorInstitute/dependabot/cargo/ring-0.17.13",
+            ),
+            commit(
+                14,
+                &[13],
+                "dependabot[bot]",
+                431,
+                "Bump ring from 0.17.8 to 0.17.13",
+            ),
+            commit(
+                15,
+                &[13],
+                "Amrit Krishnan",
+                440,
+                "Add implementation details, usage",
+            ),
+            commit(13, &[12], "Amrit Krishnan", 470, "Improve docs"),
+            commit(
+                12,
+                &[9, 11],
+                "Amrit Krishnan",
+                480,
+                "Merge pull request #20 from amrit110/improve_formatting",
+            ),
+            commit(
+                11,
+                &[10],
+                "Amrit Krishnan",
+                481,
+                "Make the output look nice",
+            ),
+            commit(10, &[9], "Amrit Krishnan", 481, "Add colored output format"),
+            commit(
+                9,
+                &[8],
+                "Amrit Krishnan",
+                490,
+                "Extend test for nan cases, improve intro.md",
+            ),
+            commit(8, &[7], "Amrit Krishnan", 500, "Update README.md"),
+            commit(7, &[6], "Amrit Krishnan", 501, "Use github action workflow"),
+            commit(6, &[5], "Amrit Krishnan", 502, "Try new workflow fix"),
+            commit(5, &[], "Amrit Krishnan", 520, "Start the store"),
+        ]
+    };
+    let show = |app: &mut App, commits: Vec<LogCommit>, sparse: bool, more: bool| {
+        let h = &mut app.proj.git_log;
+        h.asked = true;
+        h.loading = false;
+        h.error = None;
+        h.more = more;
+        h.graph = if sparse {
+            crate::app::history::sparse_rows(commits.len(), more)
+        } else {
+            crate::app::history::graph_rows(&commits)
+        };
+        h.commits = commits;
+    };
+    // What is typed in the search, read as the view reads it.
+    let search = |app: &mut App, query: &str| {
+        let files = app.proj.project.as_ref().unwrap().files.clone();
+        app.proj.git_log.filter = crate::app::history::log_filter(query, &files);
+        app.proj.git_log.query = query.to_string();
+    };
+    show(&mut app, mine(), false, false);
+    shoot(&app, "01-list");
+    // Every commit on this branch: nothing for the switch to switch to.
+    app.proj.git_log.elsewhere = Some(false);
+    shoot(&app, "01a-one-branch");
+    app.proj.git_log.elsewhere = Some(true);
+
+    // The uncommitted changes over them, closed and open.
+    app.proj.git_status = [
+        ("src/lib.rs".to_string(), 'M'),
+        ("src/bin/benchmark.rs".to_string(), 'M'),
+        ("docs/logo.png".to_string(), 'U'),
+        ("src/old_store.rs".to_string(), 'D'),
+    ]
+    .into_iter()
+    .collect();
+    shoot(&app, "02-changes");
+    app.proj.git_log.changes_open = true;
+    shoot(&app, "02a-changes-open");
+    app.proj.git_log.changes_open = false;
+
+    // A commit opened to its message and files.
+    let detail = |n: usize, message: &str, parents: &[usize]| CommitDetail {
+        sha: sha(n),
+        parents: parents.iter().map(|p| sha(*p)).collect(),
+        author: "Amrit Krishnan".into(),
+        time: now - 430 * 86_400,
+        message: message.into(),
+        files: vec![
+            CommitFile {
+                rel: "Cargo.lock".into(),
+                old: None,
+                status: 'M',
+                added: Some(14),
+                removed: Some(9),
+            },
+            CommitFile {
+                rel: "src/store/segments.rs".into(),
+                old: None,
+                status: 'A',
+                added: Some(120),
+                removed: Some(0),
+            },
+            CommitFile {
+                rel: "docs/assets/logo.png".into(),
+                old: None,
+                status: 'M',
+                added: None,
+                removed: None,
+            },
+            CommitFile {
+                rel: "src/old_store.rs".into(),
+                old: None,
+                status: 'D',
+                added: Some(0),
+                removed: Some(88),
+            },
+        ],
+        more_files: 0,
+    };
+    app.proj.git_log.open = Some(sha(16));
+    app.proj.git_log.details.insert(
+        sha(16),
+        Ok(Some(detail(
+            16,
+            "Merge pull request #1 from VectorInstitute/dependabot/cargo/ring-0.17.13\n\nBump ring from 0.17.8 to 0.17.13, which\nfixes an overflow in the QUIC header protection.\n\nSigned-off-by: dependabot[bot] <support@github.com>",
+            &[13, 14],
+        ))),
+    );
+    shoot(&app, "03-opened");
+    app.proj.git_log.open = Some(sha(19));
+    app.proj
+        .git_log
+        .details
+        .insert(sha(19), Ok(Some(detail(19, "Update README.md", &[18]))));
+    shoot(&app, "03a-opened-short");
+    app.proj.git_log.open = None;
+    app.proj.git_status.clear();
+
+    // Every branch: a branch ahead of this one, and one that left it.
+    let every = || {
+        let mut all = vec![
+            named(
+                commit(23, &[22], "Mira Chen", 2, "Read segments lazily"),
+                &[
+                    (RefKind::Branch, "lazy-segments"),
+                    (RefKind::Remote, "origin/lazy-segments"),
+                ],
+            ),
+            commit(22, &[20], "Mira Chen", 3, "Split the store into segments"),
+            named(
+                commit(21, &[19], "Jo Park", 30, "Try a flat index"),
+                &[(RefKind::Remote, "origin/flat-index")],
+            ),
+        ];
+        all.extend(mine());
+        all
+    };
+    app.proj.git_log.all = true;
+    show(&mut app, every(), false, false);
+    shoot(&app, "04-all-branches");
+    app.proj.git_log.all = false;
+    show(&mut app, mine(), false, false);
+
+    // A search: what it finds, apart; nothing found; a commit by its id.
+    search(&mut app, "update");
+    let found: Vec<LogCommit> = mine()
+        .into_iter()
+        .filter(|c| c.subject.starts_with("Update"))
+        .collect();
+    show(&mut app, found, true, false);
+    shoot(&app, "05-found");
+    search(&mut app, "dependabot");
+    let found: Vec<LogCommit> = mine()
+        .into_iter()
+        .filter(|c| c.author.starts_with("dependabot"))
+        .collect();
+    show(&mut app, found, true, false);
+    shoot(&app, "05a-found-by-author");
+    search(&mut app, "segments of the moon");
+    show(&mut app, Vec::new(), true, false);
+    shoot(&app, "06-none-found");
+    search(&mut app, &sha(14)[..7]);
+    app.proj.git_log.by_id = Some((
+        sha(14)[..7].to_string(),
+        Ok(Some(detail(14, "Bump ring from 0.17.8 to 0.17.13", &[13]))),
+    ));
+    shoot(&app, "06a-found-by-id");
+    app.proj.git_log.open = Some(sha(14));
+    shoot(&app, "06b-found-by-id-opened");
+    app.proj.git_log.open = None;
+    app.proj.git_log.by_id = None;
+
+    // One file's commits: the file, in the search; its uncommitted change
+    // over them.
+    app.proj.project.as_mut().unwrap().files = Arc::new(
+        ["src/lib.rs", "src/bin/benchmark.rs"]
+            .into_iter()
+            .map(|rel| crate::fs_scan::FileEntry {
+                abs: PathBuf::from("/nonexistent/clew-ui-test").join(rel),
+                rel: rel.to_string(),
+            })
+            .collect(),
+    );
+    search(&mut app, "lib.rs");
+    app.proj.git_status = [
+        ("src/lib.rs".to_string(), 'M'),
+        ("src/bin/benchmark.rs".to_string(), 'M'),
+    ]
+    .into_iter()
+    .collect();
+    show(
+        &mut app,
+        mine().into_iter().skip(6).take(5).collect(),
+        true,
+        false,
+    );
+    shoot(&app, "07-of-a-file");
+    search(
+        &mut app,
+        "./crates/nano-vectordb-core/src/store/segments/compaction.rs",
+    );
+    shoot(&app, "07a-of-a-long-path");
+    show(&mut app, Vec::new(), true, false);
+    shoot(&app, "07b-of-a-path-none");
+    app.proj.git_status.clear();
+    search(&mut app, "");
+
+    // The empty states.
+    app.proj.git_log.loading = true;
+    shoot(&app, "08-reading");
+    app.proj.git_log.loading = false;
+    // As a first page of a repository with no commit says it.
+    app.proj.git_log.elsewhere = Some(false);
+    shoot(&app, "08a-no-commits");
+    app.proj.git_log.elsewhere = None;
+    app.proj.git_log.error =
+        Some("fatal: not a git repository (or any of the parent directories): .git".into());
+    shoot(&app, "08b-not-a-repository");
+    app.proj.git_log.error = Some("git log timed out after 20 seconds".into());
+    shoot(&app, "08c-could-not-read");
+    app.proj.git_log.error = None;
+    app.proj.git_log.elsewhere = Some(true);
+
+    // More to come, a page on its way, and one that did not come.
+    show(&mut app, mine(), false, true);
+    app.proj.git_log.loading = true;
+    shoot(&app, "09-reading-more");
+    app.proj.git_log.loading = false;
+    app.proj.git_log.error = Some("git log timed out after 20 seconds".into());
+    shoot(&app, "09a-more-failed");
+    app.proj.git_log.error = None;
+    show(&mut app, mine(), false, false);
+
+    // Narrow and wide.
+    let was = app.sidebar_width;
+    app.sidebar_width = 180.0;
+    shoot(&app, "10-narrow");
+    app.proj.git_log.all = true;
+    show(&mut app, every(), false, false);
+    shoot(&app, "10a-narrow-all");
+    app.proj.git_log.all = false;
+    show(&mut app, mine(), false, false);
+    app.sidebar_width = 420.0;
+    shoot(&app, "11-wide");
+    app.proj.git_log.open = Some(sha(16));
+    shoot(&app, "11a-wide-opened");
+    app.proj.git_log.open = None;
+    app.sidebar_width = was;
+}
+
+/// Probe: the sidebar's views — the strip with its menu open, and with each
+/// of the menu's views on the strip's last button — to `VIEWS_SHOT`.
+#[test]
+#[ignore = "a probe: writes screenshots to VIEWS_SHOT"]
+fn probe_the_views_strip() {
+    let Some(shots) = std::env::var_os("VIEWS_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: VIEWS_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let size = Size::new(520.0, 420.0);
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let mut app = reader_app();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Files;
+    app.show_views_menu = true;
+    shoot(&app, "00-menu");
+    app.show_views_menu = false;
+    for (i, (_, tab)) in super::sidebar::SIDEBAR_TABS.iter().enumerate() {
+        app.sidebar = *tab;
+        shoot(&app, &format!("{:02}-view", i + 1));
+    }
+}
+
+/// Probe: the Call hierarchy and Imports views in each state, to
+/// `TREES_SHOT` (light with `PROBE_LIGHT`). Not a test of anything: a way to
+/// look at them. Without `TREES_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to TREES_SHOT"]
+fn probe_the_call_and_import_trees() {
+    let Some(shots) = std::env::var_os("TREES_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: TREES_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let size = Size::new(760.0, 560.0);
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let mut app = reader_app();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    app.show_left_sidebar = true;
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let item = |name: &str, file: &str, line: usize| crate::lsp::client::CallItem {
+        name: name.into(),
+        detail: String::new(),
+        kind: 12,
+        path: root.join(file),
+        line,
+        character: 0,
+        raw: serde_json::json!({}),
+        site: None,
+    };
+
+    // -- Call hierarchy ---------------------------------------------------
+    use crate::callgraph::{CallTree, Direction, NoTree};
+    app.sidebar = crate::SidebarTab::Calls;
+    shoot(&app, "c01-none");
+    app.proj.call_why = Some(NoTree::Waiting);
+    shoot(&app, "c02-waiting");
+    app.proj.call_why = Some(NoTree::NoServer);
+    shoot(&app, "c02-no-server");
+    app.proj.call_why = None;
+    // The caret in the function on line 150: its row is lit.
+    {
+        let v = app.proj.panes[0].as_mut().unwrap();
+        v.symbols = vec![clew_protocol::Symbol {
+            name: "line_149".into(),
+            kind: "function".into(),
+            line: 150,
+            end_line: 150,
+        }];
+        v.caret = Some((149, 4));
+    }
+
+    let mut tree = CallTree::new(
+        7,
+        Direction::Outgoing,
+        "rust",
+        vec![item("test_large_dataset", "tests/integration_tests.rs", 82)],
+    );
+    let kids = tree.set_children(
+        0,
+        vec![
+            item("new", "src/lib.rs", 115),
+            item("upsert", "src/lib.rs", 149),
+            item("query", "src/lib.rs", 187),
+        ],
+    );
+    tree.set_children(kids[0], Vec::new());
+    tree.set_children(kids[1], vec![item("normalize", "src/lib.rs", 346)]);
+    let deeper = tree.set_children(
+        kids[2],
+        vec![
+            item("normalize", "src/lib.rs", 346),
+            item("dot_product", "src/lib.rs", 322),
+            item("query", "src/lib.rs", 187),
+        ],
+    );
+    tree.set_loading(deeper[1]);
+    app.proj.call_graph = Some(tree.clone());
+    shoot(&app, "c03-calls");
+
+    let mut callers = CallTree::new(
+        8,
+        Direction::Incoming,
+        "rust",
+        vec![item("normalize", "src/lib.rs", 346)],
+    );
+    // A caller, with the line it makes the call on.
+    let from = |name: &str, file: &str, line: usize, site: usize| crate::lsp::client::CallItem {
+        site: Some((site, 8)),
+        ..item(name, file, line)
+    };
+    let kids = callers.set_children(
+        0,
+        vec![
+            from("upsert", "src/lib.rs", 149, 163),
+            from("query", "src/lib.rs", 187, 201),
+            from(
+                "a_very_long_function_name_that_does_not_fit_the_panel",
+                "src/some/deeply/nested/module_with_a_long_name.rs",
+                1203,
+                1250,
+            ),
+        ],
+    );
+    callers.set_children(
+        kids[0],
+        vec![
+            from("test_large_dataset", "tests/integration_tests.rs", 82, 97),
+            from("main", "src/bin/benchmark.rs", 12, 30),
+        ],
+    );
+    app.proj.call_graph = Some(callers.clone());
+    shoot(&app, "c04-called-by");
+
+    // Traced again after a change: the mark of work at its head.
+    app.proj.call_pending = Some(99);
+    shoot(&app, "c05-traced-again");
+    app.proj.call_pending = None;
+
+    for (direction, name) in [
+        (Direction::Incoming, "c06-no-callers"),
+        (Direction::Outgoing, "c06-no-calls"),
+    ] {
+        let mut none = CallTree::new(
+            9,
+            direction,
+            "rust",
+            vec![item("main", "src/bin/benchmark.rs", 12)],
+        );
+        none.set_children(0, Vec::new());
+        app.proj.call_graph = Some(none);
+        shoot(&app, name);
+    }
+
+    let mut loading = CallTree::new(
+        10,
+        Direction::Incoming,
+        "rust",
+        vec![item("normalize", "src/lib.rs", 346)],
+    );
+    loading.set_loading(0);
+    app.proj.call_graph = Some(loading);
+    shoot(&app, "c07-loading");
+
+    let mut capped = CallTree::new(
+        11,
+        Direction::Incoming,
+        "rust",
+        vec![item("log", "src/lib.rs", 3)],
+    );
+    capped.set_children(
+        0,
+        (0..crate::callgraph::MAX_NODES + 5)
+            .map(|i| item(&format!("caller_{i}"), "src/lib.rs", i))
+            .collect(),
+    );
+    app.proj.call_graph = Some(capped);
+    shoot(&app, "c08-capped");
+    app.proj.call_graph = Some(tree);
+
+    // -- Imports ----------------------------------------------------------
+    app.sidebar = crate::SidebarTab::Imports;
+    app.proj.import_tree = None;
+    shoot(&app, "i01-none");
+    let files: Vec<PathBuf> = ["src/lib.rs", "src/store.rs", "src/index.rs", "src/query.rs"]
+        .iter()
+        .map(|f| root.join(f))
+        .collect();
+    let import = |module: &str, line: usize| crate::imports::RawImport {
+        module: module.into(),
+        line,
+        is_mod_decl: false,
+    };
+    let mut raw = std::collections::HashMap::new();
+    raw.insert(
+        root.join("src/lib.rs"),
+        vec![
+            import("anyhow::Result", 1),
+            import("candle_core::Tensor", 2),
+            import("crate::store::Store", 3),
+            import("hf_hub::api::sync::Api", 4),
+            import("crate::index::Index", 5),
+            import("std::collections::HashMap", 6),
+            import("tokenizers::Tokenizer", 7),
+            // A module declared, its file not there: not found.
+            crate::imports::RawImport {
+                module: "nowhere".into(),
+                line: 8,
+                is_mod_decl: true,
+            },
+        ],
+    );
+    raw.insert(
+        root.join("src/store.rs"),
+        vec![
+            import("crate::index::Index", 1),
+            import("std::fs", 2),
+            import("serde::Serialize", 3),
+        ],
+    );
+    raw.insert(
+        root.join("src/index.rs"),
+        vec![
+            import("crate::store::Store", 1),
+            import("rayon::prelude", 2),
+        ],
+    );
+    raw.insert(
+        root.join("src/query.rs"),
+        vec![import("crate::Thing", 1), import("crate::store::Store", 2)],
+    );
+    let resolver = crate::imports::Resolver::with_meta(&root, &files, None, None);
+    app.proj.import_graph = Arc::new(crate::imports::ImportGraph::build(
+        raw,
+        &resolver,
+        crate::highlight::detect,
+    ));
+    app.import_dir = crate::imports::Dir::Imports;
+    app.refresh_import_tree();
+    shoot(&app, "i02-imports");
+    let _ = app.update(Message::Graph(GraphMsg::ImportExpandAll));
+    shoot(&app, "i03-imports-expanded");
+    let _ = app.update(Message::Graph(GraphMsg::ImportDirection));
+    shoot(&app, "i04-importers");
+    app.proj.import_cycles = vec![vec![root.join("src/store.rs"), root.join("src/index.rs")]];
+    let _ = app.update(Message::Graph(GraphMsg::ImportDirection));
+    shoot(&app, "i05-imports-in-a-cycle");
+    app.proj.import_cycles.clear();
+    // The tree of another file, a row of it the file being read: lit.
+    app.proj.import_tree = Some(crate::imports::ImportTree::new(
+        &app.proj.import_graph,
+        &root,
+        root.join("src/index.rs"),
+        crate::imports::Dir::Importers,
+    ));
+    shoot(&app, "i05-row-of-the-file-read");
+    // A file nothing imports, read the Importers way.
+    app.proj.import_tree = None;
+    app.proj.import_graph = Arc::new(crate::imports::ImportGraph::default());
+    app.import_dir = crate::imports::Dir::Importers;
+    app.refresh_import_tree();
+    shoot(&app, "i06-no-importers");
+    app.import_dir = crate::imports::Dir::Imports;
+    app.refresh_import_tree();
+    shoot(&app, "i07-no-imports");
+}
+
+/// What a view waits for is said only once the wait has lasted: read on
+/// demand, most of it is there in a moment, and its icon and its "Building
+/// Docs…" were drawn for that moment in the middle of every view opened for
+/// the first time. Its words are there to be found from the start; what a
+/// view has found, or lacks, is said at once.
+#[test]
+fn a_view_says_its_wait_only_once_it_has_lasted() {
+    use super::late::waits_in;
+    crate::fonts::load();
+    // The view's wait is held back, and names itself.
+    let waits = |elem: Element<'_, Message>, words: &str| {
+        assert!(waits_in(&elem) > 0, "{words:?} is drawn at once");
+        assert!(shows(&mut sim_elem(elem), words), "{words:?} is not said");
+    };
+    // What is no wait is not.
+    let says = |elem: Element<'_, Message>, words: &str| {
+        assert_eq!(waits_in(&elem), 0, "{words:?} is held back");
+        assert!(shows(&mut sim_elem(elem), words), "{words:?} is not said");
+    };
+
+    // The API docs, the Glossary and the Type Graph, read from one index.
+    let mut app = reader_app();
+    says(super::docs_tab(&app), "No Documentation");
+    says(super::glossary_home(&app), "No Terms");
+    app.proj.link.pending_docs = Some(7);
+    waits(super::docs_tab(&app), "Building Docs…");
+    waits(super::glossary_home(&app), "Building the Glossary…");
+    app.proj.overlay = Some(crate::Overlay::ProjectTypes);
+    waits(super::project_types_body(&app), "Building the API Index…");
+    waits(super::graph_map_view(&app), "Building the API Index…");
+    app.proj.link.pending_docs = None;
+    app.proj.docs.generation = 1;
+    says(super::docs_tab(&app), "Nothing Documented");
+    says(super::project_types_body(&app), "No Types Found");
+    app.proj.overlay = None;
+
+    // The statistics, counted as the page opens.
+    app.proj.stats.showing = true;
+    app.proj.stats.building = true;
+    waits(super::stats_home(&app), "Computing Code Statistics…");
+    app.proj.stats.building = false;
+    says(super::stats_home(&app), "No Code Here");
+    app.proj.stats.showing = false;
+
+    // The history, read as its view opens.
+    waits(super::history::history_tab(&app), "Reading the History…");
+    app.proj.git_log.asked = true;
+    says(super::history::history_tab(&app), "No Commits");
+
+    // A call hierarchy asked of its language server: its mark alone.
+    app.proj.call_graph = None;
+    app.proj.call_pending = Some(3);
+    assert_eq!(waits_in(&super::calls_tab(&app)), 1);
+    app.proj.call_pending = None;
+    says(super::calls_tab(&app), "No Call Hierarchy");
+
+    // A graph being laid out, every time one opens.
+    app.proj.overlay = Some(crate::Overlay::ProjectImports);
+    app.proj.indexing = true;
+    waits(super::project_imports_body(&app), "Indexing the Project…");
+    app.proj.indexing = false;
+    says(super::project_imports_body(&app), "No Imports Found");
+    app.proj.overlay = None;
+
+    // The weak spots, looked for as their page opens.
+    app.proj.weak.showing = true;
+    app.proj.weak.building = true;
+    waits(super::weakspots::weak_home(&app), "Looking for Weak Spots…");
+    app.proj.weak.showing = false;
+    app.proj.weak.building = false;
+
+    // An index not asked for yet, its server up and not yet heard from:
+    // it is asked the moment it is, and "No Documentation" was said of a
+    // project in that moment.
+    let mut app = reader_app();
+    let (tx, _far) = tokio::sync::mpsc::channel(8);
+    app.server = crate::app::server::ServerLink::connected(tx);
+    assert!(app.server.is_up() && !app.server.ready);
+    waits(super::docs_tab(&app), "Building Docs…");
+    waits(super::glossary_home(&app), "Building the Glossary…");
+    app.server.ready = true;
+    says(super::docs_tab(&app), "No Documentation");
+
+    // A project being read, in the window's middle and its file list.
+    let mut app = blank_app();
+    app.scanning = true;
+    waits(super::pane_area(&app), "Scanning Project…");
+    waits(super::files_tab(&app), "Scanning…");
+}
+
+/// The API docs view while its index is built, as it is first drawn and as
+/// it stands once the wait has lasted, to PNGs in `WAITS_SHOT`. Not a test
+/// of anything: a way to look at them. Without `WAITS_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to WAITS_SHOT"]
+fn probe_the_waits() {
+    let Some(shots) = std::env::var_os("WAITS_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: WAITS_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let size = Size::new(900.0, 520.0);
+    let shoot = |app: &App, name: &str, lasted: bool| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        if lasted {
+            // A first frame long enough ago for the wait to be said in
+            // the one the snapshot draws.
+            let before = std::time::Instant::now() - 2 * super::late::UNSAID;
+            let _ = sim.simulate([super::late::frame(before)]);
+        }
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let mut app = reader_app();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Docs;
+    app.proj.link.pending_docs = Some(7);
+    shoot(&app, "w01-docs-first-frame", false);
+    shoot(&app, "w02-docs-wait-lasted", true);
+    // The Calls view's mark, and a page's.
+    app.proj.link.pending_docs = None;
+    app.sidebar = crate::SidebarTab::Files;
+    app.proj.stats.showing = true;
+    app.proj.stats.building = true;
+    shoot(&app, "w03-stats-first-frame", false);
+    shoot(&app, "w04-stats-wait-lasted", true);
+}
+
+/// What Run's menu lists with the caret in a test of a file of tests: the
+/// test, its file, the package's programs.
+#[cfg(test)]
+fn run_rows_in_a_test() -> (
+    Vec<crate::app::runchoice::Choice>,
+    crate::app::runchoice::RunTarget,
+) {
+    use crate::app::runchoice::{Choice, RunTarget};
+    let test = RunTarget::Test {
+        rel: "tests/integration_tests.rs".into(),
+        within: Vec::new(),
+        name: "test_large_dataset".into(),
+        line: 17,
+    };
+    let file = RunTarget::File {
+        rel: "tests/integration_tests.rs".into(),
+    };
+    let program = |name: &str, example| RunTarget::Cargo {
+        manifest: "Cargo.toml".into(),
+        package: "nano".into(),
+        example,
+        name: name.into(),
+    };
+    let choice = |target: RunTarget, label: &str, group| Choice {
+        target,
+        config: None,
+        label: label.into(),
+        detail: String::new(),
+        group,
+        debugs: true,
+    };
+    let rows = vec![
+        choice(test.clone(), "test_large_dataset", 0),
+        choice(file, "integration_tests.rs", 0),
+        choice(program("benchmark", false), "benchmark", 1),
+        choice(program("basic_usage", true), "basic_usage example", 1),
+    ];
+    (rows, test)
+}
+
+/// The test the caret is in leads Run's menu, and Debug's: over its
+/// file's row, with the keys that run a test at its end — the menu's own
+/// keys stay with the row Run runs with nothing chosen, the next. Pressed,
+/// it runs that test; its settings control opens what the test is given,
+/// as every row's does.
+#[test]
+fn the_run_menu_leads_with_the_carets_test() {
+    use crate::app::runchoice::RunChooser;
+    use crate::keymap::Action;
+    let mut app = reader_app();
+    let (rows, test) = run_rows_in_a_test();
+    for debug in [false, true] {
+        app.proj.run_chooser = Some(RunChooser {
+            debug,
+            rows: rows.clone(),
+        });
+        let (test_keys, own_keys) = match debug {
+            true => (Action::DebugTest, Action::StartDebug),
+            false => (Action::RunTest, Action::Run),
+        };
+        let (test_keys, own_keys) = (app.keymap.shown(test_keys), app.keymap.shown(own_keys));
+        let mut sim = sim_of(&app);
+        let at = |sim: &mut Sim<'_>, words: &str| {
+            let words = words.to_string();
+            text_at(sim, move |t| t == words, 0)
+        };
+        let name = at(&mut sim, "test_large_dataset").expect("the test's row");
+        let file = at(&mut sim, "integration_tests.rs").expect("its file's row");
+        assert!(name.y < file.y, "the test first");
+        assert!(
+            (name.x - file.x).abs() < 0.5,
+            "on the rows' one edge: {name:?} {file:?}"
+        );
+        let keys = at(&mut sim, &test_keys).expect("the keys that run a test");
+        assert!(
+            (keys.center().y - name.center().y).abs() < 2.0,
+            "on the test's row: {keys:?} {name:?}"
+        );
+        let own = at(&mut sim, &own_keys).expect("the menu's own keys");
+        assert!(
+            (own.center().y - file.center().y).abs() < 2.0,
+            "on the row Run runs with nothing chosen: {own:?} {file:?}"
+        );
+        assert!(
+            (keys.x + keys.width - own.x - own.width).abs() < 0.5,
+            "the two rows' keys end together: {keys:?} {own:?}"
+        );
+        drop(sim);
+        let sent = click(sim_of(&app), "test_large_dataset");
+        assert!(
+            sent.iter().any(|m| matches!(m,
+                Message::Debug(DebugMsg::RunChoice { target, config: None, no_debug })
+                    if *target == test && *no_debug != debug)),
+            "{sent:?}"
+        );
+        // Its own gear, on its row: what the test is given.
+        let gear = {
+            let mut sim = sim_of(&app);
+            let name = at(&mut sim, "test_large_dataset").expect("the test's row");
+            let keys = at(&mut sim, &test_keys).expect("its keys");
+            Point::new(keys.x + keys.width + 10.0 + 12.0, name.center().y)
+        };
+        let mut sim = sim_of(&app);
+        sim.point_at(gear);
+        sim.simulate(iced_test::simulator::click());
+        let sent: Vec<Message> = sim.into_messages().collect();
+        assert!(
+            sent.iter().any(|m| matches!(m,
+                Message::Debug(DebugMsg::Configure { target, config: None }) if *target == test)),
+            "{sent:?}"
+        );
+        // A gear for each row, the test's too.
+        let offered = crate::ui::heard::gather_of(|| super::view(&app));
+        let gears = offered
+            .iter()
+            .filter(|t| t.title == "Edit Configuration")
+            .count();
+        assert_eq!(gears, 4, "each row's settings, the test's too");
+    }
+}
+
+/// Run's menu with the caret in a test, and Debug's, to PNGs in
+/// `RUNMENU_SHOT`. Not a test of anything: a way to look at them. Without
+/// `RUNMENU_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to RUNMENU_SHOT"]
+fn probe_the_run_menu() {
+    use crate::app::runchoice::RunChooser;
+    let Some(shots) = std::env::var_os("RUNMENU_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: RUNMENU_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let size = Size::new(900.0, 520.0);
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let mut app = reader_app();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    let (rows, _) = run_rows_in_a_test();
+    app.proj.run_chooser = Some(RunChooser {
+        debug: false,
+        rows: rows.clone(),
+    });
+    shoot(&app, "r01-run-in-a-test");
+    app.proj.run_chooser = Some(RunChooser {
+        debug: true,
+        rows: rows.clone(),
+    });
+    shoot(&app, "r02-debug-in-a-test");
+    // In no test: as it was.
+    app.proj.run_chooser = Some(RunChooser {
+        debug: false,
+        rows: rows[1..].to_vec(),
+    });
+    shoot(&app, "r03-run-in-no-test");
+    // The test given something: said after its name.
+    let mut given = rows.clone();
+    given[0].detail = "--nocapture".into();
+    app.proj.run_chooser = Some(RunChooser {
+        debug: false,
+        rows: given,
+    });
+    shoot(&app, "r04-run-a-test-given");
+    // Its settings: no folder.
+    app.proj.run_chooser = None;
+    app.proj.run_edit = Some(run_edit_of_a_test());
+    shoot(&app, "r05-a-tests-settings");
+}
+
+/// The settings sheet of the test [`run_rows_in_a_test`] leads with, with
+/// something typed in it.
+#[cfg(test)]
+fn run_edit_of_a_test() -> crate::app::runchoice::RunEdit {
+    use crate::app::runchoice::{EditOf, Given, RunEdit};
+    let (_, test) = run_rows_in_a_test();
+    RunEdit {
+        target: test,
+        of: EditOf::Own,
+        label: "test_large_dataset".into(),
+        name: String::new(),
+        given: Given {
+            args: "--nocapture".into(),
+            cwd: String::new(),
+            env: "RUST_LOG=debug".into(),
+        },
+    }
+}
+
+/// A test's settings sheet: named for the test, its arguments and its
+/// variables — and no folder, which is its tool's to choose — nor a name
+/// or Remove, which a configuration's alone has.
+#[test]
+fn a_tests_settings_sheet_has_no_folder() {
+    let mut app = reader_app();
+    app.proj.run_edit = Some(run_edit_of_a_test());
+    let has =
+        |app: &App, said: &'static str| text_at(&mut sim_of(app), move |t| t == said, 0).is_some();
+    assert!(has(&app, "Configuration for test_large_dataset"));
+    for field in ["Arguments", "Environment", "Cancel", "Save"] {
+        assert!(has(&app, field), "{field}");
+    }
+    for absent in ["Working Folder", "Name", "Remove"] {
+        assert!(!has(&app, absent), "{absent}");
+    }
+    let sent = click(sim_of(&app), "Save");
+    assert!(
+        matches!(sent.as_slice(), [Message::Debug(DebugMsg::ConfigSave)]),
+        "{sent:?}"
+    );
+}
+
+/// `reader_app` reading a past revision of its file: three commits, the
+/// middle one on screen, in `scope`.
+fn travelling_app(scope: crate::TimeScope) -> App {
+    let mut app = reader_app();
+    let v = app.proj.panes[0].as_ref().unwrap();
+    let (abs, rel) = (v.abs.clone(), v.rel.clone());
+    let code = "/// Where every path starts.\npub fn origin() -> Point {\n    Point { x: 0.5, y: 0.5 }\n}\n\n"
+        .to_string()
+        + &(0..40)
+            .map(|i| format!("pub fn line_{i}() -> usize {{\n    {i}\n}}\n\n"))
+            .collect::<String>();
+    let mut historical = Viewer::new(
+        abs.clone(),
+        rel.clone(),
+        Some("rust"),
+        Arc::new(code.clone()),
+        crate::highlight::highlight_lines(&code, Some("rust")),
+    );
+    historical.highlighted = true;
+    historical.git = Some(Arc::new(crate::git::GitInfo {
+        blame: Vec::new(),
+        status: (0..historical.lines.len())
+            .map(|i| (1..4).contains(&i).then_some(crate::git::ChangeKind::Added))
+            .collect(),
+        deleted_at: std::collections::HashSet::new(),
+    }));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let commit = |sha: &str, days: i64, subject: &str| clew_protocol::HistCommit {
+        sha: sha.repeat(20),
+        author: "Mira Chen".into(),
+        time: now - days * 86_400,
+        subject: subject.into(),
+        path: rel.clone(),
+    };
+    app.proj.time_travel = Some(crate::TimeTravel {
+        abs,
+        rel: rel.clone(),
+        lang: Some("rust"),
+        scope,
+        commits: vec![
+            commit("c3", 1, "Split the parser's error type in two"),
+            commit("b2", 9, "Start every path inside the unit square"),
+            commit("a1", 40, "First cut"),
+        ],
+        idx: 1,
+        viewer: Some(historical),
+        scroll_y: 0.0,
+        scroll_x: 0.0,
+        caret: None,
+        focus_line: None,
+        reveal_change: false,
+        loading: false,
+        generation: app.proj.time_gen,
+        session: 0,
+        scoped: 0,
+        why: std::collections::HashMap::new(),
+        why_loading: false,
+        why_pending: std::collections::HashSet::new(),
+        story: None,
+        story_loading: false,
+        reading: Default::default(),
+        shown: Some(1),
+    });
+    app
+}
+
+/// What the control named `said` anywhere in the window would send.
+fn sent_by_the_one_named(app: &App, said: &str) -> Vec<Message> {
+    crate::ui::heard::gather_of(|| super::view(app))
+        .into_iter()
+        .filter(|t| t.title == said)
+        .map(|t| t.message)
+        .collect()
+}
+
+/// The block the travelling reader follows.
+fn travelled_block() -> crate::TimeScope {
+    crate::TimeScope::Symbol {
+        name: "origin".into(),
+        kind: "function".into(),
+        start: 2,
+        end: 4,
+        ordinal: 0,
+    }
+}
+
+/// What & Why and Story are two words of the scrubber, and what they ask
+/// for is read between the code and the scrubber: the commit's band stays
+/// as tall, the words where they were. ("What & why?" stood under the
+/// commit's subject, its answer pushing the code down by its own height;
+/// "Story" became "Hide Story", and was missing in the whole file's scope.)
+#[test]
+fn the_scrubber_asks_for_what_is_read_under_the_code() {
+    const SUBJECT: &str = "Start every path inside the unit square";
+    const ANSWER: &str = "It moved the origin into the unit square.";
+    let mut app = travelling_app(travelled_block());
+    let sha = app.proj.time_travel.as_ref().unwrap().commits[1]
+        .sha
+        .clone();
+    let place = |app: &App, words: &'static str| {
+        let mut sim = sim_of(app);
+        text_at(&mut sim, move |t| t == words, 0)
+    };
+    let places = |app: &App| {
+        (
+            place(app, "What & Why").expect("What & Why"),
+            place(app, "Story").expect("Story"),
+            place(app, SUBJECT).expect("the commit's subject"),
+        )
+    };
+    let travel = |sent: &[Message]| -> Vec<crate::TimeTravelMsg> {
+        sent.iter()
+            .filter_map(|m| match m {
+                Message::TimeTravel(m) => Some(m.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // At rest: the two words, each asking for its own; nothing read.
+    let rest = places(&app);
+    {
+        let mut sim = sim_of(&app);
+        assert!(!shows(&mut sim, "What & why?") && !shows(&mut sim, "Hide Story"));
+    }
+    assert!(matches!(
+        travel(&click(sim_of(&app), "What & Why"))[..],
+        [crate::TimeTravelMsg::Why]
+    ));
+    assert!(matches!(
+        travel(&click(sim_of(&app), "Story"))[..],
+        [crate::TimeTravelMsg::Story]
+    ));
+
+    // An answer read: under the code, over the words that asked for it.
+    {
+        let tt = app.proj.time_travel.as_mut().unwrap();
+        tt.why.insert(sha.clone(), Ok(format!("`{ANSWER}`")));
+        tt.reading = crate::TimeReading::Why;
+    }
+    assert_eq!(places(&app), rest, "what was asked from moved");
+    let answer = place(&app, ANSWER).expect("the answer, its code marks gone");
+    assert!(
+        answer.y > rest.2.y + rest.2.height && answer.y + answer.height <= rest.0.y,
+        "{answer:?} is not between the band and the scrubber"
+    );
+    // Pressed again, the word puts it away (the app does; here, the same
+    // message).
+    assert!(matches!(
+        travel(&click(sim_of(&app), "What & Why"))[..],
+        [crate::TimeTravelMsg::Why]
+    ));
+
+    // Another commit, with none written: nothing read there.
+    app.proj.time_travel.as_mut().unwrap().idx = 0;
+    assert!(place(&app, ANSWER).is_none());
+    app.proj.time_travel.as_mut().unwrap().idx = 1;
+
+    // Being written: its word stays, with nothing to press.
+    {
+        let tt = app.proj.time_travel.as_mut().unwrap();
+        tt.why.clear();
+        tt.why_loading = true;
+        tt.story_loading = true;
+    }
+    assert_eq!(places(&app), rest);
+    assert!(travel(&click(sim_of(&app), "What & Why")).is_empty());
+    assert!(travel(&click(sim_of(&app), "Story")).is_empty());
+
+    // A failure: said where the answer would be, with a way to ask again.
+    {
+        let tt = app.proj.time_travel.as_mut().unwrap();
+        tt.why_loading = false;
+        tt.story_loading = false;
+        tt.why.insert(sha.clone(), Err("rate limited".into()));
+    }
+    assert_eq!(places(&app), rest);
+    assert!(matches!(
+        travel(&click(sim_of(&app), "Try Again"))[..],
+        [crate::TimeTravelMsg::Why]
+    ));
+
+    // The story, read in the same place.
+    let (story, _) = app.prepare_segments("It began as three lines.");
+    {
+        let tt = app.proj.time_travel.as_mut().unwrap();
+        tt.story = Some(story);
+        tt.reading = crate::TimeReading::Story;
+    }
+    assert_eq!(places(&app), rest);
+    assert!(matches!(
+        sent_by_the_one_named(&app, "Hide Story")[..],
+        [Message::TimeTravel(crate::TimeTravelMsg::HideReading)]
+    ));
+    assert!(sent_by_the_one_named(&app, "Hide What & Why").is_empty());
+
+    // The whole file has no story: its word stays, faded, with nothing to
+    // press — and nothing before it moves.
+    {
+        let tt = app.proj.time_travel.as_mut().unwrap();
+        tt.scope = crate::TimeScope::File;
+        tt.story = None;
+        tt.reading = crate::TimeReading::None;
+    }
+    assert_eq!(places(&app).1, rest.1);
+    assert!(travel(&click(sim_of(&app), "Story")).is_empty());
+}
+
+/// In a pane too narrow for the whole scrubber — half a split, the Ask
+/// card over its corner — the scope goes by its name alone, and the slider
+/// keeps its room.
+#[test]
+fn the_scrubber_names_its_scope_alone_in_a_narrow_pane() {
+    let app = travelling_app(crate::TimeScope::File);
+    let tt = app.proj.time_travel.as_ref().unwrap();
+    let mut wide = sim_elem(super::panes::time_travel_bar(tt, 0.0, 900.0));
+    assert!(shows(&mut wide, "Scope: whole file"));
+    drop(wide);
+    let mut narrow = sim_elem(super::panes::time_travel_bar(tt, 0.0, 440.0));
+    assert!(shows(&mut narrow, "whole file") && !shows(&mut narrow, "Scope:"));
+    assert!(shows(&mut narrow, "What & Why") && shows(&mut narrow, "Story"));
+}
+
+/// Renders of the file's tools, the diff and every state of Time Travel,
+/// for the eye: `TRAVEL_SHOT=<folder>`, `PROBE_LIGHT=1` for the light
+/// theme.
+#[test]
+fn probe_time_travel_and_the_file_tools() {
+    let Some(shots) = std::env::var_os("TRAVEL_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: TRAVEL_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let shoot = |app: &mut App, name: &str, size: Size| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        app.window_width = size.width;
+        app.window_height = size.height;
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let size = Size::new(1000.0, 560.0);
+    fn tt(app: &mut App) -> &mut crate::TimeTravel {
+        app.proj.time_travel.as_mut().unwrap()
+    }
+
+    // Time Travel.
+    let mut app = travelling_app(travelled_block());
+    let sha = tt(&mut app).commits[1].sha.clone();
+    shoot(&mut app, "t01-rest", size);
+    tt(&mut app).why_loading = true;
+    shoot(&mut app, "t02-why-writing", size);
+    tt(&mut app).why_loading = false;
+    tt(&mut app).reading = crate::TimeReading::Why;
+    tt(&mut app).why.insert(
+        sha.clone(),
+        Ok("Moves the origin from the corner into the unit square, so every path starts inside the area the renderer clips to. Before, a path that began at (0, 0) drew its first segment along the clip edge and lost half its stroke.".into()),
+    );
+    shoot(&mut app, "t03-why-read", size);
+    tt(&mut app).why.insert(
+        sha.clone(),
+        Ok("Moves the origin from the corner into the unit square, so every path starts inside the area the renderer clips to. ".repeat(14)),
+    );
+    shoot(&mut app, "t04-why-long", size);
+    tt(&mut app)
+        .why
+        .insert(sha.clone(), Err("rate limited".into()));
+    shoot(&mut app, "t05-why-failed", size);
+    tt(&mut app).why.insert(
+        sha.clone(),
+        Err("error sending request for url (http://127.0.0.1:9/v1/chat/completions): client error (Connect): tcp connect error: Connection refused (os error 61)".into()),
+    );
+    shoot(&mut app, "t06-why-unreached", size);
+    tt(&mut app).why.clear();
+    tt(&mut app).reading = crate::TimeReading::None;
+    tt(&mut app).story_loading = true;
+    shoot(&mut app, "t07-story-writing", size);
+    let (story, _) = app.prepare_segments(
+        "**origin()** began as a constant: the corner of the canvas, `(0, 0)`.\n\n- *First cut* returned the corner, and every path started on the clip edge.\n- *Start every path inside the unit square* moved it to the middle, after strokes along the edge lost half their width.\n- *Split the parser's error type in two* only touched its doc comment.\n\nIt has been three lines since, and nothing else calls `Point` directly.",
+    );
+    tt(&mut app).story_loading = false;
+    tt(&mut app).story = Some(story);
+    tt(&mut app).reading = crate::TimeReading::Story;
+    shoot(&mut app, "t08-story-read", size);
+    tt(&mut app).reading = crate::TimeReading::None;
+    shoot(&mut app, "t09-story-kept", size);
+    let mut app = travelling_app(crate::TimeScope::File);
+    shoot(&mut app, "t10-whole-file", size);
+    shoot(&mut app, "t11-narrow", Size::new(620.0, 420.0));
+    tt(&mut app).reading = crate::TimeReading::Why;
+    tt(&mut app).why.insert(
+        sha.clone(),
+        Ok("Moves the origin from the corner into the unit square, so every path starts inside the area the renderer clips to.".into()),
+    );
+    shoot(&mut app, "t12-narrow-read", Size::new(620.0, 420.0));
+
+    // The file's tools: at rest, one busy, one lit.
+    let mut app = reader_app();
+    shoot(&mut app, "h01-tools", size);
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let node = explain_file(&root, "src/lib.rs");
+    app.proj.explain.running = true;
+    app.proj.explain.pass_target = Some(node);
+    shoot(&mut app, "h02-explaining", size);
+    app.proj.explain.running = false;
+    app.proj.explain.pass_target = None;
+    let _ = app.update(Message::Editor(crate::EditorMsg::SkimFile));
+    shoot(&mut app, "h03-skimmed", size);
+
+    // The diff: changes, and none.
+    use crate::git::{DiffKind, DiffLine};
+    let mut app = reader_app();
+    let abs = app.proj.panes[0].as_ref().unwrap().abs.clone();
+    let line = |kind, text: &str| DiffLine {
+        kind,
+        text: text.into(),
+    };
+    app.proj.diff = Some(crate::DiffState::new(
+        abs.clone(),
+        "src/lib.rs".into(),
+        vec![
+            line(DiffKind::Hunk, "@@ -4,3 +4,4 @@ fn main() {"),
+            line(DiffKind::Context, "     let config = load();"),
+            line(DiffKind::Remove, "-    run(config);"),
+            line(DiffKind::Add, "+    let report = run(config);"),
+            line(DiffKind::Add, "+    print(report);"),
+            line(DiffKind::Context, " }"),
+        ],
+    ));
+    shoot(&mut app, "d01-diff", size);
+    app.proj.diff = Some(crate::DiffState::new(abs, "src/lib.rs".into(), Vec::new()));
+    shoot(&mut app, "d02-no-changes", size);
+
+    // A split: each pane's file as a tab, its × inside it.
+    let mut app = reader_app();
+    let _ = app.update(Message::Editor(crate::EditorMsg::ToggleSplit));
+    shoot(&mut app, "s01-split", size);
+    // Two files, the keys in the second pane; then a path too long for
+    // half of a narrow window.
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let source = "pub fn other() {}\n".to_string();
+    let viewer = |rel: &str| {
+        Viewer::new(
+            root.join(rel),
+            rel.into(),
+            Some(if rel.ends_with(".py") {
+                "python"
+            } else {
+                "rust"
+            }),
+            Arc::new(source.clone()),
+            crate::highlight::plain_lines(&source),
+        )
+    };
+    app.proj.panes[1] = Some(viewer("tests/integration/unit_tests.py"));
+    app.proj.active = 1;
+    shoot(&mut app, "s02-split-two-files", size);
+    app.proj.panes[1] = Some(viewer(
+        "crates/clew-core/src/a_name_far_too_long_for_half_of_a_narrow_window.rs",
+    ));
+    app.proj.panes[0] = Some(viewer("crates/clew-protocol/tests/wire_snapshot.rs"));
+    shoot(&mut app, "s03-split-narrow", iced::Size::new(640.0, 420.0));
+    app.proj.panes[1] = None;
+    shoot(&mut app, "s04-split-empty", size);
+}
+
+/// A split's panes each carry their × at the end of the strip that names
+/// their file; one pane alone has no strip, and nothing to close.
+#[test]
+fn each_pane_of_a_split_has_its_close() {
+    let mut app = reader_app();
+    assert!(sent_by_the_one_named(&app, "Close Pane").is_empty());
+    let _ = app.update(Message::Editor(crate::EditorMsg::ToggleSplit));
+    let closes = |pane: usize| {
+        sent_by_the_one_named(&app, "Close Pane")
+            .iter()
+            .filter(|m| matches!(m, Message::Editor(crate::EditorMsg::ClosePane(p)) if *p == pane))
+            .count()
+    };
+    assert_eq!((closes(0), closes(1)), (1, 1));
+    assert_eq!(sent_by_the_one_named(&app, "Close Pane").len(), 2);
+    // The tab gives its pane the keys where it is pressed: at its name —
+    // the file's header and its path over the code say the name too.
+    let rel = app.proj.panes[0].as_ref().unwrap().rel.clone();
+    let name = rel.rsplit('/').next().unwrap().to_string();
+    let mut sent = Vec::new();
+    let mut nth = 0;
+    while text_at(&mut sim_of(&app), |t| t == name, nth).is_some() {
+        sent.extend(click_nth(sim_of(&app), &name, nth));
+        nth += 1;
+    }
+    assert!(
+        sent.iter()
+            .any(|m| matches!(m, Message::Editor(crate::EditorMsg::PaneFocused(0)))),
+        "{sent:?}"
+    );
+}
+
+/// The View menu holds the six aids drawn in the code and beside it, each a
+/// row: no "Outline Summaries" (a switch left from summaries once drawn in
+/// the code — the Progress list says what it knows under each name), and no
+/// row for the margin.
+#[test]
+fn the_view_menu_holds_six_aids() {
+    let mut app = reader_app();
+    app.show_view_menu = true;
+    let mut sim = sim_of(&app);
+    for row in [
+        "Explanation in Blocks",
+        "Inlay Hints",
+        "Inline Blame",
+        "Indent Guides",
+        "Info When the Pointer Rests",
+        "Minimap",
+    ] {
+        assert!(shows(&mut sim, row), "{row}");
+    }
+    assert!(!shows(&mut sim, "Outline Summaries"));
+    assert!(!shows(&mut sim, "Margin"));
+    assert_eq!(super::toolbar::VIEW_MENU_ROWS.len(), 6);
+    assert!(
+        !app.palette_commands()
+            .iter()
+            .any(|c| c.title.contains("Outline Summaries")),
+        "nor in the palette"
+    );
+}
+
+/// A function of the open file, on line 3 to 5, with the caret in it — and
+/// its node.
+#[cfg(test)]
+fn a_function_under_the_caret(app: &mut App) -> crate::explain::Node {
+    let v = app.proj.panes[0].as_mut().unwrap();
+    v.symbols = vec![crate::outline::Symbol {
+        name: "origin".into(),
+        kind: "function".into(),
+        line: 3,
+        end_line: 5,
+    }];
+    v.caret = Some((3, 0));
+    crate::explain::Node::Function {
+        file: v.abs.clone(),
+        name: "origin".into(),
+        ordinal: 0,
+    }
+}
+
+/// "Explanation in Blocks" is asked for of the function the caret is in,
+/// with the margin away: the margin comes, on its notes, with that
+/// function's blocks — where the row was faded (the note follows the caret
+/// only while the margin shows), or wrote blocks no one saw. It is said by
+/// one name in the menu and the palette, and marked as an AI call while a
+/// press would be one.
+#[test]
+fn blocks_are_asked_for_from_the_caret_with_the_margin_away() {
+    let mut app = reader_app();
+    let node = a_function_under_the_caret(&mut app);
+    app.show_right_panel = false;
+    app.proj.explain.view = None;
+    assert_eq!(app.blocks_node(), Some(node.clone()));
+    assert!(app.blocks_able());
+    assert!(app.blocks_cost(), "none written: a press is an AI call");
+    assert!(
+        app.palette_commands()
+            .iter()
+            .any(|c| c.title == "View: Show Explanation in Blocks"),
+        "the palette, by the row's name"
+    );
+    // Written once, with its summary: shown for nothing.
+    app.proj.explain.cache.insert(
+        node.clone(),
+        crate::explain::Cached {
+            calls: Vec::new(),
+            summary: "Makes the point at zero.".into(),
+            prompt_hash: crate::incremental::content_hash(b"t"),
+            detail: Some("**Block 1.** Builds the point.".into()),
+            basis: None,
+        },
+    );
+    assert!(!app.blocks_cost());
+    // The row, pressed.
+    app.show_view_menu = true;
+    let sent = click(sim_of(&app), "Explanation in Blocks");
+    assert!(
+        sent.iter()
+            .any(|m| matches!(m, Message::Explain(crate::ExplainMsg::ToggleBlocks))),
+        "{sent:?}"
+    );
+    let _ = app.update(Message::Explain(crate::ExplainMsg::ToggleBlocks));
+    assert!(app.show_right_panel, "the margin comes");
+    assert_eq!(app.margin_tab, crate::MarginTab::Notes);
+    assert_eq!(app.proj.explain.view, Some(node));
+    assert!(app.blocks_shown(), "in blocks");
+    let said = format!("{:?}", app.proj.explain.prepared);
+    assert!(said.contains("Builds the point."), "{said}");
+    // Pressed again: its summary.
+    let _ = app.update(Message::Explain(crate::ExplainMsg::ToggleBlocks));
+    assert!(!app.blocks_shown());
+    assert!(app.show_right_panel, "the margin stays");
+}
+
+/// With no place for the margin — the panes split — the Blocks row is
+/// faded, and the palette does not offer it.
+#[test]
+fn blocks_are_off_while_the_margin_has_no_place() {
+    let mut app = reader_app();
+    let _ = a_function_under_the_caret(&mut app);
+    app.proj.split = true;
+    assert!(!app.blocks_able());
+    assert!(
+        !app.palette_commands()
+            .iter()
+            .any(|c| c.title.contains("Explanation in Blocks"))
+    );
+    let _ = app.update(Message::Explain(crate::ExplainMsg::ToggleBlocks));
+    assert!(!app.proj.explain.showing_detail, "and a press does nothing");
+}
+
+/// The blocks written of a function that has no summary are kept for the
+/// session, and go when its file changes: asked for again, they were paid
+/// for again.
+#[test]
+fn blocks_of_an_unexplained_function_are_kept_for_the_session() {
+    let mut app = reader_app();
+    let node = a_function_under_the_caret(&mut app);
+    app.show_right_panel = true;
+    app.proj.explain.view = Some(node.clone());
+    assert!(app.blocks_cost());
+    let _ = app.update(Message::Explain(crate::ExplainMsg::BlocksExplained {
+        stamp: app.stamp(),
+        node: node.clone(),
+        detail: Ok("**Block 1.** Builds the point.".into()),
+    }));
+    assert!(app.blocks_shown());
+    assert_eq!(
+        app.blocks_written(&node).as_deref(),
+        Some("**Block 1.** Builds the point.")
+    );
+    // Back to its summary, and to its blocks: nothing to pay.
+    let _ = app.update(Message::Explain(crate::ExplainMsg::ToggleBlocks));
+    assert!(!app.blocks_shown());
+    assert!(!app.blocks_cost(), "kept");
+    let _ = app.update(Message::Explain(crate::ExplainMsg::ToggleBlocks));
+    assert!(app.blocks_shown());
+    // The file changed: they were of what it said before.
+    let file = match &node {
+        crate::explain::Node::Function { file, .. } => file.clone(),
+        _ => unreachable!(),
+    };
+    app.forget_loose_blocks(&file);
+    assert_eq!(app.blocks_written(&node), None);
+}
+
+/// A row whose tick shows nothing in the file on screen says nothing of
+/// why where the pointer rests — inlay hints with no language server for
+/// the file, blame on a file git does not know: a hint over a menu's row
+/// was the app explaining itself.
+#[test]
+fn a_view_row_says_nothing_where_the_pointer_rests() {
+    let mut app = reader_app();
+    app.show_inlay_hints = true;
+    app.show_inline_blame = true;
+    app.proj.link.lsp.clear();
+    app.proj.panes[0].as_mut().unwrap().git = None;
+    app.proj.git_latest.clear();
+    app.show_view_menu = true;
+    for row in ["Inlay Hints", "Inline Blame", "Minimap"] {
+        let at = text_at(&mut sim_of(&app), move |t| t == row, 0).expect("the row");
+        super::tip::warm_now();
+        let mut sim = sim_of(&app);
+        sim.point_at(at.center());
+        let _ = sim.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: at.center(),
+        })]);
+        for why in [
+            "No language server for this file",
+            "This file is not in git",
+            "Shown for files",
+        ] {
+            assert!(!shows(&mut sim, why), "{row}: {why}");
+        }
+    }
+}
+
+/// A new file, none of it committed, says so at the caret's line: no line
+/// of it has a commit to name, and the blame said nothing at all.
+#[test]
+fn the_blame_of_a_file_not_committed_says_so() {
+    let mut app = reader_app();
+    let v = app.proj.panes[0].as_mut().unwrap();
+    let lines = v.lines.len();
+    v.caret = Some((1, 0));
+    v.git = Some(Arc::new(crate::git::GitInfo {
+        blame: Vec::new(),
+        status: vec![Some(crate::git::ChangeKind::Added); lines],
+        deleted_at: Default::default(),
+    }));
+    let v = app.proj.panes[0].as_ref().unwrap();
+    assert_eq!(
+        app.blame_annotation(v),
+        Some((1, "Uncommitted change".to_string()))
+    );
+}
+
+/// The Progress list's rows are counted as they are drawn when the list
+/// follows the caret: a type's summary too, and at the pair's height.
+#[test]
+fn the_outline_follows_past_rows_with_summaries_at_their_height() {
+    let mut app = reader_app();
+    let abs = app.proj.panes[0].as_ref().unwrap().abs.clone();
+    let symbol = |name: &str, kind: &str, line: usize| crate::outline::Symbol {
+        name: name.into(),
+        kind: kind.into(),
+        line,
+        end_line: line,
+    };
+    app.proj.panes[0].as_mut().unwrap().symbols = vec![
+        symbol("Desk", "struct", 1),
+        symbol("first", "function", 2),
+        symbol("second", "function", 3),
+    ];
+    let v = app.proj.panes[0].as_ref().unwrap();
+    let plain = super::outline_row_h(false);
+    let pair = super::outline_row_h(true);
+    assert!(pair > plain, "{pair} over {plain}");
+    assert_eq!(app.outline_offset(v, "second", 0), Some(2.0 * plain));
+    for node in [
+        crate::explain::Node::Type {
+            file: abs.clone(),
+            name: "Desk".into(),
+            ordinal: 0,
+        },
+        crate::explain::Node::Function {
+            file: abs.clone(),
+            name: "first".into(),
+            ordinal: 0,
+        },
+    ] {
+        app.explain_cache_mut().insert(
+            node,
+            crate::explain::Cached {
+                calls: Vec::new(),
+                summary: "Says what it is.".into(),
+                prompt_hash: 1,
+                detail: None,
+                basis: None,
+            },
+        );
+    }
+    let v = app.proj.panes[0].as_ref().unwrap();
+    assert_eq!(app.outline_offset(v, "second", 0), Some(2.0 * pair));
+}
+
+/// A summary's first sentence is of its first line: one that breaks before
+/// its first full stop put the break in a row drawn as one line.
+#[test]
+fn a_summarys_first_sentence_stays_on_its_first_line() {
+    assert_eq!(
+        super::first_sentence("Opens the store\nand reads it. More."),
+        "Opens the store"
+    );
+    assert_eq!(
+        super::first_sentence("Opens the store. More."),
+        "Opens the store"
+    );
+    assert_eq!(super::first_sentence("Opens the store."), "Opens the store");
+}
+
+/// Probe: the margin's three tabs in each of their states — its notes (a
+/// long summary in a narrow margin, the caret's function out of view, not
+/// explained, failed, being explained, a file's, a folder's), its calls and
+/// its history — to `MARGIN_SHOT` (light with `PROBE_LIGHT`). Not a test of
+/// anything: a way to look at them. Without `MARGIN_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to MARGIN_SHOT"]
+fn probe_the_margin() {
+    use crate::app::state::{LlmField, SayAgain};
+    use crate::explain::{Cached, Node};
+    let Some(shots) = std::env::var_os("MARGIN_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: MARGIN_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let size = Size::new(1100.0, 640.0);
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let mut app = reader_app();
+    let _ = app.on_window_resized(size);
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let lib = root.join("src/lib.rs");
+    app.show_right_panel = true;
+    app.margin_tab = crate::MarginTab::Notes;
+    let sym = |name: &str, kind: &str, line: usize, end_line: usize| crate::outline::Symbol {
+        name: name.into(),
+        kind: kind.into(),
+        line,
+        end_line,
+    };
+    let blame = |time: i64, uncommitted: bool| clew_protocol::BlameLine {
+        commit: "a".repeat(40),
+        author: "Ada".into(),
+        time,
+        summary: "Read lines lazily".into(),
+        uncommitted,
+    };
+    {
+        let v = app.proj.panes[0].as_mut().unwrap();
+        v.symbols = vec![
+            sym("open", "function", 2, 4),
+            sym("insert", "function", 6, 9),
+            sym("query", "function", 14, 30),
+            sym("save", "function", 34, 40),
+            sym("far_below", "function", 188, 200),
+        ];
+        // Feb 9, 2025 — but `save`, which no commit has.
+        let mut lines = vec![blame(1_739_059_200, false); 400];
+        for line in &mut lines[33..40] {
+            *line = blame(0, true);
+        }
+        v.git = Some(Arc::new(clew_protocol::GitInfo {
+            blame: lines,
+            status: Vec::new(),
+            deleted_at: Default::default(),
+        }));
+        v.caret = Some((14, 0));
+    }
+    let node = |name: &str| Node::Function {
+        file: lib.clone(),
+        name: name.into(),
+        ordinal: 0,
+    };
+    let call = |name: &str, line: usize, callers: Vec<usize>, callees: Vec<usize>| {
+        clew_protocol::CallGraphNode {
+            name: name.into(),
+            kind: "function".into(),
+            file: "src/lib.rs".into(),
+            line,
+            callers,
+            callees,
+        }
+    };
+    app.proj.project_calls.graph = std::sync::Arc::new(
+        crate::projectcalls::ProjectCallGraph::from_wire(
+            clew_protocol::CallGraph {
+                nodes: vec![
+                    call("open", 2, vec![], vec![2]),
+                    call("insert", 6, vec![], vec![2]),
+                    call("query", 14, vec![0, 1, 4, 5, 6, 7, 8], vec![3, 9]),
+                    call("save", 34, vec![2], vec![]),
+                    call("far_below", 188, vec![], vec![2]),
+                    call(
+                        "test_query_returns_the_nearest_rows_first",
+                        210,
+                        vec![],
+                        vec![2],
+                    ),
+                    call("serve_one_request_from_the_socket", 220, vec![], vec![2]),
+                    call("rank", 230, vec![], vec![2]),
+                    call("main", 240, vec![], vec![2]),
+                    call("normalize", 250, vec![2], vec![]),
+                    call("alone", 260, vec![], vec![]),
+                ],
+            },
+            |rel| root.join(rel),
+        )
+        .expect("a call graph"),
+    );
+    let said = |summary: &str| Cached {
+        calls: Vec::new(),
+        summary: summary.into(),
+        prompt_hash: 1,
+        detail: None,
+        basis: None,
+    };
+    let long = "Runs a top-`k` similarity search over `self.storage`: it normalizes `query` with \
+                `normalize`, scores every row through `dot_product`, drops the ones under \
+                `better_than_threshold`, then sorts what is left and hands back `Vec<Dict>` with \
+                `__metrics__` set on each. `filter_lambda` narrows the rows first when one is \
+                given, so a caller can ask for `top_k` of a subset.";
+    app.explain_cache_mut().insert(node("query"), said(long));
+    app.explain_cache_mut().insert(
+        node("open"),
+        said("Opens the store at `path`, reading what was saved there. More."),
+    );
+    app.explain_cache_mut().insert(
+        node("insert"),
+        said("Adds rows to the store, replacing any that share an id with one already there, and says which were which."),
+    );
+    app.explain_cache_mut()
+        .insert(node("far_below"), said(long));
+    app.explain_cache_mut().insert(
+        node("normalize"),
+        said("Scales a vector to unit length so a dot product is a cosine."),
+    );
+
+    // Notes: the caret's card over a long summary, in a margin at its
+    // least, its usual and a wide one.
+    let _ = app.show_explanation(node("query"));
+    for (width, name) in [
+        (240.0, "n01-long-narrow"),
+        (272.0, "n02-long-usual"),
+        (420.0, "n03-long-wide"),
+    ] {
+        app.right_width = width;
+        shoot(&app, name);
+    }
+    // Its function below the view, and above it.
+    app.right_width = 240.0;
+    app.proj.panes[0].as_mut().unwrap().caret = Some((188, 0));
+    let _ = app.show_explanation(node("far_below"));
+    shoot(&app, "n04-function-below");
+    app.proj.panes[0].as_mut().unwrap().caret = Some((14, 0));
+    let _ = app.show_explanation(node("query"));
+    let lh = app.line_height();
+    app.proj.panes[0].as_mut().unwrap().scroll_y = 60.0 * lh;
+    shoot(&app, "n05-function-above");
+    app.proj.panes[0].as_mut().unwrap().scroll_y = 0.0;
+    app.right_width = 272.0;
+    // A list and paragraphs in what it says.
+    app.explain_cache_mut().insert(
+        node("query"),
+        said(
+            "Searches the store for the rows nearest `query`.\n\n- Normalizes the query.\n- Scores \
+             every row with `dot_product`.\n- Keeps the best `top_k`.\n\nNothing is written.",
+        ),
+    );
+    let _ = app.show_explanation(node("query"));
+    shoot(&app, "n06-list-and-paragraphs");
+    // Not explained, failing, and being explained.
+    app.explain_cache_mut().remove(&node("query"));
+    let _ = app.show_explanation(node("query"));
+    shoot(&app, "n07-not-explained");
+    app.proj.explain.node_failed = Some((
+        node("query"),
+        SayAgain(std::sync::Arc::new(|| {
+            "couldn't reach the AI provider at http://localhost:11434/v1 — check the base URL in Settings".into()
+        })),
+        Some(LlmField::BaseUrl),
+    ));
+    shoot(&app, "n08-failed");
+    app.right_width = 240.0;
+    shoot(&app, "n09-failed-narrow");
+    app.right_width = 272.0;
+    app.proj.explain.node_failed = None;
+    app.proj.explain.running = true;
+    app.proj.explain.pass_target = Some(node("query"));
+    shoot(&app, "n10-explaining");
+    app.proj.explain.running = false;
+    app.proj.explain.pass_target = None;
+    // A new function, in no commit.
+    app.proj.panes[0].as_mut().unwrap().caret = Some((34, 0));
+    let _ = app.show_explanation(node("save"));
+    shoot(&app, "n11-uncommitted");
+    // The file's own note, explained and not.
+    app.proj.panes[0].as_mut().unwrap().caret = Some((0, 0));
+    let _ = app.show_explanation(Node::File(lib.clone()));
+    shoot(&app, "n12-file-not-explained");
+    app.explain_cache_mut()
+        .insert(Node::File(lib.clone()), said(long));
+    let _ = app.show_explanation(Node::File(lib.clone()));
+    shoot(&app, "n13-file");
+    // A folder's, ⌘-clicked.
+    app.explain_cache_mut().insert(
+        Node::Folder(root.join("src")),
+        said("Everything the store is made of: its rows, its index and the search over them."),
+    );
+    let _ = app.show_explanation(Node::Folder(root.join("src")));
+    shoot(&app, "n14-folder");
+    let _ = app.show_explanation(Node::Folder(root.join("tests")));
+    shoot(&app, "n15-folder-not-explained");
+    // Nothing under the caret: the notes alone, and none.
+    app.proj.explain.view = None;
+    shoot(&app, "n16-notes-alone");
+
+    // Calls.
+    app.margin_tab = crate::MarginTab::Calls;
+    app.proj.panes[0].as_mut().unwrap().caret = Some((14, 0));
+    let _ = app.show_explanation(node("query"));
+    app.margin_tab = crate::MarginTab::Calls;
+    shoot(&app, "c01-calls");
+    app.right_width = 240.0;
+    shoot(&app, "c02-calls-narrow");
+    app.right_width = 272.0;
+    app.proj.explain.view = Some(node("alone"));
+    shoot(&app, "c03-none-either-way");
+    app.proj.explain.view = Some(node("not_in_the_graph"));
+    shoot(&app, "c04-not-in-the-graph");
+    app.proj.project_calls.building = true;
+    shoot(&app, "c05-building");
+    app.proj.project_calls.building = false;
+    app.proj.explain.view = Some(Node::File(lib.clone()));
+    shoot(&app, "c06-no-function");
+
+    // History.
+    app.margin_tab = crate::MarginTab::History;
+    app.proj.explain.view = Some(node("query"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let commit = |sha: &str, author: &str, ago: i64, subject: &str| crate::git::HistCommit {
+        sha: sha.into(),
+        author: author.into(),
+        time: now - ago,
+        subject: subject.into(),
+        path: "src/lib.rs".into(),
+    };
+    shoot(&app, "h01-reading");
+    app.proj.margin_history = Some((
+        lib.clone(),
+        Some(Ok(vec![
+            commit("bbbbbbb2222", "Ada Lovelace", 3_600, "Read lines lazily"),
+            commit(
+                "ccccccc3333",
+                "Grace Brewster Murray Hopper",
+                86_400 * 3,
+                "Normalize the query before scoring it, so a caller's unnormalized vector ranks as its direction does",
+            ),
+            commit("aaaaaaa1111", "Ada", 86_400 * 400, "First reader"),
+        ])),
+    ));
+    shoot(&app, "h02-commits");
+    app.right_width = 240.0;
+    shoot(&app, "h03-commits-narrow");
+    app.right_width = 272.0;
+    app.proj.panes[0].as_mut().unwrap().caret = Some((34, 0));
+    app.proj.explain.view = Some(node("save"));
+    // Every line of it new: "Travel Function" keeps its place, faded.
+    let lines = app.proj.panes[0].as_ref().unwrap().line_count();
+    app.proj.panes[0].as_mut().unwrap().git = Some(Arc::new(crate::git::GitInfo {
+        blame: Vec::new(),
+        status: vec![Some(crate::git::ChangeKind::Added); lines],
+        deleted_at: Default::default(),
+    }));
+    shoot(&app, "h04-function-in-no-commit");
+    app.proj.panes[0].as_mut().unwrap().git = None;
+    app.proj.panes[0].as_mut().unwrap().caret = Some((0, 0));
+    app.proj.explain.view = Some(Node::File(lib.clone()));
+    shoot(&app, "h05-no-function");
+    app.proj.margin_history = Some((lib.clone(), Some(Ok(vec![]))));
+    shoot(&app, "h06-no-commits");
+    app.proj.margin_history = Some((
+        lib.clone(),
+        Some(Err(
+            "fatal: not a git repository (or any of the parent directories): .git".into(),
+        )),
+    ));
+    shoot(&app, "h07-failed");
+}
+
+/// What the raised note says, as it is laid out: how tall its words are,
+/// and how tall the room they are shown in.
+fn note_said_laid(app: &App) -> (f32, f32) {
+    use iced_test::selector::Candidate;
+    let mut sim = sim_of(app);
+    let wanted = super::note_said_id();
+    sim.find(move |c: Candidate<'_>| match c {
+        Candidate::Scrollable {
+            id: Some(id),
+            bounds,
+            content_bounds,
+            ..
+        } if *id == wanted => Some((content_bounds.height, bounds.height)),
+        _ => None,
+    })
+    .expect("what the note says")
+}
+
+/// The caret's card is as tall as what it says, set as it is drawn: a
+/// summary full of code — each name on a chip wider than its letters — in
+/// a margin at its least ran lines longer than the card had counted, and
+/// its last line was cut through over the card's actions, with the margin
+/// empty above it.
+#[test]
+fn a_summary_full_of_code_is_whole_in_a_narrow_margin() {
+    let mut app = reader_app();
+    app.show_right_panel = true;
+    let node = a_function_under_the_caret(&mut app);
+    app.proj.explain.cache.insert(
+        node.clone(),
+        crate::explain::Cached {
+            calls: Vec::new(),
+            summary: "Runs a top-`k` similarity search over `self.storage`: it normalizes \
+                      `query` with `normalize`, scores every row through `dot_product`, drops \
+                      the ones under `better_than_threshold`, then sorts what is left and \
+                      hands back `Vec<Dict>` with `__metrics__` set on each."
+                .into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    let _ = app.show_explanation(node.clone());
+    for width in [240.0, 272.0, 400.0] {
+        app.right_width = width;
+        let (words, room) = note_said_laid(&app);
+        assert!(
+            words <= room + 0.5,
+            "at {width}: {words} of words in {room}"
+        );
+        // And no taller: its rows right under its words.
+        assert!(room - words < 1.0, "at {width}: {room} for {words}");
+    }
+    // Lists and paragraphs too, which were counted as so many plain lines.
+    app.proj.explain.cache.insert(
+        node.clone(),
+        crate::explain::Cached {
+            calls: Vec::new(),
+            summary: "Searches the store.\n\n- Normalizes the query.\n- Scores every row with \
+                      `dot_product`.\n- Keeps the best `top_k`.\n\nNothing is written."
+                .into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    let _ = app.show_explanation(node);
+    app.right_width = 240.0;
+    let (words, room) = note_said_laid(&app);
+    assert!((room - words).abs() < 1.0, "{words} of words in {room}");
+}
+
+/// A summary longer than the margin is tall scrolls in a card that ends at
+/// the margin's foot, its actions on screen.
+#[test]
+fn a_summary_longer_than_the_margin_scrolls_over_its_actions() {
+    let mut app = reader_app();
+    app.show_right_panel = true;
+    let node = a_function_under_the_caret(&mut app);
+    app.proj.explain.cache.insert(
+        node.clone(),
+        crate::explain::Cached {
+            calls: Vec::new(),
+            summary: "It reads the next line and hands it on. ".repeat(60),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    let _ = app.show_explanation(node);
+    app.right_width = 240.0;
+    let (words, room) = note_said_laid(&app);
+    assert!(words > room + 100.0, "{words} of words in {room}");
+    let mut sim = sim_of(&app);
+    let ask = text_at(&mut sim, |t| t == "Ask", 0).expect("Ask");
+    assert!(
+        ask.y + ask.height < app.window_height,
+        "its actions past the window: {ask:?}"
+    );
+}
+
+/// The caret's card stands level with its function whatever notes are
+/// above it: the note of a short function just over it, which the card
+/// would cover, is left out. It pushed the card down — off its function,
+/// and low in the view past the margin's foot, its actions cut away.
+#[test]
+fn the_carets_card_is_not_pushed_down_by_the_note_above() {
+    let mut app = reader_app();
+    let _ = app.on_window_resized(WINDOW);
+    app.show_right_panel = true;
+    let abs = app.proj.panes[0].as_ref().unwrap().abs.clone();
+    let lh = app.line_height();
+    let last = ((app.window_height / lh) as usize).saturating_sub(12);
+    {
+        let v = app.proj.panes[0].as_mut().unwrap();
+        v.symbols = vec![
+            crate::outline::Symbol {
+                name: "first".into(),
+                kind: "function".into(),
+                line: last - 2,
+                end_line: last - 1,
+            },
+            crate::outline::Symbol {
+                name: "second".into(),
+                kind: "function".into(),
+                line: last,
+                end_line: last + 1,
+            },
+        ];
+        v.caret = Some((last, 0));
+    }
+    let node = |name: &str| crate::explain::Node::Function {
+        file: abs.clone(),
+        name: name.into(),
+        ordinal: 0,
+    };
+    for name in ["first", "second"] {
+        app.proj.explain.cache.insert(
+            node(name),
+            crate::explain::Cached {
+                calls: Vec::new(),
+                summary: "Reads the next line and hands it on to whoever asked for it. ".repeat(4),
+                prompt_hash: 1,
+                detail: None,
+                basis: None,
+            },
+        );
+    }
+    // With the caret in neither, each has its note.
+    let _ = app.show_explanation(crate::explain::Node::File(abs.clone()));
+    app.proj.explain.view = None;
+    assert!(shows(&mut sim_of(&app), "first"));
+    let _ = app.show_explanation(node("second"));
+    let mut sim = sim_of(&app);
+    assert!(
+        text_at(&mut sim, |t| t == "first", 0).is_none(),
+        "the note the card would cover is still drawn"
+    );
+    let ask = text_at(&mut sim, |t| t == "Ask", 0).expect("the card's Ask");
+    assert!(
+        ask.y + ask.height < app.window_height - 20.0,
+        "the card's actions past the margin's foot: {ask:?}"
+    );
+    let (words, room) = note_said_laid(&app);
+    assert!(words <= room + 0.5, "{words} of words in {room}");
+}
+
+/// The margin's Calls says what it has none of, and names its rows by
+/// what differs: "No Calls" for a function nothing calls and that calls
+/// nothing (the tab was blank but for a row opening a hierarchy as empty);
+/// the Call Hierarchy over its rows, by the sidebar view's name; and a
+/// caller in the function's own file by its name alone — "src/lib.rs"
+/// stood on every row of a file's own calls.
+#[test]
+fn the_margin_calls_say_what_is_missing_and_only_what_differs() {
+    let mut app = reader_app();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let lib = root.join("src/lib.rs");
+    app.show_right_panel = true;
+    app.margin_tab = crate::MarginTab::Calls;
+    let call = |name: &str, file: &str, callers: Vec<usize>, callees: Vec<usize>| {
+        clew_protocol::CallGraphNode {
+            name: name.into(),
+            kind: "function".into(),
+            file: file.into(),
+            line: 12,
+            callers,
+            callees,
+        }
+    };
+    let graph = |nodes: Vec<clew_protocol::CallGraphNode>| {
+        std::sync::Arc::new(
+            crate::projectcalls::ProjectCallGraph::from_wire(
+                clew_protocol::CallGraph { nodes },
+                |rel| root.join(rel),
+            )
+            .expect("a call graph"),
+        )
+    };
+    app.proj.project_calls.building = false;
+    app.proj.explain.view = Some(crate::explain::Node::Function {
+        file: lib,
+        name: "work".into(),
+        ordinal: 0,
+    });
+    // In no graph, and none on its way.
+    app.proj.project_calls.graph = graph(Vec::new());
+    assert!(shows(&mut sim_of(&app), "No Calls"));
+    // Known, with nothing either way.
+    app.proj.project_calls.graph = graph(vec![call("work", "src/lib.rs", vec![], vec![])]);
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "No Calls"));
+    assert!(text_at(&mut sim, |t| t == "Call Hierarchy", 0).is_none());
+    drop(sim);
+    // Called from its own file and from another.
+    app.proj.project_calls.graph = graph(vec![
+        call("work", "src/lib.rs", vec![1, 2], vec![]),
+        call("near", "src/lib.rs", vec![], vec![0]),
+        call("far", "src/other.rs", vec![], vec![0]),
+    ]);
+    let mut sim = sim_of(&app);
+    let heading = text_at(&mut sim, |t| t == "CALLED BY", 0).expect("the heading");
+    let hierarchy = text_at(&mut sim, |t| t == "Call Hierarchy", 0).expect("its way in");
+    assert!(hierarchy.y < heading.y, "over the rows");
+    assert!(shows(&mut sim, "near") && shows(&mut sim, "far"));
+    assert!(shows(&mut sim, "src/other.rs"), "another file's is said");
+    assert!(
+        text_at(&mut sim, |t| t == "src/lib.rs", 0).is_none(),
+        "its own file's is not"
+    );
+    assert!(!shows(&mut sim, "Open the Call Hierarchy"));
+    drop(sim);
+    assert!(matches!(
+        click(sim_of(&app), "Call Hierarchy").as_slice(),
+        [Message::Calls(crate::CallsMsg::OfFunction)]
+    ));
+}
+
+/// A call from no function — a script's own steps — is found by its line,
+/// outside every function, and is no part of a longer name or a method's.
+#[test]
+fn a_call_at_the_top_of_a_file_is_found_outside_every_function() {
+    let mut app = reader_app();
+    let v = app.proj.panes[0].as_mut().unwrap();
+    // `fn line_7() { … }`, with no outline: read as a line of the file's
+    // own, `line_7(` on it. Not `line_70(`.
+    v.symbols.clear();
+    let found = super::explain_view::top_level_calls(v, "line_7");
+    assert_eq!(found.len(), 1, "{found:?}");
+    let line = found[0];
+    // Inside a function, it is that function's call.
+    v.symbols = vec![crate::outline::Symbol {
+        name: "line_7".into(),
+        kind: "function".into(),
+        line,
+        end_line: line,
+    }];
+    assert!(super::explain_view::top_level_calls(v, "line_7").is_empty());
+    assert!(super::explain_view::top_level_calls(v, "value").is_empty());
+}
+
+/// The card of a folder, or of another file, is the raised card's: what
+/// it says, then Explain and Ask under it. Explain under one name — it
+/// was "Re-explain" over a note, and gone with no AI set up — and Explain
+/// All for a folder with no note, which is written from what it holds.
+#[test]
+fn a_folders_card_has_the_raised_cards_actions() {
+    let mut app = reader_app();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let folder = crate::explain::Node::Folder(root.join("src"));
+    app.proj.explain.view = Some(folder.clone());
+    let mut sim = sim_elem(super::explain_content(&app));
+    assert!(text_at(&mut sim, |t| t == "Explain All", 0).is_some());
+    assert!(text_at(&mut sim, |t| t == "Ask", 0).is_some());
+    assert!(shows(&mut sim, "Not explained."));
+    drop(sim);
+    app.explain_cache_mut().insert(
+        folder,
+        crate::explain::Cached {
+            calls: Vec::new(),
+            summary: "Everything the store is made of.".into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        },
+    );
+    let mut sim = sim_elem(super::explain_content(&app));
+    assert!(!shows(&mut sim, "Re-explain"));
+    assert!(!shows(&mut sim, "Explain All"));
+    let (explain, ask) = (
+        text_at(&mut sim, |t| t == "Explain", 0).expect("Explain"),
+        text_at(&mut sim, |t| t == "Ask", 0).expect("Ask"),
+    );
+    assert_eq!(explain.y, ask.y, "one row");
+    drop(sim);
+    let sent = click(sim_elem(super::explain_content(&app)), "Explain");
+    assert!(
+        sent.iter()
+            .any(|m| matches!(m, Message::Explain(crate::ExplainMsg::ReexplainNode))),
+        "{sent:?}"
+    );
+    // While another note is written it stays, and is not pressed.
+    app.proj.explain.running = true;
+    assert!(click(sim_elem(super::explain_content(&app)), "Explain").is_empty());
+}
+
+/// Explain All and Set Up Project as they are drawn — each sheet in each
+/// state its look at the project can find, and a pass under way on the
+/// strip, in the ⋯ menu and on the status bar — to `SETUP_SHOT` (light
+/// with `PROBE_LIGHT`). Not a test of anything: a way to look at them.
+/// Without `SETUP_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to SETUP_SHOT"]
+fn probe_explain_all_and_set_up() {
+    use crate::app::setup::{Census, Fetch, ProjectSetup, SetupMode, SetupServer};
+    let Some(shots) = std::env::var_os("SETUP_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: SETUP_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let size = Size::new(1100.0, 820.0);
+    let shoot_at = |app: &App, name: &str, pointer: Option<iced::Point>| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        if let Some(at) = pointer {
+            sim.point_at(at);
+        }
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    let shoot = |app: &App, name: &str| shoot_at(app, name, None);
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let mut app = reader_app();
+    let _ = app.on_window_resized(size);
+    app.llm_available = true;
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let server = |name: &str, language: &str, fetch: Fetch, builds: bool| SetupServer {
+        language: language.into(),
+        name: name.into(),
+        fetch,
+        builds,
+    };
+    let sheet = |mode: SetupMode, servers: bool, explain: bool, census: Option<Census>| {
+        Some(ProjectSetup {
+            mode,
+            root: root.clone(),
+            servers,
+            servers_declined: false,
+            explain,
+            census,
+            no_code: false,
+        })
+    };
+    let found = |servers: Vec<SetupServer>, calls: Option<usize>| {
+        Some(Census {
+            servers,
+            calls,
+            left: None,
+            nodes: 40,
+        })
+    };
+    let rust = || server("rust-analyzer", "rust", Fetch::Download, true);
+
+    // Explain All, asking first.
+    app.setup = sheet(SetupMode::Explain, false, true, None);
+    shoot(&app, "e01-counting");
+    app.setup = sheet(SetupMode::Explain, false, true, found(vec![], Some(3617)));
+    shoot(&app, "e02-estimate");
+    app.setup = sheet(SetupMode::Explain, false, true, found(vec![], Some(1)));
+    shoot(&app, "e03-one-call");
+    app.setup = sheet(SetupMode::Explain, false, true, found(vec![], Some(0)));
+    shoot(&app, "e04-nothing-left");
+    app.setup = sheet(SetupMode::Explain, false, true, found(vec![], Some(0)));
+    app.setup.as_mut().unwrap().no_code = true;
+    shoot(&app, "e05-no-code");
+    app.setup = sheet(SetupMode::Explain, false, true, found(vec![], None));
+    shoot(&app, "e06-cannot-count");
+    let model = std::mem::replace(&mut app.usage.model, "a-model-with-no-price".into());
+    app.setup = sheet(SetupMode::Explain, false, true, found(vec![], Some(3617)));
+    shoot(&app, "e07-no-price");
+    app.usage.model = model;
+
+    // A pass under way: the strip, the status bar, the ⋯ menu.
+    app.setup = None;
+    app.proj.explain.running = true;
+    app.proj.explain.progress = Some((12, 45));
+    shoot(&app, "e08-running");
+    shoot_at(
+        &app,
+        "e08b-running-under-the-pointer",
+        Some(iced::Point::new(1074.0, 520.0)),
+    );
+    app.show_tools_menu = true;
+    shoot(&app, "e09-running-menu");
+    app.show_tools_menu = false;
+    app.proj.explain.progress = None;
+    shoot(&app, "e10-running-no-count");
+    app.proj.explain.running = false;
+    shoot(&app, "e11-idle");
+    app.show_tools_menu = true;
+    shoot(&app, "e12-idle-menu");
+    app.show_tools_menu = false;
+
+    // Set Up Project.
+    app.setup = sheet(SetupMode::Manage, true, false, None);
+    shoot(&app, "s01-looking");
+    app.setup = sheet(
+        SetupMode::Manage,
+        true,
+        false,
+        found(vec![rust()], Some(3617)),
+    );
+    shoot(&app, "s02-a-server");
+    app.setup = sheet(
+        SetupMode::Manage,
+        true,
+        true,
+        found(vec![rust()], Some(3617)),
+    );
+    shoot(&app, "s03-explain-ticked");
+    app.setup = sheet(SetupMode::Manage, false, false, found(vec![], Some(3617)));
+    shoot(&app, "s04-servers-ready");
+    app.setup = sheet(SetupMode::Manage, false, false, found(vec![], Some(0)));
+    shoot(&app, "s05-nothing-to-do");
+    app.setup = sheet(SetupMode::Manage, false, false, found(vec![], Some(0)));
+    app.setup.as_mut().unwrap().no_code = true;
+    shoot(&app, "s06-no-code");
+    app.setup = sheet(
+        SetupMode::Manage,
+        false,
+        false,
+        found(
+            vec![server(
+                "lean",
+                "lean",
+                Fetch::Missing("install Lean with elan"),
+                false,
+            )],
+            Some(3617),
+        ),
+    );
+    shoot(&app, "s07-toolchain-missing");
+    app.setup = sheet(
+        SetupMode::Manage,
+        true,
+        false,
+        found(
+            vec![
+                rust(),
+                server("pyright", "python", Fetch::Install("npm".into()), false),
+                server("gopls", "go", Fetch::Install("go".into()), false),
+                server(
+                    "typescript-language-server",
+                    "typescript",
+                    Fetch::Install("npm".into()),
+                    false,
+                ),
+            ],
+            Some(3617),
+        ),
+    );
+    shoot(&app, "s08-many-servers");
+    app.setup = sheet(SetupMode::Manage, true, false, found(vec![rust()], None));
+    shoot(&app, "s09-cannot-count");
+    app.llm_available = false;
+    app.setup = sheet(
+        SetupMode::Manage,
+        true,
+        false,
+        found(vec![rust()], Some(3617)),
+    );
+    shoot(&app, "s10-no-key");
+    app.setup = sheet(SetupMode::Manage, false, false, found(vec![], Some(3617)));
+    shoot(&app, "s11-no-key-servers-ready");
+    app.llm_available = true;
+
+    // A first open's sheet, the same one: for comparison.
+    app.pending_consent = Some(root.clone());
+    app.setup = sheet(
+        SetupMode::Open,
+        true,
+        false,
+        found(vec![rust()], Some(3617)),
+    );
+    shoot(&app, "o01-first-open");
+    app.setup = sheet(SetupMode::Open, true, false, None);
+    shoot(&app, "o02-first-open-looking");
+}
+
+/// The questions to try, while the model writes them, keep the lines they
+/// will stand on — a quiet bar on each, held back as every wait's mark is —
+/// so that nothing on the card moves as they land. The busy mark stood
+/// there alone, two arrows going round that read as a button, and the
+/// card's head rose under the pointer when the questions came.
+#[test]
+fn questions_to_try_keep_their_lines_while_they_are_written() {
+    let mut app = reader_app();
+    app.llm_available = true;
+    let _ = app.update(Message::Ask(AskMsg::Open));
+    let here = app.suggest_key();
+    app.proj.suggest_asked = Some(here.clone());
+    assert!(app.suggestions_coming() && app.suggested_questions().is_empty());
+    let caption = |app: &App| {
+        text_at(&mut sim_of(app), |t| t == "Try Asking", 0)
+            .expect("Try Asking")
+            .y
+    };
+    let waiting = caption(&app);
+    assert_eq!(
+        super::late::waits_in(&super::ask_panel(&app, 560.0)),
+        1,
+        "the wait is said at once, or not at all"
+    );
+    // Four of them, a line each at the card's width.
+    app.proj.suggest_asked = None;
+    app.proj.suggestions.insert(
+        here,
+        vec![
+            "How does `origin()` decide where the point starts?".into(),
+            "Why is `Point` built without a constructor of its own?".into(),
+            "What would break if `x` were made an integer here?".into(),
+            "Where else in this project is `Point` taken apart?".into(),
+        ],
+    );
+    assert_eq!(app.suggested_questions().len(), 4);
+    assert_eq!(super::late::waits_in(&super::ask_panel(&app, 560.0)), 0);
+    let landed = caption(&app);
+    assert!(
+        (waiting - landed).abs() < 0.5,
+        "the card moved as the questions landed: {waiting} to {landed}"
+    );
+}
+
+/// The Ask card as it is drawn in each state of an empty conversation and
+/// of one under way, to `ASK_SHOT` (light with `PROBE_LIGHT`). Not a test
+/// of anything: a way to look at them. Without `ASK_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to ASK_SHOT"]
+fn probe_the_ask_card() {
+    let Some(shots) = std::env::var_os("ASK_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: ASK_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let size = Size::new(1100.0, 820.0);
+    let shoot = |app: &App, name: &str| {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        let theme = app.theme();
+        let mut sim = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::fonts::UI,
+                ..Default::default()
+            },
+            size,
+            super::view(app),
+        );
+        // As it stands once a wait has lasted.
+        let before = std::time::Instant::now() - 2 * super::late::UNSAID;
+        let _ = sim.simulate([super::late::frame(before)]);
+        let shot = sim.snapshot(&theme).expect("a snapshot");
+        for old in std::fs::read_dir(&shots).unwrap().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let mut app = reader_app();
+    let _ = app.on_window_resized(size);
+
+    // An empty conversation: the general questions, with no key.
+    app.llm_available = false;
+    let _ = app.update(Message::Ask(AskMsg::Open));
+    shoot(&app, "a01-general-questions");
+    // The model's, on their way.
+    app.llm_available = true;
+    let here = app.suggest_key();
+    app.proj.suggest_asked = Some(here.clone());
+    shoot(&app, "a02-questions-coming");
+    // Landed.
+    app.proj.suggest_asked = None;
+    app.proj.suggestions.insert(
+        here.clone(),
+        vec![
+            "How does `origin()` decide where the point starts?".into(),
+            "Why is `Point` built without a constructor of its own?".into(),
+            "What would break if `x` were made an integer here?".into(),
+            "Where else in this project is `Point` taken apart?".into(),
+        ],
+    );
+    shoot(&app, "a03-questions-landed");
+    // Listening: what can be said.
+    listening(&mut app);
+    shoot(&app, "a04-listening");
+    app.voice.mic_on = false;
+    app.voice.phase = crate::app::voice::VoicePhase::Idle;
+    // A conversation: asked and waiting for the first words, the words as
+    // they come, then answered.
+    app.proj.ask_turns.push(crate::app::model::AskTurn {
+        stream: 1,
+        question: "where is the origin made?".into(),
+        streaming: true,
+        ..Default::default()
+    });
+    shoot(&app, "a05-asked");
+    let _ = app.on_ask_delta(
+        1,
+        "In `origin()`, at the top of `src/lib.rs`.\n\nIt builds a `Point` with".into(),
+    );
+    shoot(&app, "a06-answering");
+    let _ = app.on_ask_delta(1, " `x` at zero.\n".into());
+    let whole = app.proj.ask_turns[0].answer_md.len();
+    let _ = app.settle_answer_to(0, whole);
+    app.proj.ask_turns[0].streaming = false;
+    shoot(&app, "a07-answered");
+    // The large window.
+    app.ask_view = crate::AskView::Expanded;
+    shoot(&app, "a08-large");
+    app.proj.ask_turns.clear();
+    shoot(&app, "a09-large-empty");
+    app.proj.suggestions.clear();
+    app.proj.suggest_asked = Some(here);
+    shoot(&app, "a10-large-questions-coming");
+}
+
+/// Every page of Settings, in the states it has — with a project and with
+/// none, filled and empty, waiting and failed, and below its fold — drawn
+/// to PNGs in the directory named by `SETTINGS_SHOT` (light with
+/// `PROBE_LIGHT`). Not a test of anything: a way to look at them. Without
+/// `SETTINGS_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to SETTINGS_SHOT"]
+fn probe_the_settings_pages() {
+    use crate::SettingsPage as P;
+    let Some(shots) = std::env::var_os("SETTINGS_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: SETTINGS_SHOT is not set");
+        return;
+    };
+    let shoot = |app: &App, name: &str| shoot_window(app, &shots, name);
+    let below = |app: &App, name: &str, down: f32| {
+        shoot_window_scrolled(app, &shots, name, Point::new(820.0, 450.0), down)
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let at = |page: P| {
+        let mut app = reader_app();
+        let _ = app.update(Message::Settings(crate::SettingsMsg::OpenAt(page)));
+        app
+    };
+    // As they open, a project open and none.
+    for (i, page) in P::ALL.into_iter().enumerate() {
+        shoot(
+            &at(page),
+            &format!("a{:02}-{:?}", i + 1, page).to_lowercase(),
+        );
+    }
+    for (i, page) in P::ALL.into_iter().enumerate() {
+        let mut app = blank_app();
+        let _ = app.update(Message::Settings(crate::SettingsMsg::OpenAt(page)));
+        shoot(&app, &format!("b{:02}-{:?}", i + 1, page).to_lowercase());
+    }
+    // Appearance: the size off its default.
+    let mut app = at(P::Appearance);
+    app.font_size = 15.0;
+    shoot(&app, "c01-appearance-size");
+    // Language model: asked for a key; a key typed, the test failed and the
+    // models listed; listing failed.
+    let mut app = reader_app();
+    let _ = app.update(Message::Settings(crate::SettingsMsg::NeedKey));
+    shoot(&app, "c02-model-key-asked");
+    let mut app = at(P::LanguageModel);
+    let _ = app.update(Message::Settings(crate::SettingsMsg::KeyChanged(
+        "sk-test".into(),
+    )));
+    app.settings.connection_test = crate::app::state::ConnectionTest::Failed(
+        crate::app::state::TestFailure::Said("The key was refused.".into()),
+    );
+    app.settings.models = crate::app::state::ModelList::Listed(vec![
+        "claude-haiku-4-5-20251001".into(),
+        "claude-sonnet-4-5".into(),
+    ]);
+    shoot(&app, "c03-model-failed-listed");
+    app.settings.connection_test =
+        crate::app::state::ConnectionTest::Answered("claude-haiku-4-5".into());
+    app.settings.models = crate::app::state::ModelList::Failed("The key was refused.".into());
+    shoot(&app, "c04-model-answered-list-failed");
+    app.settings.connection_test = crate::app::state::ConnectionTest::Testing(1);
+    app.settings.models = crate::app::state::ModelList::Listing(1);
+    shoot(&app, "c05-model-testing-listing");
+    // The list opened as it comes, from the well's press.
+    let mut app = at(P::LanguageModel);
+    let _ = app.update(Message::Settings(crate::SettingsMsg::KeyChanged(
+        "sk-test".into(),
+    )));
+    let _ = app.update(Message::Settings(crate::SettingsMsg::ListModels));
+    if let crate::app::state::ModelList::Listing(number) = app.settings.models {
+        let _ = app.update(Message::Settings(crate::SettingsMsg::ModelsListed {
+            number,
+            result: Ok(vec![
+                "claude-fable-5-2".into(),
+                "claude-opus-5-5".into(),
+                "claude-sonnet-5-5".into(),
+                "claude-haiku-5-5".into(),
+                "claude-haiku-4-5-20251001".into(),
+            ]),
+        }));
+    }
+    shoot(&app, "c05b-model-list-open");
+    // Embeddings made here; a service's fields changed.
+    let mut app = at(P::Embeddings);
+    let _ = app.update(Message::Settings(crate::SettingsMsg::EmbedHere(true)));
+    shoot(&app, "c06-embeddings-here");
+    let mut app = at(P::Embeddings);
+    let _ = app.update(Message::Settings(crate::SettingsMsg::EmbedHere(false)));
+    let _ = app.update(Message::Settings(crate::SettingsMsg::EmbedModelChanged(
+        "nomic-embed".into(),
+    )));
+    shoot(&app, "c07-embeddings-service-changed");
+    // Voice, below its fold.
+    let app = at(P::Voice);
+    below(&app, "c08-voice-below", 520.0);
+    below(&app, "c09-voice-foot", 2000.0);
+    // Integrations: a server, an agent, what the registry found.
+    let mut app = at(P::Integrations);
+    app.settings.integrations.mcp = vec![
+        clew_core::mcp::ServerConfig {
+            name: "docs".into(),
+            transport: clew_core::mcp::Transport::Http {
+                url: "https://mcp.example/".into(),
+                headers: Vec::new(),
+            },
+            enabled: true,
+            approve: clew_core::mcp::Approve::Ask,
+            allow: Vec::new(),
+            timeout: std::time::Duration::from_secs(10),
+        },
+        clew_core::mcp::ServerConfig {
+            name: "notes".into(),
+            transport: clew_core::mcp::Transport::Http {
+                url: "https://notes.example/mcp".into(),
+                headers: vec![("Authorization".into(), "Bearer x".into())],
+            },
+            enabled: false,
+            approve: clew_core::mcp::Approve::Ask,
+            allow: Vec::new(),
+            timeout: std::time::Duration::from_secs(10),
+        },
+    ];
+    app.settings.integrations.statuses.insert(
+        "docs".into(),
+        clew_core::mcp::hub::Status::Failed("The MCP server failed: it hung up".into()),
+    );
+    app.settings.integrations.acp = vec![clew_core::acp::AgentConfig {
+        name: "my-agent".into(),
+        launch: clew_core::linerpc::Launch {
+            program: "my-agent".into(),
+            args: vec!["--acp".into()],
+            env: Vec::new(),
+            cwd: None,
+        },
+        share_mcp: true,
+    }];
+    let entries = clew_core::mcp::registry::parse(
+        r#"{"servers": [
+          {"server": {"name": "io.github.acme/notes-mcp", "description": "Your notes.",
+            "version": "1.2.0", "packages": [{"registryType": "npm",
+              "identifier": "@acme/notes", "version": "1.2.0",
+              "environmentVariables": [{"name": "NOTES_TOKEN", "description": "An API token",
+                "isRequired": true, "isSecret": true}]}]}},
+          {"server": {"name": "com.example/bundle", "version": "1",
+            "packages": [{"registryType": "mcpb", "identifier": "x"}]}}]}"#,
+    )
+    .unwrap();
+    app.settings.integrations.registry.query = "notes".into();
+    app.settings.integrations.registry.found = Some(Ok(entries));
+    app.settings.integrations.mcp_add_error = Some("give the server a name".into());
+    shoot(&app, "c10-integrations-filled");
+    below(&app, "c11-integrations-below", 420.0);
+    below(&app, "c12-integrations-lower", 900.0);
+    below(&app, "c13-integrations-foot", 3000.0);
+    let app = at(P::Integrations);
+    below(&app, "c14-integrations-empty-foot", 3000.0);
+    let mut app = at(P::Integrations);
+    app.settings.integrations.registry.query = "zzzz".into();
+    app.settings.integrations.registry.found = Some(Ok(Vec::new()));
+    shoot(&app, "c14b-registry-no-matches");
+    // Plugins: one installed, Rust missing; Rust ready.
+    let mut app = at(P::Plugins);
+    app.plugins.installed = vec![crate::app::tests::installed_plugin(true)];
+    app.plugins.building =
+        crate::app::plugins::Building::Missing(clew_plugin::toolchain::Missing {
+            why: clew_plugin::toolchain::Why::NoRust,
+            setup: Some(clew_plugin::toolchain::Setup::Install),
+            rustup: false,
+        });
+    shoot(&app, "c15-plugins-one-rust-missing");
+    let mut app = at(P::Plugins);
+    app.plugins.building = crate::app::plugins::Building::Ready {
+        version: "1.90.0".into(),
+        own: true,
+    };
+    app.plugins.own_rust = true;
+    shoot(&app, "c16-plugins-none-rust-ready");
+    // Language servers, below the fold.
+    let app = at(P::Languages);
+    below(&app, "c17-languages-below", 520.0);
+    below(&app, "c18-languages-foot", 3000.0);
+    // Shortcuts: one being rebound, one refused, nothing found, the motions.
+    let mut app = at(P::Shortcuts);
+    app.rebinding = Some(crate::keymap::Action::ALL[1]);
+    app.keymap_notice = Some("⌘P is Go to File's.".into());
+    shoot(&app, "c19-shortcuts-rebinding");
+    // One changed: its reset beside it, and Reset All lit.
+    let mut app = at(P::Shortcuts);
+    app.keymap.rebind(
+        crate::keymap::Action::ALL[1],
+        crate::keymap::Chord::cmd('j'),
+    );
+    shoot(&app, "c19b-shortcuts-one-changed");
+    let mut app = at(P::Shortcuts);
+    let _ = app.update(Message::Settings(crate::SettingsMsg::ShortcutsFilter(
+        "zzzz".into(),
+    )));
+    shoot(&app, "c20-shortcuts-nothing");
+    let app = at(P::Shortcuts);
+    below(&app, "c21-shortcuts-motions", 2500.0);
+    below(&app, "c22-shortcuts-foot", 9000.0);
+    // Usage: calls made.
+    let mut app = at(P::Usage);
+    let now = crate::app::usage::now_secs();
+    app.usage.entries = Some(
+        (0..9)
+            .map(|i| crate::app::usage::Entry {
+                at: now - i * 40_000,
+                purpose: if i % 2 == 0 { "ask" } else { "explain" }.into(),
+                model: app.usage.model.clone(),
+                input: 12_000 + i * 900,
+                cached: 0,
+                written: 0,
+                output: 800 + i * 50,
+            })
+            .collect(),
+    );
+    shoot(&app, "c23-usage-calls");
+    below(&app, "c24-usage-below", 520.0);
+    below(&app, "c25-usage-foot", 3000.0);
+    app.usage.editing_prices = true;
+    below(&app, "c26-usage-editing-prices", 3000.0);
+    // Updates: up to date, one on offer, a check that failed.
+    let mut app = at(P::Updates);
+    app.update.last_check = Some(crate::CheckOutcome::UpToDate);
+    shoot(&app, "c27-updates-up-to-date");
+    app.update.last_check = Some(crate::CheckOutcome::Failed("no network".into()));
+    shoot(&app, "c28-updates-check-failed");
+    app.update.checking = true;
+    shoot(&app, "c29-updates-checking");
+    app.update.checking = false;
+    app.update.last_check = Some(crate::CheckOutcome::Found);
+    app.update.available = Some(crate::app::state::AvailableUpdate {
+        version: clew_core::update::Version::parse("9.9.9").unwrap(),
+        dmg_url: None,
+        notes: Vec::new(),
+    });
+    shoot(&app, "c30-updates-available");
+}
+
+/// Settings says little, and says it once: no line at a page's foot naming
+/// the file it is kept in, no hint over the shortcuts, no sentence in an
+/// empty group telling what to add — "None" — and what a switch or a field
+/// is for is behind its ⓘ, not a grey line under its name.
+#[test]
+fn settings_pages_keep_their_words_few() {
+    use crate::SettingsPage as P;
+    let page = |page: P| {
+        let mut app = blank_app();
+        let _ = app.update(Message::Settings(crate::SettingsMsg::OpenAt(page)));
+        app
+    };
+    let app = page(P::Integrations);
+    {
+        let mut sim = sim_of(&app);
+        assert!(shows(&mut sim, "None"));
+        for gone in [
+            "More options in",
+            "No MCP servers",
+            "No agents",
+            "Or paste an mcpServers snippet.",
+            "Starts the agent in ACP mode.",
+        ] {
+            assert!(!shows(&mut sim, gone), "{gone}");
+        }
+    }
+    let app = page(P::Updates);
+    {
+        let mut sim = sim_of(&app);
+        assert!(shows(&mut sim, "Check for Updates Automatically"));
+        assert!(!shows(&mut sim, "GitHub"), "what it does is behind its ⓘ");
+    }
+    let app = page(P::Usage);
+    {
+        let mut sim = sim_of(&app);
+        assert!(shows(&mut sim, "Keep Explanations Up to Date"));
+        assert!(!shows(&mut sim, "AI calls each time"));
+        assert!(!shows(&mut sim, "Checking it costs nothing"));
+    }
+    let app = page(P::Plugins);
+    {
+        let mut sim = sim_of(&app);
+        assert!(shows(&mut sim, "Installed"));
+        assert!(shows(&mut sim, "Install from a File…"));
+        assert!(shows(&mut sim, "None"));
+        for gone in ["Have a plugin file?", "Ask your agent", "isolated"] {
+            assert!(!shows(&mut sim, gone), "{gone}");
+        }
+    }
+    // Reset All stands in the Shortcuts header whether or not a shortcut
+    // was changed, and presses nothing while none was.
+    let mut app = page(P::Shortcuts);
+    {
+        let mut sim = sim_of(&app);
+        assert!(shows(&mut sim, "Reset All"));
+        assert!(!shows(&mut sim, "Saved to"));
+    }
+    assert!(pressing(|| super::settings_modal(&app), "Reset All").is_empty());
+    app.keymap.rebind(
+        crate::keymap::Action::ALL[1],
+        crate::keymap::Chord::cmd('j'),
+    );
+    assert!(matches!(
+        pressing(|| super::settings_modal(&app), "Reset All").as_slice(),
+        [Message::Window(crate::WindowMsg::RebindResetAll)]
+    ));
+}
+
+/// A shortcut whose default another one now has cannot go back to it:
+/// said in its own row, where its keys stood, and the row then waits for
+/// other keys. It was a line over the list, far from the row.
+#[test]
+fn a_reset_to_a_taken_default_is_said_in_its_row() {
+    let mut app = blank_app();
+    let _ = app.update(Message::Settings(crate::SettingsMsg::OpenAt(
+        crate::SettingsPage::Shortcuts,
+    )));
+    let (moved, taker) = (crate::keymap::Action::ALL[0], crate::keymap::Action::ALL[1]);
+    let default = app.keymap.chord(moved);
+    app.keymap.rebind(moved, crate::keymap::Chord::cmd('j'));
+    app.keymap.rebind(taker, default);
+    let _ = app.update(Message::Window(crate::WindowMsg::RebindReset(moved)));
+    assert_eq!(app.rebinding, Some(moved));
+    let notice = app.keymap_notice.clone().expect("why it did not go back");
+    assert!(notice.contains(taker.label()), "{notice}");
+    {
+        let mut sim = sim_of(&app);
+        assert!(shows(&mut sim, &notice));
+        assert!(!shows(&mut sim, "Press New Keys"));
+    }
+    let _ = app.update(Message::Window(crate::WindowMsg::RebindCancel));
+    assert!(app.rebinding.is_none() && app.keymap_notice.is_none());
+}
+
+/// The registry is searched from a search field, as every list is: Esc
+/// empties it — and closes nothing — and what it found goes with its words.
+#[test]
+fn the_registry_search_is_a_search_field() {
+    use crate::IntegrationsMsg as M;
+    let mut app = blank_app();
+    let _ = app.update(Message::Settings(crate::SettingsMsg::OpenAt(
+        crate::SettingsPage::Integrations,
+    )));
+    app.settings.integrations.registry.query = "zzzz".into();
+    app.settings.integrations.registry.found = Some(Ok(Vec::new()));
+    {
+        let mut sim = sim_of(&app);
+        assert!(shows(&mut sim, "No Matches"));
+        assert!(!shows(&mut sim, "Nothing found"));
+    }
+    let _ = app.update(Message::Integrations(M::RegistryEscaped));
+    {
+        let reg = &app.settings.integrations.registry;
+        assert!(reg.query.is_empty() && reg.found.is_none());
+    }
+    assert!(app.escape_taken && app.settings.open);
+    app.escape_taken = false;
+    // In an empty one, Escape goes on to do what it does.
+    let _ = app.update(Message::Integrations(M::RegistryEscaped));
+    assert!(!app.escape_taken);
+    // Emptied by hand, its results go too.
+    app.settings.integrations.registry.found = Some(Ok(Vec::new()));
+    let _ = app.update(Message::Integrations(M::RegistryQuery("x".into())));
+    assert!(app.settings.integrations.registry.found.is_some());
+    let _ = app.update(Message::Integrations(M::RegistryQuery(String::new())));
+    assert!(app.settings.integrations.registry.found.is_none());
 }

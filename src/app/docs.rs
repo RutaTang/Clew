@@ -15,6 +15,10 @@ use crate::*;
 /// over-claim this freshness key must never make.
 pub(crate) const DOCS_REV_STALE: u64 = u64::MAX;
 
+/// The most files a project may have for its API index to be read ahead
+/// ([`App::read_docs_ahead`]).
+pub(crate) const DOCS_AHEAD_FILES: usize = 5000;
+
 fn page_for_item(rel: &str, item: &clew_protocol::DocItem, show_all: bool) -> DocPage {
     let mut entries = Vec::new();
     flatten_doc(item, 0, show_all, &mut entries);
@@ -49,6 +53,41 @@ impl App {
         if let Some(id) = self.send_retrying(clew_protocol::Request::BuildDocs) {
             self.proj.docs.rev = self.proj.registry.revision();
             self.proj.link.pending_docs = Some(id);
+            self.proj.docs.failed = None;
+        }
+    }
+
+    /// The Type Graph is drawn from the API index: while it is open, an
+    /// index missing or stale is asked for by itself whenever one may now
+    /// be had — its server just up, or done reading the project. It was
+    /// asked for as the graph opened, and after that at the press of a
+    /// button the page showed: a graph opened before its server was up
+    /// waited for that press.
+    pub(crate) fn feed_type_graph(&mut self) {
+        if self.proj.overlay == Some(Overlay::ProjectTypes) {
+            self.ensure_docs();
+        }
+    }
+
+    /// The API index, read ahead for a project on this machine: the API
+    /// Docs view, the Glossary and the Type Graph are each read from it,
+    /// and it was asked for as the first of them opened — which then opened
+    /// onto a wait, its mark shown for the moment the build took. Asked for
+    /// whenever one may be had (the project read, its server up) until one
+    /// has come.
+    ///
+    /// Not for a project on another host, whose index crosses the link
+    /// whole, nor for one of more files than [`DOCS_AHEAD_FILES`], whose
+    /// index is long in the building and large in the keeping: theirs is
+    /// asked for by the view that needs it, as before.
+    pub(crate) fn read_docs_ahead(&mut self) {
+        let modest = self
+            .proj
+            .project
+            .as_ref()
+            .is_some_and(|p| p.files.len() <= DOCS_AHEAD_FILES);
+        if modest && self.local_project_state() && self.proj.docs.generation == 0 {
+            self.ensure_docs();
         }
     }
 
@@ -59,6 +98,7 @@ impl App {
         // A new index: the DOCS tree's memoized grouping is recomputed.
         self.proj.docs.generation += 1;
         self.proj.link.pending_docs = None;
+        self.proj.docs.failed = None;
         // The open doc page was flattened from the PREVIOUS index, so a
         // rebuild would leave it presenting pre-edit signatures and doc text,
         // with an "Open source" button carrying the pre-edit line. Re-resolve
@@ -105,6 +145,11 @@ impl App {
         if self.proj.overlay == Some(Overlay::ProjectTypes) {
             self.rebuild_type_graph();
             return self.refresh_graph_layout();
+        }
+        // A project graph's nodes are found among its types: its map is
+        // its own, and stays as it is.
+        if self.proj.overlay == Some(Overlay::ProjectMaps) {
+            self.rebuild_type_graph();
         }
         Task::none()
     }
@@ -162,6 +207,7 @@ impl App {
         self.proj.overview.showing = false;
         self.proj.stats.showing = false;
         self.proj.weak.showing = false;
+        self.proj.arch.showing = false;
         self.proj.glossary.showing = false;
         self.proj.plugin_page = None;
     }
@@ -242,10 +288,6 @@ impl App {
     /// (after its one ownership check and the menu bookkeeping).
     pub(crate) fn update_docs(&mut self, message: DocsMsg) -> Task<Message> {
         match message {
-            DocsMsg::Refresh => {
-                self.request_docs();
-                Task::none()
-            }
             DocsMsg::ToggleFile(rel) => {
                 if !self.proj.docs.expanded.remove(&rel) {
                     self.proj.docs.expanded.insert(rel);

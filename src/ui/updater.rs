@@ -4,9 +4,12 @@
 use iced::widget::{Row, column, container, row, scrollable, space, text};
 
 use super::button;
-use iced::{Element, Fill, Length};
+use iced::{Element, Fill, Length, Padding};
 
-use super::{Backdrop, CONFIRM_PAD, DIALOG_W, NOTES_MAX_W, Placement, human_size, modal, slot, ts};
+use super::{
+    Backdrop, CONFIRM_PAD, DIALOG_W, NOTES_MAX_W, Placement, human_size, modal, slot, thin_scroll,
+    ts,
+};
 use crate::{App, Message, UpdatePhase, theme, tr};
 use crate::{ContentMsg, UpdaterMsg};
 
@@ -39,12 +42,12 @@ pub(crate) fn update_banner(app: &App) -> Option<Element<'_, Message>> {
                 .color(theme::fg_muted())
                 .width(Fill),
             action_button(
-                tr!("What's new"),
+                tr!("What's New"),
                 Message::Updater(UpdaterMsg::ShowNotes),
                 false
             ),
             action_button(
-                tr!("Update now"),
+                tr!("Update Now"),
                 Message::Updater(UpdaterMsg::InstallStart),
                 true
             ),
@@ -110,11 +113,13 @@ pub(crate) fn update_banner(app: &App) -> Option<Element<'_, Message>> {
                 .color(theme::fg_muted())
                 .width(Fill),
         ],
+        // Said as Settings → Updates says it: its mark and its words in
+        // the colour failures are said in.
         UpdatePhase::Failed(e) => row![
-            text("⚠").size(ts::BODY).color(theme::warn()),
+            crate::glyph::icon(crate::glyph::Glyph::Info, theme::danger(), 13.0),
             text(tr!("Update failed: {error}", error = e))
                 .size(ts::BODY)
-                .color(theme::fg_muted())
+                .color(theme::danger())
                 .width(Fill),
             action_button(
                 tr!("Retry"),
@@ -136,7 +141,7 @@ pub(crate) fn update_banner(app: &App) -> Option<Element<'_, Message>> {
     )
 }
 
-/// The scrolling release-notes modal, opened from "What's new".
+/// The scrolling release-notes modal, opened from "What's New".
 pub(crate) fn update_notes_modal(app: &App) -> Element<'_, Message> {
     let Some(update) = app.update.available.as_ref() else {
         return slot();
@@ -152,10 +157,20 @@ pub(crate) fn update_notes_modal(app: &App) -> Element<'_, Message> {
         iced::widget::markdown::view(&update.notes, theme::markdown_settings())
             .map(|url| Message::Content(ContentMsg::OpenLink(url.to_string())))
     };
-    let notes = scrollable(container(notes).padding([0, 6]).max_width(NOTES_MAX_W))
-        .width(Fill)
-        .height(Fill)
-        .style(theme::overlay_scrollbar);
+    // The app's own bar, its room kept clear of the notes.
+    let notes = scrollable(
+        container(notes)
+            .padding(Padding {
+                left: 6.0,
+                right: super::chrome::BAR_GUTTER,
+                ..Padding::ZERO
+            })
+            .max_width(NOTES_MAX_W),
+    )
+    .width(Fill)
+    .height(Fill)
+    .direction(thin_scroll())
+    .style(theme::overlay_scrollbar);
 
     // While downloading / installing the button is disabled (no `on_press`).
     let busy = matches!(
@@ -163,14 +178,14 @@ pub(crate) fn update_notes_modal(app: &App) -> Element<'_, Message> {
         UpdatePhase::Downloading | UpdatePhase::Installing
     );
     let update_now = {
-        let b = button(text(tr!("Update now")).size(ts::BASE))
+        let b = button(text(tr!("Update Now")).size(ts::BASE))
             .style(theme::primary_button)
             .padding([6, 16]);
         if busy {
             b
         } else {
             b.on_press(super::heard::answer(
-                tr!("Update now"),
+                tr!("Update Now"),
                 super::heard::Answer::Yes,
                 Message::Updater(UpdaterMsg::InstallStart),
             ))
@@ -182,7 +197,7 @@ pub(crate) fn update_notes_modal(app: &App) -> Element<'_, Message> {
             text(format!("Clew {version}"))
                 .size(ts::TITLE)
                 .color(theme::fg_bright()),
-            text(tr!("What's new"))
+            text(tr!("What's New"))
                 .size(ts::BODY)
                 .color(theme::fg_muted()),
             container(notes).height(Length::Fixed(360.0)),
@@ -231,18 +246,11 @@ fn action_button(label: &'static str, msg: Message, primary: bool) -> Element<'s
     }
 }
 
-/// The banner's dismiss (✕) button.
+/// The banner's dismiss (✕) button: the × that takes one thing away,
+/// named by its tip.
 fn dismiss_button() -> Element<'static, Message> {
-    button(crate::glyph::icon(
-        crate::glyph::Glyph::Close,
-        theme::dim(),
-        10.0,
-    ))
-    .style(theme::toolbar_button)
-    .padding([2, 6])
-    .on_press(super::heard::said(
+    super::chrome::remove_button(
         tr!("Dismiss"),
         Message::Updater(UpdaterMsg::BannerDismissed),
-    ))
-    .into()
+    )
 }

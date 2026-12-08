@@ -19,9 +19,14 @@ pub(crate) fn usage_page(app: &App) -> Element<'_, Message> {
             None,
             None,
             vec![form::item(
-                tr!("This month"),
+                tr!("This Month"),
                 None,
-                text(tr!("Loading…")).size(ts::BODY).color(theme::dim()),
+                // In the cost's place, at its size: only fainter — and
+                // only once the wait has lasted, read as it is in a moment.
+                super::late::late(
+                    "spent",
+                    text(tr!("Loading…")).size(ts::BASE).color(theme::dim()),
+                ),
             )],
         )),
         Some(entries) => {
@@ -29,7 +34,7 @@ pub(crate) fn usage_page(app: &App) -> Element<'_, Message> {
             groups.push(spent_group(&s));
             if !s.by_purpose.is_empty() {
                 groups.push(form::group(
-                    tr!("This month by feature"),
+                    tr!("This Month by Feature"),
                     None,
                     None,
                     s.by_purpose
@@ -52,7 +57,7 @@ pub(crate) fn usage_page(app: &App) -> Element<'_, Message> {
                     .filter_map(usage::Entry::cost)
                     .any(|c| c > 0.0 && c < 0.01);
                 groups.push(form::group(
-                    tr!("Latest calls"),
+                    tr!("Latest Calls"),
                     None,
                     None,
                     s.recent
@@ -80,10 +85,14 @@ pub(crate) fn usage_page(app: &App) -> Element<'_, Message> {
                                 || "—".to_string(),
                                 |c| usage::money_in_column(c, fine),
                             );
+                            // As every other cost on the page is said.
                             form::item(
                                 usage::call_label(&e.purpose),
                                 Some(about),
-                                text(cost).size(ts::BODY).color(theme::fg()),
+                                text(cost)
+                                    .size(ts::BASE)
+                                    .font(crate::fonts::UI_MEDIUM)
+                                    .color(theme::fg()),
                             )
                         })
                         .collect(),
@@ -96,26 +105,23 @@ pub(crate) fn usage_page(app: &App) -> Element<'_, Message> {
     // turn off. A file changed on disk explained itself again, and opening
     // Ask wrote its questions, with nothing anywhere saying so.
     groups.push(form::group(
-        tr!("Automatic AI calls"),
+        tr!("Automatic AI Calls"),
         None,
         None,
-        vec![form::toggle(
-            tr!("Keep explanations up to date"),
-            Some(
-                tr!("When code changes, Clew explains the changed parts again, using a few AI calls each time. When off, the status bar shows that explanations are out of date, and you choose when to update them.")
-                    .to_string(),
+        vec![
+            form::toggle_info(
+                tr!("Keep Explanations Up to Date"),
+                tr!("Explains changed code again by itself. A few AI calls each time."),
+                app.keep_explanations_fresh,
+                |on| Message::Usage(UsageMsg::KeepFresh(on)),
             ),
-            app.keep_explanations_fresh,
-            |on| Message::Usage(UsageMsg::KeepFresh(on)),
-        ), form::toggle(
-            tr!("Suggest questions in Ask"),
-            Some(
-                tr!("When Ask opens, Clew writes a few questions about the code you're on, using one small AI call for each new place. When off, Ask offers general questions.")
-                    .to_string(),
+            form::toggle_info(
+                tr!("Suggest Questions in Ask"),
+                tr!("Writes questions about the code you're on. One small AI call each time."),
+                app.suggest_questions,
+                |on| Message::Usage(UsageMsg::SuggestQuestions(on)),
             ),
-            app.suggest_questions,
-            |on| Message::Usage(UsageMsg::SuggestQuestions(on)),
-        )],
+        ],
     ));
     form::page(groups)
 }
@@ -128,7 +134,7 @@ fn balance_group(app: &App) -> Element<'_, Message> {
     let refresh = |busy: bool| -> Element<'_, Message> {
         super::toolbar::busy_action(
             Glyph::Refresh,
-            tr!("Check again"),
+            tr!("Check Again"),
             Some(Message::Usage(UsageMsg::RefreshBalance)),
             busy,
         )
@@ -137,13 +143,13 @@ fn balance_group(app: &App) -> Element<'_, Message> {
         let about = match kind {
             llm::Provider::Custom => tr!("This endpoint doesn't report a balance.").to_string(),
             _ => tr!(
-                "{provider} doesn't share the balance with API keys. See it on the billing page.",
+                "{provider} doesn't show it to API keys.",
                 provider = provider
             ),
         };
         let control: Element<'_, Message> = match usage::billing_page(kind) {
             Some(_) => form::action(
-                tr!("Open billing page"),
+                tr!("Open Billing Page"),
                 Some(Message::Usage(UsageMsg::OpenBilling)),
             )
             .into(),
@@ -157,14 +163,10 @@ fn balance_group(app: &App) -> Element<'_, Message> {
             space().width(0),
         )
     } else {
-        let told = tr!(
-            "From your {provider} account. Checking it costs nothing.",
-            provider = provider
-        );
         match &app.usage.balance {
             Balance::Read(amounts, _) => form::item(
                 tr!("Balance"),
-                Some(told),
+                None,
                 row![
                     text(balance_said(amounts))
                         .size(ts::BASE)
@@ -200,9 +202,10 @@ fn balance_group(app: &App) -> Element<'_, Message> {
             },
             Balance::Reading | Balance::Unread | Balance::NotTold => form::item(
                 tr!("Balance"),
-                Some(told),
+                None,
                 row![
-                    text(tr!("Checking…")).size(ts::BODY).color(theme::dim()),
+                    // In the balance's place, at its size: only fainter.
+                    text(tr!("Checking…")).size(ts::BASE).color(theme::dim()),
                     refresh(true),
                 ]
                 .spacing(8)
@@ -219,9 +222,9 @@ fn balance_group(app: &App) -> Element<'_, Message> {
 fn fix_in_settings<'a>(field: crate::app::state::LlmField) -> Element<'a, Message> {
     use crate::app::state::LlmField;
     let label = match field {
-        LlmField::Key => tr!("Check the API key"),
-        LlmField::Model => tr!("Check the model"),
-        LlmField::BaseUrl => tr!("Check the base URL"),
+        LlmField::Key => tr!("Check the API Key"),
+        LlmField::Model => tr!("Check the Model"),
+        LlmField::BaseUrl => tr!("Check the Base URL"),
     };
     button(text(label).size(ts::SMALL))
         .style(theme::toolbar_button)
@@ -277,7 +280,7 @@ fn spent_group<'a>(s: &usage::Summary) -> Element<'a, Message> {
             cost_text(&s.today),
         ),
         form::item(
-            tr!("This month"),
+            tr!("This Month"),
             Some(calls_line(&s.month)),
             cost_text(&s.month),
         ),
@@ -347,7 +350,7 @@ fn spent_group<'a>(s: &usage::Summary) -> Element<'a, Message> {
     // What a bar measures, said as its heading; when it runs, under it.
     let caption = |words: &str| text(words.to_string()).size(ts::SMALL).color(theme::dim());
     let bars: Element<'a, Message> = if none {
-        container(caption(tr!("No AI calls in these 30 days yet.")))
+        container(caption(tr!("No AI Calls")))
             .height(CHART_H)
             .width(Fill)
             .center_y(CHART_H)
@@ -358,9 +361,9 @@ fn spent_group<'a>(s: &usage::Summary) -> Element<'a, Message> {
     rows.push(form::row_of(
         column![
             caption(if priced {
-                tr!("Cost per day")
+                tr!("Cost per Day")
             } else {
-                tr!("Tokens per day")
+                tr!("Tokens per Day")
             }),
             bars,
             // The first bar's day, said as its tooltip says it ("30 days
@@ -463,7 +466,7 @@ fn prices_group<'a>(app: &'a App, model: &str) -> Element<'a, Message> {
     if model.is_empty() {
         return form::group_note(
             tr!("Prices"),
-            Some(tr!("Set a model on the Language model page first.").to_string()),
+            Some(tr!("Set a model on the Language Model page first.").to_string()),
             None,
             Vec::new(),
         );
@@ -473,7 +476,7 @@ fn prices_group<'a>(app: &'a App, model: &str) -> Element<'a, Message> {
     let defaults = usage::builtin_price(model).is_some();
     let restore = || {
         form::action(
-            tr!("Restore defaults"),
+            tr!("Restore Defaults"),
             Some(Message::Usage(UsageMsg::ResetPrice)),
         )
     };
@@ -488,18 +491,18 @@ fn prices_group<'a>(app: &'a App, model: &str) -> Element<'a, Message> {
             output = price_said(p.output).as_str(),
             cached = price_said(p.cached).as_str()
         );
-        let about = match (own, app.usage.price_saved) {
-            (true, true) => tr!("Your prices are saved. {prices}", prices = said.as_str()),
-            (true, false) => tr!("Your prices. {prices}", prices = said.as_str()),
-            // How current Clew's list is, so a price a reader doubts can be
-            // judged by its age. Noon UTC: the same calendar day for nearly
-            // every reader's clock.
-            (false, _) => {
+        // Whose prices: the reader's own said so; Clew's with how current
+        // its list is behind the ⓘ, so a price a reader doubts can be judged
+        // by its age. Noon UTC: the same calendar day for nearly every
+        // reader's clock.
+        let (about, info) = match own {
+            true => (tr!("Your prices. {prices}", prices = said.as_str()), None),
+            false => {
                 let checked = crate::app::prices::list().checked as i64 + 12 * 3600;
                 let date = super::panes::short_date(checked, usage::now_secs() as i64);
-                crate::i18n::sentences(
-                    &said,
-                    &tr!("Clew's price list was checked on {date}.", date = date),
+                (
+                    said,
+                    Some(tr!("Clew's price list, checked on {date}.", date = date)),
                 )
             }
         };
@@ -511,12 +514,11 @@ fn prices_group<'a>(app: &'a App, model: &str) -> Element<'a, Message> {
             tr!("Edit"),
             Some(Message::Usage(UsageMsg::EditPrices(true))),
         ));
-        return form::group(
-            tr!("Prices"),
-            None,
-            None,
-            vec![form::item(model.to_string(), Some(about), buttons)],
-        );
+        let row = match info {
+            Some(info) => form::item_info(model.to_string(), info, Some(about), buttons),
+            None => form::item(model.to_string(), Some(about), buttons),
+        };
+        return form::group(tr!("Prices"), None, None, vec![row]);
     }
     let shown = app.usage.price_draft.clone().unwrap_or_else(|| {
         known.map_or_else(Default::default, |p| {
@@ -580,7 +582,7 @@ fn prices_group<'a>(app: &'a App, model: &str) -> Element<'a, Message> {
     .all(|(which, value)| problem(*which, value).is_none());
     let mut rows = vec![
         field(tr!("Input"), PriceField::Input, input.clone()),
-        field(tr!("Cached input"), PriceField::Cached, cached.clone()),
+        field(tr!("Cached Input"), PriceField::Cached, cached.clone()),
         field(tr!("Output"), PriceField::Output, output.clone()),
     ];
     // Editing prices Clew knows: a way back to the line, and to its own.
@@ -596,30 +598,16 @@ fn prices_group<'a>(app: &'a App, model: &str) -> Element<'a, Message> {
         // prices last kept — Done waits for prices it can keep, and the
         // reader who cleared a field to give up had no way out but typing.
         if !all_right {
-            buttons = buttons.push(super::toolbar::tip_at(
-                form::action(
-                    tr!("Cancel"),
-                    Some(Message::Usage(UsageMsg::EditPrices(false))),
-                ),
-                tr!("Keep the last saved prices"),
-                None,
-                iced::widget::tooltip::Position::Top,
+            buttons = buttons.push(form::action(
+                tr!("Cancel"),
+                Some(Message::Usage(UsageMsg::EditPrices(false))),
             ));
         }
         let done = form::primary(
             tr!("Done"),
             all_right.then_some(Message::Usage(UsageMsg::EditPrices(false))),
         );
-        buttons = buttons.push(if all_right {
-            done.into()
-        } else {
-            super::toolbar::tip_at(
-                done,
-                tr!("Fix the prices marked in red first"),
-                None,
-                iced::widget::tooltip::Position::Top,
-            )
-        });
+        buttons = buttons.push(done);
         rows.push(form::row_of(
             row![space().width(Fill), buttons].align_y(iced::Center),
         ));
@@ -627,7 +615,7 @@ fn prices_group<'a>(app: &'a App, model: &str) -> Element<'a, Message> {
     // Whose prices these are, said over the fields as over the line.
     let about = match known {
         None => tr!(
-            "Clew doesn't know {model}'s prices. Enter them to see what calls cost.",
+            "No prices for {model}. Enter them to see what calls cost.",
             model = model
         ),
         Some(_) => model.to_string(),

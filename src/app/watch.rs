@@ -49,8 +49,8 @@ impl App {
         let mut seen = HashSet::new();
         // Split the changed paths in two. Content-tracked files (open,
         // already tracked, or a source file the index takes — the index's
-        // own filter, `fs_scan::index_language`) are read + hashed for a
-        // real content refresh. Everything else that changed (a .txt, a
+        // own filter, `fs_scan::index_language` — that no rule ignores) are
+        // read + hashed for a real content refresh. Everything else that changed (a .txt, a
         // .json) can't change content we display, but it can be the
         // *creation* or *deletion* of a tree entry — so it gets a cheap
         // existence probe (stat, no read) instead. The probe pairs each path
@@ -63,6 +63,9 @@ impl App {
         let mut candidates: Vec<(PathBuf, incremental::Version)> = Vec::new();
         let mut probes = watch::Probes {
             paths: Vec::new(),
+            unfollowed: Vec::new(),
+            tracked: Vec::new(),
+            shown: Vec::new(),
             listed: self
                 .proj
                 .project
@@ -86,7 +89,8 @@ impl App {
             // tracks it (a tracked file the scan lists, see
             // `fs_scan::index_language`).
             let rel = self.rel_of(&p);
-            let followed = open.contains(&p) || self.proj.registry.is_tracked(&p);
+            let shown = open.contains(&p);
+            let followed = shown || self.proj.registry.is_tracked(&p);
             if !followed {
                 let folders = walked.get_or_insert_with(|| {
                     self.proj
@@ -99,12 +103,25 @@ impl App {
                     continue;
                 }
             }
-            if followed
-                || (!clew_core::fs_scan::in_noise_dir(&rel)
-                    && clew_core::fs_scan::index_language(&rel, &p).is_some())
-            {
+            if followed {
+                // The project's, as far as this thread knows: whether the
+                // tree still lists it is the batch's reader's to say
+                // (`Probes::decide`).
+                if shown {
+                    probes.shown.push(p.clone());
+                } else {
+                    probes.tracked.push(p.clone());
+                }
                 let v = self.proj.registry.version(&p).unwrap_or(0);
                 candidates.push((p, v));
+            } else if !clew_core::fs_scan::in_noise_dir(&rel)
+                && clew_core::fs_scan::index_language(&rel, &p).is_some()
+            {
+                // A source file nothing follows: one just made, unless a
+                // rule ignores it — which the reader of the batch asks the
+                // scan's walk (`Probes::decide`), off this thread.
+                probes.unfollowed.push(p.clone());
+                candidates.push((p, 0));
             } else {
                 probes.paths.push(p);
             }
@@ -172,6 +189,9 @@ impl App {
         let mut deleted = false;
         let mut refreshed = 0usize;
         let mut touched: Vec<PathBuf> = Vec::new();
+        // Files shown that are not the project's (`FileEvent::Outside`):
+        // their views follow them, and nothing that is read of the project.
+        let mut outside: Vec<PathBuf> = Vec::new();
         // Open notebooks whose bytes moved: they cannot be reloaded from the
         // raw .ipynb, only re-read and re-parsed (see the pane loop below).
         let mut nb_refresh: Vec<PathBuf> = Vec::new();
@@ -205,16 +225,19 @@ impl App {
             // back, and it carries the only re-index, import refresh and trail
             // re-anchor those bytes will ever get.
             let path = match &event {
-                watch::FileEvent::Modified(c) => &c.path,
+                watch::FileEvent::Modified(c) | watch::FileEvent::Outside(c) => &c.path,
                 watch::FileEvent::Deleted(p) => p,
             };
+            let of_project = !matches!(event, watch::FileEvent::Outside(_));
             let current = self.proj.registry.version(path).unwrap_or(0);
             // Every event's path came from `candidates`, so it is in the map;
             // an absent one is treated as "was untracked", the same baseline
             // `on_files_changed` uses for a path the registry does not hold.
             let baseline = baselines.get(path).copied().unwrap_or(0);
             let applies = match &event {
-                watch::FileEvent::Modified(c) => current == baseline || current == c.hash,
+                watch::FileEvent::Modified(c) | watch::FileEvent::Outside(c) => {
+                    current == baseline || current == c.hash
+                }
                 // A deletion carries no bytes to be recognized by, so a moved
                 // registry leaves it genuinely undecidable: it may be the
                 // newer truth, or a stale delete of a path a later batch has
@@ -226,8 +249,12 @@ impl App {
                 continue;
             }
             match event {
-                watch::FileEvent::Modified(c) => {
-                    touched.push(c.path.clone());
+                watch::FileEvent::Modified(c) | watch::FileEvent::Outside(c) => {
+                    if of_project {
+                        touched.push(c.path.clone());
+                    } else {
+                        outside.push(c.path.clone());
+                    }
                     let lang_key = highlight::detect(&c.path);
                     // An untracked *source* file appearing is its creation,
                     // so the tree must gain it. Judged on the baseline rather
@@ -239,11 +266,15 @@ impl App {
                     // handled by the existence probe, which keeps an open
                     // non-source file merely being edited from looking
                     // structural here.
-                    structural |= lang_key.is_some() && baseline == 0;
+                    structural |= of_project && lang_key.is_some() && baseline == 0;
                     self.proj.registry.set(c.path.clone(), c.hash);
 
-                    // Re-index this one file (open or not) — off the UI thread.
-                    if let Some(lang) = lang_key {
+                    // Re-index this one file (open or not) — off the UI
+                    // thread. Not a file that is not the project's: read
+                    // into a pane (a definition followed into generated
+                    // code a rule ignores), its symbols joined the index
+                    // the first time a build wrote it again.
+                    if of_project && let Some(lang) = lang_key {
                         let rel = self.rel_of(&c.path);
                         to_index.push((c.path.clone(), rel, c.content.clone(), lang, c.hash));
                     }
@@ -288,6 +319,7 @@ impl App {
                     // Resync the language server's copy whether or not a pane
                     // still shows the file (see `resync_open_doc` for why).
                     self.resync_open_doc(&c.path, &c.content);
+                    self.forget_loose_blocks(&c.path);
                     // A value trace through this file follows its lines.
                     self.reanchor_flow(&c.path, Some(c.content.as_str()));
                 }
@@ -380,7 +412,7 @@ impl App {
         // A diff on screen shows its file against HEAD: computed again over
         // the new bytes (or none, once deleted).
         if let Some(abs) = self.proj.diff.as_ref().map(|d| d.abs.clone())
-            && touched.contains(&abs)
+            && (touched.contains(&abs) || outside.contains(&abs))
         {
             tasks.push(self.refresh_open_diff(&abs));
         }
@@ -556,6 +588,48 @@ impl App {
         Task::batch([saved, graph, calls])
     }
 
+    /// What a page shows of the project's files is read again when they
+    /// change under it: the API docs (their tab, a doc page, the Glossary,
+    /// the Type Graph), Code Statistics, Weak Spots. Each was read again as
+    /// its page was entered, and after that at the press of a Rebuild, a
+    /// Refresh or a Scan again on it: a page left open over a change stood
+    /// as it was until pressed. Run after every update; each is asked for
+    /// once for a revision of the files ([`crate::app::state::Reread`]).
+    pub(crate) fn sync_read_pages(&mut self) -> Option<Task<Message>> {
+        self.proj.project.as_ref()?;
+        let rev = self.proj.registry.revision();
+        let docs_shown = (self.sidebar == SidebarTab::Docs && self.show_left_sidebar)
+            || self.proj.docs.page.is_some()
+            || self.proj.glossary.showing
+            || self.proj.overlay == Some(Overlay::ProjectTypes);
+        if docs_shown
+            && !self.docs_loading()
+            && self.proj.docs.rev != rev
+            && self.proj.reread.docs != Some(rev)
+        {
+            self.proj.reread.docs = Some(rev);
+            self.request_docs();
+        }
+        let mut tasks = Vec::new();
+        if self.proj.stats.showing
+            && !self.proj.stats.building
+            && self.proj.stats.rev != rev
+            && self.proj.reread.stats != Some(rev)
+        {
+            self.proj.reread.stats = Some(rev);
+            tasks.push(self.start_stats());
+        }
+        if self.proj.weak.showing
+            && !self.proj.weak.building
+            && self.proj.weak.rev != rev
+            && self.proj.reread.weak != Some(rev)
+        {
+            self.proj.reread.weak = Some(rev);
+            tasks.push(self.measure_weak(true));
+        }
+        (!tasks.is_empty()).then(|| Task::batch(tasks))
+    }
+
     /// The per-file symbol map changed: a new revision, and the flattened
     /// view is stale. It is re-flattened (every symbol of the project copied)
     /// only when something reads it — at once while the finder shows symbols,
@@ -656,6 +730,16 @@ impl App {
             }
         }
         let changed_while_closed = indexed.changed.len();
+        // Code that changed while clew was closed is code its explanations
+        // have not seen, as a change the watcher reports is: said by the
+        // status bar, and explained again where that is done unasked. It
+        // waited for the first edit of the session to be either.
+        let changed_sources: Vec<PathBuf> = indexed
+            .changed
+            .iter()
+            .filter(|p| live.contains(*p) && highlight::detect(p).is_some())
+            .cloned()
+            .collect();
         self.rebuild_symbol_index();
         // Build the import graph from the same single tree read, merged the
         // same way: every file of the build is queued, but never over a
@@ -710,7 +794,13 @@ impl App {
         // a build only checks what moved while it ran — so this is what
         // rebuilds it.
         let calls_task = self.refresh_call_graph_in_use();
-        Task::batch([graph_task, structure_task, calls_task])
+        let refresh = if changed_sources.is_empty() {
+            Task::none()
+        } else {
+            self.proj.explain.changed_sources.extend(changed_sources);
+            self.request_auto_refresh()
+        };
+        Task::batch([graph_task, structure_task, calls_task, refresh])
     }
 
     /// (Re)build the Rust type-structure index off-thread (for the hover

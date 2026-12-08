@@ -646,7 +646,7 @@ impl App {
                     },
                     ApprovalOption {
                         id: "always".into(),
-                        label: tr!("Always allow {tool}", tool = target.tool.name),
+                        label: tr!("Always Allow {tool}", tool = target.tool.name),
                         allows: true,
                         always: true,
                     },
@@ -1863,7 +1863,24 @@ impl App {
                 return Task::none();
             }
             IntegrationsMsg::RegistryQuery(v) => {
+                // Emptied, what it found goes with it, as a searched list's
+                // rows do: they stood under an empty field.
+                if v.trim().is_empty() {
+                    draft.registry.found = None;
+                    draft.registry.searching = None;
+                }
                 draft.registry.query = v;
+                return Task::none();
+            }
+            // The Escape that empties the search does only that, as the
+            // Shortcuts search's does: the same press closed Settings.
+            IntegrationsMsg::RegistryEscaped => {
+                if !draft.registry.query.is_empty() {
+                    draft.registry.query.clear();
+                    draft.registry.found = None;
+                    draft.registry.searching = None;
+                    self.escape_taken = true;
+                }
                 return Task::none();
             }
             IntegrationsMsg::RegistrySearch => {
@@ -1910,9 +1927,8 @@ impl App {
                 draft.new_mcp_target = target;
                 draft.new_mcp_extra = extra;
                 draft.mcp_add_error = None;
-                draft.note = Some(tr!(
-                    "Filled in from the registry. Check the command, fill in what it needs, then click Add server."
-                ).to_string());
+                draft.note =
+                    Some(tr!("Filled in below. Check the command before you add it.").to_string());
                 draft.registry.used = Some(entry);
                 return Task::none();
             }

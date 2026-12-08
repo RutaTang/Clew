@@ -210,6 +210,7 @@ pub(crate) fn file_symbols_for(
             name: s.name,
             kind: s.kind,
             line: s.line,
+            end_line: s.end_line,
         })
         .collect();
     // Rescoped exactly like the client's own index (see `clew_core::rustscope`):

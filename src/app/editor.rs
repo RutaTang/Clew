@@ -90,6 +90,7 @@ impl App {
         self.proj.overview.showing = false;
         self.proj.stats.showing = false;
         self.proj.weak.showing = false;
+        self.proj.arch.showing = false;
         // The large Ask window steps aside to a card for the code it opens
         // (a citation clicked, a file the agent opened): the code is what
         // the reader goes there to see.
@@ -102,6 +103,21 @@ impl App {
         if self.proj.time_travel.take().is_some() {
             self.forget_failure_of(crate::app::state::FailureOf::Summary);
             self.forget_failure_of(crate::app::state::FailureOf::Story);
+        }
+        // So does a diff, which stands in for its own file's code: it
+        // stayed, unseen, and stood over the code again — as it was when
+        // Diff was pressed — once the reader came back to its file.
+        if self.proj.diff.as_ref().is_some_and(|d| d.abs != abs) {
+            self.proj.diff = None;
+            self.proj.diff_refresh = None;
+        }
+        if self
+            .proj
+            .diff_pending
+            .as_ref()
+            .is_some_and(|(_, file)| *file != abs)
+        {
+            self.forget_diff_pending();
         }
         // (A revision still loading goes with the session: its load answers
         // to the session's own request.) A history still loading is given up
@@ -604,10 +620,6 @@ impl App {
                 .registry
                 .set(abs.clone(), incremental::content_hash(source.as_bytes()));
         }
-        // Point the Imports tab at the newly focused file.
-        if pane == self.proj.active {
-            self.refresh_import_tree();
-        }
 
         let scroll = operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x: 0.0, y });
         // Start (or reuse) a language server for this file and open the doc.
@@ -926,9 +938,6 @@ impl App {
                 .registry
                 .set(abs.clone(), incremental::content_hash(source.as_bytes()));
         }
-        if pane == self.proj.active {
-            self.refresh_import_tree();
-        }
 
         let scroll = operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x: 0.0, y });
         let lsp_task = match lang_key {
@@ -1097,7 +1106,6 @@ impl App {
         for &pane in panes {
             self.forget_gutter_tip(Some(pane));
         }
-        let mut active_mounted = false;
         for &pane in panes {
             // Each pane keeps ITS own scroll and expanded outputs across a
             // refresh; the two halves of a split are read at different places.
@@ -1155,7 +1163,6 @@ impl App {
             };
             v.scroll_y = y;
             self.proj.panes[pane] = Some(v);
-            active_mounted |= pane == self.proj.active;
             tasks.push(operation::scroll_to(
                 ui::code_scroll_id(pane),
                 AbsoluteOffset { x: 0.0, y },
@@ -1167,9 +1174,6 @@ impl App {
             self.proj
                 .registry
                 .set(abs.clone(), incremental::content_hash(source.as_bytes()));
-        }
-        if active_mounted {
-            self.refresh_import_tree();
         }
         // Its script, sent to its language server again as the notebook
         // changes, once it was opened there (read as its script).
@@ -1272,6 +1276,7 @@ impl App {
         // reload either — on a remote project this reply is the only carrier
         // of the new bytes the client ever sees (see `resync_open_doc`).
         self.resync_open_doc(&abs, &source);
+        self.forget_loose_blocks(&abs);
         // Track the new bytes so the next change is detected against them —
         // local only, for the reason given in `apply_file_content`: remotely,
         // the publication that reported this change already bumped the version,
@@ -1387,15 +1392,19 @@ impl App {
     }
 
     pub(crate) fn on_toggle_diff(&mut self) -> Task<Message> {
-        // A second press while the diff is still being computed cancels it:
-        // its reply finds no pending request and is dropped, instead of
-        // opening the view the user just asked to turn off.
-        if self.proj.diff_pending.take().is_some() {
+        let active_abs = self.active_viewer().map(|v| v.abs.clone());
+        // A second press while this file's diff is still being computed
+        // cancels it: its reply finds no pending request and is dropped,
+        // instead of opening the view the user just asked to turn off.
+        // Another file's, still on its way, gives way to this one's: the
+        // press cancelled that one, and showed neither.
+        if let Some((_, pending)) = self.proj.diff_pending.take()
+            && Some(&pending) == active_abs.as_ref()
+        {
             self.status = tr!("Diff cancelled").into();
             return Task::none();
         }
         // Toggle off if already showing this file's diff.
-        let active_abs = self.active_viewer().map(|v| v.abs.clone());
         if let (Some(d), Some(abs)) = (&self.proj.diff, &active_abs)
             && d.abs == *abs
         {
@@ -1428,7 +1437,7 @@ impl App {
             tasks.push(self.update(Message::TimeTravel(TimeTravelMsg::Exit)));
         }
         if keep != FileView::Diff {
-            self.proj.diff_pending = None;
+            self.forget_diff_pending();
             if self.proj.diff.take().is_some() {
                 self.proj.diff_refresh = None;
                 tasks.push(self.restore_code_scroll(self.proj.active));
@@ -1443,6 +1452,23 @@ impl App {
             }
         }
         Task::batch(tasks)
+    }
+
+    /// The diff on its way given up, and what the status line said of it
+    /// taken back: "Computing the diff of…" stood there for good once
+    /// Skim or Time Travel, or another file, had taken its place.
+    pub(crate) fn forget_diff_pending(&mut self) {
+        if let Some((_, abs)) = self.proj.diff_pending.take() {
+            self.forget_computing_diff(&abs);
+        }
+    }
+
+    /// What the status line says while `abs`'s diff is computed, cleared —
+    /// if that is still what it says.
+    fn forget_computing_diff(&mut self, abs: &Path) {
+        if self.status == tr!("Computing the diff of {file}…", file = self.rel_of(abs)) {
+            self.status.clear();
+        }
     }
 
     /// The diff on screen again, when `path` — just changed or deleted on
@@ -1548,6 +1574,9 @@ impl App {
                     self.status.clear();
                     let d = DiffState::new(abs, rel, lines);
                     self.proj.diff = Some(self.with_file_length(d));
+                } else {
+                    // Shown over no other file — and no longer on its way.
+                    self.forget_computing_diff(&abs);
                 }
             }
         }
@@ -1597,69 +1626,104 @@ impl App {
             // reading the second pane, opened to the side, closed that one,
             // and the file being read went.
             let kept = usize::from(self.proj.active == 1 && self.proj.panes[1].is_some());
-            let closed = 1 - kept;
-            self.proj.split = false;
-            self.proj.panes[closed] = None;
-            // A load still in flight for the closed pane must not resurrect
-            // it as an invisible viewer — nor one a time-travel start there
-            // superseded, carried out once its history came to nothing: into
-            // a new second pane, should the split be open again by then.
-            self.cancel_pane_load(closed);
-            self.proj.link.superseded_open.take_if(|s| s.pane == closed);
-            // A time-travel start made there goes on in the pane left, should
-            // that show its file — its history shows there, and a jump there
-            // gives it up (`jump_gives_up_time_start`) — and is given up
-            // otherwise: its history would bring a session no pane shows,
-            // replacing the one there is, which opening its file ends.
-            let shown = self.proj.panes[kept].as_ref().map(|v| v.abs.clone());
-            if let Some(start) = self.proj.time_start.as_mut().filter(|s| s.pane == closed) {
-                if shown.as_ref() == Some(&start.abs) {
-                    start.pane = kept;
-                } else {
-                    // What it held back went with the pane, above.
-                    let _ = self.give_up_time_travel_start();
-                }
-            }
-            self.proj.context_menu = None;
-            // The second pane kept becomes the first, where it is: what
-            // waits on it waits there. A load still on its way to it would
-            // land in no pane, and is let go.
-            let mut moved = Task::none();
-            if kept == 1 {
-                self.proj.panes.swap(0, 1);
-                self.cancel_pane_load(1);
-                if let Some(s) = self.proj.link.superseded_open.as_mut() {
-                    s.pane = 0;
-                }
-                if let Some(start) = self.proj.time_start.as_mut() {
-                    start.pane = 0;
-                }
-                if let Some(anchor) = self.proj.walk.pending_anchor.as_mut() {
-                    anchor.pane = 0;
-                }
-                if let Some(v) = self.proj.panes[0].as_ref() {
-                    moved = operation::scroll_to(
-                        ui::code_scroll_id(0),
-                        AbsoluteOffset {
-                            x: v.scroll_x,
-                            y: v.scroll_y,
-                        },
-                    );
-                }
-            }
-            self.proj.active = 0;
-            // The margin is back, beside the pane left: its card is of
-            // that pane's caret — it went on telling of the closed one's
-            // ("subtotal, line 11" over line 1) until a click in the code.
-            let follow = self.follow_caret(Task::none());
-            return Task::batch([moved, follow, self.sync_reading_context()]);
-        } else {
-            self.proj.split = true;
-            // Duplicate the current file for side-by-side reading.
-            self.proj.panes[1] = self.proj.panes[0].clone();
-            self.proj.active = 1;
+            return self.close_split(kept);
         }
+        self.proj.split = true;
+        // Duplicate the current file for side-by-side reading.
+        self.proj.panes[1] = self.proj.panes[0].clone();
+        self.proj.active = 1;
         Task::none()
+    }
+
+    /// Close `pane` of a split, by its own ×: the other is kept, whichever
+    /// the reader was in. (The split could only be closed by its key or the
+    /// View menu, which keep the pane being read: nothing on screen closed
+    /// it.)
+    pub(crate) fn on_close_pane(&mut self, pane: usize) -> Task<Message> {
+        if !self.proj.split || pane > 1 {
+            return Task::none();
+        }
+        self.invalidate_hover();
+        self.forget_gutter_tip(None);
+        // What stood in its place, or over it, goes with it: a past
+        // revision or a diff there would show again in the pane kept,
+        // should that read the same file — the very thing just closed — and
+        // the find bar would stand over another pane's code with this
+        // one's matches.
+        let mut tasks = Vec::new();
+        if self.proj.active == pane {
+            if ui::time_travel_pane(self) == Some(pane) {
+                tasks.push(self.update(Message::TimeTravel(TimeTravelMsg::Exit)));
+            }
+            if ui::diff_on_screen(self) {
+                tasks.push(self.update(Message::Editor(EditorMsg::ToggleDiff)));
+            }
+            if self.proj.find.open {
+                tasks.push(self.update(Message::Editor(EditorMsg::FindClosed)));
+            }
+        }
+        tasks.push(self.close_split(1 - pane));
+        Task::batch(tasks)
+    }
+
+    /// Close the split, pane `kept` staying — as the first and only one.
+    fn close_split(&mut self, kept: usize) -> Task<Message> {
+        let closed = 1 - kept;
+        self.proj.split = false;
+        self.proj.panes[closed] = None;
+        // A load still in flight for the closed pane must not resurrect
+        // it as an invisible viewer — nor one a time-travel start there
+        // superseded, carried out once its history came to nothing: into
+        // a new second pane, should the split be open again by then.
+        self.cancel_pane_load(closed);
+        self.proj.link.superseded_open.take_if(|s| s.pane == closed);
+        // A time-travel start made there goes on in the pane left, should
+        // that show its file — its history shows there, and a jump there
+        // gives it up (`jump_gives_up_time_start`) — and is given up
+        // otherwise: its history would bring a session no pane shows,
+        // replacing the one there is, which opening its file ends.
+        let shown = self.proj.panes[kept].as_ref().map(|v| v.abs.clone());
+        if let Some(start) = self.proj.time_start.as_mut().filter(|s| s.pane == closed) {
+            if shown.as_ref() == Some(&start.abs) {
+                start.pane = kept;
+            } else {
+                // What it held back went with the pane, above.
+                let _ = self.give_up_time_travel_start();
+            }
+        }
+        self.proj.context_menu = None;
+        // The second pane kept becomes the first, where it is: what
+        // waits on it waits there. A load still on its way to it would
+        // land in no pane, and is let go.
+        let mut moved = Task::none();
+        if kept == 1 {
+            self.proj.panes.swap(0, 1);
+            self.cancel_pane_load(1);
+            if let Some(s) = self.proj.link.superseded_open.as_mut() {
+                s.pane = 0;
+            }
+            if let Some(start) = self.proj.time_start.as_mut() {
+                start.pane = 0;
+            }
+            if let Some(anchor) = self.proj.walk.pending_anchor.as_mut() {
+                anchor.pane = 0;
+            }
+            if let Some(v) = self.proj.panes[0].as_ref() {
+                moved = operation::scroll_to(
+                    ui::code_scroll_id(0),
+                    AbsoluteOffset {
+                        x: v.scroll_x,
+                        y: v.scroll_y,
+                    },
+                );
+            }
+        }
+        self.proj.active = 0;
+        // The margin is back, beside the pane left: its card is of
+        // that pane's caret — it went on telling of the closed one's
+        // ("subtotal, line 11" over line 1) until a click in the code.
+        let follow = self.follow_caret(Task::none());
+        Task::batch([moved, follow, self.sync_reading_context()])
     }
 
     pub(crate) fn on_select_start(
@@ -1726,7 +1790,11 @@ impl App {
         let lh = self.line_height();
         if let Some(v) = self.proj.panes.get_mut(pane).and_then(Option::as_mut) {
             let total = v.content_rows() as f32 * lh;
-            let max_y = (total - v.viewport_h).max(0.0);
+            // As far as the code scrolls: on past its last line, until that
+            // is the first in view (the room `ui::code_view` leaves after
+            // it). Stopped a view short of it, a press near the map's foot
+            // went less far than the wheel does.
+            let max_y = (total - lh).max(0.0);
             // Center the clicked fraction in the viewport.
             let y = (fraction * total - v.viewport_h / 2.0).clamp(0.0, max_y);
             v.scroll_y = y;
@@ -1996,6 +2064,17 @@ impl App {
         self.fold_in(self.proj.active, |v| v.skim_bodies(&functions))
     }
 
+    /// What Skim finds in the file being read: `None` with nothing of it to
+    /// fold — no function with a body, or a file not read as code (a
+    /// notebook's cells, a document rendered) — else whether it is skimmed.
+    pub(crate) fn skim_state(&self) -> Option<bool> {
+        let v = self.active_viewer()?;
+        if v.shows_cells().is_some() || (v.md.is_some() && !v.show_source) {
+            return None;
+        }
+        v.skim_state(&self.skim_lines(&v.abs))
+    }
+
     /// Where `abs`'s functions and methods start and end (0-based; the end
     /// `usize::MAX` when not known): what Skim folds. From the file's own
     /// outline when it is open — which knows where each ends — else from
@@ -2029,6 +2108,12 @@ impl App {
 
     pub(crate) fn on_find_opened(&mut self) -> Task<Message> {
         if self.active_viewer().is_none() {
+            return Task::none();
+        }
+        // Not over a view that stands in the code's place — a past
+        // revision, the diff: its bar is not drawn there, and it opened
+        // unseen, searched the code behind and unfolded it.
+        if ui::time_travel_pane(self).is_some() || ui::diff_on_screen(self) {
             return Task::none();
         }
         self.proj.find.open = true;
@@ -2208,7 +2293,13 @@ impl App {
     pub fn blame_annotation(&self, v: &Viewer) -> Option<(usize, String)> {
         let git = v.git.as_ref()?;
         let (line, _) = v.caret?;
-        let b = git.blame_for(line)?;
+        let Some(b) = git.blame_for(line) else {
+            // A file git knows as new, none of it committed: no line of it
+            // has a commit to name, and each is a change not committed. It
+            // said nothing, as though the switch were off.
+            return (git.blame.is_empty() && git.status_for(line).is_some())
+                .then(|| (line, tr!("Uncommitted change").to_string()));
+        };
         if b.commit.is_empty() {
             return None;
         }
@@ -2296,6 +2387,21 @@ impl App {
             }
             EditorMsg::Scrolled(pane, viewport) => {
                 let line_height = self.line_height();
+                // The peek the keys asked for stands where its word was: the
+                // code scrolled from under it, it goes. (The pointer's is the
+                // code view's to move with the word.)
+                let offset = viewport.absolute_offset();
+                let moved = self
+                    .proj
+                    .panes
+                    .get(pane)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|v| (v.scroll_x, v.scroll_y) != (offset.x, offset.y));
+                let keyed = [self.proj.hover_keyed, self.proj.hover_alt]
+                    .contains(&Some(self.proj.hover_gen));
+                if moved && keyed && self.proj.hover.is_some() && !self.proj.hover_pinned {
+                    self.invalidate_hover();
+                }
                 if let Some(v) = self.proj.panes.get_mut(pane).and_then(Option::as_mut) {
                     // The height last measured, not `viewport_h`: a resize
                     // raises that to the window's height, a guess, and the
@@ -2341,12 +2447,11 @@ impl App {
             EditorMsg::PaneFocused(pane) => {
                 if pane == 0 || self.proj.split {
                     self.proj.active = pane;
-                    // The Imports tab follows the focused pane's file.
-                    self.refresh_import_tree();
                 }
                 Task::none()
             }
             EditorMsg::ToggleSplit => self.on_toggle_split(),
+            EditorMsg::ClosePane(pane) => self.on_close_pane(pane),
             EditorMsg::SelectStart { pane, line, col } => self.on_select_start(pane, line, col),
             EditorMsg::SelectDrag { pane, line, col } => self.on_select_drag(pane, line, col),
             EditorMsg::SelectEnd => {
@@ -2396,7 +2501,11 @@ impl App {
                 let alt = (self.modifiers.alt(), modifiers.alt());
                 self.modifiers = modifiers;
                 match alt {
-                    (false, true) => self.on_alt_changed(true),
+                    // ⌥ alone. With ⌘ or ⇧ down already it is a chord's
+                    // next key, and no word is asked about.
+                    (false, true) if modifiers == iced::keyboard::Modifiers::ALT => {
+                        self.on_alt_changed(true)
+                    }
                     _ => Task::none(),
                 }
             }
@@ -2427,11 +2536,13 @@ impl App {
                 Task::none()
             }
             EditorMsg::SkimFile => {
+                // Nothing of it to fold: nothing is done. It put the
+                // file's other views away all the same, and folded nothing.
+                let Some(skimmed) = self.skim_state() else {
+                    return Task::none();
+                };
                 // Skimming puts the file's other views away; unskimming
                 // leaves them be.
-                let skimmed = self
-                    .active_viewer()
-                    .is_some_and(|v| v.skimmed(&self.skim_lines(&v.abs)));
                 let others = if skimmed {
                     Task::none()
                 } else {

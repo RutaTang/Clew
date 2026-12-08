@@ -18,7 +18,7 @@
 //! until its proxy is full: a UI far behind a huge batch could have a couple
 //! of hundred chunks read ahead.)
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -39,7 +39,12 @@ pub struct Changed {
 pub enum FileEvent {
     /// Bytes changed (or the file is newly created): carries fresh content.
     Modified(Changed),
-    /// The file no longer exists on disk.
+    /// Bytes changed in a file that is not the project's — one an ignore rule
+    /// hides, open in a pane: its view follows it, the index does not.
+    Outside(Changed),
+    /// The file no longer exists on disk — or is the project's no longer,
+    /// though it is still there (a rule ignores it now; its name goes by
+    /// another case): gone from the index either way.
     Deleted(PathBuf),
 }
 
@@ -257,12 +262,15 @@ fn plan_chunks(
 /// returning `false` (nobody is listening any more) stops the reading.
 ///
 /// Every candidate lands in exactly one chunk's `baselines`, even when reading
-/// its file panicked: a read the caller registered and never saw released would
-/// block that slot for good.
+/// its file panicked — and when it is one `apart` says is not the project's,
+/// which may not be read at all ([`Probes::decide`]): a read the caller
+/// registered and never saw released would block that slot for good.
+#[allow(clippy::too_many_arguments)] // one batch's inputs, not state
 fn rehash_chunks(
     root: &Path,
     candidates: Vec<(PathBuf, Version)>,
     probes: &[(PathBuf, bool)],
+    apart: &Apart,
     max_bytes: u64,
     limits: ChunkLimits,
     mut let_out: impl FnMut() -> ChunkAck,
@@ -282,10 +290,28 @@ fn rehash_chunks(
     for chunk in chunks {
         let ack = let_out();
         let baselines: HashMap<PathBuf, Version> = chunk.iter().cloned().collect();
-        let events = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            rehash(root, chunk, max_bytes)
-        }))
-        .unwrap_or_default();
+        // What left the project is gone from it without a read; what never
+        // was the project's is not read either.
+        let mut events: Vec<FileEvent> = chunk
+            .iter()
+            .filter(|(path, _)| apart.left.contains(path))
+            .map(|(path, _)| FileEvent::Deleted(path.clone()))
+            .collect();
+        let chunk: Vec<(PathBuf, Version)> = chunk
+            .into_iter()
+            .filter(|(path, _)| !apart.unread.contains(path) && !apart.left.contains(path))
+            .collect();
+        events.extend(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                rehash(root, chunk, max_bytes)
+            }))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|event| match event {
+                FileEvent::Modified(c) if apart.shown.contains(&c.path) => FileEvent::Outside(c),
+                event => event,
+            }),
+        );
         let delivered = sink(RehashChunk {
             events,
             baselines,
@@ -314,28 +340,92 @@ pub fn rehash_stream(
 }
 
 /// Changed paths to probe for a creation or a deletion (see
-/// [`structural_changes`]), and the tree's file list to judge them against —
-/// the project's own shared list, whose membership test (a set of every
-/// path) is built by the producer, off the UI thread, and only when there is
-/// a path to probe.
+/// [`structural_changes`]), the candidates by what follows them, and the
+/// tree's file list to judge them all against — the project's own shared
+/// list, whose membership test (a set of every path) is built by the
+/// producer, off the UI thread, and only when there is a path to judge.
 #[derive(Debug, Clone, Default)]
 pub struct Probes {
     pub paths: Vec<PathBuf>,
+    /// The candidates that are neither open nor tracked: source files just
+    /// made, or source files a rule ignores — read only if the first.
+    pub unfollowed: Vec<PathBuf>,
+    /// The candidates the registry tracks and no pane shows: the project's
+    /// files, unless a rule has come to ignore one since it was read.
+    pub tracked: Vec<PathBuf>,
+    /// The candidates a pane shows, the project's or not.
+    pub shown: Vec<PathBuf>,
     pub listed: Arc<Vec<clew_core::fs_scan::FileEntry>>,
 }
 
+/// The candidates of a batch that are not the project's ([`Probes::decide`]).
+#[derive(Debug, Default)]
+struct Apart {
+    /// Followed by nothing: not read.
+    unread: HashSet<PathBuf>,
+    /// Tracked, and shown in no pane: gone from the project, as a deleted
+    /// file is.
+    left: HashSet<PathBuf>,
+    /// Shown in a pane: read for it alone ([`FileEvent::Outside`]).
+    shown: HashSet<PathBuf>,
+}
+
 impl Probes {
-    /// Each path, paired with whether the tree lists it.
-    fn decide(&self) -> Vec<(PathBuf, bool)> {
-        if self.paths.is_empty() {
-            return Vec::new();
+    /// Each probed path that can say the tree changed, paired with whether
+    /// the tree lists it; and the candidates that are not the project's.
+    ///
+    /// A path the tree does not list is one of two things a watcher cannot
+    /// tell apart: a file just made, or a file an ignore rule hides — a log
+    /// appended to, a local database, a compiler's output beside its source.
+    /// Taken for the first, the second walked the whole project again on
+    /// every batch it was written in, and put an ignored source file in the
+    /// index. The scan's own walk is asked which it is
+    /// (`fs_scan::walk_lists`): what it would not list is not the project's.
+    ///
+    /// So of a file the index holds, once the tree has stopped listing it
+    /// with the file still there — a `.gitignore` gained a rule for it, or
+    /// its name changed in case alone on a disk that reads both as one: its
+    /// bytes are as they were, so nothing said it had gone, and its symbols
+    /// stayed in the index of a project whose tree no longer showed it.
+    fn decide(&self, root: &Path) -> (Vec<(PathBuf, bool)>, Apart) {
+        if self.paths.is_empty()
+            && self.unfollowed.is_empty()
+            && self.tracked.is_empty()
+            && self.shown.is_empty()
+        {
+            return Default::default();
         }
-        let listed: std::collections::HashSet<&Path> =
-            self.listed.iter().map(|f| f.abs.as_path()).collect();
-        self.paths
+        let listed: HashSet<&Path> = self.listed.iter().map(|f| f.abs.as_path()).collect();
+        let unlisted: Vec<PathBuf> = [&self.paths, &self.unfollowed, &self.tracked, &self.shown]
+            .into_iter()
+            .flatten()
+            .filter(|p| !listed.contains(p.as_path()))
+            .cloned()
+            .collect();
+        let made = clew_core::fs_scan::walk_lists(root, &unlisted);
+        let apart = |group: &[PathBuf]| -> HashSet<PathBuf> {
+            group
+                .iter()
+                .filter(|p| !listed.contains(p.as_path()) && !made.contains(*p))
+                .cloned()
+                .collect()
+        };
+        let probes = self
+            .paths
             .iter()
-            .map(|p| (p.clone(), listed.contains(p.as_path())))
-            .collect()
+            .filter_map(|p| {
+                let in_tree = listed.contains(p.as_path());
+                (in_tree || made.contains(p)).then(|| (p.clone(), in_tree))
+            })
+            .collect();
+        (
+            probes,
+            Apart {
+                unread: apart(&self.unfollowed),
+                left: apart(&self.tracked),
+                shown: apart(&self.shown),
+            },
+        )
     }
 }
 
@@ -352,10 +442,12 @@ fn rehash_stream_with(
             let (tx, mut rx) = tokio::sync::mpsc::channel::<RehashChunk>(1);
             let gate = Arc::new(Gate::default());
             let producer = tokio::task::spawn_blocking(move || {
+                let (probes, apart) = probes.decide(&root);
                 rehash_chunks(
                     &root,
                     candidates,
-                    &probes.decide(),
+                    &probes,
+                    &apart,
                     max_bytes,
                     limits,
                     || gate.let_out(),
@@ -499,6 +591,7 @@ mod tests {
             &dir,
             candidates.clone(),
             &[(created, false)],
+            &Apart::default(),
             1024,
             limits,
             ChunkAck::detached,
@@ -527,6 +620,7 @@ mod tests {
             &dir,
             candidates,
             &[],
+            &Apart::default(),
             1024,
             limits,
             ChunkAck::detached,
@@ -548,6 +642,7 @@ mod tests {
             &dir,
             Vec::new(),
             &[(gone, true)],
+            &Apart::default(),
             1024,
             ChunkLimits::DEFAULT,
             ChunkAck::detached,

@@ -9,8 +9,9 @@ use crate::WeakMsg;
 const RISKY: &str = "pub fn load(path: &str) -> String {\n    // FIXME: say which file is missing\n    std::fs::read_to_string(path).unwrap()\n}\n\npub fn fine(a: u32) -> u32 {\n    a + 1\n}\n";
 
 /// The page measures a local project's files where they are: the risky
-/// function is listed, with why, the fine one not; the other pages make
-/// way for it, and a pass for an older file set is dropped.
+/// function is listed, with why, the fine one not, nor a vendored
+/// dependency's; the other pages make way for it, and a pass for an older
+/// file set is dropped.
 #[test]
 fn the_page_lists_a_local_projects_weak_spots() {
     let mut app = scanned_app("weak-local");
@@ -18,6 +19,8 @@ fn the_page_lists_a_local_projects_weak_spots() {
     std::fs::write(root.join("src/load.rs"), RISKY).unwrap();
     std::fs::create_dir_all(root.join("tests")).unwrap();
     std::fs::write(root.join("tests/it.rs"), RISKY).unwrap();
+    std::fs::create_dir_all(root.join("vendor/dep/src")).unwrap();
+    std::fs::write(root.join("vendor/dep/src/lib.rs"), RISKY).unwrap();
     scan_synchronously(&mut app, root.clone());
     app.proj.stats.showing = true;
 
@@ -42,7 +45,11 @@ fn the_page_lists_a_local_projects_weak_spots() {
     let spots = app.proj.weak.spots.clone().expect("measured");
     assert_eq!(spots.len(), 1, "{spots:?}");
     assert_eq!(spots[0].name, "load");
-    assert_eq!(spots[0].rel, "src/load.rs", "a test file is no weak spot");
+    assert_eq!(
+        spots[0].rel, "src/load.rs",
+        "a test file is no weak spot, nor is vendored code"
+    );
+    assert!(!app.proj.weak.more, "all there are, listed");
     // Said by its page, not the status line too: there it stood on after
     // the page was put away for another ("No weak spots" over the
     // glossary).
@@ -232,4 +239,98 @@ fn probe_a_projects_architecture() {
         );
     }
     eprintln!("roles: {:?}", crate::architecture::roles(&arch));
+}
+
+/// More spots than the page lists: the highest are kept, and the page is
+/// told its list is cut short.
+#[test]
+fn a_list_longer_than_the_page_shows_is_cut_and_said_to_be() {
+    use clew_core::weakspots::{Reason, Spot};
+    let shown = crate::app::weakspots::SHOWN;
+    let mut app = scanned_app("weak-cut");
+    let _ = app.update(Message::Weak(WeakMsg::Show));
+    let rev = app.proj.weak.rev;
+    let spots = |n: usize| -> Vec<Spot> {
+        (0..n)
+            .map(|i| Spot {
+                rel: format!("src/f{i:03}.rs"),
+                name: format!("spot{i:03}"),
+                line: 1,
+                end_line: 90,
+                score: (n - i) as u32,
+                reasons: vec![Reason::Long(87)],
+            })
+            .collect()
+    };
+    let built = |app: &App, spots: Vec<Spot>| {
+        Message::Weak(WeakMsg::Built {
+            stamp: app.stamp(),
+            rev,
+            files: 200,
+            result: Ok(spots),
+        })
+    };
+    let message = built(&app, spots(shown + 1));
+    let _ = app.update(message);
+    assert_eq!(app.proj.weak.spots.as_ref().unwrap().len(), shown);
+    assert!(app.proj.weak.more);
+    let message = built(&app, spots(shown));
+    let _ = app.update(message);
+    assert_eq!(app.proj.weak.spots.as_ref().unwrap().len(), shown);
+    assert!(!app.proj.weak.more, "as many as it shows is all of them");
+}
+
+/// The Weak Spots page of the project `WEAK_PROBE` names, measured as
+/// the app measures it (with no commits counted), drawn as the app draws
+/// it — its top, and scrolled to its end — to PNGs in `WEAK_SHOT` (at
+/// `PROBE_SIZE`, in the light theme with `PROBE_LIGHT`). Not a test of
+/// anything: a way to look at the page. Without them, it passes.
+#[test]
+#[ignore = "needs WEAK_PROBE and WEAK_SHOT"]
+fn probe_the_weak_spots_page() {
+    let (Some(root), Some(shots)) = (
+        std::env::var_os("WEAK_PROBE").map(std::path::PathBuf::from),
+        std::env::var_os("WEAK_SHOT").map(std::path::PathBuf::from),
+    ) else {
+        eprintln!("skipped: WEAK_PROBE or WEAK_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let mut app = blank_app();
+    scan_synchronously(&mut app, root.canonicalize().unwrap());
+    app.proj.derived_dir = None;
+    let project = app.proj.project.as_ref().unwrap();
+    let root = project.root.clone();
+    let files = crate::app::weakspots::code_files(&project.files);
+    let count = files.len();
+    let texts: Vec<(String, String, &'static str)> = files
+        .into_iter()
+        .filter_map(|(rel, abs, lang)| {
+            let bytes = clew_core::fs_scan::read_confined_bytes_capped(
+                &root,
+                &abs,
+                crate::app::weakspots::MAX_FILE_BYTES,
+            )?;
+            Some((rel, String::from_utf8(bytes).ok()?, lang))
+        })
+        .collect();
+    let spots = clew_core::weakspots::rank(
+        crate::app::weakspots::measure_all(texts),
+        |_| None,
+        // As the app asks: one more than it shows.
+        crate::app::weakspots::SHOWN + 1,
+    );
+    eprintln!("{} spots in {count} files", spots.len());
+    let _ = app.update(Message::Weak(WeakMsg::Show));
+    let rev = app.proj.weak.rev;
+    let _ = app.update(Message::Weak(WeakMsg::Built {
+        stamp: app.stamp(),
+        rev,
+        files: count,
+        result: Ok(spots),
+    }));
+    archpage::probe_light();
+    app.window_width = archpage::probe_size().width;
+    app.window_height = archpage::probe_size().height;
+    archpage::shoot_top_and_end(&app, &shots);
 }

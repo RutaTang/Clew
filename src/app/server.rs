@@ -296,6 +296,9 @@ impl App {
         }
         // Give the server the AI config so server-endpoint calls work.
         self.send_ai_config();
+        // A Type Graph opened before its server was up has waited for this.
+        self.feed_type_graph();
+        self.read_docs_ahead();
         // If the Connect modal was waiting on this transport, move it into
         // the remote folder picker and list the home directory.
         if let Some(ui) = &self.connect
@@ -676,11 +679,13 @@ impl App {
         if self.proj.link.pending_search == Some(id) {
             self.proj.link.pending_search = None;
             self.proj.search.running = false;
-            self.proj.search.error = error;
+            self.proj.search.error = error.clone();
             ended = true;
         }
         if self.proj.link.pending_docs == Some(id) {
             self.proj.link.pending_docs = None;
+            // Why, for the Type Graph to say where it would draw from it.
+            self.proj.docs.failed = error;
             // No index arrives, so the revision this build was requested at
             // must not stay stamped on the older index still on screen.
             self.proj.docs.rev = crate::app::docs::DOCS_REV_STALE;
@@ -1198,6 +1203,7 @@ impl App {
                                 rel: fs.rel.clone(),
                                 abs: abs.clone(),
                                 line: s.line,
+                                end_line: s.end_line,
                                 is_test: s.is_test,
                                 entry: s.entry.as_deref().and_then(index::EntryKind::from_key),
                             })
@@ -1275,20 +1281,23 @@ impl App {
                 if !self.owns_server_event(&changed_root) {
                     return Task::none();
                 }
-                // Keep the API docs fresh while their tab is open (the docs
-                // build runs on the server, so this works for both targets).
-                // Deliberately NOT `ensure_docs`: the registry has not learned
-                // of this change yet — locally the hash lands with
-                // `FilesRehashed`, remotely with the next `ProjectSymbols` — so
-                // a freshness test asked here would call the pre-edit index
-                // current and skip the rebuild the visible tab needs. The cost
-                // is that this build stamps the pre-bump revision and so reads
-                // as stale afterwards, buying one extra rebuild the next time
-                // the tab is opened. Edits made while another tab is visible
-                // are caught by that same tab-entry test.
-                if self.sidebar == SidebarTab::Docs && !self.docs_loading() {
-                    self.request_docs();
+                // What the working tree changes is read anew, and what a
+                // commit or a checkout does — told as the files of `.git`
+                // that say so: the status, the branch, the tip. A project on
+                // this machine does so in `on_files_changed`; one on another
+                // waited for the window to come to the front.
+                if !rels.is_empty() {
+                    self.proj.git_status_stale = true;
+                    self.proj.head_stale = true;
+                    self.proj.repo_tip_stale = true;
                 }
+                // The API docs shown are built again once the registry has
+                // learned of this change — locally the hash lands with
+                // `FilesRehashed`, remotely with the next `ProjectSymbols` —
+                // by `sync_read_pages`. Asked for here, before it had, the
+                // build stamped the revision before the change and read as
+                // stale as it arrived: built twice for one change, and only
+                // while the Docs tab itself was in front.
                 if self.connection.is_remote() {
                     // Remote: re-request any changed file we still hold a copy
                     // of — in a pane, or in a language server's document
@@ -1639,6 +1648,10 @@ impl App {
                         self.send_remote_edits();
                     }
                     if std::mem::take(&mut self.proj.link.pending_tree_resync) {
+                        // The server has read the project: an index it
+                        // refused to build until then can be had now.
+                        self.feed_type_graph();
+                        self.read_docs_ahead();
                         return self.splice_tree(&tree_root, seq, tree, files, tracked_ignored);
                     }
                     return Task::none();

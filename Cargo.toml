@@ -15,7 +15,7 @@ exclude = ["vendor"]
 
 [package]
 name = "clew"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2024"
 # The MSRV cargo enforces; kept equal to rust-toolchain.toml's channel.
 rust-version = "1.95"
@@ -42,6 +42,13 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 # kerned (iced's default shapes ASCII text unkerned, which set a line of
 # the interface's words up to a few pixels longer than the design's).
 iced = { version = "0.14", features = ["advanced", "advanced-shaping", "canvas", "image", "markdown", "svg", "tokio"] }
+# The parser iced's markdown reader is built on, the same version: a
+# README's HTML blocks, which iced drops, are found with it and read as
+# the markdown they stand for (`editor::mddoc`).
+pulldown-cmark = { version = "0.12", default-features = false }
+# A picture's size from its file's head, for a document's pictures to be
+# laid out at their size before the renderer has read them.
+imagesize = "0.13"
 # For `task::effect`: a widget operation sent with no answer awaited, as
 # iced's own `snap_to` is (iced re-exports neither).
 iced_runtime = "0.14.0"
@@ -68,6 +75,10 @@ unicode-segmentation = "1.13"
 
 # Column width of wide (CJK / emoji) glyphs, for sizing the diff view's rows.
 unicode-width = "0.2"
+# The bottom panel's terminals: the terminal emulator (the screen's grid, the
+# escape codes, the scrollback) and the pseudo-terminal a shell runs in, on
+# every platform. Alacritty's own, as a library (`backend::terminal`).
+alacritty_terminal = "0.26.0"
 
 # Native AppKit access (macOS only), all of it under src/macos/: the menu bar,
 # the frameless look of clew's titled windows (hidden title bar, rounded
@@ -152,5 +163,8 @@ iced_wgpu = { path = "vendor/iced_wgpu" }
 # iced 0.14's windowing, which makes a transparent window on Windows without
 # a redirection surface (vendor/README.md).
 iced_winit = { path = "vendor/iced_winit" }
+# iced 0.14's widgets, whose scrollbar keeps a scroller long enough to see and
+# to take hold of in a list many times its room (vendor/README.md).
+iced_widget = { path = "vendor/iced_widget" }
 # The Lean 4 grammar, loadable by clew's tree-sitter (vendor/README.md).
 tree-sitter-lean4 = { path = "vendor/tree-sitter-lean4" }

@@ -89,9 +89,6 @@ const SYNONYMS: &[(&str, &str)] = &[
     ("preferences", "settings"),
     ("prefs", "settings"),
     ("options", "settings"),
-    // What the app calls the reader's ("Your Notes"), the reader calls
-    // their own.
-    ("my", "your"),
 ];
 
 /// Which way a title or an utterance turns something.
@@ -164,6 +161,9 @@ fn best_of<R: Ord>(ranks: impl Iterator<Item = Option<R>>) -> Vec<usize> {
 fn score(utterance: &str, text: &str) -> Option<Score> {
     let (said, polarity) = utterance_words(utterance);
     let title = read_title(text);
+    if let Some(whole) = said_whole(utterance, text, &said, &title) {
+        return Some(whole);
+    }
     let (exact, optional) = fits_read(&said, polarity, &title)?;
     // Equally well said, the title that says no more than was said wins:
     // "view docs" is "View Docs", not "Sidebar: Docs"; "ask" is "Ask",
@@ -187,6 +187,33 @@ fn score(utterance: &str, text: &str) -> Option<Score> {
         Reverse(own.len()),
         in_order_of(&all_said, &own),
     ))
+}
+
+/// How well `utterance` names a title that is nothing but words that say
+/// "do it" — Run — which no word said can find a place in ([`fits_read`]):
+/// it is named when its own words are said and nothing else is but more
+/// such words ("run", "please run now"). "Run the tests" and "run it" say
+/// more, and are not it; "start" does not say it. `None` for a title that
+/// has a word of its own, or one not said so.
+fn said_whole(utterance: &str, text: &str, said: &[String], title: &Title) -> Option<Score> {
+    let own = words(text);
+    if !said.is_empty() || !title.required.is_empty() || !title.optional.is_empty() {
+        return None;
+    }
+    let all_said = words(utterance);
+    let named = !own.is_empty()
+        && own.iter().all(|w| all_said.contains(w))
+        && all_said.iter().all(|w| VERBS.contains(&w.as_str()));
+    named.then(|| {
+        (
+            own.len(),
+            0,
+            Reverse(0),
+            own.len(),
+            Reverse(own.len()),
+            in_order_of(&all_said, &own),
+        )
+    })
 }
 
 /// Whether the words of `said` that are `own`'s — as spelled, or close to
@@ -709,6 +736,26 @@ mod tests {
         assert_eq!(alike_ties("hide ask", &ask), [0]);
     }
 
+    /// A command named by a word that only says "do it" — Run — is named
+    /// when its name is said, alone or among more such words; not by one
+    /// of them that is not its name, nor by its name with what makes a
+    /// request of it. "Run" named nothing: no word of it was left to find.
+    #[test]
+    fn a_title_of_do_it_words_is_named_when_said_whole() {
+        let titles = ["Run", "Run Test", "Fake Run", "Debug", "Call Graph"];
+        assert_eq!(command("run", &titles), Some(0));
+        assert_eq!(command("Run.", &titles), Some(0));
+        assert_eq!(command("please run now", &titles), Some(0));
+        assert_eq!(command("run test", &titles), Some(1));
+        assert_eq!(command("fake run", &titles), Some(2));
+        assert_eq!(command("debug", &titles), Some(3));
+        assert_eq!(command("run the call graph", &titles), Some(4));
+        assert_eq!(command("start", &titles), None);
+        assert_eq!(command("run it", &titles), None);
+        assert_eq!(command("run the benchmark", &titles), None);
+        assert_eq!(command("", &titles), None);
+    }
+
     /// Endings are cut by letters, not bytes: a doubled letter of two
     /// bytes before "-ing" or "-ed" reads as one, as "running" is "run".
     #[test]
@@ -747,7 +794,10 @@ mod tests {
         "Stats",
         "Settings",
         "Sidebar: Files",
-        "Sidebar: Bookmarks",
+        "Sidebar: Notes",
+        "Sidebar: Progress",
+        "Sidebar: Reading Trail",
+        "Clear Reading Trail",
         "View: Hide Sidebar",
         "View: Show Context Panel",
         "View: Debug Panel",
@@ -755,7 +805,6 @@ mod tests {
         "View: Show Inlay Hints",
         "Glossary",
         "Skim (Fold Bodies)",
-        "Export Notes…",
         "Open Folder…",
         "Theme: Light",
         "Theme: Dark",
@@ -764,7 +813,8 @@ mod tests {
         "Find: Close",
         "Debug: Turn Off Hover Evaluation",
         "Find…",
-        "Sidebar: Find by Meaning",
+        "Sidebar: Search",
+        "Sidebar: Semantic Search",
         "Ask",
         "View Docs",
         "Sidebar: Docs",
@@ -797,7 +847,15 @@ mod tests {
             ("open settings", "Settings"),
             ("open preferences", "Settings"),
             ("files sidebar", "Sidebar: Files"),
-            ("show the bookmarks", "Sidebar: Bookmarks"),
+            // The reader's notes, said as theirs or not.
+            ("show the notes", "Sidebar: Notes"),
+            ("my notes", "Sidebar: Notes"),
+            ("show my progress", "Sidebar: Progress"),
+            // The trail shown, and the trail emptied: told apart by the verb.
+            ("show the reading trail", "Sidebar: Reading Trail"),
+            ("reading trail", "Sidebar: Reading Trail"),
+            ("clear the reading trail", "Clear Reading Trail"),
+            ("Clear reading trail.", "Clear Reading Trail"),
             ("hide the sidebar", "View: Hide Sidebar"),
             ("show the context panel", "View: Show Context Panel"),
             ("Hide the mini map.", "View: Hide Minimap"),
@@ -805,7 +863,6 @@ mod tests {
             ("debug panel", "View: Debug Panel"),
             ("skim", "Skim (Fold Bodies)"),
             ("skim, fold bodies", "Skim (Fold Bodies)"),
-            ("export notes", "Export Notes…"),
             ("Dark mode.", "Theme: Dark"),
             ("switch to the light theme", "Theme: Light"),
             ("match system theme", "Theme: Match System"),
@@ -822,7 +879,8 @@ mod tests {
             ),
             // Equally well said: the title that says no more than was said.
             ("find", "Find…"),
-            ("find by meaning", "Sidebar: Find by Meaning"),
+            ("search sidebar", "Sidebar: Search"),
+            ("semantic search", "Sidebar: Semantic Search"),
             ("ask", "Ask"),
             ("add to ask", "Add to Ask"),
             ("view docs", "View Docs"),
@@ -882,7 +940,10 @@ mod tests {
         assert_eq!(command("explain all of this", &["Explain All"]), None);
         assert_eq!(command("explain all", &["Explain All"]), Some(0));
         assert_eq!(
-            command("summary of this file", &["View: Hide File Summary"]),
+            command(
+                "summaries of this outline",
+                &["View: Hide Outline Summaries"]
+            ),
             None
         );
         for utterance in [

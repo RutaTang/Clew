@@ -2543,6 +2543,8 @@ pub fn commit_message(root: &Path, sha: &str) -> Result<Option<String>, GitError
 /// The diff commit `sha` made to `rel` (that file only; root-relative),
 /// truncated to `max_bytes` — empty when the commit did not touch it. The
 /// empty `--format=` suppresses the commit header, leaving just the patch.
+/// A commit that moved the file there is read against the path it had
+/// ([`renamed_from`]): the move, and what changed across it.
 /// Refused for a sha that is not shaped like one (see [`is_hex_sha`]) or a rel
 /// that would leave the project.
 pub fn commit_file_diff(
@@ -2554,20 +2556,86 @@ pub fn commit_file_diff(
     check_sha(sha)?;
     check_rel(rel)?;
     let git = Git::open(root)?;
-    git.text_truncated(
+    let diff = git.text_truncated(file_patch_args(sha, rel, None), max_bytes)?;
+    if makes_the_file(&diff)
+        && let Some(from) = renamed_from(&git, sha, rel)?
+    {
+        return git.text_truncated(file_patch_args(sha, rel, Some(&from)), max_bytes);
+    }
+    Ok(diff)
+}
+
+/// The arguments of the `git show` that prints commit `sha`'s patch to
+/// `rel` alone — or, with the path it had before a move (`from`), to the
+/// two as one file: git pairs a deleted path and a new one only when both
+/// are among the paths it is asked about, and at the new one alone the
+/// whole file is new.
+fn file_patch_args<'a>(sha: &'a str, rel: &'a str, from: Option<&'a str>) -> Vec<&'a str> {
+    let mut args = vec![
+        "show",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--format=",
+    ];
+    if from.is_some() {
+        // Asked for by name: a user's `diff.renames=false` is not to
+        // decide what this prints.
+        args.push("-M");
+    }
+    args.extend([END_OF_OPTIONS, sha, "--"]);
+    args.extend(from);
+    args.push(rel);
+    args
+}
+
+/// Whether `diff` — a commit's patch to one path — says the commit made
+/// the file: `new file mode` among its header's lines, before any hunk.
+fn makes_the_file(diff: &str) -> bool {
+    diff.lines()
+        .take_while(|line| !line.starts_with('@'))
+        .any(|line| line.starts_with("new file mode "))
+}
+
+/// The path `rel` (root-relative) had before commit `sha`, when that
+/// commit moved it there from another path inside the project: what git's
+/// rename detection finds over the whole commit. `None` for a commit that
+/// made the file, for a merge (whose statuses are one letter a parent, and
+/// are not read), and for a file moved in from the rest of the repository
+/// — where it was is not the project's to read.
+fn renamed_from(git: &Git<'_>, sha: &str, rel: &str) -> Result<Option<String>, GitError> {
+    let out = git.bytes(
         [
             "show",
             "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
             "--format=",
+            "-M",
+            "--diff-filter=R",
+            "--name-status",
+            "-z",
             END_OF_OPTIONS,
             sha,
-            "--",
-            rel,
         ],
-        max_bytes,
-    )
+        GIT_TIMEOUT,
+    )?;
+    // `R<score>\0old\0new\0`, the paths from the repository's top.
+    let mut fields = out.split(|&b| b == 0).filter(|f| !f.is_empty());
+    while let Some(status) = fields.next() {
+        let renamed = status.first() == Some(&b'R') && status[1..].iter().all(u8::is_ascii_digit);
+        let (true, Some(old), Some(new)) = (renamed, fields.next(), fields.next()) else {
+            break;
+        };
+        let (Ok(old), Ok(new)) = (std::str::from_utf8(old), std::str::from_utf8(new)) else {
+            continue;
+        };
+        if git.repo.root_rel(new).as_deref() == Some(rel) {
+            return Ok(git
+                .repo
+                .root_rel(old)
+                .filter(|old| crate::statefile::safe_rel(old)));
+        }
+    }
+    Ok(None)
 }
 
 /// A short "3 days ago" style label from a unix timestamp, relative to `now`.
@@ -3026,27 +3094,21 @@ pub fn file_at(root: &Path, sha: &str, rel: &str) -> Result<Option<String>, GitE
 
 /// The 1-based line numbers in `rel` (root-relative) @ `sha` that this commit
 /// added or changed (the '+' side of its diff), for highlighting what a step
-/// introduced; empty when the commit did not touch it. Refused for a sha that
-/// is not shaped like one (see [`is_hex_sha`]) or a rel that would leave the
-/// project.
+/// introduced; empty when the commit did not touch it. A commit that moved
+/// the file there is read against the path it had ([`renamed_from`]): only
+/// what it changed across the move, where at the new path alone every line
+/// was new. Refused for a sha that is not shaped like one (see
+/// [`is_hex_sha`]) or a rel that would leave the project.
 pub fn commit_added_lines(root: &Path, sha: &str, rel: &str) -> Result<HashSet<usize>, GitError> {
     check_sha(sha)?;
     check_rel(rel)?;
     let git = Git::open(root)?;
-    let diff = git.text(
-        [
-            "show",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--format=",
-            END_OF_OPTIONS,
-            sha,
-            "--",
-            rel,
-        ],
-        GIT_TIMEOUT,
-    )?;
+    let mut diff = git.text(file_patch_args(sha, rel, None), GIT_TIMEOUT)?;
+    if makes_the_file(&diff)
+        && let Some(from) = renamed_from(&git, sha, rel)?
+    {
+        diff = git.text(file_patch_args(sha, rel, Some(&from)), GIT_TIMEOUT)?;
+    }
     Ok(added_lines_from_diff(&diff))
 }
 
@@ -3120,6 +3182,23 @@ fn parse_any_hunk_header(line: &str) -> Option<(usize, usize)> {
     let plus = line[ats..].split(' ').find(|t| t.starts_with('+'))?;
     let start = plus[1..].split(',').next()?.parse().ok()?;
     Some((ats - 1, start))
+}
+
+/// Whether `rel` (root-relative) is where a repository says what is checked
+/// out and where its branches point: `.git/HEAD`, `.git/packed-refs`, and
+/// what is under `.git/refs`. A commit, a checkout, a fetch, a stash or a
+/// reset rewrites one of them, and nothing else under `.git` needs watching
+/// to learn of it. Not the index, which reading the status rewrites — a
+/// watcher that answered it by reading the status would never rest — nor a
+/// lock file, made and removed around every write.
+pub fn is_repo_state(rel: &Path) -> bool {
+    let Ok(inside) = rel.strip_prefix(".git") else {
+        return false;
+    };
+    if inside.extension().is_some_and(|e| e == "lock") {
+        return false;
+    }
+    inside == Path::new("HEAD") || inside == Path::new("packed-refs") || inside.starts_with("refs")
 }
 
 /// Whether git's index has `rel` (root-relative): a file it tracks, or a
@@ -3316,6 +3395,7 @@ pub fn run_op(root: &Path, op: clew_protocol::GitOp) -> Result<clew_protocol::Gi
             rel,
             author,
             grep,
+            find,
             skip,
             limit,
         } => GitResult::Log(project_log(
@@ -3324,15 +3404,17 @@ pub fn run_op(root: &Path, op: clew_protocol::GitOp) -> Result<clew_protocol::Gi
             rel.as_deref(),
             author.as_deref(),
             grep.as_deref(),
+            find.as_deref(),
             skip,
             limit,
         )?),
+        GitOp::Tip => GitResult::Tip(repo_tip(root)?),
         GitOp::CommitDetail { sha } => GitResult::CommitDetail(commit_detail(root, &sha)?),
     })
 }
 
 mod history;
-pub use history::{MAX_LOG_SKIP, check_log_text, commit_detail, project_log};
+pub use history::{MAX_LOG_SKIP, check_log_text, commit_detail, project_log, repo_tip};
 
 #[cfg(test)]
 mod tests;

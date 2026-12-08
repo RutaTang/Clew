@@ -140,7 +140,7 @@ async fn a_rust_type_shows_its_layout_and_an_item_its_tests() {
     let task = ask(&mut app, crate::InsightKind::MemoryLayout, 0, 12);
     assert_eq!(
         app.proj.insight.as_ref().map(|i| i.title.as_str()),
-        Some("Memory layout of Packet")
+        Some("Memory Layout of Packet")
     );
     let layout = answer(run_task_async(task).await)
         .expect("answered")

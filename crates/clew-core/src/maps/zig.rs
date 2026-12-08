@@ -75,7 +75,7 @@ struct Generic {
 fn generics(sources: &[(&Source, tree_sitter::Tree)]) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "zig.generics",
-        "Comptime generics",
+        "Comptime Generics",
         "each function with comptime parameters (a generic type constructor or a generic function) and an arrow to each instantiation of it in the project, placed where it first appears",
     );
     let mut found: HashMap<String, Generic> = HashMap::new();
@@ -158,7 +158,7 @@ fn generics(sources: &[(&Source, tree_sitter::Tree)]) -> Option<ProjectMap> {
 fn errors(sources: &[(&Source, tree_sitter::Tree)]) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "zig.errors",
-        "Error sets",
+        "Error Sets",
         "each error set and the errors in it, and each function with the set its return type names, the errors it returns, the functions whose errors it passes on with “try”, and the errors it catches",
     );
     // The named sets first, so a function's return type finds its set.
@@ -372,7 +372,7 @@ fn field_string(init: Node<'_>, field: &str, src: &str) -> Option<String> {
 fn build(corpus: &Corpus, sources: &[(&Source, tree_sitter::Tree)]) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "zig.build",
-        "Build graph",
+        "Build Graph",
         "each executable, library, test and module that build.zig builds, with its root source file, the libraries it links, the modules it imports, and the build steps that run it",
     );
     for (source, tree) in sources.iter().filter(|(s, _)| s.name() == "build.zig") {

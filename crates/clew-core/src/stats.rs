@@ -130,11 +130,16 @@ fn compute_files_capped(root: &Path, files: &[FileEntry], max_bytes: u64) -> Sta
     });
     let counted = counted.into_inner().unwrap_or_else(|e| e.into_inner());
 
+    // Code by language, and the data and configuration files beside it, each
+    // to its own list: only code is in the totals and the largest files.
     let mut by_lang: HashMap<LanguageType, LangStat> = HashMap::new();
+    let mut by_data: HashMap<LanguageType, LangStat> = HashMap::new();
     let mut top: Vec<FileStat> = Vec::with_capacity(counted.len());
     for c in counted {
         let name = c.lang.name().to_string();
-        let lang = by_lang.entry(c.lang).or_insert_with(|| LangStat {
+        let data = is_data(c.lang);
+        let into = if data { &mut by_data } else { &mut by_lang };
+        let lang = into.entry(c.lang).or_insert_with(|| LangStat {
             name: name.clone(),
             files: 0,
             code: 0,
@@ -145,6 +150,9 @@ fn compute_files_capped(root: &Path, files: &[FileEntry], max_bytes: u64) -> Sta
         lang.code += c.code;
         lang.comments += c.comments;
         lang.blanks += c.blanks;
+        if data {
+            continue;
+        }
         top.push(FileStat {
             rel: c.rel,
             lang: name,
@@ -161,8 +169,12 @@ fn compute_files_capped(root: &Path, files: &[FileEntry], max_bytes: u64) -> Sta
         totals.comments += l.comments;
         totals.blanks += l.blanks;
     }
-    // Languages by code (desc), then name for a stable tie-break.
-    langs.sort_by(|a, b| b.code.cmp(&a.code).then_with(|| a.name.cmp(&b.name)));
+    let mut data: Vec<LangStat> = by_data.into_values().collect();
+    // Languages by code (desc), then name for a stable tie-break; the data
+    // formats so too.
+    for list in [&mut langs, &mut data] {
+        list.sort_by(|a, b| b.code.cmp(&a.code).then_with(|| a.name.cmp(&b.name)));
+    }
     // Largest files by total lines (desc), then path for a stable tie-break.
     top.sort_by(|a, b| b.lines.cmp(&a.lines).then_with(|| a.rel.cmp(&b.rel)));
     top.truncate(TOP_FILES);
@@ -170,6 +182,7 @@ fn compute_files_capped(root: &Path, files: &[FileEntry], max_bytes: u64) -> Sta
     StatsReport {
         totals,
         langs,
+        data,
         top_files: top,
         skipped: skipped.into_inner(),
     }
@@ -207,7 +220,7 @@ fn is_lockfile(rel: &str) -> bool {
 /// folder holds), or a file a generator marked (`@generated`, "do not
 /// edit") — the same files the symbol index leaves out. Counted, Bootstrap's
 /// committed `dist/` doubled its JavaScript.
-fn is_build_output(rel: &str, bytes: &[u8]) -> bool {
+pub(crate) fn is_build_output(rel: &str, bytes: &[u8]) -> bool {
     let rel = rel.replace('\\', "/");
     let name = rel.rsplit('/').next().unwrap_or(&rel);
     let web = [".js", ".mjs", ".cjs", ".css"]
@@ -235,6 +248,35 @@ fn is_prose(lang: LanguageType) -> bool {
             | LanguageType::ReStructuredText
             | LanguageType::AsciiDoc
             | LanguageType::Org
+    )
+}
+
+/// Whether `lang` is a data or configuration format (JSON, YAML, TOML, XML,
+/// SVG…), not a language code is written in: counted apart from the code,
+/// as GitHub's language bar leaves such formats out of a repository's
+/// languages. Counted with them, a project's translation catalogs were a
+/// sixth of its "code", its second language after Rust.
+fn is_data(lang: LanguageType) -> bool {
+    matches!(
+        lang,
+        LanguageType::Json
+            | LanguageType::Yaml
+            | LanguageType::Toml
+            | LanguageType::Xml
+            | LanguageType::Svg
+            | LanguageType::Ini
+            | LanguageType::RON
+            | LanguageType::Edn
+            | LanguageType::Po
+            | LanguageType::Hex
+            | LanguageType::IntelHex
+            | LanguageType::DotNetResource
+            | LanguageType::NuGetConfig
+            | LanguageType::VisualStudioProject
+            | LanguageType::VisualStudioSolution
+            | LanguageType::XcodeConfig
+            | LanguageType::UnrealPlugin
+            | LanguageType::UnrealProject
     )
 }
 
@@ -335,6 +377,28 @@ mod tests {
         assert_eq!(report.langs.len(), 1);
         assert_eq!(report.langs[0].name, "Python");
         assert_eq!(report.totals.comments, 0);
+    }
+
+    /// Data and configuration — a translation catalog, a manifest, a CI
+    /// workflow — are counted apart from the code: in their own list, in
+    /// neither the totals nor the largest files. Clew's locale catalogs
+    /// were 17% of its "code".
+    #[test]
+    fn data_and_config_are_counted_apart_from_code() {
+        let dir = TempDir::new("stats-data");
+        std::fs::write(dir.join("main.rs"), "fn main() {}\n").unwrap();
+        let catalog = format!("{{\n{}}}\n", "  \"k\": \"v\",\n".repeat(50));
+        std::fs::write(dir.join("zh.json"), catalog).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();
+        std::fs::write(dir.join("ci.yml"), "on: push\n").unwrap();
+        let report = compute(&dir);
+        let names = |l: &[LangStat]| l.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&report.langs), ["Rust"]);
+        assert_eq!(names(&report.data), ["JSON", "TOML", "YAML"]);
+        assert_eq!((report.totals.files, report.totals.code), (1, 1));
+        let top: Vec<&str> = report.top_files.iter().map(|f| f.rel.as_str()).collect();
+        assert_eq!(top, ["main.rs"]);
+        assert!(!report.is_empty());
     }
 
     /// A file past the cap is never read whole — it is skipped and counted,

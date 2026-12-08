@@ -104,7 +104,7 @@ fn derives(attribute: &str) -> Vec<(String, bool)> {
 fn traits(corpus: &Corpus) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "rust.traits",
-        "Traits and derives",
+        "Traits and Derives",
         "each type and an arrow to each trait it implements (impl Trait for Type) or derives",
     );
     for source in corpus.in_langs(&[Lang::Rust]) {
@@ -232,7 +232,7 @@ fn unsafe_code(corpus: &Corpus) -> Option<ProjectMap> {
     }
     let mut map = MapBuilder::new(
         "rust.unsafe",
-        "Unsafe code",
+        "Unsafe Code",
         "each unsafe fn, unsafe impl, unsafe trait and unsafe block, with an arrow from each block to each of the project's unsafe functions it calls",
     );
     for (name, (rel, at)) in &unsafe_fns {

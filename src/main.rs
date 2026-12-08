@@ -39,11 +39,11 @@ mod editor;
 pub(crate) use editor::{analyze, codeview, find, flow, highlight, viewer};
 mod graph;
 pub(crate) use graph::{
-    architecture, callgraph, graphlayout, imports, index, projectcalls, schemalayout, structure,
-    typegraph,
+    architecture, archlevel, callgraph, graphlayout, imports, index, projectcalls, schemalayout,
+    structure, typegraph,
 };
 mod ai;
-pub(crate) use ai::{fakerun, overview, render, richmd, walkthrough};
+pub(crate) use ai::{archhow, fakerun, overview, render, richmd, walkthrough};
 mod session;
 pub(crate) use session::{bookmarks, cache, finder, history, notes, reading};
 mod backend;
@@ -54,11 +54,11 @@ pub(crate) use miscellaneous::{fonts, glyph, i18n, icons, keymap, resize, stats,
 mod app;
 mod shell;
 pub use app::message::{
-    AskMsg, CallsMsg, ConnectMsg, ContentMsg, DebugMsg, DocsMsg, EditorMsg, ExplainMsg, ExportMsg,
+    ArchMsg, AskMsg, CallsMsg, ConnectMsg, ContentMsg, DebugMsg, DocsMsg, EditorMsg, ExplainMsg,
     FakeMsg, FlowMsg, GlossaryMsg, GraphMsg, HistoryMsg, HoverMsg, IntegrationsMsg, LangField,
     LanguagesMsg, LspMsg, Message, NavMsg, OverviewMsg, ProjectMsg, ProofMsg, ReadingMsg,
-    SemanticMsg, ServerMsg, SettingsMsg, SimCmd, TimeTravelMsg, TutorialMsg, UpdaterMsg, UsageMsg,
-    WalkMsg, WatchMsg, WeakMsg, WindowMsg,
+    SemanticMsg, ServerMsg, SettingsMsg, SimCmd, TerminalMsg, TimeTravelMsg, TutorialMsg,
+    UpdaterMsg, UsageMsg, WalkMsg, WatchMsg, WeakMsg, WindowMsg,
 };
 pub(crate) use app::message::{Handoff, Origin, Stamp};
 pub(crate) use app::model::*;
@@ -67,8 +67,8 @@ pub use app::state::{
     App, AvailableUpdate, CODE_SIZE_KEY, CheckOutcome, DEFAULT_FONT_SIZE, DebugState, DocsState,
     DocsView, EditIds, ExplainState, ImportWork, InFlight, LostEdits, MAX_FONT_SIZE, OverviewState,
     PaneOpen, PendingAnchor, PendingAsk, ProjectCallsState, ProjectLink, ProjectSession,
-    RemoteEdit, SettingsDraft, SettingsPage, StatsState, SupersededOpen, UpdatePhase, UpdateState,
-    WalkState, WalkUi,
+    ReadFilter, ReadLevel, RemoteEdit, SettingsDraft, SettingsPage, StatsState, SupersededOpen,
+    UpdatePhase, UpdateState, WalkState, WalkUi,
 };
 pub(crate) use app::tasks::*;
 pub use app::voice::VoiceMsg;
@@ -166,8 +166,9 @@ pub(crate) fn window_settings_for(through_visual: bool) -> iced::window::Setting
     iced::window::Settings {
         size: Size::new(1280.0, 860.0),
         // Below this the chrome no longer fits: the toolbar's two clusters
-        // collide and the modals lose their margins.
-        min_size: Some(Size::new(760.0, 520.0)),
+        // collide, the modals lose their margins, and the strip's tools
+        // run into its foot.
+        min_size: Some(Size::new(760.0, 552.0)),
         position: iced::window::Position::Centered,
         // macOS keeps decorations on (a standard, tile-manageable window) and
         // hides the chrome in AppKit; elsewhere, borderless is the frameless look.

@@ -20,6 +20,9 @@ impl App {
         // arrives (see below).
         let left_focus = ui::active_overlay(self).and_then(|o| o.leaves_focus());
         self.picked_elsewhere(&message);
+        // Whether the sidebar shows Search as this message arrives (see
+        // below).
+        let was_searching = self.sidebar == SidebarTab::Search;
         let task = self.dispatch(message);
         self.drop_stale_tree_menu();
         self.drop_stale_picker();
@@ -53,11 +56,31 @@ impl App {
             Some(jump) => Task::batch([task, jump]),
             None => task,
         };
+        // Things asked one after another, the next waiting on the file the
+        // last one opened (see `said_next`).
+        let task = match self.said_next() {
+            Some(next) => Task::batch([task, next]),
+            None => task,
+        };
         // The first-run question about updates, once nothing else asks.
         let task = match self.ask_update_consent() {
             Some(ask) => Task::batch([task, ask]),
             None => task,
         };
+        // A search's count is said on the status line for the Search view
+        // it counts: the view left, it goes, and the line says what is
+        // open again, whichever message changed the view.
+        if was_searching
+            && self.sidebar != SidebarTab::Search
+            && self
+                .proj
+                .search
+                .said
+                .as_deref()
+                .is_some_and(|said| self.status == said)
+        {
+            self.status.clear();
+        }
         // A notice on the status line is timed from when it was first said,
         // whichever message said it.
         self.note_status();
@@ -88,6 +111,29 @@ impl App {
             Some(history) => Task::batch([task, history]),
             None => task,
         };
+        // The margin's note says what is explained of it now.
+        let task = match self.sync_shown_note() {
+            Some(note) => Task::batch([task, note]),
+            None => task,
+        };
+        // The Imports view is of the file being read.
+        self.sync_import_tree();
+        // The Call hierarchy is of the function being read.
+        let task = match self.sync_call_hierarchy() {
+            Some(trace) => Task::batch([task, trace]),
+            None => task,
+        };
+        // What a page shows of the project's files is read again when
+        // they change under it.
+        let task = match self.sync_read_pages() {
+            Some(read) => Task::batch([task, read]),
+            None => task,
+        };
+        // A value trace whose code changed is made again.
+        let task = match self.sync_flow() {
+            Some(trace) => Task::batch([task, trace]),
+            None => task,
+        };
         // The Files view shows where the file being read is, and what the
         // working tree changes.
         let task = match self.sync_tree_reveal() {
@@ -103,6 +149,12 @@ impl App {
         // A menu gone: its ring with it, and the keys back where they were.
         let task = match self.sync_menu_keys() {
             Some(back) => Task::batch([task, back]),
+            None => task,
+        };
+        // The pictures on the web of the documents on screen, downloaded.
+        self.sync_overview_flow();
+        let task = match self.sync_web_pictures() {
+            Some(download) => Task::batch([task, download]),
             None => task,
         };
         // The status bar names the branch checked out.
@@ -144,6 +196,12 @@ impl App {
         // `settle_refine_wait`), whichever message readied it.
         let task = match self.settle_refine_wait() {
             Some(refine) => Task::batch([task, refine]),
+            None => task,
+        };
+        // The Call Graph's calls, checked with the language servers once
+        // they can be, whichever message made it so.
+        let task = match self.check_calls_unasked() {
+            Some(check) => Task::batch([task, check]),
             None => task,
         };
         // The server's lifetime, made explicit. The subscription runs only
@@ -503,6 +561,8 @@ impl App {
         if self.show_app_menu && crate::ui::closes_app_menu(&message) {
             self.show_app_menu = false;
         }
+        self.settle_terminal_keys();
+        self.settle_walk_panel();
         match message {
             Message::Server(message) => self.update_server(message),
             Message::Connect(message) => self.update_connect(message),
@@ -529,7 +589,6 @@ impl App {
             Message::Lsp(message) => self.update_lsp(message),
             Message::Docs(message) => self.update_docs(message),
             Message::Glossary(message) => self.update_glossary(message),
-            Message::Export(message) => self.update_export(message),
             Message::Settings(message) => self.update_settings(message),
             Message::Updater(message) => self.update_updater(message),
             Message::Usage(message) => self.update_usage(message),
@@ -540,6 +599,8 @@ impl App {
             Message::Plugin(message) => self.update_plugins(message),
             Message::Proof(message) => self.update_proof(message),
             Message::Weak(message) => self.update_weak(message),
+            Message::Arch(message) => self.update_arch(message),
+            Message::Terminal(message) => self.update_terminal(message),
             Message::Picker(message) => self.update_picker(message),
             Message::Tick => self.on_tick(),
             Message::Noop => Task::none(),

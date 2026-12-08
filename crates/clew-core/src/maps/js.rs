@@ -16,7 +16,7 @@ use clew_protocol::ProjectMap;
 use super::{Corpus, MapBuilder};
 
 #[path = "js_components.rs"]
-mod components;
+pub(super) mod components;
 #[path = "js_stores.rs"]
 mod stores;
 
@@ -144,7 +144,7 @@ fn workspaces(corpus: &Corpus) -> Option<ProjectMap> {
     }
     let mut map = MapBuilder::new(
         "workspaces",
-        "Workspace packages",
+        "Workspace Packages",
         "each package of the monorepo (its version and exports in the detail) and an arrow to each of the others it depends on",
     );
     let names: BTreeSet<&str> = packages.iter().map(|p| p.name.as_str()).collect();

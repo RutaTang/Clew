@@ -572,9 +572,44 @@ impl App {
         // it used to give the re-scope up. Not the story, which tells the
         // old scope's commits (`TimeTravel::scoped`).
         let new_session = kept.is_none();
-        let (session, why, why_pending) = match kept {
-            Some(tt) => (tt.session, tt.why, tt.why_pending),
-            None => (generation, HashMap::new(), HashSet::new()),
+        // The commit a re-scoped session was reading: it stays there
+        // (below). Every scope toggle threw the reader back to the newest.
+        let read = kept
+            .as_ref()
+            .and_then(|t| t.commits.get(t.idx))
+            .map(|c| (c.sha.clone(), c.time));
+        let (session, why, why_pending, viewer, reading) = match kept {
+            // Its revision stays on screen until the new scope's lands: the
+            // file as it is now showed through for that moment. What & Why
+            // stays open; a story open was of the scope left.
+            Some(tt) => (
+                tt.session,
+                tt.why,
+                tt.why_pending,
+                tt.viewer,
+                match tt.reading {
+                    TimeReading::Why => TimeReading::Why,
+                    _ => TimeReading::None,
+                },
+            ),
+            // A new session has the answers this file's commits were given
+            // before: paid for once, they went with every Exit.
+            None => (
+                generation,
+                self.proj
+                    .time_why
+                    .get(&abs)
+                    .map(|known| {
+                        known
+                            .iter()
+                            .map(|(sha, text)| (sha.clone(), Ok(text.clone())))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                HashSet::new(),
+                None,
+                TimeReading::None,
+            ),
         };
         // Replacing a session is said, and where the new one is: it may open
         // in the other pane, or behind a page, while the one it replaced was
@@ -590,7 +625,7 @@ impl App {
             scope,
             commits,
             idx: 0,
-            viewer: None,
+            viewer,
             scroll_y,
             scroll_x,
             caret,
@@ -608,8 +643,15 @@ impl App {
             why_pending,
             story: None,
             story_loading: false,
+            reading,
+            shown: None,
         };
         tt.sync_why_loading();
+        // The story this block was told before, its history the same since:
+        // there to be read again, not paid for again.
+        let told = tt
+            .story_key()
+            .and_then(|key| self.proj.time_stories.get(&key).cloned());
         // A new session: the old one's summary failure goes with it. (One
         // re-scoped is the same session, its commits kept.)
         if new_session {
@@ -617,6 +659,13 @@ impl App {
             self.forget_failure_of(crate::app::state::FailureOf::Story);
         }
         self.proj.time_travel = Some(tt);
+        let retold = told.map(|md| {
+            let (prepared, task) = self.prepare_segments(&md);
+            if let Some(tt) = self.proj.time_travel.as_mut() {
+                tt.story = Some(prepared);
+            }
+            task
+        });
         // A drag begun in the view this replaced ends with it.
         if shown_before || ui::time_travel_on_screen(self).is_some() {
             self.selecting = false;
@@ -655,7 +704,32 @@ impl App {
                 sha = sha.get(..7).unwrap_or(sha)
             );
         }
-        Task::done(Message::TimeTravel(TimeTravelMsg::Goto(found.unwrap_or(0))))
+        // A re-scope that asked for no commit stays at the one it was
+        // reading — or, that one not among the new scope's, at the newest
+        // before it (the block as that commit found it), else the oldest.
+        let stayed = match (&asked, read) {
+            (None, Some((sha, time))) => self.proj.time_travel.as_mut().map(|tt| {
+                let at = tt
+                    .commits
+                    .iter()
+                    .position(|c| c.sha == sha)
+                    .or_else(|| tt.commits.iter().position(|c| c.time <= time))
+                    .unwrap_or(tt.commits.len().saturating_sub(1));
+                // Where the session is already, as far as a start still
+                // loading goes: the first revision a session asks for moves
+                // it nowhere (`on_time_travel_goto`).
+                tt.idx = at;
+                at
+            }),
+            _ => None,
+        };
+        let first = Task::done(Message::TimeTravel(TimeTravelMsg::Goto(
+            found.or(stayed).unwrap_or(0),
+        )));
+        match retold {
+            Some(retold) => Task::batch([retold, first]),
+            None => first,
+        }
     }
 
     /// The commits that touched the file being read, asked for as the
@@ -664,22 +738,28 @@ impl App {
     /// there is nothing to ask.
     pub(crate) fn sync_margin_history(&mut self) -> Option<Task<Message>> {
         if !self.show_right_panel || self.margin_tab != crate::MarginTab::History {
-            self.proj.margin_history = None;
+            // What it has is kept for when it shows again, and read again
+            // then.
+            self.proj.margin_history_stale = self.proj.margin_history.is_some();
             return None;
         }
         let (abs, rel) = self
             .active_viewer()
             .map(|v| (v.abs.clone(), v.rel.clone()))?;
-        if self
+        let same = self
             .proj
             .margin_history
             .as_ref()
-            .is_some_and(|(asked, _)| *asked == abs)
-        {
+            .is_some_and(|(asked, _)| *asked == abs);
+        if same && !self.proj.margin_history_stale {
             return None;
         }
         let git = self.git_source()?;
-        self.proj.margin_history = Some((abs.clone(), None));
+        self.proj.margin_history_stale = false;
+        // The same file's commits stay on screen until the new ones come.
+        if !same {
+            self.proj.margin_history = Some((abs.clone(), None));
+        }
         let stamp = self.stamp();
         Some(Task::perform(
             async move {
@@ -831,12 +911,20 @@ impl App {
             Ok(step) => step,
             Err(e) => {
                 tt.loading = false;
+                // Back at the commit whose code is on screen: the slider
+                // and the commit's band had moved on to the one that never
+                // came, and What & Why there was asked of the wrong commit.
+                if let Some(shown) = tt.shown {
+                    tt.idx = shown;
+                }
+                tt.sync_why_loading();
                 self.status = tr!("Couldn't load this revision: {error}", error = e);
                 return Task::none();
             }
         };
         tt.loading = false;
         tt.idx = idx;
+        tt.shown = Some(idx);
         tt.sync_why_loading();
         tt.focus_line = step.focus_line;
         let n = step.lines.len();
@@ -1057,7 +1145,7 @@ impl App {
     }
 
     pub(crate) fn on_time_travel_why(&mut self) -> Task<Message> {
-        let (sha, path, subject, session) = {
+        let (sha, path, subject, session, abs) = {
             let Some(tt) = self.proj.time_travel.as_ref() else {
                 return Task::none();
             };
@@ -1069,7 +1157,13 @@ impl App {
             if matches!(tt.why.get(&c.sha), Some(Ok(_))) || tt.why_pending.contains(&c.sha) {
                 return Task::none();
             }
-            (c.sha.clone(), c.path.clone(), c.subject.clone(), tt.session)
+            (
+                c.sha.clone(),
+                c.path.clone(),
+                c.subject.clone(),
+                tt.session,
+                tt.abs.clone(),
+            )
         };
         let Some(git_source) = self.git_source() else {
             return Task::none();
@@ -1082,6 +1176,7 @@ impl App {
             tt.why_pending.insert(sha.clone());
             tt.sync_why_loading();
         }
+        self.proj.time_why_asked.insert((session, sha.clone()), abs);
         // Asked of this session, the summary would be dropped with it by a
         // history still loading that replaces it, as that lands: the newer
         // request wins. A re-scope keeps the session's summaries
@@ -1146,6 +1241,18 @@ impl App {
         sha: String,
         result: Result<String, String>,
     ) -> Task<Message> {
+        // Kept for the file's commit, whatever became of the session that
+        // asked: paid for, it was dropped where Time Travel had been left —
+        // or taken to another file — before it landed.
+        if let Some(abs) = self.proj.time_why_asked.remove(&(session, sha.clone()))
+            && let Ok(text) = &result
+        {
+            self.proj
+                .time_why
+                .entry(abs)
+                .or_default()
+                .insert(sha.clone(), text.trim().to_string());
+        }
         let Some(tt) = self
             .proj
             .time_travel
@@ -1171,12 +1278,14 @@ impl App {
         if let Some(tt) = self.proj.time_travel.as_mut() {
             tt.sync_why_loading();
         }
-        // The commit on screen — the view drawn, scrubbed to it: its
-        // failure is said in its banner, with Try again and Settings — on
-        // the status bar too, it was said twice. Behind the overview, or
-        // in the pane not shown, the banner says it to no one.
+        // The commit on screen — the view drawn, scrubbed to it, What & Why
+        // read under it: its failure is said there, with Try again and
+        // Settings — on the status bar too, it was said twice. Behind the
+        // overview, in the pane not shown, or with the story read in its
+        // place, it is said there to no one.
         let on_screen = |app: &Self, sha: &str| {
             crate::ui::time_travel_on_screen(app)
+                .filter(|tt| tt.reading == TimeReading::Why)
                 .and_then(|tt| tt.commits.get(tt.idx))
                 .is_some_and(|c| c.sha == sha)
         };
@@ -1227,16 +1336,15 @@ impl App {
     }
 
     pub(crate) fn on_time_travel_story(&mut self) -> Task<Message> {
-        // Toggle: if a story is already showing, hide it.
-        if self
-            .proj
-            .time_travel
-            .as_ref()
-            .is_some_and(|t| t.story.is_some())
+        // Written already: read, or — read now — put away. Kept either
+        // way: Hide Story threw it away, and Story paid for it again.
+        if let Some(tt) = self.proj.time_travel.as_mut()
+            && tt.story.is_some()
         {
-            if let Some(tt) = self.proj.time_travel.as_mut() {
-                tt.story = None;
-            }
+            tt.reading = match tt.reading {
+                TimeReading::Story => TimeReading::None,
+                _ => TimeReading::Story,
+            };
             return Task::none();
         }
         let (name, commits, scoped) = {
@@ -1267,6 +1375,11 @@ impl App {
         };
         if let Some(tt) = self.proj.time_travel.as_mut() {
             tt.story_loading = true;
+            // Read as it lands: what was asked for last has the place.
+            tt.reading = TimeReading::Story;
+            if let Some(key) = tt.story_key() {
+                self.proj.time_story_asked.insert(scoped, key);
+            }
         }
         // The story tells this scope's commits: a history still loading
         // would drop it as it lands — a re-scope too, which moves the scope
@@ -1318,6 +1431,12 @@ impl App {
         scoped: u64,
         result: Result<String, String>,
     ) -> Task<Message> {
+        // Kept for its block, whatever became of the scope that asked.
+        if let Some(key) = self.proj.time_story_asked.remove(&scoped)
+            && let Ok(md) = &result
+        {
+            self.proj.time_stories.insert(key, md.clone());
+        }
         let Some(tt) = self
             .proj
             .time_travel
@@ -1401,10 +1520,6 @@ impl App {
             self.status = tr!("Put the cursor on a line of code to ask why it is there").into();
             return Task::none();
         }
-        let cfg = match self.require_llm() {
-            Ok(cfg) => cfg,
-            Err(ask_for_key) => return ask_for_key,
-        };
         let Some(git_source) = self.git_source() else {
             return Task::none();
         };
@@ -1431,8 +1546,7 @@ impl App {
             }
         }
         if commits.is_empty() {
-            self.status =
-                tr!("This code isn't committed yet, so there's no history to explain").into();
+            self.status = tr!("This code isn't committed, so there's no history to explain").into();
             return Task::none();
         }
         let last = l1.min(l0 + 40); // cap the snippet
@@ -1442,11 +1556,18 @@ impl App {
             .join("\n");
         let rel = v.rel.clone();
         let abs = v.abs.clone();
+        // A key asked for only once there is something to ask the model:
+        // of code no commit holds, Settings opened for a key the answer
+        // would never have used.
+        let cfg = match self.require_llm() {
+            Ok(cfg) => cfg,
+            Err(ask_for_key) => return ask_for_key,
+        };
         let title = if l0 == l1 {
-            tr!("Why line {line} exists", line = l0 + 1)
+            tr!("Why Line {line} Exists", line = l0 + 1)
         } else {
             tr!(
-                "Why lines {first}–{last} exist",
+                "Why Lines {first}–{last} Exist",
                 first = l0 + 1,
                 last = l1 + 1
             )
@@ -1721,7 +1842,30 @@ impl App {
                 let restored = self.restore_code_scroll(self.proj.active);
                 Task::batch([gave_way, restored])
             }
-            TimeTravelMsg::Why => self.on_time_travel_why(),
+            TimeTravelMsg::Why => {
+                let Some(tt) = self.proj.time_travel.as_mut() else {
+                    return Task::none();
+                };
+                let answered = tt
+                    .commits
+                    .get(tt.idx)
+                    .is_some_and(|c| matches!(tt.why.get(&c.sha), Some(Ok(_))));
+                // Its answer read now: put away.
+                if answered && tt.reading == TimeReading::Why {
+                    tt.reading = TimeReading::None;
+                    return Task::none();
+                }
+                // Read — and asked for, where this commit has none (or one
+                // that failed).
+                tt.reading = TimeReading::Why;
+                self.on_time_travel_why()
+            }
+            TimeTravelMsg::HideReading => {
+                if let Some(tt) = self.proj.time_travel.as_mut() {
+                    tt.reading = TimeReading::None;
+                }
+                Task::none()
+            }
             TimeTravelMsg::WhyOf { session, sha } => {
                 // The commit it failed on, shown again, and asked about.
                 let at = self
@@ -1746,6 +1890,9 @@ impl App {
                 } else {
                     Task::none()
                 };
+                if let Some(tt) = self.proj.time_travel.as_mut() {
+                    tt.reading = TimeReading::Why;
+                }
                 Task::batch([shown, self.on_time_travel_why()])
             }
             TimeTravelMsg::WhyDone {

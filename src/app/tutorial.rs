@@ -1,7 +1,7 @@
 //! The interactive tutorial: a guided overlay tour of Clew's features, on
 //! Tea Shop, a small project Clew ships for it (`crate::app::tour_sample`).
 //! A sheet first gets the tour ready, one step at a time: a language model
-//! (needed), Find by meaning (up to the reader); the sample is written
+//! (needed), Semantic search (up to the reader); the sample is written
 //! meanwhile, and opened — in a window of its own when this one has a
 //! project — with its language server and its explanations set up. The
 //! tour itself is chapters, in the order one comes to know a project; each
@@ -14,7 +14,7 @@
 use crate::app::prelude::*;
 use crate::app::setup::Census;
 use crate::app::tour_sample::Placed;
-use crate::ui::{StripTool, ToolsRow};
+use crate::ui::StripTool;
 use crate::*;
 
 /// Whether `message` is one a ⋯-menu row emits — picking any row dismisses
@@ -32,15 +32,6 @@ pub(crate) fn closes_tools_menu(message: &Message) -> bool {
             | Message::Window(WindowMsg::OpenShortcuts)
             | Message::Glossary(GlossaryMsg::Open)
     )
-}
-
-/// The spotlight anchor for one row of the ⋯ menu.
-/// The ⋯ menu's rows from `first` to `last`, as one place to point at.
-fn menu_rows(first: ToolsRow, last: ToolsRow) -> Anchor {
-    Anchor::ToolbarMenu {
-        first: first.index(),
-        count: last.index() + 1 - first.index(),
-    }
 }
 
 /// Which region of clew's fixed layout a step highlights, so the callout can be
@@ -61,9 +52,6 @@ pub enum Anchor {
     /// The strip's four ways to run (Run, Fake Run, Debug, Fake Debug) —
     /// or the bug they fold into where the strip is short.
     RunTools,
-    /// A row (or a run of `count` rows) in the opened ⋯ menu, by index from the
-    /// top. Steps using this open the menu so its items are visible.
-    ToolbarMenu { first: usize, count: usize },
     /// The file tools at the top of the sheet (Explain, Skim, Diff, Time
     /// Travel, View).
     FileTools,
@@ -102,14 +90,14 @@ impl Chapter {
     pub fn title(self) -> Option<&'static str> {
         Some(match self {
             Chapter::Welcome | Chapter::Done => return None,
-            Chapter::BigPicture => tr_noop!("The big picture"),
-            Chapter::FindYourWay => tr_noop!("Find your way"),
-            Chapter::Read => tr_noop!("Read the code"),
-            Chapter::Follow => tr_noop!("Follow the code"),
+            Chapter::BigPicture => tr_noop!("The Big Picture"),
+            Chapter::FindYourWay => tr_noop!("Find Your Way"),
+            Chapter::Read => tr_noop!("Read the Code"),
+            Chapter::Follow => tr_noop!("Follow the Code"),
             Chapter::Ask => tr_noop!("Ask"),
-            Chapter::History => tr_noop!("How it came to be"),
-            Chapter::KeepYourPlace => tr_noop!("Keep your place"),
-            Chapter::Run => tr_noop!("Run it"),
+            Chapter::History => tr_noop!("How It Came to Be"),
+            Chapter::KeepYourPlace => tr_noop!("Keep Your Place"),
+            Chapter::Run => tr_noop!("Run It"),
         })
     }
 }
@@ -194,56 +182,56 @@ pub(crate) fn steps(app: &App) -> Vec<TutStep> {
         TutStep::new(
             C::Welcome,
             tr!("Welcome to Clew"),
-            tr!("Tea Shop is a small online shop, written for this tour. Each step shows one way into code you don't know yet, from the whole project down to why one line is there."),
+            tr!("Tea Shop is a small online shop, written for this tour. Each step shows one way into code you don't know, from the whole project down to why one line is there."),
             Anchor::Center,
         ),
         // -- The big picture ------------------------------------------------
         TutStep::new(
             C::BigPicture,
-            tr!("Start with the overview"),
+            tr!("Start with the Overview"),
             tr!("What the project does and how its parts fit together, written from its code. In a project you don't know, read this first."),
             Anchor::Strip(StripTool::Overview),
         )
         .demo(Message::Overview(OverviewMsg::Show)),
         TutStep::new(
             C::BigPicture,
-            tr!("The call graph"),
+            tr!("Its Own Words"),
+            tr!("The glossary explains the project's own terms, such as SKU, member and tin, from how its code uses them."),
+            Anchor::Strip(StripTool::Glossary),
+        ),
+        TutStep::new(
+            C::BigPicture,
+            tr!("The Call Graph"),
             tr!("Every function's calls across the project, as one graph you can move around."),
             Anchor::Strip(StripTool::CallGraph),
         ),
         TutStep::new(
             C::BigPicture,
-            tr!("What imports what"),
+            tr!("What Imports What"),
             tr!("How the files depend on each other, with any cycle marked."),
             Anchor::Strip(StripTool::ImportGraph),
         ),
         TutStep::new(
             C::BigPicture,
-            tr!("Types and their kinds"),
+            tr!("Types and Their Kinds"),
             tr!("The Type Graph shows Discount and the two discounts built on it, MemberDiscount and BulkDiscount."),
             Anchor::Strip(StripTool::TypeMap),
         ),
         TutStep::new(
             C::BigPicture,
-            tr!("Its data and its API"),
+            tr!("Its Data and Its API"),
             tr!("Project Graphs reads the tables in schema.sql and the routes in api.py from the code, and draws them."),
             Anchor::Strip(StripTool::ProjectMaps),
         ),
         // -- Run it ---------------------------------------------------------
         TutStep::new(
             C::Run,
-            tr!("Run and debug"),
+            tr!("Run and Debug"),
             tr!("Run main.py to the end, or Debug it to stop at a breakpoint in checkout() and see its variables and stack. Fake Run and Fake Debug, below Run and Debug, let the AI work out what a function does with the inputs you give, without running anything."),
             Anchor::RunTools,
         )
         .demo(Message::Window(WindowMsg::ShowDebugPanel)),
         // -- Ask ------------------------------------------------------------
-        TutStep::new(
-            C::Ask,
-            tr!("Its own words"),
-            tr!("The glossary explains the project's own terms, such as SKU, member and tin, from how its code uses them."),
-            menu_rows(ToolsRow::Glossary, ToolsRow::Glossary),
-        ),
         TutStep::new(
             C::Ask,
             tr!("Ask Clew"),
@@ -254,7 +242,7 @@ pub(crate) fn steps(app: &App) -> Vec<TutStep> {
         // -- Find your way --------------------------------------------------
         TutStep::new(
             C::FindYourWay,
-            tr!("Every file"),
+            tr!("Every File"),
             tr!("The project's folders and files. teashop/pricing.py works out what an order costs, and it's open now."),
             Anchor::Sidebar,
         )
@@ -262,36 +250,36 @@ pub(crate) fn steps(app: &App) -> Vec<TutStep> {
         .at(PRICING, "def total(", "total"),
         TutStep::new(
             C::FindYourWay,
-            tr!("Search the project"),
+            tr!("Search the Project"),
             tr!("Search every file for a word or a pattern, such as TAX_RATE."),
             Anchor::Sidebar,
         )
         .demo(tab(SidebarTab::Search)),
         TutStep::new(
             C::FindYourWay,
-            tr!("Find by meaning"),
+            tr!("Semantic Search"),
             tr!("Describe what code does, such as \"where is tax added?\", and Clew finds it, even if no name in the code mentions it."),
             Anchor::Sidebar,
         )
         .demo(tab(SidebarTab::Semantic)),
         TutStep::new(
             C::FindYourWay,
-            tr!("Walk through a topic"),
+            tr!("Walk Through a Topic"),
             tr!("Name a topic, such as \"checkout\", and Clew walks you through the code that does it, in order."),
             Anchor::Sidebar,
         )
         .demo(tab(SidebarTab::Walk)),
         TutStep::new(
             C::FindYourWay,
-            tr!("Its outline, and your notes"),
-            tr!("Every function and class in the file. Mark the ones you've understood, or write a note on one."),
+            tr!("Its Outline, and Your Progress"),
+            tr!("Every function and class in the file. Tick the ones you've understood, and see how far you are through the project."),
             Anchor::Sidebar,
         )
-        .demo(tab(SidebarTab::Notes)),
+        .demo(tab(SidebarTab::Progress)),
         // -- Follow the code ------------------------------------------------
         TutStep::new(
             C::Follow,
-            tr!("Who calls what"),
+            tr!("Who Calls What"),
             tr!("Who calls total(), and who calls them, up to the API's place_order(). g c shows this for the name at the cursor."),
             Anchor::Sidebar,
         )
@@ -300,7 +288,7 @@ pub(crate) fn steps(app: &App) -> Vec<TutStep> {
         .then(Message::Calls(CallsMsg::Requested)),
         TutStep::new(
             C::Follow,
-            tr!("Definitions and uses"),
+            tr!("Definitions and Uses"),
             tr!("With the cursor on a name, g d goes to where it is defined and g r lists everywhere it is used. ⌘-click works too."),
             Anchor::Main,
         )
@@ -308,22 +296,22 @@ pub(crate) fn steps(app: &App) -> Vec<TutStep> {
         // -- Read -----------------------------------------------------------
         TutStep::new(
             C::Read,
-            tr!("Explanations beside the code"),
+            tr!("Explanations Beside the Code"),
             tr!("Each function's explanation sits level with its code. Clew wrote the ones for Tea Shop with your model when the tour started."),
             Anchor::RightTop,
         )
         .at(PRICING, "def total(", "total"),
         TutStep::new(
             C::Read,
-            tr!("Tools for this file"),
+            tr!("Tools for This File"),
             tr!("Explain the whole file, Skim it to see only its parts, see what changed in it, or go back through its history."),
             Anchor::FileTools,
         )
         .at(PRICING, "def total(", "total"),
         TutStep::new(
             C::Read,
-            tr!("Reading aids"),
-            tr!("Turn on what helps you read, such as a summary above each function, the type of each name, or a map of the file."),
+            tr!("Reading Aids"),
+            tr!("Turn on what helps you read, such as the type of each name, who last changed a line, or a map of the file."),
             Anchor::ViewMenu,
         )
         .at(PRICING, "def total(", "total"),
@@ -350,29 +338,29 @@ pub(crate) fn steps(app: &App) -> Vec<TutStep> {
         // -- Keep your place ------------------------------------------------
         TutStep::new(
             C::KeepYourPlace,
-            tr!("Back and forward"),
+            tr!("Back and Forward"),
             tr!("Go back and forward through the places you've been, as in a browser."),
             Anchor::ToolbarLeft,
         ),
         TutStep::new(
             C::KeepYourPlace,
-            tr!("Your trail"),
+            tr!("Your Trail"),
             tr!("Every jump you made, as a tree, so you can always find your way back."),
             Anchor::Sidebar,
         )
         .demo(tab(SidebarTab::Trail)),
         TutStep::new(
             C::KeepYourPlace,
-            tr!("Bookmarks"),
-            tr!("Bookmark a line to come back to it, with a note to say why."),
+            tr!("Notes"),
+            tr!("Right-click a line to write a note on it. Every note you've written is listed here."),
             Anchor::Sidebar,
         )
-        .demo(tab(SidebarTab::Marks)),
+        .demo(tab(SidebarTab::Notes)),
         // Where a project is opened: the menu bar's File menu on macOS,
         // which has no ☰ — that is Windows' and Linux's app menu.
         TutStep::new(
             C::Done,
-            tr!("Your turn"),
+            tr!("Your Turn"),
             if crate::ui::MAC_CHROME {
                 tr!("Open your own project from File › Open Folder… in the menu bar. Tea Shop stays in this window to try things on, and the tour is in Help whenever you want it again.")
             } else {
@@ -399,7 +387,7 @@ pub struct TourPrep {
     /// The sample, once written, and what a look at it found (its servers,
     /// what explaining it takes) — or why it could not be written.
     pub sample: Option<Result<(Placed, Census), String>>,
-    /// Find by meaning, passed over for this tour.
+    /// Semantic search, passed over for this tour.
     pub skip_embeddings: bool,
 }
 
@@ -408,7 +396,7 @@ pub struct TourPrep {
 pub enum Need {
     /// A language model: the tour cannot start without one.
     Model,
-    /// Embeddings, for Find by meaning: the tour can do without.
+    /// Embeddings, for Semantic search: the tour can do without.
     Embeddings,
     /// The sample's language server: set up as the tour starts.
     Server,
@@ -492,7 +480,7 @@ impl App {
             async move {
                 tokio::task::spawn_blocking(move || {
                     let placed = crate::app::tour_sample::place(&data.join("tour"))?;
-                    let census = crate::app::setup::census(&placed.root, None, &look);
+                    let census = crate::app::setup::census(&placed.root, None, &look, None);
                     Ok((placed, census))
                 })
                 .await
@@ -697,16 +685,13 @@ impl App {
         } else {
             AskView::Hidden
         };
-        // The ⋯-menu steps open the menu so their spotlight has the real
+        // A step on the ⋯ opens its menu so the spotlight has the real
         // items to point at, and the View menu's step that menu; every other
         // step keeps them closed.
         self.close_menus();
         // (Not where its rows are on the strip: there they are pointed at.)
-        self.show_tools_menu = !crate::ui::tools_on_strip(self)
-            && matches!(
-                anchor,
-                Anchor::Strip(StripTool::More) | Anchor::ToolbarMenu { .. }
-            );
+        self.show_tools_menu =
+            !crate::ui::tools_on_strip(self) && matches!(anchor, Anchor::Strip(StripTool::More));
         self.show_view_menu = matches!(anchor, Anchor::ViewMenu);
 
         let mut tasks = Vec::new();

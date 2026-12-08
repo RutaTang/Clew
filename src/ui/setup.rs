@@ -1,6 +1,6 @@
 //! The setup sheet (see `crate::app::setup`): a first open's question —
 //! where clew keeps its data, its language servers, explaining it — and
-//! "Set up project…" and Explain All asking again.
+//! "Set Up Project" and Explain All asking again.
 
 use iced::widget::{checkbox, column, container, row, space, text};
 
@@ -10,49 +10,80 @@ use iced::{Element, Fill, Padding};
 use super::chrome::{Backdrop, CONFIRM_PAD, DIALOG_W, Placement, modal};
 use super::ts;
 use crate::app::message::{Message, ProjectMsg};
-use crate::app::setup::{ProjectSetup, SetupMode, explain_line, servers_line};
+use crate::app::setup::{ProjectSetup, SetupMode, SetupServer, explain_line, servers_listed};
 use crate::app::state::App;
 use crate::theme;
 use crate::{tr, tr_noop, trn};
 
-/// Room under a tick for what it takes, lined up with its label.
-const DETAIL_INDENT: f32 = 26.0;
+/// Room under a tick for what it takes, lined up with its label: the box
+/// and the gap after it.
+const DETAIL_INDENT: f32 = super::form::CHECK + super::form::CHECK_GAP;
+
+/// The height of an ⓘ (`toolbar::info_tip`): its 13 px mark in 2 px of
+/// padding. The line a figure's label is set in, with one or without.
+const INFO_H: f32 = 17.0;
+/// Between a figure and its label.
+const FIGURE_GAP: f32 = 2.0;
+/// The bar that keeps a figure's place while the project is counted.
+const FIGURE_WAIT: iced::Size = iced::Size::new(44.0, 12.0);
+/// The bar that keeps a tick's line while the project is looked at.
+const LINE_WAIT: iced::Size = iced::Size::new(72.0, 8.0);
 
 /// The sheet's language-servers row, as `(ticked, changeable, line)`, or
-/// none. Listed once the look is in; the row stands from the first frame,
+/// none: its line each server on a line of its own, and `None` while the
+/// project is still looked at — a quiet bar in its place, where "Checking
+/// the project…" stood for an instant.
+/// Listed once the look is in; the row stands from the first frame,
 /// ticked as it will be (they are set up unless the reader says not), and
-/// its line keeps two lines' room: the look landing neither ticks it nor
-/// grows the sheet under Open. Nothing to set up is done, not declined. A
-/// project on another machine has nothing to say of them on a first open,
-/// from the first frame on: its servers ask on its host.
+/// its line keeps its room — on a first open, two lines', which two
+/// servers fill — so the look landing neither ticks it nor grows the
+/// sheet under Open. ("Set Up"
+/// keeps one: its Apply answers no question, and the second stood empty
+/// under every "Ready".) Nothing to set up is done, not declined. A
+/// project on another machine has nothing to say of them, from the first
+/// frame on: its servers ask on its host.
 pub(crate) fn servers_row(
     setup: Option<&ProjectSetup>,
-    mode: SetupMode,
     remote: bool,
-) -> Option<(bool, bool, String)> {
+) -> Option<(bool, bool, Option<String>)> {
     match setup
         .and_then(|s| s.census.as_ref())
         .map(|c| c.servers.as_slice())
     {
-        None => Some((true, false, tr!("Checking the project…").to_string())),
-        Some([]) if remote && mode == SetupMode::Open => None,
+        None => Some((true, false, None)),
+        // Nothing was looked at from here: no row, on a first open or in
+        // "Set Up" — which said "Ready" of servers no one had checked.
+        Some([]) if remote => None,
         // A folder with no code: none to read, not all of them ready.
         Some([]) if setup.is_some_and(|s| s.no_code) => Some((
             false,
             false,
-            tr!("No code here for them to read.").to_string(),
+            Some(tr!("No code here for them to read.").to_string()),
         )),
-        Some([]) => Some((true, false, tr!("Ready.").to_string())),
-        Some(list) => Some((setup.is_some_and(|s| s.servers), true, servers_line(list))),
+        Some([]) => Some((true, false, Some(tr!("Ready").to_string()))),
+        // Only servers whose toolchain is not installed: how to get it is
+        // said, and there is nothing to tick — ticked, Apply was lit and
+        // set nothing up.
+        Some(list) if !list.iter().any(SetupServer::settable) => {
+            Some((false, false, Some(servers_listed(list))))
+        }
+        Some(list) => Some((
+            setup.is_some_and(|s| s.servers),
+            true,
+            Some(servers_listed(list)),
+        )),
     }
 }
 
 /// Why the sheet's main button waits while the project is looked at: said
 /// where the pointer rests, and to what is said for it.
 const LOOKING: &str = tr_noop!("Ready once the project is checked");
-/// Why Apply or Explain has nothing to do: said under it, and to what is
-/// said for it.
+/// Why Apply or Explain has nothing to do, told to what is said for it.
+/// Not written on the sheet: beside a faded Apply it was the app on itself,
+/// under ticks that already show there is nothing to apply.
 const NOTHING_SET_UP: &str = tr_noop!("The language servers are already set up.");
+const NOTHING_SETTABLE: &str =
+    tr_noop!("Nothing can be set up until what is missing is installed.");
 const NOTHING_TO_EXPLAIN: &str = tr_noop!("Nothing is left to explain.");
 const NO_CODE: &str = tr_noop!("There is no code here to explain.");
 const TICK_SOMETHING: &str = tr_noop!("Tick what you want to set up.");
@@ -76,37 +107,40 @@ pub(crate) fn setup_sheet<'a>(
     let census = setup.and_then(|s| s.census.as_ref());
     let calls = setup.map(|s| s.census.as_ref().map(|c| c.calls));
     // What those calls are likely to cost, with the count of them: said
-    // before anything is spent, not after.
+    // before anything is spent, not after. The Overview's among them, the
+    // one call the pass ends on.
     let counted = calls.flatten().flatten();
-    let estimate = counted.and_then(|n| Some((n, app.explain_estimate(n)?)));
-    // The count, its tokens and its money in one sentence of one weight —
-    // the count stood bold over a dim line of the rest — and what else
-    // explaining does on a line of its own.
-    let (explain_says, explain_also) = match &estimate {
-        Some((n, e)) => (
-            e.said(*n),
-            if app.embed_available {
-                tr!("Also builds the semantic index.").to_string()
-            } else {
-                String::new()
-            },
-        ),
+    let nodes = census.map_or(0, |c| c.nodes);
+    let estimate = counted.and_then(|n| {
+        Some((
+            crate::app::setup::calls_in_all(n),
+            app.explain_estimate(n, nodes)?,
+        ))
+    });
+    // The count, its tokens and its money as three figures on one line.
+    // That explaining also builds the search index stood on a line of its
+    // own under them: how the app works, not what the reader chooses by.
+    let explain_says = match &estimate {
+        Some((n, e)) => e.figures(*n),
         // A folder with no code in it says so: "Nothing left to explain"
         // read as if all of it had been explained. The sheet's folder, as
         // its look found it — on a first open, not the project open now.
         None if counted == Some(0) && setup.is_some_and(|s| s.no_code) => {
-            (crate::i18n::lookup(NO_CODE).to_string(), String::new())
+            crate::i18n::lookup(NO_CODE).to_string()
         }
-        None => (
-            explain_line(app.llm_available, calls.flatten(), app.embed_available),
-            String::new(),
-        ),
+        None => explain_line(app.llm_available, calls.flatten()),
     };
+    // The look at the project still on its way.
+    let looking = setup.is_some() && census.is_none();
 
+    // Each asked for by its own name, as its tool on the strip and its
+    // row in every menu have it: "Explain {name}?" and "Set Up {name}"
+    // were second names for them. A first open names the folder it asks
+    // about, which is not open.
     let title = match mode {
         SetupMode::Open => tr!("Open {name}", name = name),
-        SetupMode::Manage => tr!("Set up {name}", name = name),
-        SetupMode::Explain => tr!("Explain {name}?", name = name),
+        SetupMode::Manage => tr!("Set Up Project").to_string(),
+        SetupMode::Explain => tr!("Explain All").to_string(),
     };
     let title = text(title).size(ts::TITLE).color(theme::fg());
     // A first open's ×, as Escape: the project is not opened — said in its
@@ -118,11 +152,11 @@ pub(crate) fn setup_sheet<'a>(
             super::chrome::close_button_saying(
                 // "No" to opening it.
                 super::heard::answer(
-                    tr!("Close without opening"),
+                    tr!("Close Without Opening"),
                     super::heard::Answer::No,
                     Message::Project(ProjectMsg::ConsentDenied(root.to_path_buf())),
                 ),
-                tr!("Close without opening"),
+                tr!("Close Without Opening"),
             ),
         ]
         .align_y(iced::Center)
@@ -165,10 +199,10 @@ pub(crate) fn setup_sheet<'a>(
                 ]
                 .spacing(6)
                 .align_y(iced::Center),
-                // What of it git sees: its bookmarks and notes showed up
-                // among the reader's uncommitted changes with no word why.
+                // What of it git sees: its notes showed up among the
+                // reader's uncommitted changes with no word why.
                 text(tr!(
-                    "Its bookmarks, notes and project settings can be committed with the project. Your own reading state stays out of git."
+                    "Its notes and project settings can be committed with the project. Your own reading state stays out of git."
                 ))
                 .size(ts::SMALL)
                 .color(theme::dim())
@@ -181,22 +215,20 @@ pub(crate) fn setup_sheet<'a>(
     let choice = |label: &'a str,
                   on: bool,
                   toggle: Option<fn(bool) -> Message>,
-                  detail: String,
-                  lines: f32,
-                  more: Option<String>,
+                  detail: Option<(Option<String>, f32)>,
                   ai: bool,
                   link: Option<Element<'a, Message>>|
      -> Element<'a, Message> {
         let tick = checkbox(on)
             .style(theme::check)
             .label(label)
-            .size(16)
-            .spacing(10)
+            .size(super::form::CHECK)
+            .spacing(super::form::CHECK_GAP)
             .text_size(ts::BASE);
         if let Some(toggle) = toggle {
             super::heard::switch(label, on, toggle);
         }
-        let col = column![
+        let mut col = column![
             // A tick is pressed by its jump code and the keyboard's ring as
             // by a click.
             {
@@ -204,11 +236,18 @@ pub(crate) fn setup_sheet<'a>(
                     Some(toggle) => super::jump::mark(tick.on_toggle(toggle), toggle(!on)),
                     None => tick.into(),
                 };
-                // What spends AI calls is marked so, as everywhere else.
+                // What spends AI calls is marked so, as everywhere else;
+                // faded with a tick that cannot be changed, as a control's
+                // mark is with its words — lit, it read as live.
                 if ai {
+                    let mark = if toggle.is_some() {
+                        theme::accent()
+                    } else {
+                        theme::dim()
+                    };
                     row![
                         tick,
-                        crate::glyph::icon(crate::glyph::Glyph::Sparkle, theme::accent(), 13.0),
+                        crate::glyph::icon(crate::glyph::Glyph::Sparkle, mark, 13.0),
                     ]
                     .spacing(6)
                     .align_y(iced::Center)
@@ -217,42 +256,43 @@ pub(crate) fn setup_sheet<'a>(
                     tick
                 }
             },
-            container(row![
-                // The room the line keeps, whatever it says for now: a pixel
-                // wide (a row drops what has no width), taken off the indent.
-                space()
-                    .width(1)
-                    .height(lines * text::LineHeight::default().to_absolute(ts::SMALL.into()).0),
-                text(detail).size(ts::SMALL).color(theme::dim()),
-            ])
-            .padding(Padding {
-                left: DETAIL_INDENT - 1.0,
-                ..Padding::ZERO
-            }),
         ];
-        // What puts the detail right, under it: "Add an API Key…" stood
-        // apart, below a line kept empty for an estimate that cannot come.
-        let col = match link {
-            Some(link) => col.push(container(link).padding(Padding {
-                left: DETAIL_INDENT - 6.0,
-                ..Padding::ZERO
-            })),
-            None => col,
-        };
-        // A line of its own under the detail, kept while it is empty.
-        let col = match more {
-            Some(more) => col.push(
+        if let Some((detail, lines)) = detail {
+            let line = text::LineHeight::default().to_absolute(ts::SMALL.into()).0;
+            let said: Element<'a, Message> = match detail {
+                Some(detail) => text(detail).size(ts::SMALL).color(theme::dim()).into(),
+                // Still looked for: a quiet bar in its line, as a figure's
+                // place is kept on Explain All's sheet. Words for it were
+                // read for an instant, and gone.
+                None => container(
+                    container(space().width(LINE_WAIT.width).height(LINE_WAIT.height))
+                        .style(theme::chip),
+                )
+                .height(line)
+                .align_y(iced::Center)
+                .into(),
+            };
+            col = col.push(
                 container(row![
-                    space()
-                        .width(1)
-                        .height(text::LineHeight::default().to_absolute(ts::SMALL.into()).0),
-                    text(more).size(ts::SMALL).color(theme::dim()),
+                    // The room the line keeps, whatever it says for now: a
+                    // pixel wide (a row drops what has no width), taken off
+                    // the indent.
+                    space().width(1).height(lines * line),
+                    said,
                 ])
                 .padding(Padding {
                     left: DETAIL_INDENT - 1.0,
                     ..Padding::ZERO
                 }),
-            ),
+            );
+        }
+        // What puts the tick right, under it, a button's edge on the
+        // label's own.
+        let col = match link {
+            Some(link) => col.push(container(link).padding(Padding {
+                left: DETAIL_INDENT,
+                ..Padding::ZERO
+            })),
             None => col,
         };
         col.spacing(3).into()
@@ -260,118 +300,139 @@ pub(crate) fn setup_sheet<'a>(
 
     match mode {
         SetupMode::Open | SetupMode::Manage => {
-            if let Some((on, changeable, detail)) =
-                servers_row(setup, mode, app.connection.is_remote())
-            {
+            if let Some((on, changeable, detail)) = servers_row(setup, app.connection.is_remote()) {
                 let toggle = changeable.then_some(
                     (|on| Message::Project(ProjectMsg::SetupServers(on))) as fn(bool) -> Message,
                 );
                 body = body.push(choice(
-                    tr!("Language servers"),
+                    tr!("Language Servers"),
                     on,
                     toggle,
-                    detail,
-                    2.0,
-                    None,
+                    Some((detail, if mode == SetupMode::Open { 2.0 } else { 1.0 })),
                     false,
                     None,
                 ));
             }
             let can_explain =
                 app.llm_available && !matches!(census.map(|c| c.calls), Some(Some(0)));
-            // Its line, and the estimate's under it: room for both kept
-            // while the count is still coming.
-            // No key: where one is added, a click away, under the line that
-            // says so — the line said "in Settings" and left the reader to
-            // find it. No estimate can come without one: no line kept for it.
+            // No key: where one is added, a click away, in the line's place
+            // — "Needs an API key in Settings." over a button that says "Add
+            // an API key…" said it twice. No estimate can come without one.
+            // The same quiet button as the tour's sheet has for it: a link
+            // in the accent here and a filled button there read as two
+            // things. Not the sheet's primary, which is Open at its foot.
             let add_key: Option<Element<'a, Message>> = (!app.llm_available).then(|| {
-                button(
-                    text(tr!("Add an API Key…"))
-                        .size(ts::SMALL)
-                        .color(theme::accent()),
-                )
-                .style(theme::icon_button(false))
-                .padding([2, 6])
-                .on_press(super::heard::said(
-                    tr!("Add an API Key…"),
-                    Message::Settings(crate::SettingsMsg::OpenAt(
-                        crate::SettingsPage::LanguageModel,
-                    )),
-                ))
-                .into()
+                button(text(tr!("Add an API Key…")).size(ts::BODY))
+                    .style(theme::secondary_button)
+                    .padding([4, 12])
+                    .on_press(super::heard::said(
+                        tr!("Add an API Key…"),
+                        Message::Settings(crate::SettingsMsg::OpenAt(
+                            crate::SettingsPage::LanguageModel,
+                        )),
+                    ))
+                    .into()
             });
-            let more = app.llm_available.then_some(explain_also);
+            // By the name it has everywhere: "Explain the Project" was a
+            // second one for Explain All. What it takes still counted: a
+            // quiet bar in the line's place.
+            let counted_yet = calls.flatten().is_some();
             body = body.push(choice(
-                tr!("Explain the project"),
+                tr!("Explain All"),
                 setup.is_some_and(|s| s.explain),
                 can_explain.then_some(|on| Message::Project(ProjectMsg::SetupExplain(on))),
-                explain_says,
-                1.0,
-                more,
+                app.llm_available
+                    .then_some((counted_yet.then_some(explain_says), 1.0)),
                 true,
                 add_key,
             ));
         }
         SetupMode::Explain => {
-            body = body.push(match estimate {
-                // What it will likely take, as three figures of one weight:
-                // the calls, their tokens, their money — side by side on the
-                // sheet, not each in a box.
-                Some((n, e)) => {
-                    let tile = |value: String, label: String| -> Element<'a, Message> {
-                        column![
-                            text(value)
-                                .size(ts::TITLE)
-                                .font(crate::fonts::UI_MEDIUM)
-                                .color(theme::fg()),
-                            text(label).size(ts::SMALL).color(theme::dim()),
-                        ]
-                        .spacing(2)
-                        .width(Fill)
-                        .into()
-                    };
-                    let cost = e.cost.map_or_else(|| "—".to_string(), crate::app::usage::money);
-                    let mut notes = column![
-                        text(e.basis())
-                            .size(ts::SMALL)
-                            .color(theme::dim())
-                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-                    ]
-                    .spacing(2);
-                    if e.cost.is_none() {
-                        notes = notes.push(
-                            text(tr!(
-                                "Clew doesn't know this model's prices. Enter them under Usage and cost to see what this costs."
-                            ))
-                            .size(ts::SMALL)
-                            .color(theme::dim())
-                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                        );
-                    }
-                    if !explain_also.is_empty() {
-                        notes = notes.push(
-                            text(explain_also).size(ts::SMALL).color(theme::dim()),
-                        );
-                    }
-                    column![
-                        row![
-                            tile(
-                                crate::app::setup::about(n),
-                                trn!("AI call", "AI calls", n).to_string()
-                            ),
-                            tile(
-                                crate::app::usage::tokens(e.tokens),
-                                tr!("Tokens").to_string()
-                            ),
-                            tile(cost, tr!("Estimated cost").to_string()),
-                        ]
-                        .spacing(8),
-                        notes,
-                    ]
-                    .spacing(10)
-                    .into()
+            // A figure over its label, the label in the ⓘ's height: the
+            // one with an ⓘ stands level with the others.
+            let figure_h = text::LineHeight::default().to_absolute(ts::TITLE.into()).0;
+            let figures_h = figure_h + FIGURE_GAP + INFO_H;
+            // A figure over what it counts — or, while the project is
+            // counted, a quiet bar in its place over the same label.
+            let tile = |value: Option<String>,
+                        label: String,
+                        info: Option<Element<'a, Message>>|
+             -> Element<'a, Message> {
+                let mut named = row![text(label).size(ts::SMALL).color(theme::dim())]
+                    .spacing(4)
+                    .height(INFO_H)
+                    .align_y(iced::Center);
+                if let Some(info) = info {
+                    named = named.push(info);
                 }
-                None => Element::from(text(explain_says).size(ts::BODY).color(theme::fg_muted())),
+                let figure: Element<'a, Message> = match value {
+                    Some(value) => text(value)
+                        .size(ts::TITLE)
+                        .font(crate::fonts::UI_MEDIUM)
+                        .color(theme::fg())
+                        .into(),
+                    None => container(
+                        container(space().width(FIGURE_WAIT.width).height(FIGURE_WAIT.height))
+                            .style(theme::chip),
+                    )
+                    .height(figure_h)
+                    .align_y(iced::Center)
+                    .into(),
+                };
+                column![figure, named]
+                    .spacing(FIGURE_GAP)
+                    .width(Fill)
+                    .into()
+            };
+            // What it will likely take, as three figures of one weight: the
+            // calls, their tokens, their money — side by side on the sheet,
+            // not each in a box, and nothing under them (where the figures
+            // come from, what else explaining builds: the app on itself).
+            // Their places stand from the first frame, a count that runs
+            // long filling them in: a line saying "Counting…" stood there,
+            // and the figures took its place all at once.
+            let figures = match estimate {
+                Some((n, e)) => {
+                    // A model Clew has no prices for: no figure, and why —
+                    // with where prices are entered — behind an ⓘ beside its
+                    // label, where it was two lines under the figures.
+                    let (cost, unpriced) = match e.cost {
+                        Some(cost) => (crate::app::usage::money(cost), None),
+                        None => (
+                            "—".to_string(),
+                            Some(super::toolbar::info_tip(tr!(
+                                "Clew doesn't know this model's prices. Enter them under Usage and Cost to see what this costs."
+                            ))),
+                        ),
+                    };
+                    Some((
+                        n,
+                        Some(crate::app::setup::about(n)),
+                        Some(crate::app::usage::tokens(e.tokens)),
+                        Some(cost),
+                        unpriced,
+                    ))
+                }
+                // More than one, as nearly every count is.
+                None if looking => Some((2, None, None, None, None)),
+                None => None,
+            };
+            body = body.push(match figures {
+                Some((n, calls, tokens, cost, unpriced)) => Element::from(
+                    row![
+                        tile(calls, trn!("AI Call", "AI Calls", n).to_string(), None),
+                        tile(tokens, tr!("Tokens").to_string(), None),
+                        tile(cost, tr!("Estimated Cost").to_string(), unpriced),
+                    ]
+                    .spacing(8),
+                ),
+                // Nothing to count, said in the room the figures take: the
+                // sheet is one size whatever its look finds, and does not
+                // close up under the pointer when a long one lands on this.
+                None => container(text(explain_says).size(ts::BODY).color(theme::fg_muted()))
+                    .height(figures_h)
+                    .align_y(iced::Center)
+                    .into(),
             });
         }
     }
@@ -401,7 +462,7 @@ pub(crate) fn setup_sheet<'a>(
     // been read. Not opening it at all is the ×, or Escape.
     let (decline_label, decline, decline_gated) = if mode == SetupMode::Open {
         (
-            tr!("Open without setup"),
+            tr!("Open Without Setup"),
             Message::Project(ProjectMsg::OpenWithoutSetup(root.to_path_buf())),
             true,
         )
@@ -413,7 +474,8 @@ pub(crate) fn setup_sheet<'a>(
     let something = match (mode, setup) {
         (SetupMode::Open, _) => true,
         (SetupMode::Manage, Some(s)) => {
-            (s.servers && census.is_some_and(|c| !c.servers.is_empty())) || s.explain
+            (s.servers && census.is_some_and(|c| c.servers.iter().any(SetupServer::settable)))
+                || s.explain
         }
         (SetupMode::Explain, Some(s)) => {
             s.explain && !matches!(census.map(|c| c.calls), Some(Some(0)))
@@ -423,48 +485,73 @@ pub(crate) fn setup_sheet<'a>(
     // Open sets up what the look found: held until it is in, so it is not
     // pressed for less than the sheet is about to say — nor where the line
     // above it is still settling.
-    let looking = setup.is_some() && census.is_none();
     let ready = (!gated || asked.ready) && something && !looking;
     // Why Apply or Explain has nothing to do, once the look is in.
     let idle: Option<&'static str> = (!something && !looking).then(|| match (mode, setup) {
         (SetupMode::Manage, Some(s))
-            if !s.explain && census.is_some_and(|c| c.servers.is_empty()) =>
+            if !s.explain
+                && !app.connection.is_remote()
+                && census.is_some_and(|c| c.servers.is_empty()) =>
         {
             NOTHING_SET_UP
+        }
+        // Listed, and none of them Clew's to set up: a toolchain to install.
+        (SetupMode::Manage, Some(s))
+            if !s.explain
+                && census.is_some_and(|c| !c.servers.iter().any(SetupServer::settable)) =>
+        {
+            NOTHING_SETTABLE
         }
         // "Nothing left to explain" read as if all of it had been.
         (SetupMode::Explain, Some(s)) if s.explain && s.no_code && counted == Some(0) => NO_CODE,
         (SetupMode::Explain, Some(s)) if s.explain => NOTHING_TO_EXPLAIN,
         _ => TICK_SOMETHING,
     });
-    let accept_button = button(text(accept).size(ts::BASE))
+    // A first open's Open answers its question: waiting for the project
+    // to be looked at, or for the sheet to be read, what is said for it
+    // waits too, told which ([`super::heard::answer_unless`]). Apply and
+    // Explain answer none: pressed once there is something to do — said
+    // before, told why not (the look still on its way, or nothing ticked
+    // to do), and not sent on to Ask behind the sheet.
+    let accept_press = if gated {
+        let why = if looking {
+            Some(LOOKING)
+        } else {
+            (!asked.ready).then_some(crate::app::onscreen::TOO_SOON)
+        };
+        super::heard::answer_unless(why, accept, super::heard::Answer::Yes, accept_msg)
+    } else if let Some(why) = if looking { Some(LOOKING) } else { idle } {
+        super::heard::answer_held(why, accept, super::heard::Answer::Yes, accept_msg)
+    } else {
+        Some(super::heard::answer(
+            accept,
+            super::heard::Answer::Yes,
+            accept_msg,
+        ))
+    };
+    // Explain spends AI calls: marked so, as every such control is — Fake
+    // Run's own sheet's Run among them. It stood bare, under figures that
+    // said what it would cost.
+    let accept_face: Element<'a, Message> = if mode == SetupMode::Explain {
+        let ink = if accept_press.is_some() {
+            theme::on_accent()
+        } else {
+            theme::with_alpha(theme::on_accent(), 0.7)
+        };
+        super::toolbar::ai_words(accept, ts::BASE, ink)
+    } else {
+        text(accept).size(ts::BASE).into()
+    };
+    let accept_button = button(accept_face)
         .style(theme::primary_button)
         .padding([6, 16])
-        // A first open's Open answers its question: waiting for the
-        // project to be looked at, or for the sheet to be read, what is said
-        // for it waits too, told which ([`super::heard::answer_unless`]).
-        // Apply and Explain answer none: pressed once there is something to
-        // do — said before, told why not (the look still on its way, or
-        // nothing ticked to do), and not sent on to Ask behind the sheet.
-        .on_press_maybe(if gated {
-            let why = if looking {
-                Some(LOOKING)
-            } else {
-                (!asked.ready).then_some(crate::app::onscreen::TOO_SOON)
-            };
-            super::heard::answer_unless(why, accept, super::heard::Answer::Yes, accept_msg)
-        } else if let Some(why) = if looking { Some(LOOKING) } else { idle } {
-            super::heard::answer_held(why, accept, super::heard::Answer::Yes, accept_msg)
-        } else {
-            Some(super::heard::answer(
-                accept,
-                super::heard::Answer::Yes,
-                accept_msg,
-            ))
-        });
-    // Nothing it could do, every server already set up: "Cancel" had
-    // nothing to cancel — the sheet only closes.
-    let decline_label = if idle == Some(NOTHING_SET_UP) {
+        .on_press_maybe(accept_press);
+    // Nothing it could do — every server already set up, nothing left to
+    // explain: "Cancel" had nothing to cancel — the sheet only closes.
+    let decline_label = if matches!(
+        idle,
+        Some(NOTHING_SET_UP | NOTHING_SETTABLE | NOTHING_TO_EXPLAIN | NO_CODE)
+    ) {
         tr!("Close")
     } else {
         decline_label
@@ -503,47 +590,15 @@ pub(crate) fn setup_sheet<'a>(
     } else {
         decline_button.into()
     };
-    // Held while the look is on its way, it says why where the pointer
-    // rests: inert with nothing said, it read as broken (L24).
+    // Held while the look is on its way, and a moment so that it is not
+    // pressed before the sheet is read: it says nothing of why where the
+    // pointer rests.
     let accept_button = crate::ui::fresh::allow(ready, accept_button);
-    let accept_button = if looking {
-        super::toolbar::tip_at(
-            accept_button,
-            crate::i18n::lookup(LOOKING),
-            None,
-            iced::widget::tooltip::Position::Top,
-        )
-    } else if gated && !asked.ready {
-        // Held a moment, so it is not pressed before the sheet is read —
-        // or while the window is behind another: a press then did nothing,
-        // with no word why.
-        super::toolbar::tip_at(
-            accept_button,
-            tr!("Ready in a moment, once this window is in front"),
-            None,
-            iced::widget::tooltip::Position::Top,
-        )
-    } else {
-        accept_button
-    };
-    // Why its main button waits, said beside it: greyed with nothing said,
-    // Apply read as broken.
-    // Said once: the line about explaining above says it already ("Nothing
-    // left to explain." twice, a line apart).
-    let said_above =
-        matches!((mode, setup), (SetupMode::Explain, Some(s)) if s.explain) && counted == Some(0);
-    let why_not: Option<&str> = idle.filter(|_| !said_above).map(crate::i18n::lookup);
-    let left: Element<'a, Message> = match why_not {
-        Some(why) => text(why)
-            .size(ts::SMALL)
-            .color(theme::dim())
-            .wrapping(iced::widget::text::Wrapping::Word)
-            .width(Fill)
-            .into(),
-        None => space().width(Fill).into(),
-    };
+    // Nothing said beside a faded Apply: the ticks over it show what there
+    // is to apply — "The language servers are already set up." stood here,
+    // under "Ready".
     body = body.push(
-        row![left, decline_button, accept_button,]
+        row![space().width(Fill), decline_button, accept_button,]
             .spacing(10)
             .align_y(iced::Center),
     );

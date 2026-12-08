@@ -379,6 +379,29 @@ impl App {
         if question.is_empty() {
             return Task::none();
         }
+        // Typed, and plainly a thing to do in the window: done, not asked
+        // ([`App::typed_command`]). What was said has been tried as a
+        // command already, as voice hears one.
+        if !self.proj.ask_spoken
+            && self.proj.project.is_some()
+            && let Some(task) = self.typed_command(&question)
+        {
+            // What it did may have put the rest in the field, to be asked.
+            if self.proj.ask_input.trim() == question {
+                self.proj.ask_input.clear();
+            }
+            return task;
+        }
+        self.ask_what_is_typed()
+    }
+
+    /// Ask what Ask's field holds: [`Self::on_ask_submit`], once it is
+    /// known to be a question.
+    pub(crate) fn ask_what_is_typed(&mut self) -> Task<Message> {
+        let question = self.proj.ask_input.trim().to_string();
+        if question.is_empty() {
+            return Task::none();
+        }
         // What the card said of the last question that could not be asked
         // is said again only if this one cannot be either.
         self.proj.ask_notice = None;
@@ -694,7 +717,9 @@ impl App {
         // would flood the context with loosely-related neighbours.
         {
             let node_file = |n: &explain::Node| match n {
-                explain::Node::Function { file, .. } => file.clone(),
+                explain::Node::Function { file, .. } | explain::Node::Type { file, .. } => {
+                    file.clone()
+                }
                 explain::Node::File(p) | explain::Node::Folder(p) => p.clone(),
             };
             let mut have: HashSet<PathBuf> = sources.iter().map(|(n, _)| node_file(n)).collect();
@@ -1776,7 +1801,9 @@ impl App {
                     rel: self.rel_of(p),
                     summary: summary_of(node),
                 }),
-                explain::Node::Folder(_) => None,
+                // A type's summary is the Type Graph's: nothing retrieves
+                // one as a source.
+                explain::Node::Folder(_) | explain::Node::Type { .. } => None,
             })
             .collect()
     }
@@ -1959,7 +1986,8 @@ impl App {
                 let turn = self.proj.ask_turns.remove(n);
                 let draft = std::mem::replace(&mut self.proj.ask_input, question);
                 let draft_spoken = std::mem::replace(&mut self.proj.ask_spoken, false);
-                let task = self.on_ask_submit();
+                // Asked before, it is a question: not read as a command.
+                let task = self.ask_what_is_typed();
                 // Whatever takes a question clears the field.
                 let taken = self.proj.ask_input.trim().is_empty();
                 if !taken {
@@ -1975,7 +2003,8 @@ impl App {
             AskMsg::Suggested(q) => {
                 let draft = std::mem::replace(&mut self.proj.ask_input, q);
                 let draft_spoken = std::mem::replace(&mut self.proj.ask_spoken, false);
-                let task = self.on_ask_submit();
+                // A question offered is a question: not read as a command.
+                let task = self.ask_what_is_typed();
                 if !draft.trim().is_empty() {
                     self.proj.ask_input = draft;
                     self.proj.ask_spoken = draft_spoken;

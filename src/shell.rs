@@ -1630,6 +1630,69 @@ fn typed_key(
     }
 }
 
+/// The Latin letter of each letter typed on a keyboard of another script,
+/// by the key it is on: learned as keys are pressed ([`learn_latin`]).
+static LATIN: std::sync::Mutex<Vec<(char, char)>> = std::sync::Mutex::new(Vec::new());
+
+/// The Latin letter on the key that types `c`, a letter of another script
+/// — as an American keyboard has them — once that key has been pressed:
+/// jump mode's codes are spelled in Latin letters, and a Russian, Greek or
+/// Hebrew keyboard types none.
+pub(crate) fn latin_of(c: char) -> Option<char> {
+    let c = c.to_lowercase().next().unwrap_or(c);
+    let known = LATIN.lock().unwrap_or_else(|e| e.into_inner());
+    known.iter().find(|(typed, _)| *typed == c).map(|(_, l)| *l)
+}
+
+/// `key`, a letter of another script, is typed by the key at `physical`:
+/// kept for [`latin_of`].
+pub(crate) fn learn_latin(key: &keyboard::Key, physical: keyboard::key::Physical) {
+    use keyboard::key::{Code, Physical};
+    let keyboard::Key::Character(typed) = key else {
+        return;
+    };
+    let Some(c) = typed.chars().next().filter(|c| !c.is_ascii()) else {
+        return;
+    };
+    let Physical::Code(code) = physical else {
+        return;
+    };
+    let latin = match code {
+        Code::KeyA => 'a',
+        Code::KeyB => 'b',
+        Code::KeyC => 'c',
+        Code::KeyD => 'd',
+        Code::KeyE => 'e',
+        Code::KeyF => 'f',
+        Code::KeyG => 'g',
+        Code::KeyH => 'h',
+        Code::KeyI => 'i',
+        Code::KeyJ => 'j',
+        Code::KeyK => 'k',
+        Code::KeyL => 'l',
+        Code::KeyM => 'm',
+        Code::KeyN => 'n',
+        Code::KeyO => 'o',
+        Code::KeyP => 'p',
+        Code::KeyQ => 'q',
+        Code::KeyR => 'r',
+        Code::KeyS => 's',
+        Code::KeyT => 't',
+        Code::KeyU => 'u',
+        Code::KeyV => 'v',
+        Code::KeyW => 'w',
+        Code::KeyX => 'x',
+        Code::KeyY => 'y',
+        Code::KeyZ => 'z',
+        _ => return,
+    };
+    let c = c.to_lowercase().next().unwrap_or(c);
+    let mut known = LATIN.lock().unwrap_or_else(|e| e.into_inner());
+    if !known.iter().any(|(typed, _)| *typed == c) {
+        known.push((c, latin));
+    }
+}
+
 /// Route a global runtime event to the shell message for the window it
 /// occurred in. A named `fn` because `listen_with` takes a non-capturing one.
 fn route(event: iced::Event, status: iced::event::Status, window: window::Id) -> Option<Shell> {
@@ -1637,10 +1700,13 @@ fn route(event: iced::Event, status: iced::event::Status, window: window::Id) ->
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             modified_key,
+            physical_key,
             modifiers,
             repeat,
             ..
         }) => {
+            learn_latin(&key, physical_key);
+            learn_latin(&modified_key, physical_key);
             // A held Enter presses once: its repeats pressed again what the
             // first had just put up — the sheet a command opened, its main
             // button, unread — or the ring's control over and over.
@@ -2209,12 +2275,12 @@ mod tests {
         }
     }
 
-    /// An edit in the window the user is in — the bookmark at `rel:line`
+    /// An edit in the window the user is in — the note at `rel:line`
     /// removed — delivered the way the menu delivers its commands: to that
     /// window, its sheet up or not. Its journal holds the edit until a
     /// transport takes it.
     fn remove_bookmark(rel: &str, line: usize) -> Shell {
-        Shell::ToFocused(Message::Reading(ReadingMsg::BookmarkRemoved {
+        Shell::ToFocused(Message::Reading(ReadingMsg::LineNoteRemove {
             rel: rel.into(),
             line,
         }))
@@ -2245,7 +2311,7 @@ mod tests {
         assert!(
             question
                 .message
-                .contains(&format!("2 changes to bookmarks in {project}")),
+                .contains(&format!("2 changes to notes in {project}")),
             "{}",
             question.message
         );
@@ -2601,10 +2667,10 @@ mod tests {
         assert!(
             question
                 .message
-                .contains(&format!("• 2 changes to bookmarks in {first_project}"))
+                .contains(&format!("• 2 changes to notes in {first_project}"))
                 && question
                     .message
-                    .contains(&format!("• 1 change to bookmarks in {third_project}")),
+                    .contains(&format!("• 1 change to notes in {third_project}")),
             "{}",
             question.message
         );
@@ -2830,7 +2896,7 @@ mod tests {
         assert_eq!(question.title, "2 changes are not confirmed by the host");
         assert!(
             question.message.contains(&format!(
-                "2 changes to bookmarks in {project} were not confirmed by the host"
+                "2 changes to notes in {project} were not confirmed by the host"
             )),
             "{}",
             question.message
@@ -2881,7 +2947,7 @@ mod tests {
         assert_eq!(question.title, "A change is not confirmed by the host");
         assert!(
             question.message.contains(&format!(
-                "1 change to bookmarks in {project} was not confirmed by the host"
+                "1 change to notes in {project} was not confirmed by the host"
             )),
             "{}",
             question.message
@@ -2935,7 +3001,7 @@ mod tests {
         assert_eq!(status(&rt, b), waits("1 change"));
         rt.send(Shell::Window(
             c,
-            Message::Reading(ReadingMsg::BookmarkRemoved {
+            Message::Reading(ReadingMsg::LineNoteRemove {
                 rel: "b.rs".into(),
                 line: 2,
             }),
@@ -2991,7 +3057,7 @@ mod tests {
         );
         rt.send(Shell::Window(
             a,
-            Message::Reading(ReadingMsg::BookmarkRemoved {
+            Message::Reading(ReadingMsg::LineNoteRemove {
                 rel: "c.rs".into(),
                 line: 3,
             }),
@@ -3061,7 +3127,7 @@ mod tests {
         );
         rt.send(Shell::Window(
             c,
-            Message::Reading(ReadingMsg::BookmarkRemoved {
+            Message::Reading(ReadingMsg::LineNoteRemove {
                 rel: "b.rs".into(),
                 line: 2,
             }),
@@ -3166,7 +3232,7 @@ mod tests {
         assert_eq!(
             question.message,
             format!(
-                "3 changes to bookmarks in {project} are not saved to the host: 1 could not be \
+                "3 changes to notes in {project} are not saved to the host: 1 could not be \
                  sent and 2 were sent but not confirmed. If you close now, they may be lost."
             )
         );
@@ -3283,7 +3349,7 @@ mod tests {
         assert_eq!(
             question.message,
             format!(
-                "1 change to bookmarks in {project} could not be saved by the host. If you close now, it will be lost."
+                "1 change to notes in {project} could not be saved by the host. If you close now, it will be lost."
             )
         );
         assert!(rt.is_open(window));
@@ -3310,7 +3376,7 @@ mod tests {
         assert_eq!(question.title, "2 changes are not saved to the host");
         assert!(
             question.message.starts_with(&format!(
-                "2 changes to bookmarks in {project} could not be saved by the host."
+                "2 changes to notes in {project} could not be saved by the host."
             )),
             "{}",
             question.message
@@ -3345,7 +3411,7 @@ mod tests {
         assert_eq!(
             question.message,
             format!(
-                "The host could not save the change to the bookmark at a.rs:1 in {project}, so \
+                "The host could not save the change to the note at a.rs:1 in {project}, so \
                  it is lost."
             )
         );
@@ -3361,10 +3427,7 @@ mod tests {
         let refused = host_refuses_one(&rt.clew.windows[&window], removal);
         rt.send(Shell::Window(window, refused));
         let status = &rt.clew.windows[&window].status;
-        assert!(
-            status.contains("the bookmark at b.rs:2 is lost"),
-            "{status}"
-        );
+        assert!(status.contains("the note at b.rs:2 is lost"), "{status}");
         assert_eq!(
             rt.clew.windows[&window].unsaved_edits(),
             None,
@@ -3583,7 +3646,7 @@ mod tests {
             panic!("{asked:?}");
         };
         assert!(
-            question.message.contains("the bookmark at a.rs:1"),
+            question.message.contains("the note at a.rs:1"),
             "{}",
             question.message
         );
@@ -3649,7 +3712,7 @@ mod tests {
         host_answers(&mut rt, window, second, true);
         assert!(
             status(&rt).starts_with(
-                "Could not save the change to the bookmark at b.rs:2 in .clew/bookmarks.json yet"
+                "Could not save the change to the note at b.rs:2 in .clew/bookmarks.json"
             ),
             "{}",
             status(&rt)
@@ -3690,7 +3753,7 @@ mod tests {
         let lost = |rt: &Runtime, id: window::Id| {
             rt.asked()
                 .iter()
-                .any(|(on, q)| *on == id && q.message.contains("the bookmark at a.rs:1"))
+                .any(|(on, q)| *on == id && q.message.contains("the note at a.rs:1"))
         };
         let refuse = |rt: &mut Runtime, id: window::Id| {
             let [edit] = on_the_wire(rt, id)[..] else {
@@ -3711,7 +3774,7 @@ mod tests {
         assert_eq!(rt.asked().len(), 1, "the quit asks on the first window");
         rt.send(Shell::Window(
             b,
-            Message::Reading(ReadingMsg::BookmarkRemoved {
+            Message::Reading(ReadingMsg::LineNoteRemove {
                 rel: "a.rs".into(),
                 line: 1,
             }),
@@ -3828,7 +3891,7 @@ mod tests {
         // lose the first, and the quit asks again, about it.
         rt.send(Shell::Window(
             b,
-            Message::Reading(ReadingMsg::BookmarkRemoved {
+            Message::Reading(ReadingMsg::LineNoteRemove {
                 rel: "b.rs".into(),
                 line: 2,
             }),

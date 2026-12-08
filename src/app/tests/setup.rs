@@ -39,8 +39,11 @@ fn a_first_open_asks_in_the_sheet_and_closing_it_opens_nothing() {
     let census = Census {
         servers: vec![builds_and_downloads()],
         calls: Some(42),
+        left: None,
+        nodes: 0,
     };
     let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
         root: root.clone(),
         census: census.clone(),
     }));
@@ -71,10 +74,13 @@ fn not_now_opens_the_project_with_nothing_set_up() {
         root.clone(),
     ))));
     let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
         root: root.clone(),
         census: Census {
             servers: vec![builds_and_downloads()],
             calls: Some(42),
+            left: None,
+            nodes: 0,
         },
     }));
     let _ = app.update(Message::Project(ProjectMsg::SetupExplain(true)));
@@ -145,10 +151,13 @@ fn opening_records_the_leave_to_build_and_queues_the_downloads() {
         root.clone(),
     ))));
     let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
         root: root.clone(),
         census: Census {
             servers: vec![builds_and_downloads()],
             calls: Some(42),
+            left: None,
+            nodes: 0,
         },
     }));
     let _ = app.update(Message::Project(ProjectMsg::ConsentAllowed(root.clone())));
@@ -183,10 +192,13 @@ fn servers_unticked_leave_the_questions_for_later() {
         root.clone(),
     ))));
     let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
         root: root.clone(),
         census: Census {
             servers: vec![builds_and_downloads()],
             calls: Some(42),
+            left: None,
+            nodes: 0,
         },
     }));
     let _ = app.update(Message::Project(ProjectMsg::SetupServers(false)));
@@ -202,7 +214,7 @@ fn servers_unticked_leave_the_questions_for_later() {
 /// Opened without setup (Not now, or the servers unticked), a file of the
 /// language does not pop the question the sheet just had answered: its
 /// server is left "not set up", for the status bar's Set up — and asked
-/// about again once the user asks for it ("Ask again").
+/// about again once the user asks for it ("Ask Again").
 #[test]
 fn opened_without_setup_no_server_is_asked_about() {
     let data = test_dir("setup-data-later");
@@ -215,10 +227,13 @@ fn opened_without_setup_no_server_is_asked_about() {
         root.clone(),
     ))));
     let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
         root: root.clone(),
         census: Census {
             servers: vec![builds_and_downloads()],
             calls: Some(42),
+            left: None,
+            nodes: 0,
         },
     }));
     let _ = app.update(Message::Project(ProjectMsg::OpenWithoutSetup(root.clone())));
@@ -272,10 +287,13 @@ fn opening_with_nothing_to_set_up_declines_nothing() {
         root.clone(),
     ))));
     let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
         root: root.clone(),
         census: Census {
             servers: vec![],
             calls: Some(42),
+            left: None,
+            nodes: 0,
         },
     }));
     let _ = app.update(Message::Project(ProjectMsg::ConsentAllowed(root.clone())));
@@ -297,10 +315,13 @@ fn what_cannot_be_done_cannot_be_ticked() {
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let _ = app.show_setup(SetupMode::Manage, root.clone());
     let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
         root,
         census: Census {
             servers: Vec::new(),
             calls: Some(10),
+            left: None,
+            nodes: 0,
         },
     }));
     let _ = app.update(Message::Project(ProjectMsg::SetupExplain(true)));
@@ -343,6 +364,7 @@ fn the_count_leaves_out_what_is_explained() {
     app.explain_cache_mut().insert(
         explain::Node::File(root.join("src/lib.rs")),
         explain::Cached {
+            calls: Vec::new(),
             summary: "s".into(),
             prompt_hash: 1,
             detail: None,
@@ -350,10 +372,13 @@ fn the_count_leaves_out_what_is_explained() {
         },
     );
     let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
         root,
         census: Census {
             servers: Vec::new(),
             calls: Some(10),
+            left: None,
+            nodes: 0,
         },
     }));
     let calls = app.setup.as_ref().unwrap().census.as_ref().unwrap().calls;
@@ -363,26 +388,32 @@ fn the_count_leaves_out_what_is_explained() {
     // explained, is 0 either way; the folder's own count tells them apart.
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
         root: root.clone(),
         census: Census {
             servers: Vec::new(),
             calls: Some(1),
+            left: None,
+            nodes: 0,
         },
     }));
     let setup = app.setup.as_ref().unwrap();
     assert_eq!(setup.census.as_ref().unwrap().calls, Some(0));
     assert!(!setup.no_code, "all explained, not no code");
     let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
         root,
         census: Census {
             servers: Vec::new(),
             calls: Some(0),
+            left: None,
+            nodes: 0,
         },
     }));
     assert!(app.setup.as_ref().unwrap().no_code);
 }
 
-/// The sheet asking about the open project — "Set Up Project…", Explain
+/// The sheet asking about the open project — "Set Up Project", Explain
 /// All asking first — goes with it when another project opens under it (a
 /// scan already on its way, ⌘O from the menu bar): left up, still naming
 /// the first project and its cost, its Explain started a paid pass over the
@@ -392,7 +423,11 @@ fn a_sheet_about_the_open_project_goes_with_it() {
     let mut app = scanned_app("setup-left-a");
     let first = app.proj.project.as_ref().unwrap().root.clone();
     let _ = app.show_setup(SetupMode::Explain, first.clone());
+    let _ = app.update(Message::Project(ProjectMsg::SetupReveal(app.setup_seq)));
     assert!(app.setup.is_some());
+    // And one asked for a moment before, still waiting for its look.
+    let _ = app.show_setup(SetupMode::Explain, first.clone());
+    assert!(app.setup_held.is_some());
     let second = fixture_project("setup-left-b");
     scan_synchronously(&mut app, second.clone());
     assert_eq!(
@@ -400,12 +435,127 @@ fn a_sheet_about_the_open_project_goes_with_it() {
         Some(second)
     );
     assert!(app.setup.is_none(), "the sheet about {first:?} stayed up");
+    let _ = app.update(Message::Project(ProjectMsg::SetupReveal(app.setup_seq)));
+    let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
+        root: first.clone(),
+        census: Census::default(),
+    }));
+    assert!(
+        app.setup.is_none(),
+        "the sheet about {first:?} came up after"
+    );
     let out = run_task(app.update(Message::Project(ProjectMsg::SetupApply)));
     assert!(out.is_empty() && !app.proj.explain.running);
 }
 
+/// A sheet asked for over the open project waits, off screen, for its look
+/// at the project, and opens saying what it found: put up at once, it said
+/// "Counting…" and set its figures in that line's place an instant later —
+/// a flash at every open. A look that runs long does not keep it back: the
+/// wait over, it opens on the look still under way (the wait of an earlier
+/// asking puts nothing up). Put away while it waits, it does not come up
+/// after.
+#[test]
+fn a_sheet_over_the_open_project_waits_for_its_look() {
+    let mut app = scanned_app("setup-held");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let census = Census {
+        servers: Vec::new(),
+        calls: Some(10),
+        left: None,
+        nodes: 0,
+    };
+    let _ = app.show_setup(SetupMode::Explain, root.clone());
+    assert!(app.setup.is_none(), "up before its look");
+    assert!(app.setup_held.is_some());
+    let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
+        root: root.clone(),
+        census: census.clone(),
+    }));
+    let setup = app.setup.as_ref().expect("up with its look");
+    assert_eq!(setup.census.as_ref().map(|c| c.calls), Some(Some(10)));
+    assert!(app.setup_held.is_none());
+    // Its wait, over after: nothing left to put up, and what is up stays.
+    let _ = app.update(Message::Project(ProjectMsg::SetupReveal(app.setup_seq)));
+    assert!(app.setup.as_ref().is_some_and(|s| s.census.is_some()));
+    let _ = app.update(Message::Project(ProjectMsg::SetupClose));
+
+    // A look that runs long: up without it once the wait is over — the
+    // latest asking's, not an earlier one's.
+    let _ = app.show_setup(SetupMode::Manage, root.clone());
+    let earlier = app.setup_seq;
+    let _ = app.show_setup(SetupMode::Manage, root.clone());
+    let _ = app.update(Message::Project(ProjectMsg::SetupReveal(earlier)));
+    assert!(app.setup.is_none(), "an earlier asking's wait put it up");
+    let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: earlier,
+        root: root.clone(),
+        census: Census::default(),
+    }));
+    assert!(app.setup.is_none(), "an earlier asking's look put it up");
+    let _ = app.update(Message::Project(ProjectMsg::SetupReveal(app.setup_seq)));
+    assert!(app.setup.as_ref().is_some_and(|s| s.census.is_none()));
+    let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
+        root: root.clone(),
+        census,
+    }));
+    assert!(app.setup.as_ref().is_some_and(|s| s.census.is_some()));
+    let _ = app.update(Message::Project(ProjectMsg::SetupClose));
+
+    // Put away while it waits: it does not come up after.
+    let _ = app.show_setup(SetupMode::Manage, root.clone());
+    let _ = app.update(Message::Project(ProjectMsg::SetupClose));
+    let _ = app.update(Message::Project(ProjectMsg::SetupReveal(app.setup_seq)));
+    let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
+        root,
+        census: Census::default(),
+    }));
+    assert!(app.setup.is_none() && app.setup_held.is_none());
+}
+
+/// What a look finds nothing to do for is not left ticked. "Explain the
+/// project", ticked while a long look was on its way, comes off when the
+/// look finds nothing left to explain: left on under a tick that could no
+/// longer be changed, Apply started a pass of nothing. And the servers,
+/// where the only ones listed are ones whose toolchain is not installed:
+/// ticked over those, Apply was lit and set nothing up.
+#[test]
+fn what_a_look_finds_nothing_to_do_for_is_unticked() {
+    let mut app = scanned_app("setup-unticked");
+    app.llm_available = true;
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let _ = app.show_setup(SetupMode::Manage, root.clone());
+    let _ = app.update(Message::Project(ProjectMsg::SetupReveal(app.setup_seq)));
+    let _ = app.update(Message::Project(ProjectMsg::SetupExplain(true)));
+    let setup = app.setup.as_ref().unwrap();
+    assert!(setup.explain && setup.servers);
+    let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
+        root,
+        census: Census {
+            servers: vec![SetupServer {
+                language: "lean".into(),
+                name: "lean".into(),
+                fetch: Fetch::Missing("Install Lean with elan."),
+                builds: false,
+            }],
+            calls: Some(0),
+            left: None,
+            nodes: 0,
+        },
+    }));
+    let setup = app.setup.as_ref().unwrap();
+    assert!(!setup.explain, "ticked with nothing left to explain");
+    assert!(!setup.servers, "ticked with nothing Clew can set up");
+    assert!(!setup.servers_declined, "and not as if the reader said no");
+}
+
 /// A first open's sheet holds the one sheet there is until it is answered:
-/// Explain All (its chord reaches under the sheet) and "Set Up Project…"
+/// Explain All (its chord reaches under the sheet) and "Set Up Project"
 /// for the project already open replaced it, and the first open's question
 /// then read "Checking the project…" for good, its ticks lost with its Open.
 #[test]
@@ -425,8 +575,11 @@ fn a_first_opens_sheet_is_not_replaced_by_another() {
     let census = Census {
         servers: vec![builds_and_downloads()],
         calls: Some(42),
+        left: None,
+        nodes: 0,
     };
     let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
         root: asked.clone(),
         census: census.clone(),
     }));
@@ -464,10 +617,13 @@ fn a_first_opens_answer_goes_when_its_project_does_not_open() {
             root.clone(),
         ))));
         let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+            seq: app.setup_seq,
             root: root.clone(),
             census: Census {
                 servers: vec![builds_and_downloads()],
                 calls: Some(42),
+                left: None,
+                nodes: 0,
             },
         }));
         let _ = app.update(Message::Project(ProjectMsg::ConsentAllowed(root.clone())));
@@ -492,7 +648,7 @@ fn a_first_opens_answer_goes_when_its_project_does_not_open() {
     assert!(app.pending_setup.is_none() && app.setup.is_none());
 }
 
-/// "Set Up Project…" asks for the servers the project lacks — among them
+/// "Set Up Project" asks for the servers the project lacks — among them
 /// one whose download was declined, or failed, earlier: Apply fetches it.
 /// It used to find the language's slot taken and do nothing, unsaid.
 #[test]
@@ -510,6 +666,7 @@ fn set_up_project_fetches_a_server_once_declined() {
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let _ = app.update(Message::Project(ProjectMsg::SetupShow(SetupMode::Manage)));
     let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
         root,
         census: Census {
             servers: vec![SetupServer {
@@ -517,6 +674,8 @@ fn set_up_project_fetches_a_server_once_declined() {
                 ..builds_and_downloads()
             }],
             calls: Some(0),
+            left: None,
+            nodes: 0,
         },
     }));
     let _ = app.update(Message::Project(ProjectMsg::SetupApply));
@@ -545,10 +704,13 @@ fn a_first_opens_tick_answers_the_download_a_waiting_file_would_ask() {
             root.clone(),
         ))));
         let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+            seq: app.setup_seq,
             root: root.clone(),
             census: Census {
                 servers: vec![builds_and_downloads()],
                 calls: Some(42),
+                left: None,
+                nodes: 0,
             },
         }));
         let _ = app.update(Message::Project(ProjectMsg::ConsentAllowed(root.clone())));
@@ -592,9 +754,9 @@ fn a_first_opens_tick_answers_the_download_a_waiting_file_would_ask() {
     }
 }
 
-/// "Set Up Project…" lists a server in hand that builds the project, once
+/// "Set Up Project" lists a server in hand that builds the project, once
 /// declined leave to build: Apply gives the leave and starts it, as the
-/// Languages page's "Ask again" would. The leave used to be recorded and
+/// Languages page's "Ask Again" would. The leave used to be recorded and
 /// the server left declined, not started until the project opened again.
 #[test]
 fn set_up_project_starts_a_server_once_declined_leave_to_build() {
@@ -614,6 +776,7 @@ fn set_up_project_starts_a_server_once_declined_leave_to_build() {
     ));
     let _ = app.update(Message::Project(ProjectMsg::SetupShow(SetupMode::Manage)));
     let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
         root: root.clone(),
         census: Census {
             servers: vec![SetupServer {
@@ -621,6 +784,8 @@ fn set_up_project_starts_a_server_once_declined_leave_to_build() {
                 ..builds_and_downloads()
             }],
             calls: Some(0),
+            left: None,
+            nodes: 0,
         },
     }));
     let _ = app.update(Message::Project(ProjectMsg::SetupApply));
@@ -791,7 +956,7 @@ fn a_server_on_this_computer_is_used_not_installed_again() {
     );
     assert_eq!(
         servers_line(&servers),
-        "pyright: not installed: install Node.js, which brings npm"
+        "pyright: not installed — install Node.js, which brings npm"
     );
 }
 
@@ -821,7 +986,7 @@ fn a_toolchain_not_installed_is_said_on_the_sheet() {
     assert!(!servers[0].fetch.fetches());
     assert_eq!(
         servers_line(&servers),
-        "lean: not installed: install Lean with elan"
+        "lean: not installed — install Lean with elan"
     );
     // Installed: the leave to build is what is asked.
     drop(_no_lean);
@@ -868,14 +1033,19 @@ fn enter_on_explain_alls_sheet_presses_explain_once_read() {
         )
     };
     let _ = app.show_setup(SetupMode::Explain, root.clone());
-    // Still counting: Explain cannot be pressed, and Enter does nothing.
+    // A count that runs long, the sheet up without it: still counting,
+    // Explain cannot be pressed, and Enter does nothing.
+    let _ = app.update(Message::Project(ProjectMsg::SetupReveal(app.setup_seq)));
     let _ = app.update(enter());
     assert!(app.setup.is_some(), "pressed before it could be");
     let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
         root: root.clone(),
         census: Census {
             servers: vec![builds_and_downloads()],
             calls: Some(10),
+            left: None,
+            nodes: 0,
         },
     }));
     // Counted this instant: not read yet.
@@ -899,6 +1069,43 @@ fn enter_on_explain_alls_sheet_presses_explain_once_read() {
     );
 }
 
+/// Explain All's sheet counts what a pass would pay for now. A project
+/// explained whole has nothing left; one an older build explained — a
+/// summary for everything, each asked with words this build has changed —
+/// has all of it left, and its Explain starts the pass that asks again.
+/// The count was the code less the summaries there are: "Nothing is left
+/// to explain." of every project explained once, its Explain dead, and
+/// what a newer build asks for (why a function calls another) never asked.
+#[test]
+fn explain_alls_sheet_counts_what_an_older_build_left_unasked() {
+    let data = test_dir("setup-data-older-build");
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    let _env = data_dir_override(&data);
+    let (mut app, root, provider) = explained_project("setup-older-build");
+    let left = |app: &mut App| {
+        let look = app.show_setup(SetupMode::Explain, root.clone());
+        settle(app, look);
+        let census = app.setup.as_ref().and_then(|s| s.census.clone());
+        census.expect("the look is in").calls
+    };
+    assert_eq!(left(&mut app), Some(0), "explained by this build");
+    let _ = app.update(Message::Project(ProjectMsg::SetupClose));
+
+    // As an older build left it.
+    let summaries = app.proj.explain.cache.len();
+    for entry in app.explain_cache_mut().values_mut() {
+        entry.prompt_hash = entry.prompt_hash.wrapping_add(1);
+    }
+    assert_eq!(left(&mut app), Some(summaries), "each is asked again");
+    let asked = provider.calls();
+    let explain = app.update(Message::Project(ProjectMsg::SetupApply));
+    assert!(app.proj.explain.running, "{}", app.status);
+    drive(&mut app, explain, explain_and_save);
+    assert_eq!(provider.calls(), asked + summaries, "{}", app.status);
+    assert_eq!(left(&mut app), Some(0), "and nothing is left after it");
+}
+
 /// Enter does not answer a sheet whose Open or Apply downloads language
 /// servers and gives them leave to build the project: Set Up Project's
 /// stays up, nothing recorded.
@@ -912,10 +1119,13 @@ fn enter_does_not_apply_set_up_project() {
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let _ = app.show_setup(SetupMode::Manage, root.clone());
     let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
+        seq: app.setup_seq,
         root: root.clone(),
         census: Census {
             servers: vec![builds_and_downloads()],
             calls: Some(10),
+            left: None,
+            nodes: 0,
         },
     }));
     app.setup_counted_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(5));

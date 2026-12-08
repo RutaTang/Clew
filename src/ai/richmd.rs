@@ -573,6 +573,9 @@ pub struct PreparedSvg {
     pub svg: String,
     pub width: f32,
     pub height: f32,
+    /// How wide it is before it is held to the side panel's width: what a
+    /// wider place shows it at (a walkthrough's step read in the bottom panel).
+    pub full_width: f32,
 }
 
 /// RaTeX renders math at 40 user-units per em; this maps those `viewBox` units to
@@ -612,6 +615,7 @@ pub fn prepare_svg(svg: &str, is_math: bool) -> PreparedSvg {
         (strip_root_attrs(&colored, &["width"]), vw, vh)
     };
     // Scale down to fit the panel (preserving aspect); never scale up.
+    let full_width = width.max(1.0);
     if width > MAX_W {
         height *= MAX_W / width;
         width = MAX_W;
@@ -620,6 +624,7 @@ pub fn prepare_svg(svg: &str, is_math: bool) -> PreparedSvg {
         svg,
         width: width.max(1.0),
         height: height.max(1.0),
+        full_width,
     }
 }
 

@@ -657,6 +657,26 @@ fn login_path() -> Option<OsString> {
         .clone()
 }
 
+/// The variables that move where a user's toolchains are looked for
+/// ([`user_tool_dirs`], [`nvm_newest`]): with the home folder, all that
+/// [`search_path`] adds to `PATH`. What a test of a machine that has no
+/// tool of some name takes away (`testutil::EnvVars::no_user_tools`): a
+/// `PATH` of nothing still found the Node this machine's nvm installed.
+pub const USER_TOOL_VARS: &[&str] = &[
+    "CARGO_HOME",
+    "ELAN_HOME",
+    "GOPATH",
+    "GHCUP_INSTALL_BASE_PREFIX",
+    "VOLTA_HOME",
+    "ASDF_DATA_DIR",
+    "MISE_DATA_DIR",
+    "NODENV_ROOT",
+    "FNM_DIR",
+    "BUN_INSTALL",
+    "DENO_INSTALL",
+    "NVM_DIR",
+];
+
 /// Where the usual installers put a user's own toolchains, in `home` or
 /// where their variable (`var`) moves them: rustup's (`~/.cargo/bin`),
 /// elan's for Lean (`~/.elan/bin`), pipx's, uv's and pip's `--user`

@@ -481,6 +481,7 @@ impl App {
         // The breakpoints set in this project before, by this window or the
         // last run of clew.
         self.restore_breakpoints();
+        self.restore_run_kept();
         // The server cleared its per-project LSP approvals on OpenProject;
         // push this project's recorded ones so its spawn paths (SpawnLsp, the
         // Ask agent) honor them.
@@ -571,6 +572,8 @@ impl App {
         } else {
             Task::none()
         };
+        // Its API index, so the views read from it open onto it.
+        self.read_docs_ahead();
         // No auto-explain on startup: warm-start from the persisted cache and
         // show what's there. Explanations (re)generate only on an explicit
         // request (whole project / one function) or when a file's hash changes.
@@ -627,6 +630,11 @@ impl App {
         // debug run of the next — a remote project with the same paths as a
         // local one drew, and sent its debugger, the local one's.
         self.debug.breakpoints.clear();
+        // What was set for its runs goes with it too, and the menu and the
+        // sheet open on them.
+        self.proj.run_kept.clear();
+        self.proj.run_chooser = None;
+        self.proj.run_edit = None;
         // A plugin command run on it, and one asking what to run with (at
         // one of its lines, perhaps): the run's end is dropped by its
         // stamp, and left set, "still running" refused every command after.
@@ -637,7 +645,7 @@ impl App {
         if let Some(stop) = self.plugins.stop.take() {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        // So does the sheet asking about it ("Set Up Project…", Explain All
+        // So does the sheet asking about it ("Set Up Project", Explain All
         // asking first): left up, its Apply acted on whatever project was
         // open by then, at a cost the user had not seen. A first open's sheet
         // asks about the folder it names, not this project, and stays.
@@ -648,6 +656,8 @@ impl App {
         {
             self.setup = None;
         }
+        // Nor one still waiting for its look at the project left.
+        self.setup_held = None;
         // The two note editors carry a project-RELATIVE anchor plus a draft
         // (which is why neither may outlive its project: Save re-resolves the
         // root when it runs); what the user typed into them is lost with the
@@ -674,7 +684,7 @@ impl App {
             let mut lost: Vec<&str> = left.remote_state_dirty.iter().map(String::as_str).collect();
             lost.sort_unstable();
             discarded.push(tr!(
-                "Changes not yet saved on the remote host were discarded: {files}",
+                "Changes not saved on the remote host were discarded: {files}",
                 files = lost.join(", ")
             ));
         }
@@ -763,6 +773,9 @@ impl App {
         // teardown the Stop button performs, rather than a copy of it that
         // reads the same: the copy was where the breakpoint-verdict reset would
         // have gone missing.
+        // Its terminals go with the project's own state: the panel is back
+        // on its runs.
+        self.panel_kind = Default::default();
         Task::batch([stop_ask, self.stop_every_debug_run()])
     }
 
@@ -853,6 +866,9 @@ impl App {
         }
 
         self.proj.gone_files.extend(state.gone);
+        // A trail cleared before this state was read is not this one's to
+        // bring back.
+        self.proj.trail_cleared = None;
         if let Some(loaded) = state.history {
             match loaded {
                 Ok(loaded) => {
@@ -935,6 +951,11 @@ impl App {
         if !state.explain.is_empty() {
             if self.proj.explain.cache.is_empty() {
                 self.set_explain_cache(state.explain);
+                // Code the index found changed since the last session,
+                // before there were explanations here to bring up to date.
+                if !self.proj.explain.changed_sources.is_empty() {
+                    tasks.push(self.request_auto_refresh());
+                }
             } else {
                 let cache = self.explain_cache_mut();
                 for (node, cached) in state.explain {
@@ -968,6 +989,12 @@ impl App {
             && !self.proj.building_embeddings
         {
             self.proj.embed_index = state.embed;
+        }
+        // Semantic search on screen as the project opens: its index is
+        // brought up to date with the notes just read, as it is when the
+        // view is picked.
+        if self.semantic_view_showing() {
+            tasks.push(self.keep_embed_index());
         }
         if let Some(problem) = state.embed_problem {
             problems.push(problem);
@@ -1046,11 +1073,18 @@ impl App {
                 None => size,
             };
         }
+        // An automatic pass that waited for this walk (`changes_landing`)
+        // begins now, with the file just made among the project's.
+        let refresh = if self.proj.refresh_pending {
+            self.request_auto_refresh()
+        } else {
+            Task::none()
+        };
         // This is the first point at which a created or deleted Rust file
         // is part of the file set, so it is where the structure index can
         // learn its `impl` blocks — the watcher batch that saw the creation
         // ran against the tree as it was before it (see `on_files_rehashed`).
-        Task::batch([cycles, self.request_structure_build(), look])
+        Task::batch([cycles, self.request_structure_build(), look, refresh])
     }
 
     /// Swap a server-sent file list into the project that is already open,
@@ -1333,7 +1367,7 @@ impl App {
                 self.settle_status(&[tr!(
                     "No file dialog could open here. Install xdg-desktop-portal or zenity."
                 )]);
-                pick_folder(self.main_window, tr!("Open a project folder").into()).map(|picked| {
+                pick_folder(self.main_window, tr!("Open a Project Folder").into()).map(|picked| {
                     match picked {
                         Ok(v) => Message::Project(ProjectMsg::FolderPicked(v)),
                         Err(_) => Message::Window(WindowMsg::NoFileDialog),
@@ -1418,6 +1452,14 @@ impl App {
                 {
                     return open_settings;
                 }
+                // A pass running already: nothing to ask the cost of. Its
+                // sheet came up over the first pass — from Semantic Search's
+                // link, from the Overview's Generate — counted the whole
+                // project again, and its Explain, pressed, started nothing.
+                if mode == crate::app::setup::SetupMode::Explain && self.proj.explain.running {
+                    self.status = tr!("Explain All is already running").into();
+                    return Task::none();
+                }
                 match self.proj.project.as_ref() {
                     Some(p) => {
                         let root = p.root.clone();
@@ -1426,7 +1468,17 @@ impl App {
                     None => Task::none(),
                 }
             }
-            ProjectMsg::SetupCounted { root, census } => self.on_setup_counted(root, census),
+            ProjectMsg::SetupCounted { seq, root, census } => {
+                if seq == self.setup_seq {
+                    self.on_setup_counted(root, census)
+                } else {
+                    Task::none()
+                }
+            }
+            ProjectMsg::SetupReveal(seq) => {
+                self.on_setup_reveal(seq);
+                Task::none()
+            }
             ProjectMsg::SetupServers(on) => {
                 if let Some(setup) = self.setup.as_mut() {
                     setup.servers = on;
@@ -1466,6 +1518,8 @@ impl App {
                 {
                     self.setup = None;
                 }
+                // Nor does one asked for a moment before come up after.
+                self.setup_held = None;
                 Task::none()
             }
             ProjectMsg::ScanDone { result, report, .. } => {
@@ -1494,6 +1548,7 @@ impl App {
                 ..
             } => self.on_tree_updated(seq, result, report),
             ProjectMsg::ToggleDir(rel) => self.on_toggle_dir(rel),
+            ProjectMsg::FolderFound(rel) => self.on_folder_found(rel),
             ProjectMsg::TreeMenuFor { rel, dir } => {
                 self.proj.tree_menu_for = Some((rel, dir));
                 self.proj.tree_menu_keys = false;

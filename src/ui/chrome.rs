@@ -4,12 +4,16 @@
 use super::*;
 // Explicit macro imports shadow the glob from `super`, disambiguating
 // iced's column!/row! from the prelude macros of the same name.
-use iced::widget::{column, row};
+use iced::widget::column;
 
 /// Thickness of every scrollbar (always paired with `theme::overlay_scrollbar`).
 pub(crate) const SCROLLBAR_W: f32 = 6.0;
 /// Thickness of the horizontal bar under code blocks and notebook outputs.
 pub(crate) const SCROLLBAR_W_THIN: f32 = 4.0;
+/// The room what scrolls keeps at its bar's side, where its words or its
+/// controls would otherwise run to that edge: the bar's own, and a little
+/// clear of it. A row's band may run under the bar; what it says may not.
+pub(crate) const BAR_GUTTER: f32 = SCROLLBAR_W + 4.0;
 
 /// Space kept between a centered modal and the window edges.
 pub(crate) const MODAL_MARGIN: f32 = 40.0;
@@ -19,6 +23,19 @@ pub(crate) const MODAL_PAD: f32 = 20.0;
 pub(crate) const PROMPT_PAD: f32 = 16.0;
 /// Inner padding of a confirmation panel (consent prompts, release notes).
 pub(crate) const CONFIRM_PAD: f32 = 22.0;
+/// The room between two fields of a sheet: under one field's box, over
+/// the next one's label.
+pub(crate) const SHEET_FIELD_GAP: f32 = 10.0;
+/// The height of the line over a sheet's field, whatever is on it: a name
+/// alone, or a name and an ⓘ, which is taller.
+pub(crate) const SHEET_LABEL_H: f32 = 18.0;
+/// The room between that line and its field.
+pub(crate) const SHEET_LABEL_GAP: f32 = 4.0;
+/// The room over a sheet's foot — its row of buttons — under the last of
+/// its fields: as far as each field's box is under the one before it, so
+/// the last field has as much under it as over it. At the fields' own
+/// gap the buttons stood closer under it than the field over it did.
+pub(crate) const SHEET_FOOT_GAP: f32 = SHEET_FIELD_GAP + SHEET_LABEL_H + SHEET_LABEL_GAP;
 /// Top offset of the prompts that sit near the top of the window.
 pub(crate) const PROMPT_TOP: f32 = 120.0;
 /// Top offset of the "why is this here?" popup.
@@ -40,7 +57,8 @@ pub(crate) const GRAPH_MODAL_W: f32 = 760.0;
 /// leaves round it.
 pub(crate) const GRAPH_MODAL_MAX_W: f32 = 1600.0;
 pub(crate) const GRAPH_MODAL_EDGE: f32 = 48.0;
-/// Width of the reading-target dropdown.
+/// Width of the reading-target dropdown, as designed: wider where a row or
+/// its heading needs it (`toolbar::menu_w`).
 pub(crate) const TARGET_MENU_W: f32 = 172.0;
 /// Width of the tutorial's callout card.
 pub(crate) const TUTORIAL_CARD_W: f32 = 440.0;
@@ -55,8 +73,6 @@ pub(crate) const GRAPH_MODAL_MAX_H: f32 = 640.0;
 /// The hover peek: widest and tallest before its text wraps / scrolls.
 pub(crate) const PEEK_MAX_W: f32 = 560.0;
 pub(crate) const PEEK_MAX_H: f32 = 320.0;
-/// Widest a small explanatory tooltip grows before it wraps.
-pub(crate) const TIP_MAX_W: f32 = 320.0;
 /// Widest the release notes' text runs before it wraps.
 pub(crate) const NOTES_MAX_W: f32 = 520.0;
 /// Height of the remote folder picker's listing.
@@ -161,8 +177,8 @@ pub(crate) fn modal<'a>(
     }
 }
 
-/// The fields of a single-line prompt dialog (breakpoint condition, bookmark
-/// note, reading note): a title, one input, Cancel and a submit.
+/// The fields of a single-line prompt dialog (breakpoint condition, a
+/// line's note, a symbol's): a title, one input, Cancel and a submit.
 pub(crate) struct Prompt<'a> {
     pub(crate) title: String,
     /// What is asked, under the title: kept in sight while typing, which
@@ -175,8 +191,8 @@ pub(crate) struct Prompt<'a> {
     pub(crate) submit: Message,
     pub(crate) submit_label: &'a str,
     pub(crate) cancel: Message,
-    /// A way to take away what the dialog edits, at its left: a
-    /// breakpoint's Remove.
+    /// A way to take away what the dialog edits, at its foot's left
+    /// ([`sheet_remove`]): a breakpoint's Remove.
     pub(crate) remove: Option<(&'a str, Message)>,
     /// Submit needs something typed: an empty field's Enter and its
     /// submit button do nothing (a plugin's command that asks for text).
@@ -217,14 +233,11 @@ pub(crate) fn prompt_modal(p: Prompt<'_>) -> Element<'_, Message> {
                 name,
             ))
             .push(
-                row![]
-                    .extend(p.remove.map(|(label, msg)| {
-                        button(text(label).size(ts::BODY).color(theme::danger()))
-                            .style(theme::toolbar_button)
-                            .padding([4, 12])
-                            .on_press(super::heard::said(label, msg))
-                            .into()
-                    }))
+                Row::new()
+                    .push(
+                        p.remove
+                            .map(|(label, msg)| sheet_remove(label, msg, ts::BODY, [4, 12])),
+                    )
                     .push(space().width(Fill))
                     .push(
                         button(text(tr!("Cancel")).size(ts::BODY))
@@ -285,6 +298,136 @@ pub(crate) fn sideways_scroll() -> Direction {
     )
 }
 
+/// The size of a tab's icon, and of the box round it — which a run's mark
+/// of how it is doing sits in a corner of.
+pub(crate) const TAB_ICON: f32 = 13.0;
+pub(crate) const TAB_ICON_BOX: f32 = 15.0;
+/// A [`closable_tab`]'s measures: the room at its ends, between its parts,
+/// and its ×, with the room round that.
+const TAB_PAD_LEFT: f32 = 7.0;
+const TAB_PAD_RIGHT: f32 = 3.0;
+const TAB_PAD_Y: f32 = 2.0;
+const TAB_GAP: f32 = 5.0;
+const TAB_CLOSE: f32 = 10.0;
+const TAB_CLOSE_PAD: f32 = 3.0;
+
+/// What a [`closable_tab`] is wide beside its words: its icon's box, its
+/// ×, and the room round and between them.
+pub(crate) fn tab_chrome_w() -> f32 {
+    TAB_PAD_LEFT + TAB_ICON_BOX + 2.0 * TAB_GAP + TAB_CLOSE + 2.0 * TAB_CLOSE_PAD + TAB_PAD_RIGHT
+}
+
+/// One tab that can be closed: its `icon`, its `words`, and a × inside it
+/// at its end — a run's, a terminal's and a split pane's file's alike, the
+/// `shown` one raised. `said`: what its press is offered as, where it is;
+/// `close`: what its × is called and does; `tips`: the side that name
+/// comes up on.
+pub(crate) fn closable_tab<'a>(
+    icon: Element<'a, Message>,
+    words: Element<'a, Message>,
+    said: Option<&str>,
+    shown: bool,
+    show: Message,
+    close: (String, Message),
+    tips: tooltip::Position,
+) -> Element<'a, Message> {
+    let (close_said, close) = close;
+    // Inside the tab, at its end, as a tab's × is; its own press, washed a
+    // shade more than the tab under the pointer.
+    let close = super::toolbar::tip_at(
+        button(glyph::icon(Glyph::Close, theme::fg_muted(), TAB_CLOSE))
+            .style(theme::icon_button(false))
+            .padding(TAB_CLOSE_PAD)
+            .on_press(super::heard::said(&close_said, close)),
+        close_said.clone(),
+        None,
+        tips,
+    );
+    let show = match said {
+        Some(said) => super::heard::said(said, show),
+        None => show,
+    };
+    button(
+        iced::widget::row![icon, words, close]
+            .spacing(TAB_GAP)
+            .align_y(iced::Center),
+    )
+    .style(theme::segment(shown))
+    // The icon's box gives it a point of room on its left: 7 and the ×'s
+    // own 3 set both ends 8 from the tab's edge, as the words were.
+    .padding(Padding {
+        top: TAB_PAD_Y,
+        right: TAB_PAD_RIGHT,
+        bottom: TAB_PAD_Y,
+        left: TAB_PAD_LEFT,
+    })
+    .on_press(show)
+    .into()
+}
+
+/// Side of a [`remove_button`] and a [`row_action`].
+pub(crate) const REMOVE_SIDE: f32 = 20.0;
+
+/// The small × that takes one thing out of a row or a strip — a watch, a
+/// pinned piece of code, a chip, a banner — as against [`close_button`],
+/// which closes a whole panel, card or page. One size and one style
+/// wherever it is (it was drawn at 10, 11, 12 and 15 px in three styles),
+/// named by `tip`, as a bare icon must be.
+pub(crate) fn remove_button<'a>(tip: &'a str, msg: Message) -> Element<'a, Message> {
+    row_icon(Glyph::Close, 11.0, tip, Some(msg))
+}
+
+/// Another action on one row (rename, edit, again): `glyph` in the same
+/// square as the row's [`remove_button`], so the two match side by side;
+/// with no message, drawn dimmed, and doing nothing.
+pub(crate) fn row_action<'a>(
+    glyph: Glyph,
+    tip: &'a str,
+    msg: Option<Message>,
+) -> Element<'a, Message> {
+    row_icon(glyph, 12.0, tip, msg)
+}
+
+/// `glyph` at `size` in a [`REMOVE_SIDE`] square, quiet until pointed at,
+/// named by `tip`. (The × is drawn a size smaller: it fills its box more.)
+/// Muted, and with nothing to do, dimmed: an icon's colour is its own, and
+/// the button's disabled look never reached it (a walk's ‹ at its first
+/// step stood lit).
+fn row_icon<'a>(
+    glyph: Glyph,
+    size: f32,
+    tip: &'a str,
+    msg: Option<Message>,
+) -> Element<'a, Message> {
+    let tint = match msg {
+        Some(_) => theme::fg_muted(),
+        None => theme::dim(),
+    };
+    let msg = msg.map(|m| super::heard::said(tip, m));
+    super::chrome_tip(
+        button(container(glyph::icon(glyph, tint, size)).center(Fill))
+            .style(theme::icon_button(false))
+            .width(REMOVE_SIDE)
+            .height(REMOVE_SIDE)
+            .padding(0)
+            .on_press_maybe(msg),
+        tip,
+        None,
+    )
+}
+
+/// A 1 px upright rule, `height` tall, in the hairline's colour: what sets
+/// two things on one line apart (the branch on the status bar, the sheet's
+/// file tools), as [`super::panes::hairline`] sets apart what is stacked.
+pub(crate) fn upright_rule<'a>(height: f32) -> Element<'a, Message> {
+    container(space().width(1).height(height))
+        .style(|_: &iced::Theme| container::Style {
+            background: Some(theme::hairline().into()),
+            ..container::Style::default()
+        })
+        .into()
+}
+
 /// An empty slot: a zero-size placeholder that keeps a container's child
 /// positions stable while the thing it stands for is hidden (see `ui::view`).
 pub(crate) fn slot<'a>() -> Element<'a, Message> {
@@ -298,6 +441,60 @@ pub(crate) const CLOSE_SIDE: f32 = 28.0;
 /// language servers): quiet until the pointer is over it, named in its tip.
 pub(crate) fn close_button<'a>(msg: Message) -> Element<'a, Message> {
     close_button_saying(msg, tr!("Close"))
+}
+
+/// A control in the bottom panel's head — a walkthrough's previous and
+/// next — in the square of its × and drawn as it is, named by `tip` over
+/// it, as the head's others are. With no message it stays, faded, and
+/// does nothing.
+pub(crate) fn panel_action<'a>(
+    glyph: Glyph,
+    tip: &'a str,
+    msg: Option<Message>,
+) -> Element<'a, Message> {
+    let icon = if msg.is_some() {
+        glyph::icon(glyph, theme::fg_muted(), 14.0)
+    } else {
+        glyph::icon_faded(
+            glyph,
+            theme::fg_muted(),
+            14.0,
+            super::toolbar::DISABLED_OPACITY,
+        )
+    };
+    let msg = msg.map(|m| super::heard::said(tip, m));
+    super::toolbar::tip_at(
+        button(container(icon).center(Fill))
+            .style(theme::icon_button(false))
+            .width(CLOSE_SIDE)
+            .height(CLOSE_SIDE)
+            .padding(0)
+            .on_press_maybe(msg),
+        tip,
+        None,
+        iced::widget::tooltip::Position::Top,
+    )
+}
+
+/// A sheet's Remove, taking away what the sheet is of (a run
+/// configuration, a breakpoint): at the left of its foot, apart from Cancel
+/// and the sheet's own button, and drawn as Remove is in every list of
+/// Settings — the fields' rounded well with its word, in the words' own
+/// colour, its edge on the fields' edge. At `size` and with `padding`, as
+/// the buttons beside it are. In red and with no shape of its own it read
+/// as something gone wrong, not as something to press; as a bin beside the
+/// title, as nothing the sheet's foot would not say better.
+pub(crate) fn sheet_remove<'a>(
+    label: &'a str,
+    msg: Message,
+    size: f32,
+    padding: [u16; 2],
+) -> Element<'a, Message> {
+    button(text(label).size(size))
+        .style(theme::secondary_button)
+        .padding(padding)
+        .on_press(super::heard::said(label, msg))
+        .into()
 }
 
 /// A [`close_button`] whose tip says what closing does, where that is more

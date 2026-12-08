@@ -50,14 +50,23 @@ pub(crate) fn hover_tooltip<'a>(
     }
 
     let panel = container(
-        scrollable(Column::with_children(parts).spacing(8))
-            .direction(thin_scroll())
-            .style(theme::overlay_scrollbar)
-            .height(iced::Length::Shrink),
+        scrollable(
+            Column::with_children(parts)
+                .spacing(8)
+                .padding(iced::padding::right(super::chrome::BAR_GUTTER)),
+        )
+        .direction(thin_scroll())
+        .style(theme::overlay_scrollbar)
+        .height(iced::Length::Shrink),
     )
     .max_width(PEEK_MAX_W)
     .max_height(PEEK_MAX_H)
-    .padding(8)
+    // What scrolls to just inside the card's right edge, the bar there:
+    // its room is kept by what scrolls.
+    .padding(Padding {
+        right: 2.0,
+        ..Padding::new(8.0)
+    })
     .style(theme::modal_panel);
 
     // Pin the peek while the cursor is inside it, so it can be moved into,
@@ -90,9 +99,10 @@ pub(crate) fn hover_tooltip<'a>(
 }
 
 /// What gutter line `line` (0-based) of `pane` says, if anything: a
-/// breakpoint, with its condition or why it won't stop there, and a
-/// bookmark, with its note. The dot and the bar said neither; a condition
-/// was read only by opening its dialog again.
+/// breakpoint, with its condition or why it won't stop there, and the
+/// reader's note on the line, or on the symbol starting there. The dot and
+/// the ribbon said neither; a condition was read only by opening its dialog
+/// again.
 pub(crate) fn gutter_words(app: &App, pane: usize, line: usize) -> Option<String> {
     let v = app.proj.panes.get(pane).and_then(Option::as_ref)?;
     let mut said = Vec::new();
@@ -122,11 +132,11 @@ pub(crate) fn gutter_words(app: &App, pane: usize, line: usize) -> Option<String
         let found = v.runnables();
         if let Some(r) = found.iter().find(|r| r.line == line + 1) {
             said.push(match r.kind {
-                RunnableKind::Test => tr!("Run or debug {test}", test = r.name),
-                RunnableKind::Tests => tr!("Run or debug the tests in {name}", name = r.name),
+                RunnableKind::Test => tr!("Run or Debug {test}", test = r.name),
+                RunnableKind::Tests => tr!("Run or Debug the Tests in {name}", name = r.name),
                 RunnableKind::Doctest => match r.name.is_empty() {
-                    true => tr!("Run this example").to_string(),
-                    false => tr!("Run this example of {item}", item = r.name),
+                    true => tr!("Run This Example").to_string(),
+                    false => tr!("Run This Example of {item}", item = r.name),
                 },
                 // Named without reading the package (this is drawn each
                 // frame): Rust's `main`; any other language's by its file
@@ -143,24 +153,18 @@ pub(crate) fn gutter_words(app: &App, pane: usize, line: usize) -> Option<String
                     };
                     match v.lang_key {
                         Some("lean") => tr!("Run {program}", program = program),
-                        _ => tr!("Run or debug {program}", program = program),
+                        _ => tr!("Run or Debug {program}", program = program),
                     }
                 }
             });
         }
     }
-    if let Some(bm) = app
-        .proj
-        .bookmarks
-        .iter()
-        .find(|b| b.rel == v.rel && b.line == line + 1)
+    // The reader's own words, as they wrote them. (A line an earlier Clew
+    // bookmarked with nothing written says nothing.)
+    if let Some((_, note)) = app.note_on_line(v, line + 1)
+        && !note.is_empty()
     {
-        said.push(
-            match bm.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-                Some(note) => tr!("Bookmark: {note}", note = note),
-                None => tr!("Bookmark").to_string(),
-            },
-        );
+        said.push(note.to_string());
     }
     (!said.is_empty()).then(|| said.join("\n"))
 }
@@ -212,8 +216,9 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
         msg: Message,
         keys: Option<String>,
         able: bool,
-        /// Spends an AI call: marked so, as every such control is.
-        ai: bool,
+        /// Spends an AI call: led by its own mark (its glyph, which
+        /// carries the spark), in the accent, as every such command is.
+        ai: Option<Glyph>,
     }
     let keys = |k: &str| Some(k.to_string());
     let goto = |kind: GotoKind, k: &str| Row {
@@ -221,7 +226,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
         msg: Message::Hover(HoverMsg::ContextGoto(kind)),
         keys: keys(k),
         able: menu.served,
-        ai: false,
+        ai: None,
     };
     // F12 and ⇧F12, as most editors name them — where most learn them; the
     // `g` pairs, which only reading-key users know, hid them.
@@ -236,7 +241,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
             msg: Message::Calls(CallsMsg::FromMenu),
             keys: keys("gc"),
             able: menu.served,
-            ai: false,
+            ai: None,
         },
     ];
     let lang = app
@@ -255,7 +260,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
             msg: Message::Hover(HoverMsg::Insight),
             keys: keys("ge"),
             able: menu.served || matches!(lang, Some("c" | "cpp")),
-            ai: false,
+            ai: None,
         });
     }
     // And its others (Rust: a type's memory layout, an item's tests),
@@ -266,7 +271,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
             msg: Message::Hover(HoverMsg::InsightOf(kind)),
             keys: None,
             able: menu.served,
-            ai: false,
+            ai: None,
         });
     }
     // A Lean proof, walked one tactic at a time.
@@ -276,7 +281,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
             msg: Message::Proof(crate::ProofMsg::FromMenu),
             keys: None,
             able: menu.served,
-            ai: false,
+            ai: None,
         });
     }
     let plain = |label: &'static str, msg: Message| Row {
@@ -284,7 +289,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
         msg,
         keys: None,
         able: true,
-        ai: false,
+        ai: None,
     };
     // What is selected, copied: the menu had no Copy, with text selected.
     let selected = app
@@ -322,42 +327,42 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
             }),
             keys: None,
             able: true,
-            ai: false,
+            ai: None,
         })
         .collect();
     // In groups: going somewhere, understanding what is here, the
-    // plugins', marking the line, debugging.
+    // plugins', the reader's own marks, debugging.
     let mut groups = vec![
         navigate,
         vec![
             plain(tr!("View Docs"), Message::Docs(DocsMsg::ViewFromMenu)),
             Row {
                 keys: Some(app.keymap.chord(crate::keymap::Action::TraceValue).caps()),
-                ..plain(tr!("Trace Value"), Message::Flow(crate::FlowMsg::FromMenu))
+                ..plain(tr!("Value Flow"), Message::Flow(crate::FlowMsg::FromMenu))
             },
             Row {
                 keys: Some(app.keymap.chord(crate::keymap::Action::FakeRun).caps()),
-                ai: true,
+                ai: Some(Glyph::FakeRun),
                 ..plain(
-                    tr!("Fake Run…"),
+                    tr!("Fake Run"),
                     Message::Fake(crate::FakeMsg::FromMenu { debug: false }),
                 )
             },
             Row {
                 keys: Some(app.keymap.chord(crate::keymap::Action::FakeDebug).caps()),
-                ai: true,
+                ai: Some(Glyph::FakeDebug),
                 ..plain(
-                    tr!("Fake Debug…"),
+                    tr!("Fake Debug"),
                     Message::Fake(crate::FakeMsg::FromMenu { debug: true }),
                 )
             },
             Row {
-                ai: true,
+                ai: Some(Glyph::Sparkle),
                 ..plain(tr!("Explain"), Message::Explain(ExplainMsg::FromMenu))
             },
             plain(tr!("Add to Ask"), Message::Ask(AskMsg::AboutSelection)),
             Row {
-                ai: true,
+                ai: Some(Glyph::Sparkle),
                 ..plain(
                     tr!("Why Is This Here?"),
                     Message::TimeTravel(TimeTravelMsg::WhyIsThisHere),
@@ -365,40 +370,49 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
             },
         ],
         plugins,
-        // A bookmark on this line, and a note to come back to it by.
+        // The reader's own marks: a note on this line (on the symbol that
+        // starts here, which its note then follows), and the function,
+        // class or type the line is in ticked as understood — by its name,
+        // which says what a line inside a method of a class ticks.
         {
-            let marked = app
-                .proj
-                .panes
-                .get(menu.pane)
-                .and_then(Option::as_ref)
-                .is_some_and(|v| {
-                    app.proj
-                        .bookmarks
-                        .iter()
-                        .any(|b| b.rel == v.rel && b.line == menu.line + 1)
-                });
-            vec![
-                Row {
-                    keys: Some(
-                        app.keymap
-                            .chord(crate::keymap::Action::ToggleBookmark)
-                            .caps(),
-                    ),
-                    ..plain(
-                        tr!("Toggle Bookmark"),
-                        Message::Reading(ReadingMsg::BookmarkFromMenu { note: false }),
-                    )
-                },
-                plain(
-                    if marked {
-                        tr!("Edit Bookmark Note…")
+            let viewer = app.proj.panes.get(menu.pane).and_then(Option::as_ref);
+            let noted = viewer.is_some_and(|v| {
+                app.note_on_line(v, menu.line + 1)
+                    .is_some_and(|(_, note)| !note.is_empty())
+            });
+            let mut marks = vec![Row {
+                keys: Some(app.keymap.chord(crate::keymap::Action::AddNote).caps()),
+                ..plain(
+                    if noted {
+                        tr!("Edit Note…")
                     } else {
-                        tr!("Bookmark with Note…")
+                        tr!("Add Note…")
                     },
-                    Message::Reading(ReadingMsg::BookmarkFromMenu { note: true }),
-                ),
-            ]
+                    Message::Reading(ReadingMsg::NoteFromMenu),
+                )
+            }];
+            let reading = viewer.and_then(|v| {
+                let index = crate::notes::read_through_at(&v.symbols, menu.line + 1)?;
+                let key = crate::notes::note_keys(&v.symbols).swap_remove(index);
+                let understood =
+                    crate::notes::find(&app.proj.notes, &v.rel, &key).is_some_and(|n| n.understood);
+                Some((v.symbols[index].name.as_str(), understood))
+            });
+            if let Some((name, understood)) = reading {
+                marks.push(Row {
+                    label: if understood {
+                        tr!("Mark {name} Not Understood", name = name)
+                    } else {
+                        tr!("Mark {name} Understood", name = name)
+                    }
+                    .into(),
+                    msg: Message::Reading(ReadingMsg::UnderstoodFromMenu),
+                    keys: None,
+                    able: true,
+                    ai: None,
+                });
+            }
+            marks
         },
         {
             // What Run Test runs from the line, run or debugged, beside
@@ -419,7 +433,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
                     }),
                     keys: None,
                     able: true,
-                    ai: false,
+                    ai: None,
                 });
             }
             if let Some(gutter) = menu.gutter.as_ref().filter(|g| g.debug)
@@ -434,7 +448,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
                     }),
                     keys: None,
                     able: true,
-                    ai: false,
+                    ai: None,
                 });
             }
             if let Some(test) = &menu.test {
@@ -460,7 +474,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
                     }),
                     keys: Some(app.keymap.chord(crate::keymap::Action::RunTest).caps()),
                     able: true,
-                    ai: false,
+                    ai: None,
                 });
                 if let Some(debug) = debug {
                     debugging.push(Row {
@@ -471,7 +485,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
                         }),
                         keys: Some(app.keymap.chord(crate::keymap::Action::DebugTest).caps()),
                         able: true,
-                        ai: false,
+                        ai: None,
                     });
                 }
             }
@@ -479,7 +493,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
         },
         vec![
             // Its key, as Settings lists it: the menu showed Ctrl+D on
-            // Toggle Bookmark and nothing on this one. From a ▶, which is
+            // the row over it and nothing on this one. From a ▶, which is
             // drawn only where no breakpoint is, the one it stands in for.
             Row {
                 keys: keys("F9"),
@@ -521,120 +535,66 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
         groups.drain(..groups.len() - kept);
     }
     // As designed, or as wide as its longest row (its keys too) in the
-    // reader's language, so none wraps or is clipped. A row is its words,
-    // the room between and its keys, two gaps of 16 apart (the keys' slot
-    // is there, empty, on a row with none): counted one gap short, a long
-    // French or Japanese row's keys were cut at the menu's edge.
+    // reader's language, so none wraps or is clipped: counted as every
+    // menu's rows are (`menu_w`), its gutter, gaps and padding with them —
+    // counted short, a long French or Japanese row's keys were cut at the
+    // menu's edge.
     let key_w = |k: &Option<String>| {
-        2.0 * ROW_GAP
-            + k.as_deref().map_or(0.0, |k| {
-                super::sheet::text_width(k, ts::SMALL, crate::fonts::UI)
-            })
+        k.as_deref().map_or(0.0, |k| {
+            super::sheet::text_width(k, ts::SMALL, crate::fonts::UI)
+        })
     };
-    const ROW_GAP: f32 = 16.0;
-    let width = groups
+    let widths: Vec<(&str, f32)> = groups
         .iter()
         .flatten()
-        .map(|r| {
-            super::sheet::text_width(&r.label, ts::BASE, crate::fonts::UI)
-                + key_w(&r.keys)
-                + if r.ai { 12.0 + 6.0 } else { 0.0 }
-                + 2.0 * 12.0
-                + 2.0 * 4.0
-                + 2.0
-        })
-        .fold(MENU_W, f32::max)
-        .ceil();
-    // Why what only the language server answers is not on offer: as it
-    // is — its download declined, its start failed — and where that is
-    // changed; "isn't ready" said of a server that would never be.
-    let not_served = match lang.and_then(|l| app.proj.link.lsp.get(l)) {
-        Some(crate::LspSlot::Declined(why) | crate::LspSlot::Unsupported(why)) => format!(
-            "{}\n{}",
-            crate::i18n::message(why),
-            tr!("Open Settings → Language servers")
-        ),
-        Some(crate::LspSlot::Failed(error)) => {
-            format!("{error}\n{}", tr!("Open Settings → Language servers"))
-        }
-        _ => tr!("The language server isn't ready").to_string(),
-    };
+        .map(|r| (r.label.as_ref(), key_w(&r.keys)))
+        .collect();
+    let width = super::toolbar::menu_w(MENU_W, &widths, &[]);
+    // Its rows as every menu's are (`toolbar::menu_item`): what spends an
+    // AI call led by its own mark in the accent, as in the ☰ and Run menus
+    // — at their ends, the sparkles stood apart from the rows' marks
+    // everywhere else. The rest keep the icons' room, so every label
+    // starts on one line; a menu with no AI row, as from a gutter ▶, has
+    // no such room (`toolbar::menu_item_plain`).
+    let marked = groups.iter().flatten().any(|r| r.ai.is_some());
     let row = |r: Row| -> Element<'a, Message> {
-        let label = r.label;
-        let words = text(label.clone()).size(ts::BASE).wrapping(Wrapping::None);
-        let words = if r.able {
-            words
-        } else {
-            words.color(theme::dim())
-        };
         let keys: Element<'a, Message> = match r.keys {
             Some(k) => text(k)
                 .size(ts::SMALL)
                 .color(theme::dim())
                 .wrapping(Wrapping::None)
                 .into(),
-            None => space().into(),
+            None => slot(),
         };
-        // What spends an AI call says so, at the row's end: these sat
-        // among the free rows, alike.
-        let trailing: Element<'a, Message> = if r.ai {
-            row![keys, glyph::icon(Glyph::Sparkle, theme::accent(), 12.0)]
-                .spacing(6)
-                .align_y(iced::Center)
-                .into()
+        let spends = r.ai.is_some();
+        let item = if marked {
+            super::toolbar::menu_item(r.ai, r.label.into_owned(), keys, r.able.then_some(r.msg))
         } else {
-            keys
+            super::toolbar::menu_item_plain(r.label.into_owned(), keys, r.able.then_some(r.msg))
         };
-        let b = button(
-            row![words, space().width(Fill), trailing]
-                .spacing(ROW_GAP)
-                .align_y(iced::Center),
-        )
-        .style(theme::list_row(false))
-        .width(Fill)
-        .padding([5, 12])
-        .on_press_maybe(r.able.then(|| super::heard::said(&label, r.msg)));
-        if r.able && r.ai {
+        if r.able && spends {
             super::toolbar::tip_at(
-                b,
+                item,
                 tr!("Uses one AI call"),
                 None,
                 iced::widget::tooltip::Position::Right,
             )
-        } else if r.able {
-            b.into()
         } else {
-            super::toolbar::tip_at(
-                b,
-                not_served.clone(),
-                None,
-                iced::widget::tooltip::Position::Right,
-            )
+            // One the language server would answer, with none to ask:
+            // faded, as it is named.
+            item
         }
-    };
-    let rule = || -> Element<'a, Message> {
-        container(
-            container(space())
-                .width(Fill)
-                .height(Length::Fixed(1.0))
-                .style(|_: &iced::Theme| container::Style {
-                    background: Some(theme::hairline().into()),
-                    ..container::Style::default()
-                }),
-        )
-        .padding([4, 8])
-        .into()
     };
     let mut items: Vec<Element<'a, Message>> = Vec::new();
     for (i, group) in groups.into_iter().filter(|g| !g.is_empty()).enumerate() {
         if i > 0 {
-            items.push(rule());
+            items.push(super::toolbar::menu_separator());
         }
         items.extend(group.into_iter().map(row));
     }
-    let panel = container(Column::with_children(items).spacing(1))
+    let panel = container(Column::with_children(items).spacing(super::toolbar::MENU_ROW_SPACING))
         .width(width)
-        .padding(4)
+        .padding(super::toolbar::MENU_PAD)
         .style(theme::modal_panel);
 
     // At the click point, opening down-right and flipping up / left at the
@@ -697,32 +657,20 @@ pub(crate) fn tree_menu<'a>(
     // As designed, or as wide as its longest row in the reader's language
     // (its padding and the panel's), as the code's own menu is: French's
     // "Afficher dans le gestionnaire de fichiers" ran past its edge.
-    let width = acts
-        .iter()
-        .map(|(label, _)| {
-            super::sheet::text_width(label, ts::BASE, crate::fonts::UI)
-                + 2.0 * 12.0
-                + 2.0 * 4.0
-                + 2.0
-        })
-        .fold(MENU_W, f32::max)
-        .ceil();
-    let rows = acts
-        .into_iter()
-        .map(|(label, what)| -> Element<'a, Message> {
-            button(text(label).size(ts::BASE).wrapping(Wrapping::None))
-                .style(theme::list_row(false))
-                .width(Fill)
-                .padding([5, 12])
-                .on_press(super::heard::said(
-                    label,
-                    Message::Project(ProjectMsg::TreeMenuAct(what)),
-                ))
-                .into()
-        });
-    let panel = container(Column::with_children(rows).spacing(1))
+    let widths: Vec<(&str, f32)> = acts.iter().map(|&(label, _)| (label, 0.0)).collect();
+    let width = super::toolbar::menu_w(MENU_W, &widths, &[]);
+    // Its rows as every menu's are (`toolbar::menu_item`); with no icons,
+    // no room kept for one.
+    let rows = acts.into_iter().map(|(label, what)| {
+        super::toolbar::menu_item_plain(
+            label.to_string(),
+            slot(),
+            Some(Message::Project(ProjectMsg::TreeMenuAct(what))),
+        )
+    });
+    let panel = container(Column::with_children(rows).spacing(super::toolbar::MENU_ROW_SPACING))
         .width(Length::Fixed(width))
-        .padding(4)
+        .padding(super::toolbar::MENU_PAD)
         .style(theme::modal_panel);
     let placed = Anchored::new(
         opaque(panel),
@@ -742,7 +690,9 @@ pub(crate) fn tree_menu<'a>(
 
 /// The first sentence of a summary, capped, for a compact inline annotation.
 pub fn first_sentence(s: &str) -> String {
-    let s = s.trim();
+    // Its first line: a summary that breaks before its first full stop —
+    // a heading, a list — put the break in a line drawn as one.
+    let s = s.trim().lines().next().unwrap_or("").trim_end();
     let sentence = match s.split_once(". ") {
         Some((first, _)) => first,
         None => s.strip_suffix('.').unwrap_or(s),
@@ -768,7 +718,7 @@ pub(crate) fn truncate_ellipsis(s: &str, max: usize) -> String {
 
 /// Strip inline-code backticks for compact one-line descriptions. These dense
 /// rows don't render markdown chips, so raw backticks would otherwise leak in as
-/// literal characters (unlike the TL;DR banner / Overview, which do render them).
+/// literal characters (unlike the Overview, which does render them).
 pub(crate) fn strip_backticks(s: &str) -> String {
     s.replace('`', "")
 }

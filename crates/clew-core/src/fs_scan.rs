@@ -506,22 +506,7 @@ pub fn scan_with_report(root: PathBuf) -> (ScanResult, ScanReport) {
     let mut seen = 0usize;
 
     let non_utf8 = Arc::new(AtomicUsize::new(0));
-    let skipped = Arc::clone(&non_utf8);
-    let walker = WalkBuilder::new(&root)
-        .hidden(false) // show dotfiles; tool-internal dirs are filtered below
-        .follow_links(false)
-        .filter_entry(move |entry| {
-            if entry.depth() == 0 {
-                return true;
-            }
-            if entry.file_name().to_str().is_none() {
-                skipped.fetch_add(1, Ordering::Relaxed);
-                return false;
-            }
-            !(entry.file_type().is_some_and(|t| t.is_dir())
-                && (is_noise_dir(entry.file_name()) || is_build_output_dir(entry.path())))
-        })
-        .build();
+    let walker = walk_from(&root, Arc::clone(&non_utf8), None).build();
 
     // The walked files by inode, for telling a tracked path that is the same
     // file under another spelling from a file the walk did not find.
@@ -654,6 +639,87 @@ pub fn scan_with_report(root: PathBuf) -> (ScanResult, ScanReport) {
         },
         report,
     )
+}
+
+/// The walk a scan makes of `root`: dotfiles shown (tool-internal folders
+/// are pruned by name), links not followed, the ignore rules of `root` and
+/// of its parents applied, noise and build-output folders left out — and,
+/// given `within`, no folder entered but those. `skipped` counts the names
+/// that are not UTF-8.
+fn walk_from(
+    root: &Path,
+    skipped: Arc<AtomicUsize>,
+    within: Option<HashSet<PathBuf>>,
+) -> WalkBuilder {
+    let mut walk = WalkBuilder::new(root);
+    walk.hidden(false)
+        .follow_links(false)
+        .filter_entry(move |entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            if entry.file_name().to_str().is_none() {
+                skipped.fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
+            if !entry.file_type().is_some_and(|t| t.is_dir()) {
+                return true;
+            }
+            !(is_noise_dir(entry.file_name()) || is_build_output_dir(entry.path()))
+                && within
+                    .as_ref()
+                    .is_none_or(|within| within.contains(entry.path()))
+        });
+    walk
+}
+
+/// Which of `paths` — files and folders under `root` — the scan's walk
+/// yields as the disk stands: there, a regular file or a real folder, hidden
+/// by no ignore rule and under no noise or build-output folder.
+///
+/// What tells a file just made from a file a rule ignores, of a path the
+/// file list does not hold: a watcher names both, and only the first is the
+/// project's. Asked of the walk itself ([`walk_from`]) rather than of rules
+/// read a second way: the scan's walk of `root`, entering only the folders
+/// on the way to a path asked of.
+///
+/// Not told here: what a scan adds outside its walk (a file git tracks that
+/// a rule ignores, see [`scan_with_report`]) — such a file is in the file
+/// list already — and its cap on entries.
+pub fn walk_lists(root: &Path, paths: &[PathBuf]) -> HashSet<PathBuf> {
+    let wanted: HashSet<PathBuf> = paths
+        .iter()
+        .filter(|p| p.parent().is_some_and(|dir| dir.starts_with(root)))
+        .cloned()
+        .collect();
+    if wanted.is_empty() {
+        return HashSet::new();
+    }
+    // The folders on the way to each path, and each path itself: a folder
+    // asked of is entered to be yielded.
+    let mut above: HashSet<PathBuf> = HashSet::new();
+    for path in &wanted {
+        let mut at = path.parent();
+        while let Some(dir) = at
+            && dir != root
+            && above.insert(dir.to_path_buf())
+        {
+            at = dir.parent();
+        }
+    }
+    above.extend(wanted.iter().cloned());
+    walk_from(root, Arc::new(AtomicUsize::new(0)), Some(above))
+        .build()
+        .flatten()
+        .filter(|entry| {
+            entry.depth() > 0
+                && entry
+                    .file_type()
+                    .is_some_and(|kind| kind.is_dir() || kind.is_file())
+        })
+        .map(ignore::DirEntry::into_path)
+        .filter(|path| wanted.contains(path))
+        .collect()
 }
 
 /// The absolute path (and metadata) of `rel` when it may be added to the
@@ -1196,7 +1262,7 @@ mod tests {
         {
             let pipe = dir.join("pipe.rs");
             assert!(
-                std::process::Command::new("mkfifo")
+                std::process::Command::new(crate::testutil::tool("mkfifo"))
                     .arg(&pipe)
                     .status()
                     .is_ok_and(|s| s.success())
@@ -1284,7 +1350,7 @@ mod tests {
     /// Plain git for the fixture, isolated from the developer's global and
     /// system config (a hook or `commit.gpgsign` there must not decide it).
     fn git(dir: &Path, args: &[&str]) {
-        let ok = std::process::Command::new("git")
+        let ok = std::process::Command::new(crate::testutil::tool("git"))
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .args(args)
@@ -1305,6 +1371,96 @@ mod tests {
         git(&dir, &["config", "user.name", "t"]);
         git(&dir, &["config", "commit.gpgsign", "false"]);
         dir
+    }
+
+    /// [`walk_lists`] says of a single path what the scan's own walk says of
+    /// it: under rules anchored and not, a nested `.gitignore`, a rule taken back, `.ignore`,
+    /// the repository's own exclude list, an ignored folder and a noise one.
+    #[test]
+    fn what_the_walk_lists_is_told_of_single_paths() {
+        let scratch = TempDir::new("scan-walk-lists");
+        let dir = repo(&scratch);
+        let files = [
+            "src/main.rs",
+            "src/secret.rs",
+            "src/app.ts",
+            "src/app.js",
+            "src/nested/real.py",
+            "src/nested/local_conf.py",
+            "src/nested/deep/local_too.py",
+            "src/nested/deep/kept.py",
+            "debug.log",
+            "keep.log",
+            "notes.tmp",
+            "scratch.txt",
+            "docs/readme.md",
+            "build/out.js",
+            "build/sub/more.js",
+            "node_modules/pkg/index.js",
+            "src/target/made.rs",
+        ];
+        for rel in files {
+            let path = dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x\n").unwrap();
+        }
+        std::fs::create_dir_all(dir.join("src/empty")).unwrap();
+        std::fs::write(
+            dir.join(".gitignore"),
+            "*.log\n!keep.log\n/src/secret.rs\nsrc/**/*.js\nbuild/\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/nested/.gitignore"), "local_*\n").unwrap();
+        std::fs::write(dir.join(".ignore"), "*.tmp\n").unwrap();
+        std::fs::write(dir.join(".git/info/exclude"), "scratch.txt\n").unwrap();
+
+        let (result, _) = scan_with_report(dir.clone());
+        let scanned: HashSet<PathBuf> = result.files.iter().map(|f| f.abs.clone()).collect();
+        let asked: Vec<PathBuf> = files
+            .iter()
+            .map(|rel| dir.join(rel))
+            .chain([dir.join("gone.rs"), dir.join("src/gone/too.rs")])
+            .collect();
+        let expected: HashSet<PathBuf> = asked
+            .iter()
+            .filter(|p| scanned.contains(*p))
+            .cloned()
+            .collect();
+        for rel in [
+            "src/main.rs",
+            "src/app.ts",
+            "src/nested/real.py",
+            "src/nested/deep/kept.py",
+            "keep.log",
+            "docs/readme.md",
+        ] {
+            assert!(expected.contains(&dir.join(rel)), "the scan lost {rel}");
+        }
+        assert_eq!(expected.len(), 6, "the scan lists more: {expected:?}");
+        assert_eq!(walk_lists(&dir, &asked), expected);
+        // Asked of one path alone, the same.
+        for path in &asked {
+            assert_eq!(
+                walk_lists(&dir, std::slice::from_ref(path)).contains(path),
+                expected.contains(path),
+                "{}",
+                path.display()
+            );
+        }
+        // Folders: one the walk enters is listed, empty or not; an ignored
+        // one and a noise one are not.
+        let folders = [
+            dir.join("src/nested"),
+            dir.join("src/empty"),
+            dir.join("build"),
+            dir.join("build/sub"),
+            dir.join("node_modules"),
+            dir.join("src/target"),
+        ];
+        let walked: HashSet<PathBuf> = [dir.join("src/nested"), dir.join("src/empty")].into();
+        assert_eq!(walk_lists(&dir, &folders), walked);
+        // A path outside the project is none of it.
+        assert!(walk_lists(&dir, &[scratch.path().join("../elsewhere.rs")]).is_empty());
     }
 
     /// A tracked file cannot be hidden by the repository's own `.gitignore`:

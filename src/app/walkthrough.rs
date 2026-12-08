@@ -494,8 +494,6 @@ impl App {
                 self.settle_walk_status();
                 // By scope: the merge re-reads a library another window may
                 // have appended to, which moves every index.
-                self.proj.walk.open = Some(scope);
-                self.proj.walk.step = 0;
                 self.sidebar = SidebarTab::Walk;
                 self.show_left_sidebar = true;
                 self.proj.walk.retried = false;
@@ -505,8 +503,9 @@ impl App {
                 // bytes again but outside the lock, reopening the unlocked
                 // whole-file window `edit_library` exists to close. Nothing
                 // between there and here touches the library — `open`, `step`
-                // and `retried` are per-window view state.
-                self.walkthrough_goto(0)
+                // and `retried` are per-window view state. (What is walked
+                // of it is kept by a merge of its own, under the same lock.)
+                self.take_up_tour(scope)
             }
             Err(e) => {
                 // The model occasionally returns malformed JSON — retry the
@@ -699,7 +698,150 @@ impl App {
         if walk.trail.last() != Some(&i) {
             walk.trail.push(i);
         }
-        self.walkthrough_goto(i)
+        let shown = self.walkthrough_goto(i);
+        self.keep_walk_record();
+        shown
+    }
+
+    /// Open the tour of `scope` where it was left — the stop and the way
+    /// walked there its record keeps (`Walkthrough::walked`) — else at its
+    /// first stop. Every way a tour is opened: one just made too, which
+    /// kept the trail of the tour open before it.
+    pub(crate) fn take_up_tour(&mut self, scope: String) -> Task<Message> {
+        let Some((at, trail)) = self
+            .proj
+            .walk
+            .library
+            .iter()
+            .find(|w| w.scope == scope)
+            .map(|tour| tour.left_at())
+        else {
+            return Task::none();
+        };
+        self.flush_walk_record();
+        self.proj.walk.open = Some(scope);
+        self.proj.walk.step = at;
+        self.proj.walk.trail = trail;
+        let shown = self.walkthrough_goto(at);
+        self.keep_walk_record();
+        shown
+    }
+
+    /// Keep what the reader has walked of the open tour with it
+    /// (`Walkthrough::walked`): the stop they are at, the stops walked, the
+    /// way walked here — in this window's library and where the library is
+    /// saved, so it is taken up where it was left in another session too.
+    pub(crate) fn keep_walk_record(&mut self) {
+        let Some(scope) = self.proj.walk.open.clone() else {
+            return;
+        };
+        let (at, trail) = (self.proj.walk.step, self.proj.walk.trail.clone());
+        let Some(tour) = self.proj.walk.library.iter_mut().find(|w| w.scope == scope) else {
+            return;
+        };
+        if at >= tour.steps.len() {
+            return;
+        }
+        let mut stops = tour
+            .walked
+            .as_ref()
+            .map(|walked| walked.stops.clone())
+            .unwrap_or_default();
+        if !stops.contains(&at) {
+            stops.push(at);
+            stops.sort_unstable();
+        }
+        let record = Some(walkthrough::Walked { at, stops, trail });
+        if tour.walked == record {
+            return;
+        }
+        tour.walked = record.clone();
+        self.save_walk_record(&scope, record);
+    }
+
+    /// Save the record of the tour of `scope` (what was walked of it, or
+    /// `None` once cleared) where the library is saved: that one field of
+    /// the tour as it is stored now, by scope — the tour itself is left as
+    /// another window or client made it.
+    ///
+    /// Not said when it cannot be saved: the record is a convenience kept
+    /// for the session then, and a line on the status bar at every step of
+    /// a tour in a folder that cannot be written would say nothing the
+    /// tour's own saving has not.
+    fn save_walk_record(&mut self, scope: &str, record: Option<walkthrough::Walked>) {
+        if self.local_project_state()
+            && let Some(root) = self.proj.project.as_ref().map(|p| p.root.clone())
+        {
+            // Only where there is a library: a tour kept for the session
+            // only (its save failed) has none, and its record alone made
+            // one — a `.clew` folder in the project, of an empty list.
+            if !walkthrough::library_path(&root).is_file() {
+                return;
+            }
+            // Written to the tour on disk, and this window's library left
+            // as it is: what the merge gives back is the disk's, which
+            // lacks a tour kept for the session only (its save failed) —
+            // adopted at every step, it took that tour off the screen.
+            let _ = walkthrough::edit_library(&root, &[], |lib| {
+                if let Some(tour) = lib.iter_mut().find(|w| w.scope == scope) {
+                    tour.walked = record;
+                }
+            });
+            return;
+        }
+        if self.proj.project.is_none() {
+            return;
+        }
+        // Remotely, one change of the library at a time: a step a second
+        // on a slow link would fill the journal with records, each made
+        // stale by the next, and the status line then says nothing more
+        // can be changed. The one skipped is sent with the next step, or
+        // as the tour is put away (`flush_walk_record`).
+        let waiting = self
+            .proj
+            .remote_edits
+            .iter()
+            .any(|edit| edit.rel == walkthrough::LIBRARY_REL);
+        self.proj.walk.record_waits = waiting
+            || !self.edit_remote_state(
+                walkthrough::LIBRARY_REL,
+                walkthrough::merge_walked(scope, &record),
+            );
+    }
+
+    /// Send the open tour's record if an earlier one could not be
+    /// (`WalkState::record_waits`): as the tour is put away or another is
+    /// opened, the last chance this window has to save where it was left.
+    fn flush_walk_record(&mut self) {
+        if !std::mem::take(&mut self.proj.walk.record_waits) {
+            return;
+        }
+        let Some((scope, record)) = self
+            .proj
+            .walk
+            .open_tour()
+            .map(|tour| (tour.scope.clone(), tour.walked.clone()))
+        else {
+            return;
+        };
+        self.save_walk_record(&scope, record);
+    }
+
+    /// Clear what was walked of the tour of `scope`: no stop of it is
+    /// ticked, and it opens at its first — the open one goes back there
+    /// now, the stop being read the one stop walked.
+    fn clear_walk_record(&mut self, scope: String) -> Task<Message> {
+        let Some(tour) = self.proj.walk.library.iter_mut().find(|w| w.scope == scope) else {
+            return Task::none();
+        };
+        if tour.walked.take().is_none() {
+            return Task::none();
+        }
+        self.save_walk_record(&scope, None);
+        if self.proj.walk.open.as_deref() == Some(scope.as_str()) {
+            return self.take_up_tour(scope);
+        }
+        Task::none()
     }
 
     /// Back along the way walked: to the stop walked before this one —
@@ -718,7 +860,9 @@ impl App {
         if to == here {
             return Task::none();
         }
-        self.walkthrough_goto(to)
+        let shown = self.walkthrough_goto(to);
+        self.keep_walk_record();
+        shown
     }
 
     /// Keep the overview's walkthroughs in the walkthroughs' library, in
@@ -770,40 +914,6 @@ impl App {
         }
         self.proj.walk.forget_vanished_tour();
         Task::none()
-    }
-
-    /// Start one of the overview's walkthroughs: kept in the library if it
-    /// was not (a library emptied since), opened at its first stop in the
-    /// Walkthroughs tab.
-    pub(crate) fn start_overview_walkthrough(&mut self, scope: &str) -> Task<Message> {
-        let Some(tour) = self
-            .proj
-            .overview
-            .content
-            .as_ref()
-            .and_then(|o| o.walkthroughs.iter().find(|w| w.scope == scope))
-            .cloned()
-        else {
-            return Task::none();
-        };
-        let shelve = match self.proj.walk.library.iter().find(|w| w.scope == scope) {
-            Some(kept) if kept.steps.len() == tour.steps.len() && kept.links == tour.links => {
-                Task::none()
-            }
-            _ => {
-                let all = self
-                    .proj
-                    .overview
-                    .content
-                    .as_ref()
-                    .map(|o| o.walkthroughs.clone())
-                    .unwrap_or_default();
-                self.shelve_overview_walkthroughs(&all)
-            }
-        };
-        let tab = self.on_sidebar_tab_picked(SidebarTab::Walk);
-        let open = self.update(Message::Walk(WalkMsg::Open(scope.to_string())));
-        Task::batch([shelve, tab, open])
     }
 
     /// What the status line said while a walkthrough was being made, gone
@@ -1091,6 +1201,40 @@ impl App {
     /// Handle a [`WalkMsg`]: this feature's share of what `dispatch` routes
     /// (after its one ownership check and the menu bookkeeping).
     pub(crate) fn update_walk(&mut self, message: WalkMsg) -> Task<Message> {
+        let task = self.walk_message(message);
+        self.settle_walk_panel();
+        task
+    }
+
+    /// Whether a walkthrough's step can be read in the bottom panel: a
+    /// tour is open — and Clew's own tour is not on, which shows the runs
+    /// there.
+    pub(crate) fn walk_panel_able(&self) -> bool {
+        self.proj.walk.open_tour().is_some() && self.tutorial.is_none()
+    }
+
+    /// Whether the open tour's step is read in the bottom panel now
+    /// (`PanelKind::Walk`), under the code, and not in the sidebar.
+    pub(crate) fn walk_in_panel(&self) -> bool {
+        self.show_bottom && self.panel_kind_shown() == crate::app::state::PanelKind::Walk
+    }
+
+    /// The bottom panel is not left on a walkthrough's step with no tour
+    /// open: put away as the tour is, where no run has a tab to show in it
+    /// — it stood on "Nothing Is Running", a third of the window, as a
+    /// tour read there was closed.
+    pub(crate) fn settle_walk_panel(&mut self) {
+        use crate::app::state::PanelKind;
+        if self.panel_kind != PanelKind::Walk || self.proj.walk.open_tour().is_some() {
+            return;
+        }
+        self.panel_kind = PanelKind::Runs;
+        if self.show_bottom && self.run_tab_faces().is_empty() && self.proj.proof.is_none() {
+            self.show_bottom = false;
+        }
+    }
+
+    fn walk_message(&mut self, message: WalkMsg) -> Task<Message> {
         match message {
             WalkMsg::Generate(scope) => {
                 // With no tour yet the header shows New whatever the mode
@@ -1151,13 +1295,11 @@ impl App {
                     return Task::none();
                 }
                 self.leave_tour_failure(&scope);
-                self.proj.walk.open = Some(scope);
-                self.proj.walk.step = 0;
-                self.proj.walk.trail = vec![0];
-                self.walkthrough_goto(0)
+                self.take_up_tour(scope)
             }
             WalkMsg::Back => {
                 self.leave_tour_failure("");
+                self.flush_walk_record();
                 self.proj.walk.open = None;
                 self.proj.walk.forget_vanished_tour();
                 Task::none()
@@ -1177,6 +1319,7 @@ impl App {
                 self.walk_to(step)
             }
             WalkMsg::Step(delta) => self.on_walkthrough_step(delta),
+            WalkMsg::ClearRecord(scope) => self.clear_walk_record(scope),
             WalkMsg::InputChanged(s) => {
                 self.walk_ui.input = s;
                 Task::none()

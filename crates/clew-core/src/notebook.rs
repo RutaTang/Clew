@@ -471,10 +471,34 @@ pub fn ansi_spans(text: &str) -> Vec<(String, Option<u8>)> {
             continue;
         }
         // An escape: only CSI `…m` (SGR) changes color; everything else is
-        // dropped. Consume up to the final byte (@–~).
-        if chars.peek() != Some(&'[') {
-            continue;
+        // dropped, whole. An operating-system command to its end — a
+        // terminal's hyperlink is one (`ESC ] 8 ; ; url BEL`), and its url
+        // stood in the text, the escape alone dropped; a character set's
+        // choice with its letter (`ESC ( B`, what `tput sgr0` writes).
+        match chars.peek() {
+            Some('[') => {}
+            Some(']') => {
+                chars.next();
+                // Ended by BEL, or by ST (`ESC \`).
+                while let Some(c) = chars.next() {
+                    if c == '\x07' {
+                        break;
+                    }
+                    if c == '\x1b' {
+                        chars.next_if_eq(&'\\');
+                        break;
+                    }
+                }
+                continue;
+            }
+            Some('(' | ')') => {
+                chars.next();
+                chars.next();
+                continue;
+            }
+            _ => continue,
         }
+        // CSI: consume up to the final byte (@–~).
         chars.next();
         let mut params = String::new();
         let mut fin = ' ';
@@ -496,6 +520,15 @@ pub fn ansi_spans(text: &str) -> Vec<(String, Option<u8>)> {
     }
     flush(&mut run, current, &mut spans);
     spans
+}
+
+/// `text` without its escapes: what a program wrote, as words to read (a
+/// runner's last line, searched for its verdict).
+pub fn strip_ansi(text: &str) -> String {
+    if !text.contains('\x1b') {
+        return text.to_string();
+    }
+    ansi_spans(text).into_iter().map(|(run, _)| run).collect()
 }
 
 /// Apply an SGR parameter list to the current foreground color.
@@ -678,6 +711,17 @@ mod tests {
         // Non-SGR escapes (cursor moves) are stripped silently.
         let spans = ansi_spans("a\x1b[2Kb");
         assert_eq!(spans, vec![("ab".to_string(), None)]);
+        // A hyperlink is its words, without its address — ended by BEL or
+        // by ST — and a character set's choice is nothing.
+        assert_eq!(
+            strip_ansi("see \x1b]8;;https://example.com\x07the docs\x1b]8;;\x1b\\ now\x1b(B."),
+            "see the docs now."
+        );
+        assert_eq!(
+            strip_ansi("test adds ... \x1b[32mok\x1b[m"),
+            "test adds ... ok"
+        );
+        assert_eq!(strip_ansi("plain"), "plain");
     }
 
     /// Background and underline colors consume their operands instead of

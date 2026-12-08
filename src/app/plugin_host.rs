@@ -284,6 +284,7 @@ impl Host for ProjectHost {
             rel: path.map(String::from),
             author: None,
             grep: None,
+            find: None,
             skip: 0,
             limit: limit.max(1) as usize,
         };

@@ -129,7 +129,7 @@ fn tag(node: Node<'_>, src: &str) -> Option<String> {
 fn supervision(modules: &[Module]) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "erlang.supervision",
-        "Supervision tree",
+        "Supervision Tree",
         "each supervisor and an arrow to each child its init/1 starts (labelled worker or supervisor), and an arrow from each application to the supervisor its start/2 starts",
     );
     let place = |map: &mut MapBuilder, name: &str| -> Option<usize> {
@@ -394,7 +394,7 @@ fn messages(modules: &[Module]) -> Option<ProjectMap> {
 fn calls(modules: &[Module]) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "erlang.calls",
-        "gen_server calls",
+        "gen_server Calls",
         "each function that calls or casts to a gen_server, an arrow to the handle_call or handle_cast clause that answers its request",
     );
     for m in modules {

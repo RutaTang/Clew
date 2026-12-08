@@ -218,7 +218,7 @@ impl App {
         operation::focus(field_id(0))
     }
 
-    /// Fake Run… or Fake Debug… from the context menu: the definition it
+    /// Fake Run or Fake Debug from the context menu: the definition it
     /// was opened on.
     fn on_fake_from_menu(&mut self, debug: bool) -> Task<Message> {
         let Some(menu) = self.proj.context_menu.take() else {
@@ -302,7 +302,7 @@ impl App {
         self.proj.fake.sim = None;
         self.proj.fake.seq += 1;
         let seq = self.proj.fake.seq;
-        self.show_bottom = true;
+        self.show_runs_panel();
         self.status = tr!("Working out what {name} does…", name = target.name.clone());
         let reply = clew_core::llm::reply_language();
         let mut working = Working {
@@ -505,7 +505,7 @@ impl App {
                     ended: true,
                     debug: false,
                 });
-                self.show_bottom = true;
+                self.show_runs_panel();
                 Task::none()
             }
             Ok(trace) => {
@@ -527,7 +527,7 @@ impl App {
                     ended: false,
                     debug: true,
                 });
-                self.show_bottom = true;
+                self.show_runs_panel();
                 self.fake_show_step()
             }
             Err(why) => {
@@ -543,7 +543,7 @@ impl App {
                 // Said on its panel, with Try again and Settings: on the
                 // status bar too, only where the panel is not to be seen —
                 // both at once said the one failure twice.
-                let shown = self.show_bottom
+                let shown = !self.runs_hidden()
                     && self.shown_run_tab()
                         == Some(crate::app::state::RunTab::Fake(self.proj.fake.tab));
                 // A run in a tab not on screen (`with_parked_fake`): the

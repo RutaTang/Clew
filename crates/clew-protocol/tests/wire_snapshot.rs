@@ -504,6 +504,7 @@ fn git_op_index(op: &GitOp) -> usize {
         GitOp::Head => 13,
         GitOp::Log { .. } => 14,
         GitOp::CommitDetail { .. } => 15,
+        GitOp::Tip => 16,
     }
 }
 
@@ -525,6 +526,7 @@ fn git_result_index(r: &GitResult) -> usize {
         GitResult::Head(_) => 13,
         GitResult::Log(_) => 14,
         GitResult::CommitDetail(_) => 15,
+        GitResult::Tip(_) => 16,
     }
 }
 
@@ -714,10 +716,21 @@ fn git_ops() -> Vec<GitOp> {
             rel: Some("src".into()),
             author: Some("ada".into()),
             grep: Some("fix".into()),
+            find: None,
             skip: 100,
             limit: 100,
         },
+        GitOp::Log {
+            all: false,
+            rel: None,
+            author: None,
+            grep: None,
+            find: Some("ada".into()),
+            skip: 0,
+            limit: 100,
+        },
         GitOp::CommitDetail { sha: "abc".into() },
+        GitOp::Tip,
     ]
 }
 
@@ -806,7 +819,15 @@ fn git_results() -> Vec<GitResult> {
                 .collect(),
             }],
             more: true,
+            elsewhere: Some(true),
         }),
+        GitResult::Log(LogPage {
+            commits: Vec::new(),
+            more: false,
+            elsewhere: None,
+        }),
+        GitResult::Tip(Some("abc 0123456789abcdef".into())),
+        GitResult::Tip(None),
         GitResult::CommitDetail(Some(CommitDetail {
             sha: "abc".into(),
             parents: vec!["def".into()],
@@ -953,6 +974,13 @@ fn stats_report() -> StatsReport {
             comments: 3,
             blanks: 4,
         }],
+        data: vec![LangStat {
+            name: "JSON".into(),
+            files: 1,
+            code: 5,
+            comments: 0,
+            blanks: 0,
+        }],
         top_files: vec![FileStat {
             rel: "a.rs".into(),
             lang: "Rust".into(),
@@ -992,6 +1020,7 @@ fn project_symbols(
                 name: "main".into(),
                 kind: "function".into(),
                 line: 1,
+                end_line: 3,
                 is_test: false,
                 entry: Some("main".into()),
             }],
@@ -2069,10 +2098,18 @@ fn defaulted_fields_decode_as_pinned() {
     ));
 
     let report: StatsReport = serde_json::from_str(
-        r#"{"totals":{"files":0,"code":0,"comments":0,"blanks":0},"langs":[],"top_files":[]}"#,
+        r#"{"totals":{"files":0,"code":0,"comments":0,"blanks":0},"langs":[],"data":[],"top_files":[]}"#,
     )
     .unwrap();
     assert_eq!(report.skipped, 0);
+    // A cache from before data was counted apart counted it as code: it
+    // fails to load, and is counted again.
+    assert!(
+        serde_json::from_str::<StatsReport>(
+            r#"{"totals":{"files":0,"code":0,"comments":0,"blanks":0},"langs":[],"top_files":[]}"#,
+        )
+        .is_err()
+    );
 
     // A chat config without a reply language: the reader's is English, the
     // model's own.
@@ -2157,6 +2194,7 @@ fn only_the_pinned_fields_may_be_left_out() {
         "Reply.event.GitResult.result.CommitDetail.files[].added",
         "Reply.event.GitResult.result.CommitDetail.files[].old",
         "Reply.event.GitResult.result.CommitDetail.files[].removed",
+        "Reply.event.GitResult.result.Log.elsewhere",
         "Reply.event.LanguageOptions.options.c",
         "Reply.event.LanguageOptions.options.go",
         "Reply.event.LanguageOptions.options.python",
@@ -2224,6 +2262,7 @@ fn only_the_pinned_fields_may_be_left_out() {
         "request.DebugTask.choices.zig",
         "request.EditState.merge.edit.Patch.insert",
         "request.Git.op.Log.author",
+        "request.Git.op.Log.find",
         "request.Git.op.Log.grep",
         "request.Git.op.Log.rel",
         "request.Hello.fingerprint",

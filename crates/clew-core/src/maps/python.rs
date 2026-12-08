@@ -104,7 +104,7 @@ fn hierarchy(corpus: &Corpus) -> Option<ProjectMap> {
     }
     let mut map = MapBuilder::new(
         "python.classes",
-        "Class hierarchy (MRO)",
+        "Class Hierarchy (MRO)",
         "each class and the bases it names, in order, with its method resolution order (the order Python looks up methods in) in the detail",
     );
     for (name, class) in &classes {
@@ -246,7 +246,7 @@ fn fixtures(corpus: &Corpus) -> Option<ProjectMap> {
     }
     let mut map = MapBuilder::new(
         "pytest.fixtures",
-        "pytest fixtures",
+        "pytest Fixtures",
         "each fixture (its scope in its detail) and an arrow to it from each test or fixture that requests it by parameter name or with usefixtures",
     );
     for f in &functions {
@@ -307,7 +307,7 @@ fn fixtures(corpus: &Corpus) -> Option<ProjectMap> {
 fn dispatch(corpus: &Corpus) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "python.dispatch",
-        "Dynamic dispatch",
+        "Dynamic Dispatch",
         "where Python picks what to call at run time (getattr with a computed name, dict registries of callables, functions a decorator registers) and the functions they can reach",
     );
     // The definitions are indexed for a project with Python in it only.

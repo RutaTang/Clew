@@ -1,9 +1,11 @@
 //! The History view: the project's commits, the way an IDE's git log shows
 //! them — newest first, a page at a time, each with the lane it runs in and
 //! the names that point at it; a commit opened to its message and the files
-//! it changed, each file read at that commit in Time Travel; filtered by its
-//! message, its author or its id, by one file or folder, by this branch or
-//! every one. Read-only, as Clew is: it reads history, it writes none.
+//! it changed, each file read at that commit in Time Travel; searched by its
+//! message, its author, its id or a file it touched, on this branch or
+//! every one. It keeps itself current: what the repository's
+//! names point at is read again as the view shows, and what moved is read
+//! anew. Read-only, as Clew is: it reads history, it writes none.
 
 use crate::app::prelude::*;
 use crate::*;
@@ -12,8 +14,13 @@ use clew_protocol::{CommitDetail, GitOp, LogCommit, LogPage};
 /// How many commits a page brings.
 pub(crate) const PAGE: usize = 100;
 
-/// How long the filter rests before it is read.
+/// How long the search rests before it is read.
 const QUERY_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// How often the view on screen asks whether its repository moved: a
+/// commit, a fetch or a branch made in a terminal changes no file the
+/// watcher reports.
+pub(crate) const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The History view's state, the open project's.
 #[derive(Debug, Default)]
@@ -21,11 +28,16 @@ pub struct HistoryView {
     /// Every branch's commits (and remote branches' and tags'), not only
     /// those HEAD reaches.
     pub all: bool,
-    /// The file or folder (root-relative) the commits touched; `None` for
-    /// the whole project.
-    pub path: Option<String>,
-    /// The filter as typed: words of the message, `@author`, a commit id.
+    /// Whether another branch holds a commit HEAD does not, as the last
+    /// first page said: with none, every branch's commits are this
+    /// branch's, and the switch between the two has nothing to switch.
+    /// `None` until a page says.
+    pub elsewhere: Option<bool>,
+    /// The search as typed: words of a message or an author's name,
+    /// `@author`, a commit id, a file or a folder.
     pub query: String,
+    /// What it asks for ([`log_filter`]), read as it was typed.
+    pub filter: LogFilter,
     /// The commits shown, newest first, and the lanes they run in.
     pub commits: Vec<LogCommit>,
     pub graph: Vec<GraphRow>,
@@ -51,23 +63,68 @@ pub struct HistoryView {
     pub typed: u64,
 }
 
-/// What the filter asks for: whose commits (`@ada`), what their message
-/// says (the other words), and — a word shaped like a commit id — which
-/// commit.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct LogFilter {
+impl HistoryView {
+    /// The project's folder is in no repository: git's own words for it,
+    /// from any git.
+    pub(crate) fn no_repository(&self) -> bool {
+        self.error
+            .as_deref()
+            .is_some_and(|e| e.contains("not a git repository"))
+    }
+
+    /// The switch between this branch and every one has nothing to switch
+    /// to: every commit there is, is on this branch, or there is no
+    /// repository to hold one.
+    pub(crate) fn one_side(&self) -> bool {
+        self.elsewhere == Some(false) || self.no_repository()
+    }
+}
+
+/// What the search asks for: the file or folder (root-relative) a word of
+/// it names, whose commits are looked through (`path`); the words looked
+/// for in a commit's message or its author's name (`find`); with an author
+/// named apart (`@ada`), whose commits (`author`) and what their message
+/// says (`grep`, the other words); and — a word shaped like a commit id —
+/// which commit.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct LogFilter {
+    pub path: Option<String>,
+    pub find: Option<String>,
     pub author: Option<String>,
     pub grep: Option<String>,
     pub id: Option<String>,
 }
 
-/// The filter `query` asks for. Words after `@` name the author; the
-/// others are looked for in the message. A query of one word of 7 to 40
+impl LogFilter {
+    /// Whether it leaves commits out: what it finds is drawn apart, not as
+    /// a graph.
+    pub(crate) fn narrows(&self) -> bool {
+        self.find.is_some() || self.author.is_some() || self.grep.is_some()
+    }
+}
+
+/// The search `query` asks for, over the project's `files`. A word that
+/// names one of them, or a folder of them ([`path_named`]), is where the
+/// commits are looked for: "History of This File" is the file in the
+/// search, and there is no second thing on the view to say so and to take
+/// away. The other words are looked for in the message and in the author's
+/// name alike: "ada" finds what Ada wrote, with no sign to learn. Words
+/// after `@` name the author apart, and the others are then looked for in
+/// the message of that author's commits. A query of one word of 4 to 64
 /// hex digits names a commit too.
-pub(crate) fn log_filter(query: &str) -> LogFilter {
+pub(crate) fn log_filter(query: &str, files: &[crate::fs_scan::FileEntry]) -> LogFilter {
     let mut authors = Vec::new();
     let mut words = Vec::new();
-    for word in query.split_whitespace() {
+    // The whole of it first: a path may hold a space.
+    let mut path = path_named(query.trim(), files);
+    let typed = if path.is_some() { "" } else { query };
+    for word in typed.split_whitespace() {
+        if path.is_none()
+            && let Some(named) = path_named(word, files)
+        {
+            path = Some(named);
+            continue;
+        }
         match word.strip_prefix('@') {
             Some(author) if !author.is_empty() => authors.push(author),
             Some(_) => {}
@@ -82,11 +139,62 @@ pub(crate) fn log_filter(query: &str) -> LogFilter {
         }
         _ => None,
     };
+    let (author, words) = (join(authors), join(words));
+    // An author named apart: the words are their commits' messages'.
+    let (find, grep) = if author.is_some() {
+        (None, words)
+    } else {
+        (words, None)
+    };
     LogFilter {
-        author: join(authors),
-        grep: join(words),
+        path,
+        find,
+        author,
+        grep,
         id,
     }
+}
+
+/// The file or folder of the project `word` names, root-relative: a file
+/// by its whole path (`src/store/disk.rs`), or by its name where one file
+/// only has it (`disk.rs`); a folder holding files, said with a `/`
+/// (`src/store/`). A bare word with no `.` in it is a word, whatever is
+/// named so — "docs", "build" and "test" are looked for in messages — and
+/// `./` before anything says a path outright, one the project's list does
+/// not hold too (a file git tracks and the tree leaves out).
+pub(crate) fn path_named(word: &str, files: &[crate::fs_scan::FileEntry]) -> Option<String> {
+    if let Some(said) = word.strip_prefix("./") {
+        let said = said.trim_end_matches('/');
+        return (!said.is_empty()).then(|| said.to_string());
+    }
+    let folder = word.trim_end_matches('/');
+    if folder.is_empty() || word.starts_with(['@', '-']) {
+        return None;
+    }
+    if !word.contains('/') {
+        if !word.contains('.') {
+            return None;
+        }
+        // A file at the project's top, or the one file of that name.
+        if files.iter().any(|f| f.rel == word) {
+            return Some(word.to_string());
+        }
+        let mut named = files
+            .iter()
+            .filter(|f| f.rel.rsplit('/').next() == Some(word));
+        return match (named.next(), named.next()) {
+            (Some(file), None) => Some(file.rel.clone()),
+            _ => None,
+        };
+    }
+    if !word.ends_with('/') && files.iter().any(|f| f.rel == word) {
+        return Some(word.to_string());
+    }
+    let under = format!("{folder}/");
+    files
+        .iter()
+        .any(|f| f.rel.starts_with(&under))
+        .then(|| folder.to_string())
 }
 
 /// One commit's row of the graph: the column it is drawn in, and the lines
@@ -244,27 +352,35 @@ impl App {
     pub(crate) fn update_history(&mut self, message: HistoryMsg) -> Task<Message> {
         match message {
             HistoryMsg::Show { path } => {
-                let h = &mut self.proj.git_log;
-                if h.path != path {
-                    h.path = path;
-                    h.asked = false;
+                let query = match &path {
+                    // One file's commits: the file, in the search.
+                    Some(rel) => Some(self.history_search_for(rel)),
+                    // The whole project's: a search that names a file is
+                    // put away; words looked for stay.
+                    None if self.proj.git_log.filter.path.is_some() => Some(String::new()),
+                    None => None,
+                };
+                if let Some(query) = query
+                    && query != self.proj.git_log.query
+                {
+                    self.set_history_search(query);
+                    self.proj.git_log.asked = false;
                 }
                 self.sidebar = SidebarTab::History;
                 self.show_left_sidebar = true;
                 self.proj.git_status_stale = true;
+                self.proj.repo_tip_stale = true;
                 Task::batch([
                     self.sync_history(),
                     self.sync_git_status().unwrap_or_else(Task::none),
                 ])
             }
             HistoryMsg::Query(query) => {
-                let h = &mut self.proj.git_log;
-                if h.query == query {
+                if self.proj.git_log.query == query {
                     return Task::none();
                 }
-                h.query = query;
-                h.typed += 1;
-                let typed = h.typed;
+                self.set_history_search(query);
+                let typed = self.proj.git_log.typed;
                 // Read once the typing settles, not for each key.
                 Task::perform(
                     async { tokio::time::sleep(QUERY_SETTLE).await },
@@ -286,13 +402,6 @@ impl App {
                 }
                 h.all = all;
                 h.asked = false;
-                self.sync_history()
-            }
-            HistoryMsg::WholeProject => {
-                let h = &mut self.proj.git_log;
-                if h.path.take().is_some() {
-                    h.asked = false;
-                }
                 self.sync_history()
             }
             HistoryMsg::More => self.load_history_page(false),
@@ -323,13 +432,19 @@ impl App {
                         // on) replaces what was shown; a later page adds on.
                         if skip == 0 {
                             h.commits = page.commits;
+                            h.elsewhere = page.elsewhere;
+                            // Every branch's commits asked for, and they
+                            // are this branch's: the switch, with nothing
+                            // to switch, stands on this branch.
+                            if h.elsewhere == Some(false) {
+                                h.all = false;
+                            }
                         } else if skip == h.commits.len() {
                             h.commits.extend(page.commits);
                         }
                         h.more = page.more;
                         h.error = None;
-                        let filter = log_filter(&h.query);
-                        h.graph = if followed || filter.author.is_some() || filter.grep.is_some() {
+                        h.graph = if followed || h.filter.narrows() {
                             sparse_rows(h.commits.len(), h.more)
                         } else {
                             graph_rows(&h.commits)
@@ -397,7 +512,9 @@ impl App {
                     .as_ref()
                     .is_some_and(|before| *before != tip);
                 self.proj.repo_tip = Some(tip);
-                if moved {
+                // A folder made a repository since the view said it was
+                // none (`git init`): the first word read of it is news too.
+                if moved || self.proj.git_log.no_repository() {
                     self.repo_moved()
                 } else {
                     Task::none()
@@ -417,16 +534,11 @@ impl App {
                 self.proj.diff_after_open = Some(abs);
                 open
             }
-            HistoryMsg::Refresh => {
-                self.proj.git_status_stale = true;
-                // A commit's detail never changes: only what failed to read
-                // is read again. All of it cleared, the commit open closed
-                // (it is drawn once read) and took two clicks to see again.
-                self.proj.git_log.details.retain(|_, d| d.is_ok());
-                Task::batch([
-                    self.refresh_history(),
-                    self.sync_git_status().unwrap_or_else(Task::none),
-                ])
+            // The view on screen, a moment on: whether the repository
+            // moved is asked again (`App::sync_repo_tip`, after this).
+            HistoryMsg::Watch => {
+                self.proj.repo_tip_stale = true;
+                Task::none()
             }
             HistoryMsg::CopyId(sha) => {
                 self.status = tr!("Copied the commit id").into();
@@ -435,9 +547,9 @@ impl App {
         }
     }
 
-    /// The project's newest commit read anew when it may have moved
-    /// (`repo_tip_stale`): one read at a time. `None` when there is nothing
-    /// to read.
+    /// What the repository's names point at read anew when any may have
+    /// moved (`repo_tip_stale`): one read at a time. `None` when there is
+    /// nothing to read.
     pub(crate) fn sync_repo_tip(&mut self) -> Option<Task<Message>> {
         if !self.proj.repo_tip_stale || self.proj.repo_tip_loading {
             return None;
@@ -447,33 +559,33 @@ impl App {
         self.proj.repo_tip_loading = true;
         let stamp = self.stamp();
         Some(Task::perform(
-            async move {
-                git.run::<LogPage>(GitOp::Log {
-                    all: false,
-                    rel: None,
-                    author: None,
-                    grep: None,
-                    skip: 0,
-                    limit: 1,
-                })
-                .await
-                .map(|page| page.commits.into_iter().next().map(|c| c.sha))
-            },
+            async move { git.run::<Option<String>>(GitOp::Tip).await },
             move |result| Message::History(HistoryMsg::TipRead { stamp, result }),
         ))
     }
 
-    /// The project's newest commit moved — a commit, a checkout, a pull
-    /// made outside Clew: what was read of its history is read again. The
-    /// gutter's change bars and blame, the margin's History and the History
-    /// view stayed as they were until the file was opened again.
+    /// The repository moved — a commit, a checkout, a pull, a fetch, a
+    /// branch or a tag made outside Clew: what was read of its history is
+    /// read again. The gutter's change bars and blame, the margin's History
+    /// and the History view stayed as they were until the file was opened
+    /// again.
     fn repo_moved(&mut self) -> Task<Message> {
         self.proj.git_status_stale = true;
         self.proj.head_stale = true;
-        self.proj.margin_history = None;
+        self.proj.margin_history_stale = self.proj.margin_history.is_some();
+        // A commit's detail never changes: only what failed to read is
+        // read again.
+        self.proj.git_log.details.retain(|_, d| d.is_ok());
         let open = self.refresh_git_of_open_files();
         let margin = self.sync_margin_history().unwrap_or_else(Task::none);
-        Task::batch([open, margin, self.refresh_history()])
+        // The diff on screen is against the last commit, which is another
+        // now: it went on listing what had just been committed, beside a
+        // gutter that showed none of it.
+        let diff = match self.proj.diff.as_ref().map(|d| d.abs.clone()) {
+            Some(abs) => self.refresh_open_diff(&abs),
+            None => Task::none(),
+        };
+        Task::batch([open, margin, self.refresh_history(), diff])
     }
 
     /// The first page read, when the view shows and has not asked for what
@@ -488,7 +600,12 @@ impl App {
 
     /// Whether the History view shows and has not asked for what it shows.
     pub(crate) fn history_unread(&self) -> bool {
-        self.sidebar == SidebarTab::History && self.show_left_sidebar && !self.proj.git_log.asked
+        self.history_shows() && !self.proj.git_log.asked
+    }
+
+    /// Whether the History view is on screen, over a project.
+    pub(crate) fn history_shows(&self) -> bool {
+        self.sidebar == SidebarTab::History && self.show_left_sidebar && self.proj.project.is_some()
     }
 
     /// The History view read again from its top — the history moved on (a
@@ -504,6 +621,12 @@ impl App {
         let Some(git) = self.git_source() else {
             return Task::none();
         };
+        // Read anew from the top: over the files there are now.
+        if fresh {
+            let files = self.proj.project.as_ref().map(|p| p.files.clone());
+            let h = &mut self.proj.git_log;
+            h.filter = log_filter(&h.query, files.as_deref().map_or(&[][..], |f| f.as_slice()));
+        }
         let h = &mut self.proj.git_log;
         if fresh {
             h.generation += 1;
@@ -514,12 +637,13 @@ impl App {
         }
         h.loading = true;
         let skip = if fresh { 0 } else { h.commits.len() };
-        let filter = log_filter(&h.query);
+        let filter = h.filter.clone();
         let op = GitOp::Log {
             all: h.all,
-            rel: h.path.clone(),
+            rel: filter.path,
             author: filter.author,
             grep: filter.grep,
+            find: filter.find,
             skip,
             limit: PAGE,
         };
@@ -658,14 +782,41 @@ impl App {
         }
     }
 
-    /// Whether the History view lists one file's commits (`HistoryView::
-    /// path` names a file of the project): followed across renames, so
-    /// drawn as a list, not a graph.
+    /// Whether the History view lists one file's commits (its search names
+    /// a file of the project): followed across renames, so drawn as a list,
+    /// not a graph.
     fn history_follows_a_file(&self) -> bool {
-        let (Some(path), Some(project)) = (&self.proj.git_log.path, &self.proj.project) else {
+        let (Some(path), Some(project)) = (&self.proj.git_log.filter.path, &self.proj.project)
+        else {
             return false;
         };
         project.files.iter().any(|f| f.rel == *path)
+    }
+
+    /// The search set to `query`, and read for what it asks.
+    fn set_history_search(&mut self, query: String) {
+        let files = self.proj.project.as_ref().map(|p| p.files.clone());
+        let h = &mut self.proj.git_log;
+        h.filter = log_filter(&query, files.as_deref().map_or(&[][..], |f| f.as_slice()));
+        h.query = query;
+        // A key's settling, on its way, is not this search's.
+        h.typed += 1;
+    }
+
+    /// What the search holds for the commits of the file `rel`: its name
+    /// where one file only has it — what fits the field — else its whole
+    /// path; said outright (`./`) where neither would be read as it.
+    fn history_search_for(&self, rel: &str) -> String {
+        let files = self.proj.project.as_ref().map(|p| p.files.clone());
+        let files = files.as_deref().map_or(&[][..], |f| f.as_slice());
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        [name.to_string(), rel.to_string()]
+            .into_iter()
+            .find(|said| {
+                let filter = log_filter(said, files);
+                filter.path.as_deref() == Some(rel) && !filter.narrows()
+            })
+            .unwrap_or_else(|| format!("./{rel}"))
     }
 }
 
@@ -684,22 +835,74 @@ mod tests {
         }
     }
 
-    /// The filter reads `@` words as the author, the rest as the message,
-    /// and a lone word of hex digits as a commit id too.
+    fn files(rels: &[&str]) -> Vec<crate::fs_scan::FileEntry> {
+        rels.iter()
+            .map(|rel| crate::fs_scan::FileEntry {
+                abs: std::path::Path::new("/p").join(rel),
+                rel: rel.to_string(),
+            })
+            .collect()
+    }
+
+    /// The search looks for its words in the message and the author alike;
+    /// with an `@` word the author is named apart and the rest is the
+    /// message; a lone word of hex digits is a commit id too.
     #[test]
-    fn the_filter_reads_author_message_and_id() {
-        assert_eq!(log_filter("  "), LogFilter::default());
-        let f = log_filter("fix parser @ada");
+    fn the_search_reads_words_author_and_id() {
+        assert_eq!(log_filter("  ", &[]), LogFilter::default());
+        let f = log_filter("fix parser", &[]);
+        assert_eq!(f.find.as_deref(), Some("fix parser"));
+        assert!(f.author.is_none() && f.grep.is_none() && f.narrows());
+        let f = log_filter("fix parser @ada", &[]);
         assert_eq!(f.author.as_deref(), Some("ada"));
         assert_eq!(f.grep.as_deref(), Some("fix parser"));
-        assert_eq!(f.id, None);
-        let f = log_filter("A1B2C3D");
+        assert_eq!((f.find, f.id), (None, None));
+        let f = log_filter("A1B2C3D", &[]);
         assert_eq!(f.id.as_deref(), Some("a1b2c3d"));
-        assert_eq!(f.grep.as_deref(), Some("A1B2C3D"));
+        assert_eq!(f.find.as_deref(), Some("A1B2C3D"));
         // As short as git takes one: four hex digits.
-        assert_eq!(log_filter("cafe").id.as_deref(), Some("cafe"));
-        assert_eq!(log_filter("caf").id, None, "too short to be an id");
-        assert_eq!(log_filter("@").author, None);
+        assert_eq!(log_filter("cafe", &[]).id.as_deref(), Some("cafe"));
+        assert_eq!(log_filter("caf", &[]).id, None, "too short to be an id");
+        assert_eq!(log_filter("@", &[]).author, None);
+    }
+
+    /// A word that names a file of the project — by its path, or by its
+    /// name where one file only has it — or a folder said with a `/` is
+    /// where the commits are looked for; the other words are still looked
+    /// for. A bare word is a word, whatever folder is named so.
+    #[test]
+    fn the_search_reads_a_file_or_a_folder() {
+        let files = files(&[
+            "README.md",
+            "src/lib.rs",
+            "src/store/disk.rs",
+            "src/store/mod.rs",
+            "tests/mod.rs",
+            "my docs/a b.md",
+        ]);
+        let path = |q: &str| log_filter(q, &files).path;
+        assert_eq!(
+            path("src/store/disk.rs").as_deref(),
+            Some("src/store/disk.rs")
+        );
+        assert_eq!(path("disk.rs").as_deref(), Some("src/store/disk.rs"));
+        assert_eq!(path("README.md").as_deref(), Some("README.md"));
+        assert_eq!(path("mod.rs"), None, "two files of that name");
+        assert_eq!(path("src/store/").as_deref(), Some("src/store"));
+        assert_eq!(path("src/store").as_deref(), Some("src/store"));
+        assert_eq!(path("src/").as_deref(), Some("src"));
+        assert_eq!(path("src"), None, "a bare word is a word");
+        assert_eq!(log_filter("src", &files).find.as_deref(), Some("src"));
+        assert_eq!(path("my docs/a b.md").as_deref(), Some("my docs/a b.md"));
+        assert_eq!(path("./vendor/x.c").as_deref(), Some("vendor/x.c"));
+        assert_eq!(path("nowhere/x.rs"), None);
+        // With words beside it: those of the file's commits.
+        let f = log_filter("fix disk.rs @ada", &files);
+        assert_eq!(f.path.as_deref(), Some("src/store/disk.rs"));
+        assert_eq!(f.grep.as_deref(), Some("fix"));
+        assert_eq!(f.author.as_deref(), Some("ada"));
+        // A file alone leaves no commit of its own out.
+        assert!(!log_filter("disk.rs", &files).narrows());
     }
 
     /// A straight history runs in one lane; a branch merged back takes a

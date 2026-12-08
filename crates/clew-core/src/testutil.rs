@@ -192,8 +192,57 @@ impl EnvVars {
         self
     }
 
+    /// No Python environment activated in the shell the tests run from:
+    /// neither a virtualenv (`VIRTUAL_ENV`) nor conda's — whose `base` is
+    /// active in every shell of a machine that has conda, and answers for
+    /// a project with no environment of its own (`lsp::langenv`). A test
+    /// of what a project's own files name must not be answered by the
+    /// developer's shell.
+    pub fn no_python_activated(self) -> EnvVars {
+        self.remove("VIRTUAL_ENV")
+            .remove("CONDA_PREFIX")
+            .remove("CONDA_DEFAULT_ENV")
+    }
+
+    /// None of the user's own toolchains: the home folder is `home` — a
+    /// folder of the test's, with none in it — and no variable moves one
+    /// elsewhere ([`crate::linerpc::USER_TOOL_VARS`]). With a `PATH` of the
+    /// test's own, a tool is found only where the test put it: Clew looks
+    /// past `PATH` for what the usual installers leave under the home
+    /// folder (`linerpc::search_path`), and found this machine's.
+    pub fn no_user_tools(mut self, home: &std::path::Path) -> EnvVars {
+        for var in crate::linerpc::USER_TOOL_VARS {
+            self = self.remove(var);
+        }
+        self.set("HOME", home)
+    }
+
+    /// `PATH` without the folders that hold any of the programs `names`:
+    /// a machine that has none of them, for a test of what is said then.
+    /// Every other folder stays, so what the tests running beside this one
+    /// start by name is still found. (With a toolchain's own folder moved
+    /// by its variable — `ELAN_HOME` — the program is nowhere Clew looks:
+    /// a test that only moved the variable found the Lean this machine has
+    /// on `PATH`.)
+    pub fn path_without(self, names: &[&str]) -> EnvVars {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let kept: Vec<PathBuf> = std::env::split_paths(&path)
+            .filter(|dir| {
+                !names.iter().any(|name| {
+                    crate::lsp::store::find_in_unresolved(dir.as_os_str(), name).is_some()
+                })
+            })
+            .collect();
+        self.set("PATH", std::env::join_paths(kept).unwrap_or_default())
+    }
+
     /// Record `key`'s value from before this guard first touched it.
     fn remember(&mut self, key: &str) {
+        // `PATH` as the process was started with it is read before the
+        // first guard changes it: what [`tool`] finds a program on.
+        if key == "PATH" {
+            original_path();
+        }
         if !self.saved.iter().any(|(k, _)| k == key) {
             self.saved.push((key.into(), std::env::var_os(key)));
         }
@@ -204,6 +253,33 @@ impl Default for EnvVars {
     fn default() -> EnvVars {
         EnvVars::new()
     }
+}
+
+/// This process's `PATH` as it was started with: read once, under
+/// [`crate::env_lock`] — taken before the cell is, so a thread that holds
+/// the lock never waits on one that waits for it — and before any
+/// [`EnvVars`] guard has changed it.
+fn original_path() -> Option<&'static OsString> {
+    static PATH: std::sync::OnceLock<Option<OsString>> = std::sync::OnceLock::new();
+    if let Some(path) = PATH.get() {
+        return path.as_ref();
+    }
+    let _env = crate::env_lock();
+    PATH.get_or_init(|| std::env::var_os("PATH")).as_ref()
+}
+
+/// The machine's own program `name` (`git`, `sh`) by its full path, for a
+/// test that starts it: found on the `PATH` this process was started with
+/// ([`original_path`]), whatever `PATH` is in place now. Started by its
+/// bare name, a program is looked up through the process's `PATH` at each
+/// start — and a test running beside one that has swapped `PATH` for a
+/// folder of its own stand-ins ([`EnvVars`]) found no git, a few times in
+/// every run. One this machine does not have is started by its name, and
+/// fails as it would have.
+pub fn tool(name: &str) -> PathBuf {
+    original_path()
+        .and_then(|path| crate::lsp::store::find_in_unresolved(path, name))
+        .unwrap_or_else(|| PathBuf::from(name))
 }
 
 impl Drop for EnvVars {
@@ -302,13 +378,21 @@ pub fn write_script(path: &Path, body: &str) {
 /// it says it is ready (vectors of 3), then runs `body` for each request
 /// line in `$line`, its number in `$n`. `vectors` answers it with one vector
 /// a text.
+///
+/// It does not depend on the `PATH` it starts with: another test may have
+/// that at a folder of its own just then. The texts are counted by the shell
+/// alone (a count from a `grep` that was not found came out empty, and
+/// answered one vector for any number of texts), and the system's own
+/// folders are searched last, for a `body` that sleeps.
 #[cfg(unix)]
 pub fn fake_embedder(path: &Path, body: &str) {
     let script = format!(
         "[ \"$1\" = embed ] || exit 9\n\
+         PATH=\"$PATH:/usr/bin:/bin\"\n\
          vectors() {{\n\
-           count=$(printf '%s' \"$line\" | grep -o '\",\"' | wc -l)\n\
-           count=$((count + 1)); data=''; i=0\n\
+           rest=$line; count=1\n\
+           while [ \"${{rest#*\\\",\\\"}}\" != \"$rest\" ]; do rest=${{rest#*\\\",\\\"}}; count=$((count + 1)); done\n\
+           data=''; i=0\n\
            while [ $i -lt $count ]; do data=\"${{data}}AACAPwAAAAAAAAAA\"; i=$((i + 1)); done\n\
            echo \"{{\\\"vectors\\\":{{\\\"id\\\":$n,\\\"dims\\\":3,\\\"data\\\":\\\"$data\\\"}}}}\"\n\
          }}\n\

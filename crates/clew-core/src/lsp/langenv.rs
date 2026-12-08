@@ -2536,7 +2536,7 @@ mod tests {
         // An activated virtualenv (`VIRTUAL_ENV`) is a candidate of its own:
         // the developer's shell, or a test that sets one, must not answer
         // for the project. Held for the whole test, under the env lock.
-        let _env = crate::testutil::EnvVars::new().remove("VIRTUAL_ENV");
+        let _env = crate::testutil::EnvVars::new().no_python_activated();
         let root = scratch("hostile");
         let bin = venv_bin(&root, ".venv");
         std::fs::write(bin.join("python"), "#!/bin/sh\ntouch /tmp/pwned\n").unwrap();
@@ -2603,7 +2603,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn rejects_a_link_into_the_rest_of_the_repository() {
-        let _env = crate::testutil::EnvVars::new().remove("VIRTUAL_ENV");
+        let _env = crate::testutil::EnvVars::new().no_python_activated();
         let repo = scratch("subfolder");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(repo.join("tools")).unwrap();
@@ -2663,7 +2663,7 @@ mod tests {
     fn no_interpreter_no_settings() {
         let root = scratch("empty");
         assert_eq!(project_local(&root), None);
-        let env = crate::testutil::EnvVars::new().remove("VIRTUAL_ENV");
+        let env = crate::testutil::EnvVars::new().no_python_activated();
         assert!(detect("python", "pyright", &root).is_none());
 
         let base = system_python("activated-base", BASE_BYTES);
@@ -2681,7 +2681,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn detect_produces_python_path_keys() {
-        let _env = crate::testutil::EnvVars::new().remove("VIRTUAL_ENV");
+        let _env = crate::testutil::EnvVars::new().no_python_activated();
         let root = scratch("keys");
         let base = system_python("keys-base", BASE_BYTES);
         let bin = venv_bin(&root, "venv");
@@ -2706,7 +2706,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_project_venv_is_read_never_run() {
-        let _env = crate::testutil::EnvVars::new().remove("VIRTUAL_ENV");
+        let _env = crate::testutil::EnvVars::new().no_python_activated();
         let root = scratch("pth");
         let base = system_python("pth-base", BASE_BYTES);
         let bin = venv_bin(&root, ".venv");
@@ -2751,10 +2751,14 @@ mod tests {
     fn a_pyright_config_with_its_own_paths_gets_the_venv_through_a_shim() {
         let data = scratch("shim-data");
         let _env = crate::testutil::EnvVars::new()
-            .remove("VIRTUAL_ENV")
+            .no_python_activated()
             .set("CLEW_DATA_DIR", &data);
         let root = scratch("shim");
-        let base = system_python("shim-base", BASE_BYTES);
+        // The base as the file it is: a venv's link is followed to it, and
+        // a temporary folder is itself behind a link on a Mac (`/var`).
+        let base = system_python("shim-base", BASE_BYTES)
+            .canonicalize()
+            .unwrap();
         let bin = venv_bin(&root, ".venv");
         std::os::unix::fs::symlink(base.join("python3.12"), bin.join("python")).unwrap();
         std::fs::write(
@@ -3080,7 +3084,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn what_is_in_effect_says_who_named_it() {
-        let _env = crate::testutil::EnvVars::new().remove("VIRTUAL_ENV");
+        let _env = crate::testutil::EnvVars::new().no_python_activated();
         let root = scratch("in-effect");
         let none = LanguageChoices::default();
         assert_eq!(

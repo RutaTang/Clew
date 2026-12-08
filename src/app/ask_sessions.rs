@@ -488,7 +488,7 @@ impl App {
             .map(|s| s.title.clone())
             .or_else(|| self.proj.ask_turns.first().map(|t| title_of(&t.question)))
             .map(|title| shown_title(&title).to_string())
-            .unwrap_or_else(|| tr!("New session").to_string())
+            .unwrap_or_else(|| tr!("New Session").to_string())
     }
 }
 

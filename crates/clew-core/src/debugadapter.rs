@@ -264,25 +264,16 @@ pub fn resolve(
 ) -> Result<Resolution, String> {
     match lang {
         "native" => {
-            let command = lldb_dap_names()
-                .iter()
-                .find_map(|name| store::find_on_path_unresolved(name))
-                .or_else(|| xcrun_find("lldb-dap"))
-                .ok_or(
-                    "lldb-dap not found — install LLVM (lldb-dap) or the Xcode command-line tools",
-                )?;
+            let command = native_debugger().ok_or(
+                "lldb-dap not found — install LLVM (lldb-dap) or the Xcode command-line tools",
+            )?;
             // A Zig source file is built for the session, through LLVM: its
             // debug information is then one lldb reads variables from.
             let binary = match is_zig_source(program) {
                 true => build_zig(&zig_for(choices)?, &in_dir(cwd, program), cwd)?,
                 false => PathBuf::from(program),
             };
-            // lldb-dap runs a command written `?command` without echoing it
-            // into the program's output; lldb-vscode, its name before LLVM
-            // 18, knows no such prefix.
-            let quiet = command
-                .file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with("lldb-dap"));
+            let quiet = runs_quiet_commands(&command);
             let mut spec = native_spec(command, &binary.to_string_lossy(), args, cwd);
             // Built without debug information, no breakpoint binds and no
             // variable reads: said, with how to build it for debugging.
@@ -360,9 +351,15 @@ pub fn resolve(
             Ok(Resolution::Ready(dart_spec(command, program, args, cwd)))
         }
         "go" => {
-            let command = store::find_on_path_unresolved("dlv").ok_or(
-                "dlv not found — run: go install github.com/go-delve/delve/cmd/dlv@latest",
-            )?;
+            // Without Go itself, the way to delve (`go install`) is no way.
+            let command = store::find_on_path_unresolved("dlv").ok_or_else(|| {
+                match store::find_on_path_unresolved("go") {
+                    Some(_) => {
+                        "dlv not found — run: go install github.com/go-delve/delve/cmd/dlv@latest"
+                    }
+                    None => "go not found — install Go",
+                }
+            })?;
             let tags = choices.go.as_ref().and_then(langenv::go_tags_flag);
             Ok(Resolution::Ready(go_spec(
                 command,
@@ -397,8 +394,25 @@ pub fn resolve(
                         }
                         false => crate::jsrun::NodeLoader::Plain,
                     };
+                    // Its types stripped by a Node that can, asked as that
+                    // Node needs — or said why not, before the debugger is
+                    // fetched for a program it could not start.
+                    let strip = match loader {
+                        crate::jsrun::NodeLoader::StripTypes => {
+                            Some(crate::jsrun::strip_types_args(
+                                &node,
+                                root,
+                                &script,
+                                crate::jsrun::Then::Debug,
+                            )?)
+                        }
+                        _ => None,
+                    };
                     let mut resolution = node_with(node, program, args, cwd);
                     if let Resolution::Ready(spec) = &mut resolution {
+                        if let Some(strip) = strip {
+                            spec.launch["runtimeArgs"] = json!(strip);
+                        }
                         if let crate::jsrun::NodeLoader::Tsx(tsx) = loader {
                             // tsx starts Node with its loader, js-debug
                             // attaching to it, as VS Code's guide sets it up.
@@ -429,8 +443,12 @@ pub fn resolve(
                 .filter(|rdbg| rdbg.is_absolute() && rdbg.is_file());
             let command = match beside_chosen {
                 Some(rdbg) => rdbg,
-                None => store::find_on_path_unresolved("rdbg")
-                    .ok_or("rdbg not found — install Ruby's debugger: gem install debug")?,
+                None => store::find_on_path_unresolved("rdbg").ok_or_else(|| {
+                    match store::find_on_path_unresolved("ruby") {
+                        Some(_) => "rdbg not found — install Ruby's debugger: gem install debug",
+                        None => "ruby not found — install Ruby",
+                    }
+                })?,
             };
             Ok(Resolution::Ready(ruby_spec(command, program, args, cwd)))
         }
@@ -547,6 +565,46 @@ pub fn resolve(
     }
 }
 
+/// What a plain Run of `program` comes to where `lang`'s debugger is not to
+/// be had ([`resolve`] said so): its language's own tool running it, as a
+/// terminal would — `go run`, with the build tags chosen for the project;
+/// `ruby`, the one chosen for it or the PATH's. A Go program nobody asked to
+/// debug was refused for want of delve ("dlv not found — run: go install
+/// …"), a Ruby one for want of the debug gem. `None` where that tool is not
+/// here either, and for a language whose programs only its adapter starts.
+/// Blocking, as [`resolve`] is.
+pub fn run_alone(
+    lang: &str,
+    program: &str,
+    args: &[String],
+    choices: &clew_protocol::LanguageChoices,
+) -> Option<(PathBuf, Vec<String>)> {
+    let (tool, mut words) = match lang {
+        "go" => {
+            let mut words = vec!["run".to_string()];
+            words.extend(choices.go.as_ref().and_then(langenv::go_tags_flag));
+            // A folder of the project's is a package by its path, not by
+            // its name (`go run cmd/shop` looks for a module of that name).
+            let relative = Path::new(program).is_relative() && !program.starts_with('.');
+            words.push(match relative {
+                true => format!("./{program}"),
+                false => program.to_string(),
+            });
+            (store::find_on_path_unresolved("go")?, words)
+        }
+        "ruby" => {
+            let beside_chosen = chosen_sdk(choices, "ruby")
+                .and_then(|chosen| Path::new(chosen.trim()).parent().map(|d| d.join("ruby")))
+                .filter(|ruby| ruby.is_absolute() && ruby.is_file());
+            let ruby = beside_chosen.or_else(|| store::find_on_path_unresolved("ruby"))?;
+            (ruby, vec![program.to_string()])
+        }
+        _ => return None,
+    };
+    words.extend(args.iter().cloned());
+    Some((tool, words))
+}
+
 /// Most bytes of a script read for its inline metadata.
 const MAX_SCRIPT_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -661,6 +719,71 @@ fn python_for(
 /// The names LLVM's DAP adapter goes by: `lldb-dap`; the versioned
 /// `lldb-dap-18` a Linux distribution installs beside other LLVMs, newest
 /// first; and `lldb-vscode`, its name before LLVM 18.
+/// The debugger of this computer's own programs (lldb-dap), where one is
+/// installed: on the PATH under one of its names, or Apple's. Blocking: it
+/// may run `xcrun`, and each of Apple's `lldb` for its version.
+fn native_debugger() -> Option<PathBuf> {
+    debugger_on_path().or_else(|| newest_debugger(apples_debuggers(), apple_lldb_beside))
+}
+
+fn debugger_on_path() -> Option<PathBuf> {
+    lldb_dap_names()
+        .iter()
+        .find_map(|name| store::find_on_path_unresolved(name))
+}
+
+/// Where the Command Line Tools keep their lldb-dap, whichever developer
+/// directory `xcode-select` has made the active one.
+const COMMAND_LINE_TOOLS_LLDB_DAP: &str = "/Library/Developer/CommandLineTools/usr/bin/lldb-dap";
+
+/// Apple's lldb-dap, each one installed: the active developer directory's
+/// (`xcrun`'s answer) first, then the Command Line Tools' where that is
+/// another. A Mac has both once Xcode.app is installed, and the two are
+/// updated apart: macOS's Software Update brings the Command Line Tools
+/// along with the system, Xcode.app waits for the App Store. An
+/// environment that names its developer directory (`DEVELOPER_DIR`) has
+/// chosen: that one's alone is taken, as Apple's own tools take it.
+fn apples_debuggers() -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = xcrun_find("lldb-dap").into_iter().collect();
+    let chosen = std::env::var_os("DEVELOPER_DIR").is_some_and(|dir| !dir.is_empty());
+    let tools = PathBuf::from(COMMAND_LINE_TOOLS_LLDB_DAP);
+    if cfg!(target_os = "macos") && !chosen && tools.is_file() && !found.contains(&tools) {
+        found.push(tools);
+    }
+    found
+}
+
+/// Of the debuggers `found`, the one with the newest lldb (`version`, as
+/// [`apple_lldb_beside`] tells it), the earlier of two as new. Asking
+/// `xcrun` alone gave Xcode 16.2's on a Mac updated to macOS 27, where it
+/// crashed before any program started — "Debug did not start" — with the
+/// Command Line Tools' lldb of that system's own release, which debugs
+/// there, installed beside it and never tried. One found alone is taken
+/// unasked.
+fn newest_debugger(found: Vec<PathBuf>, version: impl Fn(&Path) -> Option<u32>) -> Option<PathBuf> {
+    if found.len() < 2 {
+        return found.into_iter().next();
+    }
+    let mut newest: Option<(u32, PathBuf)> = None;
+    for debugger in found {
+        let its = version(&debugger).unwrap_or(0);
+        if newest.as_ref().is_none_or(|(best, _)| its > *best) {
+            newest = Some((its, debugger));
+        }
+    }
+    newest.map(|(_, debugger)| debugger)
+}
+
+/// Whether a plain Run of `program`, built for this computer, has no
+/// debugger here to be handed to: it needs none, and is run by itself.
+/// "lldb-dap not found — install LLVM…" was what a Run of a C program
+/// came to on a computer with no debugger, of a program nobody asked to
+/// debug. Not a Zig source, which is no program until the debugger's
+/// set-up has built it. Blocking, as [`resolve`] is.
+pub fn runs_with_no_debugger(program: &str) -> bool {
+    !is_zig_source(program) && debugger_on_path().is_none() && apples_debuggers().is_empty()
+}
+
 fn lldb_dap_names() -> Vec<String> {
     let mut names = vec!["lldb-dap".to_string()];
     names.extend((14..=25).rev().map(|v| format!("lldb-dap-{v}")));
@@ -789,10 +912,108 @@ pub fn set_up_for_rust(launch: &mut serde_json::Value, adapter: &Path, cwd: &Pat
     if launch.get("initCommands").is_some() || launch.get("preRunCommands").is_some() {
         return;
     }
-    let quiet = adapter
+    rust_setup(
+        launch,
+        rust_sysroot(cwd).as_deref(),
+        runs_quiet_commands(adapter),
+    );
+}
+
+/// The first of Apple's lldb whose lldb-dap knows the `?` prefix: Xcode
+/// 16.3's. Xcode 16.0 to 16.2 ship lldb-1600, cut from LLVM before it.
+const QUIET_APPLE_LLDB: u32 = 1700;
+
+/// Whether the adapter at `adapter` runs a command written `?command`
+/// without echoing it into the program's output. LLVM's lldb-dap has since
+/// it took the name (18); lldb-vscode, its name before, knows no such
+/// prefix — and neither does the lldb-dap of Xcode 16.0 to 16.2, which
+/// answered "error: '?script' is not a valid command." to each, so that
+/// Rust's summaries were never loaded and its panic never stopped at.
+/// Apple's is told from LLVM's by the `lldb` beside it, which says its
+/// version (`lldb-1600.0.39.109`); the adapter itself says none.
+fn runs_quiet_commands(adapter: &Path) -> bool {
+    let named = adapter
         .file_name()
         .is_some_and(|n| n.to_string_lossy().starts_with("lldb-dap"));
-    rust_setup(launch, rust_sysroot(cwd).as_deref(), quiet);
+    named && apple_lldb_beside(adapter).is_none_or(|major| major >= QUIET_APPLE_LLDB)
+}
+
+/// The version of Apple's lldb beside `adapter` (`1600` of
+/// `lldb-1600.0.39.109`), or `None` where there is none there or it is
+/// LLVM's ("lldb version 19.1.7").
+fn apple_lldb_beside(adapter: &Path) -> Option<u32> {
+    let lldb = adapter.parent()?.join("lldb");
+    if !lldb.is_file() {
+        return None;
+    }
+    let command = lldb_version_command(&lldb);
+    let out = store::run_bounded(command, std::time::Duration::from_secs(5)).ok()?;
+    apple_lldb_major(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// `lldb --version`, as [`apple_lldb_beside`] asks it. Apple's lldb starts
+/// its Python to say its version, and that Python keeps what it compiles
+/// under the home (`~/Library/Caches/com.apple.python`): it is told to keep
+/// nothing, so that asking a version leaves no file behind.
+fn lldb_version_command(lldb: &Path) -> std::process::Command {
+    let mut command = crate::spawn::command(lldb);
+    command
+        .arg("--version")
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .current_dir("/");
+    command
+}
+
+/// [`apple_lldb_beside`]'s version, read from what `lldb --version` says.
+fn apple_lldb_major(said: &str) -> Option<u32> {
+    said.lines()
+        .next()?
+        .trim()
+        .strip_prefix("lldb-")?
+        .split('.')
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// What Clew's own setup of a Rust program's debugger runs
+/// ([`rust_setup`]), each told by a part no other command has.
+const RUST_SETUP_MARKS: &[&str] = &[
+    "lldb.SBValue.GetSyntheticValue",
+    "lldb_lookup.py",
+    "lldb_commands",
+    "breakpoint set --name rust_panic",
+];
+
+/// Whether `text`, an adapter's console output, is its echo of Clew's own
+/// setup commands and nothing the reader asked for: lldb-dap says each
+/// command it is given at a launch ("Running initCommands:", then `(lldb)
+/// command …` and what it answered) unless it is written `?command`, which
+/// an older one does not know ([`runs_quiet_commands`]). A command that
+/// failed is still said, as `?` says it; and the commands a project's own
+/// launch file gives are the reader's, echoed as they are.
+pub fn is_setup_echo(text: &str) -> bool {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let headed = lines.next().is_some_and(|l| {
+        matches!(
+            l.trim(),
+            "Running initCommands:" | "Running preRunCommands:"
+        )
+    });
+    if !headed {
+        return false;
+    }
+    let (mut commands, mut ours) = (0, true);
+    for line in lines {
+        if line.trim_start().starts_with("error:") {
+            return false;
+        }
+        if let Some(command) = line.strip_prefix("(lldb) ") {
+            commands += 1;
+            ours &= RUST_SETUP_MARKS.iter().any(|mark| command.contains(mark));
+        }
+    }
+    commands > 0 && ours
 }
 
 /// The sysroot of the Rust toolchain that builds the program in `cwd` —
@@ -2842,20 +3063,124 @@ mod tests {
         assert!(launch.get("initCommands").is_none());
         // A program Cargo built is Rust's, whatever its file says: set up
         // once, and a launch already set up is left alone.
+        let adapter = dir.path().join("llvm").join("lldb-dap");
+        std::fs::create_dir_all(adapter.parent().unwrap()).unwrap();
+        std::fs::write(&adapter, "").unwrap();
         let mut launch = json!({"program": "/p/target/debug/app"});
-        set_up_for_rust(&mut launch, Path::new("/usr/bin/lldb-dap"), dir.path());
+        set_up_for_rust(&mut launch, &adapter, dir.path());
         assert_eq!(
             launch["preRunCommands"],
             json!(["?breakpoint set --name rust_panic"])
         );
         let set_up = launch.clone();
-        set_up_for_rust(&mut launch, Path::new("/usr/bin/lldb-dap"), dir.path());
+        set_up_for_rust(&mut launch, &adapter, dir.path());
         assert_eq!(launch, set_up);
         // rustc's own DWARF language code.
         let (info, abbrev) = dwarf_unit(5, DW_LANG_RUST, 0x0b);
         let app = dir.path().join("app");
         std::fs::write(&app, elf_with(&info, &abbrev)).unwrap();
         assert_eq!(dwarf_language(&app), Some(0x1c));
+    }
+
+    /// The `?` that keeps a setup command out of the program's output is
+    /// written only for an adapter that knows it. Xcode 16.2's lldb-dap
+    /// (Apple's lldb-1600) does not: it answered "error: '?script' is not a
+    /// valid command." to each, the Rust summaries unloaded.
+    #[test]
+    fn a_quiet_command_is_written_for_an_adapter_that_knows_it() {
+        assert_eq!(
+            apple_lldb_major("lldb-1600.0.39.109\nApple Swift version 6.0.3\n"),
+            Some(1600)
+        );
+        assert_eq!(apple_lldb_major("lldb-1700.0.9.46\n"), Some(1700));
+        assert_eq!(apple_lldb_major("lldb version 19.1.7\n"), None);
+        assert_eq!(apple_lldb_major(""), None);
+        // Its name before LLVM 18.
+        assert!(!runs_quiet_commands(Path::new("/opt/llvm/bin/lldb-vscode")));
+        #[cfg(unix)]
+        {
+            let dir = TempDir::new("quiet-commands");
+            let beside = |folder: &str, version: Option<&str>| {
+                let bin = dir.path().join(folder);
+                std::fs::create_dir_all(&bin).unwrap();
+                script(&bin.join("lldb-dap"), "#!/bin/sh\n");
+                if let Some(version) = version {
+                    script(&bin.join("lldb"), &format!("#!/bin/sh\necho '{version}'\n"));
+                }
+                bin.join("lldb-dap")
+            };
+            // LLVM's, alone or beside its own lldb.
+            assert!(runs_quiet_commands(&beside("alone", None)));
+            assert!(runs_quiet_commands(&beside(
+                "llvm",
+                Some("lldb version 19.1.7")
+            )));
+            // Apple's, before and since it knew the prefix.
+            let old = beside("xcode-16-2", Some("lldb-1600.0.39.109"));
+            assert!(!runs_quiet_commands(&old));
+            assert!(runs_quiet_commands(&beside(
+                "xcode-16-3",
+                Some("lldb-1700.0.9.46")
+            )));
+            // The setup an older one is given: the same commands, plain.
+            let etc = dir.path().join("lib/rustlib/etc");
+            std::fs::create_dir_all(&etc).unwrap();
+            std::fs::write(etc.join("lldb_lookup.py"), "").unwrap();
+            std::fs::write(etc.join("lldb_commands"), "").unwrap();
+            let mut launch = json!({});
+            rust_setup(&mut launch, Some(dir.path()), runs_quiet_commands(&old));
+            let plain = |key: &str| {
+                launch[key]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|c| !c.as_str().unwrap().starts_with('?'))
+            };
+            assert!(plain("initCommands") && plain("preRunCommands"), "{launch}");
+        }
+    }
+
+    /// An adapter given plain commands says each as it runs it. Clew's own
+    /// setup, said so, is kept out of the program's output; one that failed
+    /// is still said, and so are the commands a launch file gives.
+    #[test]
+    fn the_echo_of_clews_own_setup_is_told_from_the_readers_commands() {
+        // As Xcode 16.2's lldb-dap says them (one output event).
+        let init = "Running initCommands:\n(lldb) script import lldb; lldb.SBValue.GetSyntheticValue = getattr(lldb.SBValue, 'GetSyntheticValue', None) or (lambda self: lldb.SBValue())\n(lldb) command script import \"/home/ada/.rustup/toolchains/stable/lib/rustlib/etc/lldb_lookup.py\"\n(lldb) command source -s 1 \"/home/ada/.rustup/toolchains/stable/lib/rustlib/etc/lldb_commands\"\n";
+        assert!(is_setup_echo(init));
+        let pre = "Running preRunCommands:\n(lldb) breakpoint set --name rust_panic\nBreakpoint 1: where = app`rust_panic, address = 0x0000000100003f5c\n";
+        assert!(is_setup_echo(pre));
+        // What the commands are, from the setup itself.
+        let mut launch = json!({});
+        let dir = TempDir::new("setup-echo");
+        let etc = dir.path().join("lib/rustlib/etc");
+        std::fs::create_dir_all(&etc).unwrap();
+        std::fs::write(etc.join("lldb_lookup.py"), "").unwrap();
+        std::fs::write(etc.join("lldb_commands"), "").unwrap();
+        rust_setup(&mut launch, Some(dir.path()), false);
+        for key in ["initCommands", "preRunCommands"] {
+            let said: String = launch[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| format!("(lldb) {}\n", c.as_str().unwrap()))
+                .collect();
+            assert!(is_setup_echo(&format!("Running {key}:\n{said}")), "{key}");
+        }
+        // One that failed is said.
+        assert!(!is_setup_echo(
+            "Running initCommands:\n(lldb) command script import \"/gone/lldb_lookup.py\"\nerror: module importing failed: invalid pathname\n"
+        ));
+        // A launch file's own commands, and the program's own words.
+        assert!(!is_setup_echo(
+            "Running initCommands:\n(lldb) settings set target.max-children-count 64\n"
+        ));
+        assert!(!is_setup_echo(
+            "Running initCommands:\n(lldb) command script import \"/x/lldb_lookup.py\"\n(lldb) settings set target.x86-disassembly-flavor intel\n"
+        ));
+        assert!(!is_setup_echo("Running initCommands:\n"));
+        assert!(!is_setup_echo("(lldb) breakpoint set --name rust_panic\n"));
+        assert!(!is_setup_echo("hello\n"));
     }
 
     /// A compile unit's DWARF: version 5 or 4, its language as `data1` or
@@ -3006,8 +3331,15 @@ mod tests {
             };
             let built = PathBuf::from(spec.launch["program"].as_str().unwrap());
             let wrapper = built.parent().unwrap().parent().unwrap().parent().unwrap();
+            // The data directory as the folder it is: a temporary one is
+            // behind a link on a Mac (`/var`), and the build names its own
+            // by where it really is.
+            let builds = data.join("debug-builds/zig-project");
             assert!(
-                wrapper.starts_with(data.join("debug-builds/zig-project")),
+                wrapper.starts_with(&builds)
+                    || builds
+                        .canonicalize()
+                        .is_ok_and(|real| wrapper.starts_with(real)),
                 "{built:?}"
             );
             assert_eq!(built.file_name().unwrap(), "clew-debug");
@@ -3118,7 +3450,7 @@ mod tests {
                         .replacen(":", " --line ", 1),
                 )
                 .unwrap();
-                let out = std::process::Command::new("lldb")
+                let out = std::process::Command::new(crate::testutil::tool("lldb"))
                     .arg("-b")
                     .arg("-s")
                     .arg(&commands)
@@ -3313,7 +3645,11 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("clew-server"), "{err}");
-        let _empty = EnvVars::new().set("PATH", dir.join("nothing").as_os_str());
+        // No Node anywhere Clew looks: not on `PATH`, and not where a
+        // version manager of this machine's keeps one.
+        let _empty = EnvVars::new()
+            .set("PATH", dir.join("nothing").as_os_str())
+            .no_user_tools(&dir.join("home"));
         let err = resolve_stdio(
             "node",
             "/proj/main.js",
@@ -3944,7 +4280,7 @@ mod tests {
     fn python_debugging_uses_the_project_venv() {
         // An activated virtualenv in the developer's shell is a candidate
         // too (`VIRTUAL_ENV`); this is about the project's and PATH's.
-        let _env = EnvVars::new().remove("VIRTUAL_ENV");
+        let _env = EnvVars::new().no_python_activated();
         let dir = TempDir::new("dap-venv");
         // The project's venv, linked to a base interpreter outside it…
         let (project, venv_python) = project_with_venv(&dir);
@@ -4265,6 +4601,74 @@ mod tests {
         );
     }
 
+    /// A plain Run where the debugger is not to be had is the language's
+    /// own tool running the program: `go run`, with the build tags chosen
+    /// for the project and a folder of the project's by its path; `ruby`,
+    /// the chosen one's or the PATH's. Nothing where that tool is missing
+    /// too, nor for a language whose programs only its adapter starts.
+    #[test]
+    #[cfg(unix)]
+    fn a_plain_run_is_the_languages_own_tool() {
+        let dir = TempDir::new("debug-run-alone");
+        let bin = dir.join("bin");
+        let go = script(&bin.join("go"), "#!/bin/sh\n");
+        let ruby = script(&bin.join("ruby"), "#!/bin/sh\n");
+        let chosen_bin = dir.join("rubies/3.3.0/bin");
+        script(&chosen_bin.join("ruby-lsp"), "#!/bin/sh\n");
+        let chosen_ruby = script(&chosen_bin.join("ruby"), "#!/bin/sh\n");
+        let _env = EnvVars::new().set("PATH", bin.as_os_str());
+        let none = clew_protocol::LanguageChoices::default();
+        let words = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+
+        assert_eq!(
+            run_alone("go", "cmd/shop", &["a".into()], &none),
+            Some((go.clone(), words(&["run", "./cmd/shop", "a"])))
+        );
+        assert_eq!(
+            run_alone("go", ".", &[], &none),
+            Some((go.clone(), words(&["run", "."])))
+        );
+        let tagged = clew_protocol::LanguageChoices {
+            go: Some(clew_protocol::GoChoices {
+                tags: vec!["e2e".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            run_alone("go", "/p/main.go", &[], &tagged),
+            Some((go, words(&["run", "-tags=e2e", "/p/main.go"])))
+        );
+
+        assert_eq!(
+            run_alone("ruby", "app.rb", &["a".into()], &none),
+            Some((ruby, words(&["app.rb", "a"])))
+        );
+        let chosen = clew_protocol::LanguageChoices {
+            servers: Some(
+                [(
+                    "ruby".to_string(),
+                    clew_protocol::ServerChoice {
+                        command: chosen_bin.join("ruby-lsp").to_string_lossy().into_owned(),
+                        args: None,
+                    },
+                )]
+                .into(),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            run_alone("ruby", "app.rb", &[], &chosen),
+            Some((chosen_ruby, words(&["app.rb"]))),
+            "the chosen Ruby's own"
+        );
+
+        assert_eq!(run_alone("python", "main.py", &[], &none), None);
+        let _none = EnvVars::new().set("PATH", dir.join("empty").as_os_str());
+        assert_eq!(run_alone("go", ".", &[], &none), None);
+        assert_eq!(run_alone("ruby", "app.rb", &[], &none), None);
+    }
+
     /// A Ruby program runs under `rdbg`, which serves DAP on a port it picks
     /// and names on stderr: the `rdbg` beside the Ruby LSP the user chose,
     /// else the PATH's. A C# assembly is debugged by netcoredbg over stdio.
@@ -4278,6 +4682,11 @@ mod tests {
         let chosen_bin = dir.join("rubies/3.3.0/bin");
         script(&chosen_bin.join("ruby-lsp"), "#!/bin/sh\n");
         let beside = script(&chosen_bin.join("rdbg"), "#!/bin/sh\n");
+        // Written before the PATH is changed, as every script here is: one
+        // is run once as it is written, and for that long every other
+        // test's own scripts would find no `sleep` and no `grep`.
+        let ruby_alone = dir.join("ruby-alone");
+        script(&ruby_alone.join("ruby"), "#!/bin/sh\n");
         let _env = EnvVars::new().set("PATH", path_bin.as_os_str());
         let ruby_lsp = |command: &Path| clew_protocol::LanguageChoices {
             servers: Some(
@@ -4339,10 +4748,17 @@ mod tests {
             resolve_stdio("csharp", "App.dll", &[], &dir, &Default::default(), None).unwrap();
         assert_eq!(remote.args, ["--interpreter=vscode"]);
 
-        let _none = EnvVars::new().set("PATH", dir.join("empty").as_os_str());
+        // A Ruby with no debug gem is told how to get it; with no Ruby at
+        // all, Ruby is what is missing ("gem install debug" was said to a
+        // machine with no gem to run).
+        let _ruby = EnvVars::new().set("PATH", ruby_alone.as_os_str());
         let err =
             resolve("ruby", "app.rb", &[], &dir, &dir, &Default::default(), None).unwrap_err();
         assert!(err.contains("gem install debug"), "{err}");
+        let _none = EnvVars::new().set("PATH", dir.join("empty").as_os_str());
+        let err =
+            resolve("ruby", "app.rb", &[], &dir, &dir, &Default::default(), None).unwrap_err();
+        assert_eq!(err, "ruby not found — install Ruby");
         let err = resolve(
             "csharp",
             "App.dll",
@@ -4540,6 +4956,112 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("Erlang/OTP"), "{err}");
+    }
+
+    /// Of Apple's debuggers the one with the newest lldb is run: Xcode.app's
+    /// is the active developer directory's, and stays an old release while
+    /// macOS updates the Command Line Tools' along with itself.
+    #[test]
+    fn the_newest_of_apples_debuggers_is_the_one_run() {
+        let xcode = PathBuf::from("/Applications/Xcode.app/Contents/Developer/usr/bin/lldb-dap");
+        let tools = PathBuf::from(COMMAND_LINE_TOOLS_LLDB_DAP);
+        let versions = |of_xcode: Option<u32>, of_tools: Option<u32>| {
+            let xcode = xcode.clone();
+            move |debugger: &Path| match debugger == xcode {
+                true => of_xcode,
+                false => of_tools,
+            }
+        };
+        let both = || vec![xcode.clone(), tools.clone()];
+        // Xcode 16.2 beside the Command Line Tools of macOS 27.2.
+        assert_eq!(
+            newest_debugger(both(), versions(Some(1600), Some(2103))),
+            Some(tools.clone())
+        );
+        // The active one where it is the newer, or as new.
+        assert_eq!(
+            newest_debugger(both(), versions(Some(2103), Some(1703))),
+            Some(xcode.clone())
+        );
+        assert_eq!(
+            newest_debugger(both(), versions(Some(2103), Some(2103))),
+            Some(xcode.clone())
+        );
+        // One whose lldb says no version is older than one that does.
+        assert_eq!(
+            newest_debugger(both(), versions(None, Some(1703))),
+            Some(tools.clone())
+        );
+        assert_eq!(
+            newest_debugger(both(), versions(None, None)),
+            Some(xcode.clone())
+        );
+        // One alone is not asked its version.
+        let unasked = |_: &Path| -> Option<u32> { panic!("asked the only debugger its version") };
+        assert_eq!(
+            newest_debugger(vec![tools.clone()], unasked),
+            Some(tools.clone())
+        );
+        assert_eq!(newest_debugger(Vec::new(), |_: &Path| None), None);
+    }
+
+    /// A developer directory named by the environment is the only one
+    /// asked for a debugger: one with none in it leaves none, whatever the
+    /// Command Line Tools have.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_named_developer_directory_is_the_only_one_asked() {
+        let dir = TempDir::new("debug-developer-dir");
+        let _env = EnvVars::new().set("DEVELOPER_DIR", dir.path().as_os_str());
+        assert_eq!(apples_debuggers(), Vec::<PathBuf>::new());
+    }
+
+    /// On a Mac with Apple's debuggers, the one a native program is debugged
+    /// by is none older than the Command Line Tools'.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn live_the_debugger_run_is_no_older_than_the_command_line_tools() {
+        let found = apples_debuggers();
+        if found.is_empty() {
+            return;
+        }
+        let run = newest_debugger(found.clone(), apple_lldb_beside).expect("one of those found");
+        let its = apple_lldb_beside(&run).unwrap_or(0);
+        for debugger in &found {
+            assert!(
+                its >= apple_lldb_beside(debugger).unwrap_or(0),
+                "{} is run, {} is newer",
+                run.display(),
+                debugger.display()
+            );
+        }
+    }
+
+    /// Asking an lldb its version leaves nothing in the home, whatever the
+    /// environment says of Python's cache: Apple's lldb starts its Python
+    /// for it, which wrote its compiled modules under `~/Library/Caches`.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn live_asking_an_lldb_its_version_leaves_nothing_in_the_home() {
+        for debugger in apples_debuggers() {
+            let Some(lldb) = debugger.parent().map(|bin| bin.join("lldb")) else {
+                continue;
+            };
+            if !lldb.is_file() {
+                continue;
+            }
+            let home = TempDir::new("debug-lldb-home");
+            let mut command = lldb_version_command(&lldb);
+            command.env("HOME", home.path());
+            // What it answered is another test's; what it left is this one's.
+            let _ = store::run_bounded(command, std::time::Duration::from_secs(30));
+            let left: Vec<PathBuf> = std::fs::read_dir(home.path())
+                .expect("the home is read")
+                .flatten()
+                .map(|entry| entry.path())
+                .collect();
+            assert!(left.is_empty(), "{} left {left:?}", lldb.display());
+        }
     }
 
     /// LLVM's adapter is found by its plain name, a distribution's versioned

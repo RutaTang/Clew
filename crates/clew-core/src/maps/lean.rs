@@ -487,7 +487,7 @@ fn decl_node(map: &mut MapBuilder, d: &Decl) -> Option<usize> {
 fn theorems(files: &[File], decls: &[&Decl], index: &HashMap<&str, usize>) -> Option<ProjectMap> {
     let mut map = MapBuilder::new(
         "lean.theorems",
-        "Theorem dependencies",
+        "Theorem Dependencies",
         "each theorem and the project's theorems, definitions and structures its statement and proof use, resolved through namespaces and opens",
     );
     for (n, f) in files.iter().enumerate() {

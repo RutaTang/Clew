@@ -406,6 +406,72 @@ pub fn package_program(manifest: &Path) -> PackageProgram {
     })
 }
 
+/// Every program of the package of `manifest` that Cargo runs by name: its
+/// binaries, then its examples (its `[[example]]`s, then — unless
+/// `autoexamples = false` — each `examples/x.rs` and `examples/x/main.rs`),
+/// in the order Cargo lists them. What a reader picks from when asked which
+/// to run.
+pub fn package_runnables(manifest: &Path) -> Vec<CargoTarget> {
+    let Some(value) = read_manifest(manifest) else {
+        return Vec::new();
+    };
+    let Some(package) = value
+        .get("package")
+        .and_then(|p| p.get("name"))
+        .and_then(|n| n.as_str())
+    else {
+        return Vec::new();
+    };
+    let dir = manifest.parent().unwrap_or(Path::new("."));
+    let target = |kind: TargetKind| CargoTarget {
+        manifest: manifest.to_path_buf(),
+        package: package.to_string(),
+        kind,
+        module: Vec::new(),
+    };
+    let mut out: Vec<CargoTarget> = binaries(dir, &value, package)
+        .into_iter()
+        .map(|name| target(TargetKind::Bin(name)))
+        .collect();
+    let mut examples: Vec<String> = value
+        .get("example")
+        .and_then(|e| e.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.get("name")?.as_str().map(str::to_string))
+        .collect();
+    let auto = value
+        .get("package")
+        .and_then(|p| p.get("autoexamples"))
+        .and_then(|a| a.as_bool())
+        != Some(false);
+    if auto {
+        let mut found: Vec<String> = std::fs::read_dir(dir.join("examples"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                if path.extension().is_some_and(|e| e == "rs") && path.is_file() {
+                    path.file_stem()?.to_str().map(str::to_string)
+                } else if path.join("main.rs").is_file() {
+                    path.file_name()?.to_str().map(str::to_string)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        found.sort();
+        for name in found {
+            if !examples.contains(&name) {
+                examples.push(name);
+            }
+        }
+    }
+    out.extend(examples.into_iter().map(|n| target(TargetKind::Example(n))));
+    out
+}
+
 /// The names of a package's binaries, as Cargo finds them: its `[[bin]]`s,
 /// then — unless `autobins = false` — `src/main.rs` (named for the package)
 /// and each `src/bin/x.rs` and `src/bin/x/main.rs` not already one of them.
@@ -572,6 +638,27 @@ fn stem_of(name: &str) -> String {
     name.strip_suffix(".rs").unwrap_or(name).to_string()
 }
 
+/// Cargo's `--color`: its words and the compiler's in the colours a
+/// terminal shows them in (`Finished` green, an `error` red), which the
+/// run's output draws — none where the reader's environment says none.
+/// `never` was said here while that output showed escape codes as text.
+fn colour_when() -> &'static str {
+    match crate::spawn::colours_wanted() {
+        true => "always",
+        false => "never",
+    }
+}
+
+/// What tells a test binary to colour its verdicts (`ok` green, `FAILED`
+/// red) as it does in a terminal: it reads its arguments for it, and no
+/// variable. Nothing where the reader's environment says no colours.
+pub fn test_colour_args() -> Vec<String> {
+    match crate::spawn::colours_wanted() {
+        true => vec!["--color".into(), "always".into()],
+        false => Vec::new(),
+    }
+}
+
 /// Cargo's arguments to build `target` to run it (`build`), or its tests
 /// to run one (`test --no-run`), reporting what it built as JSON on its
 /// standard output and its messages, as the reader would read them, on its
@@ -586,7 +673,7 @@ pub fn build_args(target: &CargoTarget, test: bool, features: &Features) -> Vec<
         target.manifest.to_string_lossy().into_owned(),
         "--message-format=json-render-diagnostics".into(),
         "--color".into(),
-        "never".into(),
+        colour_when().into(),
     ]);
     args.extend(target.select());
     args.extend(features.args(target));
@@ -919,7 +1006,12 @@ pub fn doctest_args(target: &CargoTarget, features: &Features, harness: &[&str])
         "--manifest-path".into(),
         target.manifest.to_string_lossy().into_owned(),
         "--color".into(),
-        "never".into(),
+        // A list of the doctests is read, not shown.
+        match harness.contains(&"--list") {
+            true => "never",
+            false => colour_when(),
+        }
+        .into(),
     ];
     args.extend(features.args(target));
     args.push("--".into());
@@ -998,10 +1090,28 @@ pub fn run_doctest(
     features: &Features,
     file: &Path,
     line: usize,
+    said: impl FnMut(&str, bool),
+    cancel: &AtomicBool,
+) -> Result<DoctestEnd, String> {
+    let given = crate::tasks::Given::default();
+    run_doctest_given(cargo, target, features, (file, line), &given, said, cancel)
+}
+
+/// [`run_doctest`] of the example at `at` (its file, its 1-based line),
+/// given what the reader set for it: its arguments after the example's
+/// name, as after `cargo test --doc --` (`--quiet`), and its variables.
+/// It runs in its package's folder, whatever folder is given.
+pub fn run_doctest_given(
+    cargo: &Path,
+    target: &CargoTarget,
+    features: &Features,
+    at: (&Path, usize),
+    given: &crate::tasks::Given<'_>,
     mut said: impl FnMut(&str, bool),
     cancel: &AtomicBool,
 ) -> Result<DoctestEnd, String> {
     use crate::spawn::RunEnd;
+    let (file, line) = at;
     let rel = file
         .strip_prefix(target.package_dir())
         .map_err(|_| "the file is not in its package's folder".to_string())?
@@ -1013,6 +1123,9 @@ pub fn run_doctest(
             .args(doctest_args(target, features, harness))
             .current_dir(target.package_dir())
             .env("PATH", crate::linerpc::child_path());
+        for (name, value) in given.env {
+            command.env(name, value);
+        }
         command
     };
     let mut list = String::new();
@@ -1034,7 +1147,8 @@ pub fn run_doctest(
         return Ok(DoctestEnd::NotListed);
     };
     let filter = doctest_filter(&list, &name);
-    let filter: Vec<&str> = filter.iter().map(String::as_str).collect();
+    let mut filter: Vec<&str> = filter.iter().map(String::as_str).collect();
+    filter.extend(given.args.iter().map(String::as_str));
     let ran = crate::spawn::run_streaming(command(&filter), said, cancel)?;
     Ok(DoctestEnd::Ran(ran))
 }
@@ -1681,7 +1795,7 @@ mod tests {
                 "/p/Cargo.toml",
                 "--message-format=json-render-diagnostics",
                 "--color",
-                "never",
+                colour_when(),
                 "--test",
                 "api",
                 "--features",
@@ -1804,6 +1918,63 @@ mod tests {
         );
         write(root, "off/src/main.rs", "fn main() {}\n");
         assert_eq!(kind(package_program(&off)), Err(PackageProgram::None));
+    }
+
+    /// What a reader picks from when asked which to run: a package's
+    /// binaries, then its examples — those its manifest names, then those
+    /// Cargo finds (a folder's `main.rs` among them, a folder of helpers
+    /// not), by name. None are found where `autoexamples` is off, and a
+    /// manifest of no package — a workspace's root, one not there — has
+    /// nothing to run.
+    #[test]
+    fn a_packages_programs_are_its_binaries_then_its_examples() {
+        let dir = TempDir::new("cargorun-package-runnables");
+        let root = dir.path();
+        let shop = write(
+            root,
+            "shop/Cargo.toml",
+            "[package]\nname = \"shop\"\n\n[[example]]\nname = \"named\"\npath = \"demos/named.rs\"\n",
+        );
+        write(root, "shop/src/lib.rs", "");
+        write(root, "shop/src/main.rs", "fn main() {}\n");
+        write(root, "shop/src/bin/report.rs", "fn main() {}\n");
+        write(root, "shop/demos/named.rs", "fn main() {}\n");
+        write(root, "shop/examples/zeta.rs", "fn main() {}\n");
+        write(root, "shop/examples/alpha/main.rs", "fn main() {}\n");
+        write(root, "shop/examples/helpers/util.rs", "");
+        write(root, "shop/examples/notes.md", "");
+        let kinds = |manifest: &Path| -> Vec<TargetKind> {
+            package_runnables(manifest)
+                .into_iter()
+                .map(|t| t.kind)
+                .collect()
+        };
+        assert_eq!(
+            kinds(&shop),
+            [
+                TargetKind::Bin("shop".into()),
+                TargetKind::Bin("report".into()),
+                TargetKind::Example("named".into()),
+                TargetKind::Example("alpha".into()),
+                TargetKind::Example("zeta".into()),
+            ]
+        );
+        assert!(
+            package_runnables(&shop)
+                .iter()
+                .all(|t| t.package == "shop" && t.manifest == shop && t.module.is_empty())
+        );
+        let off = write(
+            root,
+            "off/Cargo.toml",
+            "[package]\nname = \"off\"\nautoexamples = false\n",
+        );
+        write(root, "off/src/main.rs", "fn main() {}\n");
+        write(root, "off/examples/demo.rs", "fn main() {}\n");
+        assert_eq!(kinds(&off), [TargetKind::Bin("off".into())]);
+        let workspace = write(root, "ws/Cargo.toml", "[workspace]\nmembers = [\"a\"]\n");
+        assert_eq!(kinds(&workspace), []);
+        assert_eq!(kinds(&root.join("none/Cargo.toml")), []);
     }
 
     /// The program Cargo built is read from its own report: the artifact of
@@ -2217,6 +2388,54 @@ mod tests {
             "{out}"
         );
         assert_eq!(run(5).0, Ok(DoctestEnd::NotListed));
+        // Given a variable and an argument: the example passes with the
+        // one alone, and the other has the harness name no test.
+        let said = write(
+            root,
+            "src/lib.rs",
+            "/// Says.\n/// ```\n/// assert_eq!(std::env::var(\"MODE\").unwrap_or_default(), \"ci\");\n/// ```\npub fn says() {}\n",
+        );
+        let run_given = |args: &[String], env: &[(String, String)]| {
+            let mut out = String::new();
+            let given = crate::tasks::Given {
+                args,
+                cwd: None,
+                env,
+            };
+            let end = run_doctest_given(
+                &cargo,
+                &target,
+                &Features::default(),
+                (&said, 2),
+                &given,
+                |l, _| {
+                    out.push_str(l);
+                    out.push('\n');
+                },
+                &AtomicBool::new(false),
+            );
+            (end, out)
+        };
+        let (end, out) = run_given(&[], &[]);
+        assert_eq!(
+            end,
+            Ok(DoctestEnd::Ran(crate::spawn::RunEnd::Exited(101))),
+            "{out}"
+        );
+        assert!(out.contains("says (line 2) ... FAILED"), "{out}");
+        let (end, out) = run_given(
+            &["--quiet".to_string()],
+            &[("MODE".to_string(), "ci".to_string())],
+        );
+        assert_eq!(
+            end,
+            Ok(DoctestEnd::Ran(crate::spawn::RunEnd::Exited(0))),
+            "{out}"
+        );
+        assert!(
+            out.contains("1 passed") && !out.contains("says (line 2) ... ok"),
+            "{out}"
+        );
     }
 
     /// With Cargo on this machine: a crate's tests are built, the test
@@ -2255,8 +2474,11 @@ mod tests {
         .unwrap_or_else(|e| panic!("{e:?}: {lines:?}"));
         let exe = &built.executable;
         assert!(exe.is_file(), "{exe:?}");
+        // Cargo's words, in the colours it was asked for.
         assert!(
-            lines.iter().any(|l| l.contains("Compiling probe")),
+            lines
+                .iter()
+                .any(|l| crate::notebook::strip_ansi(l).contains("Compiling probe")),
             "{lines:?}"
         );
         let get = |k: &str| {

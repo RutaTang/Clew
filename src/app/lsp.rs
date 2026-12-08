@@ -87,7 +87,7 @@ pub(crate) fn is_beside(key: &str) -> bool {
 impl App {
     /// Whether `language`'s server is left "not set up" when it would ask:
     /// the first open left the servers for later, and the reader has not
-    /// asked for this one since ("Ask again" asks about that one only).
+    /// asked for this one since ("Ask Again" asks about that one only).
     pub(crate) fn server_left_for_later(&self, language: &str) -> bool {
         self.proj.servers_not_now && !self.proj.servers_asked.contains(language)
     }
@@ -332,7 +332,7 @@ impl App {
             lsp::store::Located::NeedsInstall { install, .. }
                 if let Some(how) = lsp::store::missing_installer(install.tool, None) =>
             {
-                let said = tr!("not installed: {how}", how = crate::i18n::message(how));
+                let said = tr!("not installed — {how}", how = crate::i18n::message(how));
                 self.proj
                     .link
                     .lsp
@@ -446,7 +446,7 @@ impl App {
         self.proj.pending_lsp_consent.offer(consent);
     }
 
-    /// The download prompt's "Use that one": the program found on PATH is
+    /// The download prompt's "Use That One": the program found on PATH is
     /// chosen as the language's server — as Settings → Language servers
     /// chooses one — and started, nothing fetched.
     pub(crate) fn on_lsp_consent_use_path(&mut self, number: u64) -> Task<Message> {
@@ -478,8 +478,12 @@ impl App {
                 args: None,
             },
         );
-        // Out of the slot it waited in, so the choice starts it afresh.
-        self.proj.link.lsp.remove(language);
+        // Out of the slot it waited in, so the choice starts it afresh —
+        // and with what it had opened forgotten: where the server was
+        // running already (the reader's own program, found on the PATH and
+        // now chosen), the one started in its place was sent none of the
+        // files open, each still counted as opened.
+        self.reset_lsp(language);
         let chosen = self.choose(next);
         Task::batch([chosen, self.ensure_lsp(language)])
     }
@@ -987,7 +991,11 @@ impl App {
             true => &mut self.proj.link.lsp_opened_also,
             false => &mut self.proj.link.lsp_opened,
         };
-        opened.retain(|p| highlight::detect(p) != Some(base));
+        // By the server that reads them: a `.tsx` or `.js` file is
+        // TypeScript's, a `.scss` one CSS's. Matched by its own language,
+        // such a file stayed "opened", and the server started in the old
+        // one's place was never sent it.
+        opened.retain(|p| highlight::detect(p).map(lsp::registry::slot_language) != Some(base));
         self.next_lsp_gen(language);
         self.proj.link.seen_diag_version.remove(language);
         self.proj.link.seen_inlay_epoch.remove(language);
@@ -1057,7 +1065,11 @@ impl App {
     /// both the local rehash path and the remote refresh path — the whole
     /// reason it lives here rather than inline in one of them.
     pub(crate) fn resync_open_doc(&mut self, path: &Path, source: &str) {
-        let Some(lang) = highlight::detect(path) else {
+        // Under the key its server goes by (`slot_language`): a `.tsx` or
+        // `.js` file's is TypeScript's, a `.scss` file's CSS's. Looked up
+        // under its own, no server was found, and none heard of the change.
+        let Some(lang) = highlight::detect(path).map(clew_core::lsp::registry::slot_language)
+        else {
             return;
         };
         // The main server, and the one beside it: each holds its own copy.
@@ -1368,18 +1380,22 @@ impl App {
         let tag = path.clone();
         let hint_gen = self.inlay_gen;
         let stamp = self.stamp();
+        // A request that failed says nothing, and what is shown stays.
         Task::perform(
             async move { client.inlay_hints(&path, 0, lines).await },
             move |hints| {
-                Message::Lsp(LspMsg::InlayHintsLoaded {
-                    stamp: stamp.clone(),
-                    abs: tag.clone(),
-                    hint_gen,
-                    src_hash,
-                    hints,
+                hints.map(|hints| {
+                    Message::Lsp(LspMsg::InlayHintsLoaded {
+                        stamp: stamp.clone(),
+                        abs: tag.clone(),
+                        hint_gen,
+                        src_hash,
+                        hints,
+                    })
                 })
             },
         )
+        .and_then(Task::done)
     }
 
     /// Request inlay hints for `abs`, looking its language's server up in the
@@ -1391,7 +1407,13 @@ impl App {
             .iter()
             .flatten()
             .find(|v| v.abs == *abs)
-            .and_then(|v| v.lang_key)
+            // A notebook's script shows none (`open_docs_for_language`).
+            .filter(|v| v.notebook.is_none())
+            // Under the key its server goes by: a `.tsx` file's is
+            // TypeScript's. Looked up under its own, no server was found:
+            // its hints came once, as it was opened, and never again —
+            // not after a change, nor when switched off and on.
+            .and_then(|v| v.lsp_lang())
         else {
             return Task::none();
         };
@@ -1424,7 +1446,7 @@ impl App {
             .iter()
             .flatten()
             .find(|v| v.abs == abs)
-            .and_then(|v| v.lang_key)
+            .and_then(|v| v.lsp_lang())
             .and_then(|l| match self.proj.link.lsp.get(l) {
                 Some(LspSlot::Ready(c)) => Some(c.encoding),
                 _ => None,
@@ -1600,7 +1622,7 @@ impl App {
             Some(LspSlot::Unsupported(e)) => (crate::i18n::message(e), None),
             // A "no" is not for good: without a way to ask again, the
             // language had no server until the project was reopened.
-            Some(LspSlot::Declined(e)) => (crate::i18n::message(e), provision(tr!("Ask again"))),
+            Some(LspSlot::Declined(e)) => (crate::i18n::message(e), provision(tr!("Ask Again"))),
             // The question waiting may be leave to build, or the project's
             // command, rather than an install: nothing to download, and no
             // button that reads so.
@@ -1610,7 +1632,7 @@ impl App {
                 // link, a question that went with it — or not yet: asked
                 // again, the start resolves afresh.
                 waiting @ (Awaiting::Host | Awaiting::Nothing) => {
-                    (waiting.to_string(), provision(tr!("Ask again")))
+                    (waiting.to_string(), provision(tr!("Ask Again")))
                 }
                 other => (other.to_string(), None),
             },

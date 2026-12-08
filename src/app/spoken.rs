@@ -36,6 +36,19 @@ enum Kind {
     Filter,
     /// Write a walkthrough of a part of the project.
     Walk,
+    /// Go into a part of the project on the Architecture page, by its name.
+    Inside,
+    /// Scroll to a place said: an end of what is read, a line, a symbol.
+    ScrollTo,
+}
+
+impl Kind {
+    /// Whether doing it spends on a model — a walkthrough written, a search
+    /// by meaning embedded: what is typed into Ask and reads as it is left
+    /// to the conversation, where the spending is seen.
+    fn spends(self) -> bool {
+        matches!(self, Kind::Walk | Kind::Meaning)
+    }
 }
 
 /// What says yes to a command that waits for one, and what says no: the
@@ -236,6 +249,32 @@ const COURTESY: &[&str] = &[
     "ありがとうございました",
     "merci",
     "d’accord",
+    // Said with a thanks, or to end with: "Bye, Clew. Thank you so much.",
+    // "That's all, bye Clew" were questions for the model.
+    "so much",
+    "very much",
+    "a lot",
+    "that's all",
+    "that is all",
+    "that's it",
+    "that will be all",
+    "that'll be all",
+    "all done",
+    "i'm done",
+    "we're done",
+    "for now",
+    "see you",
+    "see you later",
+    "good night",
+    "great",
+    "perfect",
+    "then",
+    "merci beaucoup",
+    "c'est tout",
+    "就这样",
+    "没事了",
+    "以上です",
+    "됐어",
 ];
 /// The "Bye" of "Bye, Clew", as whisper writes it.
 const BYE: &[&str] = &[
@@ -513,12 +552,17 @@ pub(crate) fn stops_listening(said: &str) -> bool {
     if said.is_empty() {
         return false;
     }
+    // Its name after the goodbye, or before it: "Hey Clew, bye."
     let byes: Vec<Vec<char>> = BYE
         .iter()
-        .map(|bye| compact(&format!("{bye} clew")).chars().collect())
+        .flat_map(|bye| [format!("{bye} clew"), format!("clew {bye}")])
+        .map(|bye| compact(&bye).chars().collect())
         .collect();
+    // The "Hey" of a call, and the name again, are said around it too.
     let courtesies: Vec<Vec<char>> = COURTESY
         .iter()
+        .chain(HEY)
+        .chain(&["clew"])
         .map(|c| compact(c).chars().collect())
         .collect();
     // Made, from its start, of nothing but those phrases: up to each
@@ -567,10 +611,10 @@ pub(crate) fn leaves_clew_speaking(text: &str, call: bool) -> bool {
 }
 
 /// The microphone button's label while it listens.
-const STOP_LISTENING: &str = tr_noop!("Stop listening");
+const STOP_LISTENING: &str = tr_noop!("Stop Listening");
 
 /// Whether `said` is nothing but the microphone button's label while it
-/// listens — "Stop listening", in English or as the window shows it —
+/// listens — "Stop Listening", in English or as the window shows it —
 /// which is not how listening is stopped: "Bye, Clew" is.
 pub(crate) fn says_stop_listening(said: &str) -> bool {
     // Its name said after it too: "Stop listening, Clew."
@@ -717,14 +761,23 @@ const PHRASES: &[(Kind, &str)] = &[
     (Kind::Breakpoint, tr_noop!("breakpoint on line {n}")),
     (Kind::Line, tr_noop!("go to line {n}")),
     (Kind::Line, tr_noop!("line {n}")),
+    // Semantic search, by its name and by the one it had.
+    (Kind::Meaning, tr_noop!("semantic search for {text}")),
     (Kind::Meaning, tr_noop!("search by meaning for {text}")),
     (Kind::Meaning, tr_noop!("find code that {text}")),
+    // The Files view's search, by its name and by the one it had.
+    (Kind::Filter, tr_noop!("search the files for {text}")),
+    (Kind::Filter, tr_noop!("search files for {text}")),
     (Kind::Filter, tr_noop!("filter the files by {text}")),
     (Kind::Filter, tr_noop!("filter files by {text}")),
     (Kind::Walk, tr_noop!("walk me through {text}")),
     (Kind::Walk, tr_noop!("write a walkthrough of {text}")),
     (Kind::Search, tr_noop!("search the project for {text}")),
     (Kind::Search, tr_noop!("search for {text}")),
+    // To a place, by what is there: "scroll down to the parse function".
+    (Kind::ScrollTo, tr_noop!("scroll down to {name}")),
+    (Kind::ScrollTo, tr_noop!("scroll up to {name}")),
+    (Kind::ScrollTo, tr_noop!("scroll to {name}")),
     (Kind::ScrollDown, tr_noop!("scroll down {n}")),
     (Kind::ScrollUp, tr_noop!("scroll up {n}")),
     (Kind::Unwatch, tr_noop!("stop watching {text}")),
@@ -733,9 +786,16 @@ const PHRASES: &[(Kind, &str)] = &[
     (Kind::Watch, tr_noop!("add watch {text}")),
     (Kind::Watch, tr_noop!("watch {text}")),
     (Kind::Find, tr_noop!("find {text}")),
+    // Into a part of the project, on the Architecture page.
+    (Kind::Inside, tr_noop!("go inside {name}")),
+    (Kind::Inside, tr_noop!("go into {name}")),
+    (Kind::Inside, tr_noop!("look inside {name}")),
+    (Kind::Inside, tr_noop!("enter {name}")),
     (Kind::Open, tr_noop!("open {name}")),
     (Kind::GoTo, tr_noop!("go to {name}")),
     (Kind::GoTo, tr_noop!("jump to {name}")),
+    (Kind::GoTo, tr_noop!("take me to {name}")),
+    (Kind::GoTo, tr_noop!("show me {name}")),
     (Kind::GoTo, tr_noop!("show {name}")),
 ];
 
@@ -758,16 +818,44 @@ impl App {
     /// [`PHRASES`]: what it came to, said for the reader, and the task doing
     /// it. `None` leaves it to Ask.
     pub(crate) fn spoken(&mut self, said: &str) -> Option<(Done, Task<Message>)> {
-        PHRASES
-            .iter()
-            .find_map(|&(kind, template)| {
-                let translated = crate::i18n::lookup(template);
-                [translated, template]
-                    .into_iter()
-                    .find_map(|t| value_in(t, said))
-                    .and_then(|value| self.do_spoken(kind, &value))
-            })
-            .or_else(|| self.spoken_glued(said))
+        self.spoken_as(said, true)
+    }
+
+    /// [`Self::spoken`], of the phrases that spend nothing on a model only
+    /// (`!spending`): what is typed into Ask.
+    pub(crate) fn spoken_as(
+        &mut self,
+        said: &str,
+        spending: bool,
+    ) -> Option<(Done, Task<Message>)> {
+        // As it was said, then without what is only said around a request
+        // ("can you go to line 30", "now open cart.py, please").
+        let bare = without_fillers(said);
+        let mut ways = vec![said.to_string()];
+        if bare != said && !bare.is_empty() {
+            ways.push(bare);
+        }
+        // Typed, words to look for are a few: "search for where the config
+        // is loaded" is a question, which the agent searches for better.
+        let a_question = |kind: Kind, value: &str| {
+            !spending
+                && matches!(kind, Kind::Search | Kind::Find | Kind::Filter)
+                && value.split_whitespace().count() > 3
+        };
+        ways.iter().find_map(|said| {
+            PHRASES
+                .iter()
+                .filter(|(kind, _)| spending || !kind.spends())
+                .find_map(|&(kind, template)| {
+                    let translated = crate::i18n::lookup(template);
+                    [translated, template]
+                        .into_iter()
+                        .find_map(|t| value_in(t, said))
+                        .filter(|value| !a_question(kind, value))
+                        .and_then(|value| self.do_spoken(kind, &value, spending))
+                })
+                .or_else(|| self.spoken_glued(said))
+        })
     }
 
     /// "openpricing.py": a name the recognizer ran into the word before it
@@ -804,20 +892,17 @@ impl App {
                             };
                         Some(value.trim().to_string())
                     })
-                    .and_then(|value| self.do_spoken(kind, &value))
+                    .and_then(|value| self.do_spoken(kind, &value, true))
             })
     }
 
     /// Do `kind` with `value`; `None` when it cannot be done here (no file
-    /// open, no line number, nothing of the name).
-    fn do_spoken(&mut self, kind: Kind, value: &str) -> Option<(Done, Task<Message>)> {
+    /// open, no line number, nothing of the name). `aloud`: it was said,
+    /// and a part asked for by a name the project has none of is said to
+    /// be none — typed, that is the conversation's to answer.
+    fn do_spoken(&mut self, kind: Kind, value: &str, aloud: bool) -> Option<(Done, Task<Message>)> {
         match kind {
-            Kind::Line => {
-                let line = number(value)?;
-                self.active_viewer()?;
-                let task = self.update(Message::Editor(EditorMsg::GotoLineNumber(line)));
-                did(tr!("Line {n}", n = line), task)
-            }
+            Kind::Line => self.go_to_line_said(value),
             Kind::Breakpoint => {
                 let line = number(value)?;
                 let v = self.active_viewer()?;
@@ -861,18 +946,59 @@ impl App {
                     Task::batch([open, find]),
                 )
             }
-            Kind::Open => self.open_named(value),
-            Kind::GoTo => self.go_to_named(value).or_else(|| self.open_named(value)),
+            // With the Architecture page up, a part of it by its name:
+            // "open src" went looking for a file with "src" in its path.
+            Kind::Open => self
+                .arch_part_said(value, false)
+                .or_else(|| self.open_named(value)),
+            Kind::GoTo => self
+                .arch_part_said(value, false)
+                .or_else(|| self.go_to_named(value))
+                .or_else(|| self.open_named(value)),
+            Kind::Inside => self.arch_part_said(value, true).or_else(|| {
+                // A name, not a sentence: "go inside the parser and say
+                // what it does" is a question.
+                let named = aloud
+                    && self.proj.overview.architecture.is_some()
+                    && value.split_whitespace().count() <= 3;
+                named.then(|| {
+                    (
+                        Done::Cannot(tr!("No part is named “{name}”", name = value)),
+                        Task::none(),
+                    )
+                })
+            }),
+            Kind::ScrollTo => self.scroll_to_said(value),
             Kind::ScrollDown | Kind::ScrollUp => {
-                let lines = i32::try_from(number(value)?).ok()?;
-                self.active_viewer()?;
-                let (title, by) = if kind == Kind::ScrollDown {
-                    (tr_noop!("Scroll Down"), lines)
+                let title = if kind == Kind::ScrollDown {
+                    tr_noop!("Scroll Down")
                 } else {
-                    (tr_noop!("Scroll Up"), -lines)
+                    tr_noop!("Scroll Up")
                 };
-                let task = self.update(Message::Editor(EditorMsg::ScrollLines(by)));
-                did(crate::i18n::lookup(title), task)
+                let lines = number(value).and_then(|n| i32::try_from(n).ok());
+                let covered = ui::pane_cover(self).is_some();
+                match lines {
+                    // So many lines of the file — where the file is what
+                    // is read: a page over it scrolls by the screen.
+                    Some(lines) if !covered => {
+                        self.active_viewer()?;
+                        let by = if kind == Kind::ScrollDown {
+                            lines
+                        } else {
+                            -lines
+                        };
+                        let task = self.update(Message::Editor(EditorMsg::ScrollLines(by)));
+                        did(crate::i18n::lookup(title), task)
+                    }
+                    // "A bit", "more", "the page": a screen, as the
+                    // command of the name goes.
+                    None if !list_of(SOME_WAY).contains(&plain(value)) => None,
+                    _ => {
+                        self.palette_commands().iter().find(|c| c.title == title)?;
+                        let task = self.run_palette(title);
+                        did(crate::i18n::lookup(title), task)
+                    }
+                }
             }
             Kind::Watch => {
                 self.proj.project.as_ref()?;
@@ -892,7 +1018,7 @@ impl App {
                 )));
                 let run = self.update(Message::Semantic(SemanticMsg::Search));
                 did(
-                    tr!("Search by meaning for “{text}”", text = value),
+                    tr!("Semantic search for “{text}”", text = value),
                     Task::batch([shown, typed, run]),
                 )
             }
@@ -905,7 +1031,7 @@ impl App {
                     value.to_string(),
                 )));
                 did(
-                    tr!("Files filtered by “{text}”", text = value),
+                    tr!("Files searched for “{text}”", text = value),
                     Task::batch([shown, typed]),
                 )
             }
@@ -991,17 +1117,24 @@ impl App {
     /// Go to the symbol `name` says, spelled as said or run together
     /// ("apply discount" — `apply_discount`, `applyDiscount`).
     fn go_to_named(&mut self, name: &str) -> Option<(Done, Task<Message>)> {
-        let wanted = squeezed(name);
-        if wanted.is_empty() {
-            return None;
-        }
-        let symbols = self.fresh_symbol_index();
-        let entry = symbols
+        // As said, then without what only says what kind of thing it is
+        // ("the total function", "function total" — `total`).
+        let wanted: Vec<String> = name_forms(name)
             .iter()
-            .filter(|s| squeezed(&s.name) == wanted)
-            // A definition over a test of the same name, then the shortest path.
-            .min_by_key(|s| (s.is_test, s.rel.len()))?
-            .clone();
+            .map(|form| squeezed(form))
+            .filter(|w| !w.is_empty())
+            .collect();
+        let symbols = self.fresh_symbol_index();
+        let here = self.active_viewer().map(|v| v.abs.clone());
+        let entry = wanted.iter().find_map(|wanted| {
+            symbols
+                .iter()
+                .filter(|s| squeezed(&s.name) == *wanted)
+                // The one in the file being read, then a definition over a
+                // test of the same name, then the shortest path.
+                .min_by_key(|s| (Some(&s.abs) != here.as_ref(), s.is_test, s.rel.len()))
+                .cloned()
+        })?;
         let task = self.update(Message::Nav(NavMsg::FinderPick {
             abs: entry.abs.clone(),
             line: Some(entry.line),
@@ -1009,6 +1142,465 @@ impl App {
         }));
         did(entry.name, task)
     }
+
+    /// Go to the line `value` says of the file being read — the page over
+    /// it put away: the line was gone to under the Overview, unseen.
+    fn go_to_line_said(&mut self, value: &str) -> Option<(Done, Task<Message>)> {
+        let line = number(value)?;
+        self.active_viewer()?;
+        self.put_away_page();
+        let task = self.update(Message::Editor(EditorMsg::GotoLineNumber(line)));
+        did(tr!("Line {n}", n = line), task)
+    }
+
+    /// Scroll to the place `value` says: the top or the bottom of what is
+    /// read — the page over the code, or the file — a line of the file, a
+    /// symbol by its name ("scroll down to the parse function").
+    fn scroll_to_said(&mut self, value: &str) -> Option<(Done, Task<Message>)> {
+        let place = plain(value);
+        let said_of = |list: &'static str| list_of(list).contains(&place);
+        let end = if said_of(THE_TOP) {
+            Some([tr_noop!("Scroll to Top"), tr_noop!("Go to Top of File")])
+        } else if said_of(THE_BOTTOM) {
+            Some([tr_noop!("Scroll to Bottom"), tr_noop!("Go to End of File")])
+        } else {
+            None
+        };
+        if let Some(titles) = end {
+            let commands = self.palette_commands();
+            let title = titles
+                .into_iter()
+                .find(|t| commands.iter().any(|c| c.title == *t))?;
+            let task = self.run_palette(title);
+            return did(crate::i18n::lookup(title), task);
+        }
+        // "line 30", as "go to line 30" says it, or its figure alone.
+        let line = [crate::i18n::lookup(LINE_N), LINE_N]
+            .into_iter()
+            .find_map(|t| value_in(t, value))
+            .or_else(|| {
+                let figure = value.trim().trim_start_matches('#');
+                figure.parse::<usize>().is_ok().then(|| figure.to_string())
+            });
+        if let Some(line) = line {
+            return self.go_to_line_said(&line);
+        }
+        self.go_to_named(value)
+    }
+
+    /// Go into the part of the project `name` says on the Architecture
+    /// page: its own level where it has one, else its code. Said to go
+    /// inside (`open_page`), the page is opened for it where it is not
+    /// showing, and the part looked for from the whole project when the
+    /// level shown has none of the name; else only a part of the level
+    /// shown is meant, by its very name ("open src" with the page up — a
+    /// file's name anywhere else).
+    fn arch_part_said(&mut self, name: &str, open_page: bool) -> Option<(Done, Task<Message>)> {
+        self.proj.project.as_ref()?;
+        let showing = matches!(ui::pane_cover(self), Some(ui::PaneCover::Architecture));
+        if !showing && !open_page {
+            return None;
+        }
+        if !showing {
+            // The level the page was at, read as the page reads it.
+            if self.proj.overview.architecture.is_none() || self.proj.overview.arch_facts.is_none()
+            {
+                self.set_architecture();
+            }
+            self.resolve_arch_level();
+        }
+        let (at, zoom) = (self.proj.arch.path.clone(), self.proj.arch.zoom);
+        let mut found = self.arch_part_named(name, !open_page);
+        if found.is_none() && open_page {
+            found = self.arch_part_below(name);
+            if found.is_none() {
+                self.go_to_arch_level(at);
+                self.proj.arch.zoom = zoom;
+            }
+        }
+        let n = found?;
+        let node = self.proj.arch.level.as_ref()?.nodes.get(n)?.clone();
+        let mut tasks = Vec::new();
+        if !showing {
+            tasks.push(self.update(Message::Arch(ArchMsg::Show)));
+        }
+        if node.enter.is_some() {
+            tasks.push(self.update(Message::Arch(ArchMsg::Enter(n))));
+        } else if node.open.is_some() {
+            tasks.push(self.update(Message::Arch(ArchMsg::Open(n))));
+        } else {
+            return Some((
+                Done::Cannot(tr!(
+                    "{name} has no parts of its own to show",
+                    name = node.name
+                )),
+                Task::batch(tasks),
+            ));
+        }
+        did(node.name, Task::batch(tasks))
+    }
+
+    /// The part `name` says, looked for from the whole project down — the
+    /// levels nearest it first, three deep — the page left at the level
+    /// that has it: "go inside web" with `web` inside `src`. Below the
+    /// whole project, only a part of that very name.
+    fn arch_part_below(&mut self, name: &str) -> Option<usize> {
+        let mut levels: std::collections::VecDeque<Vec<crate::archlevel::Step>> =
+            std::collections::VecDeque::from([Vec::new()]);
+        let mut looked = 0;
+        while let Some(path) = levels.pop_front() {
+            looked += 1;
+            if looked > 120 {
+                break;
+            }
+            let depth = path.len();
+            self.go_to_arch_level(path);
+            // A level that is not there any more stops short of its path.
+            if self.proj.arch.path.len() != depth {
+                continue;
+            }
+            if let Some(n) = self.arch_part_named(name, depth > 0) {
+                return Some(n);
+            }
+            if depth < 3
+                && let Some(level) = &self.proj.arch.level
+            {
+                levels.extend(level.nodes.iter().filter_map(|node| node.enter.clone()));
+            }
+        }
+        None
+    }
+
+    /// The box of the level shown `name` says: by its name, or its
+    /// folder's, as written or run together, what only says it is a part
+    /// left out ("the src folder"); else, unless only that will do
+    /// (`exact`), the one box whose name has every word said ("core" —
+    /// `clew-core`).
+    fn arch_part_named(&self, name: &str, exact: bool) -> Option<usize> {
+        let level = self.proj.arch.level.as_ref()?;
+        let forms = name_forms(name);
+        let names = |node: &crate::archlevel::Node| {
+            let folder = node.rel.rsplit('/').next().unwrap_or("");
+            [squeezed(&node.name), squeezed(folder)]
+        };
+        for form in &forms {
+            let wanted = squeezed(form);
+            if wanted.is_empty() {
+                continue;
+            }
+            if let Some(n) = level
+                .nodes
+                .iter()
+                .position(|node| names(node).contains(&wanted))
+            {
+                return Some(n);
+            }
+        }
+        if exact {
+            return None;
+        }
+        forms.iter().find_map(|form| {
+            let said = tokens(form);
+            if said.is_empty() {
+                return None;
+            }
+            let mut fits = level.nodes.iter().enumerate().filter(|(_, node)| {
+                let own: Vec<String> = tokens(&node.name)
+                    .into_iter()
+                    .chain(tokens(&node.rel))
+                    .collect();
+                said.iter().all(|w| own.contains(w))
+            });
+            match (fits.next(), fits.next()) {
+                (Some((n, _)), None) => Some(n),
+                _ => None,
+            }
+        })
+    }
+}
+
+/// "line {n}", as a place to scroll to is said.
+const LINE_N: &str = tr_noop!("line {n}");
+
+/// The top of what is read, as it is said to scroll there: the English
+/// words, and the reader's.
+const THE_TOP: &str = tr_noop!(
+    "top, the top, the very top, start, the start, beginning, the beginning, top of the file, the top of the file, top of file, top of the page, the top of the page, top of page"
+);
+/// Its bottom.
+const THE_BOTTOM: &str = tr_noop!(
+    "bottom, the bottom, the very bottom, end, the end, bottom of the file, the bottom of the file, end of the file, the end of the file, end of file, bottom of the page, the bottom of the page, end of the page, the end of the page"
+);
+
+/// How far to scroll, said with no figure ("scroll down a bit", "scroll
+/// up the page"): a screen. The English words, and the reader's.
+const SOME_WAY: &str = tr_noop!(
+    "a bit, a little, a little bit, a bit more, a little more, more, some more, further, again, a page, one page, a screen, one screen, the page, this page, the file, this file"
+);
+
+/// What is said before a request and asks for nothing itself ("can you go
+/// to line 30"): the English words, and the reader's.
+const BEFORE_A_REQUEST: &str = tr_noop!(
+    "please, can you, could you, would you, will you, now, then, and, and then, ok, okay, hey, just, i want to, i want you to, i'd like to, i would like to, i'd like you to, let's, lets"
+);
+/// … and after one.
+const AFTER_A_REQUEST: &str = tr_noop!("please, now, for me, thanks, thank you");
+
+/// What says what kind of thing a name is, before it or after, and is no
+/// part of the name ("the total function", "function total", "the src
+/// folder"): the English words, and the reader's.
+const KIND_WORDS: &str = tr_noop!(
+    "the, a, an, function, method, class, struct, type, enum, trait, interface, symbol, variable, constant, the definition of, definition of, definition, called, named, folder, directory, module, package, crate, part, component, box, layer"
+);
+
+/// What joins one thing asked to the next ("open cart.py and go to line
+/// 30"): the English words, and the reader's.
+const THEN: &str = tr_noop!("and then, then, and, after that, and after that");
+
+/// What a thing asked of the window opens with, whatever follows it: how
+/// what is joined to a command is told to be another, before the first is
+/// done ("… and go inside src" — not "… and b are added"). The English
+/// words, and the reader's.
+const OPENS_A_COMMAND: &str = tr_noop!(
+    "go, open, show, hide, close, scroll, enter, jump, switch, toggle, zoom, back, forward, search, find, select, press, click, expand, collapse, fold, unfold, look inside, split"
+);
+
+/// What is said to no one for an answer, with no conversation it could be
+/// a reply in: never a question to send the model. The English words, and
+/// the reader's.
+const NOTHING_ASKED: &str = tr_noop!(
+    "yes, yeah, yep, no, nope, ok, okay, never mind, nevermind, cancel, forget it, nothing, thanks, thank you, bye, goodbye, hello, hi"
+);
+
+/// The phrases of `list` — a list, split at its commas — in English and in
+/// the reader's language, each [`plain`], the longest first.
+fn list_of(list: &'static str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in [list, crate::i18n::lookup(list)] {
+        for phrase in l.split([',', '，', '、']) {
+            let phrase = plain(phrase);
+            if !phrase.is_empty() && !out.contains(&phrase) {
+                out.push(phrase);
+            }
+        }
+    }
+    out.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    out
+}
+
+/// Whether a word ends where `before` meets `after`: at a space, at
+/// either's end, or where one side is written without spaces.
+fn word_ends(before: &str, after: &str) -> bool {
+    match (before.chars().next_back(), after.chars().next()) {
+        (Some(a), Some(b)) => a == ' ' || b == ' ' || cjk(a) || cjk(b),
+        _ => true,
+    }
+}
+
+/// Where `kept[from..to]` begins once the phrase of `phrases` it opens
+/// with, as words of its own, is dropped — never all of it.
+fn lead_dropped(kept: &str, from: usize, to: usize, phrases: &[String]) -> Option<usize> {
+    let rest = &kept[from..to];
+    let lower = rest.to_lowercase();
+    // Cut by the lowercase's lengths: only where they are the text's.
+    if lower.len() != rest.len() {
+        return None;
+    }
+    let p = phrases.iter().find(|p| {
+        lower.len() > p.len()
+            && lower.starts_with(p.as_str())
+            && word_ends(&lower[..p.len()], &lower[p.len()..])
+    })?;
+    let at = from + p.len();
+    if !kept.is_char_boundary(at) {
+        return None;
+    }
+    let at = at + (kept[at..to].len() - kept[at..to].trim_start().len());
+    (at < to).then_some(at)
+}
+
+/// Where `kept[from..to]` ends once the phrase of `phrases` it ends with,
+/// as words of its own, is dropped — never all of it.
+fn trail_dropped(kept: &str, from: usize, to: usize, phrases: &[String]) -> Option<usize> {
+    let rest = &kept[from..to];
+    let lower = rest.to_lowercase();
+    if lower.len() != rest.len() {
+        return None;
+    }
+    let p = phrases.iter().find(|p| {
+        lower.len() > p.len()
+            && lower.ends_with(p.as_str())
+            && word_ends(
+                &lower[..lower.len() - p.len()],
+                &lower[lower.len() - p.len()..],
+            )
+    })?;
+    let at = to - p.len();
+    if !kept.is_char_boundary(at) {
+        return None;
+    }
+    let at = from + kept[from..at].trim_end().len();
+    (at > from).then_some(at)
+}
+
+/// `said` without what is only said around a request — before it ("can
+/// you", "now") and after ("please", "for me") — its case kept.
+fn without_fillers(said: &str) -> String {
+    let kept = said_form(said, false);
+    let (before, after) = (list_of(BEFORE_A_REQUEST), list_of(AFTER_A_REQUEST));
+    let (mut from, mut to) = (0, kept.len());
+    loop {
+        if let Some(at) = lead_dropped(&kept, from, to, &before) {
+            from = at;
+        } else if let Some(at) = trail_dropped(&kept, from, to, &after) {
+            to = at;
+        } else {
+            return kept[from..to].to_string();
+        }
+    }
+}
+
+/// `name` as it may have been meant: as said, then with what only says
+/// what kind of thing it is dropped from its ends ([`KIND_WORDS`]), a word
+/// at a time and the least dropped first — "the type checker function" is
+/// `type_checker` before it is `checker`.
+fn name_forms(name: &str) -> Vec<String> {
+    let kept = said_form(name, false);
+    let kinds = list_of(KIND_WORDS);
+    let mut seen: Vec<(usize, usize)> = vec![(0, kept.len())];
+    let mut next = 0;
+    while next < seen.len() && seen.len() < 24 {
+        let (from, to) = seen[next];
+        next += 1;
+        let dropped = [
+            lead_dropped(&kept, from, to, &kinds).map(|at| (at, to)),
+            trail_dropped(&kept, from, to, &kinds).map(|at| (from, at)),
+        ];
+        for span in dropped.into_iter().flatten() {
+            if !seen.contains(&span) {
+                seen.push(span);
+            }
+        }
+    }
+    seen.into_iter()
+        .map(|(from, to)| kept[from..to].to_string())
+        .collect()
+}
+
+/// The things `said` asks for one after another, where it joins more than
+/// one ("go to architecture and go inside src", "open cart.py, then go to
+/// line 30"): split where a sentence or a clause ends and at the words
+/// that join them ([`THEN`]). Empty when it joins none.
+pub(crate) fn parts_said(said: &str) -> Vec<String> {
+    // Where a clause ends: a comma, a semicolon, a sentence's end before a
+    // space — not the dot in a name ("cart.py").
+    let chars: Vec<char> = said.chars().collect();
+    let mut clauses: Vec<String> = vec![String::new()];
+    for (i, &c) in chars.iter().enumerate() {
+        let ends = matches!(c, ',' | ';' | '，' | '；' | '、' | '。' | '！' | '？')
+            || (matches!(c, '.' | '!' | '?') && chars.get(i + 1).is_none_or(|n| n.is_whitespace()));
+        if ends {
+            clauses.push(String::new());
+        } else if let Some(clause) = clauses.last_mut() {
+            clause.push(c);
+        }
+    }
+    let joins = list_of(THEN);
+    let mut parts: Vec<String> = Vec::new();
+    for clause in clauses {
+        let mut rest = clause.trim();
+        loop {
+            let lower = rest.to_lowercase();
+            if lower.len() != rest.len() {
+                break;
+            }
+            // The first place a joining word stands as a word of its own,
+            // the longest of those there.
+            let cut = joins
+                .iter()
+                .flat_map(|j| {
+                    lower
+                        .match_indices(j.as_str())
+                        .map(move |(at, _)| (at, j.len()))
+                })
+                .filter(|&(at, len)| {
+                    word_ends(&lower[..at], &lower[at..])
+                        && word_ends(&lower[..at + len], &lower[at + len..])
+                })
+                .min_by_key(|&(at, len)| (at, std::cmp::Reverse(len)));
+            let Some((at, len)) = cut else {
+                break;
+            };
+            if !rest.is_char_boundary(at) || !rest.is_char_boundary(at + len) {
+                break;
+            }
+            let before = rest[..at].trim();
+            if !before.is_empty() {
+                parts.push(before.to_string());
+            }
+            rest = rest[at + len..].trim();
+        }
+        if !rest.is_empty() {
+            parts.push(rest.to_string());
+        }
+    }
+    if parts.len() < 2 {
+        parts.clear();
+    }
+    parts
+}
+
+/// Whether `said` reads as one of the [`PHRASES`], whatever its value
+/// comes to: said with a value in the place of a phrase's.
+pub(crate) fn reads_as_phrase(said: &str) -> bool {
+    let bare = without_fillers(said);
+    [said, bare.as_str()].into_iter().any(|said| {
+        PHRASES.iter().any(|&(_, template)| {
+            [crate::i18n::lookup(template), template]
+                .into_iter()
+                .any(|t| value_in(t, said).is_some())
+        })
+    })
+}
+
+/// Whether `said` opens as a thing asked of the window does
+/// ([`OPENS_A_COMMAND`]), what is only said around a request aside.
+pub(crate) fn opens_as_command(said: &str) -> bool {
+    let bare = without_fillers(said).to_lowercase();
+    list_of(OPENS_A_COMMAND).iter().any(|open| {
+        bare.strip_prefix(open.as_str())
+            .is_some_and(|rest| word_ends(open, rest))
+    })
+}
+
+/// Whether `said` is nothing but words said to no one for an answer
+/// ([`NOTHING_ASKED`]): "never mind", "okay, thanks".
+pub(crate) fn nothing_asked(said: &str) -> bool {
+    let said: Vec<String> = plain(said)
+        .split(' ')
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+    if said.is_empty() {
+        return false;
+    }
+    let phrases: Vec<Vec<String>> = list_of(NOTHING_ASKED)
+        .into_iter()
+        .map(|p| p.split(' ').map(str::to_string).collect())
+        .collect();
+    // Whether the first `i` words are made of the list's phrases.
+    let mut made = vec![false; said.len() + 1];
+    made[0] = true;
+    for i in 0..said.len() {
+        if made[i] {
+            for p in &phrases {
+                if said[i..].starts_with(p) {
+                    made[i + p.len()] = true;
+                }
+            }
+        }
+    }
+    made[said.len()]
 }
 
 /// The value `said` gives `template`'s placeholder (`{n}`, `{text}`,
@@ -1140,13 +1732,17 @@ fn said_form(text: &str, mend: bool) -> String {
 pub(crate) fn number(text: &str) -> Option<usize> {
     let text = text.trim().trim_start_matches('#').to_lowercase();
     let text = text.as_str();
-    // "10 lines": the count said with what it counts.
-    let text = ["lines", "line"]
+    // "10 lines", 第三十行, 30行目, 30줄: the count said with what it counts.
+    let text = text.trim_start_matches('第').trim_start();
+    let text = ["lines", "line", "lignes", "ligne", "行目", "行", "줄"]
         .iter()
         .find_map(|unit| text.strip_suffix(unit))
         .map_or(text, str::trim_end);
     if let Ok(n) = text.parse::<usize>() {
         return (n > 0).then_some(n);
+    }
+    if let Some(n) = han_number(text) {
+        return Some(n);
     }
     const ONES: [&str; 20] = [
         "zero",
@@ -1197,6 +1793,35 @@ pub(crate) fn number(text: &str) -> Option<usize> {
         any = true;
     }
     let n = total + current;
+    (any && n > 0).then_some(n)
+}
+
+/// A number written in Chinese or Japanese numerals, up to the thousands:
+/// 三十 (30), 十二 (12), 一百零五 (105), 两千 (2000).
+fn han_number(text: &str) -> Option<usize> {
+    const DIGITS: [char; 10] = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+    let mut total = 0;
+    let mut digit: Option<usize> = None;
+    let mut any = false;
+    for c in text.chars() {
+        if let Some(d) = DIGITS.iter().position(|d| *d == c) {
+            digit = Some(d);
+        } else if matches!(c, '两' | '兩') {
+            digit = Some(2);
+        } else if c == '〇' {
+            digit = Some(0);
+        } else {
+            let unit = match c {
+                '十' => 10,
+                '百' => 100,
+                '千' => 1000,
+                _ => return None,
+            };
+            total += digit.take().unwrap_or(1) * unit;
+        }
+        any = true;
+    }
+    let n = total + digit.unwrap_or(0);
     (any && n > 0).then_some(n)
 }
 
@@ -1257,7 +1882,7 @@ mod tests {
     use super::*;
 
     /// "Bye, Clew" stops it, once or twice, and Clew heard as "Clue"; a
-    /// "bye" without its name, "Stop listening", or the words in something
+    /// "bye" without its name, "Stop Listening", or the words in something
     /// else said, do not.
     #[test]
     fn stopping_listening_is_said() {
@@ -1277,6 +1902,13 @@ mod tests {
             "バイバイ、クルー。ありがとうございました。",
             "Bye, Clew. Merci.",
             "D’accord, bye Clew !",
+            "Bye, Clew. Thank you so much.",
+            "That's all, bye Clew.",
+            "Okay then, bye-bye Clew. Thanks a lot!",
+            "Hey Clew, bye.",
+            "Clew, goodbye.",
+            "Hey, Clew. Bye, Clew.",
+            "Great, that's it for now. Bye, Clew!",
         ] {
             assert!(stops_listening(said), "{said}");
         }
@@ -1294,7 +1926,11 @@ mod tests {
             "Okay",
             "Thank you.",
             "Okay, bye.",
-            "Bye, Clew. Thank you so much.",
+            "Thanks a lot, Clew.",
+            "Hey Clew, say bye to Sam.",
+            "Clew, bye Sam.",
+            "Bye, Clew is what you say to stop it.",
+            "Hey, Clew. That's all for now.",
         ] {
             assert!(!stops_listening(said), "{said}");
         }
@@ -1324,7 +1960,7 @@ mod tests {
         assert!(!says_stop_listening(""));
         with_lang(Lang::Zh, || {
             assert!(says_stop_listening("停止聆听。"));
-            assert!(says_stop_listening("Stop listening"));
+            assert!(says_stop_listening("Stop Listening"));
         });
     }
 
@@ -1824,7 +2460,7 @@ mod tests {
             "No.",
             "No, do not.",
             "No, thank you.",
-            "Not now",
+            "Not Now",
             "Cancel that",
             "Don't",
         ] {

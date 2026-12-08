@@ -568,7 +568,9 @@ impl Routes<'_> {
     /// A route called by a name, not a path: a tRPC procedure.
     fn add_named(&mut self, framework: &str, method: &str, name: &str, rel: &str, at: usize) {
         let label = format!("{method} {name}");
-        let route = self.map.node("route", &label, &label);
+        let route = self
+            .map
+            .node("route", &super::route_key(&label, rel), &label);
         self.map.place(route, rel, at);
         self.map.detail(route, framework);
     }

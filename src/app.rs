@@ -52,6 +52,7 @@ pub(crate) mod state;
 
 pub(crate) mod corners;
 
+pub(crate) mod archpage;
 mod ask;
 pub(crate) mod ask_sessions;
 pub(crate) mod breakpoints_store;
@@ -63,22 +64,24 @@ mod docs;
 mod editor;
 pub(crate) mod embedding;
 mod explain;
-pub(crate) mod export;
 pub(crate) mod fakerun;
 pub(crate) mod flow;
 pub(crate) mod glossary;
 mod graph;
 pub(crate) mod history;
 pub(crate) mod proof;
+pub(crate) mod runchoice;
 pub(crate) mod runplan;
 pub(crate) mod runs;
 pub(crate) mod schemainfo;
 pub(crate) mod setup;
 pub(crate) mod suggest;
+pub(crate) mod terminal;
 pub(crate) mod weakspots;
 pub(crate) use content::{OutlineEntry, outline_entries};
 #[cfg(test)]
 pub(crate) use graph::project_map_layout;
+pub(crate) use reading::{NoteAt, ProjectOutline, ProjectProgress, Ticked};
 mod hover;
 pub(crate) mod insight;
 pub(crate) mod integrations;
@@ -87,7 +90,6 @@ pub(crate) mod languages;
 mod lsp;
 pub(crate) use lsp::RustSrc;
 pub(crate) mod navigation;
-pub(crate) use navigation::count_matches;
 mod overview;
 pub(crate) mod palette;
 pub(crate) mod plugin_host;
@@ -114,6 +116,7 @@ mod updater;
 pub(crate) mod voice;
 mod walkthrough;
 mod watch;
+pub(crate) mod webpics;
 pub(crate) mod windowtools;
 
 // The edits a closing window would lose, which the shell asks the user about
@@ -121,7 +124,7 @@ pub(crate) mod windowtools;
 pub(crate) use remote_state::{UnsavedEdits, close_question, quit_question};
 
 // A summary as the views outside the explanation overlay show it (`crate::ui`).
-pub(crate) use explain::{explanation_text, shown_summary};
+pub(crate) use explain::shown_summary;
 pub(crate) use walkthrough::DIFF_SCOPE_PENDING;
 
 // The mark it carries when it was kept unchecked, for the views' tests.

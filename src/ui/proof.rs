@@ -9,7 +9,7 @@ use iced::widget::{column, row};
 
 use clew_core::leanproof::{self, Change};
 
-use super::fakerun::{control, heading};
+use super::fakerun::{control, heading, rule};
 use crate::ProofMsg;
 use crate::app::proof::ProofWalk;
 
@@ -21,58 +21,70 @@ pub(crate) fn proof_panel(app: &App) -> Element<'_, Message> {
     };
     let ready = walk.goals.is_some();
     let total = walk.steps.len();
+    // Where in it; while the Lean server is asked, the mark of work under
+    // way in that place.
     let status = if walk.failed.is_some() {
-        tr!("no answer").to_string()
+        Some(tr!("no answer").to_string())
     } else if !ready {
-        tr!("asking the Lean server…").to_string()
+        None
     } else {
-        tr!("step {n} of {total}", n = walk.at + 1, total = total).to_string()
+        Some(tr!("step {n} of {total}", n = walk.at + 1, total = total).to_string())
     };
+    let status: Element<'_, Message> = match status {
+        Some(status) => text(status)
+            .size(ts::SMALL)
+            .color(theme::dim())
+            .wrapping(Wrapping::None)
+            .into(),
+        None => super::late::working("proof"),
+    };
+    // The panel's head above already says "Proof": here, which proof and
+    // where in it.
     let lead = row![
-        text(tr!("Proof"))
-            .size(ts::BASE)
-            .color(theme::fg())
-            .wrapping(Wrapping::None),
         text(walk.name.clone())
             .size(ts::SMALL)
             .font(crate::fonts::CODE)
             .color(theme::accent())
             .wrapping(Wrapping::None),
-        text(status)
-            .size(ts::SMALL)
-            .color(theme::dim())
-            .wrapping(Wrapping::None),
+        status,
     ]
     .spacing(8)
     .align_y(iced::Center);
     let last = total.saturating_sub(1);
-    let controls = row![
-        control(
-            tr!("↺ Start"),
-            Message::Proof(ProofMsg::Goto(0)),
-            ready && walk.at > 0
+    // The steps as the debuggers step, each its glyph alone, named where
+    // the pointer rests, and in the fake debugger's order: on, then back.
+    // Words led by arrows ("◀ Back") were a second way of drawing them.
+    // With no goals to walk — the server still asked, or giving none —
+    // every step is off; at an end of the proof, the steps past it.
+    let answered = walk.failed.is_none() && ready;
+    let back = answered && walk.at > 0;
+    let on = answered && walk.at < last;
+    let step = |glyph, name, msg, able| {
+        super::panels::step_control(glyph, name, None, Message::Proof(msg), able)
+    };
+    let steps = row![
+        step(Glyph::Continue, tr!("Last Step"), ProofMsg::Goto(last), on),
+        step(Glyph::StepOver, tr!("Next Step"), ProofMsg::Step(true), on),
+        step(
+            Glyph::StepBack,
+            tr!("Previous Step"),
+            ProofMsg::Step(false),
+            back
         ),
-        control(
-            tr!("◀ Back"),
-            Message::Proof(ProofMsg::Step(false)),
-            ready && walk.at > 0
-        ),
-        control(
-            tr!("▶ Next"),
-            Message::Proof(ProofMsg::Step(true)),
-            ready && walk.at < last
-        ),
-        control(
-            tr!("⇥ End"),
-            Message::Proof(ProofMsg::Goto(last)),
-            ready && walk.at < last
-        ),
-        control(tr!("Close"), Message::Proof(ProofMsg::Close), true),
+        step(Glyph::Restart, tr!("Start Over"), ProofMsg::Goto(0), back),
     ]
-    .spacing(4);
-    let header = row![container(lead).width(Fill).clip(true), controls]
-        .spacing(8)
-        .align_y(iced::Center);
+    .spacing(super::panels::CONTROL_GAP)
+    .align_y(iced::Center);
+    // Close in words, before the hairline and the steps: no run's tab
+    // here, with a × of its own, to close it by.
+    let header = row![
+        container(lead).width(Fill).clip(true),
+        control(tr!("Close"), Message::Proof(ProofMsg::Close), true),
+        rule(),
+        steps,
+    ]
+    .spacing(8)
+    .align_y(iced::Center);
     let body: Element<'_, Message> = if let Some(why) = walk.failed.as_ref() {
         super::panels::debug_col(vec![
             text(tr!(
@@ -84,7 +96,7 @@ pub(crate) fn proof_panel(app: &App) -> Element<'_, Message> {
             .into(),
         ])
     } else if !ready {
-        // The header says it is asking the Lean server.
+        // The header's mark says the Lean server is being asked.
         super::panels::debug_col(Vec::new())
     } else {
         proof_columns(walk)

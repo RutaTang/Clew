@@ -108,10 +108,15 @@ pub(crate) fn window_tools() -> Vec<ExternalTool> {
             name: RUN_COMMAND.into(),
             description: "[The user's Clew window] Run one of the window's commands, by its \
                           exact title from `window_list_commands` — to show the user a view \
-                          (\"Call Graph\", \"Overview\"), a panel or a sidebar tab, change \
-                          what is shown, or act at the caret. Commands that cost something \
-                          (a paid explain pass, starting or stepping the program, opening \
-                          another folder) ask the user first."
+                          (\"Call Graph\", \"Overview\", \"Architecture\"), a panel or a \
+                          sidebar tab, change what is shown, scroll (\"Scroll Down\"), or \
+                          act at the caret. Commands that cost something (a paid explain \
+                          pass, starting or stepping the program, opening another folder) \
+                          ask the user first. A title may also be one of these phrases with \
+                          its value: \"go to line 30\", \"go inside <part>\" (into a part \
+                          on the Architecture page, opened for it), \"scroll to <symbol>\", \
+                          \"scroll to the top\", \"scroll to the bottom\", \"search for \
+                          <text>\", \"find <text>\"."
                 .into(),
             parameters: json!({
                 "type": "object",
@@ -361,6 +366,30 @@ impl App {
             _ => None,
         };
         let Some(command) = command else {
+            // No command of that title: a phrase with a value, as the user
+            // says one — "go to line 30", "go inside src", "scroll to the
+            // bottom", "search for quantity" — but for what spends on a
+            // model, which the turn itself does better.
+            if let Some((done, task)) = self.spoken_as(&title, false) {
+                let (said, failed) = match done {
+                    crate::app::spoken::Done::Did(done) => (done, false),
+                    crate::app::spoken::Done::Cannot(why) => (why, true),
+                };
+                if !failed {
+                    self.push_window_step(stream, &tr!("Ran {command}", command = said), None);
+                }
+                self.window_tool_result(
+                    stream,
+                    call,
+                    if failed {
+                        said
+                    } else {
+                        format!("Did “{title}”: {said}.")
+                    },
+                    failed,
+                );
+                return task;
+            }
             self.window_tool_result(
                 stream,
                 call,
@@ -410,13 +439,13 @@ impl App {
             options: vec![
                 ApprovalOption {
                     id: "once".into(),
-                    label: tr!("Run it").into(),
+                    label: tr!("Run It").into(),
                     allows: true,
                     always: false,
                 },
                 ApprovalOption {
                     id: "deny".into(),
-                    label: tr!("Don't run").into(),
+                    label: tr!("Don't Run").into(),
                     allows: false,
                     always: false,
                 },

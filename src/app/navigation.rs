@@ -304,7 +304,7 @@ pub(crate) fn search_status(
     skipped_total: usize,
 ) -> String {
     let matches = if hits >= search::MAX_HITS {
-        tr!("{count}+ matches (capped)", count = hits)
+        tr!("{count}+ matches", count = hits)
     } else {
         count_matches(hits)
     };
@@ -986,7 +986,7 @@ impl App {
                 // No file or symbol by that name: what the command bar finds
                 // for it — its commands first ("settings"). Nor where it
                 // reads as a question: the bar's way to ask it, which the
-                // field over the window answered with "No matches", or with
+                // field over the window answered with "No Matches", or with
                 // files whose letters a sentence held.
                 let query = self.proj.finder.query.trim();
                 let question = crate::app::palette::looks_like_a_question(query);
@@ -1525,6 +1525,27 @@ impl App {
         )
     }
 
+    /// A folder picked from what the Files view's search found — its row
+    /// pressed, or Enter with it first or under the keys: the search is put
+    /// away and the folder shown where it is in the tree, every folder over
+    /// it and itself open, its row the one the keys rest on, ringed (after
+    /// a click too: it is one row among the whole tree's again, and the
+    /// ring says which) and scrolled into view.
+    pub(crate) fn on_folder_found(&mut self, rel: String) -> Task<Message> {
+        self.file_filter.clear();
+        for (at, _) in rel.match_indices('/') {
+            self.proj.expanded.insert(rel[..at].to_string());
+        }
+        self.proj.expanded.insert(rel.clone());
+        self.proj.tree_cursor = Some(rel);
+        self.tree_ring = true;
+        self.code_focused = false;
+        Task::batch([
+            iced::widget::operation::focus(ui::files_tree_keys_id()),
+            self.reveal_tree_cursor(),
+        ])
+    }
+
     /// A key the Files view's tree took while it has the keyboard: the
     /// keyboard walks the tree as a pointer would, a row at a time.
     pub(crate) fn on_tree_key(&mut self, key: TreeKey) -> Task<Message> {
@@ -1568,7 +1589,13 @@ impl App {
             self.proj.tree_menu_keys = true;
             return Task::none();
         }
-        let open = row.dir && self.proj.expanded.contains(&row.rel);
+        // A folder the search found has nothing under it to open here: the
+        // keys that open one, or step into it, show it in the tree.
+        let searched = !self.file_filter.trim().is_empty();
+        if searched && row.dir && matches!(key, TreeKey::Open | TreeKey::Preview | TreeKey::Right) {
+            return self.on_folder_found(row.rel);
+        }
+        let open = row.dir && !searched && self.proj.expanded.contains(&row.rel);
         let to = match key {
             TreeKey::Up => at.saturating_sub(1),
             TreeKey::Down => (at + 1).min(last),

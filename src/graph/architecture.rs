@@ -70,11 +70,11 @@ impl Kind {
     pub fn label(self) -> &'static str {
         match self {
             Kind::App => tr_noop!("App"),
-            Kind::WebApp => tr_noop!("Web app"),
-            Kind::MobileApp => tr_noop!("Mobile app"),
-            Kind::DesktopApp => tr_noop!("Desktop app"),
+            Kind::WebApp => tr_noop!("Web App"),
+            Kind::MobileApp => tr_noop!("Mobile App"),
+            Kind::DesktopApp => tr_noop!("Desktop App"),
             Kind::Server => tr_noop!("Server"),
-            Kind::Cli => tr_noop!("Command line"),
+            Kind::Cli => tr_noop!("Command Line"),
             Kind::Library => tr_noop!("Library"),
             Kind::Macros => tr_noop!("Macros"),
             Kind::Ui => tr_noop!("UI"),
@@ -293,6 +293,12 @@ struct Manifest {
 
 /// A source file: one the overview counts as the project's code — its
 /// programs, markup and styles, not its data, docs or lock files.
+/// Whether `rel` is source the architecture counts: code, a style sheet,
+/// a template, SQL.
+pub fn is_source(rel: &str) -> bool {
+    source_language(rel).is_some()
+}
+
 fn source_language(rel: &str) -> Option<&'static str> {
     let key = clew_core::highlight::detect(Path::new(rel))?;
     let counted = clew_core::highlight::is_code(key)
@@ -318,7 +324,7 @@ fn base(rel: &str) -> &str {
 }
 
 /// Whether `rel` is `dir` or inside it (`""` holds everything).
-fn within(rel: &str, dir: &str) -> bool {
+pub fn within(rel: &str, dir: &str) -> bool {
     dir.is_empty()
         || rel == dir
         || (rel.starts_with(dir) && rel.as_bytes().get(dir.len()) == Some(&b'/'))
@@ -988,6 +994,116 @@ pub fn read(inputs: &Inputs<'_>) -> Architecture {
     if sources.is_empty() {
         return Architecture::default();
     }
+    let packages = packages_of(inputs, &sources);
+
+    let mut arch = if packages.len() >= 2 {
+        by_packages(inputs, &sources, &packages)
+    } else {
+        let (dir, manifest) = packages
+            .iter()
+            .next()
+            .map_or((String::new(), None), |(d, m)| (d.clone(), Some(m.clone())));
+        by_folders(inputs, &sources, &dir, manifest.as_ref())
+    };
+    link(inputs, &mut arch, &packages);
+    arch
+}
+
+/// The architecture of `inputs`' source files, each a component of its
+/// own — what a part too small to be divided by its folders is made of:
+/// the program's entry first, then the most connected, `most` at most,
+/// the rest as one ([`OTHER`]).
+pub fn read_files(inputs: &Inputs<'_>, most: usize) -> Architecture {
+    let sources: Vec<(&str, &'static str)> = inputs
+        .files
+        .iter()
+        .filter(|rel| !is_test_file(rel) || in_around_folder(rel))
+        .filter_map(|rel| source_language(rel).map(|lang| (*rel, lang)))
+        .collect();
+    if sources.is_empty() {
+        return Architecture::default();
+    }
+    let packages = packages_of(inputs, &sources);
+    let mut degree: HashMap<&str, usize> = HashMap::new();
+    for (a, b) in &inputs.imports {
+        *degree.entry(a.as_str()).or_default() += 1;
+        *degree.entry(b.as_str()).or_default() += 1;
+    }
+    let mut order = sources;
+    order.sort_by(|a, b| {
+        let main = |r: &str| inputs.mains.contains(r);
+        main(b.0)
+            .cmp(&main(a.0))
+            .then(degree.get(b.0).cmp(&degree.get(a.0)))
+            .then(a.0.cmp(b.0))
+    });
+    let most = most.max(2);
+    let keep = if order.len() > most {
+        most - 1
+    } else {
+        order.len()
+    };
+    let mut components: Vec<Component> = order[..keep]
+        .iter()
+        .map(|&(rel, lang)| Component {
+            name: base(rel).to_string(),
+            rel: rel.to_string(),
+            kind: inputs.mains.contains(rel).then_some(Kind::App),
+            language: Some(lang),
+            files: 1,
+            about: (inputs.read)(rel).and_then(|t| module_doc(rel, &t)),
+            detail: None,
+            parts: Vec::new(),
+            more_parts: 0,
+            entry: Some(rel.to_string()),
+            built_on: Vec::new(),
+            members: 1,
+        })
+        .collect();
+    settle_abouts(&mut components);
+    drop_shared_abouts(&mut components);
+    let rest = &order[keep..];
+    if !rest.is_empty() {
+        components.push(Component {
+            name: OTHER.to_string(),
+            rel: String::new(),
+            kind: None,
+            language: None,
+            files: rest.len(),
+            about: None,
+            detail: None,
+            parts: rest
+                .iter()
+                .map(|&(rel, _)| Part {
+                    name: base(rel).to_string(),
+                    rel: rel.to_string(),
+                    files: 1,
+                    dir: false,
+                    open: rel.to_string(),
+                })
+                .collect(),
+            more_parts: 0,
+            entry: None,
+            built_on: Vec::new(),
+            members: 1,
+        });
+    }
+    let mut arch = Architecture {
+        components,
+        links: Vec::new(),
+        basis: Basis::Folders,
+    };
+    link(inputs, &mut arch, &packages);
+    arch
+}
+
+/// The packages among `inputs`' files: each folder with a manifest that
+/// holds some of `sources`, by its folder, nearest the root first — a
+/// workspace's root, holding none of the code itself, none of them.
+fn packages_of(
+    inputs: &Inputs<'_>,
+    sources: &[(&str, &'static str)],
+) -> BTreeMap<String, Manifest> {
     let file_set: HashSet<&str> = inputs.files.iter().copied().collect();
 
     // The packages: folders with a manifest, nearest the root first.
@@ -1073,7 +1189,7 @@ pub fn read(inputs: &Inputs<'_>) -> Architecture {
         }
     };
     let mut counts: HashMap<String, usize> = HashMap::new();
-    for (rel, _) in &sources {
+    for (rel, _) in sources {
         if let Some(owner) = owner_of(rel, &packages) {
             *counts.entry(owner).or_default() += 1;
         }
@@ -1081,18 +1197,7 @@ pub fn read(inputs: &Inputs<'_>) -> Architecture {
     packages.retain(|dir, m| {
         counts.get(dir).copied().unwrap_or(0) > 0 && !(m.aggregate && m.name.is_none())
     });
-
-    let mut arch = if packages.len() >= 2 {
-        by_packages(inputs, &sources, &packages)
-    } else {
-        let (dir, manifest) = packages
-            .iter()
-            .next()
-            .map_or((String::new(), None), |(d, m)| (d.clone(), Some(m.clone())));
-        by_folders(inputs, &sources, &dir, manifest.as_ref())
-    };
-    link(inputs, &mut arch, &packages);
-    arch
+    packages
 }
 
 /// The languages of `files`, most used first.
@@ -1946,6 +2051,17 @@ fn holder(
     })
 }
 
+/// Which component holds each of `files`, by its index (`None`: none
+/// does): the deepest whose folder it is in — a component of a folder's
+/// own files holding just those — else "Other", for what its parts hold.
+pub fn holders(arch: &Architecture, files: &[&str]) -> Vec<Option<usize>> {
+    let root_files_of = root_files(arch, files);
+    files
+        .iter()
+        .map(|f| holder(&arch.components, f, &root_files_of))
+        .collect()
+}
+
 /// The component the smallest are drawn as, past [`MAX_COMPONENTS`].
 pub fn is_other(c: &Component) -> bool {
     c.name == OTHER && c.rel.is_empty() && c.kind.is_none() && c.language.is_none()
@@ -2189,16 +2305,6 @@ pub enum Role {
     Other,
 }
 
-/// The rows of the diagram, top to bottom: what runs, what it does, what
-/// that rests on, and what is around the code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Tier {
-    Top,
-    Middle,
-    Bottom,
-    Foot,
-}
-
 impl Role {
     /// Its name, in English (translated where it is drawn).
     pub fn label(self) -> &'static str {
@@ -2227,16 +2333,6 @@ impl Role {
             Role::Support => "support",
             Role::Around => "around the code",
             Role::Other => "other",
-        }
-    }
-
-    /// The row it is drawn in.
-    pub fn tier(self) -> Tier {
-        match self {
-            Role::App | Role::Facade => Tier::Top,
-            Role::Feature | Role::Other => Tier::Middle,
-            Role::Core | Role::Data | Role::Macros | Role::Support => Tier::Bottom,
-            Role::Around => Tier::Foot,
         }
     }
 }
@@ -2648,9 +2744,6 @@ mod tests {
         assert_eq!(cors.about.as_deref(), Some("cors for the web, served."));
         let cache = &a.components[named(&a, "web-cache").0];
         assert_eq!(cache.about.as_deref(), Some("cache for the web, served."));
-        assert_eq!(Role::Facade.tier(), Tier::Top);
-        assert_eq!(Role::Feature.tier(), Tier::Middle);
-        assert_eq!(Role::Support.tier(), Tier::Bottom);
     }
 
     /// A link names what of the other its code calls, the most called

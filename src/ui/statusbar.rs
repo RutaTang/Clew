@@ -85,15 +85,8 @@ pub(crate) fn thousands(n: usize) -> String {
 /// the system's usual one ("Windows (arm64)"). The machine's own is its
 /// system's name. A target of no known system is called by its label.
 pub(crate) fn target_name(target: &crate::inactive::Target) -> String {
-    let system = match target.os.as_str() {
-        "linux" => "Linux",
-        "macos" => "macOS",
-        "windows" => "Windows",
-        "freebsd" => "FreeBSD",
-        "ios" => "iOS",
-        "android" => "Android",
-        _ if target.family == "wasm" => "Web",
-        _ => return target.label.clone(),
+    let Some(system) = system_name(target) else {
+        return target.label.clone();
     };
     // The architecture each is usually read for: said only when it is
     // another.
@@ -112,15 +105,47 @@ pub(crate) fn target_name(target: &crate::inactive::Target) -> String {
     format!("{system} ({arch})")
 }
 
+/// A target's system as the reader names it ("macOS", "Windows"), `None`
+/// for one of no known system.
+fn system_name(target: &crate::inactive::Target) -> Option<&'static str> {
+    Some(match target.os.as_str() {
+        "linux" => "Linux",
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "freebsd" => "FreeBSD",
+        "ios" => "iOS",
+        "android" => "Android",
+        _ if target.family == "wasm" => "Web",
+        _ => return None,
+    })
+}
+
+/// The mark of a target's system, before its name in the picker and in the
+/// picker's menu: the apple for Apple's two, the penguin, the four panes,
+/// the robot, a globe for the browser; a bare screen for a system with no
+/// mark of its own.
+pub(crate) fn target_glyph(target: &crate::inactive::Target) -> Glyph {
+    match target.os.as_str() {
+        "macos" | "ios" => Glyph::Apple,
+        "linux" => Glyph::Penguin,
+        "windows" => Glyph::Panes,
+        "android" => Glyph::Android,
+        _ if target.family == "wasm" => Glyph::Remote,
+        _ => Glyph::Machine,
+    }
+}
+
 /// A reading target as its picker lists it: its label, the machine's own
-/// ("Host (linux)", clew-core's) in the reader's language.
+/// in the reader's language, its system named as the status bar names it
+/// ("Host (macOS)"): clew-core's label said the system's id, "Host
+/// (macos)", over "macOS (arm64)".
 pub(crate) fn target_label(target: &crate::inactive::Target) -> String {
     match target
         .label
         .strip_prefix("Host (")
         .and_then(|rest| rest.strip_suffix(')'))
     {
-        Some(os) => tr!("Host ({os})", os = os),
+        Some(os) => tr!("Host ({os})", os = system_name(target).unwrap_or(os)),
         None => target.label.clone(),
     }
 }
@@ -161,22 +186,22 @@ fn goals_chip(app: &App) -> Option<Element<'_, Message>> {
     let (msg, why) = match fits {
         true => (
             Message::Window(WindowMsg::MarginTabPicked(crate::MarginTab::Goals)),
-            tr!("Show the goals at the cursor beside the code"),
+            tr!("Show the Goals at the Cursor Beside the Code"),
         ),
         false => (
             Message::Hover(HoverMsg::InsightAtCursor),
-            tr!("Show the goal at the cursor"),
+            tr!("Show the Goal at the Cursor"),
         ),
     };
     let face = row![
-        glyph::icon(Glyph::Turnstile, theme::dim(), 12.0),
+        glyph::icon(Glyph::Turnstile, theme::dim(), 11.0),
         status_text(tr!("Goals").to_string()),
     ]
     .spacing(5)
     .align_y(iced::Center);
     let chip = button(face)
         .style(theme::icon_button(false))
-        .padding([2, 6])
+        .padding([2, 8])
         .on_press(super::heard::said(tr!("Goals"), msg));
     Some(super::toolbar::tip_at(
         chip,
@@ -200,43 +225,30 @@ fn branch_item(app: &App) -> Option<Element<'_, Message>> {
     // Set apart from the scan's state before it: "Up to date main" read
     // as the branch's sync with its remote. Outside the button: its hover
     // took the rule in, and stood wider before the branch than after it.
-    let rule = container(space().width(1).height(12)).style(|_: &iced::Theme| container::Style {
-        background: Some(theme::border().into()),
-        ..container::Style::default()
-    });
+    let rule = super::chrome::upright_rule(12.0);
     let shown = row![
-        glyph::icon(Glyph::Branch, theme::dim(), 12.0),
+        glyph::icon(Glyph::Branch, theme::dim(), 11.0),
         status_text(head_shown(head)),
     ]
     .spacing(5)
     .align_y(iced::Center);
-    // Pressed, the branch's history: its commits, in the History view —
-    // which its tooltip says, as it named only the branch.
+    // Pressed, the branch's history: its commits, in the History view.
+    // Padded as the bar's other chips are; the rule kept as far from its
+    // mark as the state before it is from the rule.
     let shown = button(shown)
         .style(theme::icon_button(false))
-        .padding([2, 4])
+        .padding([2, 8])
         .on_press(super::heard::said(
             tr!("History"),
             Message::History(crate::HistoryMsg::Show { path: None }),
         ));
-    let tip = iced::widget::column![
-        text(about).size(ts::SMALL).color(theme::tip_text()),
-        text(tr!("Click for its history"))
-            .size(ts::SMALL)
-            .color(theme::tip_text()),
-    ]
-    .spacing(2);
+    // In the bar's own bubble, as its other tips are: what HEAD is.
     Some(
         row![
             rule,
-            super::tip::tip(
-                shown,
-                container(tip).padding([3, 7]).style(theme::tip),
-                tooltip::Position::Top,
-            )
-            .gap(5.0),
+            super::toolbar::tip_at(shown, about, None, tooltip::Position::Top),
         ]
-        .spacing(4)
+        .spacing(2)
         .align_y(iced::Center)
         .into(),
     )
@@ -290,19 +302,12 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
             // What is up to date: the Updates page's "Clew is up to date"
             // is of the app, this of the project's files.
             if state == tr!("Indexed") {
-                super::tip::tip(
+                super::toolbar::tip_at(
                     slot,
-                    container(
-                        text(tr!("Every file is scanned and indexed"))
-                            .size(ts::SMALL)
-                            .color(theme::tip_text()),
-                    )
-                    .padding([3, 7])
-                    .style(theme::tip),
+                    tr!("Every file is scanned and indexed"),
+                    None,
                     tooltip::Position::Top,
                 )
-                .gap(5.0)
-                .into()
             } else {
                 slot
             }
@@ -312,7 +317,7 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
     // A chevron after it, as the target picker has: it opens something —
     // Connect — which nothing said until the pointer rested on it (L23).
     let opens = glyph::icon(Glyph::ChevronDown, theme::dim(), 11.0);
-    let conn_indicator = super::tip::tip(
+    let conn_indicator = super::toolbar::tip_at(
         button(
             row![dot, place_text, opens]
                 .spacing(7)
@@ -321,20 +326,13 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
         .style(theme::icon_button(false))
         .padding([2, 8])
         .on_press(super::heard::said(
-            tr!("Connect to a remote host"),
+            tr!("Connect to a Remote Host"),
             Message::Connect(ConnectMsg::Open),
         )),
-        // The design's tooltip bubble.
-        container(
-            text(tr!("Connect to a remote host"))
-                .size(ts::SMALL)
-                .color(theme::tip_text()),
-        )
-        .padding([3, 7])
-        .style(theme::tip),
+        tr!("Connect to a Remote Host"),
+        None,
         tooltip::Position::Top,
-    )
-    .gap(5.0);
+    );
 
     // What stays while it lasts — setting up, a pass's progress — and what
     // Clew says, laid out for the room there is (`status_left`). Built only
@@ -479,17 +477,17 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
             .padding([2, 8]);
         if server.is_some() {
             let press = super::heard::said(
-                tr!("Language servers"),
+                tr!("Language Servers"),
                 Message::Settings(SettingsMsg::OpenAt(crate::SettingsPage::Languages)),
             );
             // Named on the ring by what it shows, then where it leads:
-            // "Python: pyright ready" was announced "Language servers".
+            // "Python: pyright ready" was announced "Language Servers".
             lsp_button = lsp_button.on_press(super::heard::said_with(
-                || format!("{said} — {}", tr!("Language servers")),
+                || format!("{said} — {}", tr!("Language Servers")),
                 press,
             ));
         }
-        let open = tr!("Open Settings → Language servers");
+        let open = tr!("Open Settings → Language Servers");
         let tip = match (server.is_some(), whole) {
             (true, Some(whole)) => Some(format!("{whole}\n{open}")),
             (true, None) => Some(open.to_string()),
@@ -567,60 +565,24 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
     }
     // For a file whose dimming depends on the platform (Rust's `#[cfg]`, Go's
     // build constraints, C's `#if`, …), a small target control: read another
-    // platform's branches as the live ones. A plain button + our own
-    // dropdown, so the label and chevron sit tight together — placed last so
-    // the popup anchored to the bottom-right lines up under it.
+    // platform's branches as the live ones. Placed last of what is said of
+    // the file, so the popup anchored to the bottom-right lines up under it.
     if app
         .active_viewer()
         .and_then(|v| v.lang_key)
         .is_some_and(crate::inactive::reads_target)
     {
-        // The design's button: 22 high, 6 either side of what it says.
-        let picker = button(
-            row![
-                ts::set_in(
-                    text(tr!(
-                        "Built for {target}",
-                        target = target_name(&app.proj.reading_target)
-                    ))
-                    .font(crate::fonts::in_control(crate::fonts::UI_MEDIUM))
-                    .color(theme::fg()),
-                    PICKER_H,
-                    ts::INTER,
-                    ts::SMALL,
-                ),
-                glyph::icon(Glyph::ChevronDown, theme::dim(), 11.0),
-            ]
-            .spacing(5)
-            .align_y(iced::Center),
-        )
-        .style(theme::icon_button(app.show_target_menu))
-        .padding([0, 6])
-        .on_press(super::heard::said_with(
-            || {
-                tr!(
-                    "Built for {target}",
-                    target = target_name(&app.proj.reading_target)
-                )
-            },
-            Message::Window(WindowMsg::ToggleTargetMenu),
-        ));
-        // "Reading for Linux" said nothing of what it changes: named by
-        // what the code is read as, and what that does said where the
-        // pointer rests.
-        bar = bar.push(super::toolbar::tip_at(
-            picker,
-            tr!("Code built only for other platforms is dimmed"),
-            None,
-            tooltip::Position::Top,
-        ));
+        bar = bar.push(platform_picker(app));
     }
 
-    // The design's 20 px in from the left and 14 from the right, less the
-    // padding of the buttons at either end.
+    // Last, at the bar's right end, whatever the file: the panel's toggle.
+    bar = bar.push(panel_toggle(app));
+
+    // The design's 20 px in from the left, less the padding of the button
+    // at that end; at the right, the toggle under the panel's own ×.
     container(bar.spacing(STATUS_GAP).padding(Padding {
         top: 0.0,
-        right: 8.0,
+        right: BAR_PAD_RIGHT,
         bottom: 0.0,
         left: 12.0,
     }))
@@ -631,6 +593,133 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
     .into()
 }
 
+/// The bar's glyphs beside its words: the branch's, the platform's.
+const STATUS_GLYPH: f32 = 11.0;
+
+/// Which platform the open file's branches are read as built for, and the
+/// button that opens the list of them. A plain button and our own dropdown,
+/// so its words and chevron sit tight together. The design's button: 22
+/// high, 6 either side of what it holds. First its system's mark, as the
+/// branch has its own: a system is known by it before its name is read.
+/// Its words in the bar's own grey and weight, as where the code is read
+/// from is said at the bar's other end: in the medium face and the text's
+/// colour they stood out of a bar of quiet words.
+pub(crate) fn platform_picker(app: &App) -> Element<'_, Message> {
+    let picker = button(
+        row![
+            glyph::icon(
+                target_glyph(&app.proj.reading_target),
+                theme::dim(),
+                STATUS_GLYPH
+            ),
+            ts::set_in(
+                text(tr!(
+                    "Built for {target}",
+                    target = target_name(&app.proj.reading_target)
+                ))
+                .font(crate::fonts::in_control(crate::fonts::UI))
+                .color(theme::fg_muted()),
+                PICKER_H,
+                ts::INTER,
+                ts::SMALL,
+            ),
+            glyph::icon(Glyph::ChevronDown, theme::dim(), STATUS_GLYPH),
+        ]
+        .spacing(5)
+        .align_y(iced::Center),
+    )
+    .style(theme::icon_button(app.show_target_menu))
+    .padding([0, 6])
+    .on_press(super::heard::said_with(
+        || {
+            tr!(
+                "Built for {target}",
+                target = target_name(&app.proj.reading_target)
+            )
+        },
+        Message::Window(WindowMsg::ToggleTargetMenu),
+    ));
+    // "Reading for Linux" said nothing of what it changes: named by what
+    // the code is read as, and what that does said where the pointer rests.
+    super::toolbar::tip_at(
+        picker,
+        tr!("Code built only for other platforms is dimmed"),
+        None,
+        tooltip::Position::Top,
+    )
+}
+
+/// The glyph of the panel's toggle: a header's panel toggle's size (the
+/// margin's, the sidebar's).
+const PANEL_TOGGLE_GLYPH: f32 = 14.0;
+/// Room either side of it in its button: the platform picker's.
+const PANEL_TOGGLE_PAD_X: f32 = 6.0;
+const PANEL_TOGGLE_W: f32 = 2.0 * PANEL_TOGGLE_PAD_X + PANEL_TOGGLE_GLYPH;
+
+/// Whether the panel's toggle can do anything: a folder is open, or the
+/// panel is up and can be put away. With neither there is nothing to run
+/// and nothing run to read.
+pub(crate) fn panel_toggle_able(app: &App) -> bool {
+    app.proj.project.is_some() || app.show_bottom
+}
+
+/// The panel under the code, shown and put away: the bar's last word, on
+/// the edge the panel rises from, under the panel's own ×, there in every
+/// state of the window. At the bar's left end, before where the code is
+/// read from, and in the corner under the tool strip, it was called
+/// weird. Here it and the corner it leaves empty take a hundred points of
+/// the bar: in a window 1280 wide, a long failure is cut a little sooner.
+/// One glyph, shown or hidden, as the sidebar's and the margin's toggles
+/// are: the grey of the bar's words, the text's own while the panel
+/// shows. In a lit well it was a box in a box, crowding the bar, and with
+/// its band filled in it was another icon. The panel came back only by
+/// running something again; on the tool strip its toggle stood among what
+/// opens a page, and read as none of them.
+fn panel_toggle(app: &App) -> Element<'_, Message> {
+    let shown = app.show_bottom;
+    let (said, message) = if shown {
+        (tr!("Hide the Bottom Panel"), WindowMsg::CollapseBottom)
+    } else {
+        (tr!("Show the Bottom Panel"), WindowMsg::ShowDebugPanel)
+    };
+    let able = panel_toggle_able(app);
+    let tint = if shown {
+        theme::fg()
+    } else {
+        theme::fg_muted()
+    };
+    let mark = if able {
+        glyph::icon(Glyph::PanelBottom, tint, PANEL_TOGGLE_GLYPH)
+    } else {
+        glyph::icon_faded(
+            Glyph::PanelBottom,
+            tint,
+            PANEL_TOGGLE_GLYPH,
+            super::toolbar::DISABLED_OPACITY,
+        )
+    };
+    let face = button(
+        container(mark)
+            .height(Length::Fixed(PICKER_H))
+            .align_y(iced::Center),
+    )
+    .style(theme::icon_button(false))
+    .padding([0.0, PANEL_TOGGLE_PAD_X])
+    .on_press_maybe(able.then(|| super::heard::said(said, Message::Window(message))));
+    super::toolbar::tip_at(face, said, None, tooltip::Position::Top)
+}
+
+/// Where the panel's toggle is drawn, in window coordinates.
+#[cfg(test)]
+pub(crate) fn panel_toggle_rect(app: &App) -> iced::Rectangle {
+    iced::Rectangle {
+        x: app.window_width - BAR_PAD_RIGHT - PANEL_TOGGLE_W,
+        y: app.window_height - (STATUSBAR_H + PICKER_H) / 2.0,
+        width: PANEL_TOGGLE_W,
+        height: PICKER_H,
+    }
+}
+
 /// The status bar's offer to set the project's language servers up, in one
 /// click, while any it needs still takes something (`App::missing_setup`):
 /// a download, an install, or leave to build the project. What the click
@@ -638,6 +727,19 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
 /// way, it says so instead.
 /// The height of what the status bar says: one line of its words.
 const STATUS_LINE_H: f32 = 20.0;
+/// Room right of the bar's last button, the panel's toggle: its glyph
+/// stands under the panel's own ×, at the sheet's right end, and the
+/// corner under the tool strip is left empty. In that corner, on the
+/// strip's column or 5 off it, it read as one more of the strip's tools.
+const BAR_PAD_RIGHT: f32 = super::toolbar::STRIP_W
+    + super::sheet::SHEET_GAP
+    + 1.0
+    + super::panels::HEAD_PAD_RIGHT
+    + (super::chrome::CLOSE_SIDE - PANEL_TOGGLE_W) / 2.0;
+
+/// How far the platform picker's right edge is from the window's: where
+/// its menu's right edge stands, over it.
+pub(crate) const TARGET_PICKER_RIGHT: f32 = BAR_PAD_RIGHT + PANEL_TOGGLE_W + STATUS_GAP;
 /// The least room what Clew says is given beside the chips: below it, the
 /// chips are said short, and with less still, it is not said.
 const SAID_MIN_W: f32 = 120.0;
@@ -915,6 +1017,24 @@ pub(crate) fn failure_head<'a>(whole: &'a str, subject: Option<&str>) -> &'a str
         .map_or(whole, |at| &whole[..at])
 }
 
+/// A way on from a failure, in words — Try again, Settings: the accent's
+/// medium weight at the status bar's size, quiet until pointed at, pressing
+/// `press`. The status line's failure and a failed row in a list offer
+/// theirs alike: a list's were plain buttons of another size.
+pub(crate) fn failure_link<'a>(label: &str, press: Message) -> Element<'a, Message> {
+    button(
+        text(label.to_string())
+            .size(ts::SMALL)
+            .font(crate::fonts::UI_MEDIUM)
+            .color(theme::accent())
+            .wrapping(iced::widget::text::Wrapping::None),
+    )
+    .style(theme::icon_button(false))
+    .padding([1, 6])
+    .on_press(press)
+    .into()
+}
+
 /// What a failure on the status line offers (`App::failure_notice`): try
 /// it again, where it can be; the settings it may be about; and a way to
 /// take it off the line — what fits in `room` of them, the way to take it
@@ -924,30 +1044,21 @@ fn failure_controls(
     failure: &crate::app::state::FailureNotice,
     room: f32,
 ) -> (Element<'_, Message>, f32) {
-    let font = crate::fonts::UI_MEDIUM;
-    let link = |label: &str, msg: Message| {
-        button(
-            text(label.to_string())
-                .size(ts::SMALL)
-                .font(font)
-                .color(theme::accent())
-                .wrapping(iced::widget::text::Wrapping::None),
-        )
-        .style(theme::icon_button(false))
-        .padding([1, 6])
-        .on_press(super::heard::said(label, msg))
+    let link = |label: &str, msg: Message| failure_link(label, super::heard::said(label, msg));
+    let link_w = |label: &str| {
+        super::steady::width_of(label, ts::SMALL, crate::fonts::UI_MEDIUM) + 12.0 + 2.0
     };
-    let link_w = |label: &str| super::steady::width_of(label, ts::SMALL, font) + 12.0 + 2.0;
-    // A target the pointer finds: the glyph alone was 8 px of it.
-    let dismiss_w = 11.0 + 14.0;
+    // A target the pointer finds: the glyph alone was 8 px of it. Padded
+    // as the chips' Stops are, inside the line's height.
+    let dismiss_w = 11.0 + 8.0;
     // Where trying again asks first — Explain All's cost, a key — it says
-    // so, as a menu's row that opens a dialog does: "Try again" opened the
+    // so, as a menu's row that opens a dialog does: "Try Again" opened the
     // cost sheet where it read as done at once.
     let asks = failure.asks_first();
     let again = if asks {
-        tr!("Try again…")
+        tr!("Try Again…")
     } else {
-        tr!("Try again")
+        tr!("Try Again")
     };
     let retry_w = failure.retry.as_ref().map_or(0.0, |_| link_w(again));
     let settings_w = link_w(tr!("Settings"));
@@ -979,7 +1090,7 @@ fn failure_controls(
     }
     let dismiss = button(glyph::icon(Glyph::Close, theme::dim(), 11.0))
         .style(theme::icon_button(false))
-        .padding([5, 7])
+        .padding([1, 4])
         .on_press(super::heard::said(
             tr!("Dismiss"),
             Message::Window(WindowMsg::DismissFailure),
@@ -1033,12 +1144,12 @@ fn session_chip(app: &App) -> Option<(Element<'_, Message>, f32)> {
     .padding([2, 8])
     .on_press(super::heard::said(
         &said,
-        Message::Window(WindowMsg::ShowDebugPanel),
+        Message::Window(WindowMsg::ShowPanel(crate::app::state::PanelKind::Runs)),
     ));
     Some((
         super::toolbar::tip_at(
             chip,
-            tr!("Show the Run/Debug panel"),
+            tr!("Show the Run/Debug Panel"),
             None,
             tooltip::Position::Top,
         ),
@@ -1161,7 +1272,7 @@ fn rust_src_chip(app: &App) -> Option<(Element<'_, Message>, f32)> {
     use crate::app::RustSrc;
     let (said, tip, press): (String, String, bool) = match &app.proj.rust_src {
         RustSrc::Missing(_) => (
-            tr!("Add Rust's sources").into(),
+            tr!("Add Rust's Sources").into(),
             tr!("rust-analyzer reads Rust's standard library from its sources, which this toolchain doesn't have. Adds them with rustup component add rust-src.").into(),
             true,
         ),
@@ -1208,8 +1319,8 @@ fn setup_label(app: &App) -> Option<(String, bool)> {
     }
     Some((
         trn!(
-            "Set up {count} language server",
-            "Set up {count} language servers",
+            "Set Up {count} Language Server",
+            "Set Up {count} Language Servers",
             missing.len(),
             count = missing.len()
         ),
@@ -1260,7 +1371,7 @@ fn setup_chip(app: &App, short: bool) -> Option<(Element<'_, Message>, f32)> {
         .style(theme::icon_button(false))
         .padding([2, 8])
         .on_press(super::heard::said(
-            tr!("Set up missing language servers"),
+            tr!("Set Up Missing Language Servers"),
             Message::Project(ProjectMsg::SetupShow(crate::app::setup::SetupMode::Manage)),
         ));
     Some((
@@ -1316,11 +1427,12 @@ pub(crate) fn explain_label_for_tests(app: &App) -> Option<(String, String)> {
 }
 
 /// A node as the explaining chip names it: a function with its brackets,
-/// a file or folder by its own name.
+/// a type by its name, a file or folder by its own.
 fn node_name(node: &crate::explain::Node) -> String {
     use crate::explain::Node;
     match node {
         Node::Function { name, .. } => format!("{name}()"),
+        Node::Type { name, .. } => name.clone(),
         Node::File(path) | Node::Folder(path) => path.file_name().map_or_else(
             || path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
@@ -1388,10 +1500,10 @@ fn explain_chip(app: &App, short: bool) -> Option<(Element<'_, Message>, f32)> {
             .style(theme::icon_button(false))
             .padding([1, 4])
             .on_press(super::heard::said(
-                tr!("Stop explaining"),
+                tr!("Stop Explaining"),
                 Message::Explain(ExplainMsg::Cancel),
             )),
-        tr!("Stop explaining and keep the explanations so far"),
+        tr!("Stop Explaining"),
         None,
         tooltip::Position::Top,
     ));
@@ -1416,16 +1528,12 @@ pub(crate) fn refresh_chip(app: &App) -> Option<Element<'_, Message>> {
     // (label, colour, clickable). A running pass is shown but not clickable.
     let (label, color, enabled) = if app.proj.overview.generating {
         (
-            format!("↻ {}", tr!("Refreshing overview…")),
+            tr!("Refreshing overview…").to_string(),
             theme::accent(),
             false,
         )
     } else if app.proj.building_embeddings {
-        (
-            format!("↻ {}", tr!("Refreshing index…")),
-            theme::accent(),
-            false,
-        )
+        (tr!("Refreshing index…").to_string(), theme::accent(), false)
     } else if app.proj.refresh_pending {
         // Seconds left before the auto pass fires (a click opens the Explain
         // sheet, as the chip always does).
@@ -1440,50 +1548,52 @@ pub(crate) fn refresh_chip(app: &App) -> Option<Element<'_, Message>> {
             })
             .unwrap_or(0);
         (
-            format!("↻ {}", tr!("Refresh in {seconds}s", seconds = secs)),
+            tr!("Refresh in {seconds}s", seconds = secs),
             theme::accent(),
             true,
         )
-    } else if !app.keep_explanations_fresh && !app.proj.explain.changed_sources.is_empty() {
-        // Code changed, and nothing refreshes it by itself (Settings →
-        // Usage and cost): said, not claimed up to date.
+    } else if !app.proj.explain.changed_sources.is_empty() {
+        // Code changed, and no pass has taken it: none runs by itself
+        // (Settings → Usage and cost), or the one that did was stopped
+        // short — stopped, refused, out of reach. Said, not claimed up to
+        // date: "No changes to explain" stood over a pass just stopped.
         (
-            format!("↻ {}", tr!("Explanations out of date")),
+            tr!("Explanations out of date").to_string(),
             theme::accent(),
             true,
         )
     } else {
         // What it knows: nothing changed since the explanations were
         // written. "Explanations up to date" read as all of the project
-        // explained, beside a card saying "Not explained yet."
-        (
-            format!("↻ {}", tr!("No changes to explain")),
-            theme::dim(),
-            true,
-        )
+        // explained, beside a card saying "Not explained."
+        (tr!("No changes to explain").to_string(), theme::dim(), true)
     };
     // Its words in a slot as wide as the widest of them: counting down, and
     // turning from one to the next, it moved everything to its right.
     let every = [
-        format!("↻ {}", tr!("Refreshing overview…")),
-        format!("↻ {}", tr!("Refreshing index…")),
-        format!(
-            "↻ {}",
-            tr!(
-                "Refresh in {seconds}s",
-                seconds = crate::AUTO_REFRESH_MIN_INTERVAL.as_secs()
-            )
+        tr!("Refreshing overview…").to_string(),
+        tr!("Refreshing index…").to_string(),
+        tr!(
+            "Refresh in {seconds}s",
+            seconds = crate::AUTO_REFRESH_MIN_INTERVAL.as_secs()
         ),
-        format!("↻ {}", tr!("No changes to explain")),
-        format!("↻ {}", tr!("Explanations out of date")),
+        tr!("No changes to explain").to_string(),
+        tr!("Explanations out of date").to_string(),
     ];
     let every: Vec<&str> = every.iter().map(String::as_str).collect();
-    let words = super::steady::slot(
-        text(label.clone()).size(ts::SMALL).color(color),
-        &label,
-        &every,
-        ts::SMALL,
-    );
+    // Its mark drawn before its words, as every chip of the bar has one:
+    // a "↻" typed into them stood in the words' size and face.
+    let words = row![
+        glyph::icon(Glyph::Refresh, color, 11.0),
+        super::steady::slot(
+            text(label.clone()).size(ts::SMALL).color(color),
+            &label,
+            &every,
+            ts::SMALL,
+        ),
+    ]
+    .spacing(5)
+    .align_y(iced::Center);
     let mut b = button(words)
         .style(theme::icon_button(false))
         .padding([2, 8]);
@@ -1498,11 +1608,11 @@ pub(crate) fn refresh_chip(app: &App) -> Option<Element<'_, Message>> {
             tr!("Explain All"),
             super::toolbar::explain_all_message(app),
         ));
+        // Named where the pointer rests by what a press does: its words
+        // are the state it shows.
         return Some(super::toolbar::tip_at(
             b,
-            tr!(
-                "Explain what's new, changed or not yet explained. Shows the cost before anything runs."
-            ),
+            tr!("Explain All"),
             None,
             tooltip::Position::Top,
         ));
@@ -1511,7 +1621,7 @@ pub(crate) fn refresh_chip(app: &App) -> Option<Element<'_, Message>> {
 }
 
 /// What a file no grammar reads is, said by its name: prose in Markdown —
-/// a README — is Markdown, not "Plain text".
+/// a README — is Markdown, not "Plain Text".
 fn untagged_kind(path: &std::path::Path) -> &'static str {
     let ext = path
         .extension()
@@ -1520,7 +1630,7 @@ fn untagged_kind(path: &std::path::Path) -> &'static str {
     match ext.as_deref() {
         Some("md" | "markdown" | "mdx") => "Markdown",
         Some("rst") => "reStructuredText",
-        _ => tr!("Plain text"),
+        _ => tr!("Plain Text"),
     }
 }
 
@@ -1544,6 +1654,15 @@ mod target_name_tests {
         assert_eq!(named("Web (wasm32)"), "Web");
         let host = Target::host();
         assert!(!target_name(&host).contains('('), "{}", target_name(&host));
+    }
+
+    /// The machine's own target is listed by its system's name, as the
+    /// status bar says it ("Host (macOS)"), not by its id ("macos").
+    #[test]
+    fn the_host_target_is_listed_by_its_systems_name() {
+        let host = Target::host();
+        let listed = super::target_label(&host);
+        assert_eq!(listed, format!("Host ({})", target_name(&host)));
     }
 }
 
@@ -1574,7 +1693,7 @@ mod untagged_kind_tests {
     fn a_readme_is_markdown() {
         assert_eq!(untagged_kind(Path::new("/p/README.md")), "Markdown");
         assert_eq!(untagged_kind(Path::new("/p/docs/guide.MD")), "Markdown");
-        assert_eq!(untagged_kind(Path::new("/p/notes.txt")), "Plain text");
-        assert_eq!(untagged_kind(Path::new("/p/LICENSE")), "Plain text");
+        assert_eq!(untagged_kind(Path::new("/p/notes.txt")), "Plain Text");
+        assert_eq!(untagged_kind(Path::new("/p/LICENSE")), "Plain Text");
     }
 }
