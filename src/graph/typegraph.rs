@@ -953,6 +953,16 @@ mod tests {
         }
     }
 
+    /// A Python `TypeVar`'s or `NewType`'s name, a string, is not a type it
+    /// extends (flask's `T_after_request = t.TypeVar("T_after_request",
+    /// bound=…)` extended itself); a `NewType`'s supertype still is.
+    #[test]
+    fn a_python_type_variables_own_name_is_not_its_base() {
+        let of = |sig: &str| inherited_names(sig, Some("python"));
+        assert!(of("T_after_request = t.TypeVar(\"T_after_request\", bound=Callable)").is_empty());
+        assert_eq!(of("UserId = NewType('UserId', int)"), ["int"]);
+    }
+
     #[test]
     fn inherited_names_come_from_each_languages_declaration() {
         let of = |sig: &str, lang: &str| inherited_names(sig, Some(lang));

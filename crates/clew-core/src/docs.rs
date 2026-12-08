@@ -108,6 +108,7 @@ fn extract_with(
     // Only the block styles consult it, and building it costs a scan of every
     // line, so the line-comment and docstring languages do not pay for it.
     let openers = match style {
+        DocStyle::Block(syntax) if syntax.nests => nested_block_openers(&lines),
         DocStyle::Block(syntax) => block_openers(&lines, syntax.open),
         _ => Vec::new(),
     };
@@ -376,6 +377,9 @@ struct BlockSyntax {
     /// Whether continuation lines carry a ` * ` gutter to strip. Lean's do
     /// not, and a `*` starting one of its lines is a Markdown bullet.
     gutter: bool,
+    /// Whether block comments nest, as Lean's do: a `/- … -/` in a doc
+    /// (an example's `sorry /- proof of P → Q -/`) is the doc's text.
+    nests: bool,
 }
 
 /// JSDoc, Javadoc and Doxygen: `/** … */`.
@@ -384,6 +388,7 @@ const C_BLOCK: BlockSyntax = BlockSyntax {
     open: "/*",
     close: "*/",
     gutter: true,
+    nests: false,
 };
 
 /// Lean: `/-- … -/`. A `/-! … -/` block documents the module it sits in.
@@ -392,6 +397,7 @@ const LEAN_BLOCK: BlockSyntax = BlockSyntax {
     open: "/-",
     close: "-/",
     gutter: false,
+    nests: true,
 };
 
 enum DocStyle {
@@ -940,6 +946,19 @@ fn language_glue(lang: Lang, line: &str, continued: &mut bool) -> Option<bool> {
         // command that scopes the declaration under it stands between the
         // declaration and its doc, as it does for Lean.
         Lang::Lean => {
+            // Lean's `#[…]` is an array and `@f x` an application, code at
+            // the start of a body's line, not a Rust attribute or a Java
+            // annotation: read as one, `#[{ ref := .missing` in Mathlib's
+            // `DeriveTraversable` glued every line below it, the next
+            // declaration's doc among them, and that doc was lost.
+            if t.starts_with("#[") || (t.starts_with('@') && !t.starts_with("@[")) {
+                return Some(false);
+            }
+            // A `/-- … -/` is its declaration's whatever blank lines stand
+            // between, as Lean reads it: it can document nothing else.
+            if t.is_empty() {
+                return Some(true);
+            }
             let scopes_next = t.ends_with(" in")
                 && [
                     "set_option ",
@@ -1005,6 +1024,66 @@ fn block_openers(lines: &[&str], open: &str) -> Vec<Option<usize>> {
     out
 }
 
+/// [`block_openers`] for Lean, whose block comments nest: for every line,
+/// the line that opened the outermost comment at or above it, so a doc
+/// holding a comment of its own (`sorry /- proof of P → Q -/`, in Mathlib's
+/// `tfae_have` doc) is found from its own `-/` — the nearest `/-` was the
+/// inner comment's, and the doc was lost. Outside comments a `--` ends
+/// the line's code and a string's `/-` opens nothing.
+fn nested_block_openers(lines: &[&str]) -> Vec<Option<usize>> {
+    work::add(lines.len());
+    let mut out = Vec::with_capacity(lines.len());
+    let mut last: Option<usize> = None;
+    let (mut depth, mut in_string) = (0usize, false);
+    for (i, l) in lines.iter().enumerate() {
+        let b = l.as_bytes();
+        let mut j = 0;
+        while j < b.len() {
+            let pair = |x: u8, y: u8| b[j] == x && b.get(j + 1) == Some(&y);
+            if depth > 0 {
+                if pair(b'/', b'-') {
+                    depth += 1;
+                    j += 2;
+                } else if pair(b'-', b'/') {
+                    depth -= 1;
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+                continue;
+            }
+            if in_string {
+                match b[j] {
+                    b'\\' => j += 1,
+                    b'"' => in_string = false,
+                    _ => {}
+                }
+                j += 1;
+                continue;
+            }
+            if pair(b'-', b'-') {
+                break;
+            }
+            if let Some(end) = crate::lean::char_literal_end(b, j) {
+                j = end;
+                continue;
+            }
+            if pair(b'/', b'-') {
+                depth = 1;
+                last = Some(i);
+                j += 2;
+                continue;
+            }
+            if b[j] == b'"' {
+                in_string = true;
+            }
+            j += 1;
+        }
+        out.push(last);
+    }
+    out
+}
+
 /// How far above a symbol its documentation may open. A doc comment is a local
 /// construct, so when the nearest `/*` is farther than this the `*/` that led
 /// here is far likelier a string literal than the close of this symbol's docs.
@@ -1054,13 +1133,24 @@ fn collect_block(
             (false, 1..) => line.trim_end(),
             _ => line.trim(),
         };
-        if let Some(p) = s.find(syntax.doc) {
-            s = s[p + syntax.doc.len()..].trim_start();
-        } else if let Some(p) = s.find(syntax.open) {
-            s = s[p + syntax.open.len()..].trim_start();
+        // Where comments nest, only the block's own first line opens it and
+        // its last closes it: the comment in a line between is the doc's.
+        let (first, last) = (i == 0, start + i == end);
+        if !syntax.nests || first {
+            if let Some(p) = s.find(syntax.doc) {
+                s = s[p + syntax.doc.len()..].trim_start();
+            } else if let Some(p) = s.find(syntax.open) {
+                s = s[p + syntax.open.len()..].trim_start();
+            }
         }
-        if let Some(p) = s.find(syntax.close) {
-            s = s[..p].trim_end();
+        if !syntax.nests || last {
+            let close = match syntax.nests {
+                true => s.rfind(syntax.close),
+                false => s.find(syntax.close),
+            };
+            if let Some(p) = close {
+                s = s[..p].trim_end();
+            }
         }
         let s = match syntax.gutter {
             true => s.strip_prefix('*').map(str::trim_start).unwrap_or(s),
@@ -2353,6 +2443,50 @@ fn doc_section(name: &str, body: &[String], numpy: bool) -> Vec<String> {
         for (head, more) in entries {
             out.push(doc_entry(&head, &more, numpy));
         }
+    } else if numpy && name == "See Also" {
+        // NumPy's `name : what it is` lines, the text going on indented
+        // under its line (`ma.average : average for masked arrays -- …`
+        // over `"missing" values`): an entry each. Read as prose, each
+        // indented line went on as a block of Python.
+        let mut entries: Vec<(String, String)> = Vec::new();
+        for line in body {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if indent_of(line) == 0 || entries.is_empty() {
+                // `name: text` too, as pandas' `DataFrame.isna: Indicate …`.
+                let (name, text) = line
+                    .split_once(" : ")
+                    .or_else(|| line.split_once(": "))
+                    .unwrap_or((line, ""));
+                entries.push((name.trim().to_string(), text.trim().to_string()));
+            } else if let Some(last) = entries.last_mut() {
+                if !last.1.is_empty() {
+                    last.1.push(' ');
+                }
+                last.1.push_str(line.trim());
+            }
+        }
+        for (name, text) in entries {
+            // A name written with marks of its own (a role, ``literal``)
+            // is left as it reads: in a code span its backticks end the
+            // span.
+            let name = match name.contains('`') {
+                true => name,
+                false => format!("`{name}`"),
+            };
+            out.push(match text.is_empty() {
+                true => format!("- {name}"),
+                false => format!("- {name}: {text}"),
+            });
+        }
+    } else if name.starts_with("Example") && body.iter().any(|l| l.trim_start().starts_with(">>>"))
+    {
+        // Doctests and the prose between them, as NumPy writes its
+        // examples: each `>>>` run (to the blank line that ends it) a
+        // block of Python, a sentence about it a sentence. As one block,
+        // the sentences read as code.
+        out.extend(prose_and_code(body));
     } else if name.starts_with("Example") && !body.iter().any(|l| l.trim_end().ends_with("::")) {
         // An example is code, whether doctest or not: `config = load()`
         // over `for x in config:` read as one sentence. One that says what
@@ -3031,6 +3165,30 @@ def request(
         );
     }
 
+    /// NumPy's See Also (numpy's `average`): an entry a name, its text
+    /// going on indented under it. Its indented lines read as Python.
+    #[test]
+    fn a_numpy_see_also_reads_as_a_list_of_names() {
+        let doc = "Average.\n\nSee Also\n--------\nmean\n\nma.average : average for masked arrays -- useful if your data contains\n             \"missing\" values\nnumpy.result_type: Returns the type.";
+        assert_eq!(
+            python_doc_markdown(doc),
+            "Average.\n\n**See Also**\n\n- `mean`\n- `ma.average`: average for masked arrays -- useful if your data contains \"missing\" values\n- `numpy.result_type`: Returns the type."
+        );
+    }
+
+    /// NumPy's examples are doctests with sentences between them (numpy's
+    /// `average`: "With ``keepdims=True``, the following result has shape
+    /// (3, 1)."): the sentences are prose, each doctest a block of Python.
+    /// The whole section read as one block, the sentences as code.
+    #[test]
+    fn prose_between_doctests_in_examples_is_prose() {
+        let doc = "Average.\n\nExamples\n--------\n>>> data = np.arange(6)\n>>> np.average(data)\n2.5\n\nWith ``keepdims=True``, the result keeps its shape.\n\n>>> np.average(data, keepdims=True)\narray([2.5])";
+        assert_eq!(
+            python_doc_markdown(doc),
+            "Average.\n\n**Examples**\n\n```python\n>>> data = np.arange(6)\n>>> np.average(data)\n2.5\n```\n\nWith ``keepdims=True``, the result keeps its shape.\n\n```python\n>>> np.average(data, keepdims=True)\narray([2.5])\n```"
+        );
+    }
+
     #[test]
     fn sphinx_fields_read_as_markdown() {
         let doc = "Open a file.\n\n:param path: where it is.\n:type path: str\n:param int mode: how,\n    as os.open takes it.\n:returns: the handle.\n:rtype: File\n:raises OSError: if it cannot.";
@@ -3465,6 +3623,36 @@ mod markup_tests {
         assert_eq!(
             docs.get(&16).map(String::as_str),
             Some("Opened."),
+            "{docs:?}"
+        );
+    }
+
+    /// Mathlib's Lean: a body line starting with an array (`#[{ ref := …`,
+    /// a quoted name `` `specialize `` in it) or an explicit application
+    /// (`@foo`) glues nothing to the doc below
+    /// it; a blank line does not part a doc from its declaration; and a
+    /// comment in a doc (`sorry /- proof -/`) is the doc's text.
+    #[test]
+    fn a_lean_doc_is_found_past_arrays_blank_lines_and_comments_in_it() {
+        let src = "def run : List Nat := do\n  f\n    #[{ ref := .missing\n        name := `specialize }]\n  @g 1\n\n\
+                   /-- Similar to `run`. -/\ndef similar := 1\n\n\
+                   /-- Apart.\n-/\n\nclass Apart where\n\n\
+                   /-- Has:\n  tfae_have 1 → 2 := sorry /- proof of P → Q -/\n  done\n-/\n\
+                   syntax (name := tfaeHave) \"tfae_have \" term : tactic\n";
+        let docs = located_docs_of(src, "lean");
+        assert_eq!(
+            docs.get(&8).map(String::as_str),
+            Some("Similar to `run`."),
+            "{docs:?}"
+        );
+        assert_eq!(
+            docs.get(&13).map(String::as_str),
+            Some("Apart."),
+            "{docs:?}"
+        );
+        assert_eq!(
+            docs.get(&19).map(String::as_str),
+            Some("Has:\ntfae_have 1 → 2 := sorry /- proof of P → Q -/\ndone"),
             "{docs:?}"
         );
     }

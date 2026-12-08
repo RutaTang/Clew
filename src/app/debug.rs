@@ -1688,13 +1688,14 @@ impl App {
     pub(crate) fn test_at(&self, pane: usize, line: usize) -> Option<crate::TestAt> {
         use clew_core::runnables::RunnableKind;
         let viewer = self.proj.panes.get(pane).and_then(Option::as_ref)?;
-        let lang = viewer.lang_key.filter(|l| {
+        // Only the languages whose tests are run from here.
+        viewer.lang_key.filter(|l| {
             matches!(*l, "rust" | "python" | "javascript" | "typescript" | "tsx")
                 || clew_core::langtests::handles(l)
         })?;
         let remote = self.connection.is_remote();
-        let found =
-            clew_core::runnables::runnables_in(lang, &viewer.abs.to_string_lossy(), &viewer.source);
+        // The viewer's, which see a Python test's conftest fixtures too.
+        let found = viewer.runnables();
         let test = clew_core::runnables::runnable_at(&found, line)?;
         Some(match test.kind {
             RunnableKind::Main => return None,

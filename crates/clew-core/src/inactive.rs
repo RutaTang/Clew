@@ -375,6 +375,7 @@ fn walk_node(node: Node, src: &[u8], host: &Cfg, out: &mut Vec<(usize, usize)>) 
     // needs it. Searched for from each attribute, a run of them cost its
     // length per attribute.
     let mut items_after: Option<Vec<Option<Node>>> = None;
+    let mut runs_from: Option<Vec<usize>> = None;
     for (i, &child) in children.iter().enumerate() {
         // An outer `#[cfg(...)]` is a *preceding sibling* of the item it gates.
         // When it's inactive, dim from the attribute through the item that
@@ -409,8 +410,63 @@ fn walk_node(node: Node, src: &[u8], host: &Cfg, out: &mut Vec<(usize, usize)>) 
             } else {
                 item.unwrap_or(child)
             };
-            out.push((child.start_position().row, gated.end_position().row));
+            // The item's outer attributes and doc comments above the `cfg`
+            // go with it (`/// …` then `#[derive(…)]` then `#[cfg(…)]`):
+            // dimmed from the `cfg` down, they read as code that is built.
+            // The run is the unbroken one right above: an ordinary comment,
+            // a blank line, or the end of the previous item ends it. Where
+            // each child's run starts is found in one pass, as the items
+            // after are: walked back from each attribute, a run of them cost
+            // its length per attribute.
+            let runs_from = runs_from.get_or_insert_with(|| {
+                let mut from: Vec<usize> = (0..children.len()).collect();
+                for k in 1..children.len() {
+                    let (above, below) = (children[k - 1], children[k]);
+                    let joined = last_row(above) + 1 >= below.start_position().row;
+                    let ends_a_line =
+                        k < 2 || last_row(children[k - 2]) < above.start_position().row;
+                    if joined && ends_a_line && is_outer_attribute_or_doc(above, src) {
+                        from[k] = from[k - 1];
+                    }
+                }
+                from
+            });
+            let first = runs_from[i];
+            out.push((
+                children[first].start_position().row,
+                gated.end_position().row,
+            ));
         }
+    }
+}
+
+/// The last row `node`'s text is on: a line comment holds its newline, so
+/// it ends at the start of the next row.
+fn last_row(node: Node) -> usize {
+    let end = node.end_position();
+    if end.column == 0 && end.row > node.start_position().row {
+        end.row - 1
+    } else {
+        end.row
+    }
+}
+
+/// Whether `node` is part of the attribute run an item is written with: an
+/// outer attribute (`#[derive(…)]`) or an outer doc comment (`/// …`,
+/// `/** … */`). An inner one (`//!`, `#![…]`) is its module's, and an
+/// ordinary comment (`//`, `////`) no item's.
+fn is_outer_attribute_or_doc(node: Node, src: &[u8]) -> bool {
+    match node.kind() {
+        "attribute_item" => true,
+        "line_comment" => {
+            let text = node.utf8_text(src).unwrap_or_default();
+            text.starts_with("///") && !text.starts_with("////")
+        }
+        "block_comment" => {
+            let text = node.utf8_text(src).unwrap_or_default();
+            text.starts_with("/**") && !text.starts_with("/***") && text != "/**/"
+        }
+        _ => false,
     }
 }
 
@@ -2473,6 +2529,48 @@ mod tests {
             family: "unix".into(),
             env: None,
         }
+    }
+
+    /// An item the build leaves out goes with its outer attributes and doc
+    /// comments, above its `cfg` as below it — socket2's `sockref.rs` writes
+    /// `/// On Unix, …` over `#[cfg(windows)]` and a `#[cfg_attr(docsrs,
+    /// …)]` under it, cc's `job_token.rs` documents a field gated by
+    /// `#[cfg(windows)]` — but not an ordinary comment, a run a blank line
+    /// parts from it, or what ends the previous item's line.
+    #[test]
+    fn a_gated_items_attributes_and_docs_are_dimmed_with_it() {
+        let src = "\
+fn built() {}
+// An ordinary comment.
+/// On Unix, a corresponding implementation exists.
+#[cfg(windows)]
+#[cfg_attr(docsrs, doc(cfg(windows)))]
+impl From<u8> for Sock {}
+
+#[derive(Debug)]
+
+/// Parted from its item by a blank line.
+#[derive(Clone)]
+#[cfg(windows)]
+/// Between two attributes.
+#[repr(C)]
+struct Win;
+struct Server {
+    jobserver: u8, /// trailing
+    /// Tokens taken from the semaphore.
+    #[cfg(windows)]
+    semaphore_tokens: u8,
+}
+#[cfg(unix)]
+/// Built.
+fn unix() {}
+";
+        let mut lines: Vec<usize> = inactive_lines(src, "rust", &host_macos())
+            .into_iter()
+            .map(|l| l + 1)
+            .collect();
+        lines.sort();
+        assert_eq!(lines, [3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 18, 19, 20]);
     }
 
     /// The phones and the browser are targets too: Rust's cfgs, C's

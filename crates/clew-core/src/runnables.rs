@@ -69,6 +69,45 @@ pub fn runnables_in(lang: &str, rel: &str, source: &str) -> Vec<Runnable> {
 /// Rust and Python have them, JavaScript and TypeScript their tests, and
 /// Lean its `main`; other languages none yet.
 pub fn runnables(lang: &str, source: &str) -> Vec<Runnable> {
+    runnables_given(lang, source, &Fixtures::default())
+}
+
+/// The parametrized pytest fixtures a Python test file sees from outside
+/// it: those of the `conftest.py` files above it, by name, and whether one
+/// of them is `autouse` (see [`conftest_fixtures`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Fixtures {
+    pub names: Vec<String>,
+    pub autouse: bool,
+}
+
+impl Fixtures {
+    /// These, with those of the conftest `source` too.
+    pub fn add_conftest(&mut self, source: &str) {
+        let found = conftest_fixtures(source);
+        self.names.extend(found.names);
+        self.autouse |= found.autouse;
+    }
+}
+
+/// The parametrized fixtures the `conftest.py` `source` defines (a module's
+/// and its classes' are a test's alike: [`params::parametrized_fixtures`]
+/// of its top level).
+pub fn conftest_fixtures(source: &str) -> Fixtures {
+    let Some(tree) = parse(source, Lang::Python) else {
+        return Fixtures::default();
+    };
+    let (names, autouse) = params::parametrized_fixtures(tree.root_node(), source);
+    Fixtures { names, autouse }
+}
+
+/// [`runnables`] of a Python test file that sees the parametrized fixtures
+/// `outer` of the `conftest.py` files above it: a test that takes one (or
+/// any test, under an `autouse` one) has ids of its cases not known from
+/// the file, and is offered whole (pandas' `frame_or_series`, which named
+/// `test_rank_inf_nans_na_option[top-True-expected0]` where pytest has
+/// `[DataFrame-average-top-True-expected0]`). Other languages ignore it.
+pub fn runnables_given(lang: &str, source: &str, outer: &Fixtures) -> Vec<Runnable> {
     let language = match lang {
         "javascript" | "typescript" | "tsx" => return ecma_tests(lang, source),
         "rust" => Lang::Rust,
@@ -101,8 +140,17 @@ pub fn runnables(lang: &str, source: &str) -> Vec<Runnable> {
         }
         _ => {
             let root = tree.root_node();
-            let parametrized = marks_parametrize(root, source);
-            python(root, source, &entries, &mut scopes, parametrized, &mut out);
+            let (mut fixtures, autouse) = params::parametrized_fixtures(root, source);
+            fixtures.extend(outer.names.iter().cloned());
+            let parametrized = autouse || outer.autouse || marks_parametrize(root, source);
+            python(
+                root,
+                source,
+                &entries,
+                &mut scopes,
+                (parametrized, &fixtures),
+                &mut out,
+            );
         }
     }
     // A test file's tests, all of them: what Run Test runs from a line in
@@ -324,6 +372,20 @@ fn marks_parametrize(block: Node, source: &str) -> bool {
     })
 }
 
+/// Whether the class body `body` defines `__init__` or `__new__`.
+fn constructs(body: Node, source: &str) -> bool {
+    let mut cursor = body.walk();
+    body.named_children(&mut cursor).any(|statement| {
+        let def = match statement.kind() {
+            "decorated_definition" => statement.child_by_field_name("definition"),
+            _ => Some(statement),
+        };
+        def.filter(|d| d.kind() == "function_definition")
+            .and_then(|d| d.child_by_field_name("name"))
+            .is_some_and(|n| matches!(text(n, source), "__init__" | "__new__"))
+    })
+}
+
 fn text<'a>(node: Node, source: &'a str) -> &'a str {
     source.get(node.byte_range()).unwrap_or("")
 }
@@ -453,15 +515,19 @@ fn proptest_tests(call: Node, source: &str, scopes: &[String], out: &mut Vec<Run
 
 /// A Python block (a module, a class's body): its tests, through its
 /// classes, and a module's `if __name__ == "__main__":` block. Not inside
-/// a function: pytest collects nothing there.
+/// a function: pytest collects nothing there. `parametrized` says whether
+/// every test here has ids of its cases not known from the test alone, and
+/// `fixtures` names the parametrized fixtures in scope (see
+/// [`params::parametrized_fixtures`]): a test that takes one has too.
 fn python(
     block: Node,
     source: &str,
     entries: &EntryPoints,
     scopes: &mut Vec<String>,
-    parametrized: bool,
+    (parametrized, fixtures): (bool, &[String]),
     out: &mut Vec<Runnable>,
 ) {
+    let fixtures_around = fixtures;
     let mut cursor = block.walk();
     for statement in block.named_children(&mut cursor) {
         // `@decorator\ndef …` / `@decorator\nclass …`: the definition.
@@ -480,8 +546,10 @@ fn python(
                 let name_text = text(name, source);
                 let line = name.start_position().row + 1;
                 // Only test classes are walked into (below): a method here
-                // is one pytest collects.
-                if entries.is_test(line, name_text) {
+                // is one pytest collects — unless it is a fixture, which
+                // pytest never runs as a test whatever its name
+                // (scikit-learn's `@pytest.fixture def test_category_dir_1`).
+                if entries.is_test(line, name_text) && !params::is_fixture(statement, source) {
                     out.push(Runnable {
                         kind: RunnableKind::Test,
                         name: name_text.to_string(),
@@ -490,7 +558,10 @@ fn python(
                         scopes: scopes.clone(),
                     });
                     // Each case of a parametrized test, on its own lines.
-                    if statement.kind() == "decorated_definition" && !parametrized {
+                    if statement.kind() == "decorated_definition"
+                        && !parametrized
+                        && !params::takes_any(item, fixtures, source)
+                    {
                         for case in params::cases(statement, source) {
                             out.push(Runnable {
                                 kind: RunnableKind::Test,
@@ -520,9 +591,18 @@ fn python(
                 if !(name_text.starts_with("Test") || bases.contains("TestCase")) {
                     continue;
                 }
+                // pytest collects no plain class with its own `__init__`
+                // (or `__new__`): it warns "cannot collect test class" and
+                // runs none of its tests. unittest's classes are its own.
+                if !bases.contains("TestCase") && constructs(body, source) {
+                    continue;
+                }
                 // A class parametrized as a whole gives its tests' cases
                 // its own ids too.
+                let (mut fixtures, autouse) = params::parametrized_fixtures(body, source);
+                fixtures.extend_from_slice(fixtures_around);
                 let parametrized = parametrized
+                    || autouse
                     || marks_parametrize(body, source)
                     || (statement.kind() == "decorated_definition"
                         && text(statement, source)
@@ -530,7 +610,14 @@ fn python(
                             .is_some_and(|decorators| decorators.contains("parametrize")));
                 let first = out.len();
                 scopes.push(name_text.to_string());
-                python(body, source, entries, scopes, parametrized, out);
+                python(
+                    body,
+                    source,
+                    entries,
+                    scopes,
+                    (parametrized, &fixtures),
+                    out,
+                );
                 scopes.pop();
                 // The class's tests, all of them, when it has any.
                 if out.len() > first {
@@ -605,6 +692,24 @@ pub fn pytest_node(rel: &str, runnable: &Runnable) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "a look at what Run finds in a file (RUNNABLES_LANG, RUNNABLES_FILE)"]
+    fn probe_the_runnables_of_a_file() {
+        let (Ok(lang), Ok(file)) = (
+            std::env::var("RUNNABLES_LANG"),
+            std::env::var("RUNNABLES_FILE"),
+        ) else {
+            return;
+        };
+        let source = std::fs::read_to_string(file).unwrap();
+        for r in runnables(&lang, &source) {
+            println!(
+                "{:?} {:?} line {} span {:?} scopes {:?}",
+                r.kind, r.name, r.line, r.span, r.scopes
+            );
+        }
+    }
 
     fn named(found: &[Runnable]) -> Vec<(RunnableKind, String, usize, Vec<String>)> {
         found
@@ -1016,6 +1121,208 @@ def test_values(v):
         let marked = format!("pytestmark = pytest.mark.parametrize(\"k\", [1, 2])\n{source}");
         assert!(
             runnables("python", &marked)
+                .iter()
+                .all(|r| !r.name.contains('[')),
+        );
+    }
+
+    /// pytest collects no test class with an `__init__` of its own ("cannot
+    /// collect test class … because it has a __init__ constructor"): none
+    /// of its methods is a test. A unittest class's `__init__` is its own
+    /// business.
+    #[test]
+    fn a_test_class_with_its_own_init_has_no_tests() {
+        let source = "\
+import unittest
+
+class TestWithInit:
+    def __init__(self):
+        pass
+
+    def test_never(self):
+        pass
+
+class TestPlain:
+    def test_runs(self):
+        pass
+
+class TestCaseInit(unittest.TestCase):
+    def __init__(self, *args):
+        super().__init__(*args)
+
+    def test_unit(self):
+        pass
+";
+        let names: Vec<(String, Vec<String>)> = runnables("python", source)
+            .into_iter()
+            .filter(|r| r.kind == RunnableKind::Test)
+            .map(|r| (r.name, r.scopes))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("test_runs".to_string(), vec!["TestPlain".to_string()]),
+                ("test_unit".to_string(), vec!["TestCaseInit".to_string()]),
+            ]
+        );
+    }
+
+    /// A test that takes a parametrized fixture of a `conftest.py` above
+    /// its file (pandas' `frame_or_series`) has the fixture's ids in its
+    /// cases' too: it is offered whole. So is every test under an
+    /// `autouse` one; a test that takes neither keeps its cases.
+    #[test]
+    fn a_test_taking_a_conftests_parametrized_fixture_has_no_cases_known_alone() {
+        let source = "\
+import pytest
+
+@pytest.mark.parametrize(\"x\", [
+    3,
+    4,
+])
+def test_framed(frame_or_series, x):
+    pass
+
+@pytest.mark.parametrize(\"x\", [
+    3,
+    4,
+])
+def test_plain(x):
+    pass
+";
+        let mut outer = Fixtures::default();
+        outer.add_conftest(
+            "import pytest\n\n@pytest.fixture(params=[DataFrame, Series])\ndef frame_or_series(request):\n    return request.param\n",
+        );
+        assert_eq!(outer.names, ["frame_or_series"]);
+        let names = |outer: &Fixtures| -> Vec<String> {
+            runnables_given("python", source, outer)
+                .into_iter()
+                .filter(|r| r.kind == RunnableKind::Test)
+                .map(|r| r.name)
+                .collect()
+        };
+        assert_eq!(
+            names(&outer),
+            [
+                "test_framed",
+                "test_plain",
+                "test_plain[3]",
+                "test_plain[4]"
+            ]
+        );
+        // The file alone does not know the fixture.
+        assert_eq!(names(&Fixtures::default()).len(), 6);
+        outer.add_conftest(
+            "@pytest.fixture(params=[1, 2], autouse=True)\ndef each(request):\n    pass\n",
+        );
+        assert_eq!(names(&outer), ["test_framed", "test_plain"]);
+    }
+
+    /// A fixture is no test, whatever it is called: pytest never collects
+    /// scikit-learn's `@pytest.fixture def test_category_dir_1(…)`, and
+    /// Run Test on it ran nothing.
+    #[test]
+    fn a_fixture_named_like_a_test_is_no_test() {
+        let source = "\
+import pytest
+
+@pytest.fixture
+def test_dir(tmp_path):
+    return tmp_path
+
+@pytest.fixture(scope=\"function\", autouse=True)
+def test_all_closed():
+    yield
+
+class TestPlot:
+    @pytest.fixture
+    def test_data(self):
+        pass
+
+    def test_plot(self, test_data):
+        pass
+
+def test_uses(test_dir):
+    pass
+";
+        let names: Vec<String> = runnables("python", source)
+            .into_iter()
+            .filter(|r| r.kind == RunnableKind::Test)
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(names, ["test_plot", "test_uses"]);
+    }
+
+    /// A test that takes a parametrized fixture of its file — of its
+    /// class or its module, or an `autouse` one — has the fixture's ids in
+    /// its cases' too (pytest names pandas' `test_rank_inf_nans_na_option[average-top-True-expected0]`):
+    /// its cases are not known from its `parametrize` alone, and the test
+    /// runs whole. One that does not take it keeps its cases.
+    #[test]
+    fn a_test_taking_a_parametrized_fixture_has_no_cases_known_alone() {
+        let source = "\
+import pytest
+
+class TestRank:
+    @pytest.fixture(params=[\"average\", \"min\"])
+    def method(self, request):
+        return request.param
+
+    @pytest.mark.parametrize(\"na_option\", [
+        \"top\",
+        \"bottom\",
+    ])
+    def test_with(self, method, na_option):
+        pass
+
+    @pytest.mark.parametrize(\"na_option\", [
+        \"top\",
+        \"bottom\",
+    ])
+    def test_without(self, na_option):
+        pass
+
+@pytest.fixture(params=[1, 2], name=\"kind\")
+def kind_fixture(request):
+    return request.param
+
+@pytest.mark.parametrize(\"x\", [
+    3,
+    4,
+])
+def test_kind(kind: int, x):
+    pass
+
+@pytest.mark.parametrize(\"x\", [
+    3,
+    4,
+])
+def test_plain(x):
+    pass
+";
+        let names: Vec<String> = runnables("python", source)
+            .into_iter()
+            .filter(|r| r.kind == RunnableKind::Test)
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "test_with",
+                "test_without",
+                "test_without[top]",
+                "test_without[bottom]",
+                "test_kind",
+                "test_plain",
+                "test_plain[3]",
+                "test_plain[4]",
+            ]
+        );
+        // An autouse one is taken by every test of its block.
+        let autouse = source.replace("params=[1, 2],", "params=[1, 2], autouse=True,");
+        assert!(
+            runnables("python", &autouse)
                 .iter()
                 .all(|r| !r.name.contains('[')),
         );

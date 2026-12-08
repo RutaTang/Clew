@@ -403,7 +403,7 @@ impl Lang {
         use tree_sitter_typescript as ts;
         match self {
             Lang::Rust => &[tree_sitter_rust::HIGHLIGHTS_QUERY, RUST_REFINEMENTS],
-            Lang::Python => &[tree_sitter_python::HIGHLIGHTS_QUERY],
+            Lang::Python => &[tree_sitter_python::HIGHLIGHTS_QUERY, PYTHON_REFINEMENTS],
             Lang::JavaScript => &[js::HIGHLIGHT_QUERY, js::JSX_HIGHLIGHT_QUERY],
             Lang::TypeScript => &[js::HIGHLIGHT_QUERY, ts::HIGHLIGHTS_QUERY],
             Lang::Tsx => &[
@@ -653,6 +653,13 @@ const SQL_HIGHLIGHT_OVERRIDES: &str = r#"
   (#match? @number "^[-+]?[0-9]*\\.[0-9]+$"))
 "#;
 
+/// What tree-sitter-python's own highlight query leaves out: the `type`
+/// of a type alias statement (`type Vector = list[float]`, PEP 695) is
+/// no keyword in its list, and was left plain beside a coloured `class`.
+const PYTHON_REFINEMENTS: &str = r#"
+(type_alias_statement "type" @keyword)
+"#;
+
 /// The capture names of tree-sitter-sequel's highlight query that are not
 /// clew's, and the style each stands for (empty: none). A capture
 /// tree-sitter-highlight does not know is not merely unstyled — the LAST
@@ -682,6 +689,16 @@ const RUST_REFINEMENTS: &str = r##"
  (#match? @module "^[a-z_]"))
 ((scoped_type_identifier path: (scoped_identifier name: (identifier) @module) . "::" @module.separator)
  (#match? @module "^[a-z_]"))
+
+;; tree-sitter-rust's own all-caps rule ends its pattern in a stray `'`
+;; (`"^[A-Z][A-Z\\d_]+$'"`) and matches nothing: `const MAX`, `static
+;; COUNT` and `Self::ORIGIN` were coloured as enum variants are.
+((identifier) @constant
+ (#match? @constant "^[A-Z][A-Z\\d_]+$"))
+
+;; A loop label (`'outer: loop { break 'outer; }`) is a label, as a
+;; lifetime's name is: its name was left plain.
+(label (identifier) @label)
 
 (attribute_item ["#" "[" "]"] @attribute)
 (inner_attribute_item ["#" "!" "[" "]"] @attribute)
@@ -3365,13 +3382,17 @@ pub fn highlight_lines(source: &str, lang_key: Option<&'static str>) -> Vec<HlLi
         // attribute's arguments (`@[to_additive (attr := simp)]`) or an
         // instance's priority the grammar does not take, blanked for it —
         // the declaration's keyword and name were drawn as an expression's
-        // words — and its text drawn as written.
+        // words — and its text drawn as written. The notations the grammar
+        // does not know are read as stand-ins it does
+        // (`crate::lean::highlightable`), and what it still drew wrong
+        // mended ([`lean_mended`]).
         Lang::Lean => crate::lean::commands(source)
             .into_iter()
             .flat_map(|range| {
                 let command = &source[range];
-                let readable = crate::lean::readable(command);
-                highlight_read_as(command, &readable, config)
+                let readable = crate::lean::highlightable(command);
+                highlight_read_as_snapped(command, &readable, config, true)
+                    .map(lean_mended)
                     .unwrap_or_else(|| plain_lines(command))
             })
             .collect(),
@@ -3481,6 +3502,20 @@ fn highlight_read_as(
     read: &str,
     config: &HighlightConfiguration,
 ) -> Option<Vec<HlLine>> {
+    highlight_read_as_snapped(source, read, config, false)
+}
+
+/// [`highlight_read_as`], and with `snap` a style that starts or ends
+/// inside one of `source`'s characters — `read` holding a narrower
+/// stand-in there (Lean's `=> ` for `↦`) — moved to that character's
+/// end: the character drawn in the style that starts at its first byte.
+/// Without it, such a command was not highlighted at all.
+fn highlight_read_as_snapped(
+    source: &str,
+    read: &str,
+    config: &HighlightConfiguration,
+    snap: bool,
+) -> Option<Vec<HlLine>> {
     if read.len() != source.len() {
         return None;
     }
@@ -3500,6 +3535,13 @@ fn highlight_read_as(
             }
             HighlightEvent::Source { start, end } => {
                 let style = stack.last().copied();
+                let (start, end) = match snap {
+                    true => (ceil_boundary(source, start), ceil_boundary(source, end)),
+                    false => (start, end),
+                };
+                if start >= end {
+                    continue;
+                }
                 let mut rest = source.get(start..end)?;
                 while let Some(pos) = rest.find('\n') {
                     let (head, tail) = rest.split_at(pos);
@@ -3521,6 +3563,196 @@ fn highlight_read_as(
     Some(lines)
 }
 
+/// The first character boundary of `text` at or after byte `at`.
+fn ceil_boundary(text: &str, mut at: usize) -> usize {
+    while at < text.len() && !text.is_char_boundary(at) {
+        at += 1;
+    }
+    at.min(text.len())
+}
+
+/// Lean's reserved words: the keywords and command keywords no name can be
+/// (`def at := 1` is an error), the tactics aside — `simp` and `exact` are
+/// names, and stay as the grammar draws them.
+const LEAN_RESERVED: &[&str] = &[
+    "abbrev",
+    "at",
+    "attribute",
+    "axiom",
+    "break",
+    "builtin_initialize",
+    "by",
+    "calc",
+    "catch",
+    "class",
+    "coinductive",
+    "continue",
+    "declare_syntax_cat",
+    "decreasing_by",
+    "def",
+    "deriving",
+    "do",
+    "elab",
+    "elab_rules",
+    "else",
+    "end",
+    "example",
+    "export",
+    "extends",
+    "finally",
+    "for",
+    "forall",
+    "from",
+    "fun",
+    "generalizing",
+    "have",
+    "hiding",
+    "if",
+    "import",
+    "in",
+    "include",
+    "inductive",
+    "infix",
+    "infixl",
+    "infixr",
+    "initialize",
+    "instance",
+    "let",
+    "local",
+    "macro",
+    "macro_rules",
+    "match",
+    "meta",
+    "mut",
+    "mutual",
+    "namespace",
+    "nofun",
+    "nomatch",
+    "noncomputable",
+    "nonrec",
+    "notation",
+    "omit",
+    "opaque",
+    "open",
+    "partial",
+    "postfix",
+    "prefix",
+    "private",
+    "protected",
+    "public",
+    "renaming",
+    "return",
+    "scoped",
+    "section",
+    "set_option",
+    "show",
+    "structure",
+    "suffices",
+    "syntax",
+    "termination_by",
+    "then",
+    "theorem",
+    "try",
+    "universe",
+    "unless",
+    "unsafe",
+    "using",
+    "variable",
+    "where",
+    "while",
+    "with",
+];
+
+/// Whether `c` is part of a Lean name as a reader sees one: letters and
+/// digits (subscripts too), `_`, `'`, `!`, `?`, the dots between its parts
+/// and the guillemets of a quoted one (`«show»`).
+fn lean_name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '\'' | '!' | '?' | '.' | '«' | '»')
+}
+
+/// Whether `c` is a Lean operator or notation character: the arrows and
+/// the mathematical operators (`∈ ⊆ ≃ ∘ ∞ ⨅ ⋃`), `• × ¬`, the superscript
+/// signs of `⁻¹`, and ASCII's arithmetic and comparison signs. Brackets
+/// (`⟨ ⟩ ⦃ ⦄ ⟦ ⟧`) and letters are not; nor are `∀ ∃`, keywords.
+fn lean_operator_char(c: char) -> bool {
+    matches!(
+        c,
+        '+' | '-' | '*' | '/' | '%' | '=' | '<' | '>' | '^' | '&' | '$'
+    ) || matches!(c, '•' | '×' | '¬' | '⁺' | '⁻' | '⁼')
+        || (('\u{2190}'..='\u{22FF}').contains(&c) && !matches!(c, '∀' | '∃' | '∄'))
+        || ('\u{2A00}'..='\u{2AFF}').contains(&c)
+        || (('\u{27C0}'..='\u{27FF}').contains(&c) && !('\u{27E6}'..='\u{27EF}').contains(&c))
+        || (('\u{2900}'..='\u{29FF}').contains(&c) && !('\u{2983}'..='\u{2998}').contains(&c))
+}
+
+/// A Lean command's highlighting mended where the grammar lost its place
+/// (Lean's syntax is wider than its grammar: in Mathlib more than a third
+/// of the commands hold something it cannot read). A reserved word
+/// ([`LEAN_RESERVED`]) outside a comment or a string is a keyword, whatever
+/// the grammar drew it as — `termination_by` was a variable, `mutual` a
+/// built-in function, `show … from` a function and a variable; one inside
+/// a longer name (`show_term`, `Foo.mutual`, `«show»`) is that name. And
+/// an operator character it left plain (`∈`, `↑`, `⁻¹` in a term it could
+/// not read) is drawn as the operators it knows are, the `¹` of `⁻¹` too.
+fn lean_mended(lines: Vec<HlLine>) -> Vec<HlLine> {
+    let Some(keyword) = HIGHLIGHT_NAMES.iter().position(|n| *n == "keyword") else {
+        return lines;
+    };
+    let Some(operator) = HIGHLIGHT_NAMES.iter().position(|n| *n == "operator") else {
+        return lines;
+    };
+    let (keyword, operator) = (keyword as u8, operator as u8);
+    let literal = |style: Option<u8>| style.is_some_and(style_is_literal);
+    lines
+        .into_iter()
+        .map(|line| {
+            let mut chars: Vec<(char, Option<u8>)> = line
+                .spans
+                .iter()
+                .flat_map(|(text, style)| text.chars().map(move |c| (c, *style)))
+                .collect();
+            let mut i = 0;
+            while i < chars.len() {
+                let (c, style) = chars[i];
+                // The `¹` of `⁻¹`: a sign's, not a name's.
+                if matches!(c, '¹' | '²' | '³') && i > 0 && matches!(chars[i - 1].0, '⁻' | '⁺')
+                {
+                    if style.is_none() || chars[i - 1].1 == Some(operator) {
+                        chars[i].1 = chars[i - 1].1;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if lean_name_char(c) {
+                    let end = (i..chars.len())
+                        .find(|&j| !lean_name_char(chars[j].0))
+                        .unwrap_or(chars.len());
+                    let word: String = chars[i..end].iter().map(|(c, _)| *c).collect();
+                    if !literal(style) && LEAN_RESERVED.contains(&word.as_str()) {
+                        for ch in &mut chars[i..end] {
+                            ch.1 = Some(keyword);
+                        }
+                    }
+                    i = end;
+                    continue;
+                }
+                if style.is_none() && lean_operator_char(c) {
+                    chars[i].1 = Some(operator);
+                }
+                i += 1;
+            }
+            let mut spans: Vec<(String, Option<u8>)> = Vec::new();
+            for (c, style) in chars {
+                match spans.last_mut() {
+                    Some((text, last)) if *last == style => text.push(c),
+                    _ => spans.push((c.to_string(), style)),
+                }
+            }
+            HlLine { spans }
+        })
+        .collect()
+}
+
 /// Whether style `idx` is a comment's (a doc comment's too).
 pub fn style_is_comment(idx: u8) -> bool {
     HIGHLIGHT_NAMES
@@ -3540,6 +3772,45 @@ pub fn style_is_literal(idx: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Python's `type` statement (PEP 695) opens with a keyword, as `class`
+    /// does; a variable called `type` stays a name.
+    #[test]
+    fn pythons_type_statement_opens_with_a_keyword() {
+        let src = "type Vector = list[float]\ntype = 3\nclass A: pass\n";
+        let lines = highlight_lines(src, Some("python"));
+        let class = |line: usize, text: &str| {
+            lines[line]
+                .spans
+                .iter()
+                .find(|(t, _)| t == text)
+                .and_then(|(_, c)| c.map(|c| HIGHLIGHT_NAMES[c as usize]))
+        };
+        assert_eq!(class(0, "type"), Some("keyword"));
+        assert_eq!(class(2, "class"), Some("keyword"));
+        assert_ne!(class(1, "type"), Some("keyword"));
+    }
+
+    /// Rust's all-caps names are constants (`const MAX`, `Self::ORIGIN`),
+    /// not variants; a loop label's name is a label as a lifetime's is.
+    #[test]
+    fn rust_constants_and_loop_labels_have_their_own_colours() {
+        let src = "pub const MAX: u32 = 10;\nfn f() -> u32 {\n    \
+                   'outer: loop { break 'outer; }\n    Self::ORIGIN + MAX + Some(1).unwrap()\n}\n";
+        let lines = highlight_lines(src, Some("rust"));
+        let class = |line: usize, text: &str| {
+            lines[line]
+                .spans
+                .iter()
+                .find(|(t, _)| t == text)
+                .and_then(|(_, c)| c.map(|c| HIGHLIGHT_NAMES[c as usize]))
+        };
+        assert_eq!(class(0, "MAX"), Some("constant"));
+        assert_eq!(class(3, "ORIGIN"), Some("constant"));
+        assert_eq!(class(3, "MAX"), Some("constant"));
+        assert_eq!(class(3, "Some"), Some("function"));
+        assert_eq!(class(2, "outer"), Some("label"));
+    }
 
     /// A Dart call through a null assertion (`handler!(request)`) is read
     /// as a call, not an error; a negation (`!(a && b)`, `a != (b)`) is
@@ -4419,6 +4690,149 @@ public:
         let text: String = lines[0].spans.iter().map(|(t, _)| t.as_str()).collect();
         assert_eq!(text, "@[to_additive (attr := simp)]");
         assert_eq!(lines.len(), src.lines().count());
+    }
+
+    /// Lean's names with subscripts and script letters are names, one span
+    /// each (`h₁`, `Group₁`, `𝕜`), and a comment nested in a module doc
+    /// leaves the rest of it a comment, not code.
+    #[test]
+    fn lean_subscripted_names_and_nested_comments_are_styled_whole() {
+        let src = "/-!\n```\n/-- Copy. -/\nprotected def copy := 1\n```\n-/\n\
+                   theorem t (h₁ : a = b) (𝕜 : Type) : Group₁ 𝕜 := h₁\n";
+        let lines = highlight_lines(src, Some("lean"));
+        let spans = |n: usize| -> Vec<(&str, Option<u8>)> {
+            lines[n]
+                .spans
+                .iter()
+                .map(|(t, s)| (t.as_str(), *s))
+                .collect()
+        };
+        assert_eq!(
+            spans(3),
+            [("protected def copy := 1", Some(style("comment")))],
+            "{lines:?}"
+        );
+        let names: Vec<&str> = spans(6)
+            .into_iter()
+            .filter(|(_, s)| s.is_some())
+            .map(|(t, _)| t)
+            .collect();
+        for name in ["h₁", "𝕜", "Group₁"] {
+            assert!(names.contains(&name), "{name}: {:?}", spans(6));
+        }
+    }
+
+    /// Each span of `lines` whose text is `text`, with its style's name.
+    fn styles_of<'a>(lines: &'a [HlLine], text: &str) -> Vec<Option<&'a str>> {
+        lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .filter(|(t, _)| t == text)
+            .map(|(_, s)| s.map(|s| HIGHLIGHT_NAMES[s as usize]))
+            .collect()
+    }
+
+    /// Lean's reserved words are keywords wherever the grammar lost its
+    /// place (`termination_by` was drawn as a variable, `mutual` as a
+    /// built-in function, `show … from` as a function and a variable);
+    /// a name holding one (`show_term`, `Foo.mutual`, `«show»`), a tactic
+    /// (`simp`), and one in a string or a comment are not.
+    #[test]
+    fn lean_reserved_words_are_keywords_wherever_the_grammar_lost_its_place() {
+        let src = "def bar : Nat → Nat\n  | 0 => 1\n  | n + 1 => bar n\ntermination_by n => n\ndecreasing_by simp_wf\n\n\
+                   example : True := show True from trivial\n\n\
+                   mutual\n  def a : Nat := 1\nend\n\n\
+                   def x := show_term Foo.mutual «show» from_nat -- show\n\
+                   def s := \"from\"\n";
+        let lines = highlight_lines(src, Some("lean"));
+        for word in ["termination_by", "decreasing_by", "show", "from", "mutual"] {
+            assert_eq!(
+                styles_of(&lines, word)[0],
+                Some("keyword"),
+                "{word}: {lines:?}"
+            );
+        }
+        let at = src.lines().position(|l| l.contains("show_term")).unwrap();
+        let names = &lines[at];
+        let names = std::slice::from_ref(names);
+        for name in ["show_term", "mutual", "«show»", "from_nat"] {
+            let styles: Vec<_> = names
+                .iter()
+                .flat_map(|l| &l.spans)
+                .filter(|(t, _)| t.contains(name))
+                .map(|(_, s)| s.map(|s| HIGHLIGHT_NAMES[s as usize]))
+                .collect();
+            assert!(!styles.is_empty(), "{name}: {names:?}");
+            assert!(
+                styles.iter().all(|s| *s != Some("keyword")),
+                "{name}: {names:?}"
+            );
+        }
+        assert!(
+            styles_of(&lines, "simp_wf")
+                .iter()
+                .all(|s| *s != Some("keyword"))
+        );
+        assert_eq!(styles_of(&lines, "-- show"), [Some("comment")]);
+        assert_eq!(styles_of(&lines, "\"from\""), [Some("string")]);
+    }
+
+    /// Mathlib's notation the grammar does not know is drawn as the
+    /// operators it knows are: `fun x ↦ x` with `x` a parameter (it was a
+    /// constructor), `∈ ↑ ⁻¹ ⨅ •` operators, `Type*` read; a letter
+    /// (`ᵒᵖ`) is not styled, and every line is its source's text.
+    #[test]
+    fn lean_notation_the_grammar_does_not_know_is_drawn_as_operators() {
+        let src = "example (f : ℕ → ℕ) := fun x ↦ f x\n\
+                   theorem t {α : Type*} (s : Set α) (a : α) (h : a ∈ s) : ↑n = x⁻¹ • ⨅ i, g i := by\n  simp\n\
+                   def op := Cᵒᵖ\n";
+        let lines = highlight_lines(src, Some("lean"));
+        let texts: Vec<String> = lines
+            .iter()
+            .map(|l| l.spans.iter().map(|(t, _)| t.as_str()).collect())
+            .collect();
+        assert_eq!(texts, src.lines().collect::<Vec<_>>());
+        assert_eq!(
+            styles_of(&lines, "x")[0],
+            Some("variable.parameter"),
+            "{lines:?}"
+        );
+        for op in ["↦", "∈", "↑", "⁻¹", "•", "⨅"] {
+            assert_eq!(
+                styles_of(&lines, op).first(),
+                Some(&Some("operator")),
+                "{op}: {lines:?}"
+            );
+        }
+        assert!(
+            lines[3].spans.iter().all(|(t, s)| !t.contains('ᵒ')
+                || s.map(|s| HIGHLIGHT_NAMES[s as usize]) != Some("operator")),
+            "{lines:?}"
+        );
+    }
+
+    /// A file's highlighting, each span shown with its style's name (HL_LANG,
+    /// HL_FILE): a tool for reading what a grammar and its query make of a
+    /// real file, not a check.
+    #[test]
+    #[ignore = "a look at the highlighting of a file (HL_LANG, HL_FILE)"]
+    fn probe_the_highlighting_of_a_file() {
+        let (Ok(lang), Ok(file)) = (std::env::var("HL_LANG"), std::env::var("HL_FILE")) else {
+            return;
+        };
+        let source = std::fs::read_to_string(file).unwrap();
+        let key = lang_for_fence(&lang).unwrap_or("text");
+        for (n, line) in highlight_lines(&source, Some(key)).iter().enumerate() {
+            let spans: Vec<String> = line
+                .spans
+                .iter()
+                .map(|(text, style)| match style {
+                    Some(s) => format!("[{text}|{}]", HIGHLIGHT_NAMES[*s as usize]),
+                    None => text.clone(),
+                })
+                .collect();
+            println!("{:4} {}", n + 1, spans.concat());
+        }
     }
 
     /// Lean is highlighted a command at a time: a command the grammar does
