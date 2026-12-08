@@ -469,8 +469,45 @@ pub enum EditorMsg {
         pane: usize,
         abs: PathBuf,
         target: Option<usize>,
-        result: Result<String, String>,
+        result: Result<crate::app::media::Loaded, String>,
     },
+    /// A picture file's pixels, decoded off the window's thread (`None`
+    /// for a file that is no picture after all): for the panes whose media
+    /// came of read `id`.
+    PictureDecoded {
+        id: u64,
+        picture: Option<crate::editor::media::Decoded>,
+    },
+    /// A PDF's pages, measured (`None` for one that cannot be drawn).
+    PdfOpened {
+        id: u64,
+        bytes: Arc<Vec<u8>>,
+        pages: Option<Vec<crate::editor::pdf::PageSize>>,
+    },
+    /// Page `page` of a PDF, drawn `pixels` wide (`None`: it could not be).
+    PdfPageDrawn {
+        id: u64,
+        page: usize,
+        pixels: u32,
+        drawn: Option<iced::widget::image::Handle>,
+    },
+    /// The room `pane` gives a file that is no text, as it is shown and
+    /// whenever it changes: a PDF's pages are laid out and drawn for it.
+    MediaRoom {
+        pane: usize,
+        room: iced::Size,
+    },
+    /// A press on the picture in this pane: its own size, or fitted again.
+    PictureZoom(usize),
+    /// A moving picture's next frame is due: the window is drawn again.
+    MediaTick,
+    /// Show this file in the system's file manager: a way on from a file
+    /// with no preview.
+    RevealFile(PathBuf),
+    /// Open this file in the application the system keeps for its kind —
+    /// never one whose opening would run it
+    /// (`content::opens_in_its_app`).
+    OpenInApp(PathBuf),
     /// An open a time-travel start held back, whose load failed meanwhile,
     /// carried out now (`App::carry_out_superseded`): `said` is what that
     /// failure says on the status line, as a load's own answer, after what
@@ -2899,6 +2936,16 @@ impl EditorMsg {
             EditorMsg::OpenRel { .. }
             | EditorMsg::OpenAbs { .. }
             | EditorMsg::OpenHit { .. }
+            // What is decoded for a pane names the read it is of: of a
+            // project since left, it finds no pane to land in.
+            | EditorMsg::PictureDecoded { .. }
+            | EditorMsg::PdfOpened { .. }
+            | EditorMsg::PdfPageDrawn { .. }
+            | EditorMsg::MediaRoom { .. }
+            | EditorMsg::PictureZoom(..)
+            | EditorMsg::MediaTick
+            | EditorMsg::RevealFile(..)
+            | EditorMsg::OpenInApp(..)
             | EditorMsg::Scrolled(..)
             | EditorMsg::ViewMeasured { .. }
             | EditorMsg::PaneFocused(..)

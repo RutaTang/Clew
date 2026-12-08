@@ -210,6 +210,10 @@ pub struct Viewer {
     pub notebook: Option<Arc<crate::app::model::NotebookDoc>>,
     /// Notebook cells whose outputs are expanded (collapsed by default).
     pub nb_expanded: HashSet<usize>,
+    /// A file that is no text — a picture, a PDF, a binary — as it is shown
+    /// in the code's place (`None` for a file read as text). `source` and
+    /// `lines` are empty beside it.
+    pub media: Option<super::media::Media>,
     /// A notebook's code language, when Clew knows it (`python`): the
     /// language its script is read in, by its language server among others.
     /// `lang_key` stays `None` for a notebook, which is no program to run
@@ -334,6 +338,7 @@ impl Viewer {
             md,
             show_source: false,
             notebook: None,
+            media: None,
             nb_expanded: HashSet::new(),
             script_lang: None,
             abs,
@@ -923,6 +928,54 @@ impl Viewer {
             }
             None => 0.0,
         }
+    }
+
+    /// Absolute scroll offset that brings `line` (1-based) to the middle of
+    /// the view: what begins on it — a function, a type — in the middle,
+    /// all of it, when all of it fits with room to spare; the line itself
+    /// in the middle when nothing begins on it. It runs to `end`, 1-based,
+    /// where that is known — a symbol's, from the index — else, `end` 0, as
+    /// far as what folds from the line. What is too long to fit is put
+    /// where a jump puts it ([`Self::scroll_offset_for`]): its head near
+    /// the top, the most of it in view — as is anything before the view has
+    /// been measured.
+    pub fn scroll_offset_centring(&self, line: Option<usize>, end: usize, line_height: f32) -> f32 {
+        let Some(l) = line else {
+            return 0.0;
+        };
+        if !self.viewport_measured || self.viewport_h <= 0.0 || self.shows_cells().is_some() {
+            return self.scroll_offset_for(line, line_height);
+        }
+        let l0 = l.saturating_sub(1);
+        let first = self.row_of(l0);
+        let end0 = if end > l && end <= self.lines.len() {
+            Some(end - 1)
+        } else {
+            // What folds from it, and what follows straight on from that:
+            // a signature over several lines folds apart from the body its
+            // last line heads.
+            let mut end = self.fold_at(l0).map(|(_, end)| end);
+            for _ in 0..4 {
+                match end.and_then(|end| self.fold_at(end + 1)) {
+                    Some((_, further)) => end = Some(further),
+                    None => break,
+                }
+            }
+            end
+        };
+        let last = end0.map_or(first, |end| self.row_of(end).max(first));
+        let rows = (last - first + 1) as f32;
+        // Room kept above it for the headers pinned over the top of the
+        // view, and as much below: nearly as tall as the view, it is not
+        // in its middle but under them.
+        if (rows + 8.0) * line_height > self.viewport_h {
+            return self.scroll_offset_for(line, line_height);
+        }
+        let middle = (first as f32 + rows / 2.0) * line_height;
+        let top = middle - self.viewport_h / 2.0;
+        // By whole rows, as every jump scrolls.
+        let top = (top / line_height).round() * line_height;
+        top.clamp(0.0, self.most_scroll(line_height).max(0.0))
     }
 
     /// The furthest a jump scrolls: the last line at the foot of the view,

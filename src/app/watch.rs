@@ -33,6 +33,24 @@ impl App {
         } else {
             Task::none()
         };
+        // A picture or a PDF on screen that changed is read again, and
+        // drawn where it stood: no content event carries a file that is no
+        // text, and a plot a script writes over and over stayed as it was
+        // first opened.
+        let shown_media: Vec<String> = paths
+            .iter()
+            .filter(|path| {
+                self.proj
+                    .panes
+                    .iter()
+                    .flatten()
+                    .any(|v| v.media.is_some() && v.abs == **path)
+            })
+            .map(|path| self.rel_of(path))
+            .collect();
+        for rel in shown_media {
+            self.request_file_refresh(&rel);
+        }
         Task::batch([reresolve, self.rehash_changed(paths)])
     }
 

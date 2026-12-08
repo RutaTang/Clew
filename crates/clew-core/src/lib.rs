@@ -88,6 +88,7 @@ pub mod derived;
 pub mod docs;
 pub mod embed;
 pub mod explain;
+pub mod filekind;
 pub mod framing;
 pub mod fs_scan;
 pub mod git;

@@ -216,9 +216,11 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
         msg: Message,
         keys: Option<String>,
         able: bool,
-        /// Spends an AI call: led by its own mark (its glyph, which
-        /// carries the spark), in the accent, as every such command is.
-        ai: Option<Glyph>,
+        /// Its mark, before its words: every row has one, as every menu's
+        /// rows do — the spark, in the accent, for what the model answers.
+        icon: Glyph,
+        /// Spends an AI call: said where the pointer rests on it.
+        spends: bool,
     }
     let keys = |k: &str| Some(k.to_string());
     let goto = |kind: GotoKind, k: &str| Row {
@@ -226,22 +228,34 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
         msg: Message::Hover(HoverMsg::ContextGoto(kind)),
         keys: keys(k),
         able: menu.served,
-        ai: None,
+        // Where it is made; its type, a thing of its own; the code that
+        // makes it work; and who names it, listed as a search's finds.
+        icon: match kind {
+            GotoKind::Definition => Glyph::GoTo,
+            GotoKind::TypeDefinition => Glyph::Cube,
+            GotoKind::Implementation => Glyph::Braces,
+            GotoKind::References => Glyph::SearchCode,
+        },
+        spends: false,
     };
     // F12 and ⇧F12, as most editors name them — where most learn them; the
     // `g` pairs, which only reading-key users know, hid them.
     let refs = crate::keymap::local_keys("⇧F12");
-    let mut navigate = vec![
+    // Where it is — its definition, its type's, its implementations — then
+    // who uses it: Find References stood between Go to Definition and the
+    // two that read with it.
+    let navigate = vec![
         goto(GotoKind::Definition, "F12"),
-        goto(GotoKind::References, &refs),
-        goto(GotoKind::Implementation, "gi"),
         goto(GotoKind::TypeDefinition, "gy"),
+        goto(GotoKind::Implementation, "gi"),
+        goto(GotoKind::References, &refs),
         Row {
             label: tr!("Call Hierarchy").into(),
             msg: Message::Calls(CallsMsg::FromMenu),
             keys: keys("gc"),
             able: menu.served,
-            ai: None,
+            icon: Glyph::Network,
+            spends: false,
         },
     ];
     let lang = app
@@ -250,66 +264,104 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
         .get(menu.pane)
         .and_then(Option::as_ref)
         .and_then(|v| v.lang_key);
+    let plain = |icon: Glyph, label: &'static str, msg: Message| Row {
+        label: label.into(),
+        msg,
+        keys: None,
+        able: true,
+        icon,
+        spends: false,
+    };
+    // The model's: the spark, and one AI call.
+    let asked = |label: &'static str, msg: Message| Row {
+        icon: Glyph::Sparkle,
+        spends: true,
+        ..plain(Glyph::Sparkle, label, msg)
+    };
+    let insight_icon = |kind: crate::InsightKind| match kind {
+        crate::InsightKind::ExpandMacro => Glyph::Hash,
+        crate::InsightKind::GoalState => Glyph::Turnstile,
+        crate::InsightKind::TypeAtPoint => Glyph::Cube,
+        crate::InsightKind::MemoryLayout => Glyph::MemoryLayout,
+        crate::InsightKind::RelatedTests => Glyph::Flask,
+    };
+    // A closer look at what is here, no model asked: its docs, where its
+    // value goes, and what its language can say of it. The language's rows
+    // ended the list of places to go, nine rows long in Rust.
+    let mut look = vec![
+        plain(
+            Glyph::Book,
+            tr!("View Docs"),
+            Message::Docs(DocsMsg::ViewFromMenu),
+        ),
+        Row {
+            keys: Some(app.keymap.chord(crate::keymap::Action::TraceValue).caps()),
+            ..plain(
+                Glyph::Flow,
+                tr!("Value Flow"),
+                Message::Flow(crate::FlowMsg::FromMenu),
+            )
+        },
+    ];
     // The language's own action, for a file whose language has one: its
     // language server's to answer — but C and C++'s macros, which Clew
     // reads itself. It was offered with no server, and pressed said only
     // that none was running.
     if let Some(kind) = menu.insight {
-        navigate.push(Row {
+        look.push(Row {
             label: kind.label().into(),
             msg: Message::Hover(HoverMsg::Insight),
             keys: keys("ge"),
             able: menu.served || matches!(lang, Some("c" | "cpp")),
-            ai: None,
+            icon: insight_icon(kind),
+            spends: false,
         });
     }
     // And its others (Rust: a type's memory layout, an item's tests),
     // which only its language server can answer.
     for &kind in lang.map_or(&[][..], crate::InsightKind::more_for_lang) {
-        navigate.push(Row {
+        look.push(Row {
             label: kind.label().into(),
             msg: Message::Hover(HoverMsg::InsightOf(kind)),
             keys: None,
             able: menu.served,
-            ai: None,
+            icon: insight_icon(kind),
+            spends: false,
         });
     }
     // A Lean proof, walked one tactic at a time.
     if lang == Some("lean") {
-        navigate.push(Row {
+        look.push(Row {
             label: tr!("Step Through Proof").into(),
             msg: Message::Proof(crate::ProofMsg::FromMenu),
             keys: None,
             able: menu.served,
-            ai: None,
+            icon: Glyph::StepOver,
+            spends: false,
         });
     }
-    let plain = |label: &'static str, msg: Message| Row {
-        label: label.into(),
-        msg,
-        keys: None,
-        able: true,
-        ai: None,
-    };
     // What is selected, copied: the menu had no Copy, with text selected.
+    // First, and apart: it led the places to go, as one of them.
     let selected = app
         .proj
         .panes
         .get(menu.pane)
         .and_then(Option::as_ref)
         .is_some_and(|v| v.selection_ordered().is_some_and(|(a, b)| a != b));
+    let mut clipboard = Vec::new();
     if selected {
-        navigate.insert(
-            0,
-            Row {
-                keys: Some(
-                    app.keymap
-                        .chord(crate::keymap::Action::CopySelection)
-                        .caps(),
-                ),
-                ..plain(tr!("Copy"), Message::Editor(EditorMsg::CopySelection))
-            },
-        );
+        clipboard.push(Row {
+            keys: Some(
+                app.keymap
+                    .chord(crate::keymap::Action::CopySelection)
+                    .caps(),
+            ),
+            ..plain(
+                Glyph::Copy,
+                tr!("Copy"),
+                Message::Editor(EditorMsg::CopySelection),
+            )
+        });
     }
     // The commands of the plugins turned on that ask to be here
     // (`where = "code"`): run at the line clicked.
@@ -327,48 +379,33 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
             }),
             keys: None,
             able: true,
-            ai: None,
+            icon: Glyph::Plug,
+            spends: false,
         })
         .collect();
-    // In groups: going somewhere, understanding what is here, the
-    // plugins', the reader's own marks, debugging.
+    // In groups, each one thing a reader came to do: copy what is
+    // selected; go somewhere; ask the model about what is here; look
+    // closer at it; the plugins'; the reader's own marks; run it; stop in
+    // it. One group held the docs, the value's flow, the fake runs and the
+    // model's answers, its marks on every other row.
     let mut groups = vec![
+        clipboard,
         navigate,
+        // The model asked: what it is, why it is here, and the reader's
+        // own question of it.
         vec![
-            plain(tr!("View Docs"), Message::Docs(DocsMsg::ViewFromMenu)),
-            Row {
-                keys: Some(app.keymap.chord(crate::keymap::Action::TraceValue).caps()),
-                ..plain(tr!("Value Flow"), Message::Flow(crate::FlowMsg::FromMenu))
-            },
-            Row {
-                keys: Some(app.keymap.chord(crate::keymap::Action::FakeRun).caps()),
-                ai: Some(Glyph::FakeRun),
-                ..plain(
-                    tr!("Fake Run"),
-                    Message::Fake(crate::FakeMsg::FromMenu { debug: false }),
-                )
-            },
-            Row {
-                keys: Some(app.keymap.chord(crate::keymap::Action::FakeDebug).caps()),
-                ai: Some(Glyph::FakeDebug),
-                ..plain(
-                    tr!("Fake Debug"),
-                    Message::Fake(crate::FakeMsg::FromMenu { debug: true }),
-                )
-            },
-            Row {
-                ai: Some(Glyph::Sparkle),
-                ..plain(tr!("Explain"), Message::Explain(ExplainMsg::FromMenu))
-            },
-            plain(tr!("Add to Ask"), Message::Ask(AskMsg::AboutSelection)),
-            Row {
-                ai: Some(Glyph::Sparkle),
-                ..plain(
-                    tr!("Why Is This Here?"),
-                    Message::TimeTravel(TimeTravelMsg::WhyIsThisHere),
-                )
-            },
+            asked(tr!("Explain"), Message::Explain(ExplainMsg::FromMenu)),
+            asked(
+                tr!("Why Is This Here?"),
+                Message::TimeTravel(TimeTravelMsg::WhyIsThisHere),
+            ),
+            plain(
+                Glyph::Ask,
+                tr!("Add to Ask"),
+                Message::Ask(AskMsg::AboutSelection),
+            ),
         ],
+        look,
         plugins,
         // The reader's own marks: a note on this line (on the symbol that
         // starts here, which its note then follows), and the function,
@@ -383,6 +420,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
             let mut marks = vec![Row {
                 keys: Some(app.keymap.chord(crate::keymap::Action::AddNote).caps()),
                 ..plain(
+                    Glyph::Note,
                     if noted {
                         tr!("Edit Note…")
                     } else {
@@ -409,7 +447,13 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
                     msg: Message::Reading(ReadingMsg::UnderstoodFromMenu),
                     keys: None,
                     able: true,
-                    ai: None,
+                    // What the press leaves it: ticked, or open again.
+                    icon: if understood {
+                        Glyph::Circle
+                    } else {
+                        Glyph::CheckCircle
+                    },
+                    spends: false,
                 });
             }
             marks
@@ -433,7 +477,8 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
                     }),
                     keys: None,
                     able: true,
-                    ai: None,
+                    icon: Glyph::Play,
+                    spends: false,
                 });
             }
             if let Some(gutter) = menu.gutter.as_ref().filter(|g| g.debug)
@@ -448,7 +493,8 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
                     }),
                     keys: None,
                     able: true,
-                    ai: None,
+                    icon: Glyph::Debug,
+                    spends: false,
                 });
             }
             if let Some(test) = &menu.test {
@@ -474,7 +520,8 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
                     }),
                     keys: Some(app.keymap.chord(crate::keymap::Action::RunTest).caps()),
                     able: true,
-                    ai: None,
+                    icon: Glyph::Play,
+                    spends: false,
                 });
                 if let Some(debug) = debug {
                     debugging.push(Row {
@@ -485,9 +532,33 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
                         }),
                         keys: Some(app.keymap.chord(crate::keymap::Action::DebugTest).caps()),
                         able: true,
-                        ai: None,
+                        icon: Glyph::Debug,
+                        spends: false,
                     });
                 }
+            }
+            // Then the model's runs, as the Run menu has them after the
+            // real ones: they stood with the docs and the explanations.
+            // Not from a gutter ▶, which runs what starts on its line.
+            if menu.gutter.is_none() {
+                debugging.push(Row {
+                    keys: Some(app.keymap.chord(crate::keymap::Action::FakeRun).caps()),
+                    spends: true,
+                    ..plain(
+                        Glyph::FakeRun,
+                        tr!("Fake Run"),
+                        Message::Fake(crate::FakeMsg::FromMenu { debug: false }),
+                    )
+                });
+                debugging.push(Row {
+                    keys: Some(app.keymap.chord(crate::keymap::Action::FakeDebug).caps()),
+                    spends: true,
+                    ..plain(
+                        Glyph::FakeDebug,
+                        tr!("Fake Debug"),
+                        Message::Fake(crate::FakeMsg::FromMenu { debug: true }),
+                    )
+                });
             }
             debugging
         },
@@ -498,6 +569,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
             Row {
                 keys: keys("F9"),
                 ..plain(
+                    Glyph::Breakpoint,
                     if menu.gutter.is_some() {
                         tr!("Add Breakpoint")
                     } else {
@@ -510,6 +582,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
             // it — named as a new one, it hid where an existing condition
             // is read and changed.
             plain(
+                Glyph::BreakpointIf,
                 if menu_bp_condition(app, menu) {
                     tr!("Edit Condition…")
                 } else {
@@ -550,13 +623,19 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
         .map(|r| (r.label.as_ref(), key_w(&r.keys)))
         .collect();
     let width = super::toolbar::menu_w(MENU_W, &widths, &[]);
-    // Its rows as every menu's are (`toolbar::menu_item`): what spends an
-    // AI call led by its own mark in the accent, as in the ☰ and Run menus
-    // — at their ends, the sparkles stood apart from the rows' marks
-    // everywhere else. The rest keep the icons' room, so every label
-    // starts on one line; a menu with no AI row, as from a gutter ▶, has
-    // no such room (`toolbar::menu_item_plain`).
-    let marked = groups.iter().flatten().any(|r| r.ai.is_some());
+    // A window shorter than the menu: its rows scroll in what there is,
+    // as the ⋯ menu's do. Pinned at the window's top, a Rust file's menu
+    // ran past the foot of a window under 780 high: its last rows, the
+    // breakpoint's, could not be reached.
+    let shown = groups.iter().filter(|g| !g.is_empty()).count();
+    let full = super::toolbar::context_menu_h(widths.len(), shown.saturating_sub(1));
+    let room = app.window_height - 2.0 * super::anchored::MARGIN;
+    let scrolls = full > room;
+    // Its rows as every menu's are, each led by its own mark as the View
+    // menu's are — the model's by the spark, in the accent. With a mark on
+    // the model's rows alone, the rest stood behind an empty margin: a
+    // list half drawn. Set closer than a menu's opened from a button
+    // (`toolbar::context_item`): there are twenty of them.
     let row = |r: Row| -> Element<'a, Message> {
         let keys: Element<'a, Message> = match r.keys {
             Some(k) => text(k)
@@ -566,12 +645,13 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
                 .into(),
             None => slot(),
         };
-        let spends = r.ai.is_some();
-        let item = if marked {
-            super::toolbar::menu_item(r.ai, r.label.into_owned(), keys, r.able.then_some(r.msg))
-        } else {
-            super::toolbar::menu_item_plain(r.label.into_owned(), keys, r.able.then_some(r.msg))
-        };
+        let spends = r.spends;
+        let item = super::toolbar::context_item(
+            r.icon,
+            r.label.into_owned(),
+            keys,
+            r.able.then_some(r.msg),
+        );
         if r.able && spends {
             super::toolbar::tip_at(
                 item,
@@ -592,7 +672,22 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
         }
         items.extend(group.into_iter().map(row));
     }
-    let panel = container(Column::with_children(items).spacing(super::toolbar::MENU_ROW_SPACING))
+    let rows = Column::with_children(items).spacing(super::toolbar::MENU_ROW_SPACING);
+    let (rows, width): (Element<'a, Message>, f32) = if scrolls {
+        // The app's own bar, in its lane right of the rows.
+        let lane = super::chrome::BAR_GUTTER;
+        (
+            scrollable(rows.padding(iced::padding::right(lane)))
+                .direction(super::chrome::thin_scroll())
+                .style(theme::cue_scrollbar)
+                .height(Length::Fixed(room - 2.0 * super::toolbar::MENU_PAD))
+                .into(),
+            width + lane,
+        )
+    } else {
+        (rows.into(), width)
+    };
+    let panel = container(rows)
         .width(width)
         .padding(super::toolbar::MENU_PAD)
         .style(theme::modal_panel);
@@ -617,57 +712,99 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
     .into()
 }
 
-/// The file tree's right-click menu, at the click: open the file (beside
-/// what is read, too), copy its path, show it in the system's file manager.
+/// The file tree's right-click menu, at the click, in two groups: open the
+/// file — here, in the split view, in its own application — or the folder;
+/// and where it is on disk — its path, copied, and it in the system's file
+/// manager.
 pub(crate) fn tree_menu<'a>(
     app: &'a App,
     menu: &'a crate::app::state::TreeMenu,
 ) -> Element<'a, Message> {
     use crate::app::state::TreeAct;
-    let mut acts: Vec<(&'static str, TreeAct)> = Vec::new();
-    if menu.dir {
-        let open = app.proj.expanded.contains(&menu.rel);
-        acts.push((
-            if open {
-                tr!("Collapse Folder")
-            } else {
-                tr!("Expand Folder")
-            },
-            TreeAct::Open,
-        ));
-    } else {
-        acts.push((tr!("Open"), TreeAct::Open));
-        acts.push((tr!("Open to the Side"), TreeAct::OpenToSide));
+    // A row: its words, what it does and whether it can do it now.
+    struct Row {
+        label: &'static str,
+        act: TreeAct,
+        able: bool,
+        /// Its mark, before its words: every row has one.
+        icon: Glyph,
     }
-    acts.push((tr!("Copy Path"), TreeAct::CopyPath));
-    acts.push((tr!("Copy Relative Path"), TreeAct::CopyRelativePath));
+    let plain = |icon: Glyph, label: &'static str, act: TreeAct| Row {
+        label,
+        act,
+        able: true,
+        icon,
+    };
+    let open = if menu.dir {
+        // The folder as the press leaves it.
+        vec![if app.proj.expanded.contains(&menu.rel) {
+            plain(Glyph::Folder, tr!("Collapse Folder"), TreeAct::Open)
+        } else {
+            plain(Glyph::FolderOpen, tr!("Expand Folder"), TreeAct::Open)
+        }]
+    } else {
+        let mut open = vec![
+            plain(Glyph::File, tr!("Open"), TreeAct::Open),
+            // By the split view's own name, under its own mark.
+            plain(
+                Glyph::SplitView,
+                tr!("Open in Split View"),
+                TreeAct::OpenInSplit,
+            ),
+        ];
+        // Only a file on this computer has an application here; and one
+        // the system would run is not opened from a reader of code: faded.
+        if !app.connection.is_remote() {
+            open.push(Row {
+                able: menu.opens,
+                ..plain(
+                    Glyph::AppWindow,
+                    tr!("Open in Default App"),
+                    TreeAct::OpenInApp,
+                )
+            });
+        }
+        open
+    };
+    let mut on_disk = vec![
+        plain(Glyph::Copy, tr!("Copy Path"), TreeAct::CopyPath),
+        plain(
+            Glyph::Copy,
+            tr!("Copy Relative Path"),
+            TreeAct::CopyRelativePath,
+        ),
+    ];
     // Only a file on this computer is there to show.
     if !app.connection.is_remote() {
-        acts.push((
-            if cfg!(target_os = "macos") {
-                tr!("Show in Finder")
-            } else if cfg!(target_os = "windows") {
-                tr!("Show in Explorer")
-            } else {
-                tr!("Show in File Manager")
-            },
+        on_disk.push(plain(
+            Glyph::External,
+            super::sheet::reveal_label(),
             TreeAct::Reveal,
         ));
     }
+    let groups = [open, on_disk];
     // As designed, or as wide as its longest row in the reader's language
     // (its padding and the panel's), as the code's own menu is: French's
     // "Afficher dans le gestionnaire de fichiers" ran past its edge.
-    let widths: Vec<(&str, f32)> = acts.iter().map(|&(label, _)| (label, 0.0)).collect();
+    let widths: Vec<(&str, f32)> = groups.iter().flatten().map(|r| (r.label, 0.0)).collect();
     let width = super::toolbar::menu_w(MENU_W, &widths, &[]);
-    // Its rows as every menu's are (`toolbar::menu_item`); with no icons,
-    // no room kept for one.
-    let rows = acts.into_iter().map(|(label, what)| {
-        super::toolbar::menu_item_plain(
-            label.to_string(),
-            slot(),
-            Some(Message::Project(ProjectMsg::TreeMenuAct(what))),
-        )
-    });
+    // Its rows as the code's own menu has them
+    // (`toolbar::context_item`): each led by its mark.
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+    for (i, group) in groups.into_iter().enumerate() {
+        if i > 0 {
+            rows.push(super::toolbar::menu_separator());
+        }
+        for r in group {
+            rows.push(super::toolbar::context_item(
+                r.icon,
+                r.label.to_string(),
+                slot(),
+                r.able
+                    .then_some(Message::Project(ProjectMsg::TreeMenuAct(r.act))),
+            ));
+        }
+    }
     let panel = container(Column::with_children(rows).spacing(super::toolbar::MENU_ROW_SPACING))
         .width(Length::Fixed(width))
         .padding(super::toolbar::MENU_PAD)

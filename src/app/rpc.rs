@@ -450,6 +450,7 @@ pub(crate) fn event_name(event: &clew_protocol::Event) -> &'static str {
         Event::Tree { .. } => "Tree",
         Event::FileContent { .. } => "FileContent",
         Event::NotebookContent { .. } => "NotebookContent",
+        Event::FileData { .. } => "FileData",
         Event::GitInfo { .. } => "GitInfo",
         Event::Stats { .. } => "Stats",
         Event::ProjectCalls { .. } => "ProjectCalls",

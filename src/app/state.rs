@@ -1254,6 +1254,9 @@ impl TestFailure {
 pub struct TreeMenu {
     pub rel: String,
     pub dir: bool,
+    /// Whether the system may be asked to open it in its own application
+    /// (`content::opens_in_its_app`), as found when the menu opened.
+    pub opens: bool,
     pub x: f32,
     pub y: f32,
 }
@@ -1262,7 +1265,10 @@ pub struct TreeMenu {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TreeAct {
     Open,
-    OpenToSide,
+    /// In the split view's other half, the split opened for it.
+    OpenInSplit,
+    /// In the application the system keeps for its kind.
+    OpenInApp,
     CopyPath,
     CopyRelativePath,
     Reveal,
@@ -2953,6 +2959,17 @@ pub struct ProjectSession {
     /// The landing a jump to a definition or a symbol asks for, taken by
     /// the open it makes next (`open_file`).
     pub landing_next: Option<(PathBuf, usize, LandingAt)>,
+    /// The jump being made brings its place to the middle of the view
+    /// ([`crate::viewer::Viewer::scroll_offset_centring`]) — "center the
+    /// view on parse_config", said — not near its top, as a jump does:
+    /// `Some`, with the 1-based line what is gone to ends on, as the
+    /// symbol index has it — 0 where it is a line, or not known, and what
+    /// folds from the line is taken for it. Set for each jump from
+    /// [`Self::centred_next`], as [`Self::landing`] is.
+    pub centred: Option<usize>,
+    /// What the next jump (`open_file`, a line gone to) takes for
+    /// [`Self::centred`].
+    pub centred_next: Option<usize>,
     /// The call hierarchy shown in the Calls sidebar tab, if any.
     pub call_graph: Option<callgraph::CallTree>,
     /// The token of the `CallsMsg::Prepared` currently awaited, if any.
@@ -3435,6 +3452,8 @@ impl Default for ProjectSession {
             goto_schema: None,
             landing: None,
             landing_next: None,
+            centred: None,
+            centred_next: None,
             call_graph: Default::default(),
             call_pending: Default::default(),
             call_follow: Default::default(),

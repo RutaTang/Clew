@@ -225,6 +225,10 @@ impl App {
 
     pub(crate) fn on_time_travel_start(&mut self, symbol: bool) -> Task<Message> {
         self.show_tools_menu = false;
+        // A picture, a PDF: no lines to read at each commit.
+        if self.active_viewer().is_some_and(|v| v.media.is_some()) {
+            return Task::none();
+        }
         let Some(git) = self.git_source() else {
             self.status = tr!("Time Travel needs a git repository").into();
             return Task::none();

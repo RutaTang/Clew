@@ -392,6 +392,15 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
             &[&widest],
             ts::SMALL,
         ));
+    } else if let Some((v, media)) = app
+        .active_viewer()
+        .and_then(|v| Some((v, v.media.as_ref()?)))
+    {
+        // A file that is no text has no language, line or column: a
+        // picture's size, the page of a PDF, and how large the file is.
+        for fact in super::media::facts(v, media) {
+            bar = bar.push(status_text(fact));
+        }
     } else if let Some(v) = app.active_viewer() {
         let lang = v
             .lang_key

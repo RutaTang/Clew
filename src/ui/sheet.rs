@@ -236,6 +236,9 @@ fn folder_shown(app: &App, name: &str, folder: &str) -> String {
                 + super::notebook::outputs_unfolded(v)
                     .map_or(0.0, |_| file_tool_w("", true) + TITLE_SPACING)
         }
+        // The ways on from a file that is no text: its own application,
+        // and the file manager.
+        Some(v) if v.media.is_some() => 2.0 * (file_tool_w("", true) + TITLE_SPACING),
         _ => 0.0,
     };
     let room = header_right(app)
@@ -255,6 +258,17 @@ fn folder_shown(app: &App, name: &str, folder: &str) -> String {
 
 /// The room between the name, its folder and the Markdown toggle.
 const TITLE_SPACING: f32 = 8.0;
+
+/// "Show in Finder", as this system names its file manager.
+pub(crate) fn reveal_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tr!("Show in Finder")
+    } else if cfg!(windows) {
+        tr!("Show in Explorer")
+    } else {
+        tr!("Show in File Manager")
+    }
+}
 
 /// The face of the file's name over the sheet: a title's.
 const TITLE_FONT: iced::Font = crate::fonts::titled(crate::fonts::UI_SEMIBOLD);
@@ -740,6 +754,34 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
             )
         });
     }
+    // A file that is no text has two ways on from it, a press away each:
+    // the application the system keeps for its kind — a picture's editor,
+    // a PDF's reader, a spreadsheet's own program — and where it is kept.
+    // Faded for a project on another computer, whose files are not on
+    // this one; and the first for a file whose opening would run it.
+    if let Some(media) = &v.media {
+        let remote = app.connection.is_remote();
+        title = title.push(file_tool(
+            Glyph::AppWindow,
+            tr!("Open in Default App"),
+            if remote || !media.opens {
+                Tool::Faded
+            } else {
+                Tool::Off
+            },
+            None,
+            Message::Editor(EditorMsg::OpenInApp(v.abs.clone())),
+            true,
+        ));
+        title = title.push(file_tool(
+            Glyph::External,
+            reveal_label(),
+            if remote { Tool::Faded } else { Tool::Off },
+            None,
+            Message::Editor(EditorMsg::RevealFile(v.abs.clone())),
+            true,
+        ));
+    }
     let time_travel = time_travel_on_screen(app).is_some();
     let diffing = app.proj.diff.as_ref().is_some_and(|d| d.abs == v.abs);
     let rule =
@@ -780,13 +822,17 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
         && right_panel_shown(app);
     // Nothing in it to explain: none of it code Clew reads, or no line.
     let no_code = v.source.is_empty() || crate::highlight::detect(&v.abs).is_none();
-    // Nothing changed since the last commit: nothing for Diff to show.
+    // Nothing changed since the last commit: nothing for Diff to show —
+    // nor of a file that is no text, which has no lines to set side by side.
     let unchanged = !diffing
-        && v.git
-            .as_ref()
-            .is_some_and(|g| g.status.iter().all(Option::is_none) && g.deleted_at.is_empty());
-    // A file no commit holds has no history to go back through.
-    let no_history = !time_travel && matches!(app.proj.git_status.get(&v.rel), Some('U' | 'A'));
+        && (v.media.is_some()
+            || v.git
+                .as_ref()
+                .is_some_and(|g| g.status.iter().all(Option::is_none) && g.deleted_at.is_empty()));
+    // A file no commit holds has no history to go back through; one that
+    // is no text has no lines to read at each commit.
+    let no_history = !time_travel
+        && (v.media.is_some() || matches!(app.proj.git_status.get(&v.rel), Some('U' | 'A')));
     let lit = |on: bool, nothing: bool| match (on, nothing) {
         (true, _) => Tool::On,
         (false, true) => Tool::Faded,

@@ -189,6 +189,26 @@ pub enum Glyph {
     Bin,
     /// An arrow turned back: what was just emptied, brought back.
     Undo,
+    // What a right-click on code or on a file offers, each row its mark.
+    /// An arrow down a line and along the next: go to where it is made.
+    GoTo,
+    /// A hash: a macro, as C writes its own and Rust its attributes.
+    Hash,
+    /// A flask: tests.
+    Flask,
+    /// Fields laid in rows, no two alike: how a type lies in memory.
+    MemoryLayout,
+    /// A dot, as a breakpoint stands in the gutter.
+    Breakpoint,
+    /// A ring with an equals sign in it: a breakpoint that stops only if.
+    BreakpointIf,
+    /// An arrow out of a box: shown outside Clew.
+    External,
+    /// A frame in two equal halves: the split view. (Not a panel's mark,
+    /// whose line is off to its side — that one shows and hides the margin.)
+    SplitView,
+    /// A window with its title bar: another application's.
+    AppWindow,
 }
 
 impl Glyph {
@@ -705,6 +725,39 @@ fn body(g: Glyph) -> &'static str {
         // An arrowhead at the left, its shaft out to the right, round and
         // back under itself.
         Undo => "<path d='M8.5 5 4 9.5 8.5 14'/><path d='M4 9.5h9.5a5.25 5.25 0 0 1 0 10.5H10'/>",
+        // Down the margin, round, and along to an arrowhead.
+        GoTo => "<path d='M5 4.5v6.5a4 4 0 0 0 4 4h10.5'/><path d='m15.5 10.5 4.5 4.5-4.5 4.5'/>",
+        // Its uprights lean as a written hash's do.
+        Hash => {
+            "<path d='M9.6 4 8 20'/><path d='M16 4l-1.6 16'/>\
+             <path d='M4.6 9h15.4'/><path d='M4 15h15.4'/>"
+        }
+        // A neck, a cone, and what is in it.
+        Flask => {
+            "<path d='M9 3.5h6'/>\
+             <path d='M10 3.5v6L4.7 18.1A1.95 1.95 0 0 0 6.4 21h11.2a1.95 1.95 0 0 0 1.7-2.9L14 9.5v-6'/>\
+             <path d='M7.6 15h8.8'/>"
+        }
+        // Two rows of fields, cut at different places.
+        MemoryLayout => {
+            "<rect x='3' y='4.5' width='18' height='15' rx='2'/><path d='M3 12h18'/>\
+             <path d='M9 4.5V12'/><path d='M14.5 12v7.5'/>"
+        }
+        Breakpoint => "<circle cx='12' cy='12' r='6.5' fill='STROKE' stroke='none'/>",
+        BreakpointIf => {
+            "<circle cx='12' cy='12' r='8.5'/><path d='M8.8 10.2h6.4'/><path d='M8.8 13.8h6.4'/>"
+        }
+        // The box's corner left open for the arrow out of it.
+        External => {
+            "<path d='M14 4h6v6'/><path d='M20 4l-8.5 8.5'/>\
+             <path d='M18.5 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7.5a2 2 0 0 1 2-2h4'/>"
+        }
+        SplitView => "<rect width='18' height='18' x='3' y='3' rx='2'/><path d='M12 3v18'/>",
+        // As tall as the panels' frames, so the three stand alike in a menu.
+        AppWindow => {
+            "<rect width='18' height='18' x='3' y='3' rx='2'/><path d='M3 9h18'/>\
+             <path d='M7 6h.01'/><path d='M10.5 6h.01'/>"
+        }
     }
 }
 

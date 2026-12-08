@@ -923,6 +923,7 @@ dependencies = [
  "iced_test",
  "iced_wgpu",
  "iced_winit",
+ "image",
  "imagesize",
  "libc",
  "mermaid-rs-renderer",

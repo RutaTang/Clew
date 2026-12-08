@@ -645,6 +645,131 @@ pub(crate) fn reveal_in_file_manager(path: &std::path::Path) -> Result<(), Strin
         .map_err(|e| tr!("Couldn't show it: {error}", error = e))
 }
 
+/// The kinds of file whose opening starts something rather than shows it,
+/// whatever their permissions: a program, an installer, a launcher, a
+/// script its system runs on a double-click.
+const STARTS_SOMETHING: &[&str] = &[
+    // macOS
+    "command",
+    "tool",
+    "terminal",
+    "app",
+    "jar",
+    "pkg",
+    "mpkg",
+    "dmg",
+    "workflow",
+    "action",
+    "shortcut",
+    "prefpane",
+    "mobileconfig",
+    "osax",
+    "inetloc",
+    "fileloc",
+    "webloc",
+    // Windows
+    "exe",
+    "com",
+    "bat",
+    "cmd",
+    "msi",
+    "msp",
+    "msix",
+    "appx",
+    "scr",
+    "pif",
+    "lnk",
+    "url",
+    "vbs",
+    "vbe",
+    "jse",
+    "wsf",
+    "wsh",
+    "hta",
+    "reg",
+    "cpl",
+    "application",
+    // Linux
+    "desktop",
+    "appimage",
+    "run",
+    "deb",
+    "rpm",
+];
+
+/// Whether the system may be asked to open `path` in the application it
+/// keeps for its kind. Not what opening would run: a project read here is
+/// someone else's code, and reading it must not start it. So not a kind
+/// that starts something ([`STARTS_SOMETHING`]), and not a file that may be
+/// run — one with an execute bit goes to the terminal where its name says
+/// no more of it — unless its name says it is a picture or a PDF. Nor a
+/// link, which is opened as what it points to, nor a folder.
+pub(crate) fn opens_in_its_app(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    let starts = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| STARTS_SOMETHING.contains(&e.to_ascii_lowercase().as_str()));
+    if starts {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 != 0 {
+            return clew_core::filekind::by_name(path).is_some();
+        }
+    }
+    true
+}
+
+/// The system's opener, asked for `path`: what [`open_in_default_app`]
+/// starts.
+pub(crate) fn default_app_command(path: &std::path::Path) -> Result<std::process::Command, String> {
+    #[cfg(target_os = "macos")]
+    let program = std::path::PathBuf::from("/usr/bin/open");
+    #[cfg(not(target_os = "macos"))]
+    let program = {
+        // Explorer opens a file it is given in the application for it.
+        let name = if cfg!(windows) {
+            "explorer"
+        } else {
+            "xdg-open"
+        };
+        clew_core::linerpc::resolve_program(name).ok_or_else(|| {
+            tr!(
+                "Couldn't open it because {program} wasn't found",
+                program = name
+            )
+        })?
+    };
+    let mut open = clew_core::spawn::command(program);
+    open.arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    Ok(open)
+}
+
+/// Open `path` in the application the system keeps for its kind — a PDF in
+/// its reader, a spreadsheet in its own program. Only what
+/// [`opens_in_its_app`] lets through, looked at again here: the file may
+/// have changed since the control that asks was drawn. On this computer
+/// only — a remote project's files are not here.
+pub(crate) fn open_in_default_app(path: &std::path::Path) -> Result<(), String> {
+    if !opens_in_its_app(path) {
+        return Err(tr!("Clew won't open this file because opening it could run it").to_string());
+    }
+    spawn_reaped(default_app_command(path)?)
+        .map(|_| ())
+        .map_err(|e| tr!("Couldn't open it: {error}", error = e))
+}
+
 /// Hand a plain http(s) URL to the system's opener — never `file://`,
 /// `javascript:`, a leading `-` (flag injection), an embedded line break.
 pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {

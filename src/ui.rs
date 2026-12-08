@@ -116,6 +116,7 @@ pub use memo::ViewMemo;
 pub(crate) use memo::{
     CallsSummary, DocsGroup, DocsKey, ImportRanks, ImportsFound, MapListed, RankedFile,
 };
+mod media;
 mod notebook;
 pub(crate) use notebook::*;
 mod overlays;

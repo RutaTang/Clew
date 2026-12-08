@@ -889,8 +889,9 @@ fn the_microphone_listens_for_one_thing_said() {
     assert_eq!(app.proj.overlay, Some(Overlay::ProjectCalls));
     assert!(!app.voice.mic_on, "it stays off");
     assert_eq!(app.voice.phase, VoicePhase::Idle);
-    // Smart Turn hearing a finished turn ends it at its first short
-    // pause, as the longer pause does without it.
+    // Smart Turn hearing a finished turn ends it sooner, as the longer
+    // pause does without it — the pause waited out first: the microphone
+    // closes with it, on whatever the speaker went on to say.
     let (mut app, script, judge) = judged_app("voice-mic-once-turn", vec![Ok(0.9)], true);
     let _ = app.update(Message::Voice(VoiceMsg::Toggle));
     assert!(app.voice.once);
@@ -900,6 +901,8 @@ fn the_microphone_listens_for_one_thing_said() {
         let _ = app.update(message);
     }
     assert_eq!(judge.asked.lock().unwrap().len(), 1, "Smart Turn was asked");
+    assert!(app.voice.mic_on, "closed at the verdict, mid-sentence");
+    let _ = quiet_for(&mut app, &script, crate::app::turn::SOONEST + 0.01);
     assert!(!app.voice.mic_on, "the turn ended it");
     assert!(transcribing(&app));
 }
@@ -1602,6 +1605,127 @@ fn ran(app: &App) -> Option<&str> {
     }
 }
 
+/// "Center the view on parse config", said, is done — it went to Ask, a
+/// question no one asked: the function is brought to the middle of the
+/// view, all of it, where a jump puts its head near the top; one too long
+/// to fit is put as a jump puts it; a line is brought to the middle
+/// itself. And a name said nearly — a word of it, or a letter off, as a
+/// recognizer spells what it has never read — is the symbol nearest it,
+/// where one is: between several as near, it is left to Ask.
+#[test]
+fn the_view_is_centred_on_what_is_named() {
+    let (mut app, script, _) = voice_app("voice-centre", "");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    // Forty short functions, one of them `parse_config`, and one too long
+    // for the view.
+    let mut source = String::new();
+    for i in 0..40 {
+        let name = if i == 20 {
+            "parse_config".to_string()
+        } else {
+            format!("step_{i}")
+        };
+        source.push_str(&format!(
+            "pub fn {name}() -> u32 {{\n    let a = {i};\n    let b = a + 1;\n    a + b\n}}\n\n"
+        ));
+    }
+    source.push_str("pub fn long_walk() -> u32 {\n    let mut total = 0;\n");
+    for i in 0..60 {
+        source.push_str(&format!("    total += {i};\n"));
+    }
+    source.push_str("    total\n}\n");
+    std::fs::write(root.join("src/lib.rs"), &source).unwrap();
+    let files = app.proj.project.as_ref().unwrap().files.clone();
+    let indexed = app.update(Message::Watch(WatchMsg::SymbolIndexDone {
+        stamp: Stamp {
+            root: Some(root.clone()),
+            epoch: app.project_epoch,
+            conn: None,
+        },
+        indexed: index::build_indexed(&root, files),
+    }));
+    settle_imports(&mut app, indexed);
+    open_synchronously(&mut app, "src/lib.rs", None);
+    let line_height = app.line_height();
+    let view = 30.0 * line_height;
+    {
+        let v = app.active_viewer_mut().unwrap();
+        v.viewport_h = view;
+        v.bounds_h = view;
+        v.viewport_measured = true;
+    }
+    // Where `parse_config` is: its first line, 1-based, and its five lines'
+    // middle.
+    let first = 20 * 6 + 1;
+    let middle = (first as f32 - 1.0 + 2.5) * line_height;
+    let seen_middle = |app: &App| app.active_viewer().unwrap().scroll_y + view / 2.0;
+    // A jump: its head near the top of the view.
+    say_words(&mut app, &script, "Go to parse config.");
+    assert_eq!(ran(&app), Some("parse_config"), "{}", app.status);
+    assert_eq!(caret_line(&app), Some(first));
+    let jumped = app.active_viewer().unwrap().scroll_y;
+    assert!(
+        (first as f32 - 1.0) * line_height - jumped < 5.0 * line_height,
+        "{jumped}"
+    );
+    // Centred: all of it in the middle — in the ways it is said.
+    for said in [
+        "Center the view on parse config.",
+        "Center the view at the parse_config function",
+        "center on parse config",
+        "Centre on parse config.",
+        "Focus on parse config",
+        "bring parse config into view",
+        "Can you center the view on parse config, please?",
+    ] {
+        // From somewhere else each time.
+        say_words(&mut app, &script, "Go to line 1.");
+        say_words(&mut app, &script, said);
+        assert_eq!(ran(&app), Some("parse_config"), "{said}: {}", app.status);
+        assert_eq!(caret_line(&app), Some(first), "{said}");
+        assert!(
+            (seen_middle(&app) - middle).abs() <= line_height,
+            "{said}: {} for {middle}",
+            seen_middle(&app)
+        );
+    }
+    assert!(
+        app.active_viewer().unwrap().scroll_y < jumped,
+        "no higher than a jump puts it"
+    );
+    // The next jump is a jump again.
+    say_words(&mut app, &script, "Go to line 1.");
+    say_words(&mut app, &script, "Go to parse config.");
+    assert_eq!(app.active_viewer().unwrap().scroll_y, jumped);
+    // Too long for the view: as a jump puts it, its head near the top.
+    say_words(&mut app, &script, "Center the view on long walk.");
+    assert_eq!(ran(&app), Some("long_walk"), "{}", app.status);
+    let long = 40 * 6 + 1;
+    let top = app.active_viewer().unwrap().scroll_y;
+    assert!(
+        (long as f32 - 1.0) * line_height - top < 5.0 * line_height,
+        "{top}"
+    );
+    // A line: in the middle itself.
+    say_words(&mut app, &script, "Center the view on line 100.");
+    assert_eq!(caret_line(&app), Some(100), "{}", app.status);
+    assert!(
+        (seen_middle(&app) - 99.5 * line_height).abs() <= line_height,
+        "{}",
+        seen_middle(&app)
+    );
+    // Said nearly: a word of its name, and a letter off it.
+    for said in ["Center on the config function", "focus on pars config"] {
+        say_words(&mut app, &script, "Go to line 1.");
+        say_words(&mut app, &script, said);
+        assert_eq!(ran(&app), Some("parse_config"), "{said}: {}", app.status);
+    }
+    // "Step" is a word of thirty-nine names: not one of them picked.
+    assert!(app.spoken("center on step").is_none());
+    // And nothing like it named: Ask's.
+    assert!(app.spoken("center on the checkout flow").is_none());
+}
+
 /// A line said is gone to — in figures or in words — and a line said with no
 /// file open goes to Ask, which can say there is none.
 #[test]
@@ -2220,13 +2344,15 @@ fn transcribing(app: &App) -> bool {
     app.voice.transcribing()
 }
 
-/// A turn that sounds finished ends listening at its first short pause,
-/// long before the pause listening waits out without the model; the model
-/// hears the last of what was said.
+/// A turn that sounds finished ends listening sooner than the pause
+/// listening waits out without the model — but not at the verdict: the
+/// pause is waited out a while yet, the less sure the model the longer, and
+/// a verdict that comes late, the pause already that long, ends it there.
+/// The model hears the last of what was said.
 #[test]
-fn a_finished_turn_ends_listening_at_its_first_pause() {
-    use crate::app::turn::JUDGE_AFTER;
-    let (mut app, script, judge) = turn_app("turn-finished", vec![Ok(0.9)], true);
+fn a_finished_turn_ends_listening_sooner() {
+    use crate::app::turn::{DONE, HOLD_FOR, JUDGE_AFTER, SOONEST, SURE, wait_for};
+    let (mut app, script, judge) = turn_app("turn-finished", vec![Ok(0.95)], true);
     assert!(
         quiet_for(&mut app, &script, 0.1).units() == 0,
         "too short to judge"
@@ -2238,9 +2364,74 @@ fn a_finished_turn_ends_listening_at_its_first_pause() {
         let _ = app.update(message);
     }
     assert_eq!(*judge.asked.lock().unwrap(), [spoken().len()]);
+    assert!(
+        app.voice.is_listening() && !transcribing(&app),
+        "ended by the verdict alone, a third of a second into the pause"
+    );
+    let _ = quiet_for(&mut app, &script, SOONEST - 0.05);
+    assert!(!transcribing(&app), "ended before the shortest pause");
+    let _ = quiet_for(&mut app, &script, SOONEST + 0.01);
     assert!(transcribing(&app), "a finished turn ends listening");
     assert_eq!(script.lock().unwrap().taken, 1);
-    const { assert!(JUDGE_AFTER < END_SILENCE) };
+    // More sure than not, and no more: waited out longer, though not as
+    // long as without the model.
+    let (mut app, script, _) = turn_app("turn-likely", vec![Ok(0.6)], true);
+    let task = quiet_for(&mut app, &script, JUDGE_AFTER + 0.05);
+    for message in run_task(task) {
+        let _ = app.update(message);
+    }
+    let wait = wait_for(Some(0.6));
+    assert!(SOONEST < wait && wait < END_SILENCE, "{wait}");
+    let _ = quiet_for(&mut app, &script, wait - 0.05);
+    assert!(!transcribing(&app));
+    let _ = quiet_for(&mut app, &script, wait + 0.01);
+    assert!(transcribing(&app));
+    // The verdict late — the model slow — and the pause long enough
+    // already: it ends as the verdict comes.
+    let (mut app, script, _) = turn_app("turn-late", vec![Ok(0.95)], true);
+    let task = quiet_for(&mut app, &script, JUDGE_AFTER + 0.05);
+    script.lock().unwrap().silence = Some(SOONEST + 0.1);
+    for message in run_task(task) {
+        let _ = app.update(message);
+    }
+    assert!(transcribing(&app), "waited for a tick");
+    // How long a pause is waited out, by what the model heard.
+    assert_eq!(wait_for(None), END_SILENCE);
+    assert_eq!(wait_for(Some(DONE - 0.01)), HOLD_FOR);
+    assert_eq!(wait_for(Some(DONE)), END_SILENCE);
+    assert_eq!(wait_for(Some(SURE)), SOONEST);
+    assert_eq!(wait_for(Some(1.0)), SOONEST);
+    const { assert!(JUDGE_AFTER < SOONEST && SOONEST < END_SILENCE && END_SILENCE < HOLD_FOR) };
+}
+
+/// A breath between two halves of a sentence, the first of which sounds
+/// whole, does not end listening: the speaker goes on before the pause has
+/// been waited out, and all of it is one thing said. The first half was
+/// sent as the question, and the microphone — listening for one thing —
+/// closed on the rest.
+#[test]
+fn a_breath_mid_sentence_does_not_end_listening() {
+    use crate::app::turn::{JUDGE_AFTER, SOONEST};
+    let (mut app, script, judge) = turn_app("turn-breath", vec![Ok(0.97), Ok(0.97)], true);
+    let task = quiet_for(&mut app, &script, JUDGE_AFTER + 0.05);
+    for message in run_task(task) {
+        let _ = app.update(message);
+    }
+    // Half a second of quiet, sure as the model is: still listening.
+    let _ = quiet_for(&mut app, &script, 0.5);
+    assert!(app.voice.is_listening() && !transcribing(&app));
+    // The speaker goes on, and stops: a pause of its own, judged afresh.
+    let _ = quiet_for(&mut app, &script, 0.02);
+    assert!(!transcribing(&app));
+    assert_eq!(script.lock().unwrap().taken, 0, "cut in two");
+    let task = quiet_for(&mut app, &script, JUDGE_AFTER + 0.05);
+    for message in run_task(task) {
+        let _ = app.update(message);
+    }
+    assert_eq!(judge.asked.lock().unwrap().len(), 2);
+    let _ = quiet_for(&mut app, &script, SOONEST + 0.01);
+    assert!(transcribing(&app));
+    assert_eq!(script.lock().unwrap().taken, 1, "one thing said");
 }
 
 /// What was judged of a turn that has ended is not the next one's: the
@@ -2253,6 +2444,7 @@ fn the_next_turn_is_judged_for_itself() {
     for message in run_task(task) {
         let _ = app.update(message);
     }
+    let _ = quiet_for(&mut app, &script, crate::app::turn::SOONEST + 0.01);
     assert_eq!(script.lock().unwrap().taken, 1, "the first turn ended");
     assert!(app.voice.is_listening());
     // The next one's first pause, no shorter than the last: asked about.
@@ -2313,6 +2505,7 @@ fn each_pause_is_judged_afresh() {
         let _ = app.update(message);
     }
     assert_eq!(judge.asked.lock().unwrap().len(), 3, "once a pause");
+    let _ = quiet_for(&mut app, &script, crate::app::turn::SOONEST + 0.01);
     assert!(transcribing(&app));
 }
 
@@ -4319,13 +4512,15 @@ fn called_by_name_it_listens_turn_by_turn_until_bye_clew() {
     assert!(!wait_step(&mut app));
     assert!(wait_step(&mut app), "called");
     assert!(app.voice.mic_on && app.voice.is_listening());
-    // Something said, then a pause as short as Smart Turn is asked after:
-    // a finished turn ends it there, long before the pause that ends one
-    // without Smart Turn.
+    // Something said, then a pause Smart Turn is asked about: a finished
+    // turn ends it once the pause has been waited out, before the pause
+    // that ends one without Smart Turn.
     let say = |app: &mut App| {
         script.lock().unwrap().silence = None;
         let _ = app.update(Message::Voice(VoiceMsg::Tick));
         let task = quiet_for(app, &script, JUDGE_AFTER + 0.05);
+        pump(app, task, 4);
+        let task = quiet_for(app, &script, crate::app::turn::SOONEST + 0.01);
         pump(app, task, 4);
     };
     say(&mut app);

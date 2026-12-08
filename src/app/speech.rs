@@ -364,10 +364,11 @@ pub(crate) struct Speech {
     /// ([`VoiceMsg::DismissBlocked`]): not said again in this window — a
     /// reader who does not want them is not asked at every answer.
     put_away: HashSet<&'static str>,
-    /// The answer last brought on screen because it would not be heard
-    /// ([`App::show_unheard`]): once an answer, so a card put away stays
-    /// away.
-    shown: Option<u64>,
+    /// The answer to a question said that will not be heard — not read
+    /// aloud, no voice here to read it, or its voice failing
+    /// ([`App::answer_goes_unheard`]): the pill says it was answered once
+    /// it is ([`App::unheard_answer_came`]).
+    not_heard: Option<u64>,
     /// The models what is being said was made with.
     made_with: HashSet<&'static str>,
     /// Voice models downloading, by id.
@@ -469,7 +470,7 @@ impl Speech {
             stall: (STALLED_AFTER_ERROR, STALLED),
             told: HashSet::new(),
             put_away: HashSet::new(),
-            shown: None,
+            not_heard: None,
             made_with: HashSet::new(),
             downloads: HashMap::new(),
             download_errors: HashMap::new(),
@@ -696,6 +697,14 @@ impl Speech {
                 self.unsaid = None;
             }
         }
+    }
+
+    /// What went unsaid of an answer, its voice not here, let go of: the
+    /// reader put its card away, and it is not read out of nowhere once the
+    /// voice comes ([`App::read_now_heard`]).
+    pub(crate) fn let_go_of_unsaid(&mut self) {
+        self.unsaid = None;
+        self.put_off = None;
     }
 
     /// Settings' Try being said, and what went unsaid of the answer on
@@ -1043,8 +1052,9 @@ impl App {
     /// What of the answer on `stream` the Ask card said a voice was needed
     /// to read, read now that the voice is here — what its Download was
     /// pressed for: the sentences no voice could say, not those heard
-    /// already — while it is still the last answer, on the card, and not
-    /// stopped. Still being read — more of it coming, or its last sentences
+    /// already — while it is still the last answer, not let go of with its
+    /// card ([`Speech::let_go_of_unsaid`]: an answer does not open the card,
+    /// so one asked by voice is read with it away), and not stopped. Still being read — more of it coming, or its last sentences
     /// being said — they are said next, after the sentence being said; else
     /// at once — or, someone heard saying something or Try speaking, once
     /// Clew may ([`App::read_put_off`]).
@@ -1064,7 +1074,7 @@ impl App {
             .listening_now()
             .is_some_and(|l| l.silence_after_speech().is_some());
         let speech = &mut self.voice.speech;
-        if !self.ask_view.is_open() || speech.hushed.contains(&stream) {
+        if speech.hushed.contains(&stream) {
             return Task::none();
         }
         // Settings' Try speaking, or someone heard saying something with
@@ -1164,7 +1174,7 @@ impl App {
         };
         if !read_aloud.reads(spoken) {
             if spoken {
-                self.show_unheard(stream);
+                self.answer_goes_unheard(stream);
             }
             return Task::none();
         }
@@ -1255,15 +1265,34 @@ impl App {
         self.speak_next()
     }
 
-    /// The answer on `stream` will not be heard — not read aloud, or no
-    /// voice here to read it — so it is shown: a question said is sent
-    /// without the card, and its answer would otherwise be nowhere to be
-    /// seen. Once an answer, so the card put away stays away.
-    fn show_unheard(&mut self, stream: u64) {
-        if self.voice.speech.shown != Some(stream) {
-            self.voice.speech.shown = Some(stream);
-            self.reveal_ask();
+    /// The answer on `stream` will not be heard — not read aloud, no voice
+    /// here to read it, or its voice failing. The card is not opened for
+    /// it: put away, it stays away — it opened over the code at every
+    /// answer, to be put away by hand each time. Ask's mark carries its dot
+    /// as for any answer that came with the card away, and the pill says it
+    /// was answered ([`Self::unheard_answer_came`]).
+    fn answer_goes_unheard(&mut self, stream: u64) {
+        self.voice.speech.not_heard = Some(stream);
+    }
+
+    /// The answer on `stream` is whole. One to a question said that went
+    /// unheard ([`Self::answer_goes_unheard`]), the card put away: the pill
+    /// says it was answered, for a moment, as it says what came of anything
+    /// else said — a press on it opens the card on the answer. Said of
+    /// nothing else: an answer heard needs no telling, and one in an open
+    /// card is seen.
+    pub(crate) fn unheard_answer_came(&mut self, stream: u64) {
+        if self.voice.speech.not_heard != Some(stream) || self.ask_view.is_open() {
+            return;
         }
+        let Some(turn) = self.proj.ask_turns.iter().find(|t| t.stream == stream) else {
+            return;
+        };
+        let text = turn.question.clone();
+        self.voice.hear(crate::app::voice::Heard {
+            text,
+            outcome: crate::app::voice::HeardOutcome::Answered,
+        });
     }
 
     /// Stop speaking — what is said, made, or waits to be — and stop reading
@@ -1335,10 +1364,10 @@ impl App {
     /// on, it opens as it would have once all was said.
     fn give_up_speaking(&mut self, why: String) -> Task<Message> {
         // An answer's voice failing is said on the Ask card too, where the
-        // answer is — shown: the rest of it will not be heard, and the
-        // status line is soon said over. Try's is said where Try was
-        // pressed. The answer said is the last: none is read but the
-        // newest.
+        // answer is: the rest of it will not be heard, and the status line
+        // is soon said over. The card is not opened for it. Try's is said
+        // where Try was pressed. The answer said is the last: none is read
+        // but the newest.
         let answer = self.proj.ask_turns.last().map(|t| t.stream);
         if !self.voice.speech.trying
             && let Some(stream) = answer
@@ -1347,7 +1376,7 @@ impl App {
                 why: why.clone(),
                 stream,
             });
-            self.show_unheard(stream);
+            self.answer_goes_unheard(stream);
         }
         self.voice.speech.hush();
         self.status = why;
@@ -1395,14 +1424,14 @@ impl App {
             return self
                 .give_up_speaking(tr!("There is no data directory to store the voice in").into());
         };
-        // An answer's sentence no voice here can say: the answer is shown
-        // instead. Not a sample of a voice in Settings — that is not an
+        // An answer's sentence no voice here can say: the answer goes
+        // unheard. Not a sample of a voice in Settings — that is not an
         // answer.
         let unheard = |app: &mut Self| {
             if only.is_none()
                 && let Some(stream) = app.proj.ask_turns.last().map(|t| t.stream)
             {
-                app.show_unheard(stream);
+                app.answer_goes_unheard(stream);
             }
         };
         let here = |model: &VoiceModel| usable(&store, model);

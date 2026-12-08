@@ -1429,6 +1429,20 @@ const STRIP_MENU_GAP: f32 = 10.0;
 /// Room the ⋯ menu keeps from the window's foot, and from the top bar.
 const MENU_EDGE: f32 = 8.0;
 
+/// Height of one row of a right-click menu: the file tree's own rows',
+/// closer set than a menu's opened from a button. A right-click offers
+/// twenty things of the code, and at a menu's 32 they stood as tall as the
+/// window.
+const CONTEXT_ROW_H: f32 = 28.0;
+
+/// The height of a right-click menu of `rows` rows in groups set apart by
+/// `separators`, every row shown.
+pub(crate) fn context_menu_h(rows: usize, separators: usize) -> f32 {
+    2.0 * MENU_PAD
+        + rows as f32 * (CONTEXT_ROW_H + MENU_ROW_SPACING)
+        + separators as f32 * (MENU_SEP_H + MENU_ROW_SPACING)
+}
+
 /// The ⋯ menu panel's height, every row of it shown.
 pub(crate) fn tools_menu_h() -> f32 {
     2.0 * MENU_PAD
@@ -1496,50 +1510,68 @@ pub(crate) fn tools_menu_rows_rect(app: &App, first: usize, count: usize) -> ice
 
 /// One row of a menu: an icon in a fixed gutter, the label, and what
 /// trails it (a shortcut, a check). Every menu's rows are these — the
-/// strip's, View, ☰, and the code's right-click menu — and [`menu_w`]
-/// counts them so. With no `glyph` its gutter is kept empty, so its label
-/// stands in line with its neighbours' that have one; a menu none of whose
-/// rows has an icon has no gutter at all ([`menu_item_plain`]).
+/// strip's, View, ☰, and the right-click menus' ([`context_item`]) — and
+/// [`menu_w`] counts them so. With no `glyph` its gutter is kept empty, so
+/// its label stands in line with its neighbours' that have one.
 pub(crate) fn menu_item<'a>(
     glyph: Option<Glyph>,
     label: String,
     trailing: Element<'a, Message>,
     msg: Option<Message>,
 ) -> Element<'a, Message> {
+    // The AI's own mark, in the accent as everywhere; every other row's
+    // icon is quiet, an AI command's own glyph among them.
+    let color = |g: Glyph| {
+        if g.marks_ai() {
+            theme::accent()
+        } else {
+            theme::fg_muted()
+        }
+    };
     let gutter: Element<'a, Message> = match glyph {
-        // The AI's own mark, in the accent as everywhere; every other
-        // row's icon is quiet, an AI command's own glyph among them.
-        Some(g) if g.marks_ai() => glyph::icon(g, theme::accent(), 15.0),
-        Some(g) => glyph::icon(g, theme::fg_muted(), 15.0),
+        // A row that can do nothing now: its icon faded with its words —
+        // a spark at full strength led a name drawn faded.
+        Some(g) if msg.is_none() => glyph::icon_faded(g, color(g), 15.0, DISABLED_OPACITY),
+        Some(g) => glyph::icon(g, color(g), 15.0),
         None => space().width(15).into(),
     };
-    menu_row(Some(gutter), label, trailing, msg)
+    menu_row(gutter, label, trailing, msg, MENU_ROW_H)
 }
 
-/// [`menu_item`] in a menu whose rows have no icons — the file tree's
-/// right-click menu, the reading target's: its label at the line its
-/// heading starts on, where an empty gutter set every row 25 in past it.
-pub(crate) fn menu_item_plain<'a>(
+/// A row of a right-click menu — the code's, the file tree's: a menu's
+/// row ([`menu_item`]) led by its own `glyph`, [`CONTEXT_ROW_H`] high.
+pub(crate) fn context_item<'a>(
+    glyph: Glyph,
     label: String,
     trailing: Element<'a, Message>,
     msg: Option<Message>,
 ) -> Element<'a, Message> {
-    menu_row(None, label, trailing, msg)
+    let color = if glyph.marks_ai() {
+        theme::accent()
+    } else {
+        theme::fg_muted()
+    };
+    let gutter = match msg {
+        None => glyph::icon_faded(glyph, color, 15.0, DISABLED_OPACITY),
+        Some(_) => glyph::icon(glyph, color, 15.0),
+    };
+    menu_row(gutter, label, trailing, msg, CONTEXT_ROW_H)
 }
 
-/// A menu's row, its icon's `gutter` before its label where it has one.
+/// A menu's row, `height` high, its icon's `gutter` before its label.
 fn menu_row<'a>(
-    gutter: Option<Element<'a, Message>>,
+    gutter: Element<'a, Message>,
     label: String,
     trailing: Element<'a, Message>,
     msg: Option<Message>,
+    height: f32,
 ) -> Element<'a, Message> {
     let mut b = button(
         Row::new()
-            .push(gutter.map(|g| container(g).width(15)))
+            .push(container(gutter).width(15))
             .push(ts::set_in(
                 text(label.clone()).wrapping(Wrapping::None),
-                MENU_ROW_H,
+                height,
                 ts::INTER,
                 ts::BASE,
             ))
@@ -1551,7 +1583,7 @@ fn menu_row<'a>(
     )
     .style(theme::menu_row)
     .width(Fill)
-    .height(Length::Fixed(MENU_ROW_H))
+    .height(Length::Fixed(height))
     .padding([0, 9]);
     if let Some(msg) = msg {
         b = b.on_press(super::heard::said(&label, msg));
@@ -2273,14 +2305,11 @@ pub(crate) fn view_menu(app: &App) -> Element<'_, Message> {
             let busy = r == ViewRow::Blocks && app.blocks_busy();
             let item = if busy {
                 menu_row(
-                    Some(super::meter::spinning(
-                        Glyph::Sparkle,
-                        theme::accent(),
-                        15.0,
-                    )),
+                    super::meter::spinning(Glyph::Sparkle, theme::accent(), 15.0),
                     label.into(),
                     check(on),
                     None,
+                    MENU_ROW_H,
                 )
             } else {
                 menu_item(

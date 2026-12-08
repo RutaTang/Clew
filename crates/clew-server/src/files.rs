@@ -36,7 +36,8 @@ pub(crate) fn confine_refusal(rel: &str, e: &ConfineError) -> Event {
 
 /// The whole `ReadFile` job: confine `rel` to `root`, read it, and build the
 /// reply — `FileContent` (highlighted lines, outline, doc comments, inactive
-/// `#[cfg]` lines) or `NotebookContent`, or the error saying why not.
+/// `#[cfg]` lines), `NotebookContent`, `FileData` for a file that is no
+/// text, or the error saying why not.
 pub(crate) fn read_file_event(root: &Path, rel: String, target: &inactive::Target) -> Event {
     // `rel` names whatever the client was pointed at, often by data — a
     // citation in a model's answer, a link in a document — so it is confined:
@@ -74,41 +75,60 @@ pub(crate) fn read_file_event(root: &Path, rel: String, target: &inactive::Targe
         }
         Err(e) => return failed(format!("read {rel}: {e}")),
     };
-    // fstat on the handle we will read, not on the name.
-    match file.metadata() {
-        Ok(meta) if meta.len() > limit => {
-            return refused(format!(
-                "{rel}: too large ({:.1} MB, limit {} MB)",
-                meta.len() as f64 / (1024.0 * 1024.0),
-                limit / (1024 * 1024)
-            ));
-        }
-        Ok(_) => {}
-        Err(e) => return failed(format!("read {rel}: {e}")),
-    }
-    // Read through the cap as well: the size above is a cheap early rejection,
-    // but a file can grow while being read.
-    let text = {
-        use std::io::Read;
-        let mut s = String::new();
-        match file.take(limit + 1).read_to_string(&mut s) {
-            Ok(_) if s.len() as u64 <= limit => Ok(s),
-            Ok(_) => Err(format!("{rel}: grew past the {limit}-byte limit")),
-            Err(e) => Err(format!("read {rel}: {e}")),
-        }
-    };
-    let source = match text {
-        Ok(source) => source,
-        Err(message) => return failed(message),
-    };
-    // A notebook parses into cells (highlighted server-side) and replies as
-    // `NotebookContent`; raw JSON is never shown.
+    // A notebook is read as its JSON, whole; raw JSON is never shown.
     if notebook {
+        // fstat on the handle we will read, not on the name.
+        match file.metadata() {
+            Ok(meta) if meta.len() > limit => {
+                return refused(format!(
+                    "{rel}: too large ({:.1} MB, limit {} MB)",
+                    meta.len() as f64 / (1024.0 * 1024.0),
+                    limit / (1024 * 1024)
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => return failed(format!("read {rel}: {e}")),
+        }
+        // Read through the cap as well: the size above is a cheap early
+        // rejection, but a file can grow while being read.
+        let text = {
+            use std::io::Read;
+            let mut s = String::new();
+            match file.take(limit + 1).read_to_string(&mut s) {
+                Ok(_) if s.len() as u64 <= limit => Ok(s),
+                Ok(_) => Err(format!("{rel}: grew past the {limit}-byte limit")),
+                Err(e) => Err(format!("read {rel}: {e}")),
+            }
+        };
+        let source = match text {
+            Ok(source) => source,
+            Err(message) => return failed(message),
+        };
+        // It parses into cells (highlighted server-side) and replies as
+        // `NotebookContent`.
         return match clew_core::notebook::parse(&source) {
             Some(nb) => notebook_event(rel, nb),
             None => failed(format!("{rel}: not a readable notebook")),
         };
     }
+    // Any other file is shown as what it is: its text; a picture or a PDF,
+    // as its bytes; or, for what is none of these or too large to read, the
+    // word for it — where the read failed and the pane stayed on what it
+    // showed before.
+    let source = match clew_core::filekind::read(file, &abs, limit) {
+        Ok((_, clew_core::filekind::Shown::Text(source))) => source,
+        Ok((size, shown)) => {
+            use clew_core::filekind::Shown;
+            let body = match shown {
+                Shown::Picture(bytes) => clew_protocol::FileBody::Picture { bytes },
+                Shown::Pdf(bytes) => clew_protocol::FileBody::Pdf { bytes },
+                Shown::TooLarge => clew_protocol::FileBody::TooLarge,
+                Shown::Binary | Shown::Text(_) => clew_protocol::FileBody::Binary,
+            };
+            return Event::FileData { rel, size, body };
+        }
+        Err(e) => return failed(format!("read {rel}: {e}")),
+    };
     let lang = highlight::detect(&abs);
     let lines = highlight::highlight_lines(&source, lang);
     // Symbols, doc comments, and inactive #[cfg] lines — the rest of what a
@@ -314,6 +334,57 @@ mod tests {
             }
         }
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// A file that is no text is answered with what it is, where the read
+    /// failed ("stream did not contain valid UTF-8") and the pane that asked
+    /// stayed on what it showed before.
+    #[test]
+    fn a_file_that_is_no_text_is_answered_with_what_it_is() {
+        use clew_protocol::FileBody;
+        let scratch = crate::test_support::Scratch::new("readfile-kinds");
+        let root = scratch.canonicalize().unwrap();
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        std::fs::write(root.join("shot.png"), &png).unwrap();
+        std::fs::write(root.join("paper.pdf"), b"%PDF-1.7\n%\xe2\xe3\n").unwrap();
+        std::fs::write(root.join("tool.bin"), [0x7f, b'E', b'L', b'F', 0, 1, 2]).unwrap();
+        std::fs::write(root.join("old.c"), b"// caf\xe9\nint x;\n").unwrap();
+        std::fs::write(
+            root.join("huge.txt"),
+            vec![b'a'; super::MAX_READ_BYTES as usize + 1],
+        )
+        .unwrap();
+        let read = |rel: &str| {
+            super::read_file_event(&root, rel.into(), &clew_core::inactive::Target::host())
+        };
+        let body = |rel: &str| match read(rel) {
+            Event::FileData {
+                rel: of,
+                size,
+                body,
+            } => {
+                assert_eq!(of, rel);
+                assert_eq!(
+                    size,
+                    std::fs::metadata(root.join(rel)).unwrap().len(),
+                    "{rel}"
+                );
+                body
+            }
+            other => panic!("{rel}: {other:?}"),
+        };
+        assert_eq!(body("shot.png"), FileBody::Picture { bytes: png });
+        assert!(matches!(body("paper.pdf"), FileBody::Pdf { .. }));
+        assert_eq!(body("tool.bin"), FileBody::Binary);
+        assert_eq!(body("huge.txt"), FileBody::TooLarge);
+        // Text that is not UTF-8 is read, as an editor reads it.
+        match read("old.c") {
+            Event::FileContent { source, lines, .. } => {
+                assert_eq!(source, "// caf\u{fffd}\nint x;\n");
+                assert_eq!(lines.len(), 2);
+            }
+            other => panic!("old.c: {other:?}"),
+        }
     }
 
     /// A listing is bounded: directories first, then files, and nothing past

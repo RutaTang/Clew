@@ -13,6 +13,9 @@ use iced::{Element, Event, Length, Point, Rectangle, Size, Vector};
 
 use crate::Message;
 
+/// The room a popup keeps from the window's edges unless told another.
+pub(crate) const MARGIN: f32 = 8.0;
+
 /// How a popup relates to its anchor point.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Anchoring {
@@ -98,7 +101,7 @@ impl<'a> Anchored<'a> {
             content: content.into(),
             anchor,
             anchoring,
-            margin: 8.0,
+            margin: MARGIN,
             floor: None,
         }
     }

@@ -374,7 +374,7 @@ fn open_at_a_function(app: &mut App, rel: &str) -> Option<(String, usize)> {
             pane,
             abs: abs.clone(),
             target: function.as_ref().map(|f| f.1),
-            result: Ok((*source).clone()),
+            result: Ok((*source).clone().into()),
         }),
     );
     // The highlighting pass `content_tasks` runs off the UI thread.

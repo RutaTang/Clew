@@ -3,11 +3,19 @@
 //!
 //! Without it, listening ends after a fixed pause ([`END_SILENCE`]): long
 //! enough not to cut most people off mid-thought, and so a wait after every
-//! short command. With it, a short pause ([`JUDGE_AFTER`]) is judged: a
-//! turn that sounds finished ends there, and one that does not is waited
-//! for up to [`HOLD_FOR`]. Whatever goes wrong with the model — not
-//! downloaded, `clew-speak` missing, an answer too slow or none — listening
-//! ends as it would without it.
+//! short command. With it, a short pause ([`JUDGE_AFTER`]) is judged, and
+//! how long the pause is then waited out depends on what the model heard
+//! ([`wait_for`]): a turn that sounds finished ends sooner — the surer the
+//! model, the sooner, though never before [`SOONEST`] — and one that does
+//! not is waited for up to [`HOLD_FOR`]. Whatever goes wrong with the model
+//! — not downloaded, `clew-speak` missing, an answer too slow or none —
+//! listening ends as it would without it.
+//!
+//! A verdict does not end listening by itself. It did, the moment the
+//! model was more sure than not, a third of a second into the pause: a
+//! breath between two halves of a sentence ended it, the first half was
+//! sent as the question, and — listening for one thing said — the
+//! microphone closed on the rest.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,13 +28,41 @@ use iced::Task;
 use crate::app::voice::{Claim, ClaimedFor, END_SILENCE, ModelDownload, StopOnDrop, VoiceMsg};
 use crate::*;
 
-/// A pause after speech this long is judged.
+/// A pause after speech this long is judged: early, so the verdict is here
+/// well before the pause could end.
 pub(crate) const JUDGE_AFTER: f32 = 0.3;
 /// A turn judged unfinished is waited for this long, before listening
 /// ends all the same.
 pub(crate) const HOLD_FOR: f32 = 3.0;
-/// How sure the model must be that the speaker is done.
+/// How sure the model must be that the speaker is done for the pause to
+/// end sooner than it would without it — and, less sure than this, for it
+/// to be waited for ([`HOLD_FOR`]).
 pub(crate) const DONE: f32 = 0.5;
+/// How sure it must be for the pause to end soonest ([`SOONEST`]).
+pub(crate) const SURE: f32 = 0.9;
+/// The shortest pause that ends listening, however sure the model is.
+/// People pause this long between two halves of a sentence, the first of
+/// which sounds whole — "center the view … on parse_config" — and a pause
+/// ended there costs a question asked of half a sentence; one waited out
+/// costs half a second.
+pub(crate) const SOONEST: f32 = 0.8;
+
+/// How long a pause is waited out before it ends listening, given how
+/// likely the model found it — `p`, 0 to 1 — that the speaker is done:
+/// [`END_SILENCE`] with no verdict, as without the model; [`HOLD_FOR`] for
+/// a turn that sounds unfinished; and for one that sounds finished, from
+/// [`END_SILENCE`] at [`DONE`] down to [`SOONEST`] at [`SURE`] and over.
+pub(crate) fn wait_for(p: Option<f32>) -> f32 {
+    match p {
+        None => END_SILENCE,
+        Some(p) if p < DONE => HOLD_FOR,
+        Some(p) => {
+            let sure = ((p - DONE) / (SURE - DONE)).clamp(0.0, 1.0);
+            END_SILENCE + (SOONEST - END_SILENCE) * sure
+        }
+    }
+}
+
 /// How long the model stays loaded with nothing asked of it.
 pub(crate) const IDLE: Duration = Duration::from_secs(300);
 
@@ -103,9 +139,9 @@ pub(crate) struct Pause {
     /// of its own, judged afresh.
     last_quiet: Option<f32>,
     asked: bool,
-    /// What the model said of it — finished or not; `None` until it
-    /// answers, and when it could not.
-    verdict: Option<bool>,
+    /// How likely the model found it that the speaker is done, 0 to 1;
+    /// `None` until it answers, and when it could not.
+    verdict: Option<f32>,
     /// The model this listening judges with, found as it began: its file is
     /// not looked for again on every tick.
     model: Option<PathBuf>,
@@ -158,13 +194,9 @@ impl App {
         let (Some(_), Some(judges)) = (&pause.model, self.voice.turn.judges.clone()) else {
             return (quiet >= END_SILENCE, Task::none());
         };
-        let ends = match pause.verdict {
-            // Judged finished: listening ended as the answer came
-            // ([`App::on_judged`]); a tick that still finds it ends it too.
-            Some(true) => true,
-            Some(false) => quiet >= HOLD_FOR,
-            None => quiet >= END_SILENCE,
-        };
+        // Waited out as long as what the model heard asks: no verdict ends
+        // it by itself.
+        let ends = quiet >= wait_for(pause.verdict);
         if ends || pause.asked || quiet < JUDGE_AFTER {
             return (ends, Task::none());
         }
@@ -205,8 +237,9 @@ impl App {
     }
 
     /// What the model said of pause `number` of listening `listen`: kept
-    /// if it is still the pause, and if it says the speaker is done,
-    /// listening ends now.
+    /// if it is still the pause, which is then waited out as long as it
+    /// asks ([`wait_for`]) — and ends listening now if it has already
+    /// lasted that long, the model slow to answer.
     pub(crate) fn on_judged(
         &mut self,
         listen: u64,
@@ -246,8 +279,11 @@ impl App {
         {
             return Task::none();
         }
-        pause.verdict = p.map(|p| p >= DONE);
-        if pause.verdict == Some(true) {
+        pause.verdict = p;
+        // Only a turn that sounds finished ends here: one that does not, or
+        // one not judged, is the tick's to end, as it was.
+        let finished = p.is_some_and(|p| p >= DONE);
+        if finished && quiet_now.is_some_and(|quiet| quiet >= wait_for(p)) {
             return self.update(Message::Voice(VoiceMsg::Stop));
         }
         Task::none()

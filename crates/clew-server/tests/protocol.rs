@@ -3092,8 +3092,8 @@ async fn process_input_to_a_stalled_child_never_blocks_the_loop() {
 }
 
 /// `ReadFile` must bound what it reads BEFORE reading: an over-limit file is
-/// refused by size, and a non-regular file (a FIFO would park the reader
-/// forever) is refused by kind.
+/// answered by its size alone, none of it read, and a non-regular file (a
+/// FIFO would park the reader forever) is refused by kind.
 #[tokio::test]
 #[cfg(unix)]
 async fn read_file_refuses_oversized_and_non_regular_files() {
@@ -3116,8 +3116,11 @@ async fn read_file_refuses_oversized_and_non_regular_files() {
     };
     assert!(server.handle(2, read("big.rs")).await.is_none());
     match recv_reply(&mut rx, 2).await {
-        Event::Error { message, .. } => assert!(message.contains("too large"), "{message}"),
-        other => panic!("oversized read must error, got {other:?}"),
+        Event::FileData { rel, size, body } => {
+            assert_eq!((rel.as_str(), size), ("big.rs", 5 * 1024 * 1024));
+            assert_eq!(body, clew_protocol::FileBody::TooLarge);
+        }
+        other => panic!("an oversized read carries none of the file, got {other:?}"),
     }
     assert!(server.handle(3, read("pipe.rs")).await.is_none());
     match recv_reply(&mut rx, 3).await {
