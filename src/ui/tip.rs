@@ -41,9 +41,13 @@ fn keep_warm(now: Instant) {
 
 /// As though a tooltip had just been put away: the next shows at once —
 /// for a test that reads one without waiting out [`DELAY`].
+///
+/// Warm for far longer than [`WARM`]: a test lays the window out between
+/// this and the pointer's move, and on a slow machine that took longer than
+/// [`WARM`] — the tooltip it was about to read began its delay instead.
 #[cfg(test)]
 pub(crate) fn warm_now() {
-    keep_warm(Instant::now());
+    WARM_UNTIL.with(|w| w.set(Some(Instant::now() + Duration::from_secs(600))));
 }
 
 /// `content`, naming itself with `tip` on its `position` side once the

@@ -33966,7 +33966,9 @@ fn probe_explain_all_and_set_up() {
 fn questions_to_try_keep_their_lines_while_they_are_written() {
     let mut app = reader_app();
     app.llm_available = true;
+    app.show_right_panel = false;
     let _ = app.update(Message::Ask(AskMsg::Open));
+    app.status.clear();
     let here = app.suggest_key();
     app.proj.suggest_asked = Some(here.clone());
     assert!(app.suggestions_coming() && app.suggested_questions().is_empty());
@@ -34466,4 +34468,754 @@ fn the_registry_search_is_a_search_field() {
     assert!(app.settings.integrations.registry.found.is_some());
     let _ = app.update(Message::Integrations(M::RegistryQuery(String::new())));
     assert!(app.settings.integrations.registry.found.is_none());
+}
+
+/// The window `app` draws, at `size`, saved as `<dir>/<name>.png` at twice
+/// the size, as a 2x screen shows it: drawn as
+/// `iced_test::Simulator::snapshot` draws, with the code scrolled to where
+/// the app scrolled it (a widget operation a view built afresh never had),
+/// and the waits drawn as they stand once they have lasted.
+fn readme_frame(app: &App, dir: &std::path::Path, name: &str, size: Size) {
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, scroll_to};
+    use iced_test::core::theme::Base;
+    crate::fonts::load();
+    crate::theme::set_light(false);
+    let theme = app.theme();
+    let mut renderer = iced_test::futures::futures::executor::block_on(
+        <iced::Renderer as Headless>::new(crate::fonts::UI, Pixels(16.0), None),
+    )
+    .expect("a headless renderer");
+    let mut ui = UserInterface::build(super::view(app), size, Cache::default(), &mut renderer);
+    for (pane, viewer) in app.proj.panes.iter().enumerate() {
+        let Some(v) = viewer else { continue };
+        // Time Travel's view stands in the active pane, under its id.
+        let (x, y) = match &app.proj.time_travel {
+            Some(tt) if pane == app.proj.active => (tt.scroll_x, tt.scroll_y),
+            _ => (v.scroll_x, v.scroll_y),
+        };
+        let mut scroll = scroll_to::<()>(
+            super::code_scroll_id(pane),
+            AbsoluteOffset {
+                x: Some(x),
+                y: Some(y),
+            },
+        );
+        ui.operate(&renderer, &mut scroll);
+    }
+    let cursor = mouse::Cursor::Unavailable;
+    let before = std::time::Instant::now() - 2 * super::late::UNSAID;
+    for frame in [
+        super::late::frame(before),
+        super::late::frame(std::time::Instant::now()),
+    ] {
+        let _ = ui.update(
+            &[frame],
+            cursor,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut Vec::new(),
+        );
+    }
+    let base = theme.base();
+    ui.draw(
+        &mut renderer,
+        &theme,
+        &iced::advanced::renderer::Style {
+            text_color: base.text_color,
+        },
+        cursor,
+    );
+    let scale = 2.0;
+    let px = Size::new(
+        (size.width * scale).round() as u32,
+        (size.height * scale).round() as u32,
+    );
+    let rgba = renderer.screenshot(px, scale, base.background_color);
+    iced_test::renderer::graphics::image::Buffer::from_raw(
+        px.width,
+        px.height,
+        iced_test::core::Bytes::from(rgba),
+    )
+    .expect("a picture the window's size")
+    .save(dir.join(format!("{name}.png")))
+    .expect("saved");
+    eprintln!("frame {name}");
+}
+
+/// Tea Shop, the sample Clew ships, written with its history into the
+/// tests' own data directory and opened as a folder is: scanned, its state
+/// read, indexed, its imports and structure read, its call graph built. No
+/// language server is started and nothing is written beside it.
+fn readme_teashop() -> App {
+    let tour = crate::app::tests::isolated_data_dir().join("readme-tour");
+    let placed = crate::app::tour_sample::place(&tour).expect("Tea Shop written");
+    assert!(placed.history, "git writes its history");
+    let root = placed.root.canonicalize().unwrap();
+    let mut app = blank_app();
+    let _ = app.on_window_resized(README_WINDOW);
+    app.scanning = true;
+    app.pending_scan_root = Some(root.clone());
+    let _ = app.update(Message::Project(ProjectMsg::ScanDone {
+        stamp: app.transport_stamp(),
+        result: crate::fs_scan::scan(root.clone()),
+        report: Default::default(),
+    }));
+    if app.proj.inflight.choices_loading {
+        let choices = clew_core::lsp::choices::load(app.connection.approval_host(), &root);
+        let _ = app.update(Message::Languages(crate::LanguagesMsg::ChoicesLoaded {
+            stamp: app.stamp(),
+            choices,
+        }));
+    }
+    if app.proj.inflight.state_loading {
+        let state = crate::LoadedProjectState::read(
+            &root,
+            app.proj.derived_dir.as_deref(),
+            app.local_project_state(),
+        );
+        let _ = app.update(Message::Project(ProjectMsg::StateLoaded {
+            stamp: Stamp {
+                root: Some(root.clone()),
+                epoch: app.project_epoch,
+                conn: None,
+            },
+            state: crate::Handoff::new(state),
+        }));
+    }
+    // No language server is asked about or started.
+    app.proj.servers_not_now = true;
+    let files = app.proj.project.as_ref().unwrap().files.clone();
+    let indexed = app.update(Message::Watch(crate::WatchMsg::SymbolIndexDone {
+        stamp: app.stamp(),
+        indexed: crate::index::build_indexed(&root, files),
+    }));
+    crate::app::tests::drive(&mut app, indexed, |m| {
+        matches!(
+            m,
+            Message::Graph(GraphMsg::ImportGraphUpdated { .. })
+                | Message::Watch(crate::WatchMsg::StructureBuilt { .. })
+        )
+    });
+    // Nothing derived is written beside it.
+    app.proj.derived_dir = None;
+    let build = app.build_project_calls();
+    crate::app::tests::drive(&mut app, build, |m| {
+        matches!(m, Message::Graph(GraphMsg::ProjectCallsBuilt { .. }))
+    });
+    let _ = app.on_window_resized(README_WINDOW);
+    app
+}
+
+/// Open `rel` of the open project at the function `name`, as a click on it
+/// in the outline does, and land its read and its highlighting as the
+/// runtime would (its blame, which git reads, left unread). The function's
+/// 0-based line.
+fn readme_open_at(app: &mut App, rel: &str, name: &str) -> usize {
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let abs = root.join(rel);
+    let source = Arc::new(std::fs::read_to_string(&abs).unwrap());
+    let lang = crate::highlight::detect(&abs);
+    let (symbols, docs) = lang
+        .map(|key| crate::docs::outline_and_peek(&source, key))
+        .unwrap_or_default();
+    let line = symbols
+        .iter()
+        .find(|s| s.name == name)
+        .map(|s| s.line)
+        .expect("the function is in the outline");
+    let _ = app.update(Message::Editor(EditorMsg::OpenRel {
+        rel: rel.into(),
+        line: Some(line),
+    }));
+    let pane = app.proj.active;
+    let req = app.proj.link.pane_pending[pane].expect("the open asked for the file");
+    let _ = app.update(Message::Editor(EditorMsg::FileLoaded {
+        stamp: app.stamp(),
+        req,
+        pane,
+        abs: abs.clone(),
+        target: Some(line),
+        result: Ok((*source).clone()),
+    }));
+    let target = app.proj.reading_target.clone();
+    let facts = app.proj.build_facts.clone();
+    let inactive = lang
+        .map(|key| {
+            crate::app::languages::inactive_of(&source, key, &abs, Some(&root), &target, &facts)
+        })
+        .unwrap_or_default();
+    let _ = app.update(Message::Editor(EditorMsg::Highlighted {
+        stamp: app.stamp(),
+        abs,
+        src_hash: crate::incremental::content_hash(source.as_bytes()),
+        lines: crate::highlight::highlight_lines(&source, lang),
+        symbols,
+        docs,
+        inactive,
+        target: Arc::new(target),
+        facts,
+    }));
+    line
+}
+
+/// The window the README's pictures are drawn at (2x).
+const README_WINDOW: Size = Size {
+    width: 1280.0,
+    height: 800.0,
+};
+
+/// The pictures of the README (`assets/readme`), drawn by the real view on
+/// Tea Shop, the sample Clew ships, opened for real — scanned, indexed, its
+/// call graph built, its history read by git — as numbered PNG frames at
+/// 2x in the directory named by `README_PICS`, for
+/// `scripts/readme-pictures.py` to make the hero and the GIFs of. Not a
+/// test of anything. Without `README_PICS`, it passes.
+///
+/// No model is asked and no program is run: what a model would write in
+/// the real app — the explanations, the overview's prose and the
+/// architecture's, Ask's questions and answers, the why of a commit — is
+/// staged here, true of Tea Shop's code, as are what a language server
+/// would find (Value Flow), what was heard and what is spoken, and the run
+/// and the paused debugger (main.py's real output, its real values).
+#[test]
+#[ignore = "a probe: writes the README's frames to README_PICS"]
+fn probe_the_readme_pictures() {
+    use crate::explain::{Cached, Node};
+    // Set to nothing is not set: the frames went into the directory the
+    // tests run in, the checkout's own.
+    let Some(dir) = std::env::var_os("README_PICS")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+    else {
+        eprintln!("skipped: README_PICS is not set");
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    // No model key reachable from the shell: nothing staged here could be
+    // replaced by a model's answer.
+    let _no_keys = crate::app::tests::EnvVars::new()
+        .remove("ANTHROPIC_API_KEY")
+        .remove("OPENAI_API_KEY")
+        .remove("DEEPSEEK_API_KEY");
+    // No word on a language server in the status bar, none being started
+    // here: "Python: not set up" read as a fault in a picture of a project
+    // in use.
+    let shoot = |app: &mut App, name: &str| {
+        app.proj.link.lsp.clear();
+        readme_frame(app, &dir, name, README_WINDOW)
+    };
+
+    let mut app = readme_teashop();
+    assert!(app.llm_config().is_none(), "a model key is configured");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let pricing = root.join("teashop/pricing.py");
+    let function = |name: &str| Node::Function {
+        file: pricing.clone(),
+        name: name.into(),
+        ordinal: 0,
+    };
+    let said = |summary: &str| Cached {
+        calls: Vec::new(),
+        summary: summary.into(),
+        prompt_hash: 1,
+        detail: None,
+        basis: None,
+    };
+
+    // ------------------------------------------------------------ hero
+    // (The outline's lines count from 1, the caret's from 0.)
+    let line = readme_open_at(&mut app, "teashop/pricing.py", "total") - 1;
+    let lh = app.line_height();
+    {
+        let v = app.proj.panes[0].as_mut().unwrap();
+        v.caret = Some((line, 6));
+        // The file from `subtotal` down: `total` and all it calls.
+        v.scroll_y = 9.0 * lh;
+    }
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Files;
+    app.show_right_panel = true;
+    app.margin_tab = crate::MarginTab::Notes;
+    app.explain_cache_mut().insert(
+        function("total"),
+        said(
+            "This function computes the final amount to charge for an `Order` by first summing \
+             every discount amount returned by `discounts(order)`, then subtracting that from \
+             the order's subtotal. It clamps the result at zero so a stack of discounts can \
+             never push the price negative, and finally adds `tax` calculated on that \
+             already-discounted amount (rather than the original subtotal) before rounding the \
+             whole thing to cents. It exists to centralize the ordering rule stated in its \
+             docstring — discounts apply first, then tax on what remains — so callers get one \
+             consistent, rounding-safe total.",
+        ),
+    );
+    let _ = app.show_explanation(function("total"));
+    shoot(&mut app, "hero");
+
+    // ------------------------------------------------------------ overview
+    // The whole project first: the overview, its architecture, the call
+    // graph, the statistics.
+    let _ = app.install_overview(crate::overview::Overview {
+        what: "Tea Shop is a small online tea shop written in Python: a catalog of five teas, \
+               orders that earn discounts, stock set aside at checkout, a card payment and a \
+               receipt. `main.py` places two orders, one of them declined; `teashop/api.py` \
+               offers the same as a Flask web API, and `schema.sql` holds the tables behind it."
+            .into(),
+        why: "A shop small enough to read in one sitting that still has the parts a real one \
+              has: a price worked out from rules, stock that must not be sold twice, and a \
+              payment that can fail."
+            .into(),
+        why_from: vec!["README.md".into()],
+        how: "An order is a `Customer` and the lines they add, each an `OrderLine` \
+              (`models.py`). \
+              `checkout` sets the order's tins aside with `Inventory.reserve`, charges \
+              `pricing.total(order)` through `payments.charge`, and sends a receipt; a \
+              declined card puts the tins back with `Inventory.release`.\n\n\
+              `total` takes the discounts off first — `MemberDiscount` and `BulkDiscount` — \
+              then adds 8% tax on what is left, rounded to cents."
+            .into(),
+        flow: vec![
+            "main".into(),
+            "checkout".into(),
+            "reserve".into(),
+            "total".into(),
+            "charge".into(),
+            "send".into(),
+        ],
+        ..Default::default()
+    });
+    let _ = app.update(Message::Overview(crate::OverviewMsg::Show));
+    shoot(&mut app, "overview-1");
+    let _ = app.update(Message::Arch(crate::ArchMsg::Show));
+    let key = app.proj.arch.key();
+    app.proj.arch.written = Some(std::collections::BTreeMap::from([(
+        key,
+        crate::archhow::Written {
+            how: vec![
+                "main.py builds two orders and hands each to checkout in the teashop \
+                 package, which sets the tins aside, prices the order with pricing.total, \
+                 charges the card and sends a receipt. tests checks the pricing on its own."
+                    .into(),
+            ],
+            path: Vec::new(),
+            abouts: Vec::new(),
+            hash: Default::default(),
+            language: None,
+        },
+    )]));
+    shoot(&mut app, "overview-2");
+    let task = app.update(Message::Graph(GraphMsg::OpenOverlay(
+        crate::Overlay::ProjectCalls,
+    )));
+    crate::app::tests::drive(&mut app, task, |m| {
+        matches!(
+            m,
+            Message::Graph(GraphMsg::ProjectCallsBuilt { .. } | GraphMsg::GraphLaidOut { .. })
+        )
+    });
+    if app.graph_3d {
+        let _ = app.update(Message::Graph(GraphMsg::Toggle3D));
+    }
+    shoot(&mut app, "overview-3");
+    let _ = app.update(Message::Graph(GraphMsg::CloseOverlay));
+    let task = app.update(Message::Overview(crate::OverviewMsg::ShowStats));
+    crate::app::tests::drive(&mut app, task, |m| {
+        matches!(m, Message::Overview(crate::OverviewMsg::StatsDone { .. }))
+    });
+    shoot(&mut app, "overview-4");
+    let _ = app.update(Message::Overview(crate::OverviewMsg::Close));
+
+    // ------------------------------------------------------------ follow
+    // One thread followed: who calls `total`, where `discounted` goes, and
+    // how `total` came to be as it is.
+    app.status.clear();
+    app.proj.panes[0].as_mut().unwrap().scroll_y = 11.0 * lh;
+    app.margin_tab = crate::MarginTab::Calls;
+    let _ = app.show_explanation(function("total"));
+    shoot(&mut app, "follow-1");
+    app.margin_tab = crate::MarginTab::Notes;
+    let _ = app.show_explanation(function("total"));
+    // Value Flow of `discounted`, as a language server's references and
+    // the line reader find it.
+    {
+        use crate::app::flow::{FlowNode, FlowTree, Role};
+        let text = std::fs::read_to_string(&pricing).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let node =
+            |symbol: &str, role: Role, line: usize, find: &str, callee: Option<(&str, usize)>| {
+                let raw = lines[line];
+                let indent = raw.len() - raw.trim_start().len();
+                let col = raw.find(find).expect("the occurrence");
+                FlowNode {
+                    symbol: symbol.into(),
+                    role,
+                    detail: callee.map(|(c, _)| c.to_string()).unwrap_or_default(),
+                    argument: callee.map(|(_, a)| a),
+                    callee: callee
+                        .map(|(c, _)| (c.to_string(), raw.find(&format!("{c}(")).unwrap())),
+                    abs: pricing.clone(),
+                    rel: "teashop/pricing.py".into(),
+                    line,
+                    character: col,
+                    col,
+                    text: raw.trim().into(),
+                    classified: true,
+                    indent,
+                    changed: false,
+                    depth: 0,
+                    parent: None,
+                    children: None,
+                    expanded: false,
+                    loading: false,
+                }
+            };
+        let mut tree = FlowTree::new(1, "discounted".into(), "python", (pricing.clone(), 32));
+        tree.push_root(node("discounted", Role::Assigned, 32, "discounted", None));
+        tree.push_root(node(
+            "discounted",
+            Role::Passed,
+            33,
+            "discounted +",
+            Some(("cents", 0)),
+        ));
+        let into_tax = tree.push_root(node(
+            "discounted",
+            Role::Passed,
+            33,
+            "discounted)",
+            Some(("tax", 0)),
+        ));
+        tree.set_children(
+            into_tax,
+            vec![
+                node("amount", Role::Parameter, 25, "amount", None),
+                node("amount", Role::Returned, 26, "amount", None),
+            ],
+        );
+        if let Some(n) = tree.node_mut(into_tax) {
+            n.expanded = true;
+        }
+        app.proj.flow = Some(tree);
+    }
+    app.sidebar = crate::SidebarTab::Flow;
+    let sidebar_was = app.sidebar_width;
+    app.sidebar_width = 400.0;
+    app.show_right_panel = false;
+    app.proj.panes[0].as_mut().unwrap().caret = Some((32, 4));
+    shoot(&mut app, "follow-2");
+    app.sidebar_width = sidebar_was;
+    // Time Travel through `total`'s history, as git tells it.
+    app.sidebar = crate::SidebarTab::Files;
+    app.proj.panes[0].as_mut().unwrap().caret = Some((line, 6));
+    let task = app.update(Message::TimeTravel(crate::TimeTravelMsg::Start {
+        symbol: true,
+    }));
+    crate::app::tests::drive(&mut app, task, |m| matches!(m, Message::TimeTravel(_)));
+    assert_eq!(
+        app.proj
+            .time_travel
+            .as_ref()
+            .expect("in Time Travel")
+            .commits
+            .len(),
+        2,
+        "the commit that priced orders, and the fix"
+    );
+    // Before the fix: tax on the whole subtotal.
+    let task = app.update(Message::TimeTravel(crate::TimeTravelMsg::Goto(1)));
+    crate::app::tests::drive(&mut app, task, |m| matches!(m, Message::TimeTravel(_)));
+    app.proj.time_travel.as_mut().unwrap().scroll_y = 23.0 * lh;
+    app.status.clear();
+    shoot(&mut app, "follow-3");
+    // The fix, and why it was made.
+    let task = app.update(Message::TimeTravel(crate::TimeTravelMsg::Goto(0)));
+    crate::app::tests::drive(&mut app, task, |m| matches!(m, Message::TimeTravel(_)));
+    {
+        let tt = app.proj.time_travel.as_mut().unwrap();
+        tt.scroll_y = 23.0 * lh;
+        let fix = tt.commits[0].sha.clone();
+        tt.why.insert(
+            fix,
+            Ok(
+                "Tax was worked out on the whole subtotal, before any discount, so a member \
+                with 10% off still paid tax on the money taken off. total now takes the \
+                discounts off first, keeps what is left at zero or above, and taxes only that. \
+                The new test checks it: Darjeeling at 16.00, less 10%, plus 8% tax, is 15.55."
+                    .into(),
+            ),
+        );
+        tt.reading = crate::TimeReading::Why;
+    }
+    app.status.clear();
+    shoot(&mut app, "follow-4");
+    let _ = app.update(Message::TimeTravel(crate::TimeTravelMsg::Exit));
+    app.show_right_panel = true;
+    app.proj.panes[0].as_mut().unwrap().caret = Some((line, 6));
+    app.proj.panes[0].as_mut().unwrap().scroll_y = 9.0 * lh;
+    let _ = app.show_explanation(function("total"));
+    app.status.clear();
+
+    // ------------------------------------------------------------ ask
+    // A question about the code on screen, answered with where it is said.
+    app.llm_available = true;
+    app.show_right_panel = false;
+    let _ = app.update(Message::Ask(AskMsg::Open));
+    app.status.clear();
+    let here = app.suggest_key();
+    app.proj.suggestions.insert(
+        here,
+        vec![
+            "Why is tax worked out after the discounts?".into(),
+            "What happens to the tins when a card is declined?".into(),
+            "Which discounts can one order earn at once?".into(),
+        ],
+    );
+    shoot(&mut app, "ask-1");
+    {
+        use iced::widget::text_editor::{Action, Content, Motion};
+        let question = "Where is the tax added, and can a discount make the total negative?";
+        app.proj.ask_input = question.into();
+        app.proj.ask_editor = Content::with_text(question);
+        app.proj
+            .ask_editor
+            .perform(Action::Move(Motion::DocumentEnd));
+    }
+    shoot(&mut app, "ask-2");
+    let asked = std::mem::take(&mut app.proj.ask_input);
+    app.proj.ask_editor = Default::default();
+    app.proj.ask_turns.push(crate::app::model::AskTurn {
+        stream: 1,
+        question: asked,
+        streaming: true,
+        ..Default::default()
+    });
+    let _ = app.on_ask_delta(
+        1,
+        "Tax is added last, in `total`. `teashop/pricing.py:34` returns \
+         `cents(discounted + tax(discounted))`, and `tax` multiplies by `TAX_RATE`, 8% \
+         (`teashop/pricing.py:8`).\n\n\
+         It cannot go negative. The line before, `teashop/pricing.py:33`, keeps `discounted` \
+         at zero or above with `max(..., Decimal(0))`, so however many discounts an order \
+         earns, the most they bring it to is 0.00, and the tax on that is 0.00 too.\n"
+            .into(),
+    );
+    let whole = app.proj.ask_turns[0].answer_md.len();
+    let _ = app.settle_answer_to(0, whole);
+    app.proj.ask_turns[0].streaming = false;
+    app.status.clear();
+    shoot(&mut app, "ask-3");
+    app.proj.ask_turns.clear();
+    let _ = app.update(Message::Ask(AskMsg::Hide));
+
+    // ------------------------------------------------------------ voice
+    // Listening; a command said and done; a question said and its answer
+    // read aloud.
+    use crate::app::voice::{Heard, HeardOutcome, VoicePhase};
+    app.voice.mic_on = true;
+    app.voice.phase = VoicePhase::Listening {
+        since: std::time::Instant::now(),
+        level: 0.45,
+    };
+    shoot(&mut app, "voice-1");
+    // "Open receipts": the Files view's row, pressed by its name.
+    let receipts = readme_open_at(&mut app, "teashop/receipts.py", "render") - 1;
+    {
+        let v = app.proj.panes[0].as_mut().unwrap();
+        let at = v
+            .source
+            .lines()
+            .nth(receipts + 4)
+            .unwrap()
+            .find("total(")
+            .unwrap();
+        v.caret = Some((receipts + 4, at));
+        v.scroll_y = 0.0;
+    }
+    app.voice.hear(Heard {
+        text: "open receipts".into(),
+        outcome: HeardOutcome::Ran("receipts.py".into()),
+    });
+    app.status.clear();
+    shoot(&mut app, "voice-2");
+    app.voice.hear(Heard {
+        text: "where does the receipt's total come from".into(),
+        outcome: HeardOutcome::Asked,
+    });
+    app.proj.ask_turns.push(crate::app::model::AskTurn {
+        stream: 2,
+        question: "where does the receipt's total come from".into(),
+        spoken: true,
+        streaming: true,
+        ..Default::default()
+    });
+    let _ = app.on_ask_delta(
+        2,
+        "From `pricing.total`. `render` calls it for the Total row \
+         (`teashop/receipts.py:11`). It takes the order's discounts off its subtotal \
+         first, never going below zero, then adds 8% tax on what is left and rounds to \
+         cents (`teashop/pricing.py:30`).\n"
+            .into(),
+    );
+    let whole = app.proj.ask_turns[0].answer_md.len();
+    let _ = app.settle_answer_to(0, whole);
+    app.proj.ask_turns[0].streaming = false;
+    app.ask_view = crate::AskView::Compact;
+    // Read aloud, its voice downloaded.
+    app.voice.speech.blocked = None;
+    app.voice.speech.speak_for_test(Box::new(Playing), 0.6);
+    app.status.clear();
+    shoot(&mut app, "voice-3");
+    app.voice = crate::app::voice::VoiceState::new();
+    app.proj.ask_turns.clear();
+    app.ask_view = crate::AskView::Hidden;
+    // The reading trail begun afresh, at `total`.
+    app.proj.history = Default::default();
+    let line = readme_open_at(&mut app, "teashop/pricing.py", "total") - 1;
+    app.proj.panes[0].as_mut().unwrap().caret = Some((line, 6));
+    app.proj.panes[0].as_mut().unwrap().scroll_y = 9.0 * lh;
+    app.show_right_panel = true;
+    let _ = app.show_explanation(function("total"));
+    app.status.clear();
+
+    // ------------------------------------------------------------ jump
+    // Jump Mode: every control and row wears a code; a letter typed keeps
+    // those it begins; the rest of the code presses one.
+    shoot(&mut app, "jump-1");
+    // (Drawn twice: the codes are dealt as the window is drawn, and worn
+    // from the next drawing on.)
+    app.jump = Some(String::new());
+    shoot(&mut app, "jump-2");
+    shoot(&mut app, "jump-2");
+    let (code, _) = super::jump::dealt(app.main_window)
+        .into_iter()
+        .find(|(_, m)| {
+            matches!(m, Message::Editor(EditorMsg::OpenRel { rel, .. }) if rel == "teashop/checkout.py")
+        })
+        .expect("checkout.py's row wears a code");
+    app.jump = Some(code[..1].to_string());
+    shoot(&mut app, "jump-3");
+    shoot(&mut app, "jump-3");
+    // The rest of its code typed: the row pressed, the file opened.
+    app.jump = None;
+    let at = readme_open_at(&mut app, "teashop/checkout.py", "checkout") - 1;
+    app.proj.panes[0].as_mut().unwrap().caret = Some((at, 4));
+    app.proj.panes[0].as_mut().unwrap().scroll_y = 0.0;
+    let checkout = Node::Function {
+        file: root.join("teashop/checkout.py"),
+        name: "checkout".into(),
+        ordinal: 0,
+    };
+    app.explain_cache_mut().insert(
+        checkout.clone(),
+        said(
+            "Checks an order out: sets its tins aside with `inventory.reserve`, charges the \
+             customer `pricing.total(order)`, marks the order paid and sends the receipt. If \
+             the card is declined, the tins go back on the shelf and the error is raised \
+             again. It returns the payment's reference.",
+        ),
+    );
+    let _ = app.show_explanation(checkout);
+    app.status.clear();
+    shoot(&mut app, "jump-4");
+
+    // ------------------------------------------------------------ run
+    // main.py run, its output in the bottom panel (what Python prints for
+    // it); then debugged, paused at a breakpoint in `total`.
+    let line = readme_open_at(&mut app, "teashop/pricing.py", "total") - 1;
+    {
+        let v = app.proj.panes[0].as_mut().unwrap();
+        v.caret = Some((line + 4, 0));
+        v.scroll_y = 24.0 * lh;
+    }
+    app.show_right_panel = false;
+    app.show_bottom = true;
+    let main = root.join("main.py");
+    let session = |status, exit_code| crate::DebugSession {
+        client: None,
+        status,
+        exit_code,
+        thread_id: None,
+        frames: Vec::new(),
+        scopes: Vec::new(),
+        watches: Vec::new(),
+        output: Vec::new(),
+        current: None,
+        program: main.clone(),
+        args: Vec::new(),
+        cwd: root.clone(),
+        addr: None,
+        takes_input: false,
+    };
+    let mut ran = session(crate::DebugStatus::Terminated, Some(0));
+    ran.output = [
+        "To: ada@example.com\n",
+        "3 × Sencha                      37.50\n",
+        "2 × Earl Grey                   19.80\n",
+        "  member 10%                    -5.73\n",
+        "  fifth tin free                -9.90\n",
+        "Total                           45.00\n",
+        "Payment pay_819d7da40f\n",
+        "\n",
+        "Declined: card declined for declined@example.com; Darjeeling left: 3\n",
+    ]
+    .into_iter()
+    .map(|line| ("stdout".to_string(), line.to_string()))
+    .collect();
+    app.debug.no_debug = true;
+    app.debug.session = Some(ran);
+    app.status.clear();
+    shoot(&mut app, "run-1");
+    // Debugged: stopped at the breakpoint on `total`'s last line.
+    app.debug.no_debug = false;
+    app.debug
+        .breakpoints
+        .entry(pricing.clone())
+        .or_default()
+        .insert(line + 5, Default::default());
+    let frame = |id: i64, name: &str, rel: &str, line: usize| crate::dap::StackFrame {
+        id,
+        name: name.into(),
+        path: Some(root.join(rel)),
+        line,
+        column: 1,
+    };
+    let var = |name: &str, value: &str, reference: i64| crate::dap::Variable {
+        name: name.into(),
+        value: value.into(),
+        type_name: None,
+        variables_reference: reference,
+    };
+    let mut paused = session(crate::DebugStatus::Stopped, None);
+    paused.thread_id = Some(1);
+    paused.frames = vec![
+        frame(1, "total", "teashop/pricing.py", line + 5),
+        frame(2, "checkout", "teashop/checkout.py", 18),
+        frame(3, "main", "main.py", 17),
+        frame(4, "<module>", "main.py", 28),
+    ];
+    paused.scopes = vec![crate::app::model::DebugScope {
+        name: "Locals".into(),
+        vars: vec![
+            var(
+                "order",
+                "Order(customer=Customer(email='ada@example.com', name='Ada', member=True), \
+                 lines=[OrderLine(tea=Tea(sku='SEN-01', name='Sencha', origin='Shizuoka, \
+                 Japan', price=Decimal('12.50')), quantity=3), OrderLine(tea=Tea(sku='EAR-05', \
+                 name='Earl Grey', origin='Blended in-house', price=Decimal('9.90')), \
+                 quantity=2)], paid=False)",
+                1,
+            ),
+            var("taken_off", "Decimal('15.63')", 0),
+            var("discounted", "Decimal('41.67')", 0),
+        ],
+    }];
+    paused.current = Some((pricing.clone(), line + 5));
+    app.debug.session = Some(paused);
+    app.debug.trace = vec![crate::TraceStop {
+        reason: "breakpoint".into(),
+        frames: Vec::new(),
+    }];
+    app.debug.trace_rev += 1;
+    shoot(&mut app, "run-2");
 }
