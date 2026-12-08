@@ -14,13 +14,11 @@ Open a folder and read it from the whole project down to one line, with the expl
 
 <sub>**English** · [简体中文](README.zh-CN.md)</sub>
 
-<a href="https://github.com/RutaTang/Clew/releases/latest"><img alt="Download for macOS" src="assets/readme/download-macos.svg" height="40"></a> <a href="https://github.com/RutaTang/Clew/releases/latest"><img alt="Download for Linux" src="assets/readme/download-linux.svg" height="40"></a>
+<a href="https://github.com/RutaTang/Clew/releases/latest"><img alt="Download for macOS" src="assets/readme/download-macos.svg" height="40"></a>
 
 <br />
 
 <img src="assets/readme/hero.png" alt="Clew with a Python file open. The caret is on the function total, and an explanation beside the code says what the function does and why it exists." width="1000" />
-
-<sub>A function in Clew, with what it does and why written beside it.</sub>
 
 </div>
 

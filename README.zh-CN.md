@@ -14,13 +14,11 @@ IDE 是你写代码的地方，Clew 是你读懂代码的地方。<br />
 
 <sub>[English](README.md) · **简体中文**</sub>
 
-<a href="https://github.com/RutaTang/Clew/releases/latest"><img alt="下载 macOS 版" src="assets/readme/download-macos.zh-CN.svg" height="40"></a> <a href="https://github.com/RutaTang/Clew/releases/latest"><img alt="下载 Linux 版" src="assets/readme/download-linux.zh-CN.svg" height="40"></a>
+<a href="https://github.com/RutaTang/Clew/releases/latest"><img alt="下载 macOS 版" src="assets/readme/download-macos.zh-CN.svg" height="40"></a>
 
 <br />
 
 <img src="assets/readme/hero.png" alt="Clew 打开了一个 Python 文件，光标在函数 total 上，代码旁边的解释说明了这个函数做什么、为什么存在。" width="1000" />
-
-<sub>Clew 里的一个函数：它做什么、为什么这样写，就写在代码旁边。</sub>
 
 </div>
 
