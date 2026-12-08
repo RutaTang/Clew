@@ -11,11 +11,10 @@ IDE 是你写代码的地方，Clew 是你读懂代码的地方。<br />
 
 [![最新版本](https://img.shields.io/github/v/release/RutaTang/Clew?style=flat-square&color=4078f2)](https://github.com/RutaTang/Clew/releases/latest)
 [![下载量](https://img.shields.io/github/downloads/RutaTang/Clew/total?style=flat-square&color=50a14f)](https://github.com/RutaTang/Clew/releases)
-![macOS 和 Linux](https://img.shields.io/badge/macOS%20%7C%20Linux-000?style=flat-square)
 
 <sub>[English](README.md) · **简体中文**</sub>
 
-<a href="https://github.com/RutaTang/Clew/releases/latest"><img alt="下载 macOS 版" src="https://img.shields.io/badge/Download%20for%20macOS-4078F2?style=for-the-badge&logo=apple&logoColor=white" height="40"></a> <a href="https://github.com/RutaTang/Clew/releases/latest"><img alt="下载 Linux 版" src="https://img.shields.io/badge/Download%20for%20Linux-57606A?style=for-the-badge&logo=linux&logoColor=white" height="40"></a>
+<a href="https://github.com/RutaTang/Clew/releases/latest"><img alt="下载 macOS 版" src="assets/readme/download-macos.zh-CN.svg" height="40"></a> <a href="https://github.com/RutaTang/Clew/releases/latest"><img alt="下载 Linux 版" src="assets/readme/download-linux.zh-CN.svg" height="40"></a>
 
 <br />
 
