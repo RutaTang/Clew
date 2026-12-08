@@ -11,11 +11,10 @@ Open a folder and read it from the whole project down to one line, with the expl
 
 [![Latest release](https://img.shields.io/github/v/release/RutaTang/Clew?style=flat-square&color=4078f2)](https://github.com/RutaTang/Clew/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/RutaTang/Clew/total?style=flat-square&color=50a14f)](https://github.com/RutaTang/Clew/releases)
-![macOS and Linux](https://img.shields.io/badge/macOS%20%7C%20Linux-000?style=flat-square)
 
 <sub>**English** · [简体中文](README.zh-CN.md)</sub>
 
-<a href="https://github.com/RutaTang/Clew/releases/latest"><img alt="Download for macOS" src="https://img.shields.io/badge/Download%20for%20macOS-4078F2?style=for-the-badge&logo=apple&logoColor=white" height="40"></a> <a href="https://github.com/RutaTang/Clew/releases/latest"><img alt="Download for Linux" src="https://img.shields.io/badge/Download%20for%20Linux-57606A?style=for-the-badge&logo=linux&logoColor=white" height="40"></a>
+<a href="https://github.com/RutaTang/Clew/releases/latest"><img alt="Download for macOS" src="assets/readme/download-macos.svg" height="40"></a> <a href="https://github.com/RutaTang/Clew/releases/latest"><img alt="Download for Linux" src="assets/readme/download-linux.svg" height="40"></a>
 
 <br />
 
