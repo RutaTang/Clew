@@ -43,6 +43,10 @@ pub(crate) fn pane_view(app: &App, pane: usize) -> Element<'_, Message> {
                 // A markdown file renders as a document; a toggle in the
                 // breadcrumb switches to the raw source.
                 markdown_pane(app, pane, v, md)
+            } else if let Some(media) = &v.media {
+                // A file that is no text: a picture, a PDF's pages, or the
+                // word for what nothing is drawn of.
+                super::media::media_pane(app, pane, v, media)
             } else if v.source.is_empty() {
                 // A file with nothing in it says so: it opened as a blank
                 // pane, with no line number, read as one still loading.

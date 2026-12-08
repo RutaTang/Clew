@@ -40,6 +40,9 @@ enum Kind {
     Inside,
     /// Scroll to a place said: an end of what is read, a line, a symbol.
     ScrollTo,
+    /// Bring a place said to the middle of the view: a line, a symbol —
+    /// all of it, where all of it fits.
+    Centre,
 }
 
 impl Kind {
@@ -778,6 +781,20 @@ const PHRASES: &[(Kind, &str)] = &[
     (Kind::ScrollTo, tr_noop!("scroll down to {name}")),
     (Kind::ScrollTo, tr_noop!("scroll up to {name}")),
     (Kind::ScrollTo, tr_noop!("scroll to {name}")),
+    (Kind::ScrollTo, tr_noop!("scroll the view to {name}")),
+    // To the middle of the view: "center the view on parse_config".
+    (Kind::Centre, tr_noop!("center the view on {name}")),
+    (Kind::Centre, tr_noop!("center the view at {name}")),
+    (Kind::Centre, tr_noop!("center the view around {name}")),
+    (Kind::Centre, tr_noop!("centre the view on {name}")),
+    (Kind::Centre, tr_noop!("center on {name}")),
+    (Kind::Centre, tr_noop!("center at {name}")),
+    (Kind::Centre, tr_noop!("centre on {name}")),
+    (Kind::Centre, tr_noop!("focus the view on {name}")),
+    (Kind::Centre, tr_noop!("focus on {name}")),
+    (Kind::Centre, tr_noop!("bring {name} into view")),
+    (Kind::Centre, tr_noop!("move the view to {name}")),
+    (Kind::Centre, tr_noop!("navigate to {name}")),
     (Kind::ScrollDown, tr_noop!("scroll down {n}")),
     (Kind::ScrollUp, tr_noop!("scroll up {n}")),
     (Kind::Unwatch, tr_noop!("stop watching {text}")),
@@ -951,10 +968,13 @@ impl App {
             Kind::Open => self
                 .arch_part_said(value, false)
                 .or_else(|| self.open_named(value)),
+            // A symbol of the very name, then a file of it, then the symbol
+            // nearest it ([`Self::go_to_nearly_named`]).
             Kind::GoTo => self
                 .arch_part_said(value, false)
                 .or_else(|| self.go_to_named(value))
-                .or_else(|| self.open_named(value)),
+                .or_else(|| self.open_named(value))
+                .or_else(|| self.go_to_nearly_named(value)),
             Kind::Inside => self.arch_part_said(value, true).or_else(|| {
                 // A name, not a sentence: "go inside the parser and say
                 // what it does" is a question.
@@ -969,6 +989,14 @@ impl App {
                 })
             }),
             Kind::ScrollTo => self.scroll_to_said(value),
+            Kind::Centre => {
+                // The jump it makes lands in the middle of the view; one
+                // it does not make leaves the next jump as any other.
+                self.proj.centred_next = Some(0);
+                let done = self.scroll_to_said(value);
+                self.proj.centred_next = None;
+                done
+            }
             Kind::ScrollDown | Kind::ScrollUp => {
                 let title = if kind == Kind::ScrollDown {
                     tr_noop!("Scroll Down")
@@ -1135,6 +1163,73 @@ impl App {
                 .min_by_key(|s| (Some(&s.abs) != here.as_ref(), s.is_test, s.rel.len()))
                 .cloned()
         })?;
+        self.centre_on_all_of(&entry);
+        let task = self.update(Message::Nav(NavMsg::FinderPick {
+            abs: entry.abs.clone(),
+            line: Some(entry.line),
+            name: Some(entry.name.clone()),
+        }));
+        did(entry.name, task)
+    }
+
+    /// A jump to `entry` that is to land in the middle of the view
+    /// (`centred_next`) centres all of it: as far as the index says it runs.
+    fn centre_on_all_of(&mut self, entry: &crate::index::SymbolEntry) {
+        if self.proj.centred_next.is_some() {
+            self.proj.centred_next = Some(entry.end_line);
+        }
+    }
+
+    /// Go to the symbol nearest what `name` says, when none has the very
+    /// name ([`Self::go_to_named`]): one whose name holds the words said
+    /// ("the parse function" — `parse_config`), or is a letter or two off
+    /// them, as a recognizer spells a name it has never read ("pars config").
+    /// Only where one name is nearest — or one of the nearest is in the
+    /// file being read: between `parse_config` and `parse_args` in other
+    /// files, "parse" is left to Ask, which can ask which.
+    fn go_to_nearly_named(&mut self, name: &str) -> Option<(Done, Task<Message>)> {
+        let wanted: Vec<String> = name_forms(name)
+            .iter()
+            .map(|form| squeezed(form))
+            .filter(|w| w.chars().count() >= 3)
+            .collect();
+        let symbols = self.fresh_symbol_index();
+        let here = self.active_viewer().map(|v| v.abs.clone());
+        let entry = wanted.iter().find_map(|wanted| {
+            let near: Vec<(usize, &crate::index::SymbolEntry)> = symbols
+                .iter()
+                .filter_map(|s| nearness(wanted, &s.name).map(|n| (n, s)))
+                .collect();
+            let best = near.iter().map(|(n, _)| *n).min()?;
+            let nearest: Vec<&crate::index::SymbolEntry> = near
+                .into_iter()
+                .filter(|(n, _)| *n == best)
+                .map(|(_, s)| s)
+                .collect();
+            let names = |of: &[&crate::index::SymbolEntry]| {
+                let mut names: Vec<String> = of.iter().map(|s| squeezed(&s.name)).collect();
+                names.sort_unstable();
+                names.dedup();
+                names
+            };
+            let in_this_file: Vec<&crate::index::SymbolEntry> = nearest
+                .iter()
+                .copied()
+                .filter(|s| Some(&s.abs) == here.as_ref())
+                .collect();
+            let among = if names(&nearest).len() == 1 {
+                nearest
+            } else if names(&in_this_file).len() == 1 {
+                in_this_file
+            } else {
+                return None;
+            };
+            among
+                .into_iter()
+                .min_by_key(|s| (Some(&s.abs) != here.as_ref(), s.is_test, s.rel.len()))
+                .cloned()
+        })?;
+        self.centre_on_all_of(&entry);
         let task = self.update(Message::Nav(NavMsg::FinderPick {
             abs: entry.abs.clone(),
             line: Some(entry.line),
@@ -1186,6 +1281,7 @@ impl App {
             return self.go_to_line_said(&line);
         }
         self.go_to_named(value)
+            .or_else(|| self.go_to_nearly_named(value))
     }
 
     /// Go into the part of the project `name` says on the Architecture
@@ -1362,7 +1458,7 @@ const THEN: &str = tr_noop!("and then, then, and, after that, and after that");
 /// done ("… and go inside src" — not "… and b are added"). The English
 /// words, and the reader's.
 const OPENS_A_COMMAND: &str = tr_noop!(
-    "go, open, show, hide, close, scroll, enter, jump, switch, toggle, zoom, back, forward, search, find, select, press, click, expand, collapse, fold, unfold, look inside, split"
+    "go, open, show, hide, close, scroll, enter, jump, switch, toggle, zoom, back, forward, search, find, select, press, click, expand, collapse, fold, unfold, look inside, split, center, centre, focus, navigate, move, bring"
 );
 
 /// What is said to no one for an answer, with no conversation it could be
@@ -1868,6 +1964,55 @@ fn tokens(text: &str) -> Vec<String> {
     out
 }
 
+/// How near `wanted` — a name as said, [`squeezed`] — is to the symbol
+/// `name`, which it is not: the smaller the nearer, `None` when it is not
+/// near at all. Nearest, the words said are words of the name, in a row
+/// ("parse config" in `parse_config_file`, "config" in `parse_config`): by
+/// how many words the name has besides. Then a name a letter off the one
+/// said — two, for a long one — as a recognizer spells what it has never
+/// read: by how many, after any name that holds the words.
+fn nearness(wanted: &str, name: &str) -> Option<usize> {
+    let words = tokens(name);
+    for run in (1..words.len()).rev() {
+        if words.windows(run).any(|w| w.concat() == wanted) {
+            return Some(words.len() - run);
+        }
+    }
+    let name = squeezed(name);
+    let (said, written) = (wanted.chars().count(), name.chars().count());
+    let off = match said.min(written) {
+        0..=4 => return None,
+        5..=9 => 1,
+        _ => 2,
+    };
+    let apart = letters_apart(wanted, &name, off)?;
+    (apart > 0).then_some(NAME_WORDS_MOST + apart)
+}
+
+/// More words than a name has: what puts a name misspelled after every
+/// name that holds the words said ([`nearness`]).
+const NAME_WORDS_MOST: usize = 64;
+
+/// How many letters `a` and `b` are apart — put in, left out or changed —
+/// when no more than `most`.
+fn letters_apart(a: &str, b: &str, most: usize) -> Option<usize> {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().abs_diff(b.len()) > most {
+        return None;
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut last = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let changed = last + usize::from(x != y);
+            last = row[j + 1];
+            row[j + 1] = changed.min(last + 1).min(row[j] + 1);
+        }
+    }
+    Some(row[b.len()]).filter(|apart| *apart <= most)
+}
+
 /// `name` run together, lowercase, with nothing but letters and figures:
 /// how a symbol said and a symbol written are told to be the same.
 fn squeezed(name: &str) -> String {
@@ -1880,6 +2025,44 @@ fn squeezed(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name said nearly: its words in a row in a longer name, the fewer
+    /// the words besides the nearer; then a letter off it — two for a long
+    /// one — and never the name itself, nor a short one a letter off.
+    #[test]
+    fn a_name_said_nearly_is_near_the_name_it_means() {
+        assert_eq!(nearness("parse", "parse_config"), Some(1));
+        assert_eq!(nearness("config", "parseConfig"), Some(1));
+        assert_eq!(nearness("parseconfig", "parse_config_file"), Some(1));
+        assert_eq!(nearness("parse", "parse_config_file"), Some(2));
+        assert_eq!(nearness("configfile", "parse_config_file"), Some(1));
+        // Not across the words of a name, nor a part of one.
+        assert_eq!(nearness("parsefile", "parse_config_file"), None);
+        assert_eq!(nearness("pars", "parse_config"), None);
+        // The name itself is not near it: it is it.
+        assert_eq!(nearness("parseconfig", "parse_config"), None);
+        // A letter off, after any name that holds the words.
+        assert_eq!(
+            nearness("parsconfig", "parse_config"),
+            Some(NAME_WORDS_MOST + 1)
+        );
+        assert_eq!(
+            nearness("applydiscounts", "apply_discount"),
+            Some(NAME_WORDS_MOST + 1)
+        );
+        assert_eq!(
+            nearness("aplydiscont", "apply_discount"),
+            Some(NAME_WORDS_MOST + 2)
+        );
+        assert_eq!(nearness("total", "totals"), Some(NAME_WORDS_MOST + 1));
+        // Short names are not guessed at, nor long ones far off.
+        assert_eq!(nearness("add", "ads"), None);
+        assert_eq!(nearness("apply", "reply"), None);
+        assert_eq!(nearness("checkout", "parse_config"), None);
+        assert_eq!(letters_apart("kitten", "sitting", 3), Some(3));
+        assert_eq!(letters_apart("kitten", "sitting", 2), None);
+        assert_eq!(letters_apart("same", "same", 1), Some(0));
+    }
 
     /// "Bye, Clew" stops it, once or twice, and Clew heard as "Clue"; a
     /// "bye" without its name, "Stop Listening", or the words in something

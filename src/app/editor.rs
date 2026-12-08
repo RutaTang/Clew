@@ -66,6 +66,7 @@ impl App {
         // what it showed before, with the system's error under it.
         if push && self.is_gone(&abs) {
             self.proj.landing_next = None;
+            self.proj.centred_next = None;
             self.say_gone(&abs);
             return Task::none();
         }
@@ -82,6 +83,8 @@ impl App {
         // Where this jump lands on its line: on a name only when the jump
         // to it asked so (`landing_next`), else at the line's start.
         self.proj.landing = self.proj.landing_next.take();
+        // And where in the view: in its middle only when asked so.
+        self.proj.centred = self.proj.centred_next.take();
         // The Files view's keyboard rests on the file being read.
         self.proj.tree_cursor = None;
         // Opening a file leaves the overview / stats / docs page for the code, and
@@ -342,6 +345,7 @@ impl App {
         // A jump lands the reader in the code view.
         self.code_focused = true;
         let landing = self.proj.landing.clone();
+        let centred = self.proj.centred;
         let pane = self.proj.active;
         let line_height = self.line_height();
         // Same file already in the active pane: move the cursor and scroll.
@@ -367,6 +371,9 @@ impl App {
             let y = match (v.shows_cells(), line) {
                 (Some(doc), Some(l)) => {
                     Self::estimate_notebook_offset(doc, &v.nb_expanded, l, line_height)
+                }
+                _ if centred.is_some() => {
+                    v.scroll_offset_centring(line, centred.unwrap_or(0), line_height)
                 }
                 _ => v.scroll_offset_for(line, line_height),
             };
@@ -535,7 +542,7 @@ impl App {
         pane: usize,
         abs: PathBuf,
         target: Option<usize>,
-        result: Result<String, String>,
+        result: Result<crate::app::media::Loaded, String>,
     ) -> Task<Message> {
         // Only the load the pane is still waiting for may land: a slower
         // earlier open must not overwrite a faster later one, and a load
@@ -568,7 +575,11 @@ impl App {
                 self.forget_history_open(&abs);
                 return saved;
             }
-            Ok(content) => content,
+            // No text: a picture, a PDF, or a file with no preview.
+            Ok(crate::app::media::Loaded::Data { size, body }) => {
+                return self.apply_file_data(pane, abs, size, body);
+            }
+            Ok(crate::app::media::Loaded::Text(content)) => content,
         };
         // Back again (restored, or made anew): in the trail again.
         self.proj.gone_files.remove(&abs);
@@ -593,7 +604,10 @@ impl App {
         // Put the block cursor on the jump target (or the top of the file).
         let l0 = target.map(|t| t.saturating_sub(1)).unwrap_or(0);
         v.caret = Some((l0, landing_col(&self.proj.landing, &v, l0)));
-        let y = v.scroll_offset_for(target, line_height);
+        let y = match self.proj.centred {
+            Some(end) => v.scroll_offset_centring(target, end, line_height),
+            None => v.scroll_offset_for(target, line_height),
+        };
         v.scroll_y = y;
         // Just the path here; the right status segment already reports line
         // count — unless the language's highlighting is broken, which reads
@@ -918,7 +932,10 @@ impl App {
         v.target_line = target;
         let l0 = target.map(|t| t.saturating_sub(1)).unwrap_or(0);
         v.caret = Some((l0, landing_col(&self.proj.landing, &v, l0)));
-        let y = v.scroll_offset_for(target, line_height);
+        let y = match self.proj.centred {
+            Some(end) => v.scroll_offset_centring(target, end, line_height),
+            None => v.scroll_offset_for(target, line_height),
+        };
         v.scroll_y = y;
         self.status = open_status(&v.rel, lang_key);
         // The pane's document is being replaced: any hover in flight is
@@ -1249,6 +1266,8 @@ impl App {
                 // Keeps scroll / caret / collapsed folds; then restore the
                 // highlighting bundle the reload cleared.
                 v.reload(source.clone(), lines.clone());
+                // Text now, whatever it was shown as before.
+                v.media = None;
                 v.symbols = symbols.clone();
                 v.docs = docs.clone();
                 v.set_inactive_lines(inactive.clone());
@@ -1417,6 +1436,10 @@ impl App {
         let Some(abs) = active_abs else {
             return Task::none();
         };
+        // A picture, a PDF: no lines to set side by side.
+        if self.active_viewer().is_some_and(|v| v.media.is_some()) {
+            return Task::none();
+        }
         let Some(git) = self.git_source() else {
             return Task::none();
         };
@@ -2411,6 +2434,11 @@ impl App {
                     v.scroll_x = viewport.absolute_offset().x;
                     v.viewport_h = viewport.bounds().height;
                     v.viewport_measured = true;
+                    // No lines to keep in sight: a PDF's pages come into
+                    // view, and are drawn as they do.
+                    if v.media.is_some() {
+                        return self.draw_pdf_pages();
+                    }
                     if let Some(y) = v
                         .measured(viewport.bounds().height, line_height)
                         .or_else(|| kept_in_sight(v, was, line_height))
@@ -2447,6 +2475,38 @@ impl App {
             EditorMsg::PaneFocused(pane) => {
                 if pane == 0 || self.proj.split {
                     self.proj.active = pane;
+                }
+                Task::none()
+            }
+            EditorMsg::PictureDecoded { id, picture } => {
+                self.on_picture_decoded(id, picture);
+                Task::none()
+            }
+            EditorMsg::PdfOpened { id, bytes, pages } => self.on_pdf_opened(id, bytes, pages),
+            EditorMsg::PdfPageDrawn {
+                id,
+                page,
+                pixels,
+                drawn,
+            } => {
+                self.on_pdf_page_drawn(id, page, pixels, drawn);
+                Task::none()
+            }
+            EditorMsg::MediaRoom { pane, room } => self.on_media_room(pane, room),
+            EditorMsg::PictureZoom(pane) => self.on_picture_zoom(pane),
+            EditorMsg::MediaTick => Task::none(),
+            EditorMsg::RevealFile(abs) => {
+                if let Err(why) = crate::app::content::reveal_in_file_manager(&abs) {
+                    self.status = why;
+                }
+                Task::none()
+            }
+            EditorMsg::OpenInApp(abs) => {
+                // A remote project's file is not on this computer.
+                if !self.connection.is_remote()
+                    && let Err(why) = crate::app::content::open_in_default_app(&abs)
+                {
+                    self.status = why;
                 }
                 Task::none()
             }

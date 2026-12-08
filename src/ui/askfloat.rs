@@ -416,6 +416,25 @@ fn pill_heard(app: &App) -> Option<Element<'_, Message>> {
         // A question sent is being answered, which the pill says above;
         // one kept for the reader to send waits in the card, open on it.
         HeardOutcome::Asked => return None,
+        // Its answer came, not heard, the card put away: said under Ask's
+        // mark — with its dot, the answer not read — as a line of the
+        // pill's own. The question is not said again: it was just asked.
+        HeardOutcome::Answered => {
+            return Some(
+                row![
+                    container(ask_mark(app, 14.0))
+                        .width(Length::Fixed(MARK_W))
+                        .align_x(iced::Center),
+                    text(tr!("Answered"))
+                        .size(ts::BASE)
+                        .color(theme::fg())
+                        .wrapping(Wrapping::None),
+                ]
+                .spacing(8)
+                .align_y(iced::Center)
+                .into(),
+            );
+        }
         HeardOutcome::Failed(e) => (
             Glyph::Info,
             theme::warn(),
@@ -1242,7 +1261,10 @@ fn heard_line(app: &App) -> Option<Element<'_, Message>> {
             ),
             theme::fg_muted(),
         ),
-        HeardOutcome::Asked => (format!("→ {}", tr!("asked")), theme::fg_muted()),
+        // In the card its answer is under it: asked, as it was.
+        HeardOutcome::Asked | HeardOutcome::Answered => {
+            (format!("→ {}", tr!("asked")), theme::fg_muted())
+        }
         HeardOutcome::Failed(e) => (crate::i18n::message(e), theme::warn()),
     };
     let mut line = row![].spacing(6).align_y(iced::Center);

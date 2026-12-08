@@ -20136,6 +20136,88 @@ fn the_pill_says_an_answer_is_coming() {
     assert!(!shows(&mut sim_of(&app), "Answering"));
 }
 
+/// An answer to a question said that was not heard, with Ask put away,
+/// leaves it put away: the pill says it was answered, for a moment — a
+/// click on it opens the card on the answer — and nothing of the card is
+/// drawn. Not said with the card open, where the answer is seen.
+#[test]
+fn the_pill_says_an_unheard_answer_came() {
+    let mut app = reader_app();
+    app.ask_view = crate::AskView::Hidden;
+    app.voice.prefs.read_aloud = crate::app::voice::ReadAloud::Never;
+    app.proj.ask_turns.push(crate::app::model::AskTurn {
+        stream: 7,
+        question: "what does total do?".into(),
+        spoken: true,
+        streaming: true,
+        ..Default::default()
+    });
+    let _ = app.on_ask_delta(7, "It adds the prices.".into());
+    assert!(!shows(&mut sim_of(&app), "Answered"), "said before it is");
+    let ended = app.on_ask_stream_ended(7, clew_protocol::StreamOutcome::Done);
+    crate::app::tests::settle(&mut app, ended);
+    assert_eq!(app.ask_view, crate::AskView::Hidden, "opened by an answer");
+    assert!(super::askfloat::pill_shown(&app), "no pill for it");
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "Answered"), "not said on the pill");
+    assert!(
+        !shows(&mut sim, "what does total do?"),
+        "the card drawn over the code"
+    );
+    let at = text_at(&mut sim, |t| t == "Answered", 0).unwrap();
+    sim.point_at(at.center());
+    let _ = sim.simulate(iced_test::simulator::click());
+    let sent = sent_by(sim);
+    assert!(
+        sent.iter().any(|m| matches!(m, Message::Ask(AskMsg::Open))),
+        "{sent:?}"
+    );
+    // Opened, the conversation is there, and the pill is gone.
+    let _ = app.update(Message::Ask(AskMsg::Open));
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "what does total do?"));
+    assert!(!shows(&mut sim, "Answered"));
+}
+
+/// The pill in Ask's corner as an answer comes and once it has, not heard —
+/// to PNGs in `PILL_SHOT`, light with `PROBE_LIGHT`. Not a test of anything:
+/// a way to look at them. Without `PILL_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to PILL_SHOT"]
+fn probe_the_answered_pill() {
+    let Some(shots) = std::env::var_os("PILL_SHOT")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+    else {
+        eprintln!("skipped: PILL_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    crate::app::tests::isolated_data_dir();
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let size = Size::new(900.0, 520.0);
+    let mut app = reader_app();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    app.ask_view = crate::AskView::Hidden;
+    app.voice.prefs.read_aloud = crate::app::voice::ReadAloud::Never;
+    app.proj.ask_turns.push(crate::app::model::AskTurn {
+        stream: 7,
+        question: "what does total do?".into(),
+        spoken: true,
+        streaming: true,
+        ..Default::default()
+    });
+    app.proj.asking = true;
+    let _ = app.on_ask_delta(7, "It adds the prices.".into());
+    frame_at_2x(&app, &shots, "p01-answering", size);
+    let ended = app.on_ask_stream_ended(7, clew_protocol::StreamOutcome::Done);
+    crate::app::tests::settle(&mut app, ended);
+    frame_at_2x(&app, &shots, "p02-answered", size);
+    let _ = app.update(Message::Ask(AskMsg::Open));
+    frame_at_2x(&app, &shots, "p03-opened", size);
+}
+
 /// The status bar is one line at any width and in any language: what Clew
 /// says is cut short with an ellipsis (said whole where the pointer rests),
 /// and where the chips and it do not fit, the chips are said short and it
@@ -21882,6 +21964,184 @@ fn the_tools_menu_rows_name_their_keys() {
         let key = text_at(&mut sim, |t| t == last, 0);
         assert!(key.is_some(), "{row:?}'s tip does not say {last}");
     }
+}
+
+/// The code's full right-click menu: a Rust file, text selected, in a file
+/// of tests, on a function, at (`x`, `y`).
+#[cfg(test)]
+fn full_code_menu(app: &mut App, x: f32, y: f32) {
+    let v = app.proj.panes[0].as_mut().unwrap();
+    v.symbols = vec![crate::outline::Symbol {
+        name: "line_3".into(),
+        kind: "function".into(),
+        line: 4,
+        end_line: 4,
+    }];
+    v.selection = Some(((3, 3), (3, 9)));
+    app.proj.context_menu = Some(crate::ContextMenu {
+        pane: 0,
+        line: 3,
+        col: 4,
+        x,
+        y,
+        insight: crate::InsightKind::for_lang("rust"),
+        served: true,
+        by_pointer: true,
+        line_top: None,
+        test: Some(crate::TestAt::Group("lib.rs".into())),
+        gutter: None,
+    });
+}
+
+/// The code's menu is in groups, each one thing a reader came to do, top
+/// down: copy what is selected; go somewhere — the three "Go to", then who
+/// uses it; ask the model; look closer, the language's own rows last; the
+/// reader's marks; run it, the model's runs after the real ones; stop in
+/// it. Copy led the places to go, the language's rows ended them (nine rows
+/// in Rust), and one group held the docs, the value's flow, the fake runs
+/// and the model's answers.
+#[test]
+fn the_code_menu_is_in_groups_by_what_a_reader_came_to_do() {
+    let mut app = reader_app();
+    full_code_menu(&mut app, 200.0, 10.0);
+    let groups: [&[&str]; 7] = [
+        &["Copy"],
+        &[
+            "Go to Definition",
+            "Go to Type Definition",
+            "Go to Implementation",
+            "Find References",
+            "Call Hierarchy",
+        ],
+        &["Explain", "Why Is This Here?", "Add to Ask"],
+        &[
+            "View Docs",
+            "Value Flow",
+            "Expand Macro",
+            "Memory Layout",
+            "Related Tests",
+        ],
+        &["Add Note…", "Mark line_3 Understood"],
+        &[
+            "Run Tests in lib.rs",
+            "Debug Tests in lib.rs",
+            "Fake Run",
+            "Fake Debug",
+        ],
+        &["Toggle Breakpoint", "Conditional Breakpoint…"],
+    ];
+    {
+        let mut sim = sim_of(&app);
+        let mut y_of = |row: &str| {
+            let wanted = row.to_string();
+            text_at(&mut sim, move |t| t == wanted, 0)
+                .unwrap_or_else(|| panic!("{row:?} is not in the menu"))
+                .center_y()
+        };
+        // A row's height, from the first two of a group.
+        let row_h = y_of("Go to Type Definition") - y_of("Go to Definition");
+        assert!(row_h > 20.0, "{row_h}");
+        let mut above: Option<(&str, f32)> = None;
+        for group in groups {
+            for (i, row) in group.iter().enumerate() {
+                let y = y_of(row);
+                if let Some((over, over_y)) = above {
+                    let step = y - over_y;
+                    if i == 0 {
+                        // Set apart from the group over it.
+                        assert!(step > row_h + 5.0, "{row} under {over}: {step}");
+                    } else {
+                        assert!((step - row_h).abs() < 1.0, "{row} under {over}: {step}");
+                    }
+                }
+                above = Some((row, y));
+            }
+        }
+    }
+    // From a gutter ▶: what starts on its line, run or debugged, and its
+    // breakpoint — the model's runs are not its to offer.
+    app.proj.context_menu.as_mut().unwrap().gutter = Some(crate::GutterRun {
+        main: Some("shapes".into()),
+        debug: true,
+    });
+    let mut sim = sim_of(&app);
+    for there in ["Run shapes", "Debug shapes", "Run Tests in lib.rs"] {
+        assert!(shows(&mut sim, there), "{there}");
+    }
+    for gone in ["Fake Run", "Fake Debug", "Explain", "Go to Definition"] {
+        assert!(!shows(&mut sim, gone), "{gone}");
+    }
+}
+
+/// In a window shorter than the code's menu, its rows scroll in what there
+/// is, the panel ending inside the window. Pinned at the window's top, a
+/// Rust file's menu ran past the foot: its last rows, the breakpoint's,
+/// could not be reached.
+#[test]
+fn the_code_menu_scrolls_in_a_window_too_short_for_it() {
+    let mut app = reader_app();
+    full_code_menu(&mut app, 200.0, 120.0);
+    // Room for all of it: nothing scrolls, its last row is there.
+    let last = "Conditional Breakpoint…";
+    assert!(text_at(&mut sim_of(&app), |t| t == last, 0).is_some());
+    // The app's window 520 high (the test's own stays as it was: the menu
+    // is laid out for the height the app knows).
+    app.window_height = 520.0;
+    let mut sim = sim_of(&app);
+    let first = text_at(&mut sim, |t| t == "Copy", 0).expect("its first row");
+    assert!(
+        text_at(&mut sim, |t| t == last, 0).is_none(),
+        "its last row is past what the menu shows"
+    );
+    // The wheel over it brings its last row up: the rows shown, first to
+    // last, take no more than the window has.
+    sim.point_at(first.center());
+    let _ = sim.simulate([Event::Mouse(mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -900.0 },
+    })]);
+    let reached = text_at(&mut sim, |t| t == last, 0).expect("its last row, scrolled to");
+    let shown = reached.y + reached.height - first.y;
+    assert!(
+        shown < app.window_height - 2.0 * super::anchored::MARGIN,
+        "{shown}: {first:?} to {reached:?}"
+    );
+    drop(sim);
+}
+
+/// A right-click menu's rows are set as close as the file tree's own, each
+/// led by its mark: the code's whole menu — twenty-two rows on a Rust
+/// function — is shown in a window 720 high. At a menu's 32 a row it stood
+/// 780 tall, and scrolled in any window shorter; and with a mark on the
+/// model's rows alone, the rest stood behind an empty margin.
+#[test]
+fn the_codes_whole_menu_is_shown_in_a_window_of_the_usual_height() {
+    let mut app = reader_app();
+    full_code_menu(&mut app, 200.0, 10.0);
+    app.window_height = 720.0;
+    let mut sim = sim_of(&app);
+    let mut at = |row: &str| {
+        let wanted = row.to_string();
+        text_at(&mut sim, move |t| t == wanted, 0).unwrap_or_else(|| panic!("{row:?} is not shown"))
+    };
+    let (first, last) = (at("Copy"), at("Conditional Breakpoint…"));
+    assert!(
+        last.y + last.height - first.y < app.window_height - 2.0 * super::anchored::MARGIN,
+        "{first:?} to {last:?}"
+    );
+    // A row under a row: the tree's own step.
+    let step = at("Go to Type Definition").y - at("Go to Definition").y;
+    assert_eq!(step, 28.0);
+    // Every label starts on one line, past its row's mark.
+    for row in [
+        "Go to Definition",
+        "Explain",
+        "View Docs",
+        "Fake Run",
+        "Toggle Breakpoint",
+    ] {
+        assert_eq!(at(row).x, first.x, "{row}");
+    }
+    assert!(super::toolbar::context_menu_h(22, 6) < 720.0 - 2.0 * super::anchored::MARGIN);
 }
 
 /// What only the language server answers waits for it in the context menu:
@@ -27277,10 +27537,9 @@ fn history_opens_answer_the_next_file_only() {
     assert!(app.proj.diff_after_open.is_none());
 }
 
-/// M4 (round 6): a compiled file among the uncommitted changes was pressed
-/// like the rest — it closed what was open for "binary file" and became a
-/// stop on the trail. It is listed, quiet and inert; a text file still
-/// opens.
+/// M4 (round 6): a compiled file among the uncommitted changes is listed,
+/// quiet and inert — it has nothing to show; a text file opens, and so
+/// does a picture, as itself.
 #[test]
 fn a_binary_uncommitted_file_is_listed_but_not_opened() {
     use crate::HistoryMsg;
@@ -27294,11 +27553,19 @@ fn a_binary_uncommitted_file_is_listed_but_not_opened() {
     app.proj.git_status = [
         ("src/widget.rs".to_string(), 'M'),
         ("src/__pycache__/widget.cpython-313.pyc".to_string(), 'U'),
+        ("assets/logo.png".to_string(), 'M'),
     ]
     .into_iter()
     .collect();
     app.proj.git_log.changes_open = true;
     assert!(click(sim_of(&app), "widget.cpython-313.pyc").is_empty());
+    let sent = click(sim_of(&app), "logo.png");
+    assert!(
+        sent.iter().any(
+            |m| matches!(m, Message::History(HistoryMsg::OpenChanged(r)) if r == "assets/logo.png")
+        ),
+        "{sent:?}"
+    );
     let sent = click(sim_of(&app), "widget.rs");
     assert!(
         sent.iter().any(
@@ -27700,7 +27967,8 @@ fn a_right_click_on_a_tree_row_opens_its_menu_at_the_pointer() {
     let mut sim = sim_sized(&app, size);
     for label in [
         "Open",
-        "Open to the Side",
+        "Open in Split View",
+        "Open in Default App",
         "Copy Path",
         "Copy Relative Path",
     ] {
@@ -27731,12 +27999,120 @@ fn a_right_click_on_a_tree_row_opens_its_menu_at_the_pointer() {
     app.proj.tree_menu = Some(crate::app::state::TreeMenu {
         rel: "src".into(),
         dir: true,
+        opens: false,
         x: at.x,
         y: at.y,
     });
     let mut sim = sim_sized(&app, size);
     assert!(shows(&mut sim, "Expand Folder"));
-    assert!(!shows(&mut sim, "Open to the Side"));
+    assert!(!shows(&mut sim, "Open in Split View"));
+    assert!(!shows(&mut sim, "Open in Default App"));
+}
+
+/// The file tree's menu is in two groups — open it: here, in the split
+/// view, in its own application; and where it is on disk. The split's row
+/// goes by the split view's own name ("Open to the Side" was a second name
+/// for it, under the margin's mark). What the system would run is not
+/// opened from here: its row is there, faded. It names neither Explain nor
+/// History: a file's are over the file, once it is open.
+#[test]
+fn the_tree_menu_is_in_two_groups() {
+    use crate::app::state::{TreeAct, TreeMenu};
+    let size = iced::Size::new(1000.0, 640.0);
+    let mut app = sidebar_app(size);
+    app.proj.project.as_mut().unwrap().tree = crate::fs_scan::DirNode {
+        dirs: vec![("src".into(), crate::fs_scan::DirNode::default())],
+        files: vec!["LICENSE".into(), "lib.rs".into()],
+    };
+    let menu = |rel: &str, dir: bool, opens: bool| TreeMenu {
+        rel: rel.into(),
+        dir,
+        opens,
+        x: 120.0,
+        y: 120.0,
+    };
+    let sends = |app: &App, row: &str, act: TreeAct| {
+        click_nth(sim_sized(app, size), row, 0)
+            .iter()
+            .any(|m| matches!(m, Message::Project(ProjectMsg::TreeMenuAct(a)) if *a == act))
+    };
+    app.proj.head = Some(clew_protocol::HeadName::Branch("main".into()));
+    app.proj.tree_menu = Some(menu("lib.rs", false, true));
+    {
+        let mut sim = sim_sized(&app, size);
+        let mut y_of = |row: &str| {
+            let wanted = row.to_string();
+            text_at(&mut sim, move |t| t == wanted, 0)
+                .unwrap_or_else(|| panic!("{row:?} is not in the menu"))
+                .center_y()
+        };
+        let row_h = y_of("Open in Split View") - y_of("Open");
+        // Set apart from the group over it: a separator's height more.
+        let apart = |over: &str, under: &str, y_of: &mut dyn FnMut(&str) -> f32| {
+            let step = y_of(under) - y_of(over);
+            assert!(step > row_h + 5.0, "{under} under {over}: {step}");
+        };
+        let beside = |over: &str, under: &str, y_of: &mut dyn FnMut(&str) -> f32| {
+            let step = y_of(under) - y_of(over);
+            assert!((step - row_h).abs() < 1.0, "{under} under {over}: {step}");
+        };
+        beside("Open in Split View", "Open in Default App", &mut y_of);
+        apart("Open in Default App", "Copy Path", &mut y_of);
+        beside("Copy Path", "Copy Relative Path", &mut y_of);
+        beside("Copy Relative Path", reveal_row(), &mut y_of);
+        for gone in ["Open to the Side", "Explain File", "History of This File"] {
+            assert!(!shows(&mut sim, gone), "{gone}");
+        }
+    }
+    assert!(sends(&app, "Open in Split View", TreeAct::OpenInSplit));
+    assert!(sends(&app, "Open in Default App", TreeAct::OpenInApp));
+    // A file the system would run: its row is there, and does nothing.
+    app.proj.tree_menu = Some(menu("LICENSE", false, false));
+    assert!(shows(&mut sim_sized(&app, size), "Open in Default App"));
+    assert!(!sends(&app, "Open in Default App", TreeAct::OpenInApp));
+    assert!(sends(&app, "Copy Path", TreeAct::CopyPath));
+    // A folder: unfolded, and where it is on disk.
+    app.proj.tree_menu = Some(menu("src", true, false));
+    let mut sim = sim_sized(&app, size);
+    for gone in [
+        "Open in Default App",
+        "Explain Folder",
+        "History of This Folder",
+    ] {
+        assert!(!shows(&mut sim, gone), "{gone}");
+    }
+    assert!(shows(&mut sim, reveal_row()));
+}
+
+/// The tree's menu opens at the pointer where Clew draws the window's own
+/// frame too (Linux, Windows): the click is told in the window's
+/// coordinates and the menu laid out inside the frame, and it opened the
+/// frame's pixel right of and under the pointer.
+#[test]
+fn the_tree_menu_opens_at_the_pointer_inside_the_windows_frame() {
+    let size = iced::Size::new(1000.0, 640.0);
+    let mut app = sidebar_app(size);
+    app.proj.project.as_mut().unwrap().tree = crate::fs_scan::DirNode {
+        dirs: Vec::new(),
+        files: vec!["README.md".into()],
+    };
+    app.proj.tree_menu = Some(crate::app::state::TreeMenu {
+        rel: "README.md".into(),
+        dir: false,
+        opens: true,
+        x: 120.0,
+        y: 120.0,
+    });
+    let first_row = |app: &App| {
+        text_at(&mut sim_sized(app, size), |t| t == "Open", 0).expect("the menu's first row")
+    };
+    app.window_frame = 0.0;
+    let unframed = first_row(&app);
+    app.window_frame = 1.0;
+    let framed = first_row(&app);
+    assert_eq!((framed.x, framed.y), (unframed.x, unframed.y));
+    // Its words at every menu's inset from the pointer: 40.
+    assert!((framed.x - 160.0).abs() < 0.5, "{framed:?}");
 }
 
 /// The file tree menu's last row: showing the file where this platform's
@@ -27767,6 +28143,7 @@ fn the_arrows_walk_a_menu_and_enter_presses_its_row() {
     app.proj.tree_menu = Some(crate::app::state::TreeMenu {
         rel: "README.md".into(),
         dir: false,
+        opens: true,
         x: 120.0,
         y: 120.0,
     });
@@ -27776,7 +28153,7 @@ fn the_arrows_walk_a_menu_and_enter_presses_its_row() {
     assert!(app.ring.is_some(), "the ring is up on the menu");
     assert_eq!(app.status, "Open", "on its first row");
     let _ = driven.key(&mut app, Key::Named(Named::ArrowDown), none);
-    assert_eq!(app.status, "Open to the Side");
+    assert_eq!(app.status, "Open in Split View");
     let _ = driven.key(&mut app, Key::Named(Named::ArrowUp), none);
     assert_eq!(app.status, "Open");
     assert!(app.proj.tree_menu.is_some(), "walked, not pressed");
@@ -34476,11 +34853,17 @@ fn the_registry_search_is_a_search_field() {
 /// the app scrolled it (a widget operation a view built afresh never had),
 /// and the waits drawn as they stand once they have lasted.
 fn readme_frame(app: &App, dir: &std::path::Path, name: &str, size: Size) {
+    crate::theme::set_light(false);
+    frame_at_2x(app, dir, name, size);
+}
+
+/// [`readme_frame`]'s picture, in the theme set: for a probe that looks at
+/// the light one too.
+fn frame_at_2x(app: &App, dir: &std::path::Path, name: &str, size: Size) {
     use iced::advanced::renderer::Headless;
     use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, scroll_to};
     use iced_test::core::theme::Base;
     crate::fonts::load();
-    crate::theme::set_light(false);
     let theme = app.theme();
     let mut renderer = iced_test::futures::futures::executor::block_on(
         <iced::Renderer as Headless>::new(crate::fonts::UI, Pixels(16.0), None),
@@ -34531,7 +34914,22 @@ fn readme_frame(app: &App, dir: &std::path::Path, name: &str, size: Size) {
         (size.width * scale).round() as u32,
         (size.height * scale).round() as u32,
     );
-    let rgba = renderer.screenshot(px, scale, base.background_color);
+    let mut rgba = renderer.screenshot(px, scale, base.background_color);
+    // A large picture is handed to the graphics card off the renderer's
+    // thread, and drawn from the frame after it has arrived: the window
+    // draws again when it has, and so does this.
+    if app.proj.panes.iter().flatten().any(|v| v.media.is_some()) {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        ui.draw(
+            &mut renderer,
+            &theme,
+            &iced::advanced::renderer::Style {
+                text_color: base.text_color,
+            },
+            cursor,
+        );
+        rgba = renderer.screenshot(px, scale, base.background_color);
+    }
     iced_test::renderer::graphics::image::Buffer::from_raw(
         px.width,
         px.height,
@@ -34636,7 +35034,7 @@ fn readme_open_at(app: &mut App, rel: &str, name: &str) -> usize {
         pane,
         abs: abs.clone(),
         target: Some(line),
-        result: Ok((*source).clone()),
+        result: Ok((*source).clone().into()),
     }));
     let target = app.proj.reading_target.clone();
     let facts = app.proj.build_facts.clone();
@@ -35218,4 +35616,430 @@ fn probe_the_readme_pictures() {
     }];
     app.debug.trace_rev += 1;
     shoot(&mut app, "run-2");
+}
+
+/// The code's right-click menu in its states — a Rust file with text
+/// selected in a file of tests, one no language server answers for, a
+/// Python test, a Lean file, a gutter ▶'s, and the first in a window too
+/// short for it — to PNGs in `CODEMENU_SHOT`,
+/// light with `PROBE_LIGHT`. Not a test of anything: a way to look at them.
+/// Without `CODEMENU_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to CODEMENU_SHOT"]
+fn probe_the_code_menu() {
+    let Some(shots) = std::env::var_os("CODEMENU_SHOT")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+    else {
+        eprintln!("skipped: CODEMENU_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    crate::app::tests::isolated_data_dir();
+    let size = Size::new(560.0, 860.0);
+    let frame_at_2x = |app: &App, dir: &std::path::Path, name: &str, size: Size| {
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        frame_at_2x(app, dir, name, size);
+    };
+    let mut app = reader_app();
+    app.window_width = size.width;
+    app.window_height = size.height;
+    app.proj.panes[0].as_mut().unwrap().symbols = vec![crate::outline::Symbol {
+        name: "line_3".into(),
+        kind: "function".into(),
+        line: 4,
+        end_line: 4,
+    }];
+    let menu = |lang: &str| crate::ContextMenu {
+        pane: 0,
+        line: 3,
+        col: 4,
+        x: 120.0,
+        y: 16.0,
+        insight: crate::InsightKind::for_lang(lang),
+        served: true,
+        by_pointer: true,
+        line_top: None,
+        test: None,
+        gutter: None,
+    };
+    // Rust, text selected, in a file of tests.
+    app.proj.panes[0].as_mut().unwrap().selection = Some(((3, 3), (3, 9)));
+    app.proj.context_menu = Some(crate::ContextMenu {
+        test: Some(crate::TestAt::Group("lib.rs".into())),
+        ..menu("rust")
+    });
+    frame_at_2x(&app, &shots, "m01-rust-selected-in-tests", size);
+    // Nothing selected, in no test, no language server answering.
+    app.proj.panes[0].as_mut().unwrap().selection = None;
+    app.proj.context_menu = Some(crate::ContextMenu {
+        served: false,
+        ..menu("rust")
+    });
+    frame_at_2x(&app, &shots, "m02-rust-unserved", size);
+    // A Python test.
+    app.proj.panes[0].as_mut().unwrap().lang_key = Some("python");
+    app.proj.context_menu = Some(crate::ContextMenu {
+        test: Some(crate::TestAt::One),
+        ..menu("python")
+    });
+    frame_at_2x(&app, &shots, "m03-python-in-a-test", size);
+    // Lean: its goal and its proof, no breakpoint.
+    app.proj.panes[0].as_mut().unwrap().lang_key = Some("lean");
+    app.proj.context_menu = Some(menu("lean"));
+    frame_at_2x(&app, &shots, "m04-lean", size);
+    // A gutter ▶ on a program's start.
+    app.proj.panes[0].as_mut().unwrap().lang_key = Some("rust");
+    app.proj.context_menu = Some(crate::ContextMenu {
+        gutter: Some(crate::GutterRun {
+            main: Some("shapes".into()),
+            debug: true,
+        }),
+        ..menu("rust")
+    });
+    frame_at_2x(&app, &shots, "m05-gutter", size);
+    // The first again, in a window too short for it: its rows scroll.
+    let short = Size::new(560.0, 520.0);
+    app.window_width = short.width;
+    app.window_height = short.height;
+    app.proj.panes[0].as_mut().unwrap().selection = Some(((3, 3), (3, 9)));
+    app.proj.context_menu = Some(crate::ContextMenu {
+        test: Some(crate::TestAt::Group("lib.rs".into())),
+        ..menu("rust")
+    });
+    frame_at_2x(&app, &shots, "m06-short-window", short);
+    // The file tree's menu: on a file in a repository, on one with no code
+    // to explain and in none, and on a folder.
+    let size = Size::new(560.0, 420.0);
+    let mut app = sidebar_app(size);
+    app.proj.project.as_mut().unwrap().tree = crate::fs_scan::DirNode {
+        dirs: vec![("src".into(), crate::fs_scan::DirNode::default())],
+        files: vec!["LICENSE".into(), "README.md".into(), "book.toml".into()],
+    };
+    let tree_menu = |rel: &str, dir: bool, opens: bool| crate::app::state::TreeMenu {
+        rel: rel.into(),
+        dir,
+        opens,
+        x: 96.0,
+        y: 96.0,
+    };
+    app.proj.tree_menu = Some(tree_menu("book.toml", false, true));
+    frame_at_2x(&app, &shots, "t01-a-file", size);
+    app.proj.tree_menu = Some(tree_menu("LICENSE", false, false));
+    frame_at_2x(&app, &shots, "t02-a-file-that-would-run", size);
+    app.proj.tree_menu = Some(tree_menu("src", true, false));
+    frame_at_2x(&app, &shots, "t03-a-folder", size);
+    app.proj.tree_menu = None;
+    // In a window of the usual size, beside the app's other menus.
+    let wide = Size::new(1180.0, 760.0);
+    app.window_width = wide.width;
+    app.window_height = wide.height;
+    app.proj.panes[0].as_mut().unwrap().lang_key = Some("rust");
+    app.proj.panes[0].as_mut().unwrap().selection = Some(((3, 3), (3, 9)));
+    app.proj.context_menu = Some(crate::ContextMenu {
+        x: 420.0,
+        y: 120.0,
+        test: Some(crate::TestAt::Group("lib.rs".into())),
+        ..menu("rust")
+    });
+    frame_at_2x(&app, &shots, "w01-code-menu", wide);
+    app.proj.context_menu = None;
+    app.proj.tree_menu = Some(tree_menu("book.toml", false, true));
+    frame_at_2x(&app, &shots, "w02-tree-menu", wide);
+    app.proj.tree_menu = None;
+    app.show_app_menu = true;
+    frame_at_2x(&app, &shots, "w03-app-menu", wide);
+    app.show_app_menu = false;
+    app.show_view_menu = true;
+    frame_at_2x(&app, &shots, "w04-view-menu", wide);
+    app.show_view_menu = false;
+}
+
+/// `bytes`, the file `rel` of the project, shown in the active pane as a
+/// pane shows a file that is no text — decoded here, on this thread, where
+/// the window decodes off its own.
+fn show_media(app: &mut App, rel: &str, bytes: Vec<u8>) {
+    use clew_core::filekind::Shown;
+    use clew_protocol::FileBody;
+    let abs = app.proj.project.as_ref().unwrap().root.join(rel);
+    let size = bytes.len() as u64;
+    let pane = app.proj.active;
+    let id = |app: &App| {
+        app.proj.panes[pane]
+            .as_ref()
+            .unwrap()
+            .media
+            .as_ref()
+            .unwrap()
+            .id
+    };
+    match clew_core::filekind::shown(&abs, bytes) {
+        Shown::Picture(bytes) => {
+            let decoded = crate::editor::media::decode(&bytes);
+            let _ = app.apply_file_data(pane, abs, size, FileBody::Picture { bytes });
+            app.on_picture_decoded(id(app), decoded);
+        }
+        Shown::Pdf(bytes) => {
+            let _ = app.apply_file_data(
+                pane,
+                abs,
+                size,
+                FileBody::Pdf {
+                    bytes: bytes.clone(),
+                },
+            );
+            let bytes = Arc::new(bytes);
+            let pages = crate::editor::pdf::pages(&bytes);
+            let _ = app.on_pdf_opened(id(app), bytes, pages);
+        }
+        Shown::Binary => {
+            let _ = app.apply_file_data(pane, abs, size, FileBody::Binary);
+        }
+        Shown::TooLarge => {
+            let _ = app.apply_file_data(pane, abs, size, FileBody::TooLarge);
+        }
+        Shown::Text(_) => panic!("{rel} is text"),
+    }
+}
+
+/// A file that is no text is shown for what it is, and the window's edges
+/// say what there is to say of it: no language, no line and column, no
+/// lines in the margin — a picture's size, the page of a PDF the reader is
+/// on, how large the file is. Its folder is one press away, beside its
+/// name; Diff and Time Travel, with no lines to work on, are faded.
+#[test]
+fn a_file_that_is_no_text_is_shown_with_its_facts() {
+    let mut app = reader_app();
+    app.window_width = WINDOW.width;
+    // Compiled: nothing is drawn of it, and the pane says so.
+    show_media(
+        &mut app,
+        "bin/tool",
+        vec![0x7f, b'E', b'L', b'F', 0, 1, 2, 3],
+    );
+    let seen = |app: &App, words: &str| shows(&mut sim_of(app), words);
+    assert!(seen(&app, "No Preview"));
+    assert!(seen(&app, "8 B"));
+    for gone in ["Plain Text", "Line 1", "Column 1", "File Too Large"] {
+        assert!(!seen(&app, gone), "{gone}");
+    }
+    // No sentence under it, and no button: the folder is by the name.
+    let said = super::sheet::reveal_label();
+    assert!(!seen(&app, said), "a word at rest");
+    let abs = app.active_viewer().unwrap().abs.clone();
+    let sent = sent_by_the_one_named(&app, said);
+    assert!(
+        matches!(&sent[..], [Message::Editor(EditorMsg::RevealFile(file))] if *file == abs),
+        "{sent:?}"
+    );
+    // Nor is a program opened in "its application", which would run it:
+    // that one is faded, and live over a file the system only shows.
+    assert!(!seen(&app, "Open in Default App"), "a word at rest");
+    assert!(sent_by_the_one_named(&app, "Open in Default App").is_empty());
+    let pane = app.proj.active;
+    let opens = |app: &mut App, opens: bool| {
+        let v = app.proj.panes[pane].as_mut().unwrap();
+        v.media.as_mut().unwrap().opens = opens;
+    };
+    opens(&mut app, true);
+    let sent = sent_by_the_one_named(&app, "Open in Default App");
+    assert!(
+        matches!(&sent[..], [Message::Editor(EditorMsg::OpenInApp(file))] if *file == abs),
+        "{sent:?}"
+    );
+    opens(&mut app, false);
+    // Diff (2) and Time Travel (3) send nothing.
+    for nth in [2, 3] {
+        assert!(press_file_tool(&app, nth).is_empty(), "tool {nth}");
+    }
+
+    // Too large to read.
+    let pane = app.proj.active;
+    let dump = abs.with_file_name("dump.sql");
+    let _ = app.apply_file_data(
+        pane,
+        dump,
+        73 * 1024 * 1024,
+        clew_protocol::FileBody::TooLarge,
+    );
+    assert!(seen(&app, "File Too Large"));
+    assert!(seen(&app, "73.0 MB"));
+    assert!(!seen(&app, "No Preview"));
+
+    // A picture: its size in pixels.
+    show_media(&mut app, "assets/logo.png", sample_logo(240));
+    assert!(seen(&app, "240 × 240"));
+    assert!(!seen(&app, "No Preview") && !seen(&app, "Line 1"));
+
+    // A PDF: the page the reader is on.
+    if cfg!(target_os = "macos") {
+        show_media(
+            &mut app,
+            "docs/paper.pdf",
+            crate::editor::pdf::sample(&[(612, 792), (612, 792), (612, 792)]),
+        );
+        settle_media(&mut app, WINDOW);
+        assert!(seen(&app, "Page 1 of 3"));
+        // Scrolled well into the second.
+        let pane = app.proj.active;
+        app.proj.panes[pane].as_mut().unwrap().scroll_y = 1200.0;
+        assert!(seen(&app, "Page 2 of 3"));
+    }
+}
+
+/// Lay the window out once, so that what measures itself says so — a
+/// media pane its room — and draw the pages of a PDF that came into view,
+/// on this thread.
+fn settle_media(app: &mut App, size: Size) {
+    use crate::editor::media::Body;
+    use iced::advanced::renderer::Headless;
+    crate::fonts::load();
+    let mut renderer = iced_test::futures::futures::executor::block_on(
+        <iced::Renderer as Headless>::new(crate::fonts::UI, Pixels(16.0), None),
+    )
+    .expect("a headless renderer");
+    let mut messages = Vec::new();
+    {
+        let mut ui = UserInterface::build(super::view(app), size, Cache::default(), &mut renderer);
+        let _ = ui.update(
+            &[super::late::frame(std::time::Instant::now())],
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+    }
+    for message in messages {
+        if matches!(message, Message::Editor(EditorMsg::MediaRoom { .. })) {
+            let _ = app.update(message);
+        }
+    }
+    let _ = app.draw_pdf_pages();
+    let asked: Vec<(u64, Arc<Vec<u8>>, usize, u32)> = app
+        .proj
+        .panes
+        .iter()
+        .flatten()
+        .filter_map(|v| v.media.as_ref())
+        .filter_map(|media| match &media.body {
+            Body::Pdf(pdf) => Some(
+                pdf.asked
+                    .iter()
+                    .map(|(page, pixels)| (media.id, pdf.bytes.clone(), *page, *pixels))
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    for (id, bytes, page, pixels) in asked {
+        let drawn = crate::editor::pdf::draw(&bytes, page, pixels)
+            .map(|(w, h, rgba)| iced::widget::image::Handle::from_rgba(w, h, rgba));
+        app.on_pdf_page_drawn(id, page, pixels, drawn);
+    }
+}
+
+/// A picture to look at: a sky over hills, with nothing seen through.
+fn sample_photo(width: u32, height: u32) -> Vec<u8> {
+    let picture = image::RgbImage::from_fn(width, height, |x, y| {
+        let (u, v) = (x as f32 / width as f32, y as f32 / height as f32);
+        let hill = 0.62 + 0.08 * (u * 9.0).sin() + 0.05 * (u * 23.0).cos();
+        if v > hill {
+            let shade = 1.0 - (v - hill) * 1.4;
+            image::Rgb([
+                (46.0 * shade) as u8,
+                (110.0 * shade) as u8,
+                (72.0 * shade) as u8,
+            ])
+        } else {
+            image::Rgb([
+                (120.0 + 100.0 * v) as u8,
+                (170.0 + 60.0 * v) as u8,
+                (235.0 - 20.0 * v) as u8,
+            ])
+        }
+    });
+    crate::editor::media::samples::encoded(image::DynamicImage::ImageRgb8(picture))
+}
+
+/// A mark on nothing: a dark ring and a white dot, the rest seen through.
+fn sample_logo(side: u32) -> Vec<u8> {
+    let picture = image::RgbaImage::from_fn(side, side, |x, y| {
+        let (dx, dy) = (x as f32 - side as f32 / 2.0, y as f32 - side as f32 / 2.0);
+        let r = (dx * dx + dy * dy).sqrt() / (side as f32 / 2.0);
+        if r < 0.22 {
+            image::Rgba([255, 255, 255, 255])
+        } else if (0.55..0.9).contains(&r) {
+            image::Rgba([18, 18, 22, 255])
+        } else {
+            image::Rgba([0, 0, 0, 0])
+        }
+    });
+    crate::editor::media::samples::encoded(image::DynamicImage::ImageRgba8(picture))
+}
+
+/// Draws a pane showing a file that is no text, in each thing it can be —
+/// a picture fitted to the pane and at its own size, one seen through, a
+/// PDF's pages, a file with no preview, one too large — to PNGs in
+/// `MEDIA_SHOT`, light with `PROBE_LIGHT`. Not a test of anything: a way
+/// to look at them. Without `MEDIA_SHOT`, it passes.
+#[test]
+#[ignore = "a probe: writes screenshots to MEDIA_SHOT"]
+fn probe_the_media_panes() {
+    let Some(shots) = std::env::var_os("MEDIA_SHOT")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+    else {
+        eprintln!("skipped: MEDIA_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    crate::app::tests::isolated_data_dir();
+    let size = Size::new(1180.0, 760.0);
+    let frame = |app: &mut App, name: &str| {
+        crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+        settle_media(app, size);
+        frame_at_2x(app, &shots, name, size);
+    };
+    let mut app = reader_app();
+    let _ = app.on_window_resized(size);
+    // A photograph larger than the pane: fitted.
+    show_media(&mut app, "docs/hills.png", sample_photo(2400, 1500));
+    frame(&mut app, "v01-picture-fitted");
+    // Pressed: at its own size, scrolled.
+    let _ = app.update(Message::Editor(EditorMsg::PictureZoom(0)));
+    frame(&mut app, "v02-picture-actual-size");
+    // A small mark on nothing: at its own size, on a chequered ground.
+    show_media(&mut app, "assets/logo.png", sample_logo(240));
+    frame(&mut app, "v03-picture-seen-through");
+    // A PDF's first pages.
+    show_media(
+        &mut app,
+        "docs/paper.pdf",
+        crate::editor::pdf::sample(&[(612, 792), (612, 792), (792, 612)]),
+    );
+    frame(&mut app, "v04-pdf");
+    // Scrolled into its second page.
+    app.proj.panes[0].as_mut().unwrap().scroll_y = 1500.0;
+    frame(&mut app, "v05-pdf-scrolled");
+    // What nothing is drawn of.
+    show_media(
+        &mut app,
+        "bin/tool",
+        vec![0x7f, b'E', b'L', b'F', 0, 1, 2, 3],
+    );
+    frame(&mut app, "v06-no-preview");
+    let pane = app.proj.active;
+    let abs = app.proj.panes[pane]
+        .as_ref()
+        .unwrap()
+        .abs
+        .with_file_name("dump.sql");
+    let _ = app.apply_file_data(
+        pane,
+        abs,
+        73 * 1024 * 1024,
+        clew_protocol::FileBody::TooLarge,
+    );
+    frame(&mut app, "v07-too-large");
 }

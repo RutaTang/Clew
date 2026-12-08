@@ -6,4 +6,6 @@ pub mod find;
 pub mod flow;
 pub mod highlight;
 pub mod mddoc;
+pub mod media;
+pub mod pdf;
 pub mod viewer;

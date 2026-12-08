@@ -230,6 +230,9 @@ pub(crate) enum HeardOutcome {
     Confirm(String),
     /// The words went to Ask.
     Asked,
+    /// The question these words asked was answered, the answer not heard
+    /// and the card put away ([`App::unheard_answer_came`]).
+    Answered,
     /// It failed, saying why.
     Failed(String),
 }
@@ -1832,9 +1835,9 @@ impl App {
                 None => quiet = None,
             }
         }
-        // The pause ends what is being said — at once when Smart Turn hears
+        // The pause ends what is being said — sooner when Smart Turn hears
         // a turn finished, later when it hears one that is not, after
-        // [`END_SILENCE`] without it.
+        // [`END_SILENCE`] without it ([`crate::app::turn::wait_for`]).
         let (paused, judge) = self.pause_ends(quiet);
         if full || paused {
             return self.end_utterance();
@@ -2368,9 +2371,10 @@ impl App {
             return Task::none();
         }
         // A question: to Ask. Sent, it is answered where Ask is — the card
-        // is not opened over the code for it: the pill says it is being
-        // answered, and the answer is read aloud. Kept for the reader to
-        // send, it waits in the card's input, open on it.
+        // is not opened over the code for it, nor for its answer: the pill
+        // says it is being answered, and the answer is read aloud, or the
+        // pill says it was answered. Kept for the reader to send, it waits
+        // in the card's input, open on it.
         self.voice.hear(Heard {
             text: text.clone(),
             outcome: HeardOutcome::Asked,

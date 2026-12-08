@@ -4650,7 +4650,12 @@ pub(crate) async fn load_file(
     abs: PathBuf,
     target: Option<usize>,
     confine: Option<PathBuf>,
-) -> (usize, PathBuf, Option<usize>, Result<String, String>) {
+) -> (
+    usize,
+    PathBuf,
+    Option<usize>,
+    Result<crate::app::media::Loaded, String>,
+) {
     let read_path = abs.clone();
     let result = tokio::task::spawn_blocking(move || {
         if let Some(root) = confine
@@ -4661,59 +4666,61 @@ pub(crate) async fn load_file(
             )
             .to_string());
         }
-        read_text_file(&read_path)
+        read_for_display(&read_path)
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
     (pane, abs, target, result)
 }
 
-pub(crate) fn read_text_file(path: &Path) -> Result<String, String> {
-    use std::io::Read;
-    // ONE open, then the size and the bytes from that handle. Reading the
-    // whole file and checking its length afterwards — what this used to do —
-    // pulled every byte into memory before rejecting it, so the cap bounded
-    // the error message and nothing else.
+/// `path` as a pane shows it: its text, or — for a file that is no text —
+/// what else it is, as the server's `ReadFile` answers
+/// (`clew_core::filekind`).
+pub(crate) fn read_for_display(path: &Path) -> Result<crate::app::media::Loaded, String> {
+    use crate::app::media::Loaded;
+    use clew_core::filekind::Shown;
+    use clew_protocol::FileBody;
+    // ONE open, then the size and the bytes from that handle
+    // (`filekind::read`): reading the whole file and checking its length
+    // afterwards pulled every byte into memory before rejecting it.
     //
     // `open_plain` rather than `File::open`, matching the server's `ReadFile`
     // (clew-server/src/files.rs) that normally serves this pane: a plain
-    // `File::open` BLOCKS on a FIFO before any check on the handle can run, so
-    // the `is_file` test that used to follow it could never have caught one —
+    // `File::open` BLOCKS on a FIFO before any check on the handle can run —
     // it wedged a blocking worker for the life of the process. `O_NOFOLLOW`
     // also makes this fallback refuse the same symlinked leaf the server
     // refuses, instead of the two paths disagreeing about what the project
-    // contains. `open_plain` fstats the open handle for a regular file itself,
-    // so no separate type check is needed here — and it reports no reason, so
-    // the message below has to name every case it folds together (this
-    // replaces the OS error text a missing file used to produce).
+    // contains. `open_plain` fstats the open handle for a regular file itself
+    // and reports no reason, so the message below names every case it folds
+    // together.
     let file = clew_core::statefile::open_plain(path).ok_or_else(|| {
         tr!("cannot read it (missing, a symlink, or not a regular file)").to_string()
     })?;
-    let too_large = |n: u64| {
-        tr!(
-            "file too large ({size} MB, limit {limit} MB)",
-            size = crate::i18n::decimal(n as f64 / (1024.0 * 1024.0), 1),
-            limit = MAX_FILE_BYTES / (1024 * 1024)
-        )
+    let (size, shown) =
+        clew_core::filekind::read(file, path, MAX_FILE_BYTES as u64).map_err(|e| e.to_string())?;
+    let body = match shown {
+        Shown::Text(text) => return Ok(Loaded::Text(text)),
+        Shown::Picture(bytes) => FileBody::Picture { bytes },
+        Shown::Pdf(bytes) => FileBody::Pdf { bytes },
+        Shown::Binary => FileBody::Binary,
+        Shown::TooLarge => FileBody::TooLarge,
     };
-    // fstat on the handle we will read, not on the name.
-    let meta = file.metadata().map_err(|e| e.to_string())?;
-    if meta.len() > MAX_FILE_BYTES as u64 {
-        return Err(too_large(meta.len()));
+    Ok(Loaded::Data { size, body })
+}
+
+/// A file's text as a pane reads it ([`read_for_display`]), for a test
+/// that reads one by hand.
+#[cfg(test)]
+pub(crate) fn read_text_file(path: &Path) -> Result<String, String> {
+    use crate::app::media::Loaded;
+    match read_for_display(path)? {
+        Loaded::Text(text) => Ok(text),
+        Loaded::Data {
+            body: clew_protocol::FileBody::TooLarge,
+            ..
+        } => Err("file too large".into()),
+        Loaded::Data { .. } => Err("binary file".into()),
     }
-    // Read through the cap as well: the size above is a cheap early
-    // rejection, but a file can grow between the fstat and the read.
-    let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() > MAX_FILE_BYTES {
-        return Err(too_large(bytes.len() as u64));
-    }
-    if bytes.iter().take(8192).any(|&b| b == 0) {
-        return Err(tr!("binary file").to_string());
-    }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[cfg(test)]

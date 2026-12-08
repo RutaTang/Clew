@@ -1191,7 +1191,7 @@ impl App {
             // Beside what is read: in the split's other half, opened if
             // it is not — the left half from the right one too, not over
             // the file being read.
-            TreeAct::OpenToSide => {
+            TreeAct::OpenInSplit => {
                 let split = if self.proj.split {
                     self.proj.active = 1 - self.proj.active.min(1);
                     Task::none()
@@ -1204,6 +1204,7 @@ impl App {
                 }));
                 Task::batch([split, open])
             }
+            TreeAct::OpenInApp => self.update(Message::Editor(EditorMsg::OpenInApp(abs))),
             TreeAct::CopyPath => {
                 // A remote project's path as its host writes it.
                 let path = if self.connection.is_remote() {
@@ -1558,7 +1559,22 @@ impl App {
                 if let Some((rel, dir)) = self.proj.tree_menu_for.take() {
                     self.proj.context_menu = None;
                     self.proj.tree_cursor = Some(rel.clone());
-                    self.proj.tree_menu = Some(crate::app::state::TreeMenu { rel, dir, x, y });
+                    // A file on this computer that the system would show, not
+                    // run, may be opened in its own application.
+                    let opens = !dir
+                        && !self.connection.is_remote()
+                        && self.proj.project.as_ref().is_some_and(|p| {
+                            crate::app::content::opens_in_its_app(&crate::app::content::rel_abs(
+                                &p.root, &rel,
+                            ))
+                        });
+                    self.proj.tree_menu = Some(crate::app::state::TreeMenu {
+                        rel,
+                        dir,
+                        opens,
+                        x,
+                        y,
+                    });
                     // Opened from the keys (⇧F10, the Menu key): on its
                     // first row, Enter runs it — with nothing chosen,
                     // Enter did nothing until ↓ was pressed.

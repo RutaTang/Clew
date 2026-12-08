@@ -344,6 +344,8 @@ impl App {
     pub(crate) fn hide_ask(&mut self) {
         self.put_ask_away();
         self.code_focused = true;
+        // What went unsaid of its answer, the voice not here, goes with it.
+        self.voice.speech.let_go_of_unsaid();
     }
 
     /// Ask hidden to its pill, its menu of sessions closed and emptied —
@@ -1498,7 +1500,14 @@ impl App {
             self.hush_answer(stream);
             Task::none()
         } else {
-            self.read_answer(stream, true)
+            let said = self.read_answer(stream, true);
+            // One said that went unheard, the card away: the pill says it
+            // was answered. A failure is said on the status bar, with its
+            // way to ask again.
+            if matches!(outcome, StreamOutcome::Done) {
+                self.unheard_answer_came(stream);
+            }
+            said
         };
         // With the microphone on, it waited for the answer: it listens for
         // what comes next — once all of it is said.

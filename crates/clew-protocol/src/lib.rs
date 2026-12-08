@@ -193,7 +193,12 @@ pub use payload::*;
 /// — whether showing every branch would show anything more; [`GitOp::Tip`]
 /// reads what the repository's names point at as one word, which changes
 /// when a commit, a checkout or a fetch moves any of them.
-pub const PROTOCOL_VERSION: u32 = 40;
+///
+/// v41: a file that is no text is shown all the same. `ReadFile` answers a
+/// picture or a PDF with its bytes, and anything else that is no text — or
+/// is too large to read — with what it is ([`Event::FileData`]), where it
+/// failed the read; and reads text that is not UTF-8 as an editor does.
+pub const PROTOCOL_VERSION: u32 = 41;
 
 /// A hash of this crate's source as a token stream — comments and whitespace
 /// removed — computed at build time (see `build.rs`). Carried in `Hello` /
@@ -693,6 +698,26 @@ pub enum NotebookOutput {
     Svg(String),
     /// Output clew doesn't render natively; the label names what was skipped.
     Placeholder(String),
+}
+
+/// What a file that is no text is, to the pane that shows it
+/// ([`Event::FileData`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileBody {
+    /// A picture, as its file's bytes (base64 on the wire).
+    Picture {
+        #[serde(with = "crate::bytes")]
+        bytes: Vec<u8>,
+    },
+    /// A PDF, as its file's bytes.
+    Pdf {
+        #[serde(with = "crate::bytes")]
+        bytes: Vec<u8>,
+    },
+    /// Neither text nor anything drawn: an archive, a program, a font.
+    Binary,
+    /// Larger than is read for display.
+    TooLarge,
 }
 
 /// One notebook cell, prepared for the client's notebook view.
@@ -1373,6 +1398,14 @@ pub enum Event {
         symbols: Vec<Symbol>,
         /// The jupytext-style `# %%` projection of the whole notebook.
         projection: String,
+    },
+    /// A file that is no text, read for display (a reply to `ReadFile`): a
+    /// picture or a PDF with its bytes, or what else it is, with none.
+    FileData {
+        rel: Rel,
+        /// Its size in bytes.
+        size: u64,
+        body: FileBody,
     },
     /// One file's git blame + change status (a reply to `GitInfo`). `None` when
     /// the file is untracked or not in a repo.

@@ -1568,6 +1568,24 @@ impl App {
                 }
                 _ => Task::none(),
             },
+            // A file that is no text: shown as what it is, in the pane that
+            // asked for it — or, read again after it changed, in every pane
+            // that shows it.
+            clew_protocol::Event::FileData { rel, size, body } => {
+                let Some(abs) = self.proj.project.as_ref().map(|p| p.root.join(&rel)) else {
+                    return Task::none();
+                };
+                match self.proj.link.pending_reads.remove(&id) {
+                    Some(ReadKind::Open { pane, .. })
+                        if self.proj.link.pane_pending.get(pane).copied().flatten() == Some(id) =>
+                    {
+                        self.proj.link.pane_pending[pane] = None;
+                        self.apply_file_data(pane, abs, size, body)
+                    }
+                    Some(ReadKind::Refresh { .. }) => self.refresh_file_data(&abs, size, body),
+                    _ => Task::none(),
+                }
+            }
             clew_protocol::Event::NotebookContent {
                 rel,
                 language,

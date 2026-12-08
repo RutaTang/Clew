@@ -368,6 +368,13 @@ impl App {
                     .map(|_| Message::History(HistoryMsg::Watch)),
             );
         }
+        // While a moving picture is on screen: its next frame.
+        if self.shows_moving_picture() {
+            subs.push(
+                iced::time::every(crate::app::media::MEDIA_TICK)
+                    .map(|_| Message::Editor(EditorMsg::MediaTick)),
+            );
+        }
         // While a plugin's command runs: how far it has come, as it says.
         if self.plugins.running.is_some() {
             subs.push(

@@ -165,6 +165,7 @@ const COVERED: &[&str] = &[
     "DiffKind",
     "ErrorCode",
     "Event",
+    "FileBody",
     "GitOp",
     "GitResult",
     "HeadName",
@@ -319,7 +320,30 @@ fn event_index(e: &Event) -> usize {
         Event::AgentDraft { .. } => 36,
         Event::AgentDraftEnd { .. } => 37,
         Event::Usage { .. } => 38,
+        Event::FileData { .. } => 39,
     }
+}
+
+fn file_body_index(b: &FileBody) -> usize {
+    match b {
+        FileBody::Picture { .. } => 0,
+        FileBody::Pdf { .. } => 1,
+        FileBody::Binary => 2,
+        FileBody::TooLarge => 3,
+    }
+}
+
+fn file_bodies() -> Vec<FileBody> {
+    vec![
+        FileBody::Picture {
+            bytes: vec![0x89, b'P', b'N', b'G'],
+        },
+        FileBody::Pdf {
+            bytes: b"%PDF-1.7".to_vec(),
+        },
+        FileBody::Binary,
+        FileBody::TooLarge,
+    ]
 }
 
 fn python_env_kind_index(k: &PythonEnvKind) -> usize {
@@ -1639,6 +1663,12 @@ fn reply_samples() -> Vec<Event> {
             .into_iter()
             .map(|code| Event::error(code, "boom")),
     );
+    // A file that is no text, as each thing it can be.
+    samples.extend(file_bodies().into_iter().map(|body| Event::FileData {
+        rel: "docs/shot.png".into(),
+        size: 4,
+        body,
+    }));
     samples
 }
 
@@ -1792,6 +1822,7 @@ fn every_variant_has_a_sample() {
     assert_covers("GitResult", &git_results(), git_result_index);
     assert_covers("StateEdit", &state_edits(), state_edit_index);
     assert_covers("NotebookOutput", &notebook_outputs(), notebook_output_index);
+    assert_covers("FileBody", &file_bodies(), file_body_index);
     assert_covers("LspResolution", &resolutions(), lsp_resolution_index);
     assert_covers("ErrorCode", &error_codes(), error_code_index);
     // The nested enums are covered where they actually ride, not only in

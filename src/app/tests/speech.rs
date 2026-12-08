@@ -320,40 +320,82 @@ fn a_spoken_answer_is_read_aloud_as_it_comes() {
 }
 
 /// An answer to a question said that will not be heard — reading aloud
-/// off, or no voice here to read it — is shown instead: the question went
-/// without the card, and the answer would be nowhere to be seen. Once an
-/// answer: put away again, it stays away as the answer goes on. One heard
-/// is not shown.
+/// off, no voice here to read it — does not open the card: put away, it
+/// stays away, and was not to be put away by hand after every answer. Once
+/// it is whole the pill says it was answered, for a moment, and Ask's mark
+/// carries its dot until the card is opened. One heard is said of by
+/// neither; nor one that came with the card open.
 #[test]
-fn an_answer_not_heard_is_shown() {
+fn an_answer_not_heard_leaves_the_card_away() {
+    use crate::app::voice::HeardOutcome;
     let (mut app, voice, _output) = speech_app("speech-unheard");
     let english = speech::find("supertonic-3").unwrap();
+    let answered = |app: &App| {
+        app.voice.heard_fresh()
+            && app
+                .voice
+                .heard
+                .as_ref()
+                .is_some_and(|h| h.outcome == HeardOutcome::Answered)
+    };
     // Reading aloud off.
     app.voice.prefs.read_aloud = ReadAloud::Never;
     app.ask_view = AskView::Hidden;
     asked(&mut app, 1, true);
     delta(&mut app, 1, "The total adds them. Then");
-    assert!(app.ask_view.is_open(), "{:?}", app.ask_view);
-    app.ask_view = AskView::Hidden;
+    assert!(!app.ask_view.is_open(), "{:?}", app.ask_view);
+    assert!(!answered(&app), "said before the answer is whole");
     delta(&mut app, 1, " it returns them.");
     ended(&mut app, 1, StreamOutcome::Done);
     assert!(!app.ask_view.is_open(), "{:?}", app.ask_view);
+    assert!(answered(&app), "{:?}", app.voice.heard);
+    assert!(app.proj.ask_unread);
+    // Opened by the reader: read.
+    let _ = app.update(Message::Ask(AskMsg::Open));
+    assert!(!app.proj.ask_unread);
+    // With the card open the answer is seen: nothing said of it.
+    app.voice.heard = None;
+    asked(&mut app, 2, true);
+    delta(&mut app, 2, "The total adds them.");
+    ended(&mut app, 2, StreamOutcome::Done);
+    assert!(!answered(&app), "{:?}", app.voice.heard);
     // No voice here to read it.
+    app.ask_view = AskView::Hidden;
     app.voice.prefs.read_aloud = ReadAloud::Spoken;
     let store = app.voice.store.clone().unwrap();
     std::fs::remove_dir_all(speech::dir(&store, english)).unwrap();
-    asked(&mut app, 2, true);
-    delta(&mut app, 2, "The total adds them. Then");
-    assert!(app.ask_view.is_open(), "{:?}", app.ask_view);
-    ended(&mut app, 2, StreamOutcome::Done);
-    assert!(voice.texts().is_empty(), "{:?}", voice.texts());
-    // Heard: left to be heard.
-    install(&app, english);
-    app.ask_view = AskView::Hidden;
     asked(&mut app, 3, true);
     delta(&mut app, 3, "The total adds them. Then");
-    assert_eq!(voice.texts(), ["The total adds them."]);
     assert!(!app.ask_view.is_open(), "{:?}", app.ask_view);
+    ended(&mut app, 3, StreamOutcome::Done);
+    assert!(!app.ask_view.is_open(), "{:?}", app.ask_view);
+    assert!(voice.texts().is_empty(), "{:?}", voice.texts());
+    assert!(answered(&app), "{:?}", app.voice.heard);
+    // A typed question's answer, not read aloud: its card is open already,
+    // and nothing is said of it on the pill when it is not.
+    app.voice.heard = None;
+    asked(&mut app, 4, false);
+    delta(&mut app, 4, "The total adds them.");
+    ended(&mut app, 4, StreamOutcome::Done);
+    assert!(!answered(&app), "{:?}", app.voice.heard);
+    // Heard: left to be heard.
+    install(&app, english);
+    asked(&mut app, 5, true);
+    delta(&mut app, 5, "The total adds them. Then");
+    assert_eq!(voice.texts(), ["The total adds them."]);
+    ended(&mut app, 5, StreamOutcome::Done);
+    assert!(!app.ask_view.is_open(), "{:?}", app.ask_view);
+    assert!(!answered(&app), "{:?}", app.voice.heard);
+    // A failure is the status bar's to say, with its way to ask again.
+    app.voice.prefs.read_aloud = ReadAloud::Never;
+    asked(&mut app, 6, true);
+    ended(
+        &mut app,
+        6,
+        StreamOutcome::Failed("no route to host".into()),
+    );
+    assert!(!app.ask_view.is_open(), "{:?}", app.ask_view);
+    assert!(!answered(&app), "{:?}", app.voice.heard);
 }
 
 /// An agent step's text is said as it is written, not once it is whole: a
@@ -892,9 +934,9 @@ fn a_voice_missing_is_said_of_its_answer() {
 }
 
 /// The voice failing partway through an answer is said of that answer —
-/// shown, as the rest of it will not be heard: a question said is answered
-/// without the card — while it is the last and one read aloud: not over a
-/// typed one Clew does not read, nor in a new session.
+/// on its card, which is not opened for it: put away, it stays away —
+/// while it is the last and one read aloud: not over a typed one Clew does
+/// not read, nor in a new session.
 #[test]
 fn a_voice_failing_is_said_of_its_answer() {
     let (mut app, voice, _) = speech_app("speech-failed-of-answer");
@@ -907,7 +949,10 @@ fn a_voice_failing_is_said_of_its_answer() {
     asked(&mut app, 1, true);
     delta(&mut app, 1, "This is. Second");
     assert_eq!(shown(&app), Some(1));
-    assert!(app.ask_view.is_open(), "the answer shown, not heard");
+    assert!(
+        !app.ask_view.is_open(),
+        "the card opened by a voice failing"
+    );
     // A typed question's answer, not read aloud: nothing said over it.
     ended(&mut app, 1, StreamOutcome::Done);
     asked(&mut app, 2, false);
@@ -924,8 +969,9 @@ fn a_voice_failing_is_said_of_its_answer() {
 
 /// An answer the Ask card said needs a voice is read once that voice is
 /// downloaded — what its Download was pressed for — while it is still the
-/// answer on the card; not once another has been asked, nor with the card
-/// closed, nor over what Clew is saying, nor once the reader stopped it.
+/// last answer — its card away, as an answer leaves it; not once another
+/// has been asked, nor once the reader closed its card, nor over what Clew
+/// is saying, nor once the reader stopped it.
 #[test]
 fn an_answer_is_read_once_its_voice_comes() {
     let (mut app, voice, output) = speech_app("speech-read-once-here");
@@ -952,7 +998,7 @@ fn an_answer_is_read_once_its_voice_comes() {
         settle(app, task);
     };
     unheard(&mut app, 1);
-    assert!(app.ask_view.is_open(), "shown, not heard");
+    assert!(!app.ask_view.is_open(), "the card opened by an answer");
     assert!(voice.texts().is_empty());
     downloaded(&mut app);
     assert_eq!(app.voice.speech.blocked, None);
@@ -964,14 +1010,14 @@ fn an_answer_is_read_once_its_voice_comes() {
     asked(&mut app, 3, false);
     downloaded(&mut app);
     assert_eq!(voice.texts().len(), said, "not the last answer");
-    // The card closed: nothing read out of nowhere.
+    // The card opened on it and closed: nothing read out of nowhere.
     unheard(&mut app, 4);
+    app.reveal_ask();
     app.hide_ask();
     downloaded(&mut app);
     assert_eq!(voice.texts().len(), said, "the card closed");
     // Clew saying something else: not said over it.
     unheard(&mut app, 5);
-    assert!(app.ask_view.is_open());
     app.voice
         .speech
         .speak_for_test(Box::new(Output(output.clone())), 0.3);

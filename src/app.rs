@@ -88,6 +88,7 @@ pub(crate) mod integrations;
 pub(crate) mod keys;
 pub(crate) mod languages;
 mod lsp;
+pub(crate) mod media;
 pub(crate) use lsp::RustSrc;
 pub(crate) mod navigation;
 mod overview;

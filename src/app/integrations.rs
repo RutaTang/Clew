@@ -456,7 +456,11 @@ impl App {
         let token = self.mint_request_id();
         self.proj.inflight.ask_gather = Some(token);
         self.proj.asking = true;
-        self.reveal_ask();
+        // Said aloud, it is answered without the card opening over the code
+        // (see `on_words`).
+        if !spoken {
+            self.reveal_ask();
+        }
         self.status = trn!(
             "Connecting to 1 MCP server…",
             "Connecting to {n} MCP servers…",

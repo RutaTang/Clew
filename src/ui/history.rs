@@ -765,10 +765,11 @@ fn changes_rows<'a>(app: &'a App, h: &'a HistoryView, lanes_w: f32) -> Element<'
             _ => theme::accent(),
         };
         let gone = *letter == 'D';
-        // A compiled or packed file (`__pycache__/*.pyc`, an image) has no
-        // text to show: pressed, it closed what was open for "binary file"
-        // and became a stop on the trail. Quiet and inert.
-        let binary = binary_name(rel);
+        // A compiled or packed file (`__pycache__/*.pyc`, an archive) has
+        // nothing to show: quiet and inert. A picture or a PDF opens, as
+        // itself.
+        let binary =
+            binary_name(rel) && clew_core::filekind::by_name(std::path::Path::new(rel)).is_none();
         // Its name, then its folder quieter — as a commit's files read —
         // each cut with an ellipsis.
         let (dir, name) = match rel.rsplit_once('/') {

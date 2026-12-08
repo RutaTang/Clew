@@ -15,7 +15,7 @@ exclude = ["vendor"]
 
 [package]
 name = "clew"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 # The MSRV cargo enforces; kept equal to rust-toolchain.toml's channel.
 rust-version = "1.95"
@@ -49,6 +49,10 @@ pulldown-cmark = { version = "0.12", default-features = false }
 # A picture's size from its file's head, for a document's pictures to be
 # laid out at their size before the renderer has read them.
 imagesize = "0.13"
+# The decoder iced draws pictures with, the same version: a picture file
+# opened in a pane is decoded off the window's thread, turned as its camera
+# held it, and a GIF read as its frames.
+image = { version = "0.25", default-features = false }
 # For `task::effect`: a widget operation sent with no answer awaited, as
 # iced's own `snap_to` is (iced re-exports neither).
 iced_runtime = "0.14.0"
