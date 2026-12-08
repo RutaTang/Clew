@@ -946,10 +946,22 @@ fn apple_lldb_beside(adapter: &Path) -> Option<u32> {
     if !lldb.is_file() {
         return None;
     }
-    let mut command = crate::spawn::command(&lldb);
-    command.arg("--version").current_dir("/");
+    let command = lldb_version_command(&lldb);
     let out = store::run_bounded(command, std::time::Duration::from_secs(5)).ok()?;
     apple_lldb_major(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// `lldb --version`, as [`apple_lldb_beside`] asks it. Apple's lldb starts
+/// its Python to say its version, and that Python keeps what it compiles
+/// under the home (`~/Library/Caches/com.apple.python`): it is told to keep
+/// nothing, so that asking a version leaves no file behind.
+fn lldb_version_command(lldb: &Path) -> std::process::Command {
+    let mut command = crate::spawn::command(lldb);
+    command
+        .arg("--version")
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .current_dir("/");
+    command
 }
 
 /// [`apple_lldb_beside`]'s version, read from what `lldb --version` says.
@@ -5022,6 +5034,33 @@ mod tests {
                 run.display(),
                 debugger.display()
             );
+        }
+    }
+
+    /// Asking an lldb its version leaves nothing in the home, whatever the
+    /// environment says of Python's cache: Apple's lldb starts its Python
+    /// for it, which wrote its compiled modules under `~/Library/Caches`.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn live_asking_an_lldb_its_version_leaves_nothing_in_the_home() {
+        for debugger in apples_debuggers() {
+            let Some(lldb) = debugger.parent().map(|bin| bin.join("lldb")) else {
+                continue;
+            };
+            if !lldb.is_file() {
+                continue;
+            }
+            let home = TempDir::new("debug-lldb-home");
+            let mut command = lldb_version_command(&lldb);
+            command.env("HOME", home.path());
+            // What it answered is another test's; what it left is this one's.
+            let _ = store::run_bounded(command, std::time::Duration::from_secs(30));
+            let left: Vec<PathBuf> = std::fs::read_dir(home.path())
+                .expect("the home is read")
+                .flatten()
+                .map(|entry| entry.path())
+                .collect();
+            assert!(left.is_empty(), "{} left {left:?}", lldb.display());
         }
     }
 
