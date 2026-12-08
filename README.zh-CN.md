@@ -9,9 +9,6 @@
 IDE 是你写代码的地方，Clew 是你读懂代码的地方。<br />
 打开一个文件夹，从整个项目一路读到某一行，解释就在代码旁边。
 
-[![最新版本](https://img.shields.io/github/v/release/RutaTang/Clew?style=flat-square&color=4078f2)](https://github.com/RutaTang/Clew/releases/latest)
-[![下载量](https://img.shields.io/github/downloads/RutaTang/Clew/total?style=flat-square&color=50a14f)](https://github.com/RutaTang/Clew/releases)
-
 <sub>[English](README.md) · **简体中文**</sub>
 
 <a href="https://github.com/RutaTang/Clew/releases/latest"><img alt="下载 macOS 版" src="assets/readme/download-macos.zh-CN.svg" height="40"></a>

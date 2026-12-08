@@ -9,9 +9,6 @@
 Your IDE is where you write code. Clew is where you understand it.<br />
 Open a folder and read it from the whole project down to one line, with the explanation beside the code.
 
-[![Latest release](https://img.shields.io/github/v/release/RutaTang/Clew?style=flat-square&color=4078f2)](https://github.com/RutaTang/Clew/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/RutaTang/Clew/total?style=flat-square&color=50a14f)](https://github.com/RutaTang/Clew/releases)
-
 <sub>**English** · [简体中文](README.zh-CN.md)</sub>
 
 <a href="https://github.com/RutaTang/Clew/releases/latest"><img alt="Download for macOS" src="assets/readme/download-macos.svg" height="40"></a>
