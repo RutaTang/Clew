@@ -64,7 +64,7 @@ pub(crate) const STACK_ROW_PAD_Y: f32 = 3.0;
 /// for the panel's header row.
 pub(crate) const CONTROL_BTN: f32 = 26.0;
 /// Its glyph's size.
-const CONTROL_GLYPH: f32 = 16.0;
+pub(crate) const CONTROL_GLYPH: f32 = 16.0;
 /// The gap between two of them.
 pub(crate) const CONTROL_GAP: f32 = 2.0;
 

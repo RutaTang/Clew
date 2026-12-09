@@ -69,6 +69,7 @@ pub(crate) mod flow;
 pub(crate) mod glossary;
 mod graph;
 pub(crate) mod history;
+pub(crate) mod leanmath;
 pub(crate) mod proof;
 pub(crate) mod runchoice;
 pub(crate) mod runplan;

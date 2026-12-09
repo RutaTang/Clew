@@ -1646,6 +1646,19 @@ impl App {
             ] {
                 add(toggle(shown, hide, show), None, send(message));
             }
+            // Lean's goals and statements as mathematics, where Lean is
+            // read or a proof stepped through.
+            if self.reading_lean() || self.proj.proof.is_some() {
+                add(
+                    toggle(
+                        self.show_lean_math,
+                        tr_noop!("View: Hide Math Notation"),
+                        tr_noop!("View: Show Math Notation"),
+                    ),
+                    None,
+                    send(Message::Proof(crate::ProofMsg::ToggleMath)),
+                );
+            }
             // The tool that has no chord of its own.
             add(
                 tr_noop!("Skim (Fold Bodies)").into(),

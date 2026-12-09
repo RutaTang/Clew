@@ -114,7 +114,7 @@ pub(crate) fn pane_area(app: &App) -> Element<'_, Message> {
         let page = match cover {
             PaneCover::Scanning => loading_state(Glyph::Search, tr!("Scanning Project…")),
             PaneCover::Welcome => welcome(app),
-            PaneCover::Docs(page) => docs_page(page),
+            PaneCover::Docs(page) => docs_page(app, page),
             PaneCover::Overview => overview_home(app),
             PaneCover::Architecture => super::arch_home(app),
             PaneCover::Stats => stats_home(app),
@@ -548,7 +548,7 @@ const DOC_ENTRY_OVER: f32 = 26.0;
 
 /// The main-pane doc page: the selected item followed by its members, each with
 /// signature and rendered doc comment (like a rustdoc type page).
-pub(crate) fn docs_page<'a>(page: &'a crate::DocPage) -> Element<'a, Message> {
+pub(crate) fn docs_page<'a>(app: &'a App, page: &'a crate::DocPage) -> Element<'a, Message> {
     let top_line = page.entries.first().map(|e| e.line);
     let header = row![
         text(page.rel.clone())
@@ -616,7 +616,14 @@ pub(crate) fn docs_page<'a>(page: &'a crate::DocPage) -> Element<'a, Message> {
         // "No documentation." under each of a model's fields was most of
         // its page.
         let quiet = idx > 0 && !crate::notes::is_read_through(&e.kind);
-        let doc: Option<Element<'a, Message>> = if !e.doc_items.is_empty() {
+        let doc: Option<Element<'a, Message>> = if !e.doc_rich.is_empty() {
+            // Its mathematics typeset (`$…$`), as an explanation's is.
+            Some(
+                Column::with_children(super::explain_view::render_prepared(app, &e.doc_rich))
+                    .spacing(6)
+                    .into(),
+            )
+        } else if !e.doc_items.is_empty() {
             Some(
                 iced::widget::markdown::view(&e.doc_items, theme::markdown_settings())
                     .map(|url| Message::Content(ContentMsg::OpenLink(url.to_string()))),

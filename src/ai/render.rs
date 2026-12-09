@@ -89,6 +89,81 @@ pub fn math_svg(tex: &str) -> Option<String> {
     Some(stamp(&svg.replace("rgba(0,0,0,1)", "currentColor"), "math"))
 }
 
+/// One piece of a formula set in a line of them (a Lean goal's, see
+/// `app::leanmath`): its SVG, and its box in ems, so pieces stand on one
+/// baseline and a line is as tall as what is on it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MathPiece {
+    pub svg: String,
+    /// Its box: how wide, how far above the baseline, how far below.
+    pub width: f32,
+    pub height: f32,
+    pub depth: f32,
+}
+
+/// The margin round a piece's box in its SVG, in ems: room for what a
+/// glyph draws outside its own box (an italic's overhang, an accent).
+pub const PIECE_PAD_EM: f32 = 0.2;
+
+/// Draw `tex` as a [`MathPiece`], or `None` if it doesn't parse (or is past
+/// the size or nesting limit). Painted solid black: tinted where drawn.
+pub fn math_piece(tex: &str) -> Option<MathPiece> {
+    if tex.len() > MAX_TEX_BYTES || bracket_depth(tex) > MAX_TEX_DEPTH {
+        return None;
+    }
+    let nodes = ratex_parser::parse(tex).ok()?;
+    let boxed = ratex_layout::layout(&nodes, &ratex_layout::LayoutOptions::default());
+    let list = ratex_layout::to_display_list(&boxed);
+    let opts = ratex_svg::SvgOptions {
+        embed_glyphs: true,
+        ..Default::default()
+    };
+    let opts = ratex_svg::SvgOptions {
+        padding: f64::from(PIECE_PAD_EM) * opts.font_size,
+        ..opts
+    };
+    let piece = MathPiece {
+        svg: ratex_svg::render_to_svg(&list, &opts),
+        width: list.width as f32,
+        height: list.height as f32,
+        depth: list.depth as f32,
+    };
+    let sane = |v: f32| v.is_finite() && (0.0..=400.0).contains(&v);
+    (sane(piece.width) && sane(piece.height) && sane(piece.depth)).then_some(piece)
+}
+
+/// How long one piece may take when it is drawn on its own, after the
+/// batch it was in did not come back.
+const PIECE_DEADLINE: Duration = Duration::from_secs(2);
+
+/// Draw every piece of `batch` (a key, and its TeX) under [`run_guarded`]:
+/// together on one thread, and — should that panic or run out of time —
+/// each on its own, so one bad piece costs only itself.
+pub fn math_pieces_guarded(batch: Vec<(u64, String)>) -> Vec<(u64, Option<MathPiece>)> {
+    let together = batch.clone();
+    let drawn = run_guarded(RENDER_STACK_BYTES, RENDER_DEADLINE, move || {
+        together
+            .iter()
+            .map(|(key, tex)| (*key, math_piece(tex)))
+            .collect::<Vec<_>>()
+    });
+    match drawn {
+        Guarded::Done(drawn) => drawn,
+        Guarded::Crashed(_) | Guarded::TimedOut => batch
+            .into_iter()
+            .map(|(key, tex)| {
+                let piece =
+                    match run_guarded(RENDER_STACK_BYTES, PIECE_DEADLINE, move || math_piece(&tex))
+                    {
+                        Guarded::Done(piece) => piece,
+                        Guarded::Crashed(_) | Guarded::TimedOut => None,
+                    };
+                (key, piece)
+            })
+            .collect(),
+    }
+}
+
 /// Render a mermaid diagram to a self-contained SVG, or `None` if it doesn't
 /// parse (or is past the size or nesting limit). `mermaid-rs-renderer` emits a
 /// fixed light "slate" palette; that raw output is kept theme-independent

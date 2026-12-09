@@ -202,6 +202,39 @@ impl App {
         self.show_doc_page(page);
     }
 
+    /// The doc page's comments that hold mathematics, prepared once the
+    /// page is on show: their formulas typeset as an explanation's are.
+    /// The page is shown from many places, none of which has a task to
+    /// give back: this runs after every update, and does nothing when no
+    /// comment waits.
+    pub(crate) fn sync_doc_math(&mut self) -> Option<Task<Message>> {
+        let page = self.proj.docs.page.as_mut()?;
+        let waiting: Vec<(usize, String)> = page
+            .entries
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(i, e)| Some((i, e.doc_math.take()?)))
+            .collect();
+        if waiting.is_empty() {
+            return None;
+        }
+        let mut tasks = Vec::with_capacity(waiting.len());
+        for (i, doc) in waiting {
+            let (prepared, task) = self.prepare_segments(&doc);
+            if let Some(entry) = self
+                .proj
+                .docs
+                .page
+                .as_mut()
+                .and_then(|page| page.entries.get_mut(i))
+            {
+                entry.doc_rich = std::rc::Rc::new(prepared);
+            }
+            tasks.push(task);
+        }
+        Some(Task::batch(tasks))
+    }
+
     fn show_doc_page(&mut self, page: DocPage) {
         self.proj.docs.page = Some(page);
         self.proj.overview.showing = false;

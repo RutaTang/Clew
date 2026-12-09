@@ -4039,6 +4039,14 @@ pub enum ProofMsg {
         stamp: Stamp,
         result: Result<(), String>,
     },
+    /// Math Notation, on or off: goals and statements as mathematics, or
+    /// as Lean writes them.
+    ToggleMath,
+    /// Pieces of formulas drawn (`app::leanmath`): each one's key, and its
+    /// picture — none for one that would not draw.
+    MathDrawn {
+        drawn: Vec<(u64, Option<crate::ai::render::MathPiece>)>,
+    },
 }
 
 impl ProofMsg {
@@ -4056,6 +4064,9 @@ impl ProofMsg {
             | ProofMsg::RestartFile
             | ProofMsg::GetMathlibCache
             | ProofMsg::DismissMathlibCache
+            | ProofMsg::ToggleMath
+            // A formula's picture is the same in every project.
+            | ProofMsg::MathDrawn { .. }
             | ProofMsg::GoalsDue { .. } => None,
         }
     }

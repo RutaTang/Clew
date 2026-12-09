@@ -1959,6 +1959,11 @@ pub struct App {
     pub keymap_notice: Option<String>,
     /// Show LSP inlay hints (inferred types, parameter names) inline.
     pub show_inlay_hints: bool,
+    /// Math Notation: Lean's goals and statements drawn as mathematics
+    /// (`app::leanmath`), not as Lean writes them.
+    pub show_lean_math: bool,
+    /// The formulas drawn for them so far.
+    pub(crate) lean_math: crate::app::leanmath::LeanMath,
     /// Show the code minimap on the right edge of the editor.
     pub show_minimap: bool,
     /// The caret line's blame past its end (the View menu's "Inline
@@ -3039,6 +3044,11 @@ pub struct ProjectSession {
     /// The Lean goals at the cursor, the margin's Goals tab
     /// (`app::proof`).
     pub lean_goals: Option<crate::app::proof::LeanGoals>,
+    /// What the declaration at the cursor states, read from the file
+    /// (`app::leanmath`), and the one read since whose formulas are still
+    /// being drawn.
+    pub(crate) lean_statement: Option<crate::app::leanmath::ShownStatement>,
+    pub(crate) lean_statement_next: Option<crate::app::leanmath::ShownStatement>,
     /// Mathlib's build cache for the Lake project of the Lean file read,
     /// wanted or being got (`app::proof`).
     pub mathlib: crate::app::proof::MathlibCache,
@@ -3486,6 +3496,8 @@ impl Default for ProjectSession {
             proof: None,
             terminals: Default::default(),
             lean_goals: None,
+            lean_statement: None,
+            lean_statement_next: None,
             mathlib: Default::default(),
             mathlib_root: None,
             lean_lake: None,

@@ -10,8 +10,113 @@ use iced::widget::{column, row};
 use clew_core::leanproof::{self, Change};
 
 use super::fakerun::{control, heading, rule};
+use super::mathflow::MathFlow;
 use crate::ProofMsg;
+use crate::app::leanmath::{Lead, MARK_CHANGED, MARK_NEW};
 use crate::app::proof::ProofWalk;
+
+/// One em of a goal's mathematics: a little over the code's size beside
+/// it, whose letters stand taller in their em than a formula's do.
+pub(crate) const MATH_EM: f32 = ts::SMALL * 1.2;
+/// The air over and under a row of mathematics.
+const ROW_AIR: f32 = 2.0;
+/// The room a row keeps for the mark of what a step brought or changed,
+/// in ems.
+const MARK_SLOT: f32 = 1.4;
+
+/// Math Notation's switch: a sum's sign, lit while goals and statements
+/// are drawn as mathematics, named where the pointer rests. `side` is
+/// the control's, `mark` its glyph's: those of the controls it stands
+/// among.
+pub(crate) fn math_toggle<'a>(app: &App, side: f32, mark: f32) -> Element<'a, Message> {
+    let name = tr!("Math Notation");
+    let mark = glyph::icon(Glyph::MathNotation, theme::fg(), mark);
+    let b = button(
+        container(mark)
+            .width(Fill)
+            .height(Fill)
+            .align_x(iced::Center)
+            .align_y(iced::Center),
+    )
+    .style(theme::icon_button(app.show_lean_math))
+    .padding(0)
+    .width(Length::Fixed(side))
+    .height(Length::Fixed(side))
+    .on_press(super::heard::said(
+        name,
+        Message::Proof(ProofMsg::ToggleMath),
+    ));
+    super::toolbar::tip_at(b, name, None, tooltip::Position::Top)
+}
+
+/// A row as Lean writes it: what leads it, then its term.
+fn lean_text(lead: &Lead, lean: &str) -> String {
+    match lead {
+        Lead::None => lean.to_string(),
+        Lead::Names(names) if names.is_empty() => lean.to_string(),
+        Lead::Names(names) => format!("{} : {lean}", names.join(" ")),
+        Lead::Target => format!("⊢ {lean}"),
+        Lead::Defined(what) => format!("{what} : {lean}"),
+        Lead::Value => format!(":= {lean}"),
+    }
+}
+
+/// One row of a goal or a statement: as mathematics where Math Notation
+/// is on and the row's formula is drawn, else as Lean writes it. `mark`
+/// is what a step did to it (`+`, `~`); `marks` says the rows about it
+/// may have one, so all keep the room.
+pub(crate) fn math_row<'a>(
+    app: &App,
+    lead: &Lead,
+    lean: &str,
+    color: iced::Color,
+    mark: Option<&'static str>,
+    marks: bool,
+) -> Element<'a, Message> {
+    let flow = app
+        .show_lean_math
+        .then(|| app.lean_math.flow(lead, lean))
+        .flatten();
+    let drawn_mark = mark.map(|m| {
+        app.lean_math.mark(match m {
+            "+" => MARK_NEW,
+            _ => MARK_CHANGED,
+        })
+    });
+    // A mark that is not drawn leaves the row to Lean's text, whole.
+    if let Some(flow) = flow
+        && drawn_mark.as_ref().is_none_or(|m| m.is_some())
+    {
+        let flow = MathFlow::new(flow.lead, flow.pieces, MATH_EM, color)
+            .marked(drawn_mark.flatten(), if marks { MARK_SLOT } else { 0.0 });
+        // Air between rows of formulas: more than between the lines one
+        // of them breaks into, so each row reads as one thing.
+        return container(flow).padding([ROW_AIR, 0.0]).into();
+    }
+    let before = match (mark, marks) {
+        (Some(mark), _) => format!("{mark} "),
+        (None, true) => "  ".to_string(),
+        (None, false) => String::new(),
+    };
+    text(format!("{before}{}", lean_text(lead, lean)))
+        .size(ts::SMALL)
+        .font(crate::fonts::CODE)
+        .color(color)
+        .wrapping(Wrapping::WordOrGlyph)
+        .into()
+}
+
+/// What a declaration states, row by row: what it assumes, then what it
+/// claims — of a definition, what it defines and its value.
+pub(crate) fn statement_rows<'a>(
+    app: &App,
+    statement: &clew_core::leanmath::Statement,
+) -> Vec<Element<'a, Message>> {
+    crate::app::leanmath::statement_rows(statement)
+        .iter()
+        .map(|(lead, lean)| math_row(app, lead, lean, theme::fg(), None, false))
+        .collect()
+}
 
 /// The bottom panel's proof: being asked, why it could not be, or its
 /// steps.
@@ -79,6 +184,11 @@ pub(crate) fn proof_panel(app: &App) -> Element<'_, Message> {
     // here, with a × of its own, to close it by.
     let header = row![
         container(lead).width(Fill).clip(true),
+        math_toggle(
+            app,
+            super::panels::CONTROL_BTN,
+            super::panels::CONTROL_GLYPH,
+        ),
         control(tr!("Close"), Message::Proof(ProofMsg::Close), true),
         rule(),
         steps,
@@ -99,7 +209,7 @@ pub(crate) fn proof_panel(app: &App) -> Element<'_, Message> {
         // The header's mark says the Lean server is being asked.
         super::panels::debug_col(Vec::new())
     } else {
-        proof_columns(walk)
+        proof_columns(app, walk)
     };
     container(column![header, body].spacing(6).padding([8, 12]))
         .width(Fill)
@@ -109,7 +219,7 @@ pub(crate) fn proof_panel(app: &App) -> Element<'_, Message> {
 }
 
 /// The steps, the goals before the one shown, and the goals after it.
-fn proof_columns(walk: &ProofWalk) -> Element<'_, Message> {
+fn proof_columns<'a>(app: &'a App, walk: &'a ProofWalk) -> Element<'a, Message> {
     let mut steps: Vec<Element<'_, Message>> = vec![heading(tr!("STEPS"))];
     for (i, step) in walk.steps.iter().enumerate() {
         let words = if i == 0 {
@@ -143,7 +253,7 @@ fn proof_columns(walk: &ProofWalk) -> Element<'_, Message> {
     let after = walk.after(walk.at);
     let mut was: Vec<Element<'_, Message>> = vec![heading(tr!("GOALS BEFORE"))];
     match before {
-        Some(goals) => was.extend(goal_rows(goals, None)),
+        Some(goals) => was.extend(goal_rows(app, goals, None)),
         None => was.push(
             text(tr!("The proof starts here."))
                 .size(ts::SMALL)
@@ -172,7 +282,7 @@ fn proof_columns(walk: &ProofWalk) -> Element<'_, Message> {
                         .into(),
                 );
             }
-            now.extend(goal_rows(goals, before));
+            now.extend(goal_rows(app, goals, before));
         }
         None => now.push(
             text(tr!("The Lean server has no tactic state here."))
@@ -195,12 +305,15 @@ fn proof_columns(walk: &ProofWalk) -> Element<'_, Message> {
 /// next to `before`, what is new marked `+` and what changed `~`, in their
 /// colours, and a target that changed in the accent.
 pub(crate) fn goal_rows<'a>(
+    app: &App,
     goals: &[String],
     before: Option<&[String]>,
 ) -> Vec<Element<'a, Message>> {
     let prior = before
         .and_then(|b| b.first())
         .map(|g| leanproof::parse_goal(g));
+    // Beside the goals before, every row keeps room for a mark.
+    let marks = before.is_some();
     let mut rows: Vec<Element<'a, Message>> = Vec::new();
     for (i, text_of) in goals.iter().enumerate() {
         let goal = leanproof::parse_goal(text_of);
@@ -219,30 +332,33 @@ pub(crate) fn goal_rows<'a>(
         let changes = leanproof::hyp_changes(against, &goal);
         for ((names, ty), change) in goal.hyps.iter().zip(changes) {
             let (mark, color) = match change {
-                Change::New => ("+ ", theme::success()),
-                Change::Changed => ("~ ", theme::warning()),
-                Change::Same => ("  ", theme::fg()),
+                Change::New => (Some("+"), theme::success()),
+                Change::Changed => (Some("~"), theme::warning()),
+                Change::Same => (None, theme::fg()),
             };
-            rows.push(
-                text(format!("{mark}{} : {ty}", names.join(" ")))
-                    .size(ts::SMALL)
-                    .font(crate::fonts::CODE)
-                    .color(color)
-                    .into(),
-            );
+            rows.push(math_row(
+                app,
+                &Lead::Names(names.clone()),
+                ty,
+                color,
+                mark,
+                marks,
+            ));
         }
         let target_changed = against.is_some_and(|b| b.target != goal.target);
-        rows.push(
-            text(format!("⊢ {}", goal.target))
-                .size(ts::SMALL)
-                .font(crate::fonts::CODE)
-                .color(if target_changed {
-                    theme::accent()
-                } else {
-                    theme::fg()
-                })
-                .into(),
-        );
+        let color = if target_changed {
+            theme::accent()
+        } else {
+            theme::fg()
+        };
+        rows.push(math_row(
+            app,
+            &Lead::Target,
+            &goal.target,
+            color,
+            None,
+            marks,
+        ));
         if i + 1 < goals.len() {
             rows.push(space().height(6).into());
         }
