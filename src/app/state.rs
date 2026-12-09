@@ -3044,6 +3044,10 @@ pub struct ProjectSession {
     /// The Lean goals at the cursor, the margin's Goals tab
     /// (`app::proof`).
     pub lean_goals: Option<crate::app::proof::LeanGoals>,
+    /// Where the cursor was when the Goals tab last started Lean's server
+    /// for want of one (`App::sync_lean_goals`): not started twice for one
+    /// place.
+    pub lean_started_at: Option<(PathBuf, usize, usize)>,
     /// What the declaration at the cursor states, read from the file
     /// (`app::leanmath`), and the one read since whose formulas are still
     /// being drawn.
@@ -3496,6 +3500,7 @@ impl Default for ProjectSession {
             proof: None,
             terminals: Default::default(),
             lean_goals: None,
+            lean_started_at: None,
             lean_statement: None,
             lean_statement_next: None,
             mathlib: Default::default(),
@@ -3567,6 +3572,13 @@ impl Default for ProjectSession {
             link: Default::default(),
         }
     }
+}
+
+/// What a pushed tree gained and lost against the one before it.
+#[derive(Default, Debug)]
+pub struct TreeDelta {
+    pub created: HashSet<String>,
+    pub removed: HashSet<String>,
 }
 
 /// What the open project holds over the CURRENT transport: requests awaiting
@@ -3741,6 +3753,22 @@ pub struct ProjectLink {
     /// ([`clew_core::lake_root`]): a Lean file of another has it started
     /// again there.
     pub lean_root: Option<PathBuf>,
+    /// The folders each server reads that the project's own watch does not
+    /// see, as last read: what appears or goes there it is told
+    /// (`App::look_outside`).
+    pub outside: std::collections::HashMap<String, clew_core::lsp::folders::Outside>,
+    /// When the environments the project keeps for Python were made
+    /// ([`clew_core::lsp::folders::python_env_stamp`]): as Python's server
+    /// started, and as last looked at. One made or removed since has the
+    /// server started again.
+    pub python_env: Option<(
+        clew_core::lsp::folders::EnvStamp,
+        clew_core::lsp::folders::EnvStamp,
+    )>,
+    /// What the tree last pushed from another machine gained and lost: the
+    /// notice of changed files that follows it cannot ask that disk what
+    /// happened to each (`App::tell_servers_of_files`).
+    pub tree_delta: TreeDelta,
     /// Last diagnostics version seen per language, to gate refresh ticks.
     pub seen_diag_version: std::collections::HashMap<String, u64>,
     /// Last inlay-hint refresh epoch seen per language, so a server-requested

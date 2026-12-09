@@ -1423,6 +1423,16 @@ pub fn python_candidates(root: &Path, host: &PythonHost) -> Vec<PythonCandidate>
 /// The folders a project's own virtualenv goes by, most conventional first.
 const PROJECT_VENV_DIRS: [&str; 4] = [".venv", "venv", ".env", "env"];
 
+/// The file that says each environment the project may keep was made
+/// (`<dir>/pyvenv.cfg`), whether or not it is there: one that appears, is
+/// written again or goes is an environment made, made again or removed.
+pub fn project_venv_marks(root: &Path) -> Vec<PathBuf> {
+    PROJECT_VENV_DIRS
+        .iter()
+        .map(|dir| root.join(dir).join("pyvenv.cfg"))
+        .collect()
+}
+
 /// Where a virtualenv's (or a conda environment's, or an installed Python's)
 /// interpreter is, when it has one.
 fn interpreter_in(env: &Path) -> Option<PathBuf> {
@@ -1970,7 +1980,7 @@ const MAX_EXTRA_PATHS: usize = 64;
 /// existing directories its `.pth` files list, in the order `site` adds them.
 /// Their `import` lines — which `site` would execute — are skipped. Bounded
 /// on every axis: the venv ships with the repository.
-fn site_paths(venv: &Path) -> Vec<PathBuf> {
+pub(super) fn site_paths(venv: &Path) -> Vec<PathBuf> {
     let mut sites: Vec<PathBuf> = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();
     let mut add = |dir: PathBuf, out: &mut Vec<PathBuf>| {
@@ -2802,6 +2812,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(run(&root), base.join("python3.12"));
+    }
+
+    /// The folders looked at for packages installed since the server
+    /// started ([`crate::lsp::folders`]) are those the settings handed to it
+    /// name: a venv's, read as extra paths, and those of the interpreter it
+    /// runs.
+    #[test]
+    fn the_settings_name_the_folders_packages_are_installed_in() {
+        let dir = scratch("package-dirs");
+        let venv_site = dir.join("proj/.venv/lib/python3.12/site-packages");
+        let base_site = dir.join("base/lib/python3.12/site-packages");
+        std::fs::create_dir_all(&venv_site).unwrap();
+        std::fs::create_dir_all(&base_site).unwrap();
+        std::fs::create_dir_all(dir.join("base/bin")).unwrap();
+        std::fs::write(dir.join("base/bin/python3.12"), "").unwrap();
+        let env = PythonEnv {
+            run: dir.join("base/bin/python3.12"),
+            extra_paths: vec![venv_site.clone()],
+        };
+        assert_eq!(
+            crate::lsp::folders::python_package_dirs(Some(&python_settings(&env))),
+            [venv_site, base_site]
+        );
+        // The marks of the environments the project may keep.
+        let marks = project_venv_marks(&dir.join("proj"));
+        assert_eq!(marks[0], dir.join("proj/.venv/pyvenv.cfg"));
+        assert_eq!(marks.len(), PROJECT_VENV_DIRS.len());
     }
 
     /// The shim runs the real base isolated, the venv's packages after its

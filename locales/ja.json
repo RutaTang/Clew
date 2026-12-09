@@ -1537,7 +1537,6 @@
  "Start Listening When You Say “Hey, Clew”": "「Hey, Clew」と言ったら聞き取りを開始",
  "Start or Continue Debugging / Stop": "デバッグを開始・続行 / 停止",
  "Start Over": "最初から",
- "Start the Lean server to see the goals at the cursor here.": "Lean サーバーを起動すると、カーソル位置のゴールがここに表示されます。",
  "Start the Tour": "ツアーを始める",
  "Start with the Overview": "まず概要から",
  "Started a plugin": "プラグインを作り始めました",
@@ -1630,7 +1629,7 @@
  "The Lean server gave no goals: {why}": "Lean サーバーからゴールが返りませんでした：{why}",
  "The Lean server has no tactic state here.": "Lean サーバーはここにタクティク状態を持っていません。",
  "The Lean server is still starting. Ask again once it's ready.": "Lean サーバーはまだ起動中です。準備ができたらもう一度試してください。",
- "The Lean server isn't running. Start it from the language servers panel.": "Lean サーバーが動いていません。言語サーバーパネルから起動してください。",
+ "The Lean server isn't running.": "Lean サーバーは動いていません。",
  "The Lean server starts again once Mathlib's build cache is in place.": "Mathlib のビルドキャッシュを配置し終えると、Lean サーバーが再び起動します。",
  "The MCP server `{server}` wants to run {tool}": "MCP サーバー `{server}` が {tool} を実行しようとしています",
  "The MCP server failed: {why}": "MCP サーバーでエラーが発生しました: {why}",
@@ -3304,8 +3303,9 @@
  "{label}: {step}: the upload was cut short ({error})": "{label}: {step}: アップロードが途中で切れました（{error}）",
  "{label}: {value}": "{label}：{value}",
  "{language} language server ({server} {version})": "{language} の言語サーバー（{server} {version}）",
- "{language} language server exited (code {code}). It restarts on the next request.": "{language} 言語サーバーが終了しました（コード {code}）。次のリクエスト時に再起動します。",
- "{language} language server exited. It restarts on the next request.": "{language} 言語サーバーが終了しました。次のリクエスト時に再起動します。",
+ "{language} language server exited (code {code})": "{language} 言語サーバーが終了しました（コード {code}）",
+ "{language} language server exited: {error}": "{language} 言語サーバーが終了しました: {error}",
+ "{language} language server exited": "{language} 言語サーバーが終了しました",
  "{language} server download failed: {error}": "{language} 言語サーバーのダウンロードに失敗しました: {error}",
  "{language} server failed: {error}": "{language} 言語サーバーでエラーが発生しました: {error}",
  "{language} server installed": "{language} 言語サーバーをインストールしました",
@@ -4038,5 +4038,6 @@
  "Math Notation": "数式表記",
  "View: Show Math Notation": "表示: 数式表記を表示",
  "View: Hide Math Notation": "表示: 数式表記を隠す",
- "No Goals": "ゴールはありません"
+ "No Goals": "ゴールはありません",
+ "exited": "終了しました"
 }

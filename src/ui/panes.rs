@@ -3200,12 +3200,6 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
     // shows what there is with no Lean, the statement at the cursor, and
     // with nothing its empty state — but for a server on its way, which
     // is waited for with nothing said.
-    let servers = || {
-        link(
-            tr!("Language Servers…"),
-            Message::Editor(EditorMsg::RunAction(crate::keymap::Action::LspServers)),
-        )
-    };
     match app.proj.link.lsp.get("lean") {
         Some(crate::LspSlot::Ready(_)) => {}
         Some(crate::LspSlot::Starting) => return goals_scroll(rows),
@@ -3226,12 +3220,19 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
             ));
             return goals_scroll(rows);
         }
+        // Not started, which nobody is asked to do: Clew starts Lean's
+        // server itself, when a Lean file is opened and when this tab wants
+        // one (`App::sync_lean_goals`). On its way — the project's choices
+        // still read, its host asked — it is waited for like one starting;
+        // with none coming, there is nothing of Lean's to show.
         None => {
-            rows = rows.push(note(
-                tr!("Start the Lean server to see the goals at the cursor here.").into(),
-            ));
-            rows = rows.push(servers());
-            return goals_scroll(rows);
+            let coming = app.proj.inflight.choices_loading
+                || app.proj.inflight.deferred_lsp.iter().any(|l| l == "lean")
+                || app.lsp_awaiting("lean") != crate::Awaiting::Nothing;
+            return match coming {
+                true => goals_scroll(rows),
+                false => goals_or_none(rows),
+            };
         }
     }
     // Lean says the file's imports changed since it read them: it checks

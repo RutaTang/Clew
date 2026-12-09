@@ -95,8 +95,6 @@ const STDERR_TAIL_LINES: usize = 20;
 /// Longest stderr line kept (or logged); the rest of a longer one becomes
 /// the next line, so memory stays bounded whatever the process writes.
 const STDERR_LINE_BYTES: usize = 2048;
-/// How much of the tail an exit report quotes.
-const EXIT_REPORT_CHARS: usize = 400;
 
 type StderrTail = Arc<Mutex<VecDeque<String>>>;
 
@@ -135,22 +133,16 @@ async fn drain_stderr(stderr: tokio::process::ChildStderr, label: String, tail: 
 }
 
 /// The one-line report of a process that ended on its own and not cleanly —
-/// nonzero, or on a signal — quoting the end of what it wrote to stderr.
+/// nonzero, or on a signal — quoting the end of what it wrote to stderr
+/// ([`clew_core::exitreport`], where the client reads it back).
 fn exit_report(label: &str, code: Option<i32>, tail: &StderrTail) -> String {
-    let how = match code {
-        Some(code) => format!("exited with code {code}"),
-        None => "was terminated by a signal".to_string(),
-    };
-    let tail = tail.lock().unwrap_or_else(|e| e.into_inner());
-    if tail.is_empty() {
-        return format!("{label} {how}");
-    }
-    // The last lines are the likeliest to say why.
-    let joined = tail.iter().cloned().collect::<Vec<_>>().join(" | ");
-    let skip = joined.chars().count().saturating_sub(EXIT_REPORT_CHARS);
-    let quoted: String = joined.chars().skip(skip).collect();
-    let ellipsis = if skip > 0 { "…" } else { "" };
-    format!("{label} {how}: {ellipsis}{quoted}")
+    let said: Vec<String> = tail
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .cloned()
+        .collect();
+    clew_core::exitreport::report(label, code, &said)
 }
 
 /// Register the stdin queue for `proc` in the table, ahead of the actual
@@ -353,12 +345,7 @@ pub(crate) async fn spawn_registered(
         }
     });
     // How the process is named in the log and in its exit report.
-    let label = format!(
-        "{} (process {proc})",
-        std::path::Path::new(&cmd)
-            .file_name()
-            .map_or_else(|| cmd.clone(), |n| n.to_string_lossy().into_owned())
-    );
+    let label = clew_core::exitreport::label(&cmd, proc);
     match spawned {
         Ok((child, mut stdin, mut stdout, stderr)) => {
             // Stdin writer: owns the pipe so a non-reading child blocks only

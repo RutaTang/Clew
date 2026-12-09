@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 use clew_core::highlight;
 use clew_core::incremental::content_hash;
-use clew_core::lsp::client::{LspClient, PositionEncoding, Target};
+use clew_core::lsp::client::{FileChange, LspClient, Offers, PositionEncoding, Target};
+use clew_core::lsp::folders::{Outside, python_env_stamp};
 use clew_core::lsp::{config, store};
 use tokio::sync::Mutex;
 
@@ -69,7 +70,56 @@ pub struct LspPool {
     /// Every server this pool started, reachable without the slots' locks:
     /// [`LspPool::close`] stops each one even while a query holds its slot —
     /// a first query holds it through the whole start and index wait.
-    started: std::sync::Mutex<Started>,
+    started: Arc<std::sync::Mutex<Started>>,
+}
+
+/// The pools alive in this process, by the project each serves: its
+/// watcher tells their servers of the files that change on disk
+/// ([`files_changed`]). Without it nothing did — a module added since a
+/// server started, or one changed that no query had opened, stayed as the
+/// server first read it.
+static POOLS: std::sync::Mutex<Vec<(PathBuf, std::sync::Weak<std::sync::Mutex<Started>>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The servers of every pool serving `root`, told of `rels`, the files of
+/// it that changed on disk — each in the way it takes
+/// ([`LspClient::disk_changed`]).
+pub(crate) fn files_changed(root: &Path, rels: &[String]) {
+    let clients: Vec<LspClient> = {
+        let mut pools = POOLS.lock().unwrap_or_else(|e| e.into_inner());
+        pools.retain(|(_, started)| started.strong_count() > 0);
+        pools
+            .iter()
+            .filter(|(served, _)| served == root)
+            .filter_map(|(_, started)| started.upgrade())
+            .flat_map(|started| {
+                let started = started.lock().unwrap_or_else(|e| e.into_inner());
+                started.clients.clone()
+            })
+            .filter(LspClient::alive)
+            .collect()
+    };
+    if clients.is_empty() {
+        return;
+    }
+    // The servers were started on the root as the kernel names it
+    // ([`LspPool::canon`]), and know their files by it.
+    let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let changes: Vec<(PathBuf, FileChange)> = rels
+        .iter()
+        .filter(|rel| !clew_core::git::is_repo_state(Path::new(rel)))
+        .map(|rel| {
+            let abs = rel
+                .split('/')
+                .filter(|part| !part.is_empty())
+                .fold(canon.clone(), |path, part| path.join(part));
+            let change = clew_core::lsp::watching::change_on_disk(&abs);
+            (abs, change)
+        })
+        .collect();
+    for client in clients {
+        client.disk_changed(&changes);
+    }
 }
 
 /// The servers a pool has started, and whether it has been closed.
@@ -109,6 +159,16 @@ struct Entry {
     /// an overlay left behind by an earlier query would otherwise stay
     /// pre-edit forever and silently answer later queries about other files.
     docs: OpenDocs,
+    /// The folders the server reads outside the project's watch — an
+    /// environment's packages — looked at with every query.
+    outside: Outside,
+    /// When the environments the project keeps for Python were made, as
+    /// this server started: one made or removed since, it was not started
+    /// on. `None` for another language's.
+    env: Option<clew_core::lsp::folders::EnvStamp>,
+    /// What it reads only as it starts has changed (a `.pth` file): the
+    /// next query starts it again.
+    start_again: bool,
 }
 
 /// What the pool told one server about one open document.
@@ -314,12 +374,18 @@ pub struct SemanticResult {
 impl LspPool {
     pub fn new(root: PathBuf, approvals: crate::SharedApprovals) -> Self {
         LspPool {
-            root,
             canon: std::sync::OnceLock::new(),
             approvals,
             choices: Default::default(),
             slots: Mutex::new(HashMap::new()),
-            started: std::sync::Mutex::default(),
+            started: {
+                let started = Arc::new(std::sync::Mutex::default());
+                let mut pools = POOLS.lock().unwrap_or_else(|e| e.into_inner());
+                pools.retain(|(_, held)| held.strong_count() > 0);
+                pools.push((root.clone(), Arc::downgrade(&started)));
+                started
+            },
+            root,
         }
     }
 
@@ -527,9 +593,22 @@ impl LspPool {
         if matches!(&*state, LangState::Ready(e) if !e.client.alive()) {
             *state = LangState::Unstarted;
         }
+        // One started on an environment that has since been made, made
+        // again or removed, or on an import path that has since changed:
+        // both are read at start, so it is started again.
+        if let LangState::Ready(entry) = &*state
+            && (entry.start_again
+                || entry
+                    .env
+                    .as_ref()
+                    .is_some_and(|at_start| *at_start != python_env_stamp(self.canon())))
+        {
+            entry.client.stop();
+            *state = LangState::Unstarted;
+        }
         if matches!(*state, LangState::Unstarted) {
             match start(self.canon(), language, &self.approvals, &self.choices).await {
-                Ok(client) => {
+                Ok((client, outside)) => {
                     // Closed while this one was starting: it must not
                     // outlive the pool's other servers.
                     if !self.register(&client) {
@@ -540,6 +619,9 @@ impl LspPool {
                         client,
                         started: Instant::now(),
                         docs: OpenDocs::default(),
+                        outside,
+                        env: (language == "python").then(|| python_env_stamp(self.canon())),
+                        start_again: false,
                     });
                 }
                 Err(error) => {
@@ -566,6 +648,10 @@ impl LspPool {
         // answer can never come out of a pre-edit overlay of some sibling
         // file that only happens to self-heal when it is next queried.
         entry.docs.resync_others(abs, read_open_doc, &mut sink);
+        // What was installed or removed where the server reads its
+        // packages, since the last query: it watches nothing itself.
+        let changed = entry.outside.look(&entry.client);
+        entry.start_again = language == "python" && Outside::read_at_start(&changed);
         Ok((entry.client.clone(), entry.started))
     }
 
@@ -713,7 +799,7 @@ async fn start(
     language: &str,
     approvals: &crate::SharedApprovals,
     choices: &clew_protocol::LanguageChoices,
-) -> Result<LspClient, String> {
+) -> Result<(LspClient, Outside), String> {
     // A broken config is an error, not "use defaults" — the default could
     // resolve a different server than the project configured.
     let config = config::ProjectLspConfig::load(root)?;
@@ -758,7 +844,17 @@ async fn start(
     let (init_options, _withheld) = crate::approved_init_options(approvals, root, &server);
     let init_options =
         clew_core::lsp::langenv::merge(language, &server, &exe, root, init_options, choices)?;
-    let client = LspClient::start(&exe, &server.args, root, init_options).await?;
+    let outside = Outside::of(init_options.as_ref());
+    // Offered to be told of the files it reads as they change on disk: the
+    // project's watcher tells it ([`files_changed`]).
+    let client = LspClient::start_offering(
+        &exe,
+        &server.args,
+        root,
+        init_options,
+        Offers::telling(language),
+    )
+    .await?;
     // Progress can lag the handshake; give it a moment to appear, then wait
     // (bounded) for the initial index so first queries aren't false negatives.
     tokio::time::sleep(INDEX_GRACE).await;
@@ -766,7 +862,7 @@ async fn start(
     while client.busy() && started.elapsed() < INDEX_WAIT {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    Ok(client)
+    Ok((client, outside))
 }
 
 /// The LSP `character` of byte column `byte_col` of `line`, counted in the
@@ -971,16 +1067,28 @@ mod tests {
             tokio::io::DuplexStream,
         ),
     ) {
+        connected_on(Path::new("/proj"), Offers::default()).await
+    }
+
+    /// [`connected_client`], on `root` and offered `offers`.
+    async fn connected_on(
+        root: &Path,
+        offers: Offers,
+    ) -> (
+        LspClient,
+        (
+            tokio::io::BufReader<tokio::io::DuplexStream>,
+            tokio::io::DuplexStream,
+        ),
+    ) {
         use clew_core::framing::{read_message, write_frame};
         let (client_stdin, peer_rx) = tokio::io::duplex(1 << 16);
         let (mut peer_tx, client_stdout) = tokio::io::duplex(1 << 16);
         let mut peer_rx = tokio::io::BufReader::new(peer_rx);
-        let connecting = tokio::spawn(LspClient::connect(
-            client_stdin,
-            client_stdout,
-            Path::new("/proj"),
-            None,
-        ));
+        let root = root.to_path_buf();
+        let connecting = tokio::spawn(async move {
+            LspClient::connect_offering(client_stdin, client_stdout, &root, None, offers).await
+        });
         let init = read_message(&mut peer_rx).await.unwrap().unwrap();
         let answer = serde_json::json!({
             "jsonrpc": "2.0", "id": init["id"], "result": {"capabilities": {}}
@@ -1014,6 +1122,9 @@ mod tests {
                 client: client.clone(),
                 started: Instant::now(),
                 docs: OpenDocs::default(),
+                outside: Outside::default(),
+                env: None,
+                start_again: false,
             })),
         });
         pool.slots.lock().await.insert("rust".into(), slot.clone());
@@ -1036,6 +1147,64 @@ mod tests {
         // And a server that finished starting after the close is refused.
         let (late, _late_peer) = connected_client().await;
         assert!(!turn.register(&late));
+    }
+
+    /// The project's watcher tells the pool's servers of the files that
+    /// changed on disk, each in the way it takes — nothing did, and a module
+    /// added since a server started stayed unknown to it. A pool of another
+    /// project is told nothing of this one's.
+    #[tokio::test]
+    async fn the_watcher_tells_the_pools_servers_what_changed() {
+        use clew_core::framing::read_message;
+        let dir = scratch("told");
+        let root = dir.canonicalize().unwrap();
+        let elsewhere = scratch("told-elsewhere");
+        let elsewhere = elsewhere.canonicalize().unwrap();
+        let (client, mut peer) = connected_on(&root, Offers::telling("python")).await;
+        let (other, mut other_peer) = connected_on(&elsewhere, Offers::telling("python")).await;
+        let pool = LspPool::new(root.clone(), Default::default());
+        let other_pool = LspPool::new(elsewhere.clone(), Default::default());
+        assert!(pool.register(&client));
+        assert!(other_pool.register(&other));
+        for peer in [&mut peer, &mut other_peer] {
+            let initialized = read_message(&mut peer.0).await.unwrap().unwrap();
+            assert_eq!(initialized["method"], "initialized");
+        }
+        std::fs::write(root.join("helper.py"), "x = 1\n").unwrap();
+        files_changed(
+            &root,
+            &[
+                "helper.py".into(),
+                "gone.py".into(),
+                "notes.txt".into(),
+                ".git/HEAD".into(),
+            ],
+        );
+        let told = read_message(&mut peer.0).await.unwrap().unwrap();
+        assert_eq!(told["method"], "workspace/didChangeWatchedFiles");
+        assert_eq!(
+            told["params"]["changes"],
+            serde_json::json!([
+                {"uri": clew_core::lsp::client::path_to_uri(&root.join("helper.py")), "type": 1},
+                {"uri": clew_core::lsp::client::path_to_uri(&root.join("gone.py")), "type": 3},
+            ])
+        );
+        // The other project's server heard none of it: the next thing it
+        // is sent is its own.
+        std::fs::write(elsewhere.join("own.py"), "y = 2\n").unwrap();
+        files_changed(&elsewhere, &["own.py".into()]);
+        let told = read_message(&mut other_peer.0).await.unwrap().unwrap();
+        assert_eq!(
+            told["params"]["changes"],
+            serde_json::json!([
+                {"uri": clew_core::lsp::client::path_to_uri(&elsewhere.join("own.py")), "type": 1},
+            ])
+        );
+        // A pool that is gone is told nothing, and held no longer.
+        drop(pool);
+        files_changed(&root, &["helper.py".into()]);
+        let held = POOLS.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!held.iter().any(|(served, _)| *served == root));
     }
 
     /// Dropping the pool stops its servers too.
