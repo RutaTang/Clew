@@ -493,20 +493,9 @@ pub(crate) fn switch<'a>(on: bool, msg: Message) -> Press<'a> {
     .on_press(msg)
 }
 
-/// A row that turns something on or off: `name`, `about`, and a switch.
-pub(crate) fn toggle<'a>(
-    name: impl Into<String>,
-    about: Option<String>,
-    on: bool,
-    msg: fn(bool) -> Message,
-) -> Element<'a, Message> {
-    let name = name.into();
-    super::heard::switch(&name, on, msg);
-    item(name, about, switch(on, msg(!on)))
-}
-
-/// [`toggle`], what it does behind an ⓘ beside its name: a line under
-/// every switch was read once and then stood in the way.
+/// A row that turns something on or off: `name` and a switch, what it
+/// does behind an ⓘ beside its name — a line under every switch was read
+/// once and then stood in the way.
 pub(crate) fn toggle_info<'a>(
     name: impl Into<String>,
     info: impl Into<String>,

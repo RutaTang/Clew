@@ -2393,6 +2393,7 @@ exit 3
         );
         let (program, args) = fake(ssh).terminal(&folder.to_string_lossy());
         assert_eq!(args.first().map(String::as_str), Some("-t"));
+        crate::backend::terminal::hear_the_emulator();
         let (session, _told) = Session::start(
             Start {
                 program: Some((program, args)),
@@ -2410,7 +2411,8 @@ exit 3
                 }
                 assert!(
                     std::time::Instant::now() < until,
-                    "waited ten seconds for {what}: {text}"
+                    "waited ten seconds for {what}: {}",
+                    session.state()
                 );
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -2421,7 +2423,11 @@ exit 3
         wait_for("what was typed, read", &|text| text.contains("got:hello"));
         let until = std::time::Instant::now() + Duration::from_secs(10);
         while !session.ended() {
-            assert!(std::time::Instant::now() < until, "its end");
+            assert!(
+                std::time::Instant::now() < until,
+                "its end: {}",
+                session.state()
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
         let _ = std::fs::remove_dir_all(&base);

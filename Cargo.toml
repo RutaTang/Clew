@@ -129,6 +129,10 @@ objc2-foundation = { version = "0.3", features = [
 [dev-dependencies]
 iced_test = "0.14"
 socket2 = "0.6"
+# The terminal emulator's error lines, printed under a test
+# (`backend::terminal::hear_the_emulator`): the version the build already
+# carries.
+log = "0.4"
 # The vendored windowing: the text a key press types (`shell`'s tests), and
 # on Windows the window `app::corners` makes as iced makes Clew's. The
 # version the build already carries.

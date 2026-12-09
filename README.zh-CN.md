@@ -99,7 +99,7 @@ Clew 的界面有 English、简体中文、Français、한국어 和 日本語�
 
 ## 文档
 
-- [键盘操作](docs/keyboard.zh-CN.md)：命令面板、快捷键和跳转模式。
+- [键盘操作](docs/keyboard.zh-CN.md)：命令面板、快捷键、跳转模式和阅读按键。
 - [语音](docs/voice.zh-CN.md)：可以说什么，以及负责听和说的模型。
 - [MCP 与 ACP](docs/mcp-acp.zh-CN.md)：提问里的 MCP 服务器、ACP 智能体，以及把 Clew 用作 MCP 服务器。
 - [语言支持](docs/languages.zh-CN.md)：每种语言支持什么，以及如何设置。

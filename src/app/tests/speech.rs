@@ -600,59 +600,6 @@ fn speech_stops_when_the_reader_asks() {
     assert!(!app.voice.speech.is_speaking(), "nothing played");
 }
 
-/// Not to be talked over, the microphone, on, opens once Clew has said
-/// all of the answer — not while it speaks, which it would hear; the
-/// reader stopping Clew opens it at once, as does an answer with nothing to
-/// say.
-#[test]
-fn the_microphone_waits_for_clew_to_finish() {
-    let (mut app, _voice, output) = speech_app("speech-mic-waits");
-    // Not talked over: talked over, it listens through (below).
-    app.voice.prefs.talk_over = false;
-    let model = app.voice.prefs.model();
-    let store = app.voice.store.clone().unwrap();
-    std::fs::create_dir_all(store.dir()).unwrap();
-    std::fs::write(store.path(model), b"a model").unwrap();
-    app.voice.open_mic = |_, _| Ok(Box::new(Quiet) as Box<dyn crate::app::voice::Listening>);
-    app.ask_view = AskView::Compact;
-    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    assert!(app.voice.is_listening(), "{}", app.status);
-    asked(&mut app, 1, true);
-    delta(&mut app, 1, "The total adds every price.");
-    assert_eq!(app.voice.phase, VoicePhase::Idle, "not while Clew speaks");
-    ended(&mut app, 1, StreamOutcome::Done);
-    assert!(app.voice.speech.is_speaking());
-    assert_eq!(app.voice.phase, VoicePhase::Idle, "not while Clew speaks");
-    all_played(&mut app, &output);
-    assert!(!app.voice.speech.is_speaking());
-    assert!(
-        matches!(app.voice.phase, VoicePhase::Listening { .. }),
-        "{:?}",
-        app.voice.phase
-    );
-    // Stopped by the reader: it listens at once.
-    asked(&mut app, 2, true);
-    delta(&mut app, 2, "The total adds every price. Then");
-    assert_eq!(app.voice.phase, VoicePhase::Idle);
-    let _ = app.update(Message::Voice(VoiceMsg::StopSpeaking));
-    assert!(app.voice.is_listening(), "{:?}", app.voice.phase);
-    ended(&mut app, 2, StreamOutcome::Done);
-    assert!(app.voice.is_listening());
-    // Nothing to say (all code): it listens at once.
-    asked(&mut app, 3, true);
-    delta(&mut app, 3, "```\nx = 1\n```");
-    ended(&mut app, 3, StreamOutcome::Done);
-    assert!(matches!(app.voice.phase, VoicePhase::Listening { .. }));
-    // Off, it stays off.
-    app.voice.forget_last_press();
-    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    asked(&mut app, 4, true);
-    delta(&mut app, 4, "The total adds every price.");
-    ended(&mut app, 4, StreamOutcome::Done);
-    all_played(&mut app, &output);
-    assert_eq!(app.voice.phase, VoicePhase::Idle);
-}
-
 /// A microphone that hears nothing.
 struct Quiet;
 
@@ -2248,12 +2195,12 @@ fn windows_keep_each_others_voice_settings() {
     settle(&mut first, task);
     // The second window still reads 1× and the default voice.
     let _ = second.update(Message::Voice(VoiceMsg::SetSpeak(ReadAloud::Always)));
-    let _ = second.update(Message::Voice(VoiceMsg::SetRunCommands(false)));
+    let _ = second.update(Message::Voice(VoiceMsg::SetLanguage(Some("de"))));
     let read = VoicePrefs::load();
     assert_eq!(read.speed, 1.25);
     assert_eq!(read.voice_for(speech::find("supertonic-3").unwrap()), 6);
     assert_eq!(read.read_aloud, ReadAloud::Always);
-    assert!(!read.run_commands);
+    assert_eq!(read.language.as_deref(), Some("de"));
 }
 
 thread_local! {
@@ -2829,58 +2776,6 @@ fn a_hold_never_answered_lets_clew_go_on() {
     settle(&mut app, task);
     assert!(!app.voice.speech.held());
     assert!(!output.lock().unwrap().paused);
-}
-
-/// Talking over Clew turned off: the microphone is opened as it was, with
-/// nothing taken out, and waits while Clew speaks.
-#[test]
-fn not_to_be_talked_over_the_microphone_waits() {
-    let (mut app, _voice, _output) = speech_app("speech-talk-off");
-    let model = app.voice.prefs.model();
-    let store = app.voice.store.clone().unwrap();
-    std::fs::create_dir_all(store.dir()).unwrap();
-    std::fs::write(store.path(model), b"a model").unwrap();
-    app.voice.open_mic = talking_mic;
-    app.ask_view = AskView::Compact;
-    let _ = app.update(Message::Voice(VoiceMsg::SetTalkOver(false)));
-    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    assert!(!CANCELLED.with(|c| c.get()));
-    asked(&mut app, 1, true);
-    delta(&mut app, 1, "The total adds every price.");
-    assert_eq!(app.voice.phase, VoicePhase::Idle, "waits for Clew");
-}
-
-/// Not to be talked over, Clew waits for what the reader was saying as it
-/// began; once it is said, the microphone waits for Clew — closed, Clew
-/// heard through it as it is, with nothing taken out.
-#[test]
-fn not_to_be_talked_over_the_microphone_waits_once_the_reader_has_said_it() {
-    let (mut app, _voice, _output) = speech_app("speech-talk-off-said");
-    let model = app.voice.prefs.model();
-    let store = app.voice.store.clone().unwrap();
-    std::fs::create_dir_all(store.dir()).unwrap();
-    std::fs::write(store.path(model), b"a model").unwrap();
-    app.voice.open_mic = talking_mic;
-    app.voice.transcriber = Arc::new(Hears("the total adds every price".into()));
-    app.ask_view = AskView::Compact;
-    let _ = app.update(Message::Voice(VoiceMsg::SetTalkOver(false)));
-    TALK.with(|t| t.set(None));
-    OVER.with(|o| o.set(None));
-    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    // The reader is talking as Clew begins: it is held for them.
-    talk(Some(0.1));
-    asked(&mut app, 1, true);
-    delta(
-        &mut app,
-        1,
-        "The total adds every price. Then the discount is taken off.",
-    );
-    voice_tick(&mut app);
-    assert!(app.voice.speech.held(), "{:?}", app.voice.phase);
-    talk(Some(crate::app::voice::END_SILENCE + 0.1));
-    voice_tick(&mut app);
-    assert!(app.voice.speech.is_speaking(), "it goes on");
-    assert_eq!(app.voice.phase, VoicePhase::Idle, "the microphone waits");
 }
 
 /// Words said over Clew are the reader's but for a few nearly all Clew's

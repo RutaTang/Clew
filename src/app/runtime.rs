@@ -210,6 +210,9 @@ impl App {
             region: crate::app::keys::Region::Code,
             pending_g: false,
             pending_z: false,
+            pending_y: false,
+            pending_count: None,
+            code_jump: None,
             modifiers: keyboard::Modifiers::default(),
             // Nothing said until there is something to say: with no folder
             // open, the welcome page offers one, and the Files view says

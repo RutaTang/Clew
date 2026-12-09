@@ -926,6 +926,7 @@ dependencies = [
  "image",
  "imagesize",
  "libc",
+ "log",
  "mermaid-rs-renderer",
  "nucleo-matcher",
  "objc2 0.6.5",

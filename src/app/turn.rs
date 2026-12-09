@@ -20,7 +20,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use clew_voice::turn::{self as smart, Judges, MODEL};
 use iced::Task;
@@ -73,8 +73,6 @@ pub(crate) trait Judging: Send + Sync {
     /// How likely it is, 0 to 1, that the speaker of `samples` (16 kHz)
     /// has finished.
     fn judge(&self, file: &Path, samples: &[f32]) -> Result<f32, String>;
-    /// Let the model go.
-    fn stop(&self);
 }
 
 impl Judging for Judges {
@@ -83,9 +81,6 @@ impl Judging for Judges {
     }
     fn judge(&self, file: &Path, samples: &[f32]) -> Result<f32, String> {
         Judges::judge(self, file, samples)
-    }
-    fn stop(&self) {
-        Judges::stop(self);
     }
 }
 
@@ -111,7 +106,8 @@ pub(crate) struct TurnState {
     /// What judges a pause; `None` when `clew-speak` is not beside Clew.
     pub(crate) judges: Option<Arc<dyn Judging>>,
     pub(crate) download: Option<ModelDownload>,
-    /// The last download's or removal's failure.
+    /// Why the model could not be fetched ([`App::fetch_turn_model`]): it
+    /// is not fetched again until Clew is opened again.
     pub(crate) error: Option<String>,
     /// While listening: the pause being judged.
     pub(crate) pause: Pause,
@@ -246,22 +242,10 @@ impl App {
         number: u64,
         result: Result<f32, String>,
     ) -> Task<Message> {
-        // What went wrong in this listening is shown under the model in
-        // Settings — until it next answers — and the pause is waited out as
-        // without it. An earlier listening's is over and done with.
+        // A pause it could not judge is waited out as without it. An
+        // earlier listening's is over and done with.
         let this_listening = self.voice.turn.pause.listen == listen;
-        let p = match result {
-            Ok(p) => {
-                self.voice.turn.error = None;
-                Some(p)
-            }
-            Err(e) => {
-                if this_listening {
-                    self.voice.turn.error = Some(e);
-                }
-                None
-            }
-        };
+        let p = result.ok();
         // Spoken again since the last tick: the pause judged is over, though
         // no tick has said so yet.
         let quiet_now = self
@@ -289,84 +273,37 @@ impl App {
         Task::none()
     }
 
-    /// What Smart Turn's settings messages do.
-    pub(crate) fn on_turn_settings(&mut self, msg: VoiceMsg) -> Task<Message> {
-        match msg {
-            VoiceMsg::DownloadTurn => self.start_turn_download(),
-            VoiceMsg::CancelTurnDownload => {
-                if let Some(d) = self.voice.turn.download.take() {
-                    d.cancel.store(true, Ordering::Relaxed);
-                }
-                Task::none()
-            }
-            VoiceMsg::TurnDownloadProgress { done, total } => {
-                if let Some(d) = self.voice.turn.download.as_mut() {
-                    d.done = done;
-                    d.total = total;
-                }
-                Task::none()
-            }
-            VoiceMsg::TurnDownloaded(result) => {
-                if self.voice.turn.download.take().is_none() {
-                    return Task::none();
-                }
-                match result {
-                    Ok(()) => {
-                        self.voice.turn.error = None;
-                        self.status = tr!(
-                            "{model} is ready. Clew can now tell when you have finished speaking.",
-                            model = MODEL.name
-                        );
-                    }
-                    Err(e) => {
-                        self.status = tr!(
-                            "Could not download {model}: {error}",
-                            model = MODEL.name,
-                            error = e
-                        );
-                        self.voice.turn.error = Some(e);
-                    }
-                }
-                Task::none()
-            }
-            VoiceMsg::RemoveTurn => self.remove_turn_model(),
-            VoiceMsg::TurnRemoved(result) => {
-                match result {
-                    Ok(()) => {
-                        self.voice.turn.error = None;
-                        self.status = tr!("Removed {model}", model = MODEL.name);
-                    }
-                    Err(e) => {
-                        self.status = tr!(
-                            "Could not remove {model}: {error}",
-                            model = MODEL.name,
-                            error = e
-                        );
-                        self.voice.turn.error = Some(e);
-                    }
-                }
-                Task::none()
-            }
-            _ => Task::none(),
+    /// Smart Turn's download ended. Here, pauses are judged with it;
+    /// failed, they end what is said as they did without it, and it is
+    /// fetched again the next time Clew is opened. Neither is the reader's
+    /// to act on: nothing is said of it.
+    pub(crate) fn on_turn_fetched(&mut self, result: Result<(), String>) {
+        if self.voice.turn.download.take().is_some() {
+            self.voice.turn.error = result.err();
         }
     }
 
-    /// Download the model (the user's go-ahead: the button that says its
-    /// size), checked against its size and checksum as it lands.
-    fn start_turn_download(&mut self) -> Task<Message> {
-        if self.voice.turn.download.is_some() {
+    /// Fetch the model, unasked, where it is missing and could be used:
+    /// as the microphone is turned on, and with the model it listens with.
+    /// Small ([`MODEL`]'s size), from where that one comes, and checked
+    /// against its size and checksum as it lands. One that failed is not
+    /// fetched again until Clew is opened again.
+    pub(crate) fn fetch_turn_model(&mut self) -> Task<Message> {
+        if self.voice.turn.judges.is_none()
+            || self.voice.turn.download.is_some()
+            || self.voice.turn.error.is_some()
+        {
             return Task::none();
         }
         let Some(store) = self.voice.store.clone() else {
-            self.status = tr!("There's no data directory to store the model in").into();
             return Task::none();
         };
-        let claim = match Claim::take(smart::path(&store), ClaimedFor::Download) {
-            Ok(claim) => claim,
-            Err(held) => {
-                self.status = held.busy(MODEL.name);
-                return Task::none();
-            }
+        if smart::installed(&store) {
+            return Task::none();
+        }
+        // Another window fetching it: it is on its way.
+        let Ok(claim) = Claim::take(smart::path(&store), ClaimedFor::Download) else {
+            return Task::none();
         };
         self.voice.turn.error = None;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -383,16 +320,8 @@ impl App {
                         let mut install = smart::begin(&store).map_err(|e| {
                             tr!("could not save the model: {error}", error = e).to_string()
                         })?;
-                        let mut last = Instant::now();
-                        let mut progress = |done: u64, total: Option<u64>| {
-                            if last.elapsed() >= Duration::from_millis(150) {
-                                last = Instant::now();
-                                let _ = tx.send(Message::Voice(VoiceMsg::TurnDownloadProgress {
-                                    done,
-                                    total,
-                                }));
-                            }
-                        };
+                        // How far it is is shown nowhere.
+                        let mut progress = |_done: u64, _total: Option<u64>| {};
                         match fetch(
                             &MODEL.url(),
                             MODEL.bytes,
@@ -431,41 +360,6 @@ impl App {
             _claim: claim,
             _task: handle.abort_on_drop(),
         });
-        self.status = tr!(
-            "Downloading {model} ({size} MB)…",
-            model = MODEL.name,
-            size = MODEL.size_mb()
-        );
         task
-    }
-
-    /// Remove the model: what runs it lets go first — Windows will not
-    /// delete a file in use — and nothing downloads it meanwhile.
-    fn remove_turn_model(&mut self) -> Task<Message> {
-        let Some(store) = self.voice.store.clone() else {
-            return Task::none();
-        };
-        let claim = match Claim::take(smart::path(&store), ClaimedFor::Removal) {
-            Ok(claim) => claim,
-            Err(held) => {
-                self.status = held.busy(MODEL.name);
-                return Task::none();
-            }
-        };
-        let judges = self.voice.turn.judges.clone();
-        Task::perform(
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    let _claim = claim;
-                    if let Some(judges) = judges {
-                        judges.stop();
-                    }
-                    smart::remove(&store).map_err(|e| e.to_string())
-                })
-                .await
-                .unwrap_or_else(|_| Err(tr!("the removal failed unexpectedly").into()))
-            },
-            |result| Message::Voice(VoiceMsg::TurnRemoved(result)),
-        )
     }
 }

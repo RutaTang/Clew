@@ -778,6 +778,7 @@ impl App {
             });
             if !inside {
                 v.selection = Some((at, at));
+                v.visual = None;
             }
             v.caret = Some(at);
             self.reader_moved_caret(pane);

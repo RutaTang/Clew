@@ -3007,12 +3007,38 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
     } else {
         "Enter   Space"
     };
-    let motions: [(&str, &str); 25] = [
+    // Ctrl with a letter is the code's only where Ctrl is not the command
+    // key — a Mac's keyboard (`App::reading_key`): elsewhere those chords
+    // are commands', and the rows are not shown.
+    let mac = crate::keymap::MAC_KEYS;
+    let mut motions: Vec<(&str, &str)> = vec![
         (tr!("Move Left / Down / Up / Right"), "h j k l   ← ↓ ↑ →"),
-        (tr!("Word Forward / Back"), "w   b"),
-        (tr!("Line Start / End"), "0   $   Home   End"),
+        (tr!("Word Forward / Back / End"), "w   b   e"),
+        (tr!("Line Start / End"), "0   ^   $   Home   End"),
         (tr!("File Start / End"), "gg   G   ⌘Home   ⌘End"),
-        (tr!("Page Up / Down"), "PgUp   PgDn"),
+        (tr!("Paragraph Back / Forward"), "{   }"),
+        (tr!("Matching Bracket"), "%"),
+        (tr!("Five Lines Down / Line 30"), "5j   30G"),
+        (
+            tr!("Page Up / Down"),
+            if mac {
+                "PgUp   PgDn   ⌃b   ⌃f"
+            } else {
+                "PgUp   PgDn"
+            },
+        ),
+    ];
+    if mac {
+        motions.push((tr!("Half a Page Up / Down"), "⌃u   ⌃d"));
+        motions.push((tr!("Back / Forward"), "⌃o   ⌃i"));
+    }
+    motions.extend([
+        (tr!("Line to Top / Middle / Bottom"), "zt   zz   zb"),
+        (tr!("Jump to a Word"), "s"),
+        (tr!("Find in File / Next / Previous"), "/   n   N"),
+        (tr!("Find the Word at the Cursor"), "*   #"),
+        (tr!("Select / Select Lines / Copy"), "v   V   y"),
+        (tr!("Copy the Line"), "yy"),
         (tr!("Go to Definition"), "gd   F12"),
         (tr!("Find References"), "gr   ⇧F12"),
         (tr!("Go to Implementation"), "gi"),
@@ -3036,7 +3062,7 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
         (tr!("Start or Continue Debugging / Stop"), "F5   ⇧F5"),
         (tr!("Step Over the Current Line"), "F10"),
         (tr!("Step Into a Call / Out of the Function"), "F11   ⇧F11"),
-    ];
+    ]);
     let vim: Vec<_> = motions
         .into_iter()
         .filter(|(label, keys)| wanted(label, &crate::keymap::local_keys(keys)))

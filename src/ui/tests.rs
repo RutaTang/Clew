@@ -3173,7 +3173,8 @@ fn the_ring_says_each_controls_own_name() {
         "a switch said as one of its states: {said:#?}"
     );
     assert!(
-        said.iter().any(|s| s == "Run Spoken Commands"),
+        said.iter()
+            .any(|s| s == "Start Listening When You Say “Hey, Clew”"),
         "a switch, by its name: {said:#?}"
     );
 }
@@ -17929,93 +17930,99 @@ fn the_unexplained_note_follows_a_language_switch() {
     assert!(said(&app).contains("Non expliqué"), "{}", said(&app));
 }
 
-/// Smart Turn in Voice settings: its download says its size; once it is
-/// here, Remove; what went wrong with it is said under it — and that it
-/// cannot run without `clew-speak` beside Clew.
+/// What listening does by itself has no switch, and the two models it
+/// leans on no row: a command said is run, a question said is asked, Clew
+/// is talked over, and Smart Turn and what hears "Hey, Clew" come unasked.
+/// Voice settings hold what is the reader's to choose.
 #[test]
-fn smart_turn_is_offered_in_voice_settings() {
-    use crate::VoiceMsg;
+fn what_listening_does_by_itself_is_not_in_voice_settings() {
     let mut app = reader_app();
-    let dir = crate::app::tests::test_dir("ui-smart-turn");
+    let dir = crate::app::tests::test_dir("ui-voice-by-itself");
     let _ = std::fs::remove_dir_all(&dir);
-    let store = clew_voice::models::Store::new(dir);
-    app.voice.store = Some(store.clone());
-    let mut sim = sim_elem(super::voice_section(&app));
-    assert!(shows(&mut sim, "Smart Turn"));
-    assert!(
-        !shows(&mut sim, "waits through a pause to think"),
-        "what it is for, behind its ⓘ"
-    );
-    assert!(matches!(
-        click(sim, "Download (9 MB)").as_slice(),
-        [Message::Voice(VoiceMsg::DownloadTurn)]
-    ));
-    std::fs::create_dir_all(clew_voice::turn::dir(&store)).unwrap();
-    std::fs::File::create(clew_voice::turn::path(&store))
-        .unwrap()
-        .set_len(clew_voice::turn::MODEL.bytes)
-        .unwrap();
+    app.voice.store = Some(clew_voice::models::Store::new(dir));
+    // A model that hears every language: one that hears only English has
+    // no language to pick.
+    app.voice.prefs = crate::app::voice::VoicePrefs::default();
+    // Whatever went wrong with Smart Turn is not the reader's to act on.
     app.voice.turn.error = Some("the model failed: it broke".into());
     let mut sim = sim_elem(super::voice_section(&app));
-    assert!(shows(&mut sim, "the model failed: it broke"));
-    assert!(!shows(&mut sim, "Download (9 MB)"));
-    assert!(matches!(
-        click(sim, "Remove").as_slice(),
-        [Message::Voice(VoiceMsg::RemoveTurn)]
-    ));
-    app.voice.turn.judges = None;
-    let mut sim = sim_elem(super::voice_section(&app));
-    assert!(shows(
-        &mut sim,
-        "This model needs clew-speak, which isn't installed alongside Clew"
-    ));
-    let _ = std::fs::remove_dir_all(store.dir());
+    for gone in [
+        "Run Spoken Commands",
+        "Send Spoken Questions to Ask Right Away",
+        "Talk Over Clew While It Speaks",
+        "Smart Turn",
+        "Keyword Spotter",
+        "the model failed: it broke",
+    ] {
+        assert!(!shows(&mut sim, gone), "{gone}");
+    }
+    for kept in [
+        "Language",
+        "Start Listening When You Say “Hey, Clew”",
+        "Read Answers Aloud",
+        "Speed",
+    ] {
+        assert!(shows(&mut sim, kept), "{kept}");
+    }
 }
 
-/// Waiting for "Hey, Clew" in Voice settings: its switch, and the keyword
-/// spotter it needs — its download saying its size, once here Remove, what
-/// went wrong under it, and that it cannot run without `clew-speak`. The
-/// microphone, while it waits, is drawn in the accent, and says the phrase
-/// starts it too.
+/// Waiting for "Hey, Clew" in Voice settings: its switch, which fetches
+/// what hears the call. Under it, and only while it is on: how far that is
+/// on its way — with no Cancel, the switch stops it — why it did not come
+/// or why waiting stopped, each with Try Again, and that it cannot run
+/// without `clew-speak`. The microphone, while it waits, is drawn in the
+/// accent, and says the phrase starts it too.
 #[test]
 fn the_wake_phrase_is_offered_in_voice_settings() {
     use crate::VoiceMsg;
     let _turn = crate::app::wake::TEST_TURN
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    // The switch is kept in config.toml: a directory of its own.
+    let data = crate::app::tests::test_dir("ui-wake-phrase-data");
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    let _env = crate::app::tests::data_dir_override(&data);
     let mut app = reader_app();
     let dir = crate::app::tests::test_dir("ui-wake-phrase");
     let _ = std::fs::remove_dir_all(&dir);
     let store = clew_voice::models::Store::new(dir);
     app.voice.store = Some(store.clone());
+    app.voice.prefs.wake = false;
+    app.voice.wake.spotters = Some(std::sync::Arc::new(crate::app::wake::testing::NeverCalled));
     let mut sim = sim_elem(super::voice_section(&app));
     assert!(shows(&mut sim, "Start Listening When You Say “Hey, Clew”"));
     // What it hears and where that goes is behind the switch's ⓘ, not a
     // grey line under its name.
     assert!(!shows(&mut sim, "on this computer"));
-    assert!(shows(&mut sim, "Keyword Spotter"));
-    assert!(matches!(
-        click(sim, "Download (33 MB)").as_slice(),
-        [Message::Voice(VoiceMsg::DownloadWake)]
-    ));
-    let wake = clew_voice::wake::dir(&store);
-    std::fs::create_dir_all(&wake).unwrap();
-    for file in clew_voice::wake::MODEL.files {
-        std::fs::File::create(wake.join(file.name))
-            .unwrap()
-            .set_len(file.bytes)
-            .unwrap();
-    }
-    app.voice.wake.error = Some("the folder could not be removed".into());
-    let mut sim = sim_elem(super::voice_section(&app));
-    assert!(shows(&mut sim, "the folder could not be removed"));
-    assert!(!shows(&mut sim, "Download (33 MB)"));
-    assert!(!shows(&mut sim, "Try Again"), "tried again by itself");
     drop(sim);
+    // Off, nothing stands under it — whatever went wrong before.
+    app.voice.wake.error = Some("the connection was reset".into());
+    let mut sim = sim_elem(super::voice_section(&app));
+    assert!(!shows(&mut sim, "the connection was reset"));
+    assert!(!shows(&mut sim, "Try Again"));
+    drop(sim);
+    // Turned on, what hears the call is on its way: how far, and no more.
+    let _ = app.update(Message::Voice(VoiceMsg::SetWake(true)));
+    assert!(app.voice.wake.download.is_some(), "{}", app.status);
+    let mut sim = sim_elem(super::voice_section(&app));
+    assert!(shows(&mut sim, "0%"));
+    assert!(!shows(&mut sim, "Cancel"), "the switch stops it");
+    assert!(!shows(&mut sim, "Try Again"));
+    drop(sim);
+    // It did not come: why, and Try Again — the switch turned on again.
+    let _ = app.update(Message::Voice(VoiceMsg::WakeDownloaded(Err(
+        "the connection was reset".into(),
+    ))));
+    let mut sim = sim_elem(super::voice_section(&app));
+    assert!(shows(&mut sim, "the connection was reset"));
+    assert!(matches!(
+        click(sim, "Try Again").as_slice(),
+        [Message::Voice(VoiceMsg::SetWake(true))]
+    ));
     // Waiting ended by failing, its switch still on: that it stopped, and
-    // why — and Try again begins it.
+    // why — and Try Again begins it.
     app.voice.wake.error = None;
-    app.voice.prefs.wake = true;
     app.voice.wake.failed = Some("the keyword spotter could not keep up".into());
     let mut sim = sim_elem(super::voice_section(&app));
     assert!(shows(
@@ -18026,30 +18033,16 @@ fn the_wake_phrase_is_offered_in_voice_settings() {
         click(sim, "Try Again").as_slice(),
         [Message::Voice(VoiceMsg::SetWake(true))]
     ));
-    // A download's failure after it is said as such, not with Try again,
-    // which would not try the download.
-    app.voice.wake.error = Some("the connection was reset".into());
-    let mut sim = sim_elem(super::voice_section(&app));
-    assert!(shows(&mut sim, "the connection was reset"));
-    let again = text_at(&mut sim, |t| t == "Try Again", 0).expect("Try Again");
-    let error = text_at(&mut sim, |t| t == "the connection was reset", 0).unwrap();
-    assert!(again.y > error.y, "beside the waiting's failure, under it");
-    drop(sim);
-    app.voice.wake.error = None;
-    app.voice.prefs.wake = false;
     app.voice.wake.failed = None;
-    let sim = sim_elem(super::voice_section(&app));
-    assert!(matches!(
-        click(sim, "Remove").as_slice(),
-        [Message::Voice(VoiceMsg::RemoveWake)]
-    ));
+    // Nothing beside Clew to run it: said under the switch.
     app.voice.wake.spotters = None;
     let mut sim = sim_elem(super::voice_section(&app));
     assert!(shows(
         &mut sim,
-        "This model needs clew-speak, which isn't installed alongside Clew"
+        "“Hey, Clew” needs clew-speak, which is not installed beside Clew"
     ));
     drop(sim);
+    app.voice.prefs.wake = false;
     // Waiting: the microphone at rest says so.
     let rest = crate::theme::fg_muted();
     assert_eq!(super::askfloat::talk_tip(&app), "Talk");

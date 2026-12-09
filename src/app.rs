@@ -97,6 +97,7 @@ pub(crate) mod plugin_host;
 pub(crate) mod plugins;
 mod project;
 mod reading;
+pub(crate) mod readkeys;
 pub(crate) mod recent;
 mod remote_state;
 mod runtime;

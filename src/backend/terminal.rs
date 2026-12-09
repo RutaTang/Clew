@@ -116,6 +116,13 @@ pub struct Listener {
     /// With no shell: what would have been written to one.
     #[cfg(test)]
     written: Arc<Mutex<Vec<u8>>>,
+    /// How the shell ended, in the system's words: its status, or the
+    /// signal it died of, which [`Told::Ended`] does not carry.
+    #[cfg(all(test, unix))]
+    left: Arc<Mutex<Option<String>>>,
+    /// Something was typed after the shell's thread had gone.
+    #[cfg(all(test, unix))]
+    unread: Arc<AtomicBool>,
 }
 
 impl Listener {
@@ -129,7 +136,12 @@ impl Listener {
             .unwrap_or_else(PoisonError::into_inner)
             .extend_from_slice(&bytes);
         if let Some(to_shell) = self.to_shell.get() {
-            let _ = to_shell.send(Msg::Input(bytes));
+            let sent = to_shell.send(Msg::Input(bytes));
+            #[cfg(all(test, unix))]
+            if sent.is_err() {
+                self.unread.store(true, Ordering::SeqCst);
+            }
+            let _ = sent;
         }
     }
 
@@ -160,6 +172,11 @@ impl EventListener for Listener {
             // what it wrote last is on the screen: `Exit` comes after the
             // last of that is read.
             Event::ChildExit(status) => {
+                #[cfg(all(test, unix))]
+                {
+                    *self.left.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some(status.to_string());
+                }
                 *self.code.lock().unwrap_or_else(PoisonError::into_inner) = status.code();
             }
             Event::Exit => {
@@ -247,6 +264,10 @@ impl Session {
             size: Arc::new(Mutex::new(size.window())),
             #[cfg(test)]
             written: Arc::default(),
+            #[cfg(all(test, unix))]
+            left: Arc::default(),
+            #[cfg(all(test, unix))]
+            unread: Arc::default(),
         };
         let config = Config {
             scrolling_history: SCROLLBACK,
@@ -323,6 +344,29 @@ impl Session {
         Session::unstarted(size)
     }
 
+    /// What a session has come to, for a wait that ran out to say: whether
+    /// its shell's end was told and how the shell ended, whether what was
+    /// typed found the shell's thread gone, and its screen. Words typed to
+    /// a shell were twice never read on Linux (0.6.2's checks), with nothing
+    /// to tell a shell that died from a thread that stopped or from words
+    /// lost on the way: this tells them apart.
+    #[cfg(unix)]
+    pub fn state(&self) -> String {
+        let left = self
+            .listener
+            .left
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        format!(
+            "end told: {}, shell ended on: {}, typed with no thread to read it: {}, screen: {:?}",
+            self.ended(),
+            left.as_deref().unwrap_or("nothing"),
+            self.listener.unread.load(Ordering::SeqCst),
+            self.text(),
+        )
+    }
+
     /// Write `bytes` on the screen, as a shell's output.
     pub fn feed(&self, bytes: &[u8]) {
         let mut parser: alacritty_terminal::vte::ansi::Processor =
@@ -355,6 +399,33 @@ impl Session {
     }
 }
 
+/// The emulator's errors, printed: its thread ends on one (a read, a write
+/// or a poll that failed) with a line to the log and nothing told, and with
+/// no logger that line is said to no one. Under a test it is printed with
+/// the test's own output, to be read when the test fails.
+#[cfg(all(test, unix))]
+pub(crate) fn hear_the_emulator() {
+    struct Printed;
+    impl log::Log for Printed {
+        fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+            metadata.level() <= log::Level::Error
+        }
+
+        fn log(&self, record: &log::Record<'_>) {
+            if self.enabled(record.metadata()) {
+                eprintln!("[{}] {}", record.target(), record.args());
+            }
+        }
+
+        fn flush(&self) {}
+    }
+    static PRINTED: Printed = Printed;
+    // Set once for the process: a second call finds it set.
+    if log::set_logger(&PRINTED).is_ok() {
+        log::set_max_level(log::LevelFilter::Error);
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -369,11 +440,26 @@ mod tests {
         }
     }
 
+    /// [`wait_for`], saying what `session` had come to when the wait ran
+    /// out ([`Session::state`]).
+    fn wait_on(session: &Session, what: &str, mut met: impl FnMut() -> bool) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !met() {
+            assert!(
+                Instant::now() < until,
+                "waited ten seconds for {what}: {}",
+                session.state()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// A shell started in a pseudo-terminal writes on the session's screen,
     /// reads what is typed to it, starts in the folder it is given, knows
     /// the screen's size, and its end is told.
     #[test]
     fn a_shell_writes_on_its_screen_and_reads_what_is_typed() {
+        hear_the_emulator();
         let dir = std::env::temp_dir().canonicalize().unwrap();
         let script = "printf 'at:%s\\n' \"$PWD\"; printf 'size:%s\\n' \"$(stty size)\"; \
                       printf 'term:%s\\n' \"$TERM\"; read line; printf 'got:%s\\n' \"$line\"";
@@ -390,7 +476,9 @@ mod tests {
             size,
         )
         .expect("a pseudo-terminal");
-        wait_for("its first lines", || session.text().contains("term:"));
+        wait_on(&session, "its first lines", || {
+            session.text().contains("term:")
+        });
         let text = session.text();
         assert!(
             text.contains(&format!("at:{}", dir.display())),
@@ -398,12 +486,42 @@ mod tests {
         );
         assert!(text.contains("size:30 100"), "{text}");
         assert!(text.contains("term:xterm-256color"), "{text}");
-        assert!(!session.ended());
+        assert!(!session.ended(), "{}", session.state());
         session.write(&b"hello\r"[..]);
-        wait_for("what was typed, read", || {
+        wait_on(&session, "what was typed, read", || {
             session.text().contains("got:hello")
         });
-        wait_for("its end", || session.ended());
+        wait_on(&session, "its end", || session.ended());
+    }
+
+    /// What a wait that ran out says ([`Session::state`]) tells a shell
+    /// that died of a signal from one that ended, and names the signal;
+    /// and what is typed after its thread has gone is said to be so.
+    #[test]
+    fn a_wait_that_ran_out_says_what_the_shell_came_to() {
+        let (session, _told) = Session::start(
+            Start {
+                program: Some(("/bin/sh".into(), vec!["-c".into(), "kill -HUP $$".into()])),
+                cwd: None,
+            },
+            Size::START,
+        )
+        .expect("a pseudo-terminal");
+        let before = session.state();
+        assert!(
+            before.contains("typed with no thread to read it: false"),
+            "{before}"
+        );
+        wait_on(&session, "its end", || session.ended());
+        let state = session.state();
+        assert!(state.contains("end told: true"), "{state}");
+        assert!(state.contains("shell ended on: signal: 1"), "{state}");
+        wait_on(&session, "its thread, gone", || {
+            session.write(&b"late\r"[..]);
+            session
+                .state()
+                .contains("typed with no thread to read it: true")
+        });
     }
 
     /// A shell's end is told with what it ended on, once what it wrote

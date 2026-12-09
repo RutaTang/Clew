@@ -366,21 +366,19 @@ fn a_costly_command_asks_first() {
     );
 }
 
-/// What is not a command is a question: it goes to Ask, which opens on it.
+/// What names no command goes to Ask, asked at once — here with no model
+/// to ask, so it waits in the input, said why. Asked so, it does not open
+/// the card over the code.
 #[test]
 fn a_question_heard_goes_to_ask() {
-    let (mut app, script, _) = voice_app("voice-question", "Where is the origin defined?");
-    app.voice.prefs.send_questions = false;
+    let (mut app, script, _) = voice_app("voice-question", "where is the origin defined");
     say(&mut app, &script);
-    assert_eq!(app.ask_view, AskView::Compact);
-    assert_eq!(app.proj.ask_input, "Where is the origin defined?");
+    assert!(!app.ask_view.is_open(), "{:?}", app.ask_view);
+    assert_eq!(app.proj.ask_input, "where is the origin defined");
+    assert!(!app.status.starts_with("Asking"), "{}", app.status);
     assert_eq!(
         app.voice.heard.as_ref().map(|h| &h.outcome),
         Some(&HeardOutcome::Asked)
-    );
-    assert!(
-        app.proj.ask_turns.is_empty(),
-        "not sent: the setting says not"
     );
     // What waits in the input was said, and its turn will say so; typing
     // in it makes it the reader's own words.
@@ -388,21 +386,6 @@ fn a_question_heard_goes_to_ask() {
     let typed = format!("{} Briefly.", app.proj.ask_input);
     let _ = app.update(Message::Ask(AskMsg::InputChanged(typed)));
     assert!(!app.proj.ask_spoken, "typed over, it is typed");
-    // Asked at once when the setting says so — here with no model to ask,
-    // so the question waits in the input, said why. Asked so, it does not
-    // open the card over the code.
-    let (mut app, script, _) = voice_app("voice-question-send", "where is the origin defined");
-    say(&mut app, &script);
-    assert!(!app.ask_view.is_open(), "{:?}", app.ask_view);
-    assert_eq!(app.proj.ask_input, "where is the origin defined");
-    assert!(!app.status.starts_with("Asking"), "{}", app.status);
-    // A command the user turned off running: also a question.
-    let (mut app, script, _) = voice_app("voice-commands-off", "open the call graph");
-    app.voice.prefs.run_commands = false;
-    app.voice.prefs.send_questions = false;
-    say(&mut app, &script);
-    assert_eq!(app.proj.overlay, None);
-    assert_eq!(app.proj.ask_input, "open the call graph");
 }
 
 /// "Stop" said with nothing on screen named by it is not a question for
@@ -974,7 +957,6 @@ fn what_is_said_is_worked_out_in_order() {
             .into(),
     )));
     app.voice.transcriber = heard.clone();
-    app.voice.prefs.send_questions = false;
     let _ = app.update(Message::Voice(VoiceMsg::Toggle));
     keep_listening(&mut app);
     script.lock().unwrap().silence = Some(END_SILENCE + 0.1);
@@ -998,73 +980,6 @@ fn what_is_said_is_worked_out_in_order() {
     assert!(heard.0.lock().unwrap().is_empty());
     assert!(!app.voice.transcribing());
     assert!(app.voice.is_listening());
-}
-
-/// Not to be talked over, the microphone, on, waits while Clew reads an
-/// answer aloud — it would hear Clew — and listens again once it is over,
-/// whatever ended it; an answer that is not read aloud is no reason to
-/// wait. Put away to its pill, the conversation is listened for all the
-/// same.
-#[test]
-fn the_microphone_waits_while_an_answer_is_read_aloud() {
-    use crate::app::voice::ReadAloud;
-    use clew_protocol::StreamOutcome;
-    let (mut app, _script, _) = voice_app("voice-waits-for-answer", "");
-    app.voice.prefs.talk_over = false;
-    app.ask_view = AskView::Compact;
-    let turn = |app: &mut App, stream: u64, spoken: bool| {
-        app.proj.ask_turns.push(crate::app::model::AskTurn {
-            stream,
-            question: "where is it?".into(),
-            spoken,
-            streaming: true,
-            ..Default::default()
-        });
-    };
-    // Off: the answer ends, the microphone stays shut.
-    turn(&mut app, 1, true);
-    let _ = app.on_ask_stream_ended(1, StreamOutcome::Done);
-    assert_eq!(app.voice.phase, VoicePhase::Idle);
-    // On: a spoken question's answer, read aloud, is waited for.
-    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    assert!(app.voice.is_listening());
-    turn(&mut app, 2, true);
-    let _ = app.update(Message::Voice(VoiceMsg::Tick));
-    assert_eq!(app.voice.phase, VoicePhase::Idle, "it waits for the answer");
-    assert!(app.voice.mic_on, "still on");
-    let _ = app.on_ask_stream_ended(2, StreamOutcome::Done);
-    assert!(app.voice.is_listening(), "{:?}", app.voice.phase);
-    // A Stop, too: the microphone is on.
-    turn(&mut app, 3, true);
-    let _ = app.update(Message::Voice(VoiceMsg::Tick));
-    assert_eq!(app.voice.phase, VoicePhase::Idle);
-    let _ = app.on_ask_stream_ended(3, StreamOutcome::Stopped);
-    assert!(app.voice.is_listening());
-    // A typed question's answer is not read aloud: nothing to wait for —
-    // unless every answer is.
-    turn(&mut app, 4, false);
-    let _ = app.update(Message::Voice(VoiceMsg::Tick));
-    assert!(app.voice.is_listening());
-    let _ = app.on_ask_stream_ended(4, StreamOutcome::Done);
-    app.voice.prefs.read_aloud = ReadAloud::Always;
-    turn(&mut app, 5, false);
-    let _ = app.update(Message::Voice(VoiceMsg::Tick));
-    assert_eq!(app.voice.phase, VoicePhase::Idle);
-    let _ = app.on_ask_stream_ended(5, StreamOutcome::Done);
-    assert!(app.voice.is_listening());
-    // None read aloud: none waited for.
-    app.voice.prefs.read_aloud = ReadAloud::Never;
-    turn(&mut app, 6, true);
-    let _ = app.update(Message::Voice(VoiceMsg::Tick));
-    assert!(app.voice.is_listening());
-    let _ = app.on_ask_stream_ended(6, StreamOutcome::Done);
-    // Put away to its pill, it listens all the same.
-    app.voice.prefs.read_aloud = ReadAloud::Spoken;
-    app.ask_view = AskView::Hidden;
-    turn(&mut app, 7, true);
-    let _ = app.update(Message::Voice(VoiceMsg::Tick));
-    let _ = app.on_ask_stream_ended(7, StreamOutcome::Done);
-    assert!(app.voice.is_listening(), "{:?}", app.voice.phase);
 }
 
 /// Nothing that could be read is let go without a word — no "didn't catch
@@ -1393,13 +1308,10 @@ fn voice_settings_are_kept() {
     assert_eq!(app.voice.prefs, VoicePrefs::default(), "none kept yet");
     let _ = app.update(Message::Voice(VoiceMsg::PickModel("large-v3-turbo-q5_0")));
     let _ = app.update(Message::Voice(VoiceMsg::SetLanguage(Some("de"))));
-    let _ = app.update(Message::Voice(VoiceMsg::SetRunCommands(false)));
-    let _ = app.update(Message::Voice(VoiceMsg::SetSendQuestions(false)));
     let read = VoicePrefs::load();
     assert_eq!(read, app.voice.prefs);
     assert_eq!(read.model, "large-v3-turbo-q5_0");
     assert_eq!(read.language.as_deref(), Some("de"));
-    assert!(!read.run_commands && !read.send_questions);
     // An unknown model is not taken.
     let _ = app.update(Message::Voice(VoiceMsg::PickModel("huge")));
     assert_eq!(app.voice.prefs.model, "large-v3-turbo-q5_0");
@@ -2273,7 +2185,6 @@ struct FakeJudge {
     answers: Mutex<Vec<Result<f32, String>>>,
     asked: Mutex<Vec<usize>>,
     warmed: Mutex<usize>,
-    stopped: Mutex<usize>,
 }
 
 impl crate::app::turn::Judging for FakeJudge {
@@ -2289,9 +2200,6 @@ impl crate::app::turn::Judging for FakeJudge {
         } else {
             answers.remove(0)
         }
-    }
-    fn stop(&self) {
-        *self.stopped.lock().unwrap() += 1;
     }
 }
 
@@ -2526,7 +2434,7 @@ fn a_pause_is_judged_once() {
 }
 
 /// Without the model, or when it cannot answer, a pause ends listening as
-/// it always has; what went wrong is kept for Settings to show.
+/// it always has.
 #[test]
 fn without_a_judgement_a_pause_ends_as_before() {
     use crate::app::turn::JUDGE_AFTER;
@@ -2548,7 +2456,6 @@ fn without_a_judgement_a_pause_ends_as_before() {
     assert!(app.voice.is_listening());
     let _ = quiet_for(&mut app, &script, END_SILENCE + 0.01);
     assert!(transcribing(&app));
-    assert_eq!(app.voice.turn.error.as_deref(), Some("it broke"));
     // No `clew-speak` to run it: as without the model.
     let (mut app, script, _) = turn_app("turn-no-program", vec![Ok(0.9)], true);
     app.voice.turn.judges = None;
@@ -2588,15 +2495,20 @@ fn junk_turn_fetch(
     Ok(13)
 }
 
-/// Smart Turn is downloaded checked against its size and checksum, and
-/// removed with what runs it let go first.
+/// Smart Turn comes unasked as the microphone is turned on, where what
+/// runs it is here and it is not: checked against its size and checksum,
+/// with nothing said of it either way — and one that did not come is not
+/// fetched again at every press of the voice key.
 #[test]
-fn smart_turn_downloads_verified_and_is_removed() {
-    let (mut app, _script, judge) = turn_app("turn-download", Vec::new(), false);
+fn smart_turn_is_fetched_as_the_microphone_turns_on() {
+    let (mut app, _script, _judge) = judged_app("turn-download", Vec::new(), false);
     let store = app.voice.store.clone().unwrap();
     app.voice.fetch = junk_turn_fetch;
-    let task = app.update(Message::Voice(VoiceMsg::DownloadTurn));
-    assert!(app.voice.turn.download.is_some());
+    let task = app.update(Message::Voice(VoiceMsg::Toggle));
+    assert!(app.voice.is_listening(), "{}", app.status);
+    assert!(app.voice.turn.download.is_some(), "on its way");
+    let listening = app.status.clone();
+    assert!(!listening.contains("Smart Turn"), "{listening}");
     for message in run_task(task) {
         let _ = app.update(message);
     }
@@ -2607,29 +2519,21 @@ fn smart_turn_downloads_verified_and_is_removed() {
         "{error}"
     );
     assert!(!clew_voice::turn::installed(&store));
-    // Cancelled: whatever it says after is nobody's.
-    let task = app.update(Message::Voice(VoiceMsg::DownloadTurn));
-    assert!(app.voice.turn.error.is_none(), "a new try clears it");
-    let _ = app.update(Message::Voice(VoiceMsg::CancelTurnDownload));
-    let before = app.status.clone();
-    for message in run_task(task) {
-        let _ = app.update(message);
-    }
-    assert_eq!(app.status, before, "a cancelled download says nothing");
-    // Removed: the model let go of first.
-    std::fs::create_dir_all(clew_voice::turn::dir(&store)).unwrap();
-    std::fs::File::create(clew_voice::turn::path(&store))
-        .unwrap()
-        .set_len(clew_voice::turn::MODEL.bytes)
-        .unwrap();
-    assert!(clew_voice::turn::installed(&store));
-    let task = app.update(Message::Voice(VoiceMsg::RemoveTurn));
-    for message in run_task(task) {
-        let _ = app.update(message);
-    }
-    assert!(!clew_voice::turn::installed(&store));
-    assert_eq!(*judge.stopped.lock().unwrap(), 1);
-    assert!(app.status.starts_with("Removed "), "{}", app.status);
+    assert_eq!(app.status, listening, "nothing said of it");
+    // Off and on again: not tried again.
+    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
+    app.voice.reset_for_test();
+    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
+    assert!(app.voice.is_listening(), "{}", app.status);
+    assert!(app.voice.turn.download.is_none(), "it failed once already");
+    // Here already, or with nothing to run it: nothing is fetched.
+    let (mut app, _script, _judge) = judged_app("turn-download-here", Vec::new(), true);
+    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
+    assert!(app.voice.turn.download.is_none(), "it is here");
+    let (mut app, _script, _judge) = judged_app("turn-download-no-runner", Vec::new(), false);
+    app.voice.turn.judges = None;
+    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
+    assert!(app.voice.turn.download.is_none(), "nothing could run it");
 }
 
 /// Spoken again after a pause was sent to be judged, before any tick has
@@ -2645,35 +2549,6 @@ fn speech_back_before_the_answer_keeps_listening() {
         let _ = app.update(message);
     }
     assert!(app.voice.is_listening(), "cut off mid-word");
-}
-
-/// A failed judgement is said under the model until one succeeds; one
-/// from a listening already over is not said at all.
-#[test]
-fn a_judgement_failure_is_said_until_one_succeeds() {
-    use crate::app::turn::JUDGE_AFTER;
-    let (mut app, script, _) = turn_app(
-        "turn-fails-once",
-        vec![Err("took too long".into()), Ok(0.2)],
-        true,
-    );
-    for message in run_task(quiet_for(&mut app, &script, JUDGE_AFTER + 0.05)) {
-        let _ = app.update(message);
-    }
-    assert_eq!(app.voice.turn.error.as_deref(), Some("took too long"));
-    let _ = quiet_for(&mut app, &script, 0.02);
-    for message in run_task(quiet_for(&mut app, &script, JUDGE_AFTER + 0.05)) {
-        let _ = app.update(message);
-    }
-    assert_eq!(app.voice.turn.error, None, "it answers again");
-    // An answer for the listening before this one.
-    let listen = app.voice.turn.pause.listen;
-    let _ = app.update(Message::Voice(VoiceMsg::Judged {
-        listen: listen - 1,
-        pause: 0,
-        result: Err("long ago".into()),
-    }));
-    assert_eq!(app.voice.turn.error, None);
 }
 
 /// A model being removed — in any window — judges nothing: a pause ends
@@ -2808,19 +2683,6 @@ fn a_setting_said_is_changed() {
         "{}",
         app.status
     );
-    // Spoken commands off, what is said goes to Ask — but for turning them
-    // back on, which nothing else said could.
-    say_words(&mut app, &script, "turn off spoken commands");
-    assert!(!app.voice.prefs.run_commands, "{}", app.status);
-    app.voice.prefs.send_questions = false;
-    say_words(&mut app, &script, "dark mode");
-    assert_eq!(
-        app.voice.heard.as_ref().map(|h| &h.outcome),
-        Some(&HeardOutcome::Asked)
-    );
-    app.proj.ask_input.clear();
-    say_words(&mut app, &script, "turn spoken commands on");
-    assert!(app.voice.prefs.run_commands, "{}", app.status);
 }
 
 /// A dialog takes what is said as it takes the pointer: a note's words
@@ -3093,23 +2955,6 @@ fn a_yes_said_before_the_allow_can_be_pressed_is_not_asked() {
     );
     app.proj.ask_input.clear();
     app.asking.delay = std::time::Duration::from_secs(60);
-    // Spoken commands off: a yes answers nothing — and is not asked,
-    // said plainly or as a question.
-    app.voice.prefs.run_commands = false;
-    for said in ["Yes.", "Yes?", "Always allow"] {
-        say_words(&mut app, &script, said);
-        assert!(
-            app.proj.ask_input.is_empty(),
-            "{said}: {}",
-            app.proj.ask_input
-        );
-        assert!(
-            app.status.starts_with("Spoken commands are off"),
-            "{said}: {}",
-            app.status
-        );
-    }
-    app.voice.prefs.run_commands = true;
     // What declines is taken at once, the Allow still waiting — said as a
     // question too: it allows nothing.
     say_words(&mut app, &script, "Always reject?");
@@ -3853,8 +3698,8 @@ fn what_is_on_screen_is_not_the_agents() {
     );
     // A switch by its name and state, and a picker's every choice.
     for title in [
-        "Run Spoken Commands: Off",
-        "Run Spoken Commands: On",
+        "Start Listening When You Say “Hey, Clew”: Off",
+        "Start Listening When You Say “Hey, Clew”: On",
         "1.25×",
     ] {
         assert!(targets.iter().any(|t| t.title == title), "{title}");
@@ -4182,7 +4027,6 @@ fn a_call_without_the_name_is_no_call() {
             .map(String::from)
             .into(),
     )));
-    app.voice.prefs.talk_over = true;
     app.voice.speech.speak_for_test(Box::new(Playing), 0.3);
     assert!(!wait_step(&mut app));
     assert!(wait_step(&mut app));
@@ -4212,7 +4056,6 @@ fn a_call_without_the_name_is_no_call() {
             .map(String::from)
             .into(),
     )));
-    app.voice.prefs.talk_over = true;
     app.voice.speech.speak_for_test(Box::new(Playing), 0.3);
     assert!(!wait_step(&mut app));
     assert!(wait_step(&mut app));
@@ -4608,13 +4451,6 @@ fn listening_with_nothing_said_waits_for_the_name_again() {
         let _ = app.update(message);
     }
     let _ = app.update(Message::Settings(SettingsMsg::Close));
-    // The microphone opened again — after Clew spoke, say — begins a while
-    // of its own.
-    app.voice.wake.last_said = long_ago();
-    let _ = app.update(Message::Voice(VoiceMsg::SetTalkOver(false)));
-    let _ = app.update(Message::Voice(VoiceMsg::Tick));
-    assert!(app.voice.is_listening());
-    app.voice.prefs.talk_over = true;
     app.voice.wake.last_said = long_ago();
     let _ = app.update(Message::Voice(VoiceMsg::Tick));
     assert!(!app.voice.mic_on && app.voice.wake.is_waiting());
@@ -4643,41 +4479,6 @@ fn listening_with_nothing_said_waits_for_the_name_again() {
     assert!(app.voice.is_listening() && !app.voice.wake.is_waiting());
 }
 
-/// The phrase heard while Clew speaks: with Clew's voice taken out of what
-/// the microphone hears, a call — Clew stops, and listens; without, Clew's
-/// own voice, most likely: it is no call, and waiting goes on.
-#[test]
-fn a_call_over_clew_is_one_only_with_its_voice_taken_out() {
-    let (_turn, mut app, _, _, spots) = wake_app("wake-over-clew", "open settings", 2);
-    app.voice.prefs.talk_over = false;
-    app.voice.speech.speak_for_test(Box::new(Playing), 0.3);
-    assert!(!wait_step(&mut app));
-    assert!(!wait_step(&mut app));
-    assert!(wait_step(&mut app));
-    assert!(app.voice.speech.is_speaking());
-    assert!(!app.voice.mic_on && app.voice.wake.is_waiting());
-    // It hears on — afresh.
-    let resets = *spots.resets.lock().unwrap();
-    *spots.call.lock().unwrap() = 3;
-    assert!(wait_step(&mut app));
-    assert!(!app.voice.mic_on);
-    assert_eq!(spots.pieces.lock().unwrap().len(), 3);
-    assert_eq!(*spots.resets.lock().unwrap(), resets + 1);
-    app.voice.prefs.talk_over = true;
-    *spots.call.lock().unwrap() = 4;
-    assert!(wait_step(&mut app));
-    assert!(app.voice.speech.held(), "Clew held");
-    assert!(app.voice.mic_on && app.voice.is_listening());
-    // The microphone closed, what was heard before the call goes with it
-    // — and with it what would prove the call: Clew goes on, the
-    // microphone waiting for it, as it does once Clew is not talked over.
-    assert!(app.voice.wake.lead.is_some());
-    let _ = app.update(Message::Voice(VoiceMsg::SetTalkOver(false)));
-    assert!(app.voice.wake.lead.is_none());
-    assert!(!app.voice.speech.held() && app.voice.speech.is_speaking());
-    assert!(app.voice.mic_on && !app.voice.is_listening());
-}
-
 /// A call heard while Clew speaks holds it, until what was said with the
 /// call is heard: its name in it, Clew stops; not — another's words —
 /// Clew goes on where it was.
@@ -4688,7 +4489,6 @@ fn clew_goes_on_after_what_was_no_call() {
         ("Hey, Clew, open settings.", true),
     ] {
         let (turn, mut app, script, _, _) = wake_app("wake-hold", words, 1);
-        app.voice.prefs.talk_over = true;
         app.voice.speech.speak_for_test(Box::new(Playing), 0.3);
         assert!(!wait_step(&mut app));
         assert!(wait_step(&mut app));
@@ -4749,7 +4549,6 @@ fn stop_listening_after_a_given_up_call_lets_clew_go_on() {
             .map(String::from)
             .into(),
     )));
-    app.voice.prefs.talk_over = true;
     app.voice.speech.speak_for_test(Box::new(Playing), 0.3);
     assert!(!wait_step(&mut app));
     assert!(wait_step(&mut app));
@@ -4854,7 +4653,6 @@ fn a_late_bye_clew_ends_nothing_of_a_new_listening() {
 #[test]
 fn the_voice_key_lets_go_of_a_calls_hold() {
     let (_turn, mut app, _script, _, _) = wake_app("wake-key-hold", "", 1);
-    app.voice.prefs.talk_over = false;
     app.proj.ask_turns.push(crate::app::model::AskTurn {
         stream: 7,
         question: "what does total do?".into(),
@@ -4878,7 +4676,6 @@ fn the_voice_key_lets_go_of_a_calls_hold() {
 fn stop_listening_called_over_clew_lets_it_go_on() {
     let (_turn, mut app, script, _, _) =
         wake_app("wake-label-over", "Hey, Clew, stop listening.", 1);
-    app.voice.prefs.talk_over = true;
     app.voice.speech.speak_for_test(Box::new(Playing), 0.3);
     assert!(!wait_step(&mut app));
     assert!(wait_step(&mut app));
@@ -4917,7 +4714,6 @@ fn turned_off_mid_call_its_words_still_prove_it() {
 fn clews_own_words_naming_it_are_no_call() {
     let said = "Say Hey Clew, open settings, and it opens them for you.";
     let (_turn, mut app, script, _, _) = wake_app("wake-own-words", said, 1);
-    app.voice.prefs.talk_over = true;
     app.voice.speech.speak_for_test(Box::new(Playing), 0.3);
     app.voice.speech.said_for_test(said);
     assert!(!wait_step(&mut app));
@@ -4939,7 +4735,6 @@ fn clews_own_words_naming_it_are_no_call() {
 fn a_word_that_closes_said_over_clew_only_stops_it() {
     use crate::app::model::{Approval, ApprovalKey, ApprovalOption};
     let (turn, mut app, script, _, _) = wake_app("wake-cancel-over", "Hey, Clew. Cancel.", 1);
-    app.voice.prefs.talk_over = true;
     app.ask_view = AskView::Compact;
     app.proj.ask_turns.push(crate::app::model::AskTurn {
         stream: 5,
@@ -4993,7 +4788,6 @@ fn a_word_that_closes_said_over_clew_only_stops_it() {
 #[test]
 fn a_word_that_closes_said_as_clew_waits_stops_it_as_esc_does() {
     let (turn, mut app, script, _, _) = wake_app("wake-close-quiet", "Hey, Clew. Close.", 1);
-    app.voice.prefs.talk_over = true;
     app.voice.speech.speak_for_test(Box::new(Played), 0.0);
     app.voice
         .speech
@@ -5024,7 +4818,6 @@ fn clews_own_call_told_of_late_is_no_call() {
     let said = "Just say Hey Clew, open settings.";
     for open in [true, false] {
         let (turn, mut app, script, _, _) = wake_app("wake-own-late", said, 1);
-        app.voice.prefs.talk_over = true;
         if open {
             app.voice.speech.speak_for_test(Box::new(Played), 0.0);
         }
@@ -5050,15 +4843,13 @@ fn clews_own_call_told_of_late_is_no_call() {
     }
 }
 
-/// Clew's voice not taken out of what is heard (Talk over off), a call
-/// heard as Clew waits, silent, for more of an answer is one all the same:
-/// no voice of Clew's was there to be heard as the call.
+/// A call heard as Clew waits, silent, for more of an answer is one: no
+/// voice of Clew's was there to be heard as the call.
 #[test]
-fn a_call_in_clews_silence_is_one_without_its_voice_taken_out() {
+fn a_call_in_clews_silence_is_one() {
     let (turn, mut app, script, _, _) =
         wake_app("wake-quiet-no-talk-over", "Hey, Clew, open settings.", 1);
     script.lock().unwrap().rate = 48_000;
-    app.voice.prefs.talk_over = false;
     app.voice.speech.speak_for_test(Box::new(Played), 0.0);
     app.voice
         .speech
@@ -5080,14 +4871,13 @@ fn a_call_in_clews_silence_is_one_without_its_voice_taken_out() {
     drop(turn);
 }
 
-/// Clew's voice not taken out (Talk over off), a call made just after Clew
-/// is done — its speaker closed — is heard out, not dropped unheard: what
-/// is heard with it decides, and words that are not Clew's are a call.
+/// A call made just after Clew is done — its speaker closed — is heard
+/// out, not dropped unheard: what is heard with it decides, and words that
+/// are not Clew's are a call.
 #[test]
-fn a_call_just_after_clew_is_heard_without_its_voice_taken_out() {
+fn a_call_just_after_clew_is_heard() {
     let (turn, mut app, script, _, _) =
         wake_app("wake-after-no-talk-over", "Hey, Clew, open settings.", 1);
-    app.voice.prefs.talk_over = false;
     app.voice
         .speech
         .said_for_test("The total adds every price, then takes off the discount.");
@@ -5229,7 +5019,6 @@ fn a_call_just_after_clew_taught_it_is_the_readers() {
         "Just say Hey Clew, open settings. Hey, Clew, open settings.",
         1,
     );
-    app.voice.prefs.talk_over = true;
     app.voice
         .speech
         .said_for_test("Just say Hey Clew, open settings.");
@@ -5256,7 +5045,6 @@ fn bye_clew_after_clews_sentence_lets_an_answer_be_read() {
         "Just say Hey Clew, open settings. Bye, Clew.",
         1,
     );
-    app.voice.prefs.talk_over = true;
     app.voice
         .speech
         .said_for_test("Just say Hey Clew, open settings.");
@@ -5292,7 +5080,6 @@ fn a_call_over_what_is_left_of_clews_voice_is_the_readers() {
         "The total adds every price, then takes off the discount. Hey, Clew, open settings.",
         1,
     );
-    app.voice.prefs.talk_over = true;
     app.voice.speech.speak_for_test(Box::new(Playing), 0.3);
     app.voice
         .speech
@@ -5316,7 +5103,6 @@ fn bye_clew_after_clews_sentence_ends_listening() {
         "Just say Hey Clew, open settings. Bye, Clew.",
         1,
     );
-    app.voice.prefs.talk_over = true;
     app.voice
         .speech
         .said_for_test("Just say Hey Clew, open settings.");
@@ -5344,7 +5130,6 @@ fn a_call_clew_taught_before_its_sentence_is_the_readers() {
     let (turn, mut app, script, _, _) = wake_app("wake-taught-before", "Hey, Clew, stop.", 1);
     // Pieces of two thirds of a second to the spotter.
     script.lock().unwrap().rate = 48_000;
-    app.voice.prefs.talk_over = true;
     app.voice.speech.speak_for_test(Box::new(Playing), 0.3);
     app.voice
         .speech
@@ -5376,7 +5161,6 @@ fn a_call_clew_taught_before_its_sentence_is_the_readers() {
 fn clews_own_call_after_its_sentence_is_no_call() {
     let said = "Turn it on in Settings. Hey, Clew.";
     let (turn, mut app, script, _, _) = wake_app("wake-own-short", said, 1);
-    app.voice.prefs.talk_over = true;
     app.voice
         .speech
         .said_for_test("Turn it on in Settings. Hey, Clew starts listening.");
@@ -5403,7 +5187,6 @@ fn a_call_with_clews_sentence_before_it_runs_the_readers() {
         "Just say Hey Clew, open settings. Hey, Clew, open settings.",
         1,
     );
-    app.voice.prefs.talk_over = true;
     app.voice
         .speech
         .said_for_test("Just say Hey Clew, open settings.");
@@ -5429,7 +5212,6 @@ fn a_call_clew_taught_is_one_said_after_it() {
     // Pieces of two thirds of a second to the spotter, not two seconds:
     // what it told of the call in began well after Clew was last heard.
     script.lock().unwrap().rate = 48_000;
-    app.voice.prefs.talk_over = true;
     app.voice
         .speech
         .said_for_test("Just say Hey Clew, open settings.");
@@ -5454,7 +5236,6 @@ fn a_call_clew_taught_is_one_said_after_it() {
 fn a_call_with_clew_silent_is_no_echo() {
     let (turn, mut app, script, _, _) =
         wake_app("wake-coming-echo", "Hey, Clew, open settings.", 1);
-    app.voice.prefs.talk_over = true;
     app.voice
         .speech
         .said_for_test("Say Hey Clew, open settings.");
@@ -5482,7 +5263,6 @@ fn a_call_with_clew_silent_is_no_echo() {
 #[test]
 fn a_word_that_closes_said_as_an_answer_comes_closes() {
     let (turn, mut app, script, _, _) = wake_app("wake-close-coming", "Hey, Clew. Close.", 1);
-    app.voice.prefs.talk_over = true;
     app.proj.ask_turns.push(crate::app::model::AskTurn {
         stream: 7,
         question: "what does total do?".into(),
@@ -5518,7 +5298,6 @@ fn bye_clew_over_clew_lets_it_go_on() {
 
 fn bye_over_clew(said: &str) {
     let (turn, mut app, script, _, _) = wake_app("wake-bye-over", said, 1);
-    app.voice.prefs.talk_over = true;
     app.voice.speech.speak_for_test(Box::new(Playing), 0.3);
     assert!(!wait_step(&mut app));
     assert!(wait_step(&mut app));
@@ -5545,7 +5324,6 @@ fn bye_over_clew(said: &str) {
 #[test]
 fn a_call_ends_only_its_own_hold() {
     let (turn, mut app, script, _, _) = wake_app("wake-held-long", "Hey, Clew, open settings.", 1);
-    app.voice.prefs.talk_over = true;
     app.voice.speech.speak_for_test(Box::new(Playing), 0.3);
     assert!(!wait_step(&mut app));
     assert!(wait_step(&mut app));
@@ -5562,7 +5340,6 @@ fn a_call_ends_only_its_own_hold() {
     drop(app);
     drop(turn);
     let (turn, mut app, script, _, _) = wake_app("wake-held-again", "Hey cool, it works now.", 1);
-    app.voice.prefs.talk_over = true;
     app.voice.speech.speak_for_test(Box::new(Playing), 0.3);
     assert!(!wait_step(&mut app));
     assert!(wait_step(&mut app));
@@ -5581,7 +5358,6 @@ fn a_call_ends_only_its_own_hold() {
     // being said: what was heard with the call, nothing written down, does
     // not let it go on — those words, not yet heard out, decide.
     let (turn, mut app, script, _, _) = wake_app("wake-held-twice", "", 1);
-    app.voice.prefs.talk_over = true;
     app.voice.speech.speak_for_test(Box::new(Playing), 0.3);
     assert!(!wait_step(&mut app));
     assert!(wait_step(&mut app));
@@ -5602,7 +5378,6 @@ fn a_call_ends_only_its_own_hold() {
     // The same, what was heard with the call no call: listening ends, the
     // words said over Clew let go of unheard — and Clew goes on.
     let (turn, mut app, script, _, _) = wake_app("wake-held-dropped", "Hey cool, it works now.", 1);
-    app.voice.prefs.talk_over = true;
     app.voice.speech.speak_for_test(Box::new(Playing), 0.3);
     assert!(!wait_step(&mut app));
     assert!(wait_step(&mut app));
@@ -5634,7 +5409,6 @@ fn held_by_words_then_called(tag: &str, words: &[&str], bye_first: bool) -> Shar
     app.voice.transcriber = Arc::new(InTurn(Mutex::new(
         words.iter().map(|w| w.to_string()).collect(),
     )));
-    app.voice.prefs.talk_over = true;
     assert!(!wait_step(&mut app));
     assert!(wait_step(&mut app));
     // Someone's "Hey cool": listening, Clew quiet — then, maybe, "Bye,
@@ -5764,7 +5538,6 @@ fn a_late_bye_clew_lets_clew_go_on_once_nothing_holds_it() {
 fn a_call_over_clew_lets_go_of_what_waits_to_be_said() {
     let (turn, mut app, script, _, _) =
         wake_app("wake-call-put-off", "Hey, Clew, open settings.", 1);
-    app.voice.prefs.talk_over = true;
     app.ask_view = AskView::Compact;
     app.proj.ask_turns.push(crate::app::model::AskTurn {
         stream: 7,
@@ -5825,7 +5598,6 @@ fn the_voice_key_takes_a_call_over() {
             .map(String::from)
             .into(),
     )));
-    app.voice.prefs.talk_over = true;
     app.voice.speech.speak_for_test(Box::new(Playing), 0.3);
     assert!(!wait_step(&mut app));
     assert!(wait_step(&mut app));
@@ -5874,7 +5646,6 @@ fn the_voice_key_checks_what_is_being_said_as_the_calls() {
             .map(String::from)
             .into(),
     )));
-    app.voice.prefs.talk_over = true;
     app.voice.speech.speak_for_test(Box::new(Playing), 0.3);
     assert!(!wait_step(&mut app));
     assert!(wait_step(&mut app));
@@ -5939,8 +5710,7 @@ fn what_was_said_before_the_call_is_not_asked() {
 
 /// Called while an answer to be read aloud is still on its way: it is held
 /// while the call is heard, the microphone listening — not left waiting
-/// for it — even with Clew's voice not taken out of what it hears. The
-/// call proven, the answer is not read; no call, it is.
+/// for it. The call proven, the answer is not read; no call, it is.
 #[test]
 fn a_call_holds_an_answer_on_its_way_to_being_read() {
     for (words, call) in [
@@ -5948,7 +5718,6 @@ fn a_call_holds_an_answer_on_its_way_to_being_read() {
         ("Hey, cool, it works now.", false),
     ] {
         let (turn, mut app, script, _, _) = wake_app("wake-answer-coming", words, 1);
-        app.voice.prefs.talk_over = false;
         app.proj.ask_turns.push(crate::app::model::AskTurn {
             stream: 7,
             question: "what does total do?".into(),
@@ -5976,7 +5745,6 @@ fn a_call_holds_an_answer_on_its_way_to_being_read() {
     // Nothing said after it: what was heard as it was called is worked out
     // on its own, the microphone listening on meanwhile.
     let (_turn, mut app, script, hears, _) = wake_app("wake-answer-quiet", "Hey, cool!", 1);
-    app.voice.prefs.talk_over = false;
     app.proj.ask_turns.push(crate::app::model::AskTurn {
         stream: 7,
         question: "what does total do?".into(),
@@ -6056,8 +5824,8 @@ fn a_microphone_that_will_not_open_stops_waiting() {
 
 /// Waiting needs the keyword spotter, a model to hear what is said with,
 /// and to be turned on; and is turned off with the microphone closed and
-/// the spotter let go of. Without its model, turning it on says where to
-/// get it.
+/// the spotter let go of. Without what hears the call, turning it on
+/// fetches it.
 #[test]
 fn waiting_needs_its_model_and_is_turned_off() {
     let _turn = wake_turn();
@@ -6070,20 +5838,20 @@ fn waiting_needs_its_model_and_is_turned_off() {
     assert!(!app.resume_waiting(), "not turned on");
     app.voice.wake.error = Some("long ago".into());
     let _ = app.update(Message::Voice(VoiceMsg::SetWake(true)));
-    assert_eq!(
-        app.voice.wake.error.as_deref(),
-        Some("long ago"),
-        "a download's failure, not waiting's"
-    );
-    app.voice.wake.error = None;
+    assert_eq!(app.voice.wake.error, None, "turned on again, tried again");
     assert!(VoicePrefs::load().wake, "kept");
     assert!(!app.voice.wake.is_waiting());
+    assert!(app.voice.wake.download.is_some(), "fetched with the switch");
     assert!(
-        app.status.contains("Download Keyword Spotter (33 MB)"),
+        app.status.contains("Downloading Keyword Spotter (33 MB)"),
         "{}",
         app.status
     );
+    // It lands, and waiting begins.
     install_wake(app.voice.store.as_ref().unwrap());
+    let _ = app.update(Message::Voice(VoiceMsg::WakeDownloaded(Ok(()))));
+    assert!(app.voice.wake.is_waiting(), "{}", app.status);
+    app.stop_waiting();
     let model = app.voice.prefs.model();
     let whisper = app.voice.store.as_ref().unwrap().path(model);
     std::fs::remove_file(&whisper).unwrap();
@@ -6260,24 +6028,7 @@ fn a_waiting_that_fails_says_why() {
     assert!(wait_step(&mut app));
     assert!(!app.voice.wake.is_waiting());
     assert!(app.status.contains("unplugged"), "{}", app.status);
-    // The model removed: what failed with it is gone too.
     assert!(app.voice.wake.failed.is_some());
-    let _ = app.update(Message::Voice(VoiceMsg::WakeRemoved(Ok(()))));
-    assert_eq!(app.voice.wake.failed, None);
-}
-
-/// The microphone opened anew for talking over Clew, or not: so is the
-/// one waiting.
-#[test]
-fn the_waiting_microphone_follows_talk_over() {
-    let (_turn, mut app, script, _, _) = wake_app("wake-talk-over", "open settings", 0);
-    let id = app.voice.wake.wait().unwrap().id;
-    let _ = app.update(Message::Voice(VoiceMsg::SetTalkOver(false)));
-    assert!(
-        script.lock().unwrap().stopped,
-        "the one opened before closed"
-    );
-    assert!(app.voice.wake.wait().is_some_and(|w| w.id != id));
 }
 
 /// A download of the keyword spotter that is not it.
@@ -6295,11 +6046,12 @@ fn junk_wake_fetch(
     Ok(13)
 }
 
-/// The keyword spotter downloaded with no speech model to hear what is
-/// said after "Hey, Clew": it cannot wait yet, and the status line says
-/// what it still needs — not that all is ready.
+/// "Hey, Clew" turned on with what hears it missing: it is fetched, the
+/// switch the go-ahead. With no speech model to hear what is said after
+/// the call, it cannot wait once it is here either, and the status line
+/// says what it still needs.
 #[test]
-fn a_spotter_downloaded_without_a_speech_model_says_what_is_missing() {
+fn a_spotter_fetched_without_a_speech_model_says_what_is_missing() {
     let _turn = wake_turn();
     let (mut app, _script, _) = voice_app("wake-download-no-model", "open settings");
     let store = app.voice.store.clone().unwrap();
@@ -6307,7 +6059,7 @@ fn a_spotter_downloaded_without_a_speech_model_says_what_is_missing() {
     app.voice.wake.spotters = Some(Arc::new(Spots::default()));
     let _ = app.update(Message::Voice(VoiceMsg::SetWake(true)));
     assert!(!app.voice.wake.is_waiting());
-    let _ = app.update(Message::Voice(VoiceMsg::DownloadWake));
+    assert!(app.voice.wake.download.is_some(), "on its way");
     install_wake(&store);
     let _ = app.update(Message::Voice(VoiceMsg::WakeDownloaded(Ok(()))));
     assert!(!app.voice.wake.is_waiting());
@@ -6317,11 +6069,6 @@ fn a_spotter_downloaded_without_a_speech_model_says_what_is_missing() {
         "{}",
         app.status
     );
-    // Turned off, it is only ready.
-    let _ = app.update(Message::Voice(VoiceMsg::SetWake(false)));
-    let _ = app.update(Message::Voice(VoiceMsg::DownloadWake));
-    let _ = app.update(Message::Voice(VoiceMsg::WakeDownloaded(Ok(()))));
-    assert_eq!(app.status, "Keyword Spotter is ready");
 }
 
 /// The microphone lost while it listens — a headset unplugged — listening
@@ -6364,27 +6111,25 @@ fn a_microphone_lost_after_waiting_failed_says_listening_stopped() {
     assert_eq!(app.status, "Stopped listening: the device was unplugged");
 }
 
-/// The keyword spotter is downloaded checked, and removed with the
-/// microphone no longer waiting and the spotter let go of first.
+/// What hears "Hey, Clew" comes with its switch. Turned on where it is
+/// missing, it is fetched, checked as it lands; one that did not come says
+/// why, and is fetched again once the switch is turned on again; turned
+/// off, a fetch under way stops; and once it is here, waiting begins at
+/// once — and nothing is fetched for a switch turned on after that. With
+/// nothing beside Clew to run it, nothing is fetched at all.
 #[test]
-fn the_keyword_spotter_downloads_verified_and_is_removed() {
-    let (_turn, mut app, script, _, spots) = wake_app("wake-download", "open settings", 0);
+fn the_keyword_spotter_comes_with_its_switch() {
+    let _turn = wake_turn();
+    let (mut app, _script, _) = voice_app("wake-download", "open settings");
     let store = app.voice.store.clone().unwrap();
-    let task = app.update(Message::Voice(VoiceMsg::RemoveWake));
-    assert!(!app.voice.wake.is_waiting());
-    assert!(script.lock().unwrap().stopped);
-    for message in run_task(task) {
-        let _ = app.update(message);
-    }
-    assert!(!clew_voice::wake::installed(&store));
-    assert_eq!(*spots.stops.lock().unwrap(), 1);
-    assert!(
-        app.status.contains("Removed Keyword Spotter"),
-        "{}",
-        app.status
-    );
+    // Nothing to run it: the switch fetches nothing.
+    app.voice.wake.spotters = None;
+    let _ = app.update(Message::Voice(VoiceMsg::SetWake(true)));
+    assert!(app.voice.wake.download.is_none());
+    let _ = app.update(Message::Voice(VoiceMsg::SetWake(false)));
+    app.voice.wake.spotters = Some(Arc::new(Spots::default()));
     app.voice.fetch = junk_wake_fetch;
-    let task = app.update(Message::Voice(VoiceMsg::DownloadWake));
+    let task = app.update(Message::Voice(VoiceMsg::SetWake(true)));
     assert!(app.voice.wake.download.is_some());
     assert!(
         app.status.contains("Downloading Keyword Spotter (33 MB)"),
@@ -6402,14 +6147,39 @@ fn the_keyword_spotter_downloads_verified_and_is_removed() {
     );
     assert!(!clew_voice::wake::installed(&store));
     assert!(!app.voice.wake.is_waiting());
-    // Downloaded: it waits at once — whatever failed before.
+    // The microphone turned on does not try what just failed again.
+    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
+    assert!(app.voice.wake.download.is_none(), "it failed, and said why");
+    app.voice.forget_last_press();
+    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
+    assert!(!app.voice.mic_on);
+    // The switch turned on again does.
+    let task = app.update(Message::Voice(VoiceMsg::SetWake(true)));
+    assert!(app.voice.wake.error.is_none(), "a new try clears it");
+    assert!(app.voice.wake.download.is_some());
+    // Turned off: it stops, and whatever it says after is nobody's.
+    let _ = app.update(Message::Voice(VoiceMsg::SetWake(false)));
+    assert!(app.voice.wake.download.is_none());
+    let before = app.status.clone();
+    for message in run_task(task) {
+        let _ = app.update(message);
+    }
+    assert_eq!(app.status, before, "a fetch stopped says nothing");
+    assert!(app.voice.wake.error.is_none());
+    // It lands: waiting begins at once — whatever failed before.
+    let _ = app.update(Message::Voice(VoiceMsg::SetWake(true)));
+    assert!(app.voice.wake.download.is_some());
     app.voice.wake.failed = Some("the model could not be loaded".into());
-    let _ = app.update(Message::Voice(VoiceMsg::DownloadWake));
     install_wake(&store);
     let _ = app.update(Message::Voice(VoiceMsg::WakeDownloaded(Ok(()))));
     assert!(app.voice.wake.download.is_none());
     assert!(app.voice.wake.is_waiting(), "{}", app.status);
     assert_eq!(app.status, "Waiting for “Hey, Clew”");
+    // Here: off and on again fetches nothing, and waits.
+    let _ = app.update(Message::Voice(VoiceMsg::SetWake(false)));
+    let _ = app.update(Message::Voice(VoiceMsg::SetWake(true)));
+    assert!(app.voice.wake.download.is_none());
+    assert!(app.voice.wake.is_waiting(), "{}", app.status);
 }
 
 /// "Hey, Clew" said with what follows in each of Clew's languages, as a

@@ -2106,8 +2106,17 @@ pub struct App {
     pub(crate) region: crate::app::keys::Region,
     /// Pending `g` prefix for two-key motions (gg / gd / gr / gi / gy).
     pub pending_g: bool,
-    /// Pending `z` prefix for fold commands (za / zR / zM).
+    /// Pending `z` prefix for fold commands (za / zR / zM) and for placing
+    /// the caret's line in the view (zz / zt / zb).
     pub pending_z: bool,
+    /// Pending `y`: a second one copies the caret's line (yy).
+    pub pending_y: bool,
+    /// A number typed before a reading key (`5j`, `30G`): how many times
+    /// it is done, or the line it goes to.
+    pub pending_count: Option<usize>,
+    /// The jump labels over the code (`s`): where each goes, and what has
+    /// been typed of one (`app::readkeys`). `None` while they are not up.
+    pub(crate) code_jump: Option<crate::app::readkeys::CodeJump>,
     pub modifiers: keyboard::Modifiers,
     pub status: String,
     /// What the status line said as the last message was handled, and since

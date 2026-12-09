@@ -24,6 +24,7 @@ mod overview_walks;
 mod palette;
 mod projectmap;
 mod proof;
+mod readkeys;
 mod remote_state_refresh;
 mod rundebug;
 mod runmenu;

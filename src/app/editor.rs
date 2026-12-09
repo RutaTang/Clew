@@ -1765,7 +1765,11 @@ impl App {
             return self.goto_definition(pane, line, col);
         }
         let extend = self.modifiers.shift();
+        // The pointer's now: the jump labels go, and a selection being
+        // made from the keys is the pointer's to go on with, or to end.
+        self.code_jump = None;
         if let Some(v) = self.proj.panes.get_mut(pane).and_then(Option::as_mut) {
+            v.visual = None;
             let head = (line, col);
             match (extend, v.selection) {
                 // Shift-click keeps the existing anchor and moves the head.
@@ -1921,29 +1925,7 @@ impl App {
 
     /// Move the active pane's block cursor and scroll it into view.
     pub(crate) fn move_cursor(&mut self, motion: viewer::Motion) -> Task<Message> {
-        let pane = self.proj.active;
-        let line_height = self.line_height();
-        let seen_h = self.code_seen_h(pane);
-        let Some(v) = self.active_viewer_mut() else {
-            return Task::none();
-        };
-        v.move_caret(motion);
-        let (line, _) = v.caret.unwrap_or((0, 0));
-        // Keep the cursor line within the viewport (in display rows, so folds
-        // above it are accounted for) — above the Ask pill, where it floats
-        // over the code's foot.
-        let top = v.row_of(line) as f32 * line_height;
-        let bottom = top + line_height;
-        if top < v.scroll_y {
-            v.scroll_y = top;
-        } else if bottom > v.scroll_y + seen_h {
-            v.scroll_y = bottom - seen_h;
-        }
-        let y = v.scroll_y;
-        self.reader_moved_caret(pane);
-        let scroll = operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x: 0.0, y });
-        let follow = self.follow_caret(scroll);
-        Task::batch([follow, self.sync_reading_context()])
+        self.move_cursor_times(motion, 1)
     }
 
     /// Scroll the active pane by `pages` screens — down when positive — the
@@ -1987,6 +1969,7 @@ impl App {
         };
         let line = v.line_at_row(row.clamp(0, (rows - 1).max(0)) as usize);
         v.caret = Some((line, 0));
+        v.extend_visual();
         let y = v.scroll_y;
         self.reader_moved_caret(pane);
         let scroll = operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x: 0.0, y });
@@ -2212,6 +2195,7 @@ impl App {
             return Task::none();
         };
         v.caret = Some((line, col));
+        v.extend_visual();
         if let Some(doc) = v.shows_cells().cloned() {
             // Notebook: the view can't paint per-match highlights, so point at
             // the owning cell instead — estimated scroll plus the target ring.
@@ -2569,14 +2553,34 @@ impl App {
                     _ => Task::none(),
                 }
             }
-            EditorMsg::FindOpened => self.on_find_opened(),
+            EditorMsg::FindOpened => {
+                self.proj.find.from_caret = None;
+                self.on_find_opened()
+            }
             EditorMsg::FindQueryChanged(q) => {
                 self.proj.find.query = q;
+                if std::mem::take(&mut self.proj.find.word_by_star) {
+                    self.proj.find.whole_word = false;
+                }
                 self.recompute_find();
+                // Opened with `/`: the first match from the caret on, as
+                // vim looks — round to the file's first, with none after.
+                let find = &mut self.proj.find;
+                if let Some(from) = find.from_caret {
+                    find.current = find
+                        .matches
+                        .iter()
+                        .position(|&(line, col, _)| (line, col) >= from)
+                        .unwrap_or(0);
+                }
                 self.jump_to_find_match()
             }
             EditorMsg::FindToggle(opt) => {
                 let find = &mut self.proj.find;
+                // Set by hand, whole words is the reader's own choice.
+                if matches!(opt, crate::SearchOpt::WholeWord) {
+                    find.word_by_star = false;
+                }
                 let on = match opt {
                     crate::SearchOpt::Case => &mut find.case_sensitive,
                     crate::SearchOpt::WholeWord => &mut find.whole_word,
@@ -2590,8 +2594,21 @@ impl App {
                 self.proj.find.step(delta);
                 self.jump_to_find_match()
             }
+            EditorMsg::FindSubmitted => {
+                // Opened with `/`: the match found is where the reader
+                // goes on from — the keys are the code's again, the bar
+                // left showing what `n` and `N` step through.
+                if self.proj.find.from_caret.take().is_some() && !self.code_focused {
+                    self.code_focused = true;
+                    let keys = operation::focus(crate::app::keys::nowhere());
+                    return Task::batch([self.jump_to_find_match(), keys]);
+                }
+                self.proj.find.step(1);
+                self.jump_to_find_match()
+            }
             EditorMsg::FindClosed => {
                 self.proj.find.open = false;
+                self.proj.find.from_caret = None;
                 self.code_focused = true;
                 Task::none()
             }

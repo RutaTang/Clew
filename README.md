@@ -4,7 +4,7 @@
 
 # Clew: Integrated Understanding Environment
 
-**Read any codebase, easy and smooth.**
+**Read any codebase easily and smoothly.**
 
 Your IDE is where you write code. Clew is where you understand it.<br />
 Open a folder and read it from the whole project down to one line, with the explanation beside the code.
@@ -99,7 +99,7 @@ Clew's window comes in English, 简体中文, Français, 한국어 and 日本語
 
 ## Documentation
 
-- [Keyboard](docs/keyboard.md): the palette, shortcuts and Jump Mode.
+- [Keyboard](docs/keyboard.md): the palette, shortcuts, Jump Mode and the reading keys.
 - [Voice](docs/voice.md): what you can say, and the models that hear and speak.
 - [MCP and ACP](docs/mcp-acp.md): MCP servers in Ask, ACP agents, and Clew as an MCP server.
 - [Language support](docs/languages.md): what each language gets, and how to set it up.

@@ -15,15 +15,11 @@
 //! It stops at Esc, at the voice key — which then listens, so the reader
 //! can speak over Clew as over a person — at a new question, and at Stop,
 //! Clear or closing Ask. With the microphone on, the reader can also just
-//! talk over Clew ([`VoicePrefs::talk_over`]): the microphone stays open
-//! while Clew speaks, Clew's own voice taken out of what it hears
-//! ([`clew_voice::echo`]); Clew pauses at the first words said over it, and
-//! stops once they are heard to be words — not its own, heard back — or
-//! goes on where it paused when they were not. With that off, the
-//! microphone waits while Clew reads an answer aloud, and opens again once
-//! all is said.
-//!
-//! [`VoicePrefs::talk_over`]: crate::app::voice::VoicePrefs::talk_over
+//! talk over Clew: the microphone stays open while Clew speaks, Clew's own
+//! voice taken out of what it hears ([`clew_voice::echo`]); Clew pauses at
+//! the first words said over it, and stops once they are heard to be words
+//! — not its own, heard back — or goes on where it paused when they were
+//! not.
 //!
 //! Its messages are [`VoiceMsg`]'s, handled here through
 //! [`App::update_speech`].
@@ -1099,7 +1095,6 @@ impl App {
         if speaking {
             return Task::none();
         }
-        self.hold_mic_for_clew();
         self.speak_next()
     }
 
@@ -1229,8 +1224,6 @@ impl App {
         if done {
             speech.reading = None;
         }
-        // Read aloud: the microphone, on, waits for it.
-        self.hold_mic_for_clew();
         self.speak_next()
     }
 
@@ -1393,7 +1386,6 @@ impl App {
         if !self.voice.store.as_ref().is_some_and(|s| usable(s, model)) {
             return Task::none();
         }
-        self.hold_mic_for_clew();
         let sentence = sample(model);
         let speech = &mut self.voice.speech;
         speech.trying = true;

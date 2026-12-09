@@ -517,6 +517,10 @@ pub struct TurnExtras {
     /// changes — "Couldn't answer: …" stood in English above "Impossible
     /// de répondre : …" in one conversation.
     pub ended: Option<(TurnEnd, String)>,
+    /// The window did all that was asked, and the turn ended there
+    /// (`done` on a window tool's call, `app::windowtools`): nothing was
+    /// written, and nothing is said or marked as an answer to read.
+    pub window_did: bool,
 }
 
 /// How an answer ended short of one: stopped before a word of it, stopped

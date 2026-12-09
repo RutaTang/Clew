@@ -631,6 +631,9 @@ pub enum EditorMsg {
     /// The find bar's Match case, Whole word or Regular expression.
     FindToggle(crate::SearchOpt),
     FindStep(i32),
+    /// Enter in the find bar's field: the next match — or, the bar opened
+    /// with `/`, the keys back to the code on the match found.
+    FindSubmitted,
     FindClosed,
     /// Toggle "skim" for the active file: fold function/method bodies to
     /// signatures + summaries, or expand them again.
@@ -2969,6 +2972,7 @@ impl EditorMsg {
             | EditorMsg::FindQueryChanged(..)
             | EditorMsg::FindToggle(..)
             | EditorMsg::FindStep(..)
+            | EditorMsg::FindSubmitted
             | EditorMsg::FindClosed
             | EditorMsg::SkimFile
             | EditorMsg::ScrollPages(..)

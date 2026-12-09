@@ -249,13 +249,8 @@ impl PaletteCommand {
         self.is_the_voice_key()
             || matches!(
                 message,
-                Message::Voice(
-                    VoiceMsg::SetSendQuestions(_)
-                        | VoiceMsg::SetRunCommands(_)
-                        | VoiceMsg::SetTalkOver(_)
-                        | VoiceMsg::SetWake(_)
-                        | VoiceMsg::PickModel(_)
-                ) | Message::Settings(SettingsMsg::ProviderPicked(_) | SettingsMsg::EmbedHere(_))
+                Message::Voice(VoiceMsg::SetWake(_) | VoiceMsg::PickModel(_))
+                    | Message::Settings(SettingsMsg::ProviderPicked(_) | SettingsMsg::EmbedHere(_))
                     | Message::Updater(UpdaterMsg::SetAuto(_))
             )
     }

@@ -2480,7 +2480,7 @@ mod tests {
         let mut rt = Runtime::new();
         let mut app = blank_app();
         app.voice.prefs.model = "tiny.en".into();
-        app.voice.prefs.run_commands = false;
+        app.voice.prefs.speed = 1.25;
         let first = rt.window(app);
         rt.send(Shell::NewWindow);
         let second = rt.clew.focused.expect("the new window");
@@ -4509,13 +4509,13 @@ mod tests {
             &mut clew,
             Shell::Window(
                 other,
-                Message::Voice(crate::app::voice::VoiceMsg::SetRunCommands(false)),
+                Message::Voice(crate::app::voice::VoiceMsg::SetSpeed(1.25)),
             ),
         );
         let kept = crate::app::voice::VoicePrefs::load();
         assert_eq!(kept.model, "tiny.en");
-        assert!(!kept.run_commands);
-        assert!(!clew.windows[&acting].voice.prefs.run_commands);
+        assert_eq!(kept.speed, 1.25);
+        assert_eq!(clew.windows[&acting].voice.prefs.speed, 1.25);
     }
 
     /// Waiting for "Hey, Clew" follows the setting into every window — the
@@ -4548,20 +4548,6 @@ mod tests {
         assert!(clew.windows[&waits].voice.wake.is_waiting());
         assert!(clew.windows[&other].voice.prefs.wake);
         assert!(!clew.windows[&other].voice.wake.is_waiting(), "one waits");
-        // Talking over Clew changed in the other window: the microphone
-        // waiting is opened anew for it.
-        let id = clew.windows[&waits].voice.wake.wait().unwrap().id;
-        let _ = update(
-            &mut clew,
-            Shell::Window(other, Message::Voice(VoiceMsg::SetTalkOver(false))),
-        );
-        assert!(
-            clew.windows[&waits]
-                .voice
-                .wake
-                .wait()
-                .is_some_and(|w| w.id != id)
-        );
         // Turned off in the other window: the one waiting stops.
         let _ = update(
             &mut clew,

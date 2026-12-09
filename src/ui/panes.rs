@@ -952,7 +952,7 @@ pub(crate) fn find_bar(app: &App) -> Element<'_, Message> {
         .style(theme::bare_input)
         .id(find_input_id())
         .on_input(|v| Message::Editor(EditorMsg::FindQueryChanged(v)))
-        .on_submit(Message::Editor(EditorMsg::FindStep(1)));
+        .on_submit(Message::Editor(EditorMsg::FindSubmitted));
     let field = row![
         glyph::icon(Glyph::Search, theme::dim(), 13.0),
         super::jump::field_named(
@@ -1227,8 +1227,10 @@ pub(crate) fn pane_divider() -> Element<'static, Message> {
 }
 
 pub(crate) fn welcome(app: &App) -> Element<'_, Message> {
-    // On a live remote the hero invites browsing that host; otherwise it offers
-    // opening local code or connecting out over SSH.
+    // On a live remote the hero invites browsing that host, under a line
+    // saying which host and whether it was reached; otherwise it offers
+    // opening local code or connecting out over SSH, under what Clew is
+    // for, in a line.
     let (subtitle, primary, secondary): (String, (&str, Message), (&str, Message)) =
         if app.connection.is_remote() {
             let host = app.connection.label();
@@ -1257,8 +1259,7 @@ pub(crate) fn welcome(app: &App) -> Element<'_, Message> {
             )
         } else {
             (
-                // "clew" = the thread that guides you out of the labyrinth.
-                tr!("Find the thread through your codebase").to_string(),
+                tr!("Read any codebase easily and smoothly").into(),
                 (
                     tr!("Open Folder…"),
                     Message::Project(ProjectMsg::OpenFolderPressed),
@@ -1293,27 +1294,12 @@ pub(crate) fn welcome(app: &App) -> Element<'_, Message> {
         .spacing(14)
         .align_y(iced::Center);
 
-    // The way in for someone new: the tour, on a project Clew brings.
-    let tour = button(
-        text(tr!("New to Clew? Take the tour"))
-            .size(ts::BODY)
-            .color(theme::accent()),
-    )
-    .style(theme::icon_button(false))
-    .padding([4, 8])
-    .on_press(super::heard::said(
-        tr!("New to Clew? Take the tour"),
-        Message::Tutorial(crate::TutorialMsg::Start),
-    ));
-
     let mut page = column![
         brand,
         space().height(4),
         text(subtitle).size(ts::BASE).color(theme::fg_muted()),
         space().height(22),
         actions,
-        space().height(10),
-        tour,
     ]
     .spacing(6)
     .align_x(iced::Center);
@@ -1493,6 +1479,7 @@ pub(crate) fn code_pane<'a>(app: &'a App, pane: usize, v: &'a Viewer) -> Element
     .lines_generation(v.lines_generation())
     .selection(v.selection_ordered())
     .cursor(cursor)
+    .jump_labels(app.code_jump_labels(pane, v))
     .reading_line(
         (pane == app.proj.active)
             .then_some(v.caret)
