@@ -28,6 +28,9 @@ pub struct ProofWalk {
     /// all of them (`None` while it is asked); a step it has no tactic
     /// state at is `None` in it.
     pub(crate) goals: Option<Vec<Option<Vec<String>>>>,
+    /// The goals answered, kept from `goals` the moment their formulas
+    /// take to draw (`app::leanmath`).
+    pub(crate) held: Option<Vec<Option<Vec<String>>>>,
     /// Why the server could not be asked, or failed to answer.
     pub(crate) failed: Option<String>,
     /// The step shown.
@@ -62,6 +65,9 @@ pub struct LeanGoals {
     /// The last answer, and the line it was for: kept while the next one
     /// is asked, so the goals do not blink away at every keystroke.
     pub(crate) answer: Option<(usize, Result<Option<LeanGoal>, String>)>,
+    /// The answer to this asking, kept from `answer` the moment its
+    /// formulas take to draw (`app::leanmath`): still asking, meanwhile.
+    pub(crate) held: Option<Result<Option<LeanGoal>, String>>,
 }
 
 /// How long the cursor rests before the goals there are asked for: moving
@@ -272,6 +278,7 @@ impl App {
             name: name.clone(),
             steps,
             goals: None,
+            held: None,
             failed: None,
             at: 0,
             token,
@@ -311,18 +318,33 @@ impl App {
             return Task::none();
         };
         match result {
-            Ok(goals) => {
-                walk.goals = Some(goals);
-                walk.at = 0;
-                self.status = tr!("Proof ready. Step through it below.").into();
-                self.proof_show_step()
-            }
+            Ok(goals) => match self.math_hold_walk(&goals) {
+                // Its formulas are being drawn: walked once they are.
+                Some(drawing) => {
+                    if let Some(walk) = self.proj.proof.as_mut() {
+                        walk.held = Some(goals);
+                    }
+                    drawing
+                }
+                None => self.proof_walk_ready(goals),
+            },
             Err(why) => {
                 walk.failed = Some(why);
                 self.status = tr!("The Lean server gave no goals for this proof").into();
                 Task::none()
             }
         }
+    }
+
+    /// The proof's goals are in, and drawn: its first step is shown.
+    pub(crate) fn proof_walk_ready(&mut self, goals: Vec<Option<Vec<String>>>) -> Task<Message> {
+        let Some(walk) = self.proj.proof.as_mut() else {
+            return Task::none();
+        };
+        walk.goals = Some(goals);
+        walk.at = 0;
+        self.status = tr!("Proof ready. Step through it below.").into();
+        self.proof_show_step()
     }
 
     /// Show the step the walk is at: its line, in view.
@@ -571,6 +593,7 @@ impl App {
             token,
             asking: true,
             answer,
+            held: None,
         });
         Some(Task::perform(tokio::time::sleep(GOALS_REST), move |()| {
             Message::Proof(ProofMsg::GoalsDue { token })
@@ -820,19 +843,13 @@ impl App {
     }
 
     /// The Lean server's goals at the cursor, for asking `token`.
-    fn on_goals(&mut self, token: u64, result: Result<Option<LeanGoal>, String>) -> Task<Message> {
-        if let Some(goals) = self.proj.lean_goals.as_mut().filter(|g| g.token == token) {
-            goals.asking = false;
-            goals.answer = Some((goals.line, result));
-        }
-        Task::none()
-    }
-
     /// Handle a [`ProofMsg`].
     pub(crate) fn update_proof(&mut self, message: ProofMsg) -> Task<Message> {
         match message {
             ProofMsg::GoalsDue { token } => self.on_goals_due(token),
             ProofMsg::Goals { token, result, .. } => self.on_goals(token, result),
+            ProofMsg::ToggleMath => self.on_toggle_math(),
+            ProofMsg::MathDrawn { drawn } => self.on_math_drawn(drawn),
             ProofMsg::RestartFile => self.on_lean_restart_file(),
             ProofMsg::GetMathlibCache => self.on_get_mathlib_cache(),
             ProofMsg::DismissMathlibCache => {

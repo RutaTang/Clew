@@ -107,6 +107,7 @@ pub use lean::{
     mathlib_build, mathlib_build_missing, run_lake as lean_run_lake, run_main as lean_run_main,
     run_main_given as lean_run_main_given,
 };
+pub mod leanmath;
 pub mod leanproof;
 pub mod linerpc;
 pub mod llm;

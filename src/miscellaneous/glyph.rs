@@ -44,6 +44,8 @@ pub enum Glyph {
     /// on (the View menu's Inline Blame).
     Blame,
     Lightbulb,
+    /// A capital sigma: Lean's terms drawn as mathematics (Math Notation).
+    MathNotation,
     Minimap,
     Sparkle,
     /// Play, and a spark: a run the AI works out (Fake Run).
@@ -351,6 +353,8 @@ fn body(g: Glyph) -> &'static str {
             "<path d='M12 4 A5 5 0 0 1 15 13 C14.4 13.8 14 14.4 14 15.5 H10 C10 14.4 9.6 13.8 9 13 A5 5 0 0 1 12 4 Z'/>\
              <path d='M10 18 H14'/><path d='M10.7 20 H13.3'/>"
         }
+        // A sum's sign, 14 across and 16 tall as the strip's marks are.
+        MathNotation => "<path d='M19 7 V4 H5 L12 12 L5 20 H19 V17'/>",
         Minimap => {
             "<path d='M4 6.5 L9.5 4.5 L14.5 6.5 L20 4.5 V17.5 L14.5 19.5 L9.5 17.5 L4 19.5 Z'/>\
              <path d='M9.5 4.5 V17.5'/><path d='M14.5 6.5 V19.5'/>"

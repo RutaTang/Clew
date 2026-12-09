@@ -631,6 +631,9 @@ pub enum EditorMsg {
     /// The find bar's Match case, Whole word or Regular expression.
     FindToggle(crate::SearchOpt),
     FindStep(i32),
+    /// Enter in the find bar's field: the next match — or, the bar opened
+    /// with `/`, the keys back to the code on the match found.
+    FindSubmitted,
     FindClosed,
     /// Toggle "skim" for the active file: fold function/method bodies to
     /// signatures + summaries, or expand them again.
@@ -2969,6 +2972,7 @@ impl EditorMsg {
             | EditorMsg::FindQueryChanged(..)
             | EditorMsg::FindToggle(..)
             | EditorMsg::FindStep(..)
+            | EditorMsg::FindSubmitted
             | EditorMsg::FindClosed
             | EditorMsg::SkimFile
             | EditorMsg::ScrollPages(..)
@@ -4035,6 +4039,14 @@ pub enum ProofMsg {
         stamp: Stamp,
         result: Result<(), String>,
     },
+    /// Math Notation, on or off: goals and statements as mathematics, or
+    /// as Lean writes them.
+    ToggleMath,
+    /// Pieces of formulas drawn (`app::leanmath`): each one's key, and its
+    /// picture — none for one that would not draw.
+    MathDrawn {
+        drawn: Vec<(u64, Option<crate::ai::render::MathPiece>)>,
+    },
 }
 
 impl ProofMsg {
@@ -4052,6 +4064,9 @@ impl ProofMsg {
             | ProofMsg::RestartFile
             | ProofMsg::GetMathlibCache
             | ProofMsg::DismissMathlibCache
+            | ProofMsg::ToggleMath
+            // A formula's picture is the same in every project.
+            | ProofMsg::MathDrawn { .. }
             | ProofMsg::GoalsDue { .. } => None,
         }
     }

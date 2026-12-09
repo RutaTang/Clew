@@ -4334,6 +4334,15 @@ pub(crate) fn flatten_doc(
     show_all: bool,
     out: &mut Vec<DocEntryView>,
 ) {
+    // A comment with mathematics in it is set as an explanation is, its
+    // formulas typeset; the others stay with the markdown widget alone.
+    let math = item.doc.contains('$')
+        && crate::richmd::segment(&item.doc).iter().any(|s| {
+            matches!(
+                s,
+                crate::richmd::Segment::DisplayMath(_) | crate::richmd::Segment::InlineLine(_)
+            )
+        });
     out.push(DocEntryView {
         name: item.name.clone(),
         kind: item.kind.clone(),
@@ -4341,6 +4350,8 @@ pub(crate) fn flatten_doc(
         line: item.line,
         depth,
         doc_items: iced::widget::markdown::parse(&item.doc).collect(),
+        doc_rich: Default::default(),
+        doc_math: math.then(|| item.doc.clone()),
     });
     for c in &item.children {
         if show_all || c.public {

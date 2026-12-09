@@ -511,6 +511,9 @@ async fn the_margin_follows_the_lean_goals_at_the_cursor() {
             pending.push(app.update(m));
         }
     }
+    // Shown once its formulas are drawn: their pictures made here, where
+    // opening the file dropped the task that was drawing them.
+    let _ = app.math_settle();
     let goals = app.proj.lean_goals.as_ref().expect("asked");
     assert!(!goals.asking);
     assert_eq!(

@@ -259,6 +259,9 @@ async fn a_lean_proof_steps_through_its_tactics() {
     for m in run_task_async(task).await {
         let _ = app.update(m);
     }
+    // Walked once its formulas are drawn: their pictures made here.
+    assert!(app.proj.proof.as_ref().unwrap().goals.is_none(), "held");
+    let _ = app.math_settle();
     let walk = app.proj.proof.as_ref().unwrap();
     assert_eq!(walk.at, 0);
     assert_eq!(walk.after(0).map(<[String]>::len), Some(1));

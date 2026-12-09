@@ -24,6 +24,7 @@ mod overview_walks;
 mod palette;
 mod projectmap;
 mod proof;
+mod readkeys;
 mod remote_state_refresh;
 mod rundebug;
 mod runmenu;
@@ -9279,6 +9280,7 @@ fn stop_keeps_the_tab_and_again_runs_it_in_it() {
     let _ = app.start_run();
     let tab = app.debug.tab;
     app.proj.proof = Some(crate::app::proof::ProofWalk {
+        held: None,
         abs: root.join("app.py"),
         name: "thm".into(),
         steps: Vec::new(),

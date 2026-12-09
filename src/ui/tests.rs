@@ -3173,7 +3173,8 @@ fn the_ring_says_each_controls_own_name() {
         "a switch said as one of its states: {said:#?}"
     );
     assert!(
-        said.iter().any(|s| s == "Run Spoken Commands"),
+        said.iter()
+            .any(|s| s == "Start Listening When You Say “Hey, Clew”"),
         "a switch, by its name: {said:#?}"
     );
 }
@@ -5390,6 +5391,7 @@ fn the_proof_panel_marks_what_each_tactic_did() {
         text: text.into(),
     };
     app.proj.proof = Some(crate::app::proof::ProofWalk {
+        held: None,
         abs: PathBuf::from("/nonexistent/clew-ui-test/Swap.lean"),
         name: "and_swap".into(),
         steps: vec![step(0, "by"), step(1, "intro h"), step(2, "exact h.symm")],
@@ -6733,6 +6735,7 @@ fn the_tutorial_points_at_each_tool_and_leaves_no_field_holding_its_keys() {
 #[test]
 fn reading_panels_are_drawn_fresh_for_what_they_show() {
     use super::fresh::keys_in;
+    let app = blank_app();
     // The docs page, by its item.
     let page = |line| crate::DocPage {
         rel: "src/lib.rs".into(),
@@ -6743,15 +6746,17 @@ fn reading_panels_are_drawn_fresh_for_what_they_show() {
             line,
             depth: 0,
             doc_items: Vec::new(),
+            doc_rich: Default::default(),
+            doc_math: None,
         }],
     };
     assert_ne!(
-        keys_in(&super::docs_page(&page(1))),
-        keys_in(&super::docs_page(&page(9)))
+        keys_in(&super::docs_page(&app, &page(1))),
+        keys_in(&super::docs_page(&app, &page(9)))
     );
     assert_eq!(
-        keys_in(&super::docs_page(&page(1))),
-        keys_in(&super::docs_page(&page(1)))
+        keys_in(&super::docs_page(&app, &page(1))),
+        keys_in(&super::docs_page(&app, &page(1)))
     );
     // The sidebar, by its tab.
     let mut app = reader_app();
@@ -10923,13 +10928,12 @@ async fn the_view_reads_lsp_state_from_one_snapshot_and_reports_poisoning() {
     assert!(app.proj.link.lsp_snapshots.is_empty());
 }
 
-/// The Goals margin says how far Lean has checked the file while a goal
-/// waits — what the reader waited through on "Asking…" while a big
-/// project's imports were checked — and the status bar names the file;
-/// when Lean says the file's imports are out of date, Restart File is a
-/// click away.
+/// While Lean checks a file the status bar names it — and it alone: the
+/// Goals margin said it again, a sentence under the status it repeated.
+/// When Lean says the file's imports are out of date, Restart File is a
+/// click away in the margin.
 #[tokio::test]
-async fn the_goals_margin_says_how_far_lean_has_checked_and_offers_restart() {
+async fn the_status_bar_says_lean_is_checking_and_the_goals_margin_offers_restart() {
     let mut app = reader_app();
     app.show_right_panel = true;
     let root = app.proj.project.as_ref().unwrap().root.clone();
@@ -10957,11 +10961,9 @@ async fn the_goals_margin_says_how_far_lean_has_checked_and_offers_restart() {
         .lsp
         .insert("lean".into(), crate::LspSlot::Ready(client));
     let _ = app.update(Message::Noop);
-    let total = app.active_viewer().unwrap().line_count().max(3);
-    assert!(shows(
-        &mut sim_of(&app),
-        &format!("Lean is checking line 3 of {total} in this file…")
-    ));
+    // Said by the status bar, and there alone: the tab said it again
+    // ("Lean is checking line 3 of 12 in this file…").
+    assert!(!shows(&mut sim_of(&app), "Lean is checking line"));
     assert_eq!(
         app.lsp_status("lean").as_deref(),
         Some("checking Basic.lean")
@@ -11072,22 +11074,24 @@ async fn goals_are_asked_once_lean_has_checked_as_far_as_the_cursor() {
     let goals = app.proj.lean_goals.as_ref().expect("asked for");
     assert!(goals.behind && goals.asking, "Lean is not at line 6 yet");
     let token = goals.token;
-    // The request ran out of time before Lean got there: how far it has
-    // got is said, not the time-out.
+    // The request ran out of time before Lean got there: the time-out
+    // is not said.
     let stamp = app.stamp();
     let _ = app.update(Message::Proof(crate::ProofMsg::Goals {
         stamp,
         token,
         result: Err("$/lean/plainGoal: timed out".into()),
     }));
-    let total = app.active_viewer().unwrap().line_count().max(3);
-    assert!(shows(
-        &mut sim_of(&app),
-        &format!(
-            "Lean is checking line 3 of {total} in this file. The goals at line 6 show once it gets there."
-        )
-    ));
-    assert!(!shows(&mut sim_of(&app), "timed out"));
+    // The request ran out of time waiting on the check: not a failure
+    // to say, and the check is the status bar's to say.
+    let mut sim = sim_of(&app);
+    assert!(!shows(&mut sim, "timed out"));
+    assert!(!shows(&mut sim, "No Goals"), "not known yet");
+    drop(sim);
+    assert_eq!(
+        app.lsp_status("lean").as_deref(),
+        Some("checking Basic.lean")
+    );
     // Checked: asked again, now of a line Lean has reached.
     let client = stub_lsp_client_saying(&root, Vec::new()).await;
     app.proj
@@ -11471,6 +11475,8 @@ fn probe_the_rows_with_a_line_under_their_name() {
             line: 1,
             depth,
             doc_items: iced::widget::markdown::parse(doc).collect(),
+            doc_rich: Default::default(),
+            doc_math: None,
         };
     app.proj.docs.page = Some(crate::DocPage {
         rel: "src/lib.rs".into(),
@@ -17929,93 +17935,99 @@ fn the_unexplained_note_follows_a_language_switch() {
     assert!(said(&app).contains("Non expliqué"), "{}", said(&app));
 }
 
-/// Smart Turn in Voice settings: its download says its size; once it is
-/// here, Remove; what went wrong with it is said under it — and that it
-/// cannot run without `clew-speak` beside Clew.
+/// What listening does by itself has no switch, and the two models it
+/// leans on no row: a command said is run, a question said is asked, Clew
+/// is talked over, and Smart Turn and what hears "Hey, Clew" come unasked.
+/// Voice settings hold what is the reader's to choose.
 #[test]
-fn smart_turn_is_offered_in_voice_settings() {
-    use crate::VoiceMsg;
+fn what_listening_does_by_itself_is_not_in_voice_settings() {
     let mut app = reader_app();
-    let dir = crate::app::tests::test_dir("ui-smart-turn");
+    let dir = crate::app::tests::test_dir("ui-voice-by-itself");
     let _ = std::fs::remove_dir_all(&dir);
-    let store = clew_voice::models::Store::new(dir);
-    app.voice.store = Some(store.clone());
-    let mut sim = sim_elem(super::voice_section(&app));
-    assert!(shows(&mut sim, "Smart Turn"));
-    assert!(
-        !shows(&mut sim, "waits through a pause to think"),
-        "what it is for, behind its ⓘ"
-    );
-    assert!(matches!(
-        click(sim, "Download (9 MB)").as_slice(),
-        [Message::Voice(VoiceMsg::DownloadTurn)]
-    ));
-    std::fs::create_dir_all(clew_voice::turn::dir(&store)).unwrap();
-    std::fs::File::create(clew_voice::turn::path(&store))
-        .unwrap()
-        .set_len(clew_voice::turn::MODEL.bytes)
-        .unwrap();
+    app.voice.store = Some(clew_voice::models::Store::new(dir));
+    // A model that hears every language: one that hears only English has
+    // no language to pick.
+    app.voice.prefs = crate::app::voice::VoicePrefs::default();
+    // Whatever went wrong with Smart Turn is not the reader's to act on.
     app.voice.turn.error = Some("the model failed: it broke".into());
     let mut sim = sim_elem(super::voice_section(&app));
-    assert!(shows(&mut sim, "the model failed: it broke"));
-    assert!(!shows(&mut sim, "Download (9 MB)"));
-    assert!(matches!(
-        click(sim, "Remove").as_slice(),
-        [Message::Voice(VoiceMsg::RemoveTurn)]
-    ));
-    app.voice.turn.judges = None;
-    let mut sim = sim_elem(super::voice_section(&app));
-    assert!(shows(
-        &mut sim,
-        "This model needs clew-speak, which isn't installed alongside Clew"
-    ));
-    let _ = std::fs::remove_dir_all(store.dir());
+    for gone in [
+        "Run Spoken Commands",
+        "Send Spoken Questions to Ask Right Away",
+        "Talk Over Clew While It Speaks",
+        "Smart Turn",
+        "Keyword Spotter",
+        "the model failed: it broke",
+    ] {
+        assert!(!shows(&mut sim, gone), "{gone}");
+    }
+    for kept in [
+        "Language",
+        "Start Listening When You Say “Hey, Clew”",
+        "Read Answers Aloud",
+        "Speed",
+    ] {
+        assert!(shows(&mut sim, kept), "{kept}");
+    }
 }
 
-/// Waiting for "Hey, Clew" in Voice settings: its switch, and the keyword
-/// spotter it needs — its download saying its size, once here Remove, what
-/// went wrong under it, and that it cannot run without `clew-speak`. The
-/// microphone, while it waits, is drawn in the accent, and says the phrase
-/// starts it too.
+/// Waiting for "Hey, Clew" in Voice settings: its switch, which fetches
+/// what hears the call. Under it, and only while it is on: how far that is
+/// on its way — with no Cancel, the switch stops it — why it did not come
+/// or why waiting stopped, each with Try Again, and that it cannot run
+/// without `clew-speak`. The microphone, while it waits, is drawn in the
+/// accent, and says the phrase starts it too.
 #[test]
 fn the_wake_phrase_is_offered_in_voice_settings() {
     use crate::VoiceMsg;
     let _turn = crate::app::wake::TEST_TURN
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    // The switch is kept in config.toml: a directory of its own.
+    let data = crate::app::tests::test_dir("ui-wake-phrase-data");
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    let _env = crate::app::tests::data_dir_override(&data);
     let mut app = reader_app();
     let dir = crate::app::tests::test_dir("ui-wake-phrase");
     let _ = std::fs::remove_dir_all(&dir);
     let store = clew_voice::models::Store::new(dir);
     app.voice.store = Some(store.clone());
+    app.voice.prefs.wake = false;
+    app.voice.wake.spotters = Some(std::sync::Arc::new(crate::app::wake::testing::NeverCalled));
     let mut sim = sim_elem(super::voice_section(&app));
     assert!(shows(&mut sim, "Start Listening When You Say “Hey, Clew”"));
     // What it hears and where that goes is behind the switch's ⓘ, not a
     // grey line under its name.
     assert!(!shows(&mut sim, "on this computer"));
-    assert!(shows(&mut sim, "Keyword Spotter"));
-    assert!(matches!(
-        click(sim, "Download (33 MB)").as_slice(),
-        [Message::Voice(VoiceMsg::DownloadWake)]
-    ));
-    let wake = clew_voice::wake::dir(&store);
-    std::fs::create_dir_all(&wake).unwrap();
-    for file in clew_voice::wake::MODEL.files {
-        std::fs::File::create(wake.join(file.name))
-            .unwrap()
-            .set_len(file.bytes)
-            .unwrap();
-    }
-    app.voice.wake.error = Some("the folder could not be removed".into());
-    let mut sim = sim_elem(super::voice_section(&app));
-    assert!(shows(&mut sim, "the folder could not be removed"));
-    assert!(!shows(&mut sim, "Download (33 MB)"));
-    assert!(!shows(&mut sim, "Try Again"), "tried again by itself");
     drop(sim);
+    // Off, nothing stands under it — whatever went wrong before.
+    app.voice.wake.error = Some("the connection was reset".into());
+    let mut sim = sim_elem(super::voice_section(&app));
+    assert!(!shows(&mut sim, "the connection was reset"));
+    assert!(!shows(&mut sim, "Try Again"));
+    drop(sim);
+    // Turned on, what hears the call is on its way: how far, and no more.
+    let _ = app.update(Message::Voice(VoiceMsg::SetWake(true)));
+    assert!(app.voice.wake.download.is_some(), "{}", app.status);
+    let mut sim = sim_elem(super::voice_section(&app));
+    assert!(shows(&mut sim, "0%"));
+    assert!(!shows(&mut sim, "Cancel"), "the switch stops it");
+    assert!(!shows(&mut sim, "Try Again"));
+    drop(sim);
+    // It did not come: why, and Try Again — the switch turned on again.
+    let _ = app.update(Message::Voice(VoiceMsg::WakeDownloaded(Err(
+        "the connection was reset".into(),
+    ))));
+    let mut sim = sim_elem(super::voice_section(&app));
+    assert!(shows(&mut sim, "the connection was reset"));
+    assert!(matches!(
+        click(sim, "Try Again").as_slice(),
+        [Message::Voice(VoiceMsg::SetWake(true))]
+    ));
     // Waiting ended by failing, its switch still on: that it stopped, and
-    // why — and Try again begins it.
+    // why — and Try Again begins it.
     app.voice.wake.error = None;
-    app.voice.prefs.wake = true;
     app.voice.wake.failed = Some("the keyword spotter could not keep up".into());
     let mut sim = sim_elem(super::voice_section(&app));
     assert!(shows(
@@ -18026,30 +18038,16 @@ fn the_wake_phrase_is_offered_in_voice_settings() {
         click(sim, "Try Again").as_slice(),
         [Message::Voice(VoiceMsg::SetWake(true))]
     ));
-    // A download's failure after it is said as such, not with Try again,
-    // which would not try the download.
-    app.voice.wake.error = Some("the connection was reset".into());
-    let mut sim = sim_elem(super::voice_section(&app));
-    assert!(shows(&mut sim, "the connection was reset"));
-    let again = text_at(&mut sim, |t| t == "Try Again", 0).expect("Try Again");
-    let error = text_at(&mut sim, |t| t == "the connection was reset", 0).unwrap();
-    assert!(again.y > error.y, "beside the waiting's failure, under it");
-    drop(sim);
-    app.voice.wake.error = None;
-    app.voice.prefs.wake = false;
     app.voice.wake.failed = None;
-    let sim = sim_elem(super::voice_section(&app));
-    assert!(matches!(
-        click(sim, "Remove").as_slice(),
-        [Message::Voice(VoiceMsg::RemoveWake)]
-    ));
+    // Nothing beside Clew to run it: said under the switch.
     app.voice.wake.spotters = None;
     let mut sim = sim_elem(super::voice_section(&app));
     assert!(shows(
         &mut sim,
-        "This model needs clew-speak, which isn't installed alongside Clew"
+        "“Hey, Clew” needs clew-speak, which is not installed beside Clew"
     ));
     drop(sim);
+    app.voice.prefs.wake = false;
     // Waiting: the microphone at rest says so.
     let rest = crate::theme::fg_muted();
     assert_eq!(super::askfloat::talk_tip(&app), "Talk");
@@ -21871,7 +21869,7 @@ fn every_page_over_the_code_has_its_close() {
     };
     let closes_page = |m: &Message| matches!(m, Message::Docs(crate::DocsMsg::ClosePage));
     let sent = click_right_of(
-        || sim_elem(super::docs_page(&page)),
+        || sim_elem(super::docs_page(&app, &page)),
         "View Source",
         closes_page,
     );
@@ -36042,4 +36040,361 @@ fn probe_the_media_panes() {
         clew_protocol::FileBody::TooLarge,
     );
     frame(&mut app, "v07-too-large");
+}
+
+/// A reader on `source` as `Basic.lean`, the cursor at `caret`, the
+/// margin's Goals shown and a Lean server answering nothing: where the
+/// goals at the cursor, and what the declaration there states, are drawn.
+async fn lean_reader(source: &str, caret: (usize, usize)) -> (App, PathBuf) {
+    let mut app = reader_app();
+    app.show_right_panel = true;
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let abs = root.join("Basic.lean");
+    let mut viewer = Viewer::new(
+        abs.clone(),
+        "Basic.lean".into(),
+        Some("lean"),
+        Arc::new(source.to_string()),
+        crate::highlight::plain_lines(source),
+    );
+    viewer.caret = Some(caret);
+    app.proj.panes[0] = Some(viewer);
+    app.margin_tab = crate::MarginTab::Goals;
+    let client = stub_lsp_client_saying(&root, Vec::new()).await;
+    app.proj
+        .link
+        .lsp
+        .insert("lean".into(), crate::LspSlot::Ready(client));
+    (app, abs)
+}
+
+/// The goals at the cursor being asked for under `token`, none answered.
+fn asking_goals(
+    abs: &std::path::Path,
+    at: (usize, usize),
+    token: u64,
+) -> crate::app::proof::LeanGoals {
+    crate::app::proof::LeanGoals {
+        abs: abs.to_path_buf(),
+        line: at.0,
+        col: at.1,
+        checked: 0,
+        behind: false,
+        token,
+        asking: true,
+        answer: None,
+        held: None,
+    }
+}
+
+/// A goal's answer is drawn as mathematics, and waits the moment its
+/// formulas take to draw: no row appears as Lean's text and turns into a
+/// formula. A term the translator does not read stays as Lean wrote it,
+/// and with Math Notation off every row does — shown at once.
+#[tokio::test]
+async fn goals_are_drawn_as_mathematics_once_their_formulas_are_ready() {
+    use clew_core::lsp::client::LeanGoal;
+    let source = "theorem half (x : ℝ) (h : 0 < x) : x / 2 < x := by\n  linarith\n";
+    let (mut app, abs) = lean_reader(source, (1, 2)).await;
+    assert!(app.show_lean_math, "on as shipped");
+    app.proj.lean_goals = Some(asking_goals(&abs, (1, 2), 7));
+    // Until Lean answers, what the theorem states is what there is.
+    let _ = app.update(Message::Noop);
+    let _ = app.math_settle();
+    assert!(shows(&mut sim_of(&app), "STATEMENT"));
+    let goal = "x : ℝ\nh : 0 < x\nw : match x with | _ => True\n⊢ x / 2 < x";
+    let answer = || Ok(Some(LeanGoal::Tactic(vec![goal.into()], None)));
+    let goals_msg = |app: &App, token| {
+        Message::Proof(crate::ProofMsg::Goals {
+            stamp: app.stamp(),
+            token,
+            result: answer(),
+        })
+    };
+    let _ = app.update(goals_msg(&app, 7));
+    let goals = app.proj.lean_goals.as_ref().unwrap();
+    assert!(goals.asking && goals.answer.is_none() && goals.held.is_some());
+    assert!(!shows(&mut sim_of(&app), "GOALS AT LINE 2"), "held");
+
+    // Drawn: shown, as formulas.
+    let _ = app.math_settle();
+    let goals = app.proj.lean_goals.as_ref().unwrap();
+    assert!(!goals.asking && goals.answer.is_some() && goals.held.is_none());
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "GOALS AT LINE 2"));
+    assert!(
+        !shows(&mut sim, "STATEMENT"),
+        "a proof's goals say it: not twice"
+    );
+    assert!(!shows(&mut sim, "h : 0 < x"), "a formula, not Lean's text");
+    assert!(!shows(&mut sim, "⊢ x / 2 < x"));
+    assert!(
+        shows(&mut sim, "w : match x with | _ => True"),
+        "what is not a term stays as Lean wrote it"
+    );
+    drop(sim);
+
+    // An answer for an asking since replaced is dropped, drawn or not.
+    let _ = app.update(goals_msg(&app, 6));
+    assert!(app.proj.lean_goals.as_ref().unwrap().held.is_none());
+
+    // Math Notation off: as Lean writes them.
+    let _ = app.update(Message::Proof(crate::ProofMsg::ToggleMath));
+    assert!(!app.show_lean_math);
+    let mut sim = sim_of(&app);
+    for row in ["x : ℝ", "h : 0 < x", "⊢ x / 2 < x"] {
+        assert!(shows(&mut sim, row), "{row}");
+    }
+    drop(sim);
+    // And an answer is shown at once: nothing to wait for.
+    app.lean_math = Default::default();
+    app.proj.lean_goals = Some(asking_goals(&abs, (1, 2), 8));
+    let _ = app.update(goals_msg(&app, 8));
+    let goals = app.proj.lean_goals.as_ref().unwrap();
+    assert!(!goals.asking && goals.answer.is_some());
+
+    // On again: the rows on screen are met, and drawn when they arrive.
+    let _ = app.update(Message::Proof(crate::ProofMsg::ToggleMath));
+    assert!(
+        shows(&mut sim_of(&app), "h : 0 < x"),
+        "Lean's text meanwhile"
+    );
+    let _ = app.math_settle();
+    assert!(!shows(&mut sim_of(&app), "h : 0 < x"));
+}
+
+/// What the declaration at the cursor states stands over the goals, read
+/// from the file: there with no Lean server, following the cursor from
+/// declaration to declaration, and gone outside one.
+#[tokio::test]
+async fn the_statement_at_the_cursor_is_read_from_the_file() {
+    let source = "import Mathlib\n\ntheorem half (x : ℝ) (h : 0 < x) : x / 2 < x := by\n  linarith\n\ndef double (n : ℕ) : ℕ := 2 * n\n";
+    let (mut app, _) = lean_reader(source, (3, 2)).await;
+    // No Lean server: the statement is the file's own.
+    app.proj.link.lsp.clear();
+    app.show_lean_math = false;
+    let _ = app.update(Message::Noop);
+    let mut sim = sim_of(&app);
+    for row in ["STATEMENT", "x : ℝ", "h : 0 < x", "⊢ x / 2 < x"] {
+        assert!(shows(&mut sim, row), "{row}");
+    }
+    assert!(shows(&mut sim, "Start the Lean server"));
+    drop(sim);
+
+    // As mathematics, held the moment its formulas take to draw: the
+    // statement before it stays meanwhile.
+    app.show_lean_math = true;
+    app.proj.panes[0].as_mut().unwrap().caret = Some((5, 0));
+    let _ = app.update(Message::Noop);
+    assert!(app.proj.lean_statement_next.is_some());
+    assert!(shows(&mut sim_of(&app), "⊢ x / 2 < x"), "the one before");
+    let _ = app.math_settle();
+    assert!(app.proj.lean_statement_next.is_none());
+    let shown = app.proj.lean_statement.as_ref().unwrap();
+    assert_eq!(shown.statement.as_ref().unwrap().name, "double");
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "STATEMENT"));
+    assert!(!shows(&mut sim, "⊢ x / 2 < x"));
+    assert!(!shows(&mut sim, "double n : ℕ"), "a formula");
+    drop(sim);
+
+    // Outside a declaration there is none.
+    app.proj.panes[0].as_mut().unwrap().caret = Some((0, 0));
+    let _ = app.update(Message::Noop);
+    assert!(!shows(&mut sim_of(&app), "STATEMENT"));
+
+    // Nor in a file that is not Lean.
+    app.proj.panes[0].as_mut().unwrap().caret = Some((3, 0));
+    let _ = app.update(Message::Noop);
+    let _ = app.math_settle();
+    assert!(
+        app.proj
+            .lean_statement
+            .as_ref()
+            .is_some_and(|s| s.statement.is_some())
+    );
+    app.proj.panes[0].as_mut().unwrap().lang_key = Some("rust");
+    let _ = app.update(Message::Noop);
+    assert!(app.proj.lean_statement.is_none());
+}
+
+/// A proof's goals wait for their formulas as the cursor's do, and the
+/// panel's switch turns every step back into Lean's text.
+#[tokio::test]
+async fn a_proof_is_walked_once_its_formulas_are_drawn() {
+    use clew_core::leanproof::ProofStep;
+    let mut app = reader_app();
+    let step = |first: usize, text: &str| ProofStep {
+        first,
+        last: first,
+        end: 0,
+        text: text.into(),
+    };
+    app.proj.proof = Some(crate::app::proof::ProofWalk {
+        held: None,
+        abs: PathBuf::from("/nonexistent/clew-ui-test/Swap.lean"),
+        name: "and_swap".into(),
+        steps: vec![step(0, "by"), step(1, "intro h")],
+        goals: None,
+        failed: None,
+        at: 0,
+        token: 3,
+    });
+    app.show_bottom = true;
+    let goals = vec![
+        Some(vec!["n : ℕ\n⊢ n = 1 → 1 = n".to_string()]),
+        Some(vec!["n : ℕ\nh : n = 1\n⊢ 1 = n".to_string()]),
+    ];
+    let _ = app.update(Message::Proof(crate::ProofMsg::Answered {
+        stamp: app.stamp(),
+        token: 3,
+        result: Ok(goals),
+    }));
+    let walk = app.proj.proof.as_ref().unwrap();
+    assert!(walk.goals.is_none() && walk.held.is_some(), "held");
+    let _ = app.math_settle();
+    let walk = app.proj.proof.as_mut().unwrap();
+    assert!(walk.goals.is_some() && walk.held.is_none());
+    walk.at = 1;
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "GOALS AFTER"));
+    assert!(!shows(&mut sim, "+ h : n = 1"), "a formula, with its mark");
+    drop(sim);
+    let _ = app.update(Message::Proof(crate::ProofMsg::ToggleMath));
+    assert!(shows(&mut sim_of(&app), "+ h : n = 1"));
+}
+
+/// A doc comment's mathematics (`$…$`, as Mathlib's doc comments write
+/// it) is typeset on the API Docs page as it is in a hover: prepared once
+/// the page is shown, the comments with none left to the markdown widget.
+#[test]
+fn a_doc_pages_mathematics_is_typeset() {
+    let mut app = reader_app();
+    let item = |name: &str, doc: &str| clew_protocol::DocItem {
+        name: name.into(),
+        kind: "theorem".into(),
+        signature: format!("theorem {name} : True"),
+        line: 1,
+        doc: doc.into(),
+        public: true,
+        children: Vec::new(),
+        refs: Default::default(),
+    };
+    let mut top = item(
+        "abs_tendsto",
+        "The limit $\\lim_{x\\to+\\infty}|x|=+\\infty$, for \\$5.",
+    );
+    top.children = vec![
+        item("plain", "Costs $5 and $10 with tax."),
+        item("shown", "Displayed:\n\n$$\\sum_{i=0}^n i$$\n"),
+    ];
+    let mut entries = Vec::new();
+    crate::app::tasks::flatten_doc(&top, 0, true, &mut entries);
+    assert!(entries[0].doc_math.is_some(), "inline mathematics");
+    assert!(entries[1].doc_math.is_none(), "money is prose");
+    assert!(entries[2].doc_math.is_some(), "a displayed formula");
+    app.proj.docs.page = Some(crate::DocPage {
+        rel: "Basic.lean".into(),
+        entries,
+    });
+    // Prepared by the update after the page is shown, once.
+    let _ = app.update(Message::Noop);
+    let page = app.proj.docs.page.as_ref().unwrap();
+    assert!(page.entries.iter().all(|e| e.doc_math.is_none()));
+    assert!(
+        page.entries[0]
+            .doc_rich
+            .iter()
+            .any(|s| matches!(s, crate::PreparedSeg::InlineLine(_))),
+        "{:?}",
+        page.entries[0].doc_rich
+    );
+    assert!(page.entries[1].doc_rich.is_empty());
+    assert!(
+        page.entries[2]
+            .doc_rich
+            .iter()
+            .any(|s| matches!(s, crate::PreparedSeg::DisplayMath(..)))
+    );
+    // The page is laid out with them, its heading where it was.
+    let mut sim = sim_elem(super::docs_page(&app, page));
+    assert!(shows(&mut sim, "abs_tendsto"));
+}
+
+/// Where the cursor is on nothing — no goals, no expected type, no
+/// statement, no message — the Goals tab says so as the margin's other
+/// tabs say theirs: two words under its icon. It was a paragraph on where
+/// to put the cursor, and it stood over a line's messages too, which are
+/// something to show.
+#[tokio::test]
+async fn the_goals_tab_with_nothing_at_the_cursor_says_so_in_two_words() {
+    let source = "-- A note.\n\ntheorem t : True := trivial\n";
+    let (mut app, abs) = lean_reader(source, (0, 3)).await;
+    let nothing = |app: &mut App, token: u64| {
+        app.proj.lean_goals = Some(asking_goals(&abs, (0, 3), token));
+        let stamp = app.stamp();
+        let _ = app.update(Message::Proof(crate::ProofMsg::Goals {
+            stamp,
+            token,
+            result: Ok(None),
+        }));
+    };
+    nothing(&mut app, 7);
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "No Goals"));
+    assert!(!shows(&mut sim, "Put the cursor"));
+    assert!(!shows(&mut sim, "STATEMENT"));
+    drop(sim);
+
+    // Lean says something of the line: that is what the tab shows.
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let uri = crate::lsp::client::path_to_uri(&abs);
+    let said = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{{"uri":"{uri}","diagnostics":[{{"range":{{"start":{{"line":0,"character":0}},"end":{{"line":0,"character":4}}}},"severity":3,"message":"forty-two"}}]}}}}"#
+    );
+    let client = stub_lsp_client_saying(&root, vec![said]).await;
+    for _ in 0..200 {
+        if client
+            .snapshot()
+            .is_ok_and(|s| !s.diagnostics(&abs).is_empty())
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    app.proj
+        .link
+        .lsp
+        .insert("lean".into(), crate::LspSlot::Ready(client));
+    let _ = app.update(Message::Noop);
+    let token = app.proj.lean_goals.as_ref().map_or(8, |g| g.token);
+    nothing(&mut app, token);
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "forty-two"));
+    assert!(!shows(&mut sim, "No Goals"));
+    drop(sim);
+
+    // What the Lean server is doing is the status bar's to say: starting,
+    // the tab waits with nothing said — not that there are no goals,
+    // which is not known; failed, there are none, and why is in the bar.
+    app.proj
+        .link
+        .lsp
+        .insert("lean".into(), crate::LspSlot::Starting);
+    let _ = app.update(Message::Noop);
+    let mut sim = sim_of(&app);
+    assert!(!shows(&mut sim, "No Goals"));
+    assert!(!shows(&mut sim, "The Lean server"));
+    drop(sim);
+    assert_eq!(app.lsp_status("lean").as_deref(), Some("starting…"));
+    app.proj
+        .link
+        .lsp
+        .insert("lean".into(), crate::LspSlot::Failed("no lake".into()));
+    let _ = app.update(Message::Noop);
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "No Goals"));
+    assert!(!shows(&mut sim, "The Lean server"));
+    drop(sim);
+    assert_eq!(app.lsp_status("lean").as_deref(), Some("error: no lake"));
 }

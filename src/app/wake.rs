@@ -583,7 +583,7 @@ impl App {
                 drop(mic.take());
                 Ok(mic)
             }
-            None => (self.voice.open_mic)(MAX_SECONDS, self.voice.prefs.talk_over),
+            None => (self.voice.open_mic)(MAX_SECONDS, true),
         };
         match mic {
             Ok(mic) => {
@@ -654,15 +654,6 @@ impl App {
         // the phrase began.
         let since = waiting.wait.told_since();
         let heard = self.voice.speech.heard_within(since);
-        // Heard as Clew speaks, its voice in it, nothing taken out: Clew's
-        // own, most likely — no call. Waiting goes on, afresh. Clew done
-        // since, what is heard with the call decides ([`App::prove_call`]).
-        if heard && self.voice.speech.is_speaking() && !self.voice.prefs.talk_over {
-            let mut hearing = waiting.wait.hearing();
-            hearing.told = false;
-            hearing.fresh = true;
-            return Task::none();
-        }
         let spoke = self.voice.speech.is_speaking();
         let speaking = spoke || self.answer_read_aloud_coming();
         // The model listened with, removed meanwhile: nothing to hear with,
@@ -897,7 +888,7 @@ impl App {
     }
 
     /// Turn waiting on or off.
-    fn set_wake(&mut self, on: bool) {
+    fn set_wake(&mut self, on: bool) -> Task<Message> {
         self.voice.prefs.wake = on;
         self.save_voice_pref(Pref::Wake);
         self.voice.wake.failed = None;
@@ -907,35 +898,61 @@ impl App {
             if let Some(spotters) = &self.voice.wake.spotters {
                 spotters.stop();
             }
-            return;
+            // What hears the call, still on its way: not fetched for a
+            // switch turned off again.
+            if let Some(d) = self.voice.wake.download.take() {
+                d.cancel.store(true, Ordering::Relaxed);
+            }
+            return Task::none();
         }
+        // Turned on again is tried again: what failed to come last time too.
+        self.voice.wake.error = None;
+        let fetch = self.fetch_wake_model();
         if self.resume_waiting() {
             self.status = tr!("Waiting for “Hey, Clew”").into();
-            return;
+            return fetch;
         }
         // Why not, said — listening, it waits once it stops.
-        if self.voice.mic_on {
-            return;
-        }
-        if let Some(why) = self.why_not_waiting() {
+        if !self.voice.mic_on
+            && let Some(why) = self.why_not_waiting()
+        {
             self.status = why;
         }
+        fetch
+    }
+
+    /// Fetch what hears the call, unasked, where "Hey, Clew" is on and it
+    /// is missing: the switch is the reader's go-ahead. One that failed is
+    /// fetched again once the switch is turned on again.
+    pub(crate) fn fetch_wake_model(&mut self) -> Task<Message> {
+        let missing = self
+            .voice
+            .store
+            .as_ref()
+            .is_some_and(|store| !spot::installed(store));
+        if !self.voice.prefs.wake
+            || !missing
+            || self.voice.wake.spotters.is_none()
+            || self.voice.wake.download.is_some()
+            || self.voice.wake.error.is_some()
+        {
+            return Task::none();
+        }
+        self.start_wake_download()
     }
 
     /// What waiting, turned on, still needs from the reader, as the status
-    /// line says it: `clew-speak`, the keyword spotter (unless it is being
-    /// downloaded) or a speech model. None when nothing is missing — it
-    /// waits, another window waits, or why it failed was said already.
+    /// line says it: `clew-speak`, or a speech model. None when nothing of
+    /// theirs is missing — it waits, another window waits, what hears the
+    /// call is on its way, or why it failed was said already.
     fn why_not_waiting(&self) -> Option<String> {
         let store = self.voice.store.as_ref();
         if self.voice.wake.spotters.is_none() {
             Some(tr!("“Hey, Clew” needs clew-speak, which is not installed beside Clew").into())
-        } else if !store.is_some_and(spot::installed) && self.voice.wake.download.is_none() {
-            Some(tr!(
-                "Download {model} ({size} MB) in Settings → Voice to start listening when you say “Hey, Clew”",
-                model = crate::i18n::lookup(MODEL.name),
-                size = MODEL.size_mb()
-            ))
+        } else if !store.is_some_and(spot::installed) {
+            // On its way ([`App::fetch_wake_model`]), or why it is not was
+            // said as it failed.
+            None
         } else if !self.voice.installed(self.voice.prefs.model()) {
             let model = self.voice.prefs.model();
             Some(tr!(
@@ -952,20 +969,10 @@ impl App {
     pub(crate) fn on_wake(&mut self, msg: VoiceMsg) -> Task<Message> {
         let name = crate::i18n::lookup(MODEL.name);
         match msg {
-            VoiceMsg::SetWake(on) => {
-                self.set_wake(on);
-                Task::none()
-            }
+            VoiceMsg::SetWake(on) => self.set_wake(on),
             VoiceMsg::Called(wait) => self.on_called(wait),
             VoiceMsg::WaitFailed { wait, error } => self.on_wait_failed(wait, error),
             VoiceMsg::WaitLost { wait, error } => self.on_wait_lost(wait, error),
-            VoiceMsg::DownloadWake => self.start_wake_download(),
-            VoiceMsg::CancelWakeDownload => {
-                if let Some(d) = self.voice.wake.download.take() {
-                    d.cancel.store(true, Ordering::Relaxed);
-                }
-                Task::none()
-            }
             VoiceMsg::WakeDownloadProgress { done, total } => {
                 if let Some(d) = self.voice.wake.download.as_mut() {
                     d.done = done;
@@ -983,15 +990,15 @@ impl App {
                         self.voice.wake.failed = None;
                         if self.resume_waiting() {
                             self.status = tr!("Waiting for “Hey, Clew”").into();
-                        } else if self.voice.wake.failed.is_none() {
+                        } else if self.voice.wake.failed.is_none()
+                            && self.voice.prefs.wake
+                            && !self.voice.mic_on
+                            && let Some(why) = self.why_not_waiting()
+                        {
                             // Turned on and not listening, it does not
-                            // wait yet: what it still needs is said, not
-                            // that it is ready. (Failing, it said why.)
-                            let why = (self.voice.prefs.wake && !self.voice.mic_on)
-                                .then(|| self.why_not_waiting())
-                                .flatten();
-                            self.status =
-                                why.unwrap_or_else(|| tr!("{model} is ready", model = name));
+                            // wait yet: what it still needs is said.
+                            // (Failing, it said why.)
+                            self.status = why;
                         }
                     }
                     Err(e) => {
@@ -1005,30 +1012,13 @@ impl App {
                 }
                 Task::none()
             }
-            VoiceMsg::RemoveWake => self.remove_wake_model(),
-            VoiceMsg::WakeRemoved(result) => {
-                match result {
-                    Ok(()) => {
-                        // What failed with it is gone too.
-                        self.voice.wake.error = None;
-                        self.voice.wake.failed = None;
-                        self.status = tr!("Removed {model}", model = name);
-                    }
-                    Err(e) => {
-                        self.status =
-                            tr!("Could not remove {model}: {error}", model = name, error = e);
-                        self.voice.wake.error = Some(e);
-                    }
-                }
-                Task::none()
-            }
             _ => Task::none(),
         }
     }
 
-    /// Download the model (the button that says its size): the archive,
-    /// checked against its size and checksum as it lands, then the files it
-    /// runs from taken out of it, each checked.
+    /// Download the model ([`App::fetch_wake_model`]): the archive, checked
+    /// against its size and checksum as it lands, then the files it runs
+    /// from taken out of it, each checked.
     fn start_wake_download(&mut self) -> Task<Message> {
         if self.voice.wake.download.is_some() {
             return Task::none();
@@ -1123,37 +1113,6 @@ impl App {
             size = MODEL.size_mb()
         );
         task
-    }
-
-    /// Remove the model: the microphone stops waiting, and what runs the
-    /// model lets go of it first — Windows will not delete a file in use.
-    fn remove_wake_model(&mut self) -> Task<Message> {
-        let Some(store) = self.voice.store.clone() else {
-            return Task::none();
-        };
-        let claim = match Claim::take(spot::dir(&store), ClaimedFor::Removal) {
-            Ok(claim) => claim,
-            Err(held) => {
-                self.status = held.busy(crate::i18n::lookup(MODEL.name));
-                return Task::none();
-            }
-        };
-        self.stop_waiting();
-        let spotters = self.voice.wake.spotters.clone();
-        Task::perform(
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    let _claim = claim;
-                    if let Some(spotters) = spotters {
-                        spotters.stop();
-                    }
-                    spot::remove(&store).map_err(|e| e.to_string())
-                })
-                .await
-                .unwrap_or_else(|_| Err(tr!("the removal failed unexpectedly").into()))
-            },
-            |result| Message::Voice(VoiceMsg::WakeRemoved(result)),
-        )
     }
 }
 

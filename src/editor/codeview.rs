@@ -706,6 +706,15 @@ impl HlKind {
 /// [`CodeView::on_gutter`]).
 type OnGutter<'a, Message> = Box<dyn Fn(Option<usize>, Point) -> Message + 'a>;
 
+/// A jump label over the code ([`CodeView::jump_labels`]): the letters to
+/// type, drawn over the cells from display column `col` of 0-based `line`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JumpLabel {
+    pub line: usize,
+    pub col: usize,
+    pub code: String,
+}
+
 pub struct CodeView<'a, Message> {
     lines: &'a [HlLine],
     max_cols: usize,
@@ -714,6 +723,8 @@ pub struct CodeView<'a, Message> {
     default_color: Color,
     /// Ordered char selection: ((start line, start col), (end line, end col)).
     selection: Option<((usize, usize), (usize, usize))>,
+    /// The jump labels up over the code, if any ([`JumpLabel`]).
+    jump_labels: Vec<JumpLabel>,
     /// Block cursor position (0-based line, col) — drawn only when `Some`.
     cursor: Option<(usize, usize)>,
     /// The line read: washed with the accent, its number bright, whether or
@@ -836,6 +847,7 @@ impl<'a, Message> CodeView<'a, Message> {
             unverified_breakpoints: HashSet::new(),
             debug_current: None,
             debug_simulated: false,
+            jump_labels: Vec::new(),
             inlay_hints: None,
             inlay_color: default_color,
             inactive: None,
@@ -968,6 +980,13 @@ impl<'a, Message> CodeView<'a, Message> {
 
     pub fn selection(mut self, sel: Option<((usize, usize), (usize, usize))>) -> Self {
         self.selection = sel;
+        self
+    }
+
+    /// Labels to draw over the code, each over the start of a word: typed,
+    /// the caret goes there (`App::start_code_jump`).
+    pub fn jump_labels(mut self, labels: Vec<JumpLabel>) -> Self {
+        self.jump_labels = labels;
         self
     }
 
@@ -2168,6 +2187,15 @@ where
                     .then(|| (point.y / lh) as usize)
             })
             .flatten();
+        // The jump labels, by line. Where each goes is worked out with its
+        // row; they are drawn after the rows, in a layer over the code
+        // (within one, quads draw before text: a label's ground lay under
+        // the word it stands on).
+        let mut labels_by_line: HashMap<usize, Vec<&JumpLabel>> = HashMap::new();
+        for label in &self.jump_labels {
+            labels_by_line.entry(label.line).or_default().push(label);
+        }
+        let mut label_marks: Vec<(f32, f32, f32, &str)> = Vec::new();
         for row in first..last {
             if row < first_shown_row {
                 continue;
@@ -2183,6 +2211,10 @@ where
             let shaped = cache.paragraphs.get(row - cache.first);
             let cw = state.char_width;
             let cols_x = |c0: usize, c1: Option<usize>| self.cols_x(i, shaped, cw, c0, c1);
+            for label in labels_by_line.get(&i).into_iter().flatten() {
+                let (x0, _) = cols_x(label.col, Some(label.col + 1));
+                label_marks.push((text_x0 + x0, y, code_y, label.code.as_str()));
+            }
 
             // Debug: highlight the current stopped line across the FULL editor
             // width. The widget lays out to content width (longest line), so we
@@ -2687,6 +2719,72 @@ where
             }
         }
 
+        // The jump labels: the code fades under them, and each stands over
+        // the first cells of its word in the code's own face, on its
+        // baseline — letters to type, read apart from the code they are
+        // in. A filled badge on each, as a control's code has, was a wall
+        // of them over a screen of code: two hundred words in view.
+        if !label_marks.is_empty() {
+            let cw = state.char_width;
+            let right = self
+                .minimap_band(viewport)
+                .map_or(viewport.x + viewport.width, |band| band.x);
+            let over = Rectangle {
+                x: viewport.x,
+                y: viewport.y + sticky_h,
+                width: (right - viewport.x).max(0.0),
+                height: (viewport.height - sticky_h).max(0.0),
+            };
+            let bg = theme::bg();
+            renderer.with_layer(over, |renderer| {
+                renderer.fill_quad(
+                    renderer::Quad {
+                        bounds: Rectangle {
+                            x: text_x0.max(over.x),
+                            width: (over.x + over.width - text_x0.max(over.x)).max(0.0),
+                            ..over
+                        },
+                        ..renderer::Quad::default()
+                    },
+                    theme::with_alpha(bg, JUMP_FADE),
+                );
+                for &(x, y, code_y, code) in &label_marks {
+                    // The letters it stands over, covered.
+                    let ground = Rectangle {
+                        x,
+                        y,
+                        width: code.chars().count() as f32 * cw,
+                        height: lh,
+                    };
+                    renderer.fill_quad(
+                        renderer::Quad {
+                            bounds: ground,
+                            ..renderer::Quad::default()
+                        },
+                        bg,
+                    );
+                    renderer.fill_text(
+                        text::Text {
+                            content: code.to_string(),
+                            bounds: Size::new(ground.width, lh),
+                            size: self.font_size.into(),
+                            line_height: text::LineHeight::Absolute(
+                                ts::MONO.normal(self.font_size).into(),
+                            ),
+                            font: crate::fonts::CODE_BOLD,
+                            align_x: text::Alignment::Left,
+                            align_y: iced::alignment::Vertical::Top,
+                            shaping: text::Shaping::Basic,
+                            wrapping: text::Wrapping::None,
+                        },
+                        Point::new(x, code_y),
+                        theme::accent(),
+                        ground,
+                    );
+                }
+            });
+        }
+
         // Sticky scroll: pin the enclosing headers at the very top. The rows
         // beneath were skipped above, so the panel fill covers clean editor
         // background; it extends to the first shown row so no sliver peeks at
@@ -2837,6 +2935,10 @@ where
 
 /// How wide the fade is where a line runs past the view's right edge.
 const RUNS_ON_FADE: f32 = 28.0;
+
+/// How far the code fades under the jump labels: enough that the labels
+/// are what is read, not so far that the word to go to cannot be found.
+const JUMP_FADE: f32 = 0.6;
 
 /// The room either side of the words in a chip past a line's end, and the
 /// widest its words are laid out.

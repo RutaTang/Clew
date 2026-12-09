@@ -236,9 +236,20 @@ fn just_downloaded(app: &App, id: &str) -> bool {
         .is_some_and(|at| at.elapsed() < crate::app::embedding::JUST_DOWNLOADED)
 }
 
-/// A download under way: how far it is, and its Cancel. The share is said
-/// in a slot as wide as "100%" reads, so its bar does not move as it grows.
+/// A download under way: how far it is, and its Cancel.
 pub(crate) fn getting<'a>(done: u64, total: u64, cancel: Message) -> Element<'a, Message> {
+    row![
+        coming(done, total),
+        form::action(tr!("Cancel"), Some(cancel)),
+    ]
+    .spacing(8)
+    .align_y(iced::Center)
+    .into()
+}
+
+/// How far a download is: its bar and its share, said in a slot as wide as
+/// "100%" reads, so the bar does not move as it grows.
+fn coming<'a>(done: u64, total: u64) -> Element<'a, Message> {
     let share = (done as f32 / total.max(1) as f32).clamp(0.0, 1.0);
     let percent = |share: f64| tr!("{percent}%", percent = crate::i18n::decimal(share, 0));
     let said = percent(f64::from(share) * 100.0);
@@ -257,62 +268,16 @@ pub(crate) fn getting<'a>(done: u64, total: u64, cancel: Message) -> Element<'a,
             &[&percent(100.0)],
             ts::SMALL,
         ),
-        form::action(tr!("Cancel"), Some(cancel)),
     ]
     .spacing(8)
     .align_y(iced::Center)
     .into()
 }
 
-/// Smart Turn's rows: what it does and its license, and at its right
-/// whether it is here — Remove — its download, or getting it; and what
-/// last went wrong with it.
-fn turn_rows(app: &App) -> Vec<Element<'_, Message>> {
-    super::heard::about(clew_voice::turn::MODEL.name, || turn_rows_of(app))
-}
-
-fn turn_rows_of(app: &App) -> Vec<Element<'_, Message>> {
-    use clew_voice::turn::{self as smart, MODEL};
-    let installed = app.voice.store.as_ref().is_some_and(smart::installed);
-    let state: Element<'_, Message> = if let Some(d) = &app.voice.turn.download {
-        getting(
-            d.done,
-            d.total.unwrap_or(MODEL.bytes),
-            Message::Voice(VoiceMsg::CancelTurnDownload),
-        )
-    } else if installed {
-        form::action(tr!("Remove"), Some(Message::Voice(VoiceMsg::RemoveTurn))).into()
-    } else {
-        form::action(
-            &tr!("Download ({size} MB)", size = MODEL.size_mb()),
-            Some(Message::Voice(VoiceMsg::DownloadTurn)),
-        )
-        .into()
-    };
-    let about = tr!("Tells when you've finished speaking, so a pause doesn't cut you off.");
-    let mut rows = vec![form::item_info(MODEL.name, about, None, state)];
-    let warning = |said: String| {
-        form::plain(
-            text(said)
-                .size(ts::SMALL)
-                .color(theme::warn())
-                .wrapping(Wrapping::WordOrGlyph),
-        )
-    };
-    if installed && app.voice.turn.judges.is_none() {
-        rows.push(warning(
-            tr!("This model needs clew-speak, which isn't installed alongside Clew").into(),
-        ));
-    }
-    if let Some(e) = &app.voice.turn.error {
-        rows.push(warning(crate::i18n::message(e)));
-    }
-    rows
-}
-
-/// Listening when called: the switch, and the keyword spotter that hears
-/// the call — at its right whether it is here — Remove — its download, or
-/// getting it; and what last went wrong with it, or with waiting.
+/// Listening when called: the switch — which fetches what hears the call,
+/// where it is missing — and under it, only while there is something to
+/// say: how far that is on its way, why it did not come, or why waiting
+/// stopped, each with its way to try again.
 fn wake_rows(app: &App) -> Vec<Element<'_, Message>> {
     let mut rows = vec![form::toggle_info(
         tr!("Start Listening When You Say “Hey, Clew”"),
@@ -322,72 +287,52 @@ fn wake_rows(app: &App) -> Vec<Element<'_, Message>> {
         app.voice.prefs.wake,
         |v| Message::Voice(VoiceMsg::SetWake(v)),
     )];
-    let name = crate::i18n::lookup(clew_voice::wake::MODEL.name);
-    rows.extend(super::heard::about(name, || wake_model_rows(app)));
-    rows
-}
-
-fn wake_model_rows(app: &App) -> Vec<Element<'_, Message>> {
-    use clew_voice::wake::{self as spot, MODEL};
-    let installed = app.voice.store.as_ref().is_some_and(spot::installed);
-    let state: Element<'_, Message> = if let Some(d) = &app.voice.wake.download {
-        getting(
+    if !app.voice.prefs.wake {
+        return rows;
+    }
+    // Turned off, the switch stops it: no Cancel beside it.
+    if let Some(d) = &app.voice.wake.download {
+        rows.push(form::plain(coming(
             d.done,
-            d.total.unwrap_or(MODEL.bytes),
-            Message::Voice(VoiceMsg::CancelWakeDownload),
-        )
-    } else if installed {
-        form::action(tr!("Remove"), Some(Message::Voice(VoiceMsg::RemoveWake))).into()
-    } else {
-        form::action(
-            &tr!("Download ({size} MB)", size = MODEL.size_mb()),
-            Some(Message::Voice(VoiceMsg::DownloadWake)),
-        )
-        .into()
-    };
-    let about = tr!("Listens only for “Hey, Clew”.");
-    let mut rows = vec![form::item_info(
-        crate::i18n::lookup(MODEL.name),
-        about,
-        None,
-        state,
-    )];
-    let warning = |said: String| {
-        form::plain(
-            text(said)
-                .size(ts::SMALL)
-                .color(theme::warn())
-                .wrapping(Wrapping::WordOrGlyph),
-        )
-    };
-    if installed && app.voice.wake.spotters.is_none() {
-        rows.push(warning(
-            tr!("This model needs clew-speak, which isn't installed alongside Clew").into(),
-        ));
+            d.total.unwrap_or(clew_voice::wake::MODEL.bytes),
+        )));
+        return rows;
     }
-    if let Some(e) = &app.voice.wake.error {
-        rows.push(warning(crate::i18n::message(e)));
-    }
-    // Waiting ended by failing, its switch still on: said so — the switch,
-    // on, said nothing of it — and begun again from here, where only off
-    // and on again began it.
-    if let Some(why) = &app.voice.wake.failed
-        && app.voice.prefs.wake
-    {
-        let said = text(tr!(
-            "Stopped waiting for “Hey, Clew”: {error}",
-            error = crate::i18n::message(why)
-        ))
-        .size(ts::SMALL)
-        .color(theme::warn())
-        .wrapping(Wrapping::WordOrGlyph)
-        .width(Fill);
+    // What hears the call did not come, or waiting ended by failing, the
+    // switch still on: said so — the switch, on, said nothing of it — and
+    // begun again from here, where only off and on again began it.
+    let why = match (&app.voice.wake.error, &app.voice.wake.failed) {
+        (Some(e), _) => Some(crate::i18n::message(e)),
+        (None, Some(why)) => Some(
+            tr!(
+                "Stopped waiting for “Hey, Clew”: {error}",
+                error = crate::i18n::message(why)
+            )
+            .to_string(),
+        ),
+        (None, None) => None,
+    };
+    if let Some(why) = why {
+        let said = text(why)
+            .size(ts::SMALL)
+            .color(theme::warn())
+            .wrapping(Wrapping::WordOrGlyph)
+            .width(Fill);
         let again = form::action(
             tr!("Try Again"),
             Some(Message::Voice(VoiceMsg::SetWake(true))),
         );
         rows.push(form::plain(
             row![said, again].spacing(8).align_y(iced::Center),
+        ));
+    } else if app.voice.wake.spotters.is_none() {
+        rows.push(form::plain(
+            text(tr!(
+                "“Hey, Clew” needs clew-speak, which is not installed beside Clew"
+            ))
+            .size(ts::SMALL)
+            .color(theme::warn())
+            .wrapping(Wrapping::WordOrGlyph),
         ));
     }
     rows
@@ -447,26 +392,7 @@ pub(crate) fn voice_section(app: &App) -> Element<'_, Message> {
             }),
         ));
     }
-    listening.push(form::toggle(
-        tr!("Run Spoken Commands"),
-        None,
-        app.voice.prefs.run_commands,
-        |v| Message::Voice(VoiceMsg::SetRunCommands(v)),
-    ));
-    listening.push(form::toggle(
-        tr!("Send Spoken Questions to Ask Right Away"),
-        None,
-        app.voice.prefs.send_questions,
-        |v| Message::Voice(VoiceMsg::SetSendQuestions(v)),
-    ));
-    listening.push(form::toggle(
-        tr!("Talk Over Clew While It Speaks"),
-        None,
-        app.voice.prefs.talk_over,
-        |v| Message::Voice(VoiceMsg::SetTalkOver(v)),
-    ));
     listening.extend(wake_rows(app));
-    listening.extend(turn_rows(app));
     // Groups, and no captions around them: the voice key is on the button
     // it starts, and where models are kept is no setting.
     form::page(vec![

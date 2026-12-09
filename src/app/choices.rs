@@ -267,21 +267,6 @@ impl App {
             });
         }
         out.push(switch(
-            tr_noop!("Run Spoken Commands"),
-            tr_noop!("spoken commands, voice commands"),
-            |on| Message::Voice(VoiceMsg::SetRunCommands(on)),
-        ));
-        out.push(switch(
-            tr_noop!("Send Spoken Questions to Ask Right Away"),
-            tr_noop!("send questions right away, send spoken questions"),
-            |on| Message::Voice(VoiceMsg::SetSendQuestions(on)),
-        ));
-        out.push(switch(
-            tr_noop!("Talk Over Clew While It Speaks"),
-            tr_noop!("talk over Clew, interrupt Clew, barge in"),
-            |on| Message::Voice(VoiceMsg::SetTalkOver(on)),
-        ));
-        out.push(switch(
             tr_noop!("Start Listening When You Say “Hey, Clew”"),
             tr_noop!("hey Clew, bye Clew, wake word, wake phrase, listen when called"),
             |on| Message::Voice(VoiceMsg::SetWake(on)),

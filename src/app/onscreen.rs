@@ -26,9 +26,6 @@ pub(crate) const ALONE: &str =
 /// reject" its only way to decline), or a word that also puts away what is
 /// on top ("cancel"): its answer wants its own words.
 pub(crate) const BY_NAME: &str = tr_noop!("To choose an answer, say the words on its button");
-/// … spoken commands are off: voice presses nothing.
-pub(crate) const COMMANDS_OFF: &str =
-    tr_noop!("Spoken commands are off. Use the buttons to answer the question.");
 
 /// What was said to a question waiting ([`App::said_to_question`]).
 pub(crate) enum ToQuestion {
@@ -671,9 +668,7 @@ impl App {
             }
             _ => {}
         }
-        let why = if !self.voice.prefs.run_commands {
-            COMMANDS_OFF
-        } else if meant.is_none() {
+        let why = if meant.is_none() {
             BY_NAME
         } else if more {
             ALONE
@@ -715,7 +710,7 @@ impl App {
     }
 
     /// An answer said (`text`), held, saying `why` ([`TOO_SOON`], [`ASKED`],
-    /// [`ALONE`], [`BY_NAME`], [`COMMANDS_OFF`], or a button's own reason): it presses
+    /// [`ALONE`], [`BY_NAME`], or a button's own reason): it presses
     /// nothing, and goes nowhere else — sent on to Ask, a "yes" would read
     /// to the agent asking as consent.
     pub(crate) fn hold_answer(&mut self, text: String, why: &'static str) -> Task<Message> {

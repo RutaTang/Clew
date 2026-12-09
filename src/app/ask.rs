@@ -1090,6 +1090,11 @@ impl App {
         for pin in &self.proj.ask_pins {
             context.push_str(&pin_context(pin));
         }
+        // Said aloud, with no command named: the model's to tell what is
+        // meant, and to do it in the window where it is a thing to do.
+        if spoken {
+            context.push_str(&self.said_aloud_context());
+        }
         // Replay recent turns so follow-ups resolve.
         const HIST_TURNS: usize = 6;
         let start = self.proj.ask_turns.len().saturating_sub(HIST_TURNS);
@@ -1392,8 +1397,11 @@ impl App {
             return Task::none();
         };
         self.proj.asking = false;
+        // The window did what was asked, and the turn ended there
+        // (`App::end_turn_in_window`): no answer to read, or to say.
+        let window_did = self.proj.ask_turns[idx].extras.window_did;
         // Answered with the card put away: the pill marks it, to be read.
-        if !self.ask_view.is_open() && !matches!(outcome, StreamOutcome::Stopped) {
+        if !self.ask_view.is_open() && !matches!(outcome, StreamOutcome::Stopped) && !window_did {
             self.proj.ask_unread = true;
         }
         // Its tool calls waiting for an answer wait for nothing now (a
@@ -1493,8 +1501,9 @@ impl App {
             },
         );
         // What is left of an answer said aloud is said — why it failed,
-        // too; a Stop stops it.
-        let said = if matches!(outcome, StreamOutcome::Stopped) {
+        // too; a Stop stops it, and so does the window doing what was
+        // asked: a remark begun before it did is not gone on with.
+        let said = if matches!(outcome, StreamOutcome::Stopped) || window_did {
             // This answer's speech, not another's: a Stop's close can come
             // after the next question was asked.
             self.hush_answer(stream);

@@ -124,6 +124,30 @@ pub enum Motion {
     /// The last line's first non-blank column, as vim's `G` goes (Ctrl+End
     /// goes to its end, [`Motion::FileEnd`]).
     LastLine,
+    /// The last character of the word at the caret, or of the next one
+    /// (vim's `e`).
+    WordEnd,
+    /// The line's first column that is not blank (vim's `^`).
+    FirstNonBlank,
+    /// The next blank line down, or the file's last line (vim's `}`).
+    ParagraphForward,
+    /// The blank line before, or the file's first line (vim's `{`).
+    ParagraphBack,
+    /// The bracket that pairs with the one at the caret, or with the first
+    /// one after it on its line (vim's `%`).
+    MatchBracket,
+    /// A line by its number, from 0, at its first column that is not
+    /// blank — unfolded, if it was folded away (vim's `30G` under a
+    /// selection; a jump to a line goes through `App::open_file`).
+    ToLine(usize),
+}
+
+/// A selection made from the keys (vim's `v` and `V`): where it began, and
+/// whether it takes whole lines. The caret is its other end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Visual {
+    pub anchor: Pos,
+    pub lines: bool,
 }
 
 /// The most sticky headers pinned over the top of a code view: the innermost
@@ -188,6 +212,10 @@ pub struct Viewer {
     pub selection: Option<Selection>,
     /// Last clicked position as (0-based line, 0-based display column).
     pub caret: Option<(usize, usize)>,
+    /// A selection being made from the keys ([`Visual`]): every motion
+    /// takes it along ([`Viewer::extend_visual`]). `None` for a selection
+    /// the pointer made, and for none.
+    pub visual: Option<Visual>,
     /// Foldable regions `(header, end)`; the fold hides `header+1 ..= end`.
     pub folds: Vec<(usize, usize)>,
     /// Header lines of `folds`, as a set for cheap membership tests / borrows.
@@ -368,6 +396,7 @@ impl Viewer {
             target_line: None,
             selection: None,
             caret: None,
+            visual: None,
             folds,
             fold_header_set,
             collapsed: HashSet::new(),
@@ -549,6 +578,10 @@ impl Viewer {
         if let Some((line, col)) = self.caret {
             let line = line.min(self.lines.len().saturating_sub(1));
             self.caret = Some((line, col.min(self.line_len(line))));
+        }
+        // A selection made from the keys was of the text that was.
+        if self.visual.take().is_some() {
+            self.selection = None;
         }
         // Each folded block where its first line is now: the line that
         // says the same, nearest where it was, if it heads a fold. Kept by
@@ -1211,9 +1244,176 @@ impl Viewer {
             }
             Motion::WordForward => (line, col) = self.word_forward(line, col, last_line),
             Motion::WordBack => (line, col) = self.word_back(line, col),
+            Motion::WordEnd => (line, col) = self.word_end(line, col, last_line),
+            Motion::FirstNonBlank => col = self.first_non_blank(line),
+            Motion::ParagraphForward => {
+                // Off the blank lines the caret is among, then on to the
+                // next one — or the file's end.
+                while self.is_blank(line) {
+                    let next = self.next_visible(line, last_line);
+                    if next == line {
+                        break;
+                    }
+                    line = next;
+                }
+                while !self.is_blank(line) {
+                    let next = self.next_visible(line, last_line);
+                    if next == line {
+                        break;
+                    }
+                    line = next;
+                }
+                col = if self.is_blank(line) {
+                    0
+                } else {
+                    self.line_len(line)
+                };
+            }
+            Motion::ParagraphBack => {
+                while self.is_blank(line) {
+                    let prev = self.prev_visible(line);
+                    if prev == line {
+                        break;
+                    }
+                    line = prev;
+                }
+                while !self.is_blank(line) {
+                    let prev = self.prev_visible(line);
+                    if prev == line {
+                        break;
+                    }
+                    line = prev;
+                }
+                col = 0;
+            }
+            Motion::MatchBracket => {
+                let chars = self.line_chars(line);
+                let pair = (col..chars.len())
+                    .filter(|&c| matches!(chars[c], '(' | ')' | '[' | ']' | '{' | '}'))
+                    .find_map(|c| self.matching_bracket(line, c));
+                if let Some((l, c)) = pair {
+                    // Its pair may be folded away: a caret there is not drawn.
+                    self.reveal(l);
+                    (line, col) = (l, c);
+                }
+            }
+            Motion::ToLine(to) => {
+                line = to.min(last_line);
+                self.reveal(line);
+                col = self.first_non_blank(line);
+            }
         }
         self.caret = Some((line, col));
         self.selection = None;
+        self.extend_visual();
+    }
+
+    /// Whether line `line` (from 0) holds nothing but blanks.
+    fn is_blank(&self, line: usize) -> bool {
+        self.lines
+            .get(line)
+            .is_none_or(|l| l.spans.iter().all(|(text, _)| text.trim().is_empty()))
+    }
+
+    /// The first column of `line` that is not blank; its end, if all of it
+    /// is.
+    fn first_non_blank(&self, line: usize) -> usize {
+        self.line_chars(line)
+            .iter()
+            .take_while(|c| c.is_whitespace())
+            .count()
+            .min(self.line_len(line))
+    }
+
+    /// A selection made from the keys follows the caret: from where it
+    /// began to the caret, the character under each end taken with it, as
+    /// vim's is — or the whole of every line between them. Called after
+    /// every move of the caret that a key made; nothing to do without one.
+    pub fn extend_visual(&mut self) {
+        let Some(visual) = self.visual else {
+            return;
+        };
+        let caret = self.caret.unwrap_or(visual.anchor);
+        let (from, to) = if visual.anchor <= caret {
+            (visual.anchor, caret)
+        } else {
+            (caret, visual.anchor)
+        };
+        self.selection = Some(if visual.lines {
+            ((from.0, 0), (to.0, self.line_len(to.0)))
+        } else {
+            (from, (to.0, (to.1 + 1).min(self.line_len(to.0))))
+        });
+    }
+
+    /// What a selection made from the keys holds, as vim yanks it: whole
+    /// lines, each with its line end — an empty one too — or the
+    /// characters between its ends.
+    pub fn visual_text(&self) -> Option<String> {
+        let visual = self.visual?;
+        if !visual.lines {
+            return self.selected_text();
+        }
+        let caret = self.caret.unwrap_or(visual.anchor);
+        Some(self.lines_text(visual.anchor.0.min(caret.0), visual.anchor.0.max(caret.0)))
+    }
+
+    /// Lines `first..=last` (from 0) as they are in the file, each with
+    /// its line end.
+    pub fn lines_text(&self, first: usize, last: usize) -> String {
+        let mut out = String::new();
+        for line in first..=last.min(self.line_count().saturating_sub(1)) {
+            out.push_str(self.source_line(line).unwrap_or(""));
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Whether the file is read as lines of code in the code view — not as
+    /// a rendered document, a notebook's cells, or a picture: what the
+    /// caret's keys and the jump labels are for.
+    pub fn reads_as_code(&self) -> bool {
+        self.media.is_none()
+            && self.shows_cells().is_none()
+            && (self.md.is_none() || self.show_source)
+    }
+
+    /// Where a jump label goes on each of `rows` (display rows, folds
+    /// counted): the start of every word there, as `w` stops at them —
+    /// no further right than `max_col`, where a line runs out of view.
+    /// But a word of one letter with the next word hard against it (`a.b`,
+    /// "a file"): a label of two letters on it ran into the next word's,
+    /// and the two read as one. The next word's label is a step from it.
+    pub fn word_starts(&self, rows: std::ops::Range<usize>, max_col: usize) -> Vec<Pos> {
+        let is_word = analyze::is_ident_char;
+        let mut out = Vec::new();
+        for row in rows {
+            if row >= self.content_rows() {
+                break;
+            }
+            let line = self.line_at_row(row);
+            let chars = self.line_chars(line);
+            let on_line = out.len();
+            // Whether the last word kept took the place of the one before
+            // it: it is not given up in turn (`a.b.c` keeps `b`).
+            let mut took = false;
+            for (c, ch) in chars.iter().enumerate().take(max_col) {
+                if !is_word(*ch) || (c > 0 && is_word(chars[c - 1])) {
+                    continue;
+                }
+                let against = out.len() > on_line && out.last().is_some_and(|&(_, b)| b + 2 == c);
+                if against && took {
+                    took = false;
+                    continue;
+                }
+                if against {
+                    out.pop();
+                }
+                took = against;
+                out.push((line, c));
+            }
+        }
+        out
     }
 
     /// Next visible line below `line` (skips folded-away lines).
@@ -1281,6 +1481,34 @@ impl Viewer {
             c -= 1;
         }
         (line, c)
+    }
+
+    /// The last character of the word the caret is in, or — at its end
+    /// already, or between words — of the next one, over a fold as
+    /// `word_forward` goes. Nothing further: the caret stays.
+    fn word_end(&self, line: usize, col: usize, last_line: usize) -> (usize, usize) {
+        let is_word = analyze::is_ident_char;
+        let (mut at, mut chars) = (line, self.line_chars(line));
+        let mut c = col + 1;
+        loop {
+            while c < chars.len() && !is_word(chars[c]) {
+                c += 1;
+            }
+            if c < chars.len() {
+                break;
+            }
+            let next = self.next_visible(at, last_line);
+            if next == at {
+                return (line, col);
+            }
+            at = next;
+            chars = self.line_chars(at);
+            c = 0;
+        }
+        while c + 1 < chars.len() && is_word(chars[c + 1]) {
+            c += 1;
+        }
+        (at, c)
     }
 
     /// Whether line `line0` (from 0) holds code: something but blanks and

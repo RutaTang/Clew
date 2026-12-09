@@ -190,6 +190,19 @@ fn fetch_over_net(
     )
 }
 
+/// What a test's window downloads with, unless the test gives it its own:
+/// nothing — a model fetched unasked ([`App::fetch_turn_model`]) is never
+/// fetched from the network by a test that only turns the microphone on.
+fn fetch_nothing(
+    _url: &str,
+    _max_bytes: u64,
+    _cancel: &AtomicBool,
+    _sink: &mut dyn std::io::Write,
+    _progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<u64, String> {
+    Err("a test downloads nothing".into())
+}
+
 /// A `&mut dyn Write` as an `impl Write`.
 struct WriteRef<'a>(&'a mut dyn std::io::Write);
 
@@ -318,9 +331,6 @@ pub(crate) struct ModelDownload {
 pub(crate) enum Pref {
     Model,
     Language,
-    RunCommands,
-    SendQuestions,
-    TalkOver,
     /// Start listening when called ([`VoicePrefs::wake`]).
     Wake,
     Speak,
@@ -337,14 +347,6 @@ pub(crate) struct VoicePrefs {
     /// The language spoken, as whisper's code; `None` to let a multilingual
     /// model tell.
     pub language: Option<String>,
-    /// Run what plainly names a command.
-    pub run_commands: bool,
-    /// Ask what is not one at once, rather than leave it in the input.
-    pub send_questions: bool,
-    /// Let the reader talk over Clew while it speaks: the microphone stays
-    /// open, Clew's own voice taken out of what it hears
-    /// ([`clew_voice::echo`]). Off, it waits until Clew is done.
-    pub talk_over: bool,
     /// Wait for "Hey, Clew" whenever the microphone is not listening, and
     /// listen once it is said ([`crate::app::wake`]).
     pub wake: bool,
@@ -361,9 +363,6 @@ impl Default for VoicePrefs {
         Self {
             model: models::DEFAULT_MODEL.to_string(),
             language: None,
-            run_commands: true,
-            send_questions: true,
-            talk_over: true,
             wake: false,
             read_aloud: ReadAloud::Spoken,
             speed: 1.0,
@@ -467,15 +466,6 @@ impl VoicePrefs {
             .and_then(|v| v.as_str())
             .filter(|l| LANGUAGES.iter().any(|(code, _)| *code == Some(*l)))
             .map(str::to_string);
-        if let Some(on) = section.get("commands").and_then(|v| v.as_bool()) {
-            prefs.run_commands = on;
-        }
-        if let Some(on) = section.get("send").and_then(|v| v.as_bool()) {
-            prefs.send_questions = on;
-        }
-        if let Some(on) = section.get("talk_over").and_then(|v| v.as_bool()) {
-            prefs.talk_over = on;
-        }
         if let Some(on) = section.get("wake").and_then(|v| v.as_bool()) {
             prefs.wake = on;
         }
@@ -530,15 +520,6 @@ impl VoicePrefs {
                         section.remove("language");
                     }
                 },
-                Pref::RunCommands => {
-                    section.insert("commands".into(), self.run_commands.into());
-                }
-                Pref::SendQuestions => {
-                    section.insert("send".into(), self.send_questions.into());
-                }
-                Pref::TalkOver => {
-                    section.insert("talk_over".into(), self.talk_over.into());
-                }
                 Pref::Wake => {
                     section.insert("wake".into(), self.wake.into());
                 }
@@ -669,6 +650,11 @@ impl VoiceState {
     }
 
     pub(crate) fn new() -> Self {
+        let fetch: Fetch = if cfg!(test) {
+            fetch_nothing
+        } else {
+            fetch_over_net
+        };
         Self {
             phase: VoicePhase::Idle,
             listening: None,
@@ -692,7 +678,7 @@ impl VoiceState {
             store: voice_store(),
             open_mic: open_system_mic,
             transcriber: ENGINE.clone(),
-            fetch: fetch_over_net,
+            fetch,
             speech: crate::app::speech::Speech::new(),
             turn: crate::app::turn::TurnState::new(),
             wake: crate::app::wake::WakeState::new(),
@@ -808,18 +794,8 @@ pub enum VoiceMsg {
         pause: u64,
         result: Result<f32, String>,
     },
-    /// Download Smart Turn (the button that says its size).
-    DownloadTurn,
-    CancelTurnDownload,
-    TurnDownloadProgress {
-        done: u64,
-        total: Option<u64>,
-    },
+    /// Smart Turn's download ([`App::fetch_turn_model`]) ended.
     TurnDownloaded(Result<(), String>),
-    /// Delete Smart Turn.
-    RemoveTurn,
-    /// Smart Turn deleted, or why it could not be.
-    TurnRemoved(Result<(), String>),
     /// Wait for "Hey, Clew" whenever the microphone is not listening
     /// ([`VoicePrefs::wake`]).
     SetWake(bool),
@@ -835,18 +811,13 @@ pub enum VoiceMsg {
         wait: u64,
         error: String,
     },
-    /// Download the keyword spotter (the button that says its size).
-    DownloadWake,
-    CancelWakeDownload,
+    /// The keyword spotter's download ([`App::fetch_wake_model`]), as it
+    /// comes.
     WakeDownloadProgress {
         done: u64,
         total: Option<u64>,
     },
     WakeDownloaded(Result<(), String>),
-    /// Delete the keyword spotter.
-    RemoveWake,
-    /// The keyword spotter deleted, or why it could not be.
-    WakeRemoved(Result<(), String>),
     /// What a run heard: its words, or why there are none.
     Transcribed {
         token: u64,
@@ -873,10 +844,6 @@ pub enum VoiceMsg {
     PickModel(&'static str),
     /// The language a multilingual model hears; `None` to let it tell.
     SetLanguage(Option<&'static str>),
-    SetRunCommands(bool),
-    SetSendQuestions(bool),
-    /// Let the reader talk over Clew ([`VoicePrefs::talk_over`]).
-    SetTalkOver(bool),
     /// A sentence made into speech, or a part of it, for the stop round it
     /// was made in — or why it could not be.
     Spoken {
@@ -1254,22 +1221,16 @@ impl App {
                 pause,
                 result,
             } => self.on_judged(listen, pause, result),
-            message @ (VoiceMsg::DownloadTurn
-            | VoiceMsg::CancelTurnDownload
-            | VoiceMsg::TurnDownloadProgress { .. }
-            | VoiceMsg::TurnDownloaded(_)
-            | VoiceMsg::RemoveTurn
-            | VoiceMsg::TurnRemoved(_)) => self.on_turn_settings(message),
+            VoiceMsg::TurnDownloaded(result) => {
+                self.on_turn_fetched(result);
+                Task::none()
+            }
             message @ (VoiceMsg::SetWake(_)
             | VoiceMsg::Called(_)
             | VoiceMsg::WaitFailed { .. }
             | VoiceMsg::WaitLost { .. }
-            | VoiceMsg::DownloadWake
-            | VoiceMsg::CancelWakeDownload
             | VoiceMsg::WakeDownloadProgress { .. }
-            | VoiceMsg::WakeDownloaded(_)
-            | VoiceMsg::RemoveWake
-            | VoiceMsg::WakeRemoved(_)) => self.on_wake(message),
+            | VoiceMsg::WakeDownloaded(_)) => self.on_wake(message),
             VoiceMsg::Transcribed { token, result } => self.on_transcribed(token, result),
             VoiceMsg::Confirm => match self.voice.confirm.take() {
                 Some(waiting) => {
@@ -1282,7 +1243,11 @@ impl App {
                 }
                 None => Task::none(),
             },
-            VoiceMsg::Download(id) => self.start_model_download(id),
+            // With a model to listen with comes Smart Turn, which listening
+            // is better with: there by the time anything is said.
+            VoiceMsg::Download(id) => {
+                Task::batch([self.start_model_download(id), self.fetch_turn_model()])
+            }
             VoiceMsg::CancelDownload(id) => {
                 if let Some(d) = self.voice.downloads.remove(id) {
                     d.cancel.store(true, Ordering::Relaxed);
@@ -1378,41 +1343,6 @@ impl App {
             VoiceMsg::SetLanguage(language) => {
                 self.voice.prefs.language = language.map(str::to_string);
                 self.save_voice_pref(Pref::Language);
-                Task::none()
-            }
-            VoiceMsg::SetRunCommands(on) => {
-                self.voice.prefs.run_commands = on;
-                self.save_voice_pref(Pref::RunCommands);
-                Task::none()
-            }
-            VoiceMsg::SetSendQuestions(on) => {
-                self.voice.prefs.send_questions = on;
-                self.save_voice_pref(Pref::SendQuestions);
-                Task::none()
-            }
-            VoiceMsg::SetTalkOver(on) => {
-                self.voice.prefs.talk_over = on;
-                self.save_voice_pref(Pref::TalkOver);
-                // The microphone open now was opened as it was then: open
-                // it again as it is now — or, Clew speaking, let it wait.
-                if self.voice.phase != VoicePhase::Idle
-                    && self
-                        .voice
-                        .listening_now()
-                        .is_some_and(|l| l.silence_after_speech().is_none())
-                {
-                    self.close_mic();
-                    if self.voice.speech.is_speaking() && !on {
-                        self.voice.speech.go_on();
-                    } else {
-                        self.resume_listening();
-                    }
-                }
-                // So is the one waiting for "Hey, Clew".
-                if self.voice.wake.is_waiting() {
-                    self.stop_waiting();
-                    self.resume_waiting();
-                }
                 Task::none()
             }
         }
@@ -1563,41 +1493,16 @@ impl App {
         self.wait_with(mic)
     }
 
-    /// Clew is about to speak — an answer it reads aloud is coming, Settings'
-    /// Try: the microphone, on, waits until all is said
-    /// ([`App::resume_listening`]), or it would hear Clew. Someone being
-    /// heard is heard out first.
-    pub(crate) fn hold_mic_for_clew(&mut self) {
-        // Talked over, Clew is heard through: the microphone stays open.
-        // Held while the reader is heard, it says nothing yet.
-        if self.voice.prefs.talk_over || self.voice.speech.held() {
-            return;
-        }
-        let hearing = self
-            .voice
-            .listening_now()
-            .is_some_and(|l| l.silence_after_speech().is_some());
-        if !hearing {
-            self.close_mic();
-        }
-    }
-
     /// The voice settings another window changed, taken as this one's: what
     /// the Ask card says of answers not heard follows which are read
     /// ([`Speech::answers_read`](crate::app::speech::Speech::answers_read)),
-    /// and waiting follows them — stopped, or opened anew for talking over
-    /// Clew or not. Begun only where the shell has it begin: in the window
-    /// in front.
+    /// and waiting follows them — stopped once it is switched off. Begun
+    /// only where the shell has it begin: in the window in front.
     pub(crate) fn adopt_voice_prefs(&mut self, prefs: VoicePrefs) {
-        let reopen = prefs.talk_over != self.voice.prefs.talk_over;
         self.voice.prefs = prefs;
         self.voice.speech.answers_read(self.voice.prefs.read_aloud);
-        let waiting = self.voice.wake.is_waiting();
-        if !self.voice.prefs.wake || reopen {
+        if !self.voice.prefs.wake {
             self.stop_waiting();
-        }
-        if waiting && reopen && self.voice.prefs.wake {
-            self.resume_waiting();
         }
     }
 
@@ -1621,18 +1526,12 @@ impl App {
 
     /// With the microphone on, once nothing keeps it closed, it opens for
     /// what is said next — at once after what was said last, which is
-    /// worked out meanwhile. Not while Clew speaks, nor while an answer it
-    /// will read aloud is still coming: it would hear Clew. Once all is
-    /// said, or the answer is over (`on_ask_stream_ended`), this is asked
-    /// again. And only with a model to hear with: this never sends the
-    /// reader to Settings for one.
+    /// worked out meanwhile, and while Clew speaks too: the reader talks
+    /// over it as over a person, Clew's own voice taken out of what the
+    /// microphone hears ([`clew_voice::echo`]). Only with a model to hear
+    /// with: this never sends the reader to Settings for one.
     pub(crate) fn resume_listening(&mut self) {
         if !self.voice.mic_on || self.voice.phase != VoicePhase::Idle {
-            return;
-        }
-        if !self.voice.prefs.talk_over
-            && (self.voice.speech.is_speaking() || self.answer_read_aloud_coming())
-        {
             return;
         }
         if !self.voice.installed(self.voice.prefs.model()) {
@@ -1687,6 +1586,9 @@ impl App {
             };
             return self.update(Message::Settings(SettingsMsg::OpenAt(SettingsPage::Voice)));
         }
+        // What listening works better with, fetched unasked where it is
+        // missing: Smart Turn, and what hears "Hey, Clew" where that is on.
+        let fetched = Task::batch([self.fetch_turn_model(), self.fetch_wake_model()]);
         // Not called: what was heard before the key is not the lead of
         // what is said now.
         let waiting = self.voice.wake.is_waiting();
@@ -1706,7 +1608,7 @@ impl App {
         if self.voice.mic_on {
             self.say_listening();
         }
-        Task::none()
+        fetched
     }
 
     /// The status line, as listening begins.
@@ -1730,7 +1632,9 @@ impl App {
         let model = self.voice.prefs.model();
         let opened = match self.take_waiting_mic() {
             Some(mic) => Ok(mic),
-            None => (self.voice.open_mic)(MAX_SECONDS, self.voice.prefs.talk_over),
+            // Clew's own voice is taken out of what it hears: the reader
+            // talks over Clew.
+            None => (self.voice.open_mic)(MAX_SECONDS, true),
         };
         match opened {
             Ok(listening) => {
@@ -1809,12 +1713,6 @@ impl App {
                 self.voice.confirm = None;
                 return self.mic_off();
             }
-        }
-        // Not while Clew is held, saying nothing: what the reader says is
-        // heard out first — the call that held it.
-        if speaking && !self.voice.prefs.talk_over && quiet.is_none() && !self.voice.speech.held() {
-            self.hold_mic_for_clew();
-            return Task::none();
         }
         // Said over Clew: only an unbroken run of speech holds it. Short of
         // one, what is heard is what is left of Clew's own voice, and ends
@@ -1930,12 +1828,10 @@ impl App {
     /// afresh — the same one, kept open: opened anew, its echo canceller
     /// would learn the room again, and let Clew's voice through meanwhile.
     /// `None`, nothing taken, when it may not listen on as it is: turned
-    /// off, to wait while Clew speaks, or opened for another model.
+    /// off, or opened for another model.
     fn listen_on_afresh(&mut self) -> Option<(Recording, Said)> {
         let model = self.voice.prefs.model();
-        let waits = !self.voice.prefs.talk_over
-            && (self.voice.speech.is_speaking() || self.answer_read_aloud_coming());
-        if !self.voice.mic_on || waits || !self.voice.installed(model) {
+        if !self.voice.mic_on || !self.voice.installed(model) {
             return None;
         }
         let (listening, opened_for) = self.voice.listening.as_mut()?;
@@ -2277,7 +2173,8 @@ impl App {
                 crate::app::onscreen::ToQuestion::Answer(_) => QuestionWord::Answer,
             }),
             answer_being_written: self.ask_stream_active(),
-            run_commands: self.voice.prefs.run_commands,
+            // Always: what is said is done where it names something to do.
+            run_commands: true,
         };
         let plan = route(&facts);
         // A command waiting for a yes is put away by anything said — "Bye,
@@ -2344,11 +2241,9 @@ impl App {
                         return task;
                     }
                 }
-                Step::TryCommandsBackOn => {
-                    if let Some(task) = self.heard_commands_back_on(&said) {
-                        return task;
-                    }
-                }
+                // The rule's step for spoken commands turned off, which
+                // they never are.
+                Step::TryCommandsBackOn => {}
                 // What opens with a yes or a no, or an answer's words, with
                 // a question waiting: held (`App::hold_for_question`), never
                 // sent to Ask, where the agent asking would read a yes as
@@ -2370,11 +2265,12 @@ impl App {
             self.voice.heard = None;
             return Task::none();
         }
-        // A question: to Ask. Sent, it is answered where Ask is — the card
-        // is not opened over the code for it, nor for its answer: the pill
-        // says it is being answered, and the answer is read aloud, or the
-        // pill says it was answered. Kept for the reader to send, it waits
-        // in the card's input, open on it.
+        // Anything else: to Ask, where Clew's AI reads it for what is meant
+        // — something to do in the window, done there
+        // (`app::windowtools`), or a question, answered. The card is not
+        // opened over the code for it, nor for its answer: the pill says it
+        // is being answered, and the answer is read aloud, or the pill says
+        // it was answered.
         self.voice.hear(Heard {
             text: text.clone(),
             outcome: HeardOutcome::Asked,
@@ -2386,17 +2282,9 @@ impl App {
         input.push_str(&text);
         self.proj.ask_input = input;
         self.proj.ask_spoken = true;
-        if self.voice.prefs.send_questions {
-            // While one is answered, it is queued, and asked next.
-            self.status = tr!("Asking “{text}”", text = text);
-            return self.update(Message::Ask(AskMsg::Submit));
-        }
-        self.reveal_ask();
-        self.code_focused = false;
-        Task::batch([
-            operation::focus(ui::ask_input_id()),
-            operation::move_cursor_to_end(ui::ask_input_id()),
-        ])
+        // While one is answered, it is queued, and asked next.
+        self.status = tr!("Asking “{text}”", text = text);
+        self.update(Message::Ask(AskMsg::Submit))
     }
 
     /// A word that stops Clew said, not over it, nothing on screen named by
@@ -2786,14 +2674,6 @@ impl App {
             return Some(self.did_as_said(text.to_string(), done, task));
         }
         None
-    }
-
-    /// Spoken commands turned off, what is said goes to Ask — but for
-    /// turning them back on, which nothing else hands-free could do.
-    fn heard_commands_back_on(&mut self, text: &str) -> Option<Task<Message>> {
-        self.heard_choice(text, |m| {
-            matches!(m, Message::Voice(VoiceMsg::SetRunCommands(true)))
-        })
     }
 
     /// Make the setting's choice `text` asks for ([`crate::app::choices::

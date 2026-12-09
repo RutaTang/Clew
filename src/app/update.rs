@@ -104,6 +104,16 @@ impl App {
             Some(goals) => Task::batch([task, goals]),
             None => task,
         };
+        // And what the declaration there states, read from the file.
+        let task = match self.sync_lean_statement() {
+            Some(statement) => Task::batch([task, statement]),
+            None => task,
+        };
+        // A doc page's comments with mathematics in them: typeset.
+        let task = match self.sync_doc_math() {
+            Some(math) => Task::batch([task, math]),
+            None => task,
+        };
         // The margin's History lists the commits of the file being read.
         // Batched only when it asks: a batch is a task even of none, and an
         // update that asks for nothing returns none.

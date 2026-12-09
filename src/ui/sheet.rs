@@ -509,9 +509,10 @@ fn file_tool<'a>(
 /// tooltip, the one shown filled, as a segmented control's chosen segment
 /// is. Picking one shows its view below; the tab says no more than that it
 /// is the one shown, as the header's tools beside it say only their glyphs.
-/// Each is a header tool's size and the same gap apart, so the tools and
-/// the tabs read as one row: their glyphs on one line, at one pitch (the
-/// tabs stood 26 high to the tools' 28, a pixel above them, and closer).
+/// Each is a header tool's size, so the tools and the tabs read as one
+/// row, their glyphs on one line (the tabs stood 26 high to the tools' 28,
+/// a pixel above them) — and a little further apart than the tools
+/// ([`TROUGH_GAP`]).
 pub(crate) fn margin_tabs(app: &App) -> Element<'_, Message> {
     use crate::MarginTab;
     // A Lean file's goals last, in a slot of their own: first, they moved
@@ -596,7 +597,7 @@ pub(crate) fn glyph_trough<'a>(
         super::toolbar::tip_at(face, s.label, s.keys, tips)
     };
     container(
-        iced::widget::Row::with_children(segments.into_iter().map(segment)).spacing(TOOLS_SPACING),
+        iced::widget::Row::with_children(segments.into_iter().map(segment)).spacing(TROUGH_GAP),
     )
     .padding(MARGIN_TABS_TROUGH_PAD)
     .style(theme::trough)
@@ -606,6 +607,9 @@ pub(crate) fn glyph_trough<'a>(
 /// How far the margin's tabs stand in their trough, as the sidebar's views
 /// stand in theirs.
 const MARGIN_TABS_TROUGH_PAD: f32 = 2.0;
+/// The gap between a trough's glyphs: a little more than the header's
+/// tools keep ([`TOOLS_SPACING`]), where they stood too near each other.
+const TROUGH_GAP: f32 = 4.0;
 
 /// The margin's own way to be hidden, at its header's right end — and, at
 /// the same place while it is hidden, the way to bring it back: the one
@@ -651,11 +655,11 @@ pub(crate) fn margin_toggle(app: &App) -> Element<'_, Message> {
     super::toolbar::tip_at(face, said, None, tooltip::Position::Bottom)
 }
 
-/// A margin tab's width, and the gap between tabs: a header tool's.
+/// A margin tab's width, a header tool's, and the gap between tabs.
 #[cfg(test)]
 pub(crate) const MARGIN_TAB_W: f32 = 2.0 * FILE_TOOL_PAD_X + FILE_TOOL_GLYPH;
 #[cfg(test)]
-pub(crate) const MARGIN_TAB_GAP: f32 = TOOLS_SPACING;
+pub(crate) const MARGIN_TAB_GAP: f32 = TROUGH_GAP;
 
 /// The sheet's header: the open file's name and folder, the tools that act
 /// on it — Explain, Skim, Diff, Time Travel, and the View menu of reading

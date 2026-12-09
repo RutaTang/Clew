@@ -517,6 +517,10 @@ pub struct TurnExtras {
     /// changes — "Couldn't answer: …" stood in English above "Impossible
     /// de répondre : …" in one conversation.
     pub ended: Option<(TurnEnd, String)>,
+    /// The window did all that was asked, and the turn ended there
+    /// (`done` on a window tool's call, `app::windowtools`): nothing was
+    /// written, and nothing is said or marked as an answer to read.
+    pub window_did: bool,
 }
 
 /// How an answer ended short of one: stopped before a word of it, stopped
@@ -2464,6 +2468,13 @@ pub struct DocEntryView {
     /// Nesting depth for indenting members under their type (0 = the top item).
     pub depth: usize,
     pub doc_items: Vec<iced::widget::markdown::Item>,
+    /// The doc comment with its mathematics typeset — `$…$`, as Mathlib's
+    /// doc comments write it: drawn in `doc_items`' place. Empty for a
+    /// comment with none, and until it is prepared.
+    pub doc_rich: std::rc::Rc<Vec<PreparedSeg>>,
+    /// The comment's own text, while its mathematics waits to be prepared
+    /// ([`crate::App::sync_doc_math`]).
+    pub doc_math: Option<String>,
 }
 
 /// The doc page shown in the main pane: the selected item followed by its

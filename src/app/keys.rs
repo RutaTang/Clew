@@ -35,8 +35,8 @@ impl App {
         // The codes put the ring away: a press after them is a code's.
         let _ = self.end_ring(false);
         self.jump = Some(String::new());
-        self.pending_g = false;
-        self.pending_z = false;
+        self.code_jump = None;
+        self.clear_pending_keys();
         self.status =
             tr!("Type the code shown on a control to click it. Press Esc to stop.").into();
         // The window takes the keys from the field holding them as it is
@@ -136,8 +136,7 @@ impl App {
             _ => ui::RingAsk::Start { forward },
         });
         self.code_focused = false;
-        self.pending_g = false;
-        self.pending_z = false;
+        self.clear_pending_keys();
         Task::none()
     }
 
@@ -527,6 +526,16 @@ impl App {
                 _ => return self.jump_key(&key, modifiers),
             }
         }
+        // The jump labels are up over the code (`s`): a plain key is one
+        // more letter of a label, or puts them away (`code_jump_key`); a
+        // chord puts them away and does what it does.
+        if self.code_jump_up() {
+            if cmd || modifiers.alt() || modifiers.control() {
+                self.code_jump = None;
+            } else {
+                return self.code_jump_key(&key);
+            }
+        }
         // A drop-down is open: its rows are walked and picked from, ahead
         // of the ring it was opened from (`picker_key`).
         if self.picker.is_some()
@@ -562,8 +571,7 @@ impl App {
         if matches!(key.as_ref(), Key::Named(Named::Escape))
             && let Some(msg) = ui::escape_message(self)
         {
-            self.pending_g = false;
-            self.pending_z = false;
+            self.clear_pending_keys();
             return self.update(msg);
         }
         // Then the code info open over the code: Esc puts it away, as it
@@ -697,6 +705,9 @@ impl App {
                 .or_else(|| keymap::alias_for(&chord))
             && let Some(task) = self.run_command_action(action)
         {
+            // A command is no key of a number or a prefix typed before it:
+            // `5`, a command, then `j` went five lines.
+            self.clear_pending_keys();
             return task;
         }
 
@@ -737,10 +748,15 @@ impl App {
             // away the nearest. Every overlay (the context menu and the
             // finder included) was dismissed through `escape_message` above.
             Key::Named(Named::Escape) => {
-                self.pending_g = false;
-                self.pending_z = false;
+                self.clear_pending_keys();
                 if self.voice.takes_esc() {
                     return self.update(Message::Voice(VoiceMsg::Cancel));
+                }
+                // A selection being made from the keys ends, as vim's does
+                // — before the find bar its steps were shown in goes.
+                if self.code_focused && ui::pane_cover(self).is_none() && self.end_visual() {
+                    self.reader_moved_caret(self.proj.active);
+                    return Task::none();
                 }
                 if self.proj.find.open {
                     return self.update(Message::Editor(EditorMsg::FindClosed));
@@ -766,6 +782,7 @@ impl App {
                 }
                 if let Some(v) = self.active_viewer_mut() {
                     v.selection = None;
+                    v.visual = None;
                     v.target_line = None;
                 }
                 self.reader_moved_caret(self.proj.active);
@@ -780,8 +797,7 @@ impl App {
                     && self.proj.context_menu.is_none()
                     && self.active_viewer().is_some() =>
             {
-                self.pending_g = false;
-                self.pending_z = false;
+                self.clear_pending_keys();
                 match (named, cmd) {
                     (Named::PageDown, _) => self.scroll_pages(1),
                     (Named::PageUp, _) => self.scroll_pages(-1),
@@ -803,8 +819,7 @@ impl App {
                     && ui::pane_cover(self).is_none()
                     && self.active_viewer().is_some() =>
             {
-                self.pending_g = false;
-                self.pending_z = false;
+                self.clear_pending_keys();
                 self.goto_at_cursor(if modifiers.shift() {
                     GotoKind::References
                 } else {
@@ -821,58 +836,8 @@ impl App {
             {
                 Task::none()
             }
-            // Two-key `g` prefix: gg / gd / gr / gi / gy / gc / ge.
-            _ if self.pending_g => {
-                self.pending_g = false;
-                match key.as_ref() {
-                    Key::Character("g") => self.move_cursor(viewer::Motion::FileStart),
-                    Key::Character("d") => self.goto_at_cursor(GotoKind::Definition),
-                    Key::Character("r") => self.goto_at_cursor(GotoKind::References),
-                    Key::Character("i") => self.goto_at_cursor(GotoKind::Implementation),
-                    Key::Character("y") => self.goto_at_cursor(GotoKind::TypeDefinition),
-                    Key::Character("c") => self.update(Message::Calls(CallsMsg::Requested)),
-                    Key::Character("e") => self.insight_at_cursor(),
-                    _ => Task::none(),
-                }
-            }
-            Key::Character("g") => {
-                self.pending_g = true;
-                Task::none()
-            }
-            // Two-key `z` prefix for folding: za toggle, zR open all, zM close all.
-            _ if self.pending_z => {
-                self.pending_z = false;
-                match key.as_ref() {
-                    Key::Character("a") => self.fold_toggle_at_cursor(),
-                    Key::Character("R") => self.fold_all(false),
-                    Key::Character("M") => self.fold_all(true),
-                    _ => Task::none(),
-                }
-            }
-            Key::Character("z") => {
-                self.pending_z = true;
-                Task::none()
-            }
-            Key::Character("h") | Key::Named(Named::ArrowLeft) => {
-                self.move_cursor(viewer::Motion::Left)
-            }
-            Key::Character("l") | Key::Named(Named::ArrowRight) => {
-                self.move_cursor(viewer::Motion::Right)
-            }
-            Key::Character("k") | Key::Named(Named::ArrowUp) => {
-                self.move_cursor(viewer::Motion::Up)
-            }
-            Key::Character("j") | Key::Named(Named::ArrowDown) => {
-                self.move_cursor(viewer::Motion::Down)
-            }
-            Key::Character("w") => self.move_cursor(viewer::Motion::WordForward),
-            Key::Character("b") => self.move_cursor(viewer::Motion::WordBack),
-            Key::Character("0") => self.move_cursor(viewer::Motion::LineStart),
-            Key::Character("$") => self.move_cursor(viewer::Motion::LineEnd),
-            Key::Character("G") => self.move_cursor(viewer::Motion::LastLine),
-            // Vim's `K`: what the word at the caret is.
-            Key::Character("K") => self.toggle_peek_at_caret(),
-            _ => Task::none(),
+            // The caret's keys, as vim has them (`app::readkeys`).
+            _ => self.reading_key(&key, modifiers),
         }
     }
 

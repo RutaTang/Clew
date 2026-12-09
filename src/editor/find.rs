@@ -36,6 +36,15 @@ pub struct FindState {
     /// The query, a regular expression, is not one: nothing matches, and
     /// the field says so.
     pub invalid: bool,
+    /// Opened from the code with `/`, where the caret was: what is typed
+    /// is looked for from there on, and Enter gives the keys back to the
+    /// code, where `n` and `N` step it. `None` opened any other way, and
+    /// once that Enter was pressed.
+    pub from_caret: Option<(usize, usize)>,
+    /// Whole words was turned on by `*`, for the word it looked for: off
+    /// again with the next search typed — it found nothing for half a
+    /// word, the switch lit by a key pressed a while ago.
+    pub word_by_star: bool,
 }
 
 impl FindState {

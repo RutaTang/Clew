@@ -27,6 +27,7 @@ mod anchored;
 // A line of text on the design's baseline wherever it lands (`ts::set_in`).
 mod baseline;
 mod clipped;
+mod mathflow;
 // A canvas drawn as layers: a tip over a diagram covers its words.
 mod corner_safe;
 mod dropdown;

@@ -149,6 +149,8 @@ impl App {
             rebinding: None,
             keymap_notice: None,
             show_inlay_hints: view_pref(VIEW_INLAY_HINTS, true),
+            show_lean_math: view_pref(VIEW_LEAN_MATH, true),
+            lean_math: Default::default(),
             show_minimap: view_pref(VIEW_MINIMAP, false),
             show_inline_blame: view_pref(VIEW_BLAME, false),
             show_indent_guides: view_pref(VIEW_INDENT_GUIDES, false),
@@ -210,6 +212,9 @@ impl App {
             region: crate::app::keys::Region::Code,
             pending_g: false,
             pending_z: false,
+            pending_y: false,
+            pending_count: None,
+            code_jump: None,
             modifiers: keyboard::Modifiers::default(),
             // Nothing said until there is something to say: with no folder
             // open, the welcome page offers one, and the Files view says
@@ -1283,6 +1288,7 @@ pub(crate) const STATUS_LIFETIME: std::time::Duration = std::time::Duration::fro
 const STATUS_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub(crate) const VIEW_INLAY_HINTS: &str = "view_inlay_hints";
+pub(crate) const VIEW_LEAN_MATH: &str = "view_lean_math";
 pub(crate) const VIEW_MINIMAP: &str = "view_minimap";
 pub(crate) const VIEW_BLAME: &str = "view_inline_blame";
 pub(crate) const VIEW_INDENT_GUIDES: &str = "view_indent_guides";

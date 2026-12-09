@@ -13,7 +13,17 @@
 //! ([`PaletteCommand::asks_the_agent`]) waits for the user's approval on a
 //! card, as an MCP call does.
 //!
+//! It is the model that tells a thing to do from a question to answer —
+//! "I want to know the architecture" names no command, and asks for the
+//! Architecture view all the same. One call runs several commands, in the
+//! order they were asked for ("open the architecture and go inside src"),
+//! and a call marked `done` ends the turn once the window has done it
+//! ([`App::end_turn_in_window`]): nothing is written, nothing said — as
+//! when a command is run by its name.
+//!
 //! [`PaletteCommand::asks_the_agent`]: crate::app::palette::PaletteCommand::asks_the_agent
+
+use std::collections::VecDeque;
 
 use clew_protocol::ExternalTool;
 use serde_json::{Value, json};
@@ -39,6 +49,46 @@ pub struct PendingCommand {
     pub title: String,
     /// When the turn stops waiting for its result.
     pub deadline: std::time::Instant,
+    /// The rest of its call: what ran before it, and what waits behind it.
+    pub call: Commands,
+}
+
+/// The commands of one `window_run_command` call, as it is worked through.
+#[derive(Debug, Clone, Default)]
+pub struct Commands {
+    /// The titles still to run, in order.
+    pub rest: VecDeque<String>,
+    /// What each one run so far came to, as the model is told.
+    pub told: Vec<String>,
+    /// What was run so far, as the user reads it.
+    pub did: Vec<String>,
+    /// The turn ends once all of them have run ([`DONE`]).
+    pub done: bool,
+}
+
+/// What running one command of a call came to ([`App::run_window_command`]).
+enum Ran {
+    /// Done: what the model is told of it, what the user reads, and what it
+    /// set going.
+    Did(String, String, Task<Message>),
+    /// It waits for the user's approval, on its card.
+    Asks(String),
+    /// It could not be run, saying why to the model.
+    Cannot(String),
+}
+
+/// The argument that ends the turn with a window call.
+const DONE: &str = "done";
+
+/// [`DONE`], as each tool that acts on the window offers it.
+fn done_parameter() -> Value {
+    json!({
+        "type": "boolean",
+        "description": "Set to true when this call does everything the user asked for, so \
+                        that nothing is left to say: the turn ends once the window has done \
+                        it, with no answer written. Leave it out when you will go on to \
+                        answer, or to do more."
+    })
 }
 
 /// Whether `name` is one of the window's tools.
@@ -67,7 +117,8 @@ pub(crate) fn window_tools() -> Vec<ExternalTool> {
                         "type": "integer",
                         "minimum": 1,
                         "description": "The 1-based line to show and mark."
-                    }
+                    },
+                    DONE: done_parameter()
                 },
                 "required": ["path"]
             }),
@@ -89,7 +140,8 @@ pub(crate) fn window_tools() -> Vec<ExternalTool> {
                     "file": {
                         "type": "string",
                         "description": "Only a definition in this file (relative path)."
-                    }
+                    },
+                    DONE: done_parameter()
                 },
                 "required": ["name"]
             }),
@@ -106,11 +158,13 @@ pub(crate) fn window_tools() -> Vec<ExternalTool> {
         },
         ExternalTool {
             name: RUN_COMMAND.into(),
-            description: "[The user's Clew window] Run one of the window's commands, by its \
-                          exact title from `window_list_commands` — to show the user a view \
+            description: "[The user's Clew window] Run the window's commands, by their \
+                          exact titles from `window_list_commands` — to show the user a view \
                           (\"Call Graph\", \"Overview\", \"Architecture\"), a panel or a \
                           sidebar tab, change what is shown, scroll (\"Scroll Down\"), or \
-                          act at the caret. Commands that cost something (a paid explain \
+                          act at the caret. Several things asked for at once are several \
+                          titles in one call, run one after another in the order given. \
+                          Commands that cost something (a paid explain \
                           pass, starting or stepping the program, opening another folder) \
                           ask the user first. A title may also be one of these phrases with \
                           its value: \"go to line 30\", \"go inside <part>\" (into a part \
@@ -121,12 +175,16 @@ pub(crate) fn window_tools() -> Vec<ExternalTool> {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "title": {
-                        "type": "string",
-                        "description": "The command's title, exactly as listed."
-                    }
+                    "titles": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "minItems": 1,
+                        "description": "The commands' titles, exactly as listed, in the \
+                                        order to run them."
+                    },
+                    DONE: done_parameter()
                 },
-                "required": ["title"]
+                "required": ["titles"]
             }),
         },
     ]
@@ -140,7 +198,75 @@ fn arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+/// Whether a call says the turn ends with it ([`DONE`]).
+fn ends_turn(args: &Value) -> bool {
+    args.get(DONE).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// The commands a `window_run_command` call names, in order: its `titles`
+/// — or the one `title` a model that knew the tool by its older shape
+/// gives.
+fn titles(args: &Value) -> VecDeque<String> {
+    let listed = args
+        .get("titles")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    listed
+        .chain(arg(args, "title"))
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Names in a sentence for the model: “a”, “b”.
+fn quoted(names: impl IntoIterator<Item = impl AsRef<str>>) -> String {
+    names
+        .into_iter()
+        .map(|name| format!("“{}”", name.as_ref()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 impl App {
+    /// What a turn is told beside words that were said aloud, where
+    /// nothing in them named a command (`App::heard_command`): that it is
+    /// the model's to tell what is meant — something to do in the window,
+    /// or a question — and the window's commands as they stand, so that
+    /// doing it is one step, not a listing first.
+    pub(crate) fn said_aloud_context(&self) -> String {
+        let commands = self.palette_commands();
+        let titles: Vec<&str> = commands
+            .iter()
+            // The microphone is the reader's to turn off.
+            .filter(|c| !c.is_the_voice_key())
+            .map(|c| c.title.as_str())
+            .collect();
+        format!(
+            "### Said aloud\n\
+             The user said this to their Clew window, and it was transcribed from speech: a \
+             word may be misheard, so read it for what was meant.\n\
+             First decide what they want. If the window can show or do it — a view, a page, a \
+             panel, a file, a symbol, a setting — do it with the window tools instead of \
+             describing it, even where no command is named: “I want to know the \
+             architecture” asks for the Architecture view. Several things asked for in one \
+             breath are done in the order they were said, in one `{RUN_COMMAND}` call where \
+             they are commands. Write nothing before a window call. When the window has then \
+             done all that was asked, set `{DONE}` on the last call, and the turn ends there \
+             with nothing written or read aloud. Answer in words only what the window cannot \
+             show{}.\n\
+             The window's commands now, for `{RUN_COMMAND}`:\n{}\n",
+            if self.voice.prefs.read_aloud.reads(true) {
+                ", and briefly: the answer is read aloud"
+            } else {
+                ""
+            },
+            titles.join("; ")
+        )
+    }
+
     /// The agent turn on `stream` calls window tool `tool`.
     pub(crate) fn on_window_tool(
         &mut self,
@@ -265,8 +391,10 @@ impl App {
             &tr!("Opened `{file}`", file = at),
             Some((rel, line.unwrap_or(1))),
         );
-        self.window_tool_result(stream, call, format!("Opened {at} for the user."), false);
-        self.open_file(abs, line, true)
+        let opened = self.open_file(abs, line, true);
+        let told = format!("Opened {at} for the user.");
+        let ended = self.window_call_ran(stream, call, told, &[at], ends_turn(args));
+        Task::batch([opened, ended])
     }
 
     fn tool_go_to_symbol(&mut self, stream: u64, call: u64, args: &Value) -> Task<Message> {
@@ -329,37 +457,151 @@ impl App {
             &tr!("Went to `{name}`", name = name),
             Some((rel, line)),
         );
-        self.window_tool_result(stream, call, content, false);
-        self.open_file(abs, Some(line), true)
+        let opened = self.open_file(abs, Some(line), true);
+        let ended = self.window_call_ran(stream, call, content, &[name], ends_turn(args));
+        Task::batch([opened, ended])
     }
 
     fn tool_run_command(&mut self, stream: u64, call: u64, args: &Value) -> Task<Message> {
-        let Some(title) = arg(args, "title").map(str::to_string) else {
-            self.window_tool_result(stream, call, "Give the command's `title`.".into(), true);
+        let rest = titles(args);
+        if rest.is_empty() {
+            self.window_tool_result(stream, call, "Give the commands' `titles`.".into(), true);
+            return Task::none();
+        }
+        self.run_window_commands(
+            stream,
+            call,
+            Commands {
+                rest,
+                done: ends_turn(args),
+                ..Commands::default()
+            },
+        )
+    }
+
+    /// Run what is left of call `call`'s commands, one after another, each
+    /// as the window stands once the one before it is done. One that costs
+    /// something waits for the user on its card, the rest behind it
+    /// ([`App::on_window_command_answered`]); one that cannot be run ends
+    /// them, the model told what ran, what did not, and why.
+    fn run_window_commands(
+        &mut self,
+        stream: u64,
+        call: u64,
+        mut commands: Commands,
+    ) -> Task<Message> {
+        let mut tasks = Vec::new();
+        while let Some(title) = commands.rest.pop_front() {
+            match self.run_window_command(stream, call, &title) {
+                Ran::Did(told, did, task) => {
+                    commands.told.push(told);
+                    commands.did.push(did);
+                    tasks.push(task);
+                }
+                Ran::Asks(title) => {
+                    self.proj.link.window_pending.insert(
+                        (stream, call),
+                        PendingCommand {
+                            title,
+                            deadline: call_deadline(),
+                            call: commands,
+                        },
+                    );
+                    self.reveal_ask();
+                    tasks.push(self.settle_waiting_answers());
+                    tasks.push(self.ask_to_bottom());
+                    return Task::batch(tasks);
+                }
+                Ran::Cannot(why) => {
+                    let told = self.cut_short(commands, why);
+                    self.window_tool_result(stream, call, told, true);
+                    return Task::batch(tasks);
+                }
+            }
+        }
+        let told = commands.told.join(" ");
+        tasks.push(self.window_call_ran(stream, call, told, &commands.did, commands.done));
+        Task::batch(tasks)
+    }
+
+    /// What the model is told of a call that stopped short at `why`: what
+    /// ran before, and what was left not run.
+    fn cut_short(&self, commands: Commands, why: String) -> String {
+        let mut told = commands.told;
+        told.push(why);
+        if !commands.rest.is_empty() {
+            told.push(format!("Not run after it: {}.", quoted(&commands.rest)));
+        }
+        told.join(" ")
+    }
+
+    /// A window call did what it was for: the model is told so (`told`) —
+    /// or, the call marked as all that was asked (`done`), the turn ends
+    /// here ([`App::end_turn_in_window`]), `did` said of it.
+    fn window_call_ran(
+        &mut self,
+        stream: u64,
+        call: u64,
+        told: String,
+        did: &[String],
+        done: bool,
+    ) -> Task<Message> {
+        if done {
+            return self.end_turn_in_window(stream, did);
+        }
+        self.window_tool_result(stream, call, told, false);
+        Task::none()
+    }
+
+    /// The window has done all the user asked for, and the model said so
+    /// (`done` on its call): the turn ends here, as a command run by its
+    /// name ends — nothing written under the question, nothing read aloud,
+    /// no answer marked to be read; the status line and, for what was said
+    /// aloud, the pill say what was done (`did`). The server's turn, waiting
+    /// on the call's result, is stopped instead of answered: the model is
+    /// asked nothing more.
+    pub(crate) fn end_turn_in_window(&mut self, stream: u64, did: &[String]) -> Task<Message> {
+        let Some(turn) = self
+            .proj
+            .ask_turns
+            .iter_mut()
+            .find(|t| t.stream == stream && t.streaming)
+        else {
             return Task::none();
         };
+        turn.extras.window_did = true;
+        let (question, spoken) = (turn.question.clone(), turn.spoken);
+        let _ = self.send_to_server(clew_protocol::Request::Cancel { id: stream });
+        let ended = self.on_agent_turn_ended(stream, clew_protocol::StreamOutcome::Done);
+        if !did.is_empty() {
+            let did = did.join(", ");
+            self.status = tr!("“{text}” → {command}", text = question, command = did);
+            if spoken {
+                self.voice.hear(crate::app::voice::Heard {
+                    text: question,
+                    outcome: crate::app::voice::HeardOutcome::Ran(did),
+                });
+            }
+        }
+        ended
+    }
+
+    /// Run the command `title` names for call `call`: a command of that
+    /// exact title, or one the words plainly name; else a phrase with a
+    /// value, as the user says one.
+    fn run_window_command(&mut self, stream: u64, call: u64, title: &str) -> Ran {
         let commands = self.palette_commands();
         // Its exact title; or, failing that, one the words plainly name —
         // not one of several named alike, on a guess.
         let named = match commands.iter().position(|c| c.title == title) {
             Some(i) => crate::app::palette::Named::One(i),
-            None => crate::app::palette::command_named(&title, &commands),
+            None => crate::app::palette::command_named(title, &commands),
         };
         if let crate::app::palette::Named::Alike(alike) = &named {
-            let titles: Vec<String> = alike
-                .iter()
-                .map(|&i| format!("“{}”", commands[i].title))
-                .collect();
-            self.window_tool_result(
-                stream,
-                call,
-                format!(
-                    "More than one command has that name: {}. Call `{RUN_COMMAND}` again with one of these titles, as written.",
-                    titles.join(", ")
-                ),
-                true,
-            );
-            return Task::none();
+            return Ran::Cannot(format!(
+                "More than one command has that name: {}. Call `{RUN_COMMAND}` again with one of these titles, as written.",
+                quoted(alike.iter().map(|&i| &commands[i].title))
+            ));
         }
         let command = match named {
             crate::app::palette::Named::One(i) => Some(&commands[i]),
@@ -370,36 +612,17 @@ impl App {
             // says one — "go to line 30", "go inside src", "scroll to the
             // bottom", "search for quantity" — but for what spends on a
             // model, which the turn itself does better.
-            if let Some((done, task)) = self.spoken_as(&title, false) {
-                let (said, failed) = match done {
-                    crate::app::spoken::Done::Did(done) => (done, false),
-                    crate::app::spoken::Done::Cannot(why) => (why, true),
-                };
-                if !failed {
-                    self.push_window_step(stream, &tr!("Ran {command}", command = said), None);
+            return match self.spoken_as(title, false) {
+                Some((crate::app::spoken::Done::Did(did), task)) => {
+                    self.push_window_step(stream, &tr!("Ran {command}", command = did), None);
+                    Ran::Did(format!("Did “{title}”: {did}."), did, task)
                 }
-                self.window_tool_result(
-                    stream,
-                    call,
-                    if failed {
-                        said
-                    } else {
-                        format!("Did “{title}”: {said}.")
-                    },
-                    failed,
-                );
-                return task;
-            }
-            self.window_tool_result(
-                stream,
-                call,
-                format!(
+                Some((crate::app::spoken::Done::Cannot(why), _)) => Ran::Cannot(why),
+                None => Ran::Cannot(format!(
                     "The window has no command “{title}” now. Call `{LIST_COMMANDS}` for \
                      the titles it offers."
-                ),
-                true,
-            );
-            return Task::none();
+                )),
+            };
         };
         let title = command.title.clone();
         // What the user reads: the title as the palette shows it.
@@ -407,8 +630,8 @@ impl App {
         let (mark, does) = command.cost();
         if !command.asks_the_agent() {
             self.push_window_step(stream, &tr!("Ran {command}", command = shown), None);
-            self.window_tool_result(stream, call, format!("Ran “{title}”."), false);
-            return self.run_palette(&title);
+            let task = self.run_palette(&title);
+            return Ran::Did(format!("Ran “{title}”."), shown, task);
         }
         // Costly: the user says so first, on a card.
         let Some(turn) = self
@@ -417,7 +640,7 @@ impl App {
             .iter_mut()
             .find(|t| t.stream == stream && t.streaming)
         else {
-            return Task::none();
+            return Ran::Cannot("This turn has ended.".into());
         };
         turn.extras
             .step_ids
@@ -451,22 +674,17 @@ impl App {
                 },
             ],
         });
-        self.proj.link.window_pending.insert(
-            (stream, call),
-            PendingCommand {
-                title: title.clone(),
-                deadline: call_deadline(),
-            },
-        );
         self.status = tr!(
             "The agent wants to run “{command}”. Answer it in Ask",
             command = shown
         );
-        self.reveal_ask();
-        Task::batch([self.settle_waiting_answers(), self.ask_to_bottom()])
+        Ran::Asks(title)
     }
 
-    /// The user answered the card of window call `call`.
+    /// The user answered the card of window call `call`: allowed, its
+    /// command runs and the ones asked for after it follow; declined, they
+    /// are not run either — and where the call was all that was asked, the
+    /// turn ends there: the model has nothing to add to a no.
     pub(crate) fn on_window_command_answered(
         &mut self,
         stream: u64,
@@ -484,37 +702,48 @@ impl App {
                     .into();
             return Task::none();
         }
+        let mut commands = pending.call;
         if !allowed {
             self.set_step_state(stream, &id, StepState::Failed);
-            self.window_tool_result(
-                stream,
-                call,
+            if commands.done {
+                let ended = self.end_turn_in_window(stream, &[]);
+                self.status = tr!(
+                    "Didn't run {command}",
+                    command = crate::i18n::lookup(&pending.title).trim_end_matches('…')
+                );
+                return ended;
+            }
+            let told = self.cut_short(
+                commands,
                 "The user declined to run this command. Do not ask for it again in this \
                  answer; go on without it."
                     .into(),
-                true,
             );
+            self.window_tool_result(stream, call, told, true);
             return Task::none();
         }
         self.set_step_state(stream, &id, StepState::Done);
-        let ran = self
+        let shown = self
             .palette_commands()
             .iter()
-            .any(|c| c.title == pending.title);
-        if !ran {
+            .find(|c| c.title == pending.title)
+            .map(|c| c.shown().to_string());
+        let Some(shown) = shown else {
             self.set_step_state(stream, &id, StepState::Failed);
-            self.window_tool_result(
-                stream,
-                call,
+            let told = self.cut_short(
+                commands,
                 format!(
                     "“{}” can no longer be run: the window changed while it waited.",
                     pending.title
                 ),
-                true,
             );
+            self.window_tool_result(stream, call, told, true);
             return Task::none();
-        }
-        self.window_tool_result(stream, call, format!("Ran “{}”.", pending.title), false);
-        self.run_palette(&pending.title)
+        };
+        commands.told.push(format!("Ran “{}”.", pending.title));
+        commands.did.push(shown);
+        let ran = self.run_palette(&pending.title);
+        let rest = self.run_window_commands(stream, call, commands);
+        Task::batch([ran, rest])
     }
 }

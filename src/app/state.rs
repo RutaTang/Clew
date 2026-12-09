@@ -1959,6 +1959,11 @@ pub struct App {
     pub keymap_notice: Option<String>,
     /// Show LSP inlay hints (inferred types, parameter names) inline.
     pub show_inlay_hints: bool,
+    /// Math Notation: Lean's goals and statements drawn as mathematics
+    /// (`app::leanmath`), not as Lean writes them.
+    pub show_lean_math: bool,
+    /// The formulas drawn for them so far.
+    pub(crate) lean_math: crate::app::leanmath::LeanMath,
     /// Show the code minimap on the right edge of the editor.
     pub show_minimap: bool,
     /// The caret line's blame past its end (the View menu's "Inline
@@ -2106,8 +2111,17 @@ pub struct App {
     pub(crate) region: crate::app::keys::Region,
     /// Pending `g` prefix for two-key motions (gg / gd / gr / gi / gy).
     pub pending_g: bool,
-    /// Pending `z` prefix for fold commands (za / zR / zM).
+    /// Pending `z` prefix for fold commands (za / zR / zM) and for placing
+    /// the caret's line in the view (zz / zt / zb).
     pub pending_z: bool,
+    /// Pending `y`: a second one copies the caret's line (yy).
+    pub pending_y: bool,
+    /// A number typed before a reading key (`5j`, `30G`): how many times
+    /// it is done, or the line it goes to.
+    pub pending_count: Option<usize>,
+    /// The jump labels over the code (`s`): where each goes, and what has
+    /// been typed of one (`app::readkeys`). `None` while they are not up.
+    pub(crate) code_jump: Option<crate::app::readkeys::CodeJump>,
     pub modifiers: keyboard::Modifiers,
     pub status: String,
     /// What the status line said as the last message was handled, and since
@@ -3030,6 +3044,11 @@ pub struct ProjectSession {
     /// The Lean goals at the cursor, the margin's Goals tab
     /// (`app::proof`).
     pub lean_goals: Option<crate::app::proof::LeanGoals>,
+    /// What the declaration at the cursor states, read from the file
+    /// (`app::leanmath`), and the one read since whose formulas are still
+    /// being drawn.
+    pub(crate) lean_statement: Option<crate::app::leanmath::ShownStatement>,
+    pub(crate) lean_statement_next: Option<crate::app::leanmath::ShownStatement>,
     /// Mathlib's build cache for the Lake project of the Lean file read,
     /// wanted or being got (`app::proof`).
     pub mathlib: crate::app::proof::MathlibCache,
@@ -3477,6 +3496,8 @@ impl Default for ProjectSession {
             proof: None,
             terminals: Default::default(),
             lean_goals: None,
+            lean_statement: None,
+            lean_statement_next: None,
             mathlib: Default::default(),
             mathlib_root: None,
             lean_lake: None,

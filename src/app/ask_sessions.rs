@@ -273,13 +273,14 @@ pub(crate) fn edit(
 impl App {
     /// Keep the conversation on screen as its session, newest first, and
     /// write the sessions out. A conversation with nothing answered yet is
-    /// no session.
+    /// no session — and what the window did for the asking
+    /// (`App::end_turn_in_window`) is no part of one: nothing was answered.
     pub(crate) fn keep_ask_session(&mut self) {
         let turns: Vec<SavedTurn> = self
             .proj
             .ask_turns
             .iter()
-            .filter(|t| !t.streaming)
+            .filter(|t| !t.streaming && !t.extras.window_did)
             .map(|t| SavedTurn {
                 question: t.question.clone(),
                 spoken: t.spoken,

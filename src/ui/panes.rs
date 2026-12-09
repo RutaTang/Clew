@@ -952,7 +952,7 @@ pub(crate) fn find_bar(app: &App) -> Element<'_, Message> {
         .style(theme::bare_input)
         .id(find_input_id())
         .on_input(|v| Message::Editor(EditorMsg::FindQueryChanged(v)))
-        .on_submit(Message::Editor(EditorMsg::FindStep(1)));
+        .on_submit(Message::Editor(EditorMsg::FindSubmitted));
     let field = row![
         glyph::icon(Glyph::Search, theme::dim(), 13.0),
         super::jump::field_named(
@@ -1227,8 +1227,10 @@ pub(crate) fn pane_divider() -> Element<'static, Message> {
 }
 
 pub(crate) fn welcome(app: &App) -> Element<'_, Message> {
-    // On a live remote the hero invites browsing that host; otherwise it offers
-    // opening local code or connecting out over SSH.
+    // On a live remote the hero invites browsing that host, under a line
+    // saying which host and whether it was reached; otherwise it offers
+    // opening local code or connecting out over SSH, under what Clew is
+    // for, in a line.
     let (subtitle, primary, secondary): (String, (&str, Message), (&str, Message)) =
         if app.connection.is_remote() {
             let host = app.connection.label();
@@ -1257,8 +1259,7 @@ pub(crate) fn welcome(app: &App) -> Element<'_, Message> {
             )
         } else {
             (
-                // "clew" = the thread that guides you out of the labyrinth.
-                tr!("Find the thread through your codebase").to_string(),
+                tr!("Read any codebase easily and smoothly").into(),
                 (
                     tr!("Open Folder…"),
                     Message::Project(ProjectMsg::OpenFolderPressed),
@@ -1293,27 +1294,12 @@ pub(crate) fn welcome(app: &App) -> Element<'_, Message> {
         .spacing(14)
         .align_y(iced::Center);
 
-    // The way in for someone new: the tour, on a project Clew brings.
-    let tour = button(
-        text(tr!("New to Clew? Take the tour"))
-            .size(ts::BODY)
-            .color(theme::accent()),
-    )
-    .style(theme::icon_button(false))
-    .padding([4, 8])
-    .on_press(super::heard::said(
-        tr!("New to Clew? Take the tour"),
-        Message::Tutorial(crate::TutorialMsg::Start),
-    ));
-
     let mut page = column![
         brand,
         space().height(4),
         text(subtitle).size(ts::BASE).color(theme::fg_muted()),
         space().height(22),
         actions,
-        space().height(10),
-        tour,
     ]
     .spacing(6)
     .align_x(iced::Center);
@@ -1493,6 +1479,7 @@ pub(crate) fn code_pane<'a>(app: &'a App, pane: usize, v: &'a Viewer) -> Element
     .lines_generation(v.lines_generation())
     .selection(v.selection_ordered())
     .cursor(cursor)
+    .jump_labels(app.code_jump_labels(pane, v))
     .reading_line(
         (pane == app.proj.active)
             .then_some(v.caret)
@@ -3018,7 +3005,7 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
         return note(String::new());
     };
     let line = v.caret.map_or(0, |(l, _)| l);
-    let mut rows = Column::new().spacing(2);
+    let mut rows = GoalRows::default();
     let snapshot = match app.proj.link.lsp_snapshots.get("lean") {
         Some(Ok(snapshot)) => Some(snapshot),
         _ => None,
@@ -3139,9 +3126,80 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
             ],
         ));
     }
-    // The server's state, under the Mathlib card: a project whose Lean
-    // would build all of Mathlib wants the card most while Lean starts.
-    // Each said as it is — a failure, no Lean, a "no" — with the way on.
+    // Math Notation's switch, beside the first heading it acts under.
+    let switched = std::cell::Cell::new(false);
+    let math_heading = |label: &str| -> Element<'_, Message> {
+        if switched.replace(true) {
+            return super::explain_view::section_header(label);
+        }
+        // Capitals stand a pixel over the middle of their line: the
+        // switch is set to their middle, not the line's (`LIFT` under
+        // it) — and the heading keeps the height of one with no switch,
+        // its words where that one's are (12 over them, 4 under).
+        const SIDE: f32 = 18.0;
+        const LIFT: f32 = 2.0;
+        let spare = (SIDE + LIFT - ts::CAPTION * 1.3) / 2.0;
+        let switch = container(super::proof::math_toggle(app, SIDE, 12.0)).padding(Padding {
+            bottom: LIFT,
+            ..Padding::ZERO
+        });
+        container(
+            row![super::explain_view::section_label(label), switch]
+                .spacing(6)
+                .align_y(iced::Center),
+        )
+        .padding(Padding {
+            top: 12.0 - spare,
+            right: super::explain_view::SECTION_INSET,
+            bottom: 4.0 - spare,
+            left: super::explain_view::SECTION_INSET,
+        })
+        .into()
+    };
+    let goals = app.proj.lean_goals.as_ref().filter(|g| g.abs == v.abs);
+    // An answer for another line while this one is asked, and Lean has not
+    // checked this far yet: its goals are not this line's, and may not be
+    // for minutes — how far Lean has got is said instead.
+    let behind = snapshot
+        .and_then(|s| s.checking(&v.abs))
+        .filter(|at| *at < line);
+    // Nor is a request that ran out of time before Lean got to the line:
+    // asked again once it does, how far it has got is said meanwhile.
+    let answer = goals.and_then(|g| {
+        g.answer
+            .as_ref()
+            .filter(|(at, got)| !(behind.is_some() && ((g.asking && *at != line) || got.is_err())))
+    });
+    // Inside a proof Lean's goals say what is assumed and what is to be
+    // shown: the statement would say the first of them twice, and push
+    // the rest down the margin.
+    let proving = matches!(
+        app.proj.link.lsp.get("lean"),
+        Some(crate::LspSlot::Ready(_))
+    ) && matches!(answer, Some((_, Ok(Some(LeanGoal::Tactic(..))))));
+    // What the declaration at the cursor states, read from the file:
+    // there before Lean has started, and with no Lean at all.
+    let statement = app
+        .proj
+        .lean_statement
+        .as_ref()
+        .filter(|s| s.abs == v.abs && !proving)
+        .and_then(|s| s.statement.as_ref());
+    if let Some(statement) = statement {
+        rows = rows.push(math_heading(tr!("Statement")));
+        rows = rows.push(
+            container(
+                Column::with_children(super::proof::statement_rows(app, statement)).spacing(2),
+            )
+            .padding([2, 10]),
+        );
+    }
+    // What the Lean server is doing — starting, waiting to be allowed,
+    // failed, refused — is the status bar's to say, where each state opens
+    // the page that lists the servers: the tab does not say it again. It
+    // shows what there is with no Lean, the statement at the cursor, and
+    // with nothing its empty state — but for a server on its way, which
+    // is waited for with nothing said.
     let servers = || {
         link(
             tr!("Language Servers…"),
@@ -3150,29 +3208,13 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
     };
     match app.proj.link.lsp.get("lean") {
         Some(crate::LspSlot::Ready(_)) => {}
-        Some(crate::LspSlot::Starting) => {
-            rows = rows.push(note(
-                tr!("The Lean server is starting. The goals at the cursor show here once it is ready.")
-                    .into(),
-            ));
-            return goals_scroll(rows);
-        }
-        Some(crate::LspSlot::AwaitingConsent) => {
-            rows = rows.push(note(
-                tr!("The Lean server is waiting for your answer before it starts.").into(),
-            ));
-            return goals_scroll(rows);
-        }
-        Some(crate::LspSlot::Failed(error)) => {
-            rows = rows.push(note(tr!("The Lean server stopped: {error}", error = error)));
-            rows = rows.push(servers());
-            return goals_scroll(rows);
-        }
-        Some(crate::LspSlot::Unsupported(why) | crate::LspSlot::Declined(why)) => {
-            rows = rows.push(note(crate::i18n::message(why)));
-            rows = rows.push(servers());
-            return goals_scroll(rows);
-        }
+        Some(crate::LspSlot::Starting) => return goals_scroll(rows),
+        Some(
+            crate::LspSlot::AwaitingConsent
+            | crate::LspSlot::Failed(_)
+            | crate::LspSlot::Unsupported(_)
+            | crate::LspSlot::Declined(_),
+        ) => return goals_or_none(rows),
         // Stopped while `lake exe cache get` puts Mathlib's build in place.
         None if matches!(
             app.proj.mathlib,
@@ -3200,18 +3242,15 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
             .iter()
             .any(|d| d.message.contains("Imports are out of date"))
     });
-    // Restarted and not yet checked again: said, and not offered twice.
+    // Restarted and not yet checked again: not offered twice. That it is
+    // being checked is the status bar's to say.
     let checked = snapshot.map_or(0, |s| s.diag_version);
     let restarting = app
         .proj
         .lean_restarting
         .as_ref()
         .is_some_and(|(abs, at)| *abs == v.abs && *at == checked);
-    if restarting {
-        rows = rows.push(note(
-            tr!("Lean is checking this file's imports again…").into(),
-        ));
-    } else if stale {
+    if stale && !restarting {
         rows = rows.push(note(
             tr!("This file's imports changed since Lean read them. Restart the file to check it against them.")
                 .into(),
@@ -3258,75 +3297,44 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
             Message::Proof(crate::ProofMsg::RestartFile),
         ));
     }
-    let goals = app.proj.lean_goals.as_ref().filter(|g| g.abs == v.abs);
-    // An answer for another line while this one is asked, and Lean has not
-    // checked this far yet: its goals are not this line's, and may not be
-    // for minutes — how far Lean has got is said instead.
-    let behind = snapshot
-        .and_then(|s| s.checking(&v.abs))
-        .filter(|at| *at < line);
-    // Nor is a request that ran out of time before Lean got to the line:
-    // asked again once it does, how far it has got is said meanwhile.
-    let answer = goals.and_then(|g| {
-        g.answer
-            .as_ref()
-            .filter(|(at, got)| !(behind.is_some() && ((g.asking && *at != line) || got.is_err())))
-    });
+    // A term's expected type, as a goal's rows are drawn.
+    let expected = |ty: &str| -> Element<'_, Message> {
+        let lead = crate::app::leanmath::Lead::None;
+        container(super::proof::math_row(
+            app,
+            &lead,
+            ty,
+            theme::fg(),
+            None,
+            false,
+        ))
+        .padding([2, 10])
+        .into()
+    };
+    // Not answered: asked this moment, or Lean has not checked as far as
+    // the line — which the status bar says ("checking Basic.lean").
+    // Nothing is said of the wait here, and nothing of there being none.
+    let waiting = answer.is_none();
     match answer {
-        // How far Lean has got, where it says: a goal is answered once the
-        // line is checked, and checking the imports of a big project takes
-        // minutes the reader saw only "Asking…" through.
-        None => match snapshot.and_then(|s| s.checking(&v.abs)) {
-            Some(at) if at < line => {
-                rows = rows.push(note(tr!(
-                    "Lean is checking line {line} of {total} in this file. The goals at line {cursor} show once it gets there.",
-                    line = at + 1,
-                    total = v.line_count().max(at + 1),
-                    cursor = line + 1
-                )))
-            }
-            Some(at) => {
-                rows = rows.push(note(tr!(
-                    "Lean is checking line {line} of {total} in this file…",
-                    line = at + 1,
-                    total = v.line_count().max(at + 1)
-                )))
-            }
-            // Answered in a moment, mostly: said once the wait has lasted,
-            // not at every line the caret passes.
-            None => {
-                rows = rows.push(super::late::late(
-                    "lean-goals",
-                    note(tr!("Asking the Lean server…").into()),
-                ))
-            }
-        },
+        None => {}
         Some((_, Err(e))) => {
             rows = rows.push(note(tr!(
                 "The Lean server gave no goals here: {error}",
                 error = crate::i18n::message(e)
             )))
         }
-        Some((_, Ok(None))) => {
-            rows = rows.push(note(
-                tr!(
-                    "Nothing to show here. Put the cursor inside a proof to see its goals, or on a term to see its expected type."
-                )
-                .into(),
-            ))
-        }
+        // Nothing at the cursor: what else the tab holds — the statement
+        // over it, the line's messages — is what there is to show.
+        Some((_, Ok(None))) => {}
         Some((at, Ok(Some(LeanGoal::Tactic(left, term))))) => {
-            rows = rows.push(super::explain_view::section_header(&tr!(
-                "Goals at Line {line}",
-                line = at + 1
-            )));
+            rows = rows.push(math_heading(&tr!("Goals at Line {line}", line = at + 1)));
             if left.is_empty() {
                 // Said of a `sorry` too: none left, not "complete".
                 rows = rows.push(note(tr!("No goals left here.").into()));
             } else {
                 rows = rows.push(
                     container(
-                        Column::with_children(super::proof::goal_rows(left, None)).spacing(2),
+                        Column::with_children(super::proof::goal_rows(app, left, None)).spacing(2),
                     )
                     .padding([2, 10]),
                 );
@@ -3336,15 +3344,15 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
             // is not the goal said above.
             if let Some(ty) = term.as_ref().filter(|t| !left.contains(t)) {
                 rows = rows.push(super::explain_view::section_header(tr!("Expected Type")));
-                rows = rows.push(code(ty.clone(), theme::fg()));
+                rows = rows.push(expected(ty));
             }
         }
         Some((at, Ok(Some(LeanGoal::Term(ty))))) => {
-            rows = rows.push(super::explain_view::section_header(&tr!(
+            rows = rows.push(math_heading(&tr!(
                 "Expected Type at Line {line}",
                 line = at + 1
             )));
-            rows = rows.push(code(ty.clone(), theme::fg()));
+            rows = rows.push(expected(ty));
         }
     }
     // What Lean says of the line: an error, a warning, `#eval`'s answer.
@@ -3369,12 +3377,50 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
             }
         }
     }
-    goals_scroll(rows)
+    if waiting {
+        return goals_scroll(rows);
+    }
+    goals_or_none(rows)
+}
+
+/// The Goals tab's rows — or, with none, that there are none: said as the
+/// margin's other tabs say theirs, two words under the tab's own icon. It
+/// was a paragraph on where to put the cursor.
+fn goals_or_none(rows: GoalRows<'_>) -> Element<'_, Message> {
+    if rows.any {
+        goals_scroll(rows)
+    } else {
+        compact_empty_state(Glyph::Turnstile, tr!("No Goals"))
+    }
+}
+
+/// The Goals tab's rows, and whether there is any.
+struct GoalRows<'a> {
+    rows: Column<'a, Message>,
+    any: bool,
+}
+
+impl Default for GoalRows<'_> {
+    fn default() -> Self {
+        Self {
+            rows: Column::new().spacing(2),
+            any: false,
+        }
+    }
+}
+
+impl<'a> GoalRows<'a> {
+    fn push(mut self, row: impl Into<Element<'a, Message>>) -> Self {
+        self.rows = self.rows.push(row);
+        self.any = true;
+        self
+    }
 }
 
 /// The Goals tab's rows, scrolled as the margin's other tabs scroll theirs,
 /// inside the same edge.
-fn goals_scroll(rows: Column<'_, Message>) -> Element<'_, Message> {
+fn goals_scroll(rows: GoalRows<'_>) -> Element<'_, Message> {
+    let rows = rows.rows;
     scrollable(rows.padding(MARGIN_PAD))
         .direction(thin_scroll())
         .style(theme::overlay_scrollbar)

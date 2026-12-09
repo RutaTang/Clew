@@ -272,9 +272,8 @@ fn the_agent_asks_before_a_setting_that_listens_or_sends() {
     let listening = app.voice.mic_on;
     for (call_id, title) in [
         (1, "Talk"),
-        (2, "Send Spoken Questions to Ask Right Away: On"),
-        (3, "Embeddings: A Service"),
-        (4, "Start Listening When You Say “Hey, Clew”: On"),
+        (2, "Embeddings: A Service"),
+        (3, "Start Listening When You Say “Hey, Clew”: On"),
     ] {
         let _ = call(
             &mut app,
@@ -455,4 +454,325 @@ fn the_agent_runs_a_phrase_with_a_value() {
     let sent = results(&mut rx);
     assert!(sent[0].2, "{sent:?}");
     assert!(app.proj.walk.generating.is_none());
+}
+
+/// Everything the app sent the server since it was last read.
+fn requests(
+    rx: &mut tokio::sync::mpsc::Receiver<clew_protocol::ClientMessage>,
+) -> Vec<clew_protocol::Request> {
+    std::iter::from_fn(|| rx.try_recv().ok())
+        .map(|m| m.request)
+        .collect()
+}
+
+/// A turn for what was said aloud (`spoken`) or typed: the app, its
+/// stream, what it sends the server, and what the turn was told beside
+/// the question.
+fn asked_app(
+    tag: &str,
+    question: &str,
+    spoken: bool,
+) -> (
+    App,
+    u64,
+    tokio::sync::mpsc::Receiver<clew_protocol::ClientMessage>,
+    String,
+) {
+    let mut app = scanned_app(tag);
+    let mut rx = attach_server(&mut app);
+    let _pump = app.start_agent_turn(question.into(), spoken, Vec::new(), ToolMap::new());
+    let stream = app.proj.link.agent_stream.expect("an agent turn is open");
+    let context = requests(&mut rx)
+        .into_iter()
+        .find_map(|r| match r {
+            clew_protocol::Request::AgentAsk { context, .. } => Some(context),
+            _ => None,
+        })
+        .expect("the turn was asked");
+    (app, stream, rx, context)
+}
+
+/// What is said aloud and names no command is Clew's AI's to work out: the
+/// turn is told so, with the window's commands as they stand — doing what
+/// was meant is one step, not a listing first. A typed question is told
+/// none of it.
+#[test]
+fn a_turn_for_what_was_said_is_told_the_windows_commands() {
+    let (app, _, _, context) = asked_app("wt-said", "I want to know the architecture", true);
+    assert!(context.contains("### Said aloud"), "{context}");
+    assert!(context.contains(RUN_COMMAND), "{context}");
+    // Sent with every question said: it stays about a thousand tokens.
+    assert!(context.len() < 6_000, "{} bytes", context.len());
+    for title in ["Call Graph", "Architecture", "Code Statistics", "Settings"] {
+        assert!(
+            context.contains(&format!("{title}; ")) || context.contains(&format!("; {title}")),
+            "{title}: {context}"
+        );
+    }
+    // Not the microphone's own key: listening is the reader's to end.
+    let voice_key = app
+        .palette_commands()
+        .into_iter()
+        .find(|c| c.is_the_voice_key())
+        .expect("a voice key");
+    assert!(
+        !context.contains(&format!("; {};", voice_key.title)),
+        "{}",
+        voice_key.title
+    );
+    // Read aloud, the answer is asked to be brief; not read, it is not.
+    assert!(app.voice.prefs.read_aloud.reads(true));
+    assert!(context.contains("read aloud"), "{context}");
+    let (_, _, _, typed) = asked_app("wt-typed", "I want to know the architecture", false);
+    assert!(!typed.contains("Said aloud"), "{typed}");
+    assert!(!typed.contains("Call Graph;"), "{typed}");
+}
+
+/// Several things asked for in one breath are one call: run in the order
+/// given, and told of together.
+#[test]
+fn several_commands_run_in_one_call_in_the_order_given() {
+    let (mut app, stream, mut rx) = turn_app("wt-several");
+    let _ = call(
+        &mut app,
+        stream,
+        1,
+        RUN_COMMAND,
+        json!({"titles": ["Theme: Dark", "Call Graph"]}),
+    );
+    assert_eq!(app.proj.overlay, Some(Overlay::ProjectCalls));
+    assert_eq!(
+        results(&mut rx),
+        [(1, "Ran “Theme: Dark”. Ran “Call Graph”.".to_string(), false)]
+    );
+    let steps: Vec<&str> = app
+        .proj
+        .ask_turns
+        .last()
+        .unwrap()
+        .steps
+        .iter()
+        .map(|s| s.title.as_str())
+        .collect();
+    assert_eq!(steps, ["Ran Theme: Dark", "Ran Call Graph"]);
+    let _ = app.update(Message::Graph(GraphMsg::CloseOverlay));
+    // One that cannot be run ends them: what ran, why, and what was left.
+    let _ = call(
+        &mut app,
+        stream,
+        2,
+        RUN_COMMAND,
+        json!({"titles": ["Code Statistics", "Make Coffee", "Call Graph"]}),
+    );
+    assert!(app.proj.stats.showing);
+    assert_eq!(app.proj.overlay, None, "nothing after the one that failed");
+    let sent = results(&mut rx);
+    assert!(sent[0].2, "{sent:?}");
+    assert!(
+        sent[0]
+            .1
+            .starts_with("Ran “Code Statistics”. The window has no command “Make Coffee” now."),
+        "{}",
+        sent[0].1
+    );
+    assert!(
+        sent[0].1.ends_with("Not run after it: “Call Graph”."),
+        "{}",
+        sent[0].1
+    );
+    // No title at all: said.
+    let _ = call(&mut app, stream, 3, RUN_COMMAND, json!({"titles": []}));
+    assert!(results(&mut rx)[0].2);
+}
+
+/// The window having done all that was asked, the turn ends there: the
+/// model is asked nothing more, nothing is written or read aloud, and no
+/// answer waits to be read — the status line and, for what was said, the
+/// pill say what was done. It is not kept as a conversation either.
+#[test]
+fn a_call_that_does_all_that_was_asked_ends_the_turn() {
+    let (mut app, stream, mut rx, _) =
+        asked_app("wt-done", "show me the call graph, in the dark theme", true);
+    app.ask_view = AskView::Hidden;
+    app.proj.ask_sessions.clear();
+    let task = call(
+        &mut app,
+        stream,
+        1,
+        RUN_COMMAND,
+        json!({"titles": ["Theme: Dark", "Call Graph"], "done": true}),
+    );
+    settle(&mut app, task);
+    assert_eq!(app.proj.overlay, Some(Overlay::ProjectCalls));
+    let sent = requests(&mut rx);
+    assert!(
+        sent.iter()
+            .any(|r| matches!(r, clew_protocol::Request::Cancel { id } if *id == stream)),
+        "the server's turn is stopped: {sent:?}"
+    );
+    assert!(
+        !sent
+            .iter()
+            .any(|r| matches!(r, clew_protocol::Request::AgentToolResult { .. })),
+        "and not answered: {sent:?}"
+    );
+    let turn = app.proj.ask_turns.last().unwrap();
+    assert!(turn.extras.window_did && !turn.streaming);
+    assert!(turn.answer_md.is_empty());
+    assert_eq!(app.proj.link.agent_stream, None, "another may be asked");
+    assert!(!app.proj.ask_unread, "nothing to read");
+    assert_eq!(app.ask_view, AskView::Hidden, "the card is not opened");
+    assert!(!app.voice.speech.is_speaking());
+    assert_eq!(
+        app.status,
+        "“show me the call graph, in the dark theme” → Theme: Dark, Call Graph"
+    );
+    assert_eq!(
+        app.voice.heard.as_ref().map(|h| &h.outcome),
+        Some(&crate::app::voice::HeardOutcome::Ran(
+            "Theme: Dark, Call Graph".into()
+        ))
+    );
+    assert!(app.proj.ask_sessions.is_empty(), "no conversation to keep");
+    // The server's own word that the turn stopped changes nothing.
+    let status = app.status.clone();
+    let task = app.update(Message::Ask(AskMsg::AgentTurnEnded {
+        stamp: app.stamp(),
+        stream,
+        outcome: clew_protocol::StreamOutcome::Stopped,
+    }));
+    settle(&mut app, task);
+    assert_eq!(app.status, status);
+    assert!(!app.proj.ask_unread);
+    // A file opened, or a symbol gone to, ends it the same way.
+    let (mut app, stream, mut rx, _) = asked_app("wt-done-open", "open the library", false);
+    let _ = call(
+        &mut app,
+        stream,
+        1,
+        OPEN_FILE,
+        json!({"path": "src/lib.rs", "done": true}),
+    );
+    let sent = requests(&mut rx);
+    assert!(
+        sent.iter()
+            .any(|r| matches!(r, clew_protocol::Request::Cancel { id } if *id == stream)),
+        "{sent:?}"
+    );
+    assert_eq!(app.status, "“open the library” → src/lib.rs");
+    assert!(app.voice.heard.is_none(), "typed: the pill says nothing");
+    // What could not be done is the model's to say: the turn goes on.
+    let (mut app, stream, mut rx, _) = asked_app("wt-done-fails", "make coffee", true);
+    let _ = call(
+        &mut app,
+        stream,
+        1,
+        RUN_COMMAND,
+        json!({"titles": ["Make Coffee"], "done": true}),
+    );
+    let sent = requests(&mut rx);
+    assert!(
+        sent.iter().any(|r| matches!(
+            r,
+            clew_protocol::Request::AgentToolResult { is_error: true, .. }
+        )),
+        "{sent:?}"
+    );
+    assert_eq!(app.proj.link.agent_stream, Some(stream));
+    assert!(app.proj.ask_turns.last().unwrap().streaming);
+}
+
+/// A command that costs something, asked for among others, waits for the
+/// user's yes with the rest behind it: allowed, it runs and they follow;
+/// declined, they are not run — and where the call was all that was asked,
+/// the turn ends at the no, with nothing more asked of the model.
+#[test]
+fn a_costly_command_among_others_holds_the_rest_for_the_users_answer() {
+    let (mut app, stream, mut rx) = turn_app("wt-costly-among");
+    app.asking.delay = std::time::Duration::ZERO;
+    let _ = call(
+        &mut app,
+        stream,
+        1,
+        RUN_COMMAND,
+        json!({"titles": ["Theme: Dark", "Explain All", "Call Graph"]}),
+    );
+    assert!(results(&mut rx).is_empty(), "nothing told yet");
+    assert_eq!(app.proj.overlay, None, "what follows waits");
+    let turn = app.proj.ask_turns.last().unwrap();
+    assert_eq!(turn.extras.approvals.len(), 1);
+    assert!(turn.extras.approvals[0].title.contains("Explain All"));
+    let _ = app.update(Message::Ask(AskMsg::Approve {
+        stream,
+        key: ApprovalKey::Window { call: 1 },
+        option: "once".into(),
+    }));
+    assert_eq!(
+        results(&mut rx),
+        [(
+            1,
+            "Ran “Theme: Dark”. Ran “Explain All”. Ran “Call Graph”.".to_string(),
+            false
+        )]
+    );
+    assert_eq!(app.proj.overlay, Some(Overlay::ProjectCalls));
+    let _ = app.update(Message::Settings(SettingsMsg::Close));
+    let _ = app.update(Message::Graph(GraphMsg::CloseOverlay));
+    // Declined: the model is told what ran, that this was refused, and
+    // what was left.
+    let _ = call(
+        &mut app,
+        stream,
+        2,
+        RUN_COMMAND,
+        json!({"titles": ["Theme: Light", "Explain All", "Call Graph"]}),
+    );
+    let _ = app.update(Message::Ask(AskMsg::Approve {
+        stream,
+        key: ApprovalKey::Window { call: 2 },
+        option: "deny".into(),
+    }));
+    let sent = results(&mut rx);
+    assert!(sent[0].2, "{sent:?}");
+    assert!(
+        sent[0]
+            .1
+            .starts_with("Ran “Theme: Light”. The user declined")
+    );
+    assert!(
+        sent[0].1.ends_with("Not run after it: “Call Graph”."),
+        "{}",
+        sent[0].1
+    );
+    assert_eq!(app.proj.overlay, None);
+    // Declined, the call being all that was asked: the turn ends there.
+    let _ = call(
+        &mut app,
+        stream,
+        3,
+        RUN_COMMAND,
+        json!({"titles": ["Explain All"], "done": true}),
+    );
+    let _ = app.update(Message::Ask(AskMsg::Approve {
+        stream,
+        key: ApprovalKey::Window { call: 3 },
+        option: "deny".into(),
+    }));
+    let sent = requests(&mut rx);
+    assert!(
+        sent.iter()
+            .any(|r| matches!(r, clew_protocol::Request::Cancel { id } if *id == stream)),
+        "{sent:?}"
+    );
+    assert!(
+        !sent
+            .iter()
+            .any(|r| matches!(r, clew_protocol::Request::AgentToolResult { .. })),
+        "{sent:?}"
+    );
+    assert_eq!(app.status, "Didn't run Explain All");
+    assert!(!app.settings.open, "nothing ran");
+    assert_eq!(app.proj.link.agent_stream, None);
+    let turn = app.proj.ask_turns.last().unwrap();
+    assert!(turn.extras.window_did && !turn.streaming);
 }
