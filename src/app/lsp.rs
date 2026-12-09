@@ -1028,6 +1028,21 @@ impl App {
             return;
         }
         let remote = self.connection.is_remote();
+        // The files the tree lists, gathered the first time one is asked
+        // after: seldom, and the list is long.
+        let files = self.proj.project.as_ref().map(|p| p.files.clone());
+        let known: std::cell::OnceCell<HashSet<&str>> = std::cell::OnceCell::new();
+        let listed = |rel: &String| {
+            known
+                .get_or_init(|| {
+                    files
+                        .iter()
+                        .flat_map(|files| files.iter())
+                        .map(|file| file.rel.as_str())
+                        .collect()
+                })
+                .contains(rel.as_str())
+        };
         let changes: Vec<(PathBuf, FileChange)> = rels
             .iter()
             // What a commit or a checkout moved in `.git` is no file of the
@@ -1035,13 +1050,20 @@ impl App {
             .filter(|rel| !clew_core::git::is_repo_state(Path::new(rel)))
             .map(|rel| {
                 let abs = crate::app::content::rel_abs(root, rel);
-                // On this machine the disk says what happened. On another
-                // it cannot be asked: what the tree gained and lost says.
-                let change = match remote {
-                    false => lsp::watching::change_on_disk(&abs),
-                    true if delta.created.contains(rel) => FileChange::Created,
-                    true if delta.removed.contains(rel) => FileChange::Deleted,
-                    true => FileChange::Changed,
+                // What the tree gained and lost says what came to be and
+                // what went; a file it listed before and lists still has
+                // changed, however it was written (a new file moved over
+                // the old is as new, by its dates, as one made). Of a file
+                // the tree does not list, this machine's disk is asked; on
+                // another machine it cannot be.
+                let change = match () {
+                    () if delta.created.contains(rel) => FileChange::Created,
+                    () if delta.removed.contains(rel) => FileChange::Deleted,
+                    () if remote => FileChange::Changed,
+                    () => match lsp::watching::change_on_disk(&abs) {
+                        FileChange::Created if listed(rel) => FileChange::Changed,
+                        on_disk => on_disk,
+                    },
                 };
                 (abs, change)
             })

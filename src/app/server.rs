@@ -1480,6 +1480,14 @@ impl App {
                         self.proj.link.lsp.get(&language),
                         Some(LspSlot::Starting | LspSlot::Failed(_))
                     );
+                    // What that start failed of: kept, where the process's
+                    // own words are not to be had (its report came before
+                    // the failed start, whose line took its place in the
+                    // status), rather than give way to a bare exit code.
+                    let failed_of = match self.proj.link.lsp.get(&language) {
+                        Some(LspSlot::Failed(error)) => Some(error.clone()),
+                        _ => None,
+                    };
                     // Back to "not started" rather than an immediate respawn: a
                     // server that just died (own crash, or the server's
                     // stdin-overflow kill) would very likely die again, and a
@@ -1492,7 +1500,7 @@ impl App {
                     if starting {
                         // It would die the same way at every file opened:
                         // failed, in its own words, until it is tried again.
-                        let error = said.unwrap_or_else(|| match code {
+                        let error = said.or(failed_of).unwrap_or_else(|| match code {
                             Some(c) => tr!("exited with code {code}", code = c),
                             None => tr!("exited").into(),
                         });

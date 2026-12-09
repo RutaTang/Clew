@@ -169,10 +169,8 @@ impl Watcher {
         Some(Self { base, glob, kinds })
     }
 
-    fn wants(&self, path: &Path, change: FileChange) -> bool {
-        if self.kinds & change.bit() == 0 {
-            return false;
-        }
+    /// Whether the pattern names `path`, whatever happened to it.
+    fn names(&self, path: &Path) -> bool {
         match &self.base {
             Some(base) => path
                 .strip_prefix(base)
@@ -262,12 +260,28 @@ impl Watching {
         self.epoch
     }
 
-    /// Whether the server asked to be told of this change to `path`.
-    pub(super) fn wants(&self, path: &Path, change: FileChange) -> bool {
-        self.registrations
+    /// How the server is told of this change to `path`, if it asked to be:
+    /// as what happened, where it asked about that. A file that is there
+    /// has come to be or has changed, and which is not always known — on
+    /// this machine it is read off the file's age ([`change_on_disk`]), and
+    /// a file saved by writing a new one over it is as new as one made. So
+    /// where the server asked about the one and not the other, it is told
+    /// as the one it asked about, rather than not told: a server asking
+    /// only of changes never heard of such a save, and one asking only of
+    /// new files never of one moved in with its old dates.
+    pub(super) fn told_as(&self, path: &Path, change: FileChange) -> Option<FileChange> {
+        let kinds = self
+            .registrations
             .iter()
             .flat_map(|(_, watchers)| watchers)
-            .any(|watcher| watcher.wants(path, change))
+            .filter(|watcher| watcher.names(path))
+            .fold(0, |kinds, watcher| kinds | watcher.kinds);
+        let or = match change {
+            FileChange::Created => FileChange::Changed,
+            FileChange::Changed => FileChange::Created,
+            FileChange::Deleted => FileChange::Deleted,
+        };
+        [change, or].into_iter().find(|as_| kinds & as_.bit() != 0)
     }
 
     /// The folders asked about that are not in `root`: a watch on the
@@ -322,7 +336,7 @@ mod tests {
             root,
         );
         assert!(watching.any());
-        let wants = |path: &str, change| watching.wants(Path::new(path), change);
+        let wants = |path: &str, change| watching.told_as(Path::new(path), change) == Some(change);
         assert!(wants("/proj/Sources/app/main.swift", FileChange::Created));
         assert!(wants("/proj/main.swift", FileChange::Deleted));
         assert!(!wants("/proj/main.swiftx", FileChange::Created));
@@ -331,7 +345,16 @@ mod tests {
         // Only a change, of either name.
         assert!(wants("/proj/crates/a/Cargo.toml", FileChange::Changed));
         assert!(wants("/proj/Cargo.lock", FileChange::Changed));
-        assert!(!wants("/proj/Cargo.lock", FileChange::Created));
+        // One written anew over the old reads as made: told as the change
+        // that was asked about. Gone was not asked about.
+        assert_eq!(
+            watching.told_as(Path::new("/proj/Cargo.lock"), FileChange::Created),
+            Some(FileChange::Changed)
+        );
+        assert_eq!(
+            watching.told_as(Path::new("/proj/Cargo.lock"), FileChange::Deleted),
+            None
+        );
         // A folder of its own, anywhere under it.
         assert!(wants(
             "/opt/lib/python3.12/site-packages/numpy",
@@ -350,6 +373,45 @@ mod tests {
         assert_eq!(
             watching.folders_outside(root),
             [PathBuf::from("/opt/lib/python3.12")]
+        );
+    }
+
+    /// A server that asks only of files made and gone is told of one moved
+    /// in with its old dates, which reads as changed; several askings of
+    /// one path are read together.
+    #[test]
+    fn a_file_that_is_there_is_told_as_the_kind_asked_about() {
+        let root = Path::new("/proj");
+        let mut watching = Watching::default();
+        watching.register(
+            Some(&asked("a", json!([{"globPattern": "**/*.rb", "kind": 5}]))),
+            root,
+        );
+        let told = |watching: &Watching, change| watching.told_as(Path::new("/proj/a.rb"), change);
+        assert_eq!(
+            told(&watching, FileChange::Changed),
+            Some(FileChange::Created)
+        );
+        assert_eq!(
+            told(&watching, FileChange::Created),
+            Some(FileChange::Created)
+        );
+        assert_eq!(
+            told(&watching, FileChange::Deleted),
+            Some(FileChange::Deleted)
+        );
+        // Asked about again, for its changes: told as what happened.
+        watching.register(
+            Some(&asked("b", json!([{"globPattern": "*.rb", "kind": 2}]))),
+            root,
+        );
+        assert_eq!(
+            told(&watching, FileChange::Changed),
+            Some(FileChange::Changed)
+        );
+        assert_eq!(
+            watching.told_as(Path::new("/proj/notes.txt"), FileChange::Changed),
+            None
         );
     }
 
@@ -403,22 +465,42 @@ mod tests {
             root,
         );
         let epoch = watching.epoch();
-        assert!(watching.wants(Path::new("/proj/a.py"), FileChange::Changed));
+        assert!(
+            watching
+                .told_as(Path::new("/proj/a.py"), FileChange::Changed)
+                .is_some()
+        );
         // The same id, asking for something else.
         watching.register(
             Some(&asked("a", json!([{"globPattern": "**/*.pyi"}]))),
             root,
         );
-        assert!(!watching.wants(Path::new("/proj/a.py"), FileChange::Changed));
-        assert!(watching.wants(Path::new("/proj/a.pyi"), FileChange::Changed));
+        assert!(
+            watching
+                .told_as(Path::new("/proj/a.py"), FileChange::Changed)
+                .is_none()
+        );
+        assert!(
+            watching
+                .told_as(Path::new("/proj/a.pyi"), FileChange::Changed)
+                .is_some()
+        );
         assert_ne!(watching.epoch(), epoch);
         // Taken back, in the protocol's own spelling.
         let epoch = watching.epoch();
         watching.unregister(Some(
             &json!({"unregisterations": [{"id": "a", "method": METHOD}]}),
         ));
-        assert!(!watching.wants(Path::new("/proj/a.pyi"), FileChange::Changed));
-        assert!(watching.wants(Path::new("/proj/a.toml"), FileChange::Changed));
+        assert!(
+            watching
+                .told_as(Path::new("/proj/a.pyi"), FileChange::Changed)
+                .is_none()
+        );
+        assert!(
+            watching
+                .told_as(Path::new("/proj/a.toml"), FileChange::Changed)
+                .is_some()
+        );
         assert_ne!(watching.epoch(), epoch);
         // One never held changes nothing.
         let epoch = watching.epoch();

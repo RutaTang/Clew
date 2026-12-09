@@ -22,6 +22,51 @@ use iced::futures::channel::mpsc;
 /// The screen a session's shell writes on, as the emulator keeps it.
 pub type Screen = Term<Listener>;
 
+/// A session's screen, shared by the window and the emulator's thread.
+///
+/// To hold it ([`SharedScreen::lock`]) is to hold the emulator's turn at it
+/// too. That thread reads what the shell wrote before it has the screen,
+/// tries for the screen without waiting, and where the screen is not free
+/// reads again. On Linux a shell that has ended by then makes the second
+/// read an error, and what the first read is dropped with it: the last
+/// lines a program wrote were never drawn, when the window happened to be
+/// reading the screen as they came. With the turn taken first, the thread
+/// waits before it reads anything, and finds the screen free once it has.
+#[derive(Clone)]
+pub struct SharedScreen(Arc<FairMutex<Screen>>);
+
+impl SharedScreen {
+    /// The screen, held until what is returned is dropped.
+    pub fn lock(&self) -> impl std::ops::DerefMut<Target = Screen> {
+        let turn = self.0.lease();
+        Held {
+            screen: self.0.lock_unfair(),
+            _turn: turn,
+        }
+    }
+}
+
+/// A screen held with the turn at it. The screen is let go of first, the
+/// turn after it: the fields are dropped in this order.
+struct Held<S, T> {
+    screen: S,
+    _turn: T,
+}
+
+impl<S: std::ops::Deref<Target = Screen>, T> std::ops::Deref for Held<S, T> {
+    type Target = Screen;
+
+    fn deref(&self) -> &Screen {
+        &self.screen
+    }
+}
+
+impl<S: std::ops::DerefMut<Target = Screen>, T> std::ops::DerefMut for Held<S, T> {
+    fn deref_mut(&mut self) -> &mut Screen {
+        &mut self.screen
+    }
+}
+
 /// Lines a terminal keeps above its screen.
 const SCROLLBACK: usize = 10_000;
 
@@ -209,7 +254,7 @@ pub struct Start {
 /// One terminal: its screen, and the way to its shell. Dropped, its shell
 /// is told to go (SIGHUP, as a closed terminal window tells it).
 pub struct Session {
-    pub screen: Arc<FairMutex<Screen>>,
+    pub screen: SharedScreen,
     listener: Listener,
 }
 
@@ -239,7 +284,7 @@ impl Session {
         };
         let pty = tty::new(&options, size.window(), 0)?;
         let event_loop = EventLoop::new(
-            session.screen.clone(),
+            session.screen.0.clone(),
             session.listener.clone(),
             pty,
             options.drain_on_exit,
@@ -276,7 +321,11 @@ impl Session {
             osc52: Osc52::Disabled,
             ..Config::default()
         };
-        let screen = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
+        let screen = SharedScreen(Arc::new(FairMutex::new(Term::new(
+            config,
+            &size,
+            listener.clone(),
+        ))));
         (Session { screen, listener }, told)
     }
 
@@ -492,6 +541,51 @@ mod tests {
             session.text().contains("got:hello")
         });
         wait_on(&session, "its end", || session.ended());
+    }
+
+    /// What a program writes as it ends is on the screen, though the screen
+    /// is being read as it comes — a window drawing it. On Linux it was
+    /// dropped then ([`SharedScreen`]): this is what the two tests that type
+    /// to a shell failed of, now and then, with the shell ended well and
+    /// nothing of its last line drawn.
+    #[test]
+    fn what_a_shell_writes_as_it_ends_is_kept_while_the_screen_is_read() {
+        hear_the_emulator();
+        for round in 0..30 {
+            let script = "read line; printf 'got:%s\\n' \"$line\"";
+            let (session, _told) = Session::start(
+                Start {
+                    program: Some(("/bin/sh".into(), vec!["-c".into(), script.into()])),
+                    cwd: None,
+                },
+                Size::START,
+            )
+            .expect("a pseudo-terminal");
+            // A reader that hardly lets go of the screen.
+            let reading = Arc::new(AtomicBool::new(true));
+            let reader = {
+                let (screen, reading) = (session.screen.clone(), reading.clone());
+                std::thread::spawn(move || {
+                    while reading.load(Ordering::SeqCst) {
+                        let held = screen.lock();
+                        std::hint::black_box(held.grid().display_offset());
+                        std::thread::sleep(Duration::from_millis(2));
+                        drop(held);
+                        std::thread::yield_now();
+                    }
+                })
+            };
+            session.write(&b"hello\r"[..]);
+            wait_on(&session, "its end", || session.ended());
+            reading.store(false, Ordering::SeqCst);
+            reader.join().unwrap();
+            let text = session.text();
+            assert!(
+                text.contains("got:hello"),
+                "round {round}: {}",
+                session.state()
+            );
+        }
     }
 
     /// What a wait that ran out says ([`Session::state`]) tells a shell

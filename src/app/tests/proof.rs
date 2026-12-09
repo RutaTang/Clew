@@ -232,6 +232,18 @@ async fn a_lean_proof_steps_through_its_tactics() {
     let _ = app.update(Message::Proof(ProofMsg::FromMenu));
     assert!(app.proj.proof.is_none());
     assert!(app.status.contains("Lean server"), "{}", app.status);
+    // Not there, and not to be started now — it waits for Mathlib's build
+    // cache: asked for all the same, and not said to be starting, which it
+    // is not. The line on what it waits for stands.
+    app.proj.link.lsp.remove("lean");
+    app.proj.mathlib = crate::app::proof::MathlibCache::Getting(String::new());
+    app.status = "Getting Mathlib's build cache".into();
+    open_menu(&mut app, 2, 4);
+    let _ = app.update(Message::Proof(ProofMsg::FromMenu));
+    assert!(app.proj.proof.is_none());
+    assert!(!app.proj.link.lsp.contains_key("lean"));
+    assert_eq!(app.status, "Getting Mathlib's build cache");
+    app.proj.mathlib = Default::default();
 
     let (client, seen) = scripted(&root, lean_server).await;
     app.proj

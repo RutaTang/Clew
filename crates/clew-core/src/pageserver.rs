@@ -201,6 +201,14 @@ fn normal(path: &Path) -> PathBuf {
 
 /// Answer one request: the file its path names, or why not.
 fn answer(stream: TcpStream, root: &Path, addr: SocketAddr) {
+    // The listener does not block, so that it can be stopped, and on macOS
+    // and the BSDs a connection accepted from it does not either (on Linux
+    // it does). Left so, a request not yet arrived reads as an error and
+    // the connection is closed unanswered, and a file larger than the
+    // connection's buffers stops where they are full.
+    if stream.set_nonblocking(false).is_err() {
+        return;
+    }
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let mut reader = BufReader::new(&stream);
@@ -421,7 +429,12 @@ mod tests {
     }
 
     fn site() -> PathBuf {
-        let root = std::env::temp_dir().join(format!("clew-page-server-{}", std::process::id()));
+        site_named("clew-page-server")
+    }
+
+    /// A site of its own for each test: they run at the same time.
+    fn site_named(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("js")).unwrap();
         std::fs::create_dir_all(root.join("about")).unwrap();
@@ -470,6 +483,62 @@ mod tests {
         assert_eq!(get(&addr, "/index.html", "evil.example:80").0, 403);
         drop(server);
         assert!(TcpStream::connect(&addr).is_err(), "stopped when dropped");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A request that comes after its connection is waited for and
+    /// answered. The server took the connection the moment it was made, and
+    /// on macOS — where a connection accepted from a listener that does not
+    /// block does not block either — read nothing, and closed it unanswered.
+    #[test]
+    fn a_request_sent_after_its_connection_is_answered() {
+        let root = site_named("clew-page-late");
+        let server = PageServer::start(&root).unwrap();
+        let addr = server.addr.to_string();
+        let mut stream = TcpStream::connect(&addr).unwrap();
+        // Long past the server's taking of the connection.
+        std::thread::sleep(Duration::from_millis(300));
+        write!(stream, "GET /js/app.js HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+        let mut text = String::new();
+        stream.read_to_string(&mut text).unwrap();
+        assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "{text:?}");
+        assert!(text.ends_with("export const a = 1;\n"), "{text:?}");
+        // And a request that arrives in pieces.
+        let mut stream = TcpStream::connect(&addr).unwrap();
+        write!(stream, "GET /about/ HTTP/1.1\r\n").unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        write!(stream, "Host: {addr}\r\n\r\n").unwrap();
+        let mut text = String::new();
+        stream.read_to_string(&mut text).unwrap();
+        assert!(text.ends_with("<h1>about</h1>"), "{text:?}");
+        drop(server);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A file larger than the connection's buffers reaches a reader that is
+    /// slow to take it, whole: the server waits for room rather than stop
+    /// where the buffers are full.
+    #[test]
+    fn a_large_file_reaches_a_slow_reader_whole() {
+        let root = site_named("clew-page-large");
+        let bundle: Vec<u8> = (0..8 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(root.join("js/bundle.js"), &bundle).unwrap();
+        let server = PageServer::start(&root).unwrap();
+        let addr = server.addr.to_string();
+        let mut stream = TcpStream::connect(&addr).unwrap();
+        write!(stream, "GET /js/bundle.js HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+        // The buffers fill while nothing is read.
+        std::thread::sleep(Duration::from_millis(300));
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).unwrap();
+        let body = answer
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|at| &answer[at + 4..])
+            .expect("a response with a body");
+        assert_eq!(body.len(), bundle.len());
+        assert!(body == bundle.as_slice(), "the file's own bytes");
+        drop(server);
         let _ = std::fs::remove_dir_all(&root);
     }
 

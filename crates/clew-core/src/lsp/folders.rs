@@ -27,6 +27,11 @@ use super::watching::FileChange;
 /// Most entries of one folder kept, and most changes told at once: an
 /// environment is a few hundred packages.
 const MAX_ENTRIES: usize = 20_000;
+
+/// Most names of one folder read before the first of them are kept: a
+/// bound on what a listing holds at once.
+const MAX_NAMES: usize = 10 * MAX_ENTRIES;
+
 /// Most folders looked at for one server.
 const MAX_FOLDERS: usize = 64;
 const MAX_CHANGES: usize = 2_000;
@@ -126,30 +131,38 @@ impl Outside {
         Self::naming(python_package_dirs(settings))
     }
 
-    /// For a server whose settings name `dirs`.
+    /// For a server whose settings name `dirs`: read as they are now, as
+    /// the server is about to read them. What is installed while it starts
+    /// is news to it by the first look.
     pub fn naming(dirs: Vec<PathBuf>) -> Self {
         Self {
+            watch: FolderWatch::over(dirs.clone()),
             named: dirs,
-            ..Self::default()
+            read_for: None,
         }
     }
 
     /// Look at the folders, and tell `client` what appeared, changed or
-    /// went there since the last look; returned, for a holder that reads
-    /// more into a change. The first look — and the first after the server
-    /// asks for other folders — reads them as they are: what is there
-    /// already is no news.
+    /// went there since they were last read; returned, for a holder that
+    /// reads more into a change. A folder the server has asked about since
+    /// is read as it is: what is there already is no news. Of the folders
+    /// its settings name it is told everything; of those it asked about,
+    /// what it asked to be told ([`LspClient::files_changed`]).
     pub fn look(&mut self, client: &LspClient) -> Vec<(PathBuf, FileChange)> {
         let epoch = client.watch_epoch();
         if self.read_for != Some(epoch) {
             let mut dirs = self.named.clone();
             dirs.extend(outside_folders(&client.watched_outside()));
-            self.watch = FolderWatch::over(dirs);
+            self.watch.cover(dirs);
             self.read_for = Some(epoch);
-            return Vec::new();
         }
         let changes = self.watch.changes();
-        client.did_change_watched_files(&changes);
+        let (named, asked): (Vec<_>, Vec<_>) = changes.iter().cloned().partition(|(path, _)| {
+            path.parent()
+                .is_some_and(|dir| self.named.iter().any(|d| d == dir))
+        });
+        client.did_change_watched_files(&named);
+        client.files_changed(&asked);
         changes
     }
 
@@ -178,25 +191,49 @@ struct Watched {
     entries: BTreeMap<OsString, Option<SystemTime>>,
 }
 
+impl Watched {
+    /// `dir`, read as it is now.
+    fn read(dir: PathBuf) -> Self {
+        Self {
+            stamp: settled(modified(&dir)),
+            entries: entries_of(&dir),
+            dir,
+        }
+    }
+}
+
 impl FolderWatch {
     /// A watch over `dirs`, read as they are now.
     pub fn over(dirs: Vec<PathBuf>) -> Self {
+        Self {
+            dirs: Self::unread(dirs).into_iter().map(Watched::read).collect(),
+        }
+    }
+
+    /// Watch `dirs` and no others. A folder watched already keeps what was
+    /// read of it, so that what changed there since is still told; one new
+    /// to the watch is read as it is now.
+    pub fn cover(&mut self, dirs: Vec<PathBuf>) {
+        let mut before = std::mem::take(&mut self.dirs);
+        for watched in Self::unread(dirs) {
+            let kept = before.iter().position(|w| w.dir == watched);
+            self.dirs.push(match kept {
+                Some(at) => before.swap_remove(at),
+                None => Watched::read(watched),
+            });
+        }
+    }
+
+    /// `dirs`, each once, as many as are watched at most.
+    fn unread(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
         let mut seen: Vec<PathBuf> = Vec::new();
         for dir in dirs {
             if !seen.contains(&dir) {
                 seen.push(dir);
             }
         }
-        let dirs = seen
-            .into_iter()
-            .take(MAX_FOLDERS)
-            .map(|dir| Watched {
-                stamp: settled(modified(&dir)),
-                entries: entries_of(&dir),
-                dir,
-            })
-            .collect();
-        Self { dirs }
+        seen.truncate(MAX_FOLDERS);
+        seen
     }
 
     /// Whether there is nothing to look at.
@@ -239,22 +276,30 @@ fn modified(path: &Path) -> Option<SystemTime> {
 }
 
 /// A folder's time, once it is far enough past to be compared against
-/// ([`SETTLED`]).
+/// ([`SETTLED`]). One ahead of this machine's clock (a folder on another
+/// machine's disk) is compared against as it is: it would never be far
+/// enough past, and the folder was listed again at every look.
 fn settled(stamp: Option<SystemTime>) -> Option<SystemTime> {
-    stamp.filter(|at| at.elapsed().is_ok_and(|age| age >= SETTLED))
+    stamp.filter(|at| at.elapsed().is_ok_and(|age| age >= SETTLED) || at.elapsed().is_err())
 }
 
 /// A folder's entries and when each last changed: packages, their
 /// `dist-info`, `.pth` files and single-file modules. Not what an
 /// interpreter or an installer leaves there in passing.
 fn entries_of(dir: &Path) -> BTreeMap<OsString, Option<SystemTime>> {
+    entries_within(dir, MAX_ENTRIES, MAX_NAMES)
+}
+
+/// [`entries_of`], keeping `most` entries of a folder of `read` names at
+/// most.
+fn entries_within(dir: &Path, most: usize, read: usize) -> BTreeMap<OsString, Option<SystemTime>> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return BTreeMap::new();
     };
-    entries
+    let mut names: Vec<OsString> = entries
         .flatten()
-        .filter(|entry| {
-            let name = entry.file_name();
+        .map(|entry| entry.file_name())
+        .filter(|name| {
             let name = name.to_string_lossy();
             // Hidden, pip's half-removed `~ackage`, compiled caches.
             !(name.starts_with('.')
@@ -263,8 +308,25 @@ fn entries_of(dir: &Path) -> BTreeMap<OsString, Option<SystemTime>> {
                 || name.ends_with(".pyc")
                 || name.ends_with(".tmp"))
         })
-        .take(MAX_ENTRIES)
-        .map(|entry| (entry.file_name(), modified(&entry.path())))
+        .take(read + 1)
+        .collect();
+    // Past what is read of one folder there is no telling which entries
+    // were read: such a folder is not looked at.
+    if names.len() > read {
+        return BTreeMap::new();
+    }
+    // A folder is listed in no order of its own: of one with more entries
+    // than are kept, the same ones are kept at every listing, the first by
+    // name. Kept as they came, each listing kept others, and entries that
+    // had not changed were told as made and gone.
+    names.sort_unstable();
+    names.truncate(most);
+    names
+        .into_iter()
+        .map(|name| {
+            let at = modified(&dir.join(&name));
+            (name, at)
+        })
         .collect()
 }
 
@@ -393,5 +455,83 @@ mod tests {
             watch.changes(),
             [(site.join("requests"), FileChange::Created)]
         );
+    }
+
+    /// A folder whose time is ahead of this machine's clock — one on
+    /// another machine's disk — is trusted as it is: it was never far
+    /// enough past, and was listed again at every look.
+    #[test]
+    fn a_folder_dated_ahead_of_the_clock_is_not_listed_at_every_look() {
+        let tmp = crate::testutil::TempDir::new("package-ahead");
+        let site = tmp.join("site-packages");
+        std::fs::create_dir_all(site.join("requests")).unwrap();
+        let ahead = SystemTime::now() + std::time::Duration::from_secs(3600);
+        std::fs::File::open(&site)
+            .unwrap()
+            .set_modified(ahead)
+            .unwrap();
+        let mut watch = FolderWatch::over(vec![site.clone()]);
+        assert_eq!(watch.dirs[0].stamp, modified(&site));
+        assert!(watch.dirs[0].stamp.is_some());
+        // Not looked into while its time stands…
+        watch.dirs[0].entries.clear();
+        assert_eq!(watch.changes(), []);
+        // …and looked into when it moves.
+        std::fs::create_dir_all(site.join("numpy")).unwrap();
+        let told: Vec<PathBuf> = watch.changes().into_iter().map(|(path, _)| path).collect();
+        assert_eq!(told, [site.join("numpy"), site.join("requests")]);
+    }
+
+    /// Of a folder with more entries than are kept, the same ones are kept
+    /// at every listing: the first by name. And one with more names than
+    /// are read is not looked at.
+    #[test]
+    fn the_entries_kept_of_a_large_folder_are_the_same_each_time() {
+        let tmp = crate::testutil::TempDir::new("package-many");
+        let site = tmp.join("site-packages");
+        std::fs::create_dir_all(&site).unwrap();
+        for name in ["d", "b", "e", "a", "c", "__pycache__", ".hidden"] {
+            std::fs::create_dir_all(site.join(name)).unwrap();
+        }
+        let kept = |most, read| -> Vec<String> {
+            entries_within(&site, most, read)
+                .into_keys()
+                .map(|name| name.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(kept(3, 100), ["a", "b", "c"]);
+        assert_eq!(kept(3, 100), ["a", "b", "c"]);
+        assert_eq!(kept(100, 100), ["a", "b", "c", "d", "e"]);
+        // One more makes the last kept another, and no other.
+        std::fs::create_dir_all(site.join("aa")).unwrap();
+        assert_eq!(kept(3, 100), ["a", "aa", "b"]);
+        // More names than are read.
+        assert_eq!(kept(3, 5), Vec::<String>::new());
+        assert_eq!(kept(3, 6), ["a", "aa", "b"]);
+    }
+
+    /// A watch made to cover other folders keeps what it read of those it
+    /// watched already — what changed there since is still told — and
+    /// reads a new one as it is.
+    #[test]
+    fn a_watch_keeps_what_it_read_of_a_folder_it_goes_on_watching() {
+        let tmp = crate::testutil::TempDir::new("package-cover");
+        let (named, asked) = (tmp.join("named"), tmp.join("asked"));
+        std::fs::create_dir_all(named.join("six")).unwrap();
+        std::fs::create_dir_all(asked.join("there-already")).unwrap();
+        let mut watch = FolderWatch::over(vec![named.clone()]);
+        // Installed before the watch is made to cover another folder.
+        std::fs::create_dir_all(named.join("numpy")).unwrap();
+        watch.cover(vec![named.clone(), asked.clone(), named.clone()]);
+        assert_eq!(watch.dirs.len(), 2);
+        assert_eq!(
+            watch.changes(),
+            [(named.join("numpy"), FileChange::Created)]
+        );
+        // And a folder no longer covered is no longer looked at.
+        watch.cover(vec![asked.clone()]);
+        std::fs::create_dir_all(named.join("flask")).unwrap();
+        std::fs::create_dir_all(asked.join("new")).unwrap();
+        assert_eq!(watch.changes(), [(asked.join("new"), FileChange::Created)]);
     }
 }
