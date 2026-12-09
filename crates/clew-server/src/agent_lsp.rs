@@ -607,6 +607,9 @@ impl LspPool {
             *state = LangState::Unstarted;
         }
         if matches!(*state, LangState::Unstarted) {
+            // As it stands before the server reads it: an environment made
+            // while the server starts is one it was not started on.
+            let env = (language == "python").then(|| python_env_stamp(self.canon()));
             match start(self.canon(), language, &self.approvals, &self.choices).await {
                 Ok((client, outside)) => {
                     // Closed while this one was starting: it must not
@@ -620,7 +623,7 @@ impl LspPool {
                         started: Instant::now(),
                         docs: OpenDocs::default(),
                         outside,
-                        env: (language == "python").then(|| python_env_stamp(self.canon())),
+                        env,
                         start_again: false,
                     });
                 }

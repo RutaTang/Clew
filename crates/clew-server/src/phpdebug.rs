@@ -813,9 +813,10 @@ fn uri_to_path(uri: &str) -> String {
     let raw = rest.as_bytes();
     let mut i = 0;
     while i < raw.len() {
+        // `get`: the two bytes after a `%` may end inside a character.
         if raw[i] == b'%'
-            && i + 2 < raw.len()
-            && let Ok(byte) = u8::from_str_radix(&rest[i + 1..i + 3], 16)
+            && let Some(hex) = rest.get(i + 1..i + 3)
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
         {
             bytes.push(byte);
             i += 3;
@@ -1616,6 +1617,18 @@ mod tests {
         }
         assert_eq!(path_to_uri("/p/my app.php"), "file:///p/my%20app.php");
         assert_eq!(uri_to_path("file:///C:/www/index.php"), "C:/www/index.php");
+        // A `%` that is no escape stands as written, where the two bytes
+        // after it end inside a character: reading them as text panicked.
+        assert_eq!(
+            uri_to_path("file:///srv/100%a\u{e9}.php"),
+            "/srv/100%a\u{e9}.php"
+        );
+        assert_eq!(
+            uri_to_path("file:///srv/100%\u{4e2d}.php"),
+            "/srv/100%\u{4e2d}.php"
+        );
+        assert_eq!(uri_to_path("file:///srv/100%"), "/srv/100%");
+        assert_eq!(uri_to_path("file:///srv/a%20b%41"), "/srv/a bA");
         for (expression, variable) in [
             ("$cart", true),
             (r#"$cart["pear"]"#, true),

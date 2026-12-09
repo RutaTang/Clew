@@ -6260,8 +6260,15 @@ async fn pythons_server_follows_its_packages_and_its_environment() {
     let stamp = lsp::folders::python_env_stamp(&root);
     app.proj.link.python_env = Some((stamp.clone(), stamp));
     assert!(app.looks_outside());
-    // The first look reads the folder as it is: what is there is no news.
+    // What was there as the server started is no news. What is installed
+    // while it starts, before the first look, is: it was missed.
+    std::fs::create_dir_all(site.join("early")).unwrap();
     let _ = app.look_outside();
+    let notice = next_told(&mut told).await;
+    assert_eq!(
+        notice["params"]["changes"],
+        serde_json::json!([{"uri": file_uri(&site.join("early")), "type": 1}])
+    );
     let _ = app.look_outside();
     assert!(told.try_recv().is_err());
     // Installed.
@@ -6314,6 +6321,110 @@ async fn pythons_server_follows_its_packages_and_its_environment() {
         app.proj.link.lsp.get("python"),
         Some(LspSlot::Ready(_))
     ));
+}
+
+/// Of a folder its settings name, a server is told everything; of one it
+/// asked about, what it asked to be told — the files its pattern names, as
+/// the kind of change it asked about. It was told every entry of both.
+#[tokio::test]
+async fn a_server_is_told_of_a_folder_it_asked_about_only_what_it_asked() {
+    let mut app = scanned_app("lsp-outside-asked");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let env = clew_core::testutil::TempDir::new("lsp-outside-asked-env");
+    let site = env.join("lib/python3.12/site-packages");
+    let asked = env.join("stubs");
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::create_dir_all(asked.join("there.json")).unwrap();
+    let (server, mut told) = told_lsp_client(
+        &root,
+        "python",
+        serde_json::json!([{
+            "globPattern": {"baseUri": file_uri(&asked), "pattern": "*.json"},
+            "kind": 1,
+        }]),
+    )
+    .await;
+    app.proj
+        .link
+        .lsp
+        .insert("python".into(), LspSlot::Ready(server));
+    app.proj.link.outside.insert(
+        "python".into(),
+        lsp::folders::Outside::naming(vec![site.clone()]),
+    );
+    // The first look takes the folder asked about as it is.
+    let _ = app.look_outside();
+    assert!(told.try_recv().is_err());
+    std::fs::create_dir_all(site.join("numpy")).unwrap();
+    std::fs::write(asked.join("new.json"), "{}").unwrap();
+    std::fs::write(asked.join("notes.txt"), "").unwrap();
+    std::fs::remove_dir_all(asked.join("there.json")).unwrap();
+    let _ = app.look_outside();
+    let named = next_told(&mut told).await;
+    assert_eq!(
+        named["params"]["changes"],
+        serde_json::json!([{"uri": file_uri(&site.join("numpy")), "type": 1}])
+    );
+    let of_asked = next_told(&mut told).await;
+    assert_eq!(
+        of_asked["params"]["changes"],
+        serde_json::json!([{"uri": file_uri(&asked.join("new.json")), "type": 1}])
+    );
+    assert!(told.try_recv().is_err());
+}
+
+/// What happened to a file of this machine's is what the tree says of it:
+/// one it lists still has changed, however it was written — saved as a new
+/// file moved over the old, it is as new by its dates as one made, and was
+/// told as made — and one it gained has come to be, whatever its dates
+/// (moved in, it keeps its old ones, and was told as changed: a server
+/// that looks for new files only when told of one never found it). Of a
+/// file the tree does not list, the disk is asked.
+#[tokio::test]
+async fn a_file_is_told_as_made_or_changed_by_what_the_tree_says() {
+    let mut app = scanned_app("lsp-told-kinds");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let _rx = attach_server(&mut app);
+    let (server, mut told) =
+        told_lsp_client(&root, "swift", serde_json::json!([{"globPattern": "**/*"}])).await;
+    app.proj
+        .link
+        .lsp
+        .insert("swift".into(), LspSlot::Ready(server));
+    // Listed, and saved as editors save: a new file moved over it.
+    let listed = app.proj.project.as_ref().unwrap().files[0].rel.clone();
+    std::fs::write(root.join("saved.tmp"), "saved anew\n").unwrap();
+    std::fs::rename(root.join("saved.tmp"), root.join(&listed)).unwrap();
+    // Gained by the tree, with dates of long ago.
+    std::fs::write(root.join("Moved.swift"), "").unwrap();
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(root.join("Moved.swift"))
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+    app.proj
+        .link
+        .tree_delta
+        .created
+        .insert("Moved.swift".into());
+    // Not listed, and just made.
+    std::fs::write(root.join("unlisted.log"), "").unwrap();
+    let _ = app.handle_server_event(clew_protocol::Event::FilesChanged {
+        root: root.to_string_lossy().into_owned(),
+        rels: vec![listed.clone(), "Moved.swift".into(), "unlisted.log".into()],
+    });
+    let notice = next_told(&mut told).await;
+    assert_eq!(
+        notice["params"]["changes"],
+        serde_json::json!([
+            {"uri": file_uri(&root.join(&listed)), "type": 2},
+            {"uri": file_uri(&root.join("Moved.swift")), "type": 1},
+            {"uri": file_uri(&root.join("unlisted.log")), "type": 1},
+        ])
+    );
+    assert!(app.proj.link.tree_delta.created.is_empty(), "read once");
 }
 
 /// The whole of it against the real pyright (`CLEW_TEST_PYRIGHT` names its
@@ -6562,6 +6673,26 @@ fn a_server_that_exits_while_starting_fails_in_its_own_words() {
     assert_eq!(
         app.lsp_status("lean").as_deref(),
         Some("error: applyEdit: Bool expected")
+    );
+
+    // The report, then the start's failure — said in a line that takes the
+    // report's place, no Lean file being shown — then the exit: what the
+    // start failed of stands, where it gave way to a bare exit code.
+    let mut app = scanned_app("lsp-exit-failed-over-report");
+    app.proj.link.lsp.insert("lean".into(), LspSlot::Starting);
+    app.server.lsp_procs.insert("lean".into(), 3);
+    let _ = app.handle_server_event(clew_protocol::Event::Status {
+        message: clew_core::exitreport::report(&label, Some(1), &said),
+    });
+    app.fail_lsp("lean".into(), "the server closed before it answered".into());
+    assert!(clew_core::exitreport::last_words(&app.status, 3).is_none());
+    let _ = app.handle_server_event(clew_protocol::Event::ProcessExited {
+        proc: 3,
+        code: Some(1),
+    });
+    assert_eq!(
+        app.lsp_status("lean").as_deref(),
+        Some("error: the server closed before it answered")
     );
 
     // One that wrote nothing: how it ended is all there is to say.

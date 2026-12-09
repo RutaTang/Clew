@@ -745,32 +745,51 @@ impl Ghci {
 
     /// What GHCi says up to its next prompt.
     async fn reply(&mut self, limit: Duration) -> Result<String, String> {
-        let read = async {
-            let mut said: Vec<u8> = Vec::new();
-            let mut byte = [0u8; 1];
-            loop {
-                let n = self
-                    .stdout
-                    .read(&mut byte)
-                    .await
-                    .map_err(|e| format!("GHCi is gone: {e}"))?;
-                if n == 0 {
-                    return Err("GHCi ended".to_string());
-                }
-                if said.len() < MAX_REPLY {
-                    said.push(byte[0]);
-                }
-                if said.ends_with(PROMPT.as_bytes()) {
-                    said.truncate(said.len() - PROMPT.len());
-                    return Ok(without_colours(&String::from_utf8_lossy(&said)));
-                }
-            }
-        };
+        let read = read_reply(&mut self.stdout);
         match limit {
             Duration::MAX => read.await,
             limit => tokio::time::timeout(limit, read)
                 .await
                 .map_err(|_| "GHCi did not answer in time".to_string())?,
+        }
+    }
+}
+
+/// What `out` says up to GHCi's next prompt, the prompt left out. At most
+/// [`MAX_REPLY`] bytes of it are kept; the prompt is known by the last
+/// bytes read, however much came before them. It was looked for at the end
+/// of what was kept, so a program that printed more than was kept ran to a
+/// prompt that was never seen, and its session waited on it for good.
+async fn read_reply<R: AsyncRead + Unpin>(out: &mut R) -> Result<String, String> {
+    let prompt = PROMPT.as_bytes();
+    let mut said: Vec<u8> = Vec::new();
+    // The last bytes read, as many as the prompt is long.
+    let mut last: std::collections::VecDeque<u8> =
+        std::collections::VecDeque::with_capacity(prompt.len());
+    let mut read: usize = 0;
+    let mut byte = [0u8; 1];
+    loop {
+        let n = out
+            .read(&mut byte)
+            .await
+            .map_err(|e| format!("GHCi is gone: {e}"))?;
+        if n == 0 {
+            return Err("GHCi ended".to_string());
+        }
+        read += 1;
+        if said.len() < MAX_REPLY {
+            said.push(byte[0]);
+        }
+        if last.len() == prompt.len() {
+            last.pop_front();
+        }
+        last.push_back(byte[0]);
+        // The prompt ends its line: only there is it looked for.
+        if byte[0] == b'\n' && last.iter().eq(prompt) {
+            // Those of the prompt's own bytes that were kept are not the
+            // reply's.
+            said.truncate(said.len().min(read - prompt.len()));
+            return Ok(without_colours(&String::from_utf8_lossy(&said)));
         }
     }
 }
@@ -1069,6 +1088,38 @@ fn ignore_dot_ghci(program: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reply ends at the prompt however much a program printed before
+    /// it: what is kept is capped, the prompt is still seen, and none of the
+    /// prompt is in the reply — where the cap falls inside it, either.
+    #[tokio::test]
+    async fn a_reply_longer_than_is_kept_still_ends_at_its_prompt() {
+        async fn reply_to(printed: usize) -> String {
+            let mut out = vec![b'x'; printed];
+            out.extend_from_slice(PROMPT.as_bytes());
+            out.extend_from_slice(b"after");
+            let mut out = out.as_slice();
+            let reply = read_reply(&mut out).await.expect("the prompt, seen");
+            assert_eq!(out, b"after", "nothing past the prompt is read");
+            reply
+        }
+        assert_eq!(reply_to(0).await, "");
+        assert_eq!(reply_to(5).await, "xxxxx");
+        // Printed past what is kept: it used to wait for good.
+        let long = reply_to(MAX_REPLY + 4096).await;
+        assert_eq!(long.len(), MAX_REPLY);
+        assert!(long.bytes().all(|b| b == b'x'));
+        // What is kept ends inside the prompt, and just before it.
+        for short_of in [0, 1, 5, PROMPT.len()] {
+            let printed = MAX_REPLY - short_of;
+            let reply = reply_to(printed).await;
+            assert_eq!(reply.len(), printed, "{short_of} short of the cap");
+            assert!(reply.bytes().all(|b| b == b'x'));
+        }
+        // A stream that ends with no prompt is GHCi gone, not a reply.
+        let mut ended: &[u8] = b"no prompt";
+        assert_eq!(read_reply(&mut ended).await.unwrap_err(), "GHCi ended");
+    }
 
     /// GHCi's flag through cabal and stack, which pass it on.
     #[test]

@@ -250,11 +250,17 @@ impl App {
                     tr!("The Lean server is still starting. Ask again once it's ready.").into();
                 return Task::none();
             }
-            // Not there: started, as it is when a Lean file is opened.
+            // Not there: started, as it is when a Lean file is opened — and
+            // said to be starting only where it is. A start that waits (for
+            // Mathlib's build cache, for a question to be answered) is
+            // said by what it waits for.
             None => {
-                self.status =
-                    tr!("The Lean server is still starting. Ask again once it's ready.").into();
-                return self.ensure_lsp("lean");
+                let start = self.ensure_lsp("lean");
+                if matches!(self.proj.link.lsp.get("lean"), Some(LspSlot::Starting)) {
+                    self.status =
+                        tr!("The Lean server is still starting. Ask again once it's ready.").into();
+                }
+                return start;
             }
             // Not to be had, for what the status bar says of it.
             Some(_) => {
@@ -836,11 +842,17 @@ impl App {
                     tr!("The Lean server is still starting. Ask again once it's ready.").into();
                 return Task::none();
             }
-            // Not there: started, as it is when a Lean file is opened.
+            // Not there: started, as it is when a Lean file is opened — and
+            // said to be starting only where it is. A start that waits (for
+            // Mathlib's build cache, for a question to be answered) is
+            // said by what it waits for.
             None => {
-                self.status =
-                    tr!("The Lean server is still starting. Ask again once it's ready.").into();
-                return self.ensure_lsp("lean");
+                let start = self.ensure_lsp("lean");
+                if matches!(self.proj.link.lsp.get("lean"), Some(LspSlot::Starting)) {
+                    self.status =
+                        tr!("The Lean server is still starting. Ask again once it's ready.").into();
+                }
+                return start;
             }
             // Not to be had, for what the status bar says of it.
             Some(_) => {

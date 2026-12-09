@@ -1056,13 +1056,15 @@ impl LspClient {
     }
 
     /// Tell the server of those among `changes` it asked to be told of —
-    /// none, if it asked for none.
+    /// none, if it asked for none — each as the kind of change it asked
+    /// about ([`Watching::told_as`]).
     pub fn files_changed(&self, changes: &[(PathBuf, FileChange)]) {
         let wanted: Vec<(PathBuf, FileChange)> = match self.state.lock() {
             Ok(s) if s.watching.any() => changes
                 .iter()
-                .filter(|(path, change)| s.watching.wants(path, *change))
-                .cloned()
+                .filter_map(|(path, change)| {
+                    Some((path.clone(), s.watching.told_as(path, *change)?))
+                })
                 .collect(),
             _ => return,
         };

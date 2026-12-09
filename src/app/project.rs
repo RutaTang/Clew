@@ -1112,13 +1112,12 @@ impl App {
         if !self.owns_server_event(tree_root) || seq <= self.proj.link.server_tree_seq {
             return Task::none();
         }
-        let told = self.connection.is_remote()
-            && self
-                .proj
-                .link
-                .lsp
-                .iter()
-                .any(|(_, slot)| matches!(slot, LspSlot::Ready(_)));
+        let told = self
+            .proj
+            .link
+            .lsp
+            .iter()
+            .any(|(_, slot)| matches!(slot, LspSlot::Ready(_)));
         let Some(project) = &mut self.proj.project else {
             return Task::none();
         };
@@ -1142,9 +1141,10 @@ impl App {
         };
         let configs_before = configs(&project.files);
         // What this tree gained and lost, for the notice of changed files
-        // that follows it: on another machine the disk cannot be asked what
-        // happened to each (`tell_servers_of_files`). Kept only while a
-        // server is there to be told.
+        // that follows it: it says which of them came to be and which went
+        // (`tell_servers_of_files`), which the disk says less well of a
+        // file here and not at all of one on another machine. Kept only
+        // while a server is there to be told.
         if told {
             let before: HashSet<&str> = project.files.iter().map(|f| f.rel.as_str()).collect();
             let after: HashSet<&str> = files.iter().map(String::as_str).collect();
