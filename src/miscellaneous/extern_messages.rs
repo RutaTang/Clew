@@ -272,7 +272,6 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("embeddings response exceeded {arg1} MiB, too large to be an answer to this request"),
     tr_noop!("enter a single line to evaluate"),
     tr_noop!("entry {arg1} is not an object"),
-    tr_noop!("exited with code {code}"),
     tr_noop!("expected a name after ."),
     tr_noop!("expected {expected} embeddings, got {arg1}"),
     tr_noop!("explain.json {e}. It was left untouched, not overwritten"),

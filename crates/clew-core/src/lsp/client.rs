@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
+use super::watching::Watching;
+pub use super::watching::{FileChange, Unasked};
 use crate::framing::{self, CallError, EndReason, Failure, FrameError, Goodbye, Handled, Ids};
 
 /// Most recent server output lines to retain for the management panel.
@@ -196,6 +198,11 @@ pub struct ServerState {
     /// The workspace folders we opened the server on — the project root —
     /// handed back when the server asks (`workspace/workspaceFolders`).
     folders: Value,
+    /// The project root itself: what a pattern the server asks to have
+    /// watched is relative to.
+    root: PathBuf,
+    /// The files the server asked to be told of when they change on disk.
+    watching: Watching,
     /// The server's current complaint, if any (e.g. rust-analyzer's "failed
     /// to load workspace"). Surfaced in the status bar so a server that is
     /// "ready" but couldn't load the project doesn't look healthy while every
@@ -743,11 +750,41 @@ impl PositionEncoding {
     }
 }
 
+/// What a session offers its server beyond the handshake's fixed part.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Offers {
+    /// To be told of the files it asks about as they change on disk
+    /// (`workspace/didChangeWatchedFiles`). Offered only by a holder that
+    /// does tell ([`LspClient::disk_changed`]): a server offered it may
+    /// stop watching for itself — rust-analyzer does — and one then told
+    /// nothing knows of no change at all.
+    pub file_events: bool,
+    /// How it is told when it asks for nothing.
+    pub unasked: Unasked,
+}
+
+impl Offers {
+    /// What `language`'s server is offered by a holder that tells it of
+    /// the project's files changing on disk: to ask about those it reads —
+    /// all but Rust's. rust-analyzer, offered it, stops watching for itself
+    /// and asks about folders outside the project (the workspace the
+    /// project is one crate of, a path dependency), which the project's
+    /// watch does not see; left to itself it watches them all.
+    pub fn telling(language: &str) -> Self {
+        Self {
+            file_events: language != "rust",
+            unasked: Unasked::of(language),
+        }
+    }
+}
+
 /// Cheap, cloneable handle to a running server.
 #[derive(Clone)]
 pub struct LspClient {
     rpc: framing::Handle,
     state: Arc<Mutex<ServerState>>,
+    /// What the server was offered at the handshake.
+    offers: Offers,
     pub encoding: PositionEncoding,
     /// Whether the server advertised `callHierarchyProvider` at initialize.
     pub call_hierarchy: bool,
@@ -776,6 +813,17 @@ impl LspClient {
         args: &[String],
         root: &Path,
         init_options: Option<Value>,
+    ) -> Result<Self, String> {
+        Self::start_offering(exe, args, root, init_options, Offers::default()).await
+    }
+
+    /// [`Self::start`], offering the server `offers`.
+    pub async fn start_offering(
+        exe: &Path,
+        args: &[String],
+        root: &Path,
+        init_options: Option<Value>,
+        offers: Offers,
     ) -> Result<Self, String> {
         let mut command = crate::spawn::tokio_command(exe);
         command
@@ -816,6 +864,7 @@ impl LspClient {
             init_options,
             state,
             process_id,
+            offers,
         )
         .await
     }
@@ -841,12 +890,28 @@ impl LspClient {
         R: tokio::io::AsyncRead + Unpin + Send + 'static,
         W: tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
+        Self::connect_offering(stdin, stdout, root, init_options, Offers::default()).await
+    }
+
+    /// [`Self::connect`], offering the server `offers`.
+    pub async fn connect_offering<R, W>(
+        stdin: W,
+        stdout: R,
+        root: &Path,
+        init_options: Option<Value>,
+        offers: Offers,
+    ) -> Result<Self, String>
+    where
+        R: tokio::io::AsyncRead + Unpin + Send + 'static,
+        W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
         let state = Arc::new(Mutex::new(ServerState::default()));
-        Self::wire_and_init(stdin, stdout, None, root, init_options, state, None).await
+        Self::wire_and_init(stdin, stdout, None, root, init_options, state, None, offers).await
     }
 
     /// Spawn the reader/actor tasks over `stdin`/`stdout`, run the LSP
     /// `initialize` handshake, and return the ready client.
+    #[allow(clippy::too_many_arguments)]
     async fn wire_and_init<R, W>(
         stdin: W,
         stdout: R,
@@ -855,6 +920,7 @@ impl LspClient {
         init_options: Option<Value>,
         state: Arc<Mutex<ServerState>>,
         process_id: Option<u32>,
+        offers: Offers,
     ) -> Result<Self, String>
     where
         R: tokio::io::AsyncRead + Unpin + Send + 'static,
@@ -865,6 +931,7 @@ impl LspClient {
         if let Ok(mut s) = state.lock() {
             s.settings = init_options.clone();
             s.folders = workspace_folders(root);
+            s.root = root.to_path_buf();
         }
         let (rpc, mailbox) = framing::mailbox();
         // Reader task: framed stdout → messages.
@@ -876,6 +943,7 @@ impl LspClient {
         let client = Self {
             rpc,
             state,
+            offers,
             encoding: PositionEncoding::Utf16,
             call_hierarchy: false,
             inlay_hint: false,
@@ -884,7 +952,7 @@ impl LspClient {
         // On failure `client` — the only handle — drops here, which ends the
         // session and takes the child down with it.
         let pushed = pushed_settings(init_options.as_ref());
-        let params = initialize_params(root, init_options, process_id, locale());
+        let params = initialize_params(root, init_options, process_id, locale(), offers);
         let result = client
             .call_within("initialize", params, INITIALIZE_TIMEOUT)
             .await?;
@@ -931,6 +999,98 @@ impl LspClient {
             inlay_hint,
             ..client
         })
+    }
+
+    /// Whether the server asked to be told of files changing on disk.
+    pub fn watches_files(&self) -> bool {
+        self.state.lock().is_ok_and(|s| s.watching.any())
+    }
+
+    /// Bumped as what the server asks to have watched changes: a holder
+    /// that looks at [`Self::watched_outside`] reads them again then.
+    pub fn watch_epoch(&self) -> u64 {
+        self.state.lock().map_or(0, |s| s.watching.epoch())
+    }
+
+    /// The folders the server asked to have watched that are not in the
+    /// project: a watch on the project does not see them.
+    pub fn watched_outside(&self) -> Vec<PathBuf> {
+        self.state
+            .lock()
+            .map(|s| s.watching.folders_outside(&s.root))
+            .unwrap_or_default()
+    }
+
+    /// Tell the server of the project's files that changed on disk: those
+    /// it asked to be told of ([`Self::files_changed`]), and one that asks
+    /// for nothing in the way it does take ([`Unasked`]) — a Python server
+    /// of its sources, clangd of a save.
+    pub fn disk_changed(&self, changes: &[(PathBuf, FileChange)]) {
+        if self.watches_files() {
+            return self.files_changed(changes);
+        }
+        match self.offers.unasked {
+            Unasked::Nothing => {}
+            Unasked::PythonSources => {
+                let root = match self.state.lock() {
+                    Ok(s) => s.root.clone(),
+                    Err(_) => return,
+                };
+                let read: Vec<(PathBuf, FileChange)> = changes
+                    .iter()
+                    .filter(|(path, _)| super::watching::python_reads(&root, path))
+                    .cloned()
+                    .collect();
+                self.did_change_watched_files(&read);
+            }
+            // One save has every open file looked at again.
+            Unasked::Save => {
+                if let Some((path, _)) = changes
+                    .iter()
+                    .find(|(path, _)| super::watching::c_family_reads(path))
+                {
+                    self.saved_on_disk(path);
+                }
+            }
+        }
+    }
+
+    /// Tell the server of those among `changes` it asked to be told of —
+    /// none, if it asked for none.
+    pub fn files_changed(&self, changes: &[(PathBuf, FileChange)]) {
+        let wanted: Vec<(PathBuf, FileChange)> = match self.state.lock() {
+            Ok(s) if s.watching.any() => changes
+                .iter()
+                .filter(|(path, change)| s.watching.wants(path, *change))
+                .cloned()
+                .collect(),
+            _ => return,
+        };
+        self.did_change_watched_files(&wanted);
+    }
+
+    /// Tell the server what changed on disk among the files it reads but
+    /// is not sent, asked for or not: a server that watches nothing itself
+    /// (pyright, run as a server) knows of such a change by this alone.
+    pub fn did_change_watched_files(&self, changes: &[(PathBuf, FileChange)]) {
+        for told in changes.chunks(MAX_TOLD_AT_ONCE) {
+            let changes: Vec<Value> = told
+                .iter()
+                .map(|(path, change)| json!({ "uri": path_to_uri(path), "type": *change as u8 }))
+                .collect();
+            self.notify(super::watching::METHOD, json!({ "changes": changes }));
+        }
+    }
+
+    /// Tell the server a file was saved — by whoever wrote it, on disk.
+    /// clangd asks for no file to be watched: it looks again at what the
+    /// open files include only when told of a save, and an open file went
+    /// on reporting what a header no longer said.
+    pub fn saved_on_disk(&self, path: &Path) {
+        self.notify(
+            "textDocument/didSave",
+            json!({ "textDocument": { "uri": path_to_uri(path) } }),
+        );
     }
 
     /// The state notes a document's text went out: its diagnostics are
@@ -1421,6 +1581,7 @@ fn initialize_params(
     init_options: Option<Value>,
     process_id: Option<u32>,
     locale: Option<String>,
+    offers: Offers,
 ) -> Value {
     let mut params = json!({
         "processId": process_id,
@@ -1439,6 +1600,11 @@ fn initialize_params(
             // and "still indexing" is indistinguishable from "no answer".
             "window": { "workDoneProgress": true },
             "workspace": {
+                // Clew changes no file at a server's word. Said rather than
+                // left out, which means the same: Lean's server before 4.15
+                // reads the field as required, and one given `workspace`
+                // without it refused `initialize` and exited.
+                "applyEdit": false,
                 // We answer settings pulls (pyright uses this for the venv).
                 "configuration": true,
                 // We name the project root as the one workspace folder, and
@@ -1470,6 +1636,15 @@ fn initialize_params(
         },
         "clientInfo": { "name": "clew" }
     });
+    if offers.file_events {
+        // The server may ask to be told of files as they change on disk
+        // (`Watching`), each by a pattern that may name a folder of its
+        // own: pyright asks so for the folders its packages are in.
+        params["capabilities"]["workspace"]["didChangeWatchedFiles"] = json!({
+            "dynamicRegistration": true,
+            "relativePatternSupport": true,
+        });
+    }
     if let Some(opts) = init_options {
         params["initializationOptions"] = opts;
     }
@@ -1501,7 +1676,11 @@ async fn run_session<W>(
 ) where
     W: tokio::io::AsyncWrite + Unpin,
 {
-    let ended = framing::run(stdin, LspWire { state }, mailbox, incoming).await;
+    let wire = LspWire {
+        state,
+        greeting: Greeting::default(),
+    };
+    let ended = framing::run(stdin, wire, mailbox, incoming).await;
     if let Some(child) = child {
         let grace = match ended.reason {
             EndReason::Broken(_) => Duration::ZERO,
@@ -1587,10 +1766,37 @@ fn classify(value: &Value) -> Inbound<'_> {
     }
 }
 
+/// Most changed files told to a server in one message: a branch switched
+/// is thousands.
+const MAX_TOLD_AT_ONCE: usize = 1000;
+
 /// The JSON-RPC half of a session's actor (see [`framing::run`]): envelopes,
 /// response routing, the server's own requests, and its notifications.
 struct LspWire {
     state: Arc<Mutex<ServerState>>,
+    /// How far the handshake has got, and what waits on it.
+    greeting: Greeting,
+}
+
+/// A session's handshake, as its actor sees it go by.
+///
+/// A server may ask the client something as soon as it has answered
+/// `initialize`, and the answer is ready before `initialized` has gone out.
+/// Lean's server before 4.10 asks (`client/registerCapability`, to watch the
+/// project's files) and then reads its next message as `initialized` and
+/// nothing else: sent the answer first, it exited. So what a server asks
+/// between the two is answered right behind `initialized`.
+#[derive(Default)]
+enum Greeting {
+    /// `initialize` is not answered: what the server asks meanwhile is
+    /// answered at once, for it may be waiting on it to answer.
+    #[default]
+    Asked,
+    /// `initialize` is answered and `initialized` not sent: the answers to
+    /// what the server asks, kept for when it is.
+    Answered(Vec<Value>),
+    /// `initialized` is sent.
+    Done,
 }
 
 /// A JSON-RPC message. `params` is left out when there are none: the spec
@@ -1627,10 +1833,25 @@ impl framing::Protocol for LspWire {
         envelope(None, method, params)
     }
 
+    fn after_notification(&mut self, method: &str) -> Vec<Value> {
+        if method != "initialized" {
+            return Vec::new();
+        }
+        match std::mem::replace(&mut self.greeting, Greeting::Done) {
+            Greeting::Answered(held) => held,
+            Greeting::Asked | Greeting::Done => Vec::new(),
+        }
+    }
+
     fn inbound(&mut self, value: Value, _ids: &Ids) -> Handled {
         match classify(&value) {
             // A response to one of our requests.
             Inbound::Response(id) => {
+                // The first is `initialize`'s: nothing else is asked before
+                // `initialized`.
+                if matches!(self.greeting, Greeting::Asked) {
+                    self.greeting = Greeting::Answered(Vec::new());
+                }
                 let result = match value.get("error") {
                     Some(err) => Err(Failure {
                         code: err.get("code").and_then(Value::as_i64),
@@ -1672,11 +1893,31 @@ impl framing::Protocol for LspWire {
                     {
                         s.inlay_epoch = s.inlay_epoch.wrapping_add(1);
                     }
+                    // What it asks to be told of on disk is kept, whether
+                    // or not it was offered: Lean's server asks unoffered.
+                    if method == "client/registerCapability"
+                        && let Ok(mut s) = self.state.lock()
+                    {
+                        let s = &mut *s;
+                        s.watching.register(value.get("params"), &s.root);
+                    }
+                    if method == "client/unregisterCapability"
+                        && let Ok(mut s) = self.state.lock()
+                    {
+                        s.watching.unregister(value.get("params"));
+                    }
                     Value::Null
                 };
                 // `id` echoed VERBATIM: it is whatever JSON value the server
                 // chose, and a reply carrying a different one answers nothing.
-                Handled::Reply(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+                let reply = json!({"jsonrpc": "2.0", "id": id, "result": result});
+                match &mut self.greeting {
+                    Greeting::Answered(held) => {
+                        held.push(reply);
+                        Handled::Nothing
+                    }
+                    Greeting::Asked | Greeting::Done => Handled::Reply(reply),
+                }
             }
             // A server notification (logs, progress, diagnostics).
             Inbound::Notification(method) => {
@@ -2519,7 +2760,7 @@ pub fn path_to_uri(path: &Path) -> String {
     format!("file://{authority}{encoded}")
 }
 
-fn uri_to_path(uri: &str) -> Option<PathBuf> {
+pub(super) fn uri_to_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     // `file://<authority>/<path>`. The authority is empty for a local file,
     // and `localhost` means the same thing. Split it off properly rather than
@@ -3468,6 +3709,8 @@ mod tests {
             if goal.is_some() {
                 break;
             }
+            // A server that left says so at once, not after every try.
+            assert!(client.alive(), "the Lean server stopped");
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
         eprintln!("before simp: {goal:?}");
@@ -3486,6 +3729,178 @@ mod tests {
         let term = client.lean_goal(&file, 3, 30).await.unwrap();
         eprintln!("in the term: {term:?}");
         assert_eq!(term, Some(LeanGoal::Term("n : Nat\n⊢ Nat".into())));
+        client.shutdown().await;
+    }
+
+    /// Wait until `file`'s diagnostics satisfy `done`, or say what they
+    /// were when the wait ran out.
+    async fn live_diagnostics(
+        client: &LspClient,
+        file: &Path,
+        what: &str,
+        done: impl Fn(&[Diag]) -> bool,
+    ) {
+        for _ in 0..120 {
+            if done(&client.diagnostics(file)) {
+                return;
+            }
+            assert!(client.alive(), "the server stopped");
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        panic!("{what}: {:?}", client.diagnostics(file));
+    }
+
+    /// pyright, the real one (`CLEW_TEST_PYRIGHT` names its
+    /// `langserver.index.js`, run by the `node` on `PATH`), follows what
+    /// changes on disk once it is told: a package installed where it reads
+    /// them, found by looking at that folder, and a module added to the
+    /// project, among the files it asked to be told of. Told nothing, it
+    /// reported both imports for good. Ignored by default: it needs pyright.
+    #[tokio::test]
+    #[ignore = "needs pyright (CLEW_TEST_PYRIGHT=path/to/langserver.index.js); run explicitly"]
+    async fn live_pyright_follows_a_package_installed_and_a_module_added() {
+        use crate::lsp::folders::{FolderWatch, python_package_dirs};
+        let server = std::env::var("CLEW_TEST_PYRIGHT").expect("CLEW_TEST_PYRIGHT names pyright");
+        let node = crate::linerpc::resolve_program("node").expect("node on PATH");
+        let tmp = crate::testutil::TempDir::new("pyright-follows");
+        let tmp = std::fs::canonicalize(&*tmp).unwrap();
+        let (root, site) = (tmp.join("proj"), tmp.join("env/site-packages"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&site).unwrap();
+        let src = "import leftpadthing\nimport helper\nprint(leftpadthing, helper)\n";
+        let file = root.join("main.py");
+        std::fs::write(&file, src).unwrap();
+        let settings = json!({"python": {"analysis": {"extraPaths": [site]}}});
+        let client = LspClient::start_offering(
+            &node,
+            &[server, "--stdio".into()],
+            &root,
+            Some(settings.clone()),
+            Offers::telling("python"),
+        )
+        .await
+        .unwrap();
+        client.did_open(&file, "python", 1, src);
+        let unresolved = |diags: &[Diag], name: &str| {
+            diags
+                .iter()
+                .any(|d| d.message.contains(name) && d.message.contains("could not be resolved"))
+        };
+        live_diagnostics(&client, &file, "both imports reported", |d| {
+            unresolved(d, "leftpadthing") && unresolved(d, "helper")
+        })
+        .await;
+        // It asked to be told of the project's files.
+        assert!(client.watches_files());
+        // The folder it reads packages from, as Clew's settings name it.
+        let mut watch = FolderWatch::over(python_package_dirs(Some(&settings)));
+        assert!(!watch.is_empty());
+        std::fs::create_dir_all(site.join("leftpadthing")).unwrap();
+        std::fs::write(site.join("leftpadthing/__init__.py"), "x = 1\n").unwrap();
+        let installed = watch.changes();
+        assert_eq!(
+            installed,
+            [(site.join("leftpadthing"), FileChange::Created)]
+        );
+        client.did_change_watched_files(&installed);
+        live_diagnostics(&client, &file, "the package is found", |d| {
+            !unresolved(d, "leftpadthing") && unresolved(d, "helper")
+        })
+        .await;
+        // A module added to the project: among what it asked about.
+        let helper = root.join("helper.py");
+        std::fs::write(&helper, "y = 2\n").unwrap();
+        client.disk_changed(&[
+            (helper, FileChange::Created),
+            (root.join("notes.txt"), FileChange::Created),
+        ]);
+        live_diagnostics(&client, &file, "the module is found", |d| {
+            !unresolved(d, "helper")
+        })
+        .await;
+        client.shutdown().await;
+    }
+
+    /// clangd, the real one (`CLEW_TEST_CLANGD`), looks again at what an
+    /// open file includes once told of a save: it asks for no file to be
+    /// watched, and went on reporting what a header changed on disk no
+    /// longer said. Ignored by default: it needs clangd.
+    #[tokio::test]
+    #[ignore = "needs clangd (CLEW_TEST_CLANGD=path); run explicitly"]
+    async fn live_clangd_looks_again_once_told_of_a_save() {
+        let exe = std::path::PathBuf::from(
+            std::env::var("CLEW_TEST_CLANGD").expect("CLEW_TEST_CLANGD names clangd"),
+        );
+        let root = crate::testutil::TempDir::new("clangd-save");
+        let root = std::fs::canonicalize(&*root).unwrap();
+        let (file, header) = (root.join("main.c"), root.join("util.h"));
+        let src = "#include \"util.h\"\nint main(void) { return two(); }\n";
+        std::fs::write(&file, src).unwrap();
+        std::fs::write(&header, "int one(void);\n").unwrap();
+        let client = LspClient::start_offering(&exe, &[], &root, None, Offers::telling("c"))
+            .await
+            .unwrap();
+        client.did_open(&file, "c", 1, src);
+        live_diagnostics(&client, &file, "the call is reported", |d| {
+            d.iter().any(|d| d.message.contains("two"))
+        })
+        .await;
+        assert!(!client.watches_files(), "clangd asks for nothing");
+        std::fs::write(&header, "int one(void);\nint two(void);\n").unwrap();
+        client.disk_changed(&[
+            (root.join("README.md"), FileChange::Changed),
+            (header, FileChange::Changed),
+        ]);
+        live_diagnostics(&client, &file, "the header is read again", |d| d.is_empty()).await;
+        client.shutdown().await;
+    }
+
+    /// Lean's server, the real one (`CLEW_TEST_LEAN`), says a file's
+    /// imports are out of date once told the imported file changed on
+    /// disk — what it asked to be told of, offered or not. Ignored by
+    /// default: it needs a Lean toolchain.
+    #[tokio::test]
+    #[ignore = "needs a Lean toolchain (CLEW_TEST_LEAN=path/to/lean); run explicitly"]
+    async fn live_lean_flags_a_file_whose_import_changed_on_disk() {
+        let exe = std::path::PathBuf::from(
+            std::env::var("CLEW_TEST_LEAN").expect("CLEW_TEST_LEAN names the lean binary"),
+        );
+        let root = crate::testutil::TempDir::new("lean-stale");
+        let root = std::fs::canonicalize(&*root).unwrap();
+        let (a, b) = (root.join("A.lean"), root.join("B.lean"));
+        std::fs::write(&a, "def a : Nat := 1\n").unwrap();
+        let src = "import A\n#eval a\n";
+        std::fs::write(&b, src).unwrap();
+        // Built, so that `import A` finds it.
+        let built = std::process::Command::new(&exe)
+            .args(["-o", "A.olean", "-i", "A.ilean", "A.lean"])
+            .current_dir(&root)
+            .env("LEAN_PATH", &root)
+            .status()
+            .unwrap();
+        assert!(built.success());
+        // The server finds the module where `LEAN_PATH` says, as under Lake.
+        let env = crate::testutil::EnvVars::new()
+            .set("LEAN_PATH", &root)
+            .set("LEAN_SRC_PATH", &root);
+        let client = LspClient::start(&exe, &["--server".into()], &root, None)
+            .await
+            .unwrap();
+        drop(env);
+        client.did_open(&b, "lean4", 1, src);
+        live_diagnostics(&client, &b, "the file is checked", |d| {
+            d.iter().any(|d| d.message.trim() == "1")
+        })
+        .await;
+        // Unoffered, it asked all the same.
+        assert!(client.watches_files());
+        std::fs::write(&a, "def a : Nat := 2\n").unwrap();
+        client.disk_changed(&[(a, FileChange::Changed)]);
+        live_diagnostics(&client, &b, "the imports are said to be out of date", |d| {
+            d.iter()
+                .any(|d| d.message.contains("Imports are out of date"))
+        })
+        .await;
         client.shutdown().await;
     }
 
@@ -3655,12 +4070,24 @@ mod session_tests {
             "processId must be present and null, got {params}"
         );
         // A local child, by contrast, is ours and gets our pid.
-        let local = initialize_params(Path::new("/proj"), None, Some(4242), None);
+        let local = initialize_params(
+            Path::new("/proj"),
+            None,
+            Some(4242),
+            None,
+            Offers::default(),
+        );
         assert_eq!(local["processId"], 4242);
         // English asks for nothing; another language is named, so a server
         // that translates answers in it.
         assert!(params.get("locale").is_none(), "{params}");
-        let french = initialize_params(Path::new("/proj"), None, None, Some("fr".into()));
+        let french = initialize_params(
+            Path::new("/proj"),
+            None,
+            None,
+            Some("fr".into()),
+            Offers::default(),
+        );
         assert_eq!(french["locale"], "fr");
         // Server-initiated progress is advertised; without it servers report
         // none, and "indexing" looks the same as "no answer".
@@ -3670,6 +4097,59 @@ mod session_tests {
             params["capabilities"]["textDocument"]["hover"]["contentFormat"][0],
             "markdown"
         );
+        // Said, not left out: Lean's server before 4.15 refuses an
+        // `initialize` whose `workspace` does not say it, and exits.
+        assert_eq!(params["capabilities"]["workspace"]["applyEdit"], false);
+    }
+
+    /// What a server asks between answering `initialize` and being told
+    /// `initialized` is answered behind `initialized`: Lean's server before
+    /// 4.10 asks to watch the project's files there, then reads its next
+    /// message as `initialized` and nothing else — sent the answer first, it
+    /// exited. What it asks before it has answered `initialize` is answered
+    /// at once, as it may be waiting on that.
+    #[tokio::test]
+    async fn a_request_made_before_initialized_is_answered_behind_it() {
+        let (client_stdin, peer_rx) = tokio::io::duplex(1 << 16);
+        let (peer_tx, client_stdout) = tokio::io::duplex(1 << 16);
+        let mut peer = Peer {
+            from_client: BufReader::new(peer_rx),
+            to_client: peer_tx,
+        };
+        let client = tokio::spawn(LspClient::connect(
+            client_stdin,
+            client_stdout,
+            Path::new("/proj"),
+            None,
+        ));
+        let init = peer.next().await;
+        assert_eq!(init["method"], "initialize");
+        // Asked while `initialize` is unanswered: answered at once.
+        peer.send(json!({"jsonrpc": "2.0", "id": "early", "method": "workspace/workspaceFolders"}))
+            .await;
+        assert_eq!(peer.next().await["id"], "early");
+        // The answer to `initialize` and, in the same breath, a request —
+        // both read before the client has sent a word more.
+        peer.send(json!({"jsonrpc": "2.0", "id": init["id"], "result": {"capabilities": {}}}))
+            .await;
+        peer.send(json!({"jsonrpc": "2.0", "id": "register_lean_watcher",
+                         "method": "client/registerCapability",
+                         "params": {"registrations": []}}))
+            .await;
+        peer.send(json!({"jsonrpc": "2.0", "id": 0, "method": "workspace/semanticTokens/refresh"}))
+            .await;
+        let first = peer.next().await;
+        assert_eq!(first["method"], "initialized", "{first}");
+        // Then the answers, in the order asked.
+        let reply = peer.next().await;
+        assert_eq!(reply["id"], "register_lean_watcher", "{reply}");
+        assert!(reply.get("result").is_some_and(Value::is_null), "{reply}");
+        assert_eq!(peer.next().await["id"], 0);
+        let _client = client.await.unwrap().expect("handshake");
+        // Past the handshake a request is answered as it comes.
+        peer.send(json!({"jsonrpc": "2.0", "id": "late", "method": "workspace/workspaceFolders"}))
+            .await;
+        assert_eq!(peer.next().await["id"], "late");
     }
 
     /// The project root is the one workspace folder, in `initialize` and
@@ -3689,6 +4169,92 @@ mod session_tests {
         let reply = peer.next().await;
         assert_eq!(reply["id"], "wf");
         assert_eq!(reply["result"], folders);
+    }
+
+    /// A server is told of the files it asked about, and of no others:
+    /// asked and never told, pyright kept saying a package installed since
+    /// it started could not be resolved. What it takes back it is told of
+    /// no more.
+    #[tokio::test]
+    async fn a_server_is_told_of_the_files_it_asked_about() {
+        let (client, mut peer, params) = connected().await;
+        // Not offered unless the holder tells: a server offered it may stop
+        // watching for itself.
+        assert!(
+            params["capabilities"]["workspace"]
+                .get("didChangeWatchedFiles")
+                .is_none()
+        );
+        let offered = initialize_params(
+            Path::new("/proj"),
+            None,
+            None,
+            None,
+            Offers::telling("python"),
+        );
+        assert_eq!(
+            offered["capabilities"]["workspace"]["didChangeWatchedFiles"],
+            json!({"dynamicRegistration": true, "relativePatternSupport": true})
+        );
+        // Nothing asked, nothing told.
+        assert!(!client.watches_files());
+        client.files_changed(&[(PathBuf::from("/proj/a.py"), FileChange::Changed)]);
+        let epoch = client.watch_epoch();
+        peer.send(
+            json!({"jsonrpc": "2.0", "id": "ask", "method": "client/registerCapability",
+            "params": {"registrations": [{
+                "id": "w", "method": "workspace/didChangeWatchedFiles",
+                "registerOptions": {"watchers": [
+                    {"globPattern": "**/*.py"},
+                    {"globPattern": {"baseUri": "file:///opt/lib", "pattern": "**"}},
+                ]},
+            }]}}),
+        )
+        .await;
+        // The answer is the next thing said: `a.py` above was told to no one.
+        assert_eq!(peer.next().await["id"], "ask");
+        assert!(client.watches_files());
+        assert_ne!(client.watch_epoch(), epoch);
+        assert_eq!(client.watched_outside(), [PathBuf::from("/opt/lib")]);
+        client.files_changed(&[
+            (PathBuf::from("/proj/pkg/a.py"), FileChange::Changed),
+            (PathBuf::from("/proj/notes.txt"), FileChange::Changed),
+            (
+                PathBuf::from("/opt/lib/site-packages/numpy"),
+                FileChange::Created,
+            ),
+            (PathBuf::from("/proj/gone.py"), FileChange::Deleted),
+        ]);
+        let told = peer.next().await;
+        assert_eq!(told["method"], "workspace/didChangeWatchedFiles");
+        assert_eq!(
+            told["params"]["changes"],
+            json!([
+                {"uri": "file:///proj/pkg/a.py", "type": 2},
+                {"uri": "file:///opt/lib/site-packages/numpy", "type": 1},
+                {"uri": "file:///proj/gone.py", "type": 3},
+            ])
+        );
+        // Taken back: told of nothing more.
+        peer.send(
+            json!({"jsonrpc": "2.0", "id": "back", "method": "client/unregisterCapability",
+            "params": {"unregisterations": [
+                {"id": "w", "method": "workspace/didChangeWatchedFiles"},
+            ]}}),
+        )
+        .await;
+        assert_eq!(peer.next().await["id"], "back");
+        assert!(!client.watches_files());
+        client.files_changed(&[(PathBuf::from("/proj/a.py"), FileChange::Changed)]);
+        // A save made on disk is told as one, to a server that asks for
+        // nothing to be watched.
+        client.saved_on_disk(Path::new("/proj/util.h"));
+        let saved = peer.next().await;
+        assert_eq!(saved["method"], "textDocument/didSave");
+        assert_eq!(
+            saved["params"]["textDocument"]["uri"],
+            "file:///proj/util.h"
+        );
     }
 
     /// References ask for the declaration too: left out, pyright also left
@@ -3806,6 +4372,7 @@ mod session_tests {
         );
         let mut wire = LspWire {
             state: state.clone(),
+            greeting: Greeting::Done,
         };
         let ids = Ids::default();
         let _ = framing::Protocol::inbound(

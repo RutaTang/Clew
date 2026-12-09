@@ -1537,7 +1537,6 @@
  "Start Listening When You Say “Hey, Clew”": "说出“Hey, Clew”时开始聆听",
  "Start or Continue Debugging / Stop": "开始或继续调试 / 停止",
  "Start Over": "从头开始",
- "Start the Lean server to see the goals at the cursor here.": "启动 Lean 服务器后，即可在这里看到光标处的目标。",
  "Start the Tour": "开始教程",
  "Start with the Overview": "从概览开始",
  "Started a plugin": "已开始编写插件",
@@ -1630,7 +1629,7 @@
  "The Lean server gave no goals: {why}": "Lean 服务器没有给出目标：{why}",
  "The Lean server has no tactic state here.": "Lean 服务器在这里没有策略状态。",
  "The Lean server is still starting. Ask again once it's ready.": "Lean 服务器仍在启动。就绪后再试一次。",
- "The Lean server isn't running. Start it from the language servers panel.": "Lean 服务器未运行。请在语言服务器面板中启动它。",
+ "The Lean server isn't running.": "Lean 服务器未在运行。",
  "The Lean server starts again once Mathlib's build cache is in place.": "Mathlib 的构建缓存就位后，Lean 服务器会重新启动。",
  "The MCP server `{server}` wants to run {tool}": "MCP 服务器 `{server}` 想要运行 {tool}",
  "The MCP server failed: {why}": "MCP 服务器出错：{why}",
@@ -3304,8 +3303,9 @@
  "{label}: {step}: the upload was cut short ({error})": "{label}：{step}：上传中途中断（{error}）",
  "{label}: {value}": "{label}：{value}",
  "{language} language server ({server} {version})": "{language} 语言服务器（{server} {version}）",
- "{language} language server exited (code {code}). It restarts on the next request.": "{language} 语言服务器已退出（退出码 {code}），下次请求时会自动重启。",
- "{language} language server exited. It restarts on the next request.": "{language} 语言服务器已退出，下次请求时会自动重启。",
+ "{language} language server exited (code {code})": "{language} 语言服务器已退出（退出码 {code}）",
+ "{language} language server exited: {error}": "{language} 语言服务器已退出：{error}",
+ "{language} language server exited": "{language} 语言服务器已退出",
  "{language} server download failed: {error}": "{language} 服务器下载失败：{error}",
  "{language} server failed: {error}": "{language} 服务器出错：{error}",
  "{language} server installed": "{language} 服务器已安装",
@@ -4038,5 +4038,6 @@
  "Math Notation": "数学记法",
  "View: Show Math Notation": "视图：显示数学记法",
  "View: Hide Math Notation": "视图：隐藏数学记法",
- "No Goals": "没有目标"
+ "No Goals": "没有目标",
+ "exited": "已退出"
 }

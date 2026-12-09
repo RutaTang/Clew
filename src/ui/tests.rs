@@ -36178,7 +36178,9 @@ async fn the_statement_at_the_cursor_is_read_from_the_file() {
     for row in ["STATEMENT", "x : ℝ", "h : 0 < x", "⊢ x / 2 < x"] {
         assert!(shows(&mut sim, row), "{row}");
     }
-    assert!(shows(&mut sim, "Start the Lean server"));
+    // Nobody is told to start one: Clew does.
+    assert!(!shows(&mut sim, "Start the Lean server"));
+    assert!(!shows(&mut sim, "Language Servers…"));
     drop(sim);
 
     // As mathematics, held the moment its formulas take to draw: the
@@ -36397,4 +36399,82 @@ async fn the_goals_tab_with_nothing_at_the_cursor_says_so_in_two_words() {
     assert!(!shows(&mut sim, "The Lean server"));
     drop(sim);
     assert_eq!(app.lsp_status("lean").as_deref(), Some("error: no lake"));
+}
+
+/// A server that exits while starting is said once in the status bar: by
+/// the bar's word on the server of the file shown, in the server's own last
+/// words. It was said in a line of Clew's as well — one sentence twice in
+/// one bar — and before that only as an exit code, cut off mid-word.
+#[tokio::test]
+async fn a_server_that_died_while_starting_is_said_once_in_the_status_bar() {
+    let source = "-- A note.\n\ntheorem t : True := trivial\n";
+    let (mut app, _abs) = lean_reader(source, (0, 3)).await;
+    app.proj
+        .link
+        .lsp
+        .insert("lean".into(), crate::LspSlot::Starting);
+    app.server.lsp_procs.insert("lean".into(), 3);
+    let said = [
+        "Watchdog error: Cannot read LSP request".to_string(),
+        "Bool expected".to_string(),
+    ];
+    let label = clew_core::exitreport::label("/home/me/.elan/bin/lake", 3);
+    let _ = app.handle_server_event(clew_protocol::Event::Status {
+        message: clew_core::exitreport::report(&label, Some(1), &said),
+    });
+    let _ = app.handle_server_event(clew_protocol::Event::ProcessExited {
+        proc: 3,
+        code: Some(1),
+    });
+    let _ = app.update(Message::Noop);
+    assert_eq!(app.status, "", "the report read is not left standing");
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "Lean: error: Bool expected"));
+    assert!(!shows(&mut sim, "Lean server failed: Bool expected"));
+    assert!(!shows(&mut sim, "exited with code 1"));
+    // Nothing of it in the Goals tab, which has none to show.
+    assert!(shows(&mut sim, "No Goals"));
+}
+
+/// The Goals tab never asks for Lean's server to be started: with none
+/// there, Clew starts it — as it does when a Lean file is opened — and the
+/// tab waits for it with nothing said. It said "Start the Lean server to
+/// see the goals at the cursor here" over a link to the servers' page,
+/// which is where a server that had exited left its reader. One that is
+/// not coming is not started over and over where the cursor stands: there
+/// is then nothing of Lean's to show, until the cursor moves.
+#[tokio::test]
+async fn the_goals_tab_starts_leans_server_itself() {
+    let source = "-- A note.\n\ntheorem t : True := trivial\n";
+    let (mut app, abs) = lean_reader(source, (0, 3)).await;
+    app.proj.link.lsp.remove("lean");
+    // The project's own settings still being read: a start waits on them,
+    // and what was asked to start is kept for then.
+    app.proj.inflight.state_loading = true;
+    let _ = app.update(Message::Noop);
+    assert_eq!(app.proj.inflight.deferred_lsp, ["lean"]);
+    assert_eq!(app.proj.lean_started_at, Some((abs.clone(), 0, 3)));
+    let mut sim = sim_of(&app);
+    assert!(!shows(&mut sim, "Start the Lean server"));
+    assert!(!shows(&mut sim, "Language Servers…"));
+    assert!(!shows(&mut sim, "No Goals"), "one on its way is waited for");
+    drop(sim);
+
+    // None came, and the cursor is where it was: not asked for again.
+    app.proj.inflight.deferred_lsp.clear();
+    let _ = app.update(Message::Noop);
+    assert!(app.proj.inflight.deferred_lsp.is_empty());
+    assert!(app.proj.link.lsp.get("lean").is_none());
+    app.proj.inflight.state_loading = false;
+    let mut sim = sim_of(&app);
+    assert!(shows(&mut sim, "No Goals"));
+    assert!(!shows(&mut sim, "Start the Lean server"));
+    drop(sim);
+
+    // The cursor moves: asked for again.
+    app.proj.inflight.state_loading = true;
+    app.proj.panes[0].as_mut().unwrap().caret = Some((2, 0));
+    let _ = app.update(Message::Noop);
+    assert_eq!(app.proj.inflight.deferred_lsp, ["lean"]);
+    assert_eq!(app.proj.lean_started_at, Some((abs, 2, 0)));
 }

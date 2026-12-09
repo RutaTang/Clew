@@ -596,6 +596,9 @@ pub(crate) fn on_watch_batch(
     // client until it is touched again — the server's own index recovers above,
     // the client's editor view does not.
     if !rels.is_empty() {
+        // The language servers the agent's tools use read these files too,
+        // and most watch none themselves.
+        crate::agent_lsp::files_changed(cb_root, &rels);
         let _ = out.send(ServerMessage::Notification {
             event: Event::FilesChanged {
                 root: cb_root.to_string_lossy().into_owned(),

@@ -850,6 +850,12 @@ pub trait Protocol: Send + 'static {
     fn request(&mut self, id: i64, method: &str, params: Value) -> Value;
     /// The envelope for a message nobody waits on.
     fn notification(&mut self, id: i64, method: &str, params: Value) -> Value;
+    /// What goes out right behind the notification `method`, just written:
+    /// messages the protocol held back until the peer had it (LSP: answers
+    /// to what a server asked before it was told `initialized`).
+    fn after_notification(&mut self, _method: &str) -> Vec<Value> {
+        Vec::new()
+    }
     /// Make sense of one inbound message. `ids` numbers any reply for
     /// protocols that sequence every message (DAP).
     fn inbound(&mut self, msg: Value, ids: &Ids) -> Handled;
@@ -1080,6 +1086,16 @@ where
                     let msg = proto.notification(id, &method, params);
                     if let Err(e) = outbox.send(&msg).await {
                         break e.end_reason();
+                    }
+                    let mut broke = None;
+                    for held in proto.after_notification(&method) {
+                        if let Err(e) = outbox.send(&held).await {
+                            broke = Some(e.end_reason());
+                            break;
+                        }
+                    }
+                    if let Some(reason) = broke {
+                        break reason;
                     }
                 }
                 Some(Command::Raw { msg }) => {

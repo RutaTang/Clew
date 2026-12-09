@@ -5999,6 +5999,457 @@ async fn dead_lsp_client(root: &std::path::Path) -> lsp::client::LspClient {
     panic!("the peer hung up; the client should have seen EOF");
 }
 
+/// A real `LspClient` over a scripted server of `language`'s that asks to
+/// be told of the files `watchers` name (none: it asks for nothing), and
+/// hands on every notice it is then sent.
+async fn told_lsp_client(
+    root: &std::path::Path,
+    language: &str,
+    watchers: serde_json::Value,
+) -> (
+    lsp::client::LspClient,
+    tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+) {
+    use clew_core::framing::{read_message, write_frame};
+    let (client_stdin, peer_rx) = tokio::io::duplex(64 * 1024);
+    let (mut peer_tx, client_stdout) = tokio::io::duplex(64 * 1024);
+    let (told_tx, told_rx) = tokio::sync::mpsc::unbounded_channel();
+    let asks = !watchers.as_array().is_none_or(|w| w.is_empty());
+    tokio::spawn(async move {
+        let mut from_client = tokio::io::BufReader::new(peer_rx);
+        let init = read_message(&mut from_client).await.unwrap().unwrap();
+        let answer =
+            serde_json::json!({"jsonrpc": "2.0", "id": init["id"], "result": {"capabilities": {}}});
+        write_frame(&mut peer_tx, &answer).await.unwrap();
+        // `initialized`.
+        let _ = read_message(&mut from_client).await;
+        if asks {
+            let ask = serde_json::json!({"jsonrpc": "2.0", "id": "watch", "method": "client/registerCapability",
+            "params": {"registrations": [{
+                "id": "w", "method": "workspace/didChangeWatchedFiles",
+                "registerOptions": {"watchers": watchers},
+            }]}});
+            write_frame(&mut peer_tx, &ask).await.unwrap();
+        }
+        while let Ok(Some(message)) = read_message(&mut from_client).await {
+            if message.get("method").is_some() && told_tx.send(message).is_err() {
+                return;
+            }
+        }
+    });
+    let offered = lsp::client::Offers::telling(language);
+    let client =
+        lsp::client::LspClient::connect_offering(client_stdin, client_stdout, root, None, offered)
+            .await
+            .expect("stub handshake");
+    for _ in 0..400 {
+        if !asks || client.watches_files() {
+            return (client, told_rx);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("the server's asking never arrived");
+}
+
+/// The next notice a scripted server was sent.
+async fn next_told(
+    told: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+) -> serde_json::Value {
+    tokio::time::timeout(std::time::Duration::from_secs(5), told.recv())
+        .await
+        .expect("the server was told nothing")
+        .expect("the server is gone")
+}
+
+fn file_uri(path: &std::path::Path) -> String {
+    lsp::client::path_to_uri(path)
+}
+
+/// The project's files that change on disk are told to the servers: each
+/// of those it asked about, by what happened to it. Asked and never told,
+/// Swift's server knew of no file added to the package, and pyright went on
+/// reporting an import that had since come to be. One that asks for
+/// nothing is told in the way it takes: a Python server of its sources,
+/// clangd of a save.
+#[tokio::test]
+async fn servers_are_told_of_the_files_they_asked_about() {
+    let mut app = scanned_app("lsp-told");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let _rx = attach_server(&mut app);
+    let (swift, mut swift_told) = told_lsp_client(
+        &root,
+        "swift",
+        serde_json::json!([{"globPattern": "**/*.swift"}, {"globPattern": "**/Package.swift"}]),
+    )
+    .await;
+    let (python, mut python_told) = told_lsp_client(&root, "python", serde_json::json!([])).await;
+    let (clangd, mut clangd_told) = told_lsp_client(&root, "c", serde_json::json!([])).await;
+    app.proj
+        .link
+        .lsp
+        .insert("swift".into(), LspSlot::Ready(swift));
+    app.proj
+        .link
+        .lsp
+        .insert("python".into(), LspSlot::Ready(python));
+    app.proj.link.lsp.insert("c".into(), LspSlot::Ready(clangd));
+    // On disk: a file added, and one changed that has long been there.
+    std::fs::create_dir_all(root.join("Sources")).unwrap();
+    std::fs::write(root.join("Sources/New.swift"), "func new() {}\n").unwrap();
+    std::fs::write(root.join("util.h"), "int two(void);\n").unwrap();
+    std::fs::write(root.join("helper.py"), "x = 1\n").unwrap();
+    let _ = app.handle_server_event(clew_protocol::Event::FilesChanged {
+        root: root.to_string_lossy().into_owned(),
+        rels: vec![
+            "Sources/New.swift".into(),
+            "Sources/Gone.swift".into(),
+            "notes.txt".into(),
+            "util.h".into(),
+            "helper.py".into(),
+            ".git/HEAD".into(),
+        ],
+    });
+    // Swift's: the two it asked about, the one made and the one gone.
+    let told = next_told(&mut swift_told).await;
+    assert_eq!(told["method"], "workspace/didChangeWatchedFiles");
+    assert_eq!(
+        told["params"]["changes"],
+        serde_json::json!([
+            {"uri": file_uri(&root.join("Sources/New.swift")), "type": 1},
+            {"uri": file_uri(&root.join("Sources/Gone.swift")), "type": 3},
+        ])
+    );
+    // Python's asked for nothing: told of its sources.
+    let told = next_told(&mut python_told).await;
+    assert_eq!(told["method"], "workspace/didChangeWatchedFiles");
+    assert_eq!(
+        told["params"]["changes"],
+        serde_json::json!([{"uri": file_uri(&root.join("helper.py")), "type": 1}])
+    );
+    // clangd: one save, which has every open file looked at again.
+    let told = next_told(&mut clangd_told).await;
+    assert_eq!(told["method"], "textDocument/didSave");
+    assert_eq!(
+        told["params"]["textDocument"]["uri"],
+        file_uri(&root.join("util.h"))
+    );
+    assert!(clangd_told.try_recv().is_err());
+    // Offered to every server but Rust's, which watches for itself and,
+    // offered it, would stop.
+    assert!(crate::app::lsp::offers("python").file_events);
+    assert_eq!(
+        crate::app::lsp::offers(&crate::app::lsp::also_key("python")),
+        crate::app::lsp::offers("python")
+    );
+    assert!(crate::app::lsp::offers("lean").file_events);
+    assert!(!crate::app::lsp::offers("rust").file_events);
+}
+
+/// On another machine the disk cannot be asked what happened to a file:
+/// what the tree gained and lost says, and what stayed has changed.
+#[tokio::test]
+async fn a_remote_projects_servers_are_told_by_what_the_tree_gained_and_lost() {
+    let mut app = scanned_app("lsp-told-remote");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    app.connection = crate::backend::connect::ConnTarget::Ssh {
+        label: "user@host".into(),
+        args: vec!["user@host".into()],
+    };
+    let _rx = attach_server(&mut app);
+    let (server, mut told) = told_lsp_client(
+        &root,
+        "python",
+        serde_json::json!([{"globPattern": "**/*.py"}]),
+    )
+    .await;
+    app.proj
+        .link
+        .lsp
+        .insert("python".into(), LspSlot::Ready(server));
+    let listed: Vec<String> = app
+        .proj
+        .project
+        .as_ref()
+        .unwrap()
+        .files
+        .iter()
+        .map(|f| f.rel.clone())
+        .collect();
+    let mut files = listed.clone();
+    files.push("old.py".into());
+    let tree = |seq: u64, files: Vec<String>| clew_protocol::Event::Tree {
+        root: root.to_string_lossy().into_owned(),
+        seq,
+        tree: clew_protocol::DirNode {
+            dirs: Vec::new(),
+            files: Vec::new(),
+        },
+        files,
+        truncated: false,
+        tracked_ignored: Vec::new(),
+    };
+    let seq = app.proj.link.server_tree_seq;
+    let _ = app.handle_server_event(tree(seq + 1, files.clone()));
+    // Its own notice takes what that tree gained.
+    let _ = app.handle_server_event(clew_protocol::Event::FilesChanged {
+        root: root.to_string_lossy().into_owned(),
+        rels: vec!["old.py".into()],
+    });
+    assert_eq!(
+        next_told(&mut told).await["params"]["changes"],
+        serde_json::json!([{"uri": file_uri(&root.join("old.py")), "type": 1}])
+    );
+    // Then: one made, one removed, one that stayed.
+    files.retain(|rel| rel != "old.py");
+    files.push("pkg/new.py".into());
+    files.push("kept.py".into());
+    let _ = app.handle_server_event(tree(seq + 2, {
+        let mut with_kept = listed.clone();
+        with_kept.push("old.py".into());
+        with_kept.push("kept.py".into());
+        with_kept
+    }));
+    let _ = app.handle_server_event(tree(seq + 3, files));
+    let _ = app.handle_server_event(clew_protocol::Event::FilesChanged {
+        root: root.to_string_lossy().into_owned(),
+        rels: vec!["pkg/new.py".into(), "old.py".into(), "kept.py".into()],
+    });
+    let notice = next_told(&mut told).await;
+    assert_eq!(
+        notice["params"]["changes"],
+        serde_json::json!([
+            {"uri": file_uri(&root.join("pkg/new.py")), "type": 1},
+            {"uri": file_uri(&root.join("old.py")), "type": 3},
+            {"uri": file_uri(&root.join("kept.py")), "type": 1},
+        ])
+    );
+    // Told, the gains and losses are spent: the same file again has changed.
+    let _ = app.handle_server_event(clew_protocol::Event::FilesChanged {
+        root: root.to_string_lossy().into_owned(),
+        rels: vec!["kept.py".into()],
+    });
+    assert_eq!(
+        next_told(&mut told).await["params"]["changes"],
+        serde_json::json!([{"uri": file_uri(&root.join("kept.py")), "type": 2}])
+    );
+    // Nothing outside the project is looked at there: it is not this disk.
+    assert!(!app.looks_outside());
+}
+
+/// Python's server is told of a package installed where it reads them — it
+/// watches nothing itself, and went on saying the import "could not be
+/// resolved" — and is started again where telling is not enough: an
+/// environment made for the project since it started, or a `.pth` file
+/// changing what an environment adds to the import path.
+#[tokio::test]
+async fn pythons_server_follows_its_packages_and_its_environment() {
+    let mut app = scanned_app("lsp-outside");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let env = clew_core::testutil::TempDir::new("lsp-outside-env");
+    let site = env.join("lib/python3.12/site-packages");
+    std::fs::create_dir_all(site.join("requests")).unwrap();
+    let (server, mut told) = told_lsp_client(&root, "python", serde_json::json!([])).await;
+    app.proj
+        .link
+        .lsp
+        .insert("python".into(), LspSlot::Ready(server));
+    app.proj.link.outside.insert(
+        "python".into(),
+        lsp::folders::Outside::naming(vec![site.clone()]),
+    );
+    let stamp = lsp::folders::python_env_stamp(&root);
+    app.proj.link.python_env = Some((stamp.clone(), stamp));
+    assert!(app.looks_outside());
+    // The first look reads the folder as it is: what is there is no news.
+    let _ = app.look_outside();
+    let _ = app.look_outside();
+    assert!(told.try_recv().is_err());
+    // Installed.
+    std::fs::create_dir_all(site.join("numpy")).unwrap();
+    let _ = app.look_outside();
+    let notice = next_told(&mut told).await;
+    assert_eq!(notice["method"], "workspace/didChangeWatchedFiles");
+    assert_eq!(
+        notice["params"]["changes"],
+        serde_json::json!([{"uri": file_uri(&site.join("numpy")), "type": 1}])
+    );
+    assert!(matches!(
+        app.proj.link.lsp.get("python"),
+        Some(LspSlot::Ready(_))
+    ));
+    // An environment made for the project: started again on it, once it
+    // has stood for a look.
+    app.lsp_gen.insert("python".into(), 1);
+    std::fs::create_dir_all(root.join(".venv")).unwrap();
+    std::fs::write(root.join(".venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+    let _ = app.look_outside();
+    assert!(
+        matches!(app.proj.link.lsp.get("python"), Some(LspSlot::Ready(_))),
+        "not on one half-made"
+    );
+    let _ = app.look_outside();
+    assert!(!matches!(
+        app.proj.link.lsp.get("python"),
+        Some(LspSlot::Ready(_))
+    ));
+    assert!(app.lsp_gen.get("python").copied() > Some(1));
+    assert!(!app.proj.link.outside.contains_key("python"));
+
+    // A `.pth` file, as an editable install writes: read at start.
+    let (server, _told) = told_lsp_client(&root, "python", serde_json::json!([])).await;
+    app.proj
+        .link
+        .lsp
+        .insert("python".into(), LspSlot::Ready(server));
+    app.proj.link.outside.insert(
+        "python".into(),
+        lsp::folders::Outside::naming(vec![site.clone()]),
+    );
+    let stamp = lsp::folders::python_env_stamp(&root);
+    app.proj.link.python_env = Some((stamp.clone(), stamp));
+    let _ = app.look_outside();
+    std::fs::write(site.join("__editable__.mine.pth"), "/src/mine\n").unwrap();
+    let _ = app.look_outside();
+    assert!(!matches!(
+        app.proj.link.lsp.get("python"),
+        Some(LspSlot::Ready(_))
+    ));
+}
+
+/// The whole of it against the real pyright (`CLEW_TEST_PYRIGHT` names its
+/// `langserver.index.js`; `node` and `python3` on `PATH`): a project with
+/// its own virtualenv, set up as Clew sets Python's server up, reports an
+/// import of a package that is not installed — and stops reporting it once
+/// the package is installed into the environment, with nothing asked of
+/// the reader. It used to report it until the server was restarted.
+/// Ignored by default: it needs pyright.
+#[tokio::test]
+#[ignore = "needs pyright (CLEW_TEST_PYRIGHT=path/to/langserver.index.js); run explicitly"]
+async fn live_pyright_stops_reporting_a_package_once_it_is_installed() {
+    let pyright = std::env::var("CLEW_TEST_PYRIGHT").expect("CLEW_TEST_PYRIGHT names pyright");
+    let node = clew_core::linerpc::resolve_program("node").expect("node on PATH");
+    let python = clew_core::linerpc::resolve_program("python3").expect("python3 on PATH");
+    let root = fixture_project("live-pyright-venv");
+    let root = std::fs::canonicalize(&root).unwrap();
+    let src = "import leftpadthing\nprint(leftpadthing.pad)\n";
+    std::fs::write(root.join("main.py"), src).unwrap();
+    let made = std::process::Command::new(&python)
+        .args(["-m", "venv", "--without-pip", ".venv"])
+        .current_dir(&root)
+        .status()
+        .unwrap();
+    assert!(made.success(), "the virtualenv could not be made");
+    let site = std::fs::read_dir(root.join(".venv/lib"))
+        .unwrap()
+        .flatten()
+        .map(|version| version.path().join("site-packages"))
+        .find(|site| site.is_dir())
+        .expect("the virtualenv has a site-packages");
+    let mut app = blank_app();
+    scan_synchronously(&mut app, root.clone());
+    let _rx = attach_server(&mut app);
+    // Set up as `start_lsp_with` sets it up.
+    let server = app.effective_server("python").expect("a server for Python");
+    let init = lsp::langenv::merge(
+        "python",
+        &server,
+        &node,
+        &root,
+        None,
+        &app.proj.lang_choices,
+    )
+    .unwrap();
+    let client = lsp::client::LspClient::start_offering(
+        &node,
+        &[pyright, "--stdio".into()],
+        &root,
+        init.clone(),
+        crate::app::lsp::offers("python"),
+    )
+    .await
+    .unwrap();
+    app.proj
+        .link
+        .outside
+        .insert("python".into(), lsp::folders::Outside::of(init.as_ref()));
+    app.proj
+        .link
+        .lsp
+        .insert("python".into(), LspSlot::Ready(client.clone()));
+    let file = root.join("main.py");
+    client.did_open(&file, "python", 1, src);
+    let reported = |client: &lsp::client::LspClient| {
+        client
+            .diagnostics(&file)
+            .iter()
+            .any(|d| d.message.contains("leftpadthing") && d.message.contains("resolved"))
+    };
+    for _ in 0..120 {
+        if reported(&client) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    assert!(reported(&client), "{:?}", client.diagnostics(&file));
+    assert!(app.looks_outside());
+    let _ = app.look_outside();
+    // Installed, as `pip install` leaves it.
+    std::fs::create_dir_all(site.join("leftpadthing")).unwrap();
+    std::fs::write(site.join("leftpadthing/__init__.py"), "pad = 1\n").unwrap();
+    std::fs::create_dir_all(site.join("leftpadthing-1.0.dist-info")).unwrap();
+    for _ in 0..120 {
+        if !reported(&client) {
+            break;
+        }
+        // The look the window makes every two seconds.
+        let _ = app.look_outside();
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    assert!(
+        !reported(&client),
+        "still reported: {:?}",
+        client.diagnostics(&file)
+    );
+    assert!(matches!(
+        app.proj.link.lsp.get("python"),
+        Some(LspSlot::Ready(_))
+    ));
+    // And a module added to the project, told by the project's watcher.
+    let src = "import leftpadthing\nimport helper\nprint(leftpadthing.pad, helper.y)\n";
+    std::fs::write(&file, src).unwrap();
+    client.did_change(&file, 2, src);
+    let unresolved = |client: &lsp::client::LspClient| {
+        client
+            .diagnostics(&file)
+            .iter()
+            .any(|d| d.message.contains("helper") && d.message.contains("resolved"))
+    };
+    for _ in 0..120 {
+        if unresolved(&client) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    assert!(unresolved(&client), "{:?}", client.diagnostics(&file));
+    std::fs::write(root.join("helper.py"), "y = 2\n").unwrap();
+    let _ = app.handle_server_event(clew_protocol::Event::FilesChanged {
+        root: root.to_string_lossy().into_owned(),
+        rels: vec!["helper.py".into()],
+    });
+    for _ in 0..120 {
+        if !unresolved(&client) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    assert!(
+        !unresolved(&client),
+        "still reported: {:?}",
+        client.diagnostics(&file)
+    );
+    client.shutdown().await;
+}
+
 /// A language server that dies after startup must not stay `Ready`: its exit
 /// clears the slot, so the next `ensure_lsp` starts a replacement instead of
 /// handing out a client whose every request fails, and the counters and opened
@@ -6042,11 +6493,133 @@ async fn exited_lsp_process_clears_its_slot() {
     );
     assert!(!app.proj.link.seen_diag_version.contains_key("rust"));
     assert!(!app.proj.link.seen_inlay_epoch.contains_key("rust"));
+    // Said in a line that fits the status bar, with no word on what Clew
+    // does next: cut off there, "It restarts o..." told nobody anything.
+    assert_eq!(app.status, "Rust language server exited (code 101)");
+}
+
+/// A language server that exits before it is ready could not start, and
+/// would exit the same way at every file opened. Its last words — the
+/// server sends them just ahead of the exit — are what the status bar says
+/// of it from then on, as of any server that failed to start, and it is not
+/// started again until it is tried again. It used to go back to "not
+/// started" under a line that named an exit code and was cut off mid-word:
+/// Lean 4.13 refused Clew's `initialize`, and nothing on screen said so.
+#[test]
+fn a_server_that_exits_while_starting_fails_in_its_own_words() {
+    let mut app = scanned_app("lsp-exit-starting");
+    app.proj.link.lsp.insert("lean".into(), LspSlot::Starting);
+    app.server.lsp_procs.insert("lean".into(), 3);
+    app.lsp_gen.insert("lean".into(), 1);
+    let said = [
+        "Watchdog error: Cannot read LSP request".to_string(),
+        "applyEdit: Bool expected".to_string(),
+    ];
+    let label = clew_core::exitreport::label("/home/me/.elan/bin/lake", 3);
+    let _ = app.handle_server_event(clew_protocol::Event::Status {
+        message: clew_core::exitreport::report(&label, Some(1), &said),
+    });
+    let _ = app.handle_server_event(clew_protocol::Event::ProcessExited {
+        proc: 3,
+        code: Some(1),
+    });
+
     assert!(
-        app.status.contains("Rust") && app.status.contains("exited"),
-        "the death is surfaced, not silent: {:?}",
-        app.status
+        matches!(app.proj.link.lsp.get("lean"), Some(LspSlot::Failed(e)) if e == "applyEdit: Bool expected"),
+        "{:?}",
+        app.proj.link.lsp.get("lean")
     );
+    assert_eq!(
+        app.lsp_status("lean").as_deref(),
+        Some("error: applyEdit: Bool expected")
+    );
+    assert_eq!(app.status, "Lean server failed: applyEdit: Bool expected");
+    assert!(app.server.lsp_procs.is_empty());
+    // The start's own failure, coming after, is the vaguer word ("server
+    // stopped"): it is of a start no longer waited for.
+    assert_eq!(app.lsp_gen.get("lean"), Some(&2));
+    // Not started again by the next file opened.
+    let _ = app.ensure_lsp("lean");
+    assert!(matches!(
+        app.proj.link.lsp.get("lean"),
+        Some(LspSlot::Failed(_))
+    ));
+
+    // The start's failure first, then the exit: the same end.
+    let mut app = scanned_app("lsp-exit-failed-first");
+    app.proj
+        .link
+        .lsp
+        .insert("lean".into(), LspSlot::Failed("server stopped".into()));
+    app.server.lsp_procs.insert("lean".into(), 3);
+    let _ = app.handle_server_event(clew_protocol::Event::Status {
+        message: clew_core::exitreport::report(&label, Some(1), &said),
+    });
+    let _ = app.handle_server_event(clew_protocol::Event::ProcessExited {
+        proc: 3,
+        code: Some(1),
+    });
+    assert_eq!(
+        app.lsp_status("lean").as_deref(),
+        Some("error: applyEdit: Bool expected")
+    );
+
+    // One that wrote nothing: how it ended is all there is to say.
+    let mut app = scanned_app("lsp-exit-starting-silent");
+    app.proj.link.lsp.insert("lean".into(), LspSlot::Starting);
+    app.server.lsp_procs.insert("lean".into(), 3);
+    let _ = app.handle_server_event(clew_protocol::Event::ProcessExited {
+        proc: 3,
+        code: Some(1),
+    });
+    assert_eq!(
+        app.lsp_status("lean").as_deref(),
+        Some("error: exited with code 1")
+    );
+    // Another process's report, still the status, is not this one's.
+    let mut app = scanned_app("lsp-exit-starting-other");
+    app.proj.link.lsp.insert("lean".into(), LspSlot::Starting);
+    app.server.lsp_procs.insert("lean".into(), 3);
+    let other = clew_core::exitreport::label("rust-analyzer", 2);
+    let _ = app.handle_server_event(clew_protocol::Event::Status {
+        message: clew_core::exitreport::report(&other, Some(101), &said),
+    });
+    let _ = app.handle_server_event(clew_protocol::Event::ProcessExited {
+        proc: 3,
+        code: None,
+    });
+    assert_eq!(app.lsp_status("lean").as_deref(), Some("error: exited"));
+}
+
+/// A server that dies after it was ready says why in its own last words,
+/// where it wrote any.
+#[tokio::test]
+async fn a_ready_server_that_exits_says_its_last_words() {
+    let mut app = scanned_app("lsp-exit-words");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    app.proj
+        .link
+        .lsp
+        .insert("rust".into(), LspSlot::Ready(dead_lsp_client(&root).await));
+    app.server.lsp_procs.insert("rust".into(), 4);
+    let label = clew_core::exitreport::label("rust-analyzer", 4);
+    let _ = app.handle_server_event(clew_protocol::Event::Status {
+        message: clew_core::exitreport::report(
+            &label,
+            Some(101),
+            &[
+                "thread 'main' panicked".to_string(),
+                "out of memory".to_string(),
+            ],
+        ),
+    });
+    let _ = app.handle_server_event(clew_protocol::Event::ProcessExited {
+        proc: 4,
+        code: Some(101),
+    });
+    // Back to not started: it starts again at the next file opened.
+    assert!(!app.proj.link.lsp.contains_key("rust"));
+    assert_eq!(app.status, "Rust language server exited: out of memory");
 }
 
 /// The predecessor a restart killed exits late. Its mapping was dropped before

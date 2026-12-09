@@ -87,6 +87,7 @@ pub mod debugadapter;
 pub mod derived;
 pub mod docs;
 pub mod embed;
+pub mod exitreport;
 pub mod explain;
 pub mod filekind;
 pub mod framing;

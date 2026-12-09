@@ -334,6 +334,15 @@ impl App {
             // A notice on the status line, to be taken away once read.
             subs.push(iced::time::every(STATUS_CHECK).map(|_| Message::Tick));
         }
+        // What the servers read outside the project's own watch — an
+        // environment's packages: they watch nothing themselves, and are
+        // told.
+        if self.looks_outside() {
+            subs.push(
+                iced::time::every(crate::app::lsp::OUTSIDE_LOOK)
+                    .map(|_| Message::Lsp(LspMsg::OutsideLook)),
+            );
+        }
         // The level meter and the pause that ends listening, read only while
         // the microphone is open — and the moment the pill says what was
         // heard, so it goes when the moment is over; and what went unsaid

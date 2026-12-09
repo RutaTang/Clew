@@ -250,10 +250,15 @@ impl App {
                     tr!("The Lean server is still starting. Ask again once it's ready.").into();
                 return Task::none();
             }
-            _ => {
+            // Not there: started, as it is when a Lean file is opened.
+            None => {
                 self.status =
-                    tr!("The Lean server isn't running. Start it from the language servers panel.")
-                        .into();
+                    tr!("The Lean server is still starting. Ask again once it's ready.").into();
+                return self.ensure_lsp("lean");
+            }
+            // Not to be had, for what the status bar says of it.
+            Some(_) => {
+                self.status = tr!("The Lean server isn't running.").into();
                 return Task::none();
             }
         };
@@ -556,8 +561,23 @@ impl App {
         let v = self.active_viewer()?;
         let (line, col) = v.caret.unwrap_or((0, 0));
         let abs = v.abs.clone();
-        if !matches!(self.proj.link.lsp.get("lean"), Some(LspSlot::Ready(_))) {
-            return None;
+        match self.proj.link.lsp.get("lean") {
+            Some(LspSlot::Ready(_)) => {}
+            // No server, and the tab is open on what only one can say: it
+            // is started, as it is when a Lean file is opened — nobody is
+            // sent to start it. Once for where the cursor is: one that
+            // exits as soon as it is asked is not started over and over,
+            // but when the cursor next moves.
+            None => {
+                let here = (abs, line, col);
+                if self.proj.lean_started_at.as_ref() == Some(&here) {
+                    return None;
+                }
+                self.proj.lean_started_at = Some(here);
+                return Some(self.ensure_lsp("lean"));
+            }
+            // On its way, or not to be had: the status bar's to say.
+            Some(_) => return None,
         }
         let (checked, behind) = match self.proj.link.lsp_snapshots.get("lean") {
             Some(Ok(snapshot)) => (
@@ -816,10 +836,15 @@ impl App {
                     tr!("The Lean server is still starting. Ask again once it's ready.").into();
                 return Task::none();
             }
-            _ => {
+            // Not there: started, as it is when a Lean file is opened.
+            None => {
                 self.status =
-                    tr!("The Lean server isn't running. Start it from the language servers panel.")
-                        .into();
+                    tr!("The Lean server is still starting. Ask again once it's ready.").into();
+                return self.ensure_lsp("lean");
+            }
+            // Not to be had, for what the status bar says of it.
+            Some(_) => {
+                self.status = tr!("The Lean server isn't running.").into();
                 return Task::none();
             }
         };

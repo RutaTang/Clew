@@ -2378,6 +2378,9 @@ pub enum LspMsg {
         version: String,
     },
     DownloadFor(String),
+    /// Time to look at the folders the servers read outside the project's
+    /// own watch (`App::look_outside`).
+    OutsideLook,
 }
 
 /// The DOCS tab.
@@ -3560,6 +3563,7 @@ impl LspMsg {
             | LspMsg::Restart(..)
             | LspMsg::AddRustSrc
             | LspMsg::Remove { .. }
+            | LspMsg::OutsideLook
             | LspMsg::DownloadFor(..) => None,
         }
     }

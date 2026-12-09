@@ -1291,6 +1291,9 @@ impl App {
                     self.proj.head_stale = true;
                     self.proj.repo_tip_stale = true;
                 }
+                // The language servers read these files too, and most watch
+                // none themselves: each is told of those it asked about.
+                self.tell_servers_of_files(&root, &rels);
                 // The API docs shown are built again once the registry has
                 // learned of this change — locally the hash lands with
                 // `FilesRehashed`, remotely with the next `ProjectSymbols` —
@@ -1465,6 +1468,18 @@ impl App {
                     .collect();
                 self.server.lsp_procs.retain(|_, p| *p != proc);
                 for language in dead {
+                    // What the process last wrote: the server said it in the
+                    // notice just ahead of this one, which is the status
+                    // still (`clew_core::exitreport`).
+                    let reported = clew_core::exitreport::is_of(&self.status, proc);
+                    let said =
+                        clew_core::exitreport::last_words(&self.status, proc).map(str::to_string);
+                    // One that never got as far as ready could not start,
+                    // and a start that failed says so first (`StartResult`).
+                    let starting = matches!(
+                        self.proj.link.lsp.get(&language),
+                        Some(LspSlot::Starting | LspSlot::Failed(_))
+                    );
                     // Back to "not started" rather than an immediate respawn: a
                     // server that just died (own crash, or the server's
                     // stdin-overflow kill) would very likely die again, and a
@@ -1473,16 +1488,36 @@ impl App {
                     // until then the slot must not keep handing out a client
                     // whose every request fails.
                     self.reset_lsp(&language);
-                    self.status = match code {
-                        Some(c) => tr!(
-                            "{language} language server exited (code {code}). It restarts on the next request.",
-                            language = self.server_called(&language),
+                    let called = self.server_called(&language);
+                    if starting {
+                        // It would die the same way at every file opened:
+                        // failed, in its own words, until it is tried again.
+                        let error = said.unwrap_or_else(|| match code {
+                            Some(c) => tr!("exited with code {code}", code = c),
+                            None => tr!("exited").into(),
+                        });
+                        // The report itself is read: not a line to leave
+                        // standing beside what is said of the server.
+                        if reported {
+                            self.status.clear();
+                        }
+                        self.fail_lsp(language, error);
+                        continue;
+                    }
+                    self.status = match (said, code) {
+                        (Some(said), _) => tr!(
+                            "{language} language server exited: {error}",
+                            language = called,
+                            error = said
+                        ),
+                        (None, Some(c)) => tr!(
+                            "{language} language server exited (code {code})",
+                            language = called,
                             code = c
                         ),
-                        None => tr!(
-                            "{language} language server exited. It restarts on the next request.",
-                            language = self.server_called(&language)
-                        ),
+                        (None, None) => {
+                            tr!("{language} language server exited", language = called)
+                        }
                     };
                 }
             }

@@ -69,6 +69,17 @@ pub(crate) const MAX_LINE_CHIP_CHARS: usize = 4096;
 pub(crate) const ALSO: &str = ".also";
 
 /// The key of the server run beside `language`'s main one.
+/// How often the folders a server reads outside the project's own watch
+/// are looked at (`App::look_outside`): one `stat` each while nothing
+/// changed.
+pub(crate) const OUTSIDE_LOOK: std::time::Duration = std::time::Duration::from_secs(2);
+/// What `language`'s server is offered beyond the handshake's fixed part:
+/// to be told of the files it reads as they change on disk
+/// ([`lsp::client::Offers::telling`]).
+pub(crate) fn offers(language: &str) -> lsp::client::Offers {
+    lsp::client::Offers::telling(base_language(language))
+}
+
 pub(crate) fn also_key(language: &str) -> String {
     [language, ALSO].concat()
 }
@@ -847,6 +858,18 @@ impl App {
                     return Task::none();
                 }
             };
+            // The folders Python's server will read installed packages
+            // from, and the environments the project keeps as they are
+            // now: what changes there it is told, or started again for
+            // (`look_outside`).
+            self.proj.link.outside.insert(
+                language.to_string(),
+                lsp::folders::Outside::of(init.as_ref()),
+            );
+            if language == "python" {
+                let stamp = lsp::folders::python_env_stamp(&root);
+                self.proj.link.python_env = Some((stamp.clone(), stamp));
+            }
             (server.args.clone(), init)
         };
         self.proj
@@ -933,9 +956,17 @@ impl App {
             let generation = self.next_lsp_gen(&lang);
             let lang_done = lang.clone();
             let stamp = self.transport_stamp();
+            let offered = offers(&lang);
             return Task::perform(
                 async move {
-                    lsp::client::LspClient::connect(client_stdin, client_stdout, &root, init).await
+                    lsp::client::LspClient::connect_offering(
+                        client_stdin,
+                        client_stdout,
+                        &root,
+                        init,
+                        offered,
+                    )
+                    .await
                 },
                 move |result| {
                     Message::Lsp(LspMsg::StartResult {
@@ -951,8 +982,11 @@ impl App {
         // Fallback: spawn the language server locally.
         let generation = self.next_lsp_gen(&lang);
         let stamp = self.transport_stamp();
+        let offered = offers(&lang);
         Task::perform(
-            async move { lsp::client::LspClient::start(&exe, &args, &root, init).await },
+            async move {
+                lsp::client::LspClient::start_offering(&exe, &args, &root, init, offered).await
+            },
             move |result| {
                 Message::Lsp(LspMsg::StartResult {
                     stamp: stamp.clone(),
@@ -962,6 +996,150 @@ impl App {
                 })
             },
         )
+    }
+
+    /// Every server that is up, by its key.
+    fn ready_servers(&self) -> Vec<(String, lsp::client::LspClient)> {
+        self.proj
+            .link
+            .lsp
+            .iter()
+            .filter_map(|(key, slot)| match slot {
+                LspSlot::Ready(client) => Some((key.clone(), client.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The servers told of the project's files that changed on disk — each
+    /// of those it asked to be told of (`workspace/didChangeWatchedFiles`).
+    /// A server reads more than it is sent: the modules an open file
+    /// imports, a manifest. Most watch none of it and ask their client to;
+    /// told nothing, Swift's knew of no file added to the package, Lean's
+    /// of no module changed under the one being read, and pyright went on
+    /// reporting an import that had since come to be. One that asks for
+    /// nothing is told in the way it does take
+    /// ([`lsp::client::LspClient::disk_changed`]).
+    pub(crate) fn tell_servers_of_files(&mut self, root: &Path, rels: &[String]) {
+        use lsp::client::FileChange;
+        let delta = std::mem::take(&mut self.proj.link.tree_delta);
+        let servers = self.ready_servers();
+        if servers.is_empty() {
+            return;
+        }
+        let remote = self.connection.is_remote();
+        let changes: Vec<(PathBuf, FileChange)> = rels
+            .iter()
+            // What a commit or a checkout moved in `.git` is no file of the
+            // project's: the files it changed are told as themselves.
+            .filter(|rel| !clew_core::git::is_repo_state(Path::new(rel)))
+            .map(|rel| {
+                let abs = crate::app::content::rel_abs(root, rel);
+                // On this machine the disk says what happened. On another
+                // it cannot be asked: what the tree gained and lost says.
+                let change = match remote {
+                    false => lsp::watching::change_on_disk(&abs),
+                    true if delta.created.contains(rel) => FileChange::Created,
+                    true if delta.removed.contains(rel) => FileChange::Deleted,
+                    true => FileChange::Changed,
+                };
+                (abs, change)
+            })
+            .collect();
+        if changes.is_empty() {
+            return;
+        }
+        for (_, client) in servers {
+            client.disk_changed(&changes);
+        }
+    }
+
+    /// Whether the folders outside the project's own watch are to be looked
+    /// at every little while ([`OUTSIDE_LOOK`]): the project is on this
+    /// machine, and a server is up that reads some — Python's, its
+    /// packages — or may ask to.
+    pub(crate) fn looks_outside(&self) -> bool {
+        !self.connection.is_remote()
+            && self.proj.link.lsp.iter().any(|(key, slot)| {
+                matches!(slot, LspSlot::Ready(client)
+                    if base_language(key) == "python" || client.watches_files())
+            })
+    }
+
+    /// Look at the folders each server reads that the project's watch does
+    /// not see — an environment's packages, a folder the server asked
+    /// about outside the project — and tell it what appeared, changed or
+    /// went there. pyright watches nothing itself: told nothing, it went
+    /// on saying of a package installed since it started that its import
+    /// could not be resolved.
+    ///
+    /// And Python's servers are started again where telling is not enough:
+    /// the project's environment was made, made again or removed since
+    /// they started, or what an environment adds to the import path
+    /// changed (a `.pth` file, as an editable install writes) — both are
+    /// read at start.
+    pub(crate) fn look_outside(&mut self) -> Task<Message> {
+        if self.connection.is_remote() {
+            return Task::none();
+        }
+        let Some(root) = self.proj.project.as_ref().map(|p| p.root.clone()) else {
+            return Task::none();
+        };
+        let servers = self.ready_servers();
+        let link = &mut self.proj.link;
+        let mut restart = false;
+        for (key, client) in &servers {
+            let changes = link.outside.entry(key.clone()).or_default().look(client);
+            if base_language(key) == "python" && lsp::folders::Outside::read_at_start(&changes) {
+                restart = true;
+            }
+        }
+        // An environment of the project's, once it has stood for a look:
+        // one being made is not started on half-made.
+        if servers.iter().any(|(key, _)| key == "python")
+            && let Some((started, last)) = &mut link.python_env
+        {
+            let now = lsp::folders::python_env_stamp(&root);
+            if now != *started && now == *last {
+                restart = true;
+            }
+            *last = now;
+        }
+        if !restart {
+            return Task::none();
+        }
+        let python: Vec<String> = servers
+            .into_iter()
+            .map(|(key, _)| key)
+            .filter(|key| base_language(key) == "python")
+            .collect();
+        let mut tasks = Vec::new();
+        for key in &python {
+            self.reset_lsp(key);
+        }
+        for key in &python {
+            tasks.push(self.ensure_lsp(key));
+        }
+        Task::batch(tasks)
+    }
+
+    /// `language`'s server could not start: failed, for `error`, until it
+    /// is tried again. Said once: by the status bar's word on the server of
+    /// the file shown ("Lean: error: …"), and in a line of its own only
+    /// where the file shown is of another language, whose server that word
+    /// is about. Both, they were one sentence twice in one bar.
+    pub(crate) fn fail_lsp(&mut self, language: String, error: String) {
+        let in_the_bar = self
+            .active_viewer()
+            .is_some_and(|v| v.lang_key == Some(language.as_str()));
+        if !in_the_bar {
+            self.status = tr!(
+                "{language} server failed: {error}",
+                language = self.server_called(&language),
+                error = error.clone()
+            );
+        }
+        self.proj.link.lsp.insert(language, LspSlot::Failed(error));
     }
 
     /// Mint the next spawn generation for `language`. Called at the start of
@@ -986,6 +1164,7 @@ impl App {
         self.proj.link.lsp.remove(language);
         self.proj.link.lsp_installs.remove(language);
         self.proj.link.remote_installs.remove(language);
+        self.proj.link.outside.remove(language);
         let base = base_language(language);
         let opened = match is_beside(language) {
             true => &mut self.proj.link.lsp_opened_also,
@@ -1821,12 +2000,7 @@ impl App {
                         }
                     }
                     Err(e) => {
-                        self.status = tr!(
-                            "{language} server failed: {error}",
-                            language = self.server_called(&language),
-                            error = e
-                        );
-                        self.proj.link.lsp.insert(language, LspSlot::Failed(e));
+                        self.fail_lsp(language, e);
                         Task::none()
                     }
                 }
@@ -2030,6 +2204,7 @@ impl App {
                     crate::SettingsPage::Languages,
                 )))
             }
+            LspMsg::OutsideLook => self.look_outside(),
             LspMsg::Restart(language) => {
                 // Drop the running server (kills its child), then re-provision.
                 self.reset_lsp(&language);
