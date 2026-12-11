@@ -3,6 +3,7 @@ name = "clew-speak"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
+license = "MIT"
 description = "Clew's offline speech: text read aloud by an on-device model, in a process of its own."
 
 [dependencies]

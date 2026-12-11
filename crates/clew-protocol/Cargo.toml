@@ -3,6 +3,7 @@ name = "clew-protocol"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
+license = "MIT"
 
 [dependencies]
 # Byte payloads (proxied process I/O, notebook images) cross as base64 strings

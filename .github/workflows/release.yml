@@ -762,7 +762,8 @@ jobs:
       # The archive: one folder, named for the release and the platform, with
       # the three programs (clew looks for its server and its voice beside
       # itself — on Windows the voice's DLLs too, which Cargo put beside
-      # them), the notices and the license texts they refer to. The server
+      # them), Clew's license, the notices and the license texts they refer
+      # to. The server
       # must start and speak this release's protocol; the voice must start.
       - name: Package
         env:
@@ -784,6 +785,7 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then
             cp target/release/*.dll "$DIR/"
           fi
+          cp LICENSE "$DIR/LICENSE"
           cp "notices/$SLUG.THIRD-PARTY-NOTICES.txt" "$DIR/THIRD-PARTY-NOTICES.txt"
           cp -R assets/licenses "$DIR/licenses"
           "$DIR/clew-server$EXE" --version | tee version.txt

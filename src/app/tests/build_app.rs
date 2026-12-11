@@ -87,6 +87,7 @@ fn app_bundles_follow_cargo_artifacts_in_environment_and_configured_directories(
         ] {
             std::fs::write(root.join("assets").join(name), "fixture").unwrap();
         }
+        std::fs::write(root.join("LICENSE"), "fixture").unwrap();
         write_script(
             &root.join("scripts/third-party-notices.sh"),
             "printf fixture > \"$1\"",
@@ -140,6 +141,16 @@ fn app_bundles_follow_cargo_artifacts_in_environment_and_configured_directories(
                 root.join("dist/Clew.app/Contents/MacOS").join(binary),
             ));
             assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+        }
+        // Clew's own license travels with the notices of what it is built
+        // from.
+        for notice in ["LICENSE", "NERDFONT-LICENSE.md", "THIRD-PARTY-NOTICES.txt"] {
+            assert!(
+                root.join("dist/Clew.app/Contents/Resources/Licenses")
+                    .join(notice)
+                    .is_file(),
+                "{notice}"
+            );
         }
         // Each language's strings travel in the bundle's resources.
         assert!(

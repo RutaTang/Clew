@@ -1,0 +1,61 @@
+name: README charts
+
+# Draws the READMEs' contributors, star history and download history anew
+# every day and puts them on the branch `readme-charts`, which the READMEs show
+# them from: `main` gets no commit for it (scripts/readme-charts.sh). Every day,
+# because GitHub keeps no past download counts: a day this does not run is a
+# day the line has no point for.
+#
+# GitHub stops a schedule in a public repository where nothing has happened for
+# 60 days. "Enable workflow", on this workflow's page, starts it again.
+#
+# Supply chain: as in ci.yml, the one action is pinned to a commit and the
+# checkout keeps no token. What draws comes from Ubuntu's own packages, not
+# from PyPI: this job may write to the repository.
+on:
+  schedule:
+    - cron: "17 4 * * *" # not on the hour, when GitHub's queue is longest
+  # A change to how they are drawn shows at once, and the first run needs no
+  # waiting for the night.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/readme-charts.yml
+      - scripts/readme-charts.sh
+      - scripts/readme-community.py
+  workflow_dispatch:
+
+permissions: {}
+
+# One at a time: each run carries the days the one before it wrote down.
+concurrency:
+  group: readme-charts
+
+jobs:
+  draw:
+    name: Draw and publish
+    # Not in a fork, whose READMEs show this repository's.
+    if: github.repository == 'RutaTang/Clew'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # replace the branch `readme-charts`
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Font and drawing libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            fonts-comic-neue python3-fonttools python3-pil
+      - name: Draw and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          gh auth setup-git
+          scripts/readme-charts.sh /usr/share/fonts/opentype/comic-neue/ComicNeue-Bold.otf
