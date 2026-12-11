@@ -7,8 +7,10 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
 
+use iced::advanced::image::Id;
 use iced::widget::image::Handle;
 
 use super::pdf::PageSize;
@@ -66,10 +68,13 @@ pub enum Opaque {
     Undrawn,
 }
 
-/// A picture: one frame, or the frames of one that moves.
+/// A picture: still, or one that moves.
 #[derive(Debug, Clone)]
 pub struct Picture {
-    pub frames: Arc<[Frame]>,
+    /// All there is of a still one, and the first frame of one that moves.
+    pub still: Handle,
+    /// What one that moves is played from.
+    pub film: Option<Film>,
     /// Its size in pixels, as in its file.
     pub width: u32,
     pub height: u32,
@@ -77,56 +82,12 @@ pub struct Picture {
     pub alpha: bool,
     /// Shown at its own size, where fitted to the pane it is made smaller.
     pub actual: bool,
-    /// When it began to play.
-    pub started: Instant,
-}
-
-/// One frame of a picture.
-#[derive(Debug, Clone)]
-pub struct Frame {
-    pub handle: Handle,
-    /// When, counted from the first frame's start, the next takes over.
-    pub until: Duration,
 }
 
 impl Picture {
-    pub fn new(decoded: Decoded) -> Picture {
-        let mut until = Duration::ZERO;
-        let frames: Vec<Frame> = decoded
-            .frames
-            .into_iter()
-            .map(|frame| {
-                until += frame.lasts;
-                Frame {
-                    handle: Handle::from_rgba(frame.width, frame.height, frame.pixels),
-                    until,
-                }
-            })
-            .collect();
-        Picture {
-            frames: frames.into(),
-            width: decoded.width,
-            height: decoded.height,
-            alpha: decoded.alpha,
-            actual: false,
-            started: Instant::now(),
-        }
-    }
-
     /// Whether it moves.
     pub fn animated(&self) -> bool {
-        self.frames.len() > 1
-    }
-
-    /// The frame shown `elapsed` after it began to play, over and over.
-    pub fn frame_at(&self, elapsed: Duration) -> &Handle {
-        let whole = self.frames.last().map_or(Duration::ZERO, |f| f.until);
-        if self.frames.len() < 2 || whole.is_zero() {
-            return &self.frames[0].handle;
-        }
-        let at = Duration::from_nanos((elapsed.as_nanos() % whole.as_nanos()) as u64);
-        let index = self.frames.partition_point(|frame| frame.until <= at);
-        &self.frames[index.min(self.frames.len() - 1)].handle
+        self.film.is_some()
     }
 
     /// How much smaller than itself it is shown to fit `room`: 1 where it
@@ -141,22 +102,83 @@ impl Picture {
 /// The room left round a picture.
 pub const PICTURE_PAD: f32 = 24.0;
 
-/// A picture decoded off the window's thread.
+/// A GIF, by its file: its frames are read from it as it plays
+/// ([`Film::play`]). All of them decoded and held was hundreds of megabytes
+/// for a film of half a minute, and one past that was shown still.
 #[derive(Debug, Clone)]
-pub struct Decoded {
-    pub width: u32,
-    pub height: u32,
-    pub alpha: bool,
-    pub frames: Vec<DecodedFrame>,
+pub struct Film(Handle);
+
+/// One frame of a film, and how long it is shown.
+#[derive(Debug, Clone)]
+pub struct Frame {
+    pub handle: Handle,
+    pub lasts: Duration,
 }
 
-#[derive(Debug, Clone)]
-pub struct DecodedFrame {
-    pub width: u32,
-    pub height: u32,
-    /// RGBA, row by row.
-    pub pixels: Vec<u8>,
-    pub lasts: Duration,
+impl Film {
+    /// The film in the picture file `file`, by its first bytes: `None` for
+    /// one that is no GIF. A GIF of a single frame is one too, and stays on
+    /// it.
+    pub fn of(file: &Handle) -> Option<Film> {
+        use std::io::Read as _;
+        let mut head = [0; 6];
+        match file {
+            Handle::Path(_, path) => std::fs::File::open(path)
+                .and_then(|mut file| file.read_exact(&mut head))
+                .ok()?,
+            Handle::Bytes(_, bytes) => head.copy_from_slice(bytes.get(..6)?),
+            Handle::Rgba { .. } => return None,
+        }
+        matches!(&head, b"GIF87a" | b"GIF89a").then(|| Film(file.clone()))
+    }
+
+    /// Which film it is: that of its file, as its file was read.
+    pub fn id(&self) -> Id {
+        self.0.id()
+    }
+
+    /// Its frames from the first, over and over, decoded on a thread of
+    /// their own a frame ahead of what is taken. The thread ends with the
+    /// receiver; and the receiver is closed after the last frame of a film
+    /// that has fewer than two, or cannot be read.
+    pub fn play(&self) -> Receiver<Frame> {
+        let (send, frames) = std::sync::mpsc::sync_channel(1);
+        let file = self.0.clone();
+        // Where no thread can be had it stays still.
+        let _ = std::thread::Builder::new()
+            .name("film".into())
+            .spawn(move || {
+                let most = clew_core::filekind::MAX_PICTURE_BYTES;
+                let bytes = match file {
+                    Handle::Path(_, path) => std::fs::metadata(&path)
+                        .ok()
+                        .filter(|file| file.len() <= most)
+                        .and_then(|_| std::fs::read(&path).ok())
+                        .map(Into::into),
+                    Handle::Bytes(_, bytes) => Some(bytes),
+                    Handle::Rgba { .. } => None,
+                };
+                let Some(bytes) = bytes else { return };
+                loop {
+                    let mut count = 0;
+                    for (frame, lasts) in gif_frames(&bytes).into_iter().flat_map(|gif| gif.frames)
+                    {
+                        count += 1;
+                        let frame = Frame {
+                            handle: handle_of(frame),
+                            lasts,
+                        };
+                        if send.send(frame).is_err() {
+                            return;
+                        }
+                    }
+                    if count < 2 {
+                        return;
+                    }
+                }
+            });
+        frames
+    }
 }
 
 /// The most pixels a picture is kept at: one larger is made smaller as it
@@ -164,29 +186,27 @@ pub struct DecodedFrame {
 const MAX_PIXELS: u64 = 32 * 1024 * 1024;
 /// The longest side a picture is decoded at all.
 const MAX_SIDE: u32 = 30_000;
-/// The most memory the frames of a moving picture may take: past it, its
-/// first frame is shown, still.
-const MAX_FRAMES_BYTES: u64 = 256 * 1024 * 1024;
-/// The most a frame of a moving picture may weigh: the renderer hands a
-/// picture under 2 MB to the graphics card as it draws it, and a larger one
-/// a frame or two later — nothing drawn of it meanwhile, which for a frame
-/// shown a tenth of a second is a film that blinks. A larger frame is made
-/// smaller, and shown at the film's own size all the same.
-const MAX_FRAME_BYTES: u64 = 2 * 1024 * 1024 - 4096;
+/// The most a frame of a film may weigh, a little more than a full HD
+/// screen of pixels: the renderer hands a picture as large to the graphics
+/// card as it draws it (`vendor/iced_wgpu`), and a larger one a frame or two
+/// later — nothing drawn of it meanwhile, which for a frame shown a tenth of
+/// a second is a film that blinks. A larger frame is made smaller, and shown
+/// at the film's own size all the same.
+const MAX_FRAME_BYTES: u64 = 8 * 1024 * 1024 - 4096;
 /// How long a frame that names no time, or next to none, lasts: what
 /// browsers give it.
 const DEFAULT_FRAME: Duration = Duration::from_millis(100);
 
 /// `bytes` as a picture, or `None` for what is none this can decode.
-pub fn decode(bytes: &[u8]) -> Option<Decoded> {
+pub fn decode(bytes: &[u8]) -> Option<Picture> {
     use image::ImageDecoder as _;
     let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
     if reader.format() == Some(image::ImageFormat::Gif)
-        && let Some(moving) = decode_gif(bytes)
+        && let Some(gif) = decode_gif(bytes)
     {
-        return Some(moving);
+        return Some(gif);
     }
     let mut decoder = reader.into_decoder().ok()?;
     let (width, height) = decoder.dimensions();
@@ -210,27 +230,52 @@ pub fn decode(bytes: &[u8]) -> Option<Decoded> {
         );
     }
     let rgba = picture.into_rgba8();
-    Some(Decoded {
+    Some(Picture {
+        alpha: seen_through(&rgba),
+        still: handle_of(rgba),
+        film: None,
         width,
         height,
-        alpha: seen_through(&rgba),
-        frames: vec![DecodedFrame {
-            width: rgba.width(),
-            height: rgba.height(),
-            pixels: rgba.into_raw(),
-            lasts: Duration::ZERO,
-        }],
+        actual: false,
     })
 }
 
-/// A GIF's frames, when it has more than one and they fit in memory.
-fn decode_gif(bytes: &[u8]) -> Option<Decoded> {
+/// A GIF: its first frame, and the film where there is a second.
+fn decode_gif(bytes: &[u8]) -> Option<Picture> {
+    let mut gif = gif_frames(bytes)?;
+    let (first, _) = gif.frames.next()?;
+    let second = gif.frames.next();
+    Some(Picture {
+        alpha: seen_through(&first)
+            || second
+                .as_ref()
+                .is_some_and(|(second, _)| seen_through(second)),
+        still: handle_of(first),
+        film: second.and_then(|_| Film::of(&Handle::from_bytes(bytes.to_vec()))),
+        width: gif.width,
+        height: gif.height,
+        actual: false,
+    })
+}
+
+/// A GIF's size, and its frames as they are asked for, each whole, at the
+/// size it is kept at, with how long it lasts.
+struct Gif<'a> {
+    width: u32,
+    height: u32,
+    frames: Box<dyn Iterator<Item = (image::RgbaImage, Duration)> + 'a>,
+}
+
+/// `bytes` read as a GIF: `None` for what is none, or too large to decode.
+fn gif_frames(bytes: &[u8]) -> Option<Gif<'_>> {
     use image::{AnimationDecoder as _, ImageDecoder as _};
-    let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    let mut decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
     let (width, height) = decoder.dimensions();
     if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
         return None;
     }
+    let limits = image::Limits::default();
+    decoder.set_limits(limits).ok()?;
     let each = u64::from(width) * u64::from(height) * 4;
     // The size each frame is kept at: its own, or the largest that draws
     // at once.
@@ -241,17 +286,9 @@ fn decode_gif(bytes: &[u8]) -> Option<Decoded> {
             ((f64::from(height) * scale) as u32).max(1),
         )
     });
-    let each = kept.map_or(each, |(w, h)| u64::from(w) * u64::from(h) * 4);
-    let most = (MAX_FRAMES_BYTES / each.max(1)) as usize;
-    let mut frames = Vec::new();
-    for frame in decoder.into_frames() {
-        // A frame that cannot be read ends the film at the one before it.
-        let Ok(frame) = frame else { break };
-        if frames.len() == most {
-            // Too long to hold: its first frame, still.
-            frames.truncate(1);
-            break;
-        }
+    // A frame that cannot be read ends the film at the one before it.
+    let frames = decoder.into_frames().map_while(Result::ok);
+    let frames = frames.map(move |frame| {
         let (numer, denom) = frame.delay().numer_denom_ms();
         let lasts = Duration::from_millis(u64::from(numer) / u64::from(denom.max(1)));
         let lasts = if lasts < Duration::from_millis(20) {
@@ -259,24 +296,23 @@ fn decode_gif(bytes: &[u8]) -> Option<Decoded> {
         } else {
             lasts
         };
-        let buffer = frame.into_buffer();
-        let buffer = match kept {
-            Some((w, h)) => image::imageops::thumbnail(&buffer, w, h),
-            None => buffer,
+        let frame = frame.into_buffer();
+        let frame = match kept {
+            Some((w, h)) => image::imageops::thumbnail(&frame, w, h),
+            None => frame,
         };
-        frames.push(DecodedFrame {
-            width: buffer.width(),
-            height: buffer.height(),
-            pixels: buffer.into_raw(),
-            lasts,
-        });
-    }
-    (!frames.is_empty()).then(|| Decoded {
+        (frame, lasts)
+    });
+    Some(Gif {
         width,
         height,
-        alpha: frames.iter().any(|frame| seen_through(&frame.pixels)),
-        frames,
+        frames: Box::new(frames),
     })
+}
+
+/// `rgba` for the renderer to draw.
+fn handle_of(rgba: image::RgbaImage) -> Handle {
+    Handle::from_rgba(rgba.width(), rgba.height(), rgba.into_raw())
 }
 
 /// Whether any of `rgba`'s pixels lets what is behind it show. Asked of
@@ -428,7 +464,7 @@ pub(crate) mod samples {
         {
             let mut encoder = image::codecs::gif::GifEncoder::new(&mut out);
             for i in 0..frames {
-                let shade = (i * 60) as u8;
+                let shade = (i % 4 * 60) as u8;
                 let buffer = image::RgbaImage::from_pixel(
                     u32::from(width),
                     u32::from(height),
@@ -453,71 +489,95 @@ mod tests {
     use super::samples::{gif, png};
     use super::*;
 
+    /// A picture's pixels, and the size they are kept at.
+    fn pixels(handle: &Handle) -> (u32, u32, &[u8]) {
+        match handle {
+            Handle::Rgba {
+                width,
+                height,
+                pixels,
+                ..
+            } => (*width, *height, pixels),
+            other => panic!("not decoded: {other:?}"),
+        }
+    }
+
     #[test]
-    fn a_picture_is_decoded_at_its_size_and_a_gif_as_its_frames() {
+    fn a_picture_is_decoded_at_its_size_and_a_gif_as_a_film() {
         let still = decode(&png(40, 30, [10, 20, 30, 255])).expect("a PNG");
-        assert_eq!((still.width, still.height, still.frames.len()), (40, 30, 1));
-        assert_eq!(&still.frames[0].pixels[..4], &[10, 20, 30, 255]);
+        assert_eq!((still.width, still.height), (40, 30));
+        assert!(!still.animated());
+        assert_eq!(&pixels(&still.still).2[..4], &[10, 20, 30, 255]);
         // Solid, whatever channels its file has; one that is seen through.
         assert!(!still.alpha);
         assert!(decode(&png(4, 4, [10, 20, 30, 128])).expect("a PNG").alpha);
 
         let moving = decode(&gif(8, 6, 3, 200)).expect("a GIF");
         assert_eq!((moving.width, moving.height), (8, 6));
-        assert_eq!(moving.frames.len(), 3);
-        assert!(
-            moving
-                .frames
-                .iter()
-                .all(|f| f.lasts == Duration::from_millis(200))
-        );
+        assert!(moving.animated());
+        // A GIF of one frame is a picture as any other.
+        assert!(!decode(&gif(8, 6, 1, 200)).expect("a GIF").animated());
 
-        // A film of large frames keeps its size, each frame made small
-        // enough to be drawn the moment it is due.
-        let large = decode(&gif(1200, 900, 2, 100)).expect("a large GIF");
-        assert_eq!((large.width, large.height), (1200, 900));
-        assert_eq!(large.frames.len(), 2);
-        for frame in &large.frames {
-            assert!(
-                frame.pixels.len() < 2 * 1024 * 1024,
-                "{}",
-                frame.pixels.len()
-            );
-            assert_eq!(frame.pixels.len() as u32, frame.width * frame.height * 4);
-            assert!(frame.width > 800 && frame.width < 1200, "{}", frame.width);
-        }
+        // A film of frames too large to be drawn the moment each is due
+        // keeps its size, each of them made small enough.
+        let large = decode(&gif(2400, 1600, 2, 100)).expect("a large GIF");
+        assert_eq!((large.width, large.height), (2400, 1600));
+        let (width, height, rgba) = pixels(&large.still);
+        assert!(rgba.len() < 8 * 1024 * 1024, "{}", rgba.len());
+        assert_eq!(rgba.len() as u32, width * height * 4);
+        assert!(width > 1700 && width < 2400, "{width}");
 
         // What is no picture is none, whatever its head says.
         assert!(decode(b"\x89PNG\r\n\x1a\nnot really").is_none());
+        assert!(decode(b"GIF89a not really").is_none());
         assert!(decode(b"").is_none());
     }
 
+    /// A film is read from its file as it is watched, each frame for its
+    /// time, and begins again after the last — one of any length: past a
+    /// number of frames it was shown still.
     #[test]
-    fn a_moving_picture_shows_each_frame_for_its_time_and_begins_again() {
-        let picture = Picture::new(decode(&gif(8, 6, 3, 200)).unwrap());
-        assert!(picture.animated());
-        let at = |ms: u64| {
-            let shown = picture.frame_at(Duration::from_millis(ms));
-            picture
-                .frames
+    fn a_film_plays_its_frames_in_order_over_and_over() {
+        let shades = |film: &Film, n: usize| -> Vec<u8> {
+            film.play()
                 .iter()
-                .position(|f| f.handle.id() == shown.id())
-                .unwrap()
+                .take(n)
+                .map(|frame| {
+                    assert_eq!(frame.lasts, Duration::from_millis(200));
+                    pixels(&frame.handle).2[0]
+                })
+                .collect()
         };
-        assert_eq!([at(0), at(199), at(200), at(450), at(599)], [0, 0, 1, 2, 2]);
-        assert_eq!([at(600), at(850), at(1250)], [0, 1, 0], "it begins again");
-        // A still has the one frame at any time.
-        let still = Picture::new(decode(&png(4, 4, [0, 0, 0, 255])).unwrap());
-        assert!(!still.animated());
-        assert_eq!(
-            still.frame_at(Duration::from_secs(9)).id(),
-            still.frames[0].handle.id()
-        );
+        let film = decode(&gif(8, 6, 3, 200)).unwrap().film.expect("it moves");
+        let read = shades(&film, 7);
+        assert!(read[0] < read[1] && read[1] < read[2], "{read:?}");
+        assert_eq!(read[3..6], read[..3], "it begins again");
+        assert_eq!(read[6], read[0]);
+
+        // From a file, as a document's picture is, and a long one.
+        let dir = crate::app::tests::test_dir("films");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("long.gif");
+        std::fs::write(&path, gif(8, 6, 1500, 200)).unwrap();
+        let film = Film::of(&Handle::from_path(&path)).expect("a GIF");
+        assert_eq!(shades(&film, 1501).len(), 1501);
+
+        // One of a single frame shows it and is over; one cut short plays
+        // what it has; a file that is no GIF is no film.
+        let one = Film::of(&Handle::from_bytes(gif(8, 6, 1, 200))).expect("a GIF");
+        assert_eq!(one.play().iter().count(), 1);
+        let whole = gif(64, 64, 3, 200);
+        let cut = Film::of(&Handle::from_bytes(whole[..whole.len() - 40].to_vec()));
+        assert_eq!(shades(&cut.expect("a GIF"), 4).len(), 4);
+        assert!(Film::of(&Handle::from_bytes(png(4, 4, [0, 0, 0, 255]))).is_none());
+        assert!(Film::of(&Handle::from_path(dir.join("none.gif"))).is_none());
+        let bad = Film::of(&Handle::from_bytes(b"GIF89a not really".to_vec()));
+        assert_eq!(bad.expect("by its head").play().iter().count(), 0);
     }
 
     #[test]
     fn a_picture_is_fitted_to_its_room_and_never_enlarged() {
-        let picture = Picture::new(decode(&png(400, 200, [0, 0, 0, 255])).unwrap());
+        let picture = decode(&png(400, 200, [0, 0, 0, 255])).unwrap();
         let room = |w: f32, h: f32| iced::Size::new(w + 2.0 * PICTURE_PAD, h + 2.0 * PICTURE_PAD);
         assert_eq!(picture.fit(room(800.0, 600.0)), 1.0);
         assert_eq!(picture.fit(room(200.0, 600.0)), 0.5);

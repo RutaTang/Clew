@@ -431,6 +431,27 @@ enum Tool {
     Faded,
 }
 
+/// The frame `glyph` is drawn in over a file, to read as large as the
+/// margin's toggle at the row's end. All alike from edge to edge, they did
+/// not: that closed square fills its box, where an eye is a third less tall
+/// and two nodes and the line between them leave theirs half empty. Part of
+/// the way, not all of it: matched in full, the eye and Skim's line stood
+/// the widest. The sparkle's points reach the grid's own edge, so it is
+/// drawn under its size.
+fn file_tool_frame(glyph: Glyph) -> [f32; 3] {
+    let scale = match glyph {
+        Glyph::Sparkle => 0.95,
+        Glyph::Skim => 1.06,
+        Glyph::Diff => 1.08,
+        Glyph::TimeTravel => 1.04,
+        Glyph::Eye => 1.14,
+        _ => 1.0,
+    };
+    let side = 24.0 / scale;
+    let from = (24.0 - side) / 2.0;
+    [from, from, side]
+}
+
 /// A tool of the sheet's header: its glyph, named — with its shortcut —
 /// where the pointer rests (`short`), or its name beside it. Its name and
 /// no more: under it each said what it does in a line of its own ("Fold
@@ -454,24 +475,12 @@ fn file_tool<'a>(
     } else {
         super::toolbar::DISABLED_OPACITY
     };
-    // The sparkle in nine tenths of its box: its points reach the grid's
-    // edge, where the tools beside it keep to 20 of 24, and at their size
-    // it stood a quarter wider than they.
+    let frame = file_tool_frame(glyph);
     let drawn: Element<'a, Message> = if shows == Tool::Busy {
-        let size = if ai {
-            FILE_TOOL_GLYPH * 0.9
-        } else {
-            FILE_TOOL_GLYPH
-        };
-        container(super::meter::spinning(glyph, mark, size))
-            .center(FILE_TOOL_GLYPH)
-            .into()
-    } else if ai {
-        let side = 24.0 / 0.9;
-        let at = (24.0 - side) / 2.0;
-        glyph::icon_framed_faded(glyph, mark, FILE_TOOL_GLYPH, [at, at, side], opacity)
+        let mark = glyph::handle_framed(glyph, mark, frame);
+        super::meter::turning(mark, FILE_TOOL_GLYPH)
     } else {
-        glyph::icon_faded(glyph, mark, FILE_TOOL_GLYPH, opacity)
+        glyph::icon_framed_faded(glyph, mark, FILE_TOOL_GLYPH, frame, opacity)
     };
     let mut face = row![drawn].spacing(FILE_TOOL_SPACING).align_y(iced::Center);
     if !short {
@@ -624,11 +633,9 @@ pub(crate) fn margin_toggle(app: &App) -> Element<'_, Message> {
     } else {
         tr!("Show the Margin")
     };
-    let tint = if shown {
-        theme::fg_muted()
-    } else {
-        theme::fg()
-    };
+    // In its neighbours' grey, shown or hidden: brighter while hidden, it
+    // looked a size over them.
+    let tint = theme::fg_muted();
     let mark = match no_place {
         false => glyph::icon(Glyph::PanelRight, tint, FILE_TOOL_GLYPH),
         true => glyph::icon_faded(
@@ -793,7 +800,12 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
     // Glyphs, their names in their tooltips.
     let short = true;
     let view_face = row![
-        glyph::icon(Glyph::Eye, theme::fg_muted(), 14.0),
+        glyph::icon_framed(
+            Glyph::Eye,
+            theme::fg_muted(),
+            FILE_TOOL_GLYPH,
+            file_tool_frame(Glyph::Eye),
+        ),
         glyph::icon(Glyph::ChevronDown, theme::dim(), VIEW_CHEVRON),
     ]
     .spacing(6)

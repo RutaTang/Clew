@@ -24,9 +24,10 @@ pub enum WebPicture {
     Loading,
     /// An SVG: drawn at the size it gives itself.
     Svg(iced::widget::svg::Handle),
-    /// A picture of pixels, and its size.
+    /// A picture of pixels, its size, and the film it is where it is a GIF.
     Raster {
         handle: iced::widget::image::Handle,
+        film: Option<crate::editor::media::Film>,
         width: f32,
         height: f32,
     },
@@ -252,11 +253,15 @@ pub(crate) fn picture_of(bytes: Vec<u8>) -> WebPicture {
         return WebPicture::Svg(iced::widget::svg::Handle::from_memory(bytes));
     }
     match imagesize::blob_size(&bytes) {
-        Ok(size) if size.width > 0 && size.height > 0 => WebPicture::Raster {
-            width: size.width as f32,
-            height: size.height as f32,
-            handle: iced::widget::image::Handle::from_bytes(bytes),
-        },
+        Ok(size) if size.width > 0 && size.height > 0 => {
+            let handle = iced::widget::image::Handle::from_bytes(bytes);
+            WebPicture::Raster {
+                width: size.width as f32,
+                height: size.height as f32,
+                film: crate::editor::media::Film::of(&handle),
+                handle,
+            }
+        }
         _ => WebPicture::Failed,
     }
 }

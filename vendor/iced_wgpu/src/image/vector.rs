@@ -168,16 +168,17 @@ impl Cache {
                     );
                 }
 
-                let mut rgba = img.take();
-
-                if let Some(color) = color {
-                    rgba.chunks_exact_mut(4).for_each(|rgba| {
-                        if rgba[3] > 0 {
-                            rgba[0] = color[0];
-                            rgba[1] = color[1];
-                            rgba[2] = color[2];
-                        }
-                    });
+                // clew patch: each pixel's own colour, not that colour
+                // already multiplied by how opaque the pixel is. The blend
+                // multiplies it, and done twice a soft edge came out dark.
+                let mut rgba = Vec::with_capacity(img.data().len());
+                for pixel in img.pixels() {
+                    let own = pixel.demultiply();
+                    let (r, g, b) = match color {
+                        Some([r, g, b, _]) if own.alpha() > 0 => (r, g, b),
+                        _ => (own.red(), own.green(), own.blue()),
+                    };
+                    rgba.extend([r, g, b, own.alpha()]);
                 }
 
                 let allocation = atlas

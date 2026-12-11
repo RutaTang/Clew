@@ -85,10 +85,30 @@ drawing in software, which a window presenting through a visual does not
 show. Such a compositor takes premultiplied alpha, which is
 what iced draws and the only alpha a visual's swap chain takes, where iced
 prefers the straight kind. `app::corners` (in Clew) decides it once at
-start; the window is made for it by the patched `iced_winit` below. The
-release ships no license file; its manifest declares MIT, and `LICENSE` is
-iced's. When iced lets an application choose how wgpu presents, ask for it
-there and delete this copy and the patch entry.
+start; the window is made for it by the patched `iced_winit` below. When iced
+lets an application choose how wgpu presents, ask for it there and drop this
+patch.
+
+A second patch uploads a picture given as pixels (`Handle::Rgba`) of up to
+8 MB as it is drawn (`upload_raster` in `src/image/cache.rs`). iced does so
+below 2 MB and hands a larger one to a thread, drawing nothing in its place
+until it has arrived: a GIF larger than 700 pixels a side blinked at every
+frame, or had to be made smaller, and blurred, to play (`ui::film`). A full HD
+frame takes a millisecond or two. A picture iced decodes itself is handed
+over as before. When iced keeps a picture's last frame on screen until the
+next is there, or lets the limit be set, drop this patch.
+
+A third patch gives the GPU an SVG's colours as they are (`Cache::upload` in
+`src/image/vector.rs`). iced hands over what resvg draws, each colour already
+multiplied by how opaque its pixel is, and blends it multiplying again: half
+red over white came out 191, 127, 127 where it is 255, 127, 127, and every
+soft edge of a picture, a badge or an icon had a dark rim. An SVG drawn in one
+colour (`Svg::color`) was right and is as it was. When iced blends an SVG as a
+browser does, drop this patch; with all three gone, delete this copy and the
+patch entry.
+
+The release ships no license file; its manifest declares MIT, and `LICENSE` is
+iced's.
 
 ## iced_widget 0.14.2
 
@@ -106,7 +126,18 @@ reads the place dragged to off the scroller's own bounds. The UI test
 are left out, nothing in `src/` reading them. The release ships no
 license file; its manifest declares MIT, and `LICENSE` is iced's. When
 iced lets an application set a scroller's least length, set it there and
-delete this copy and the patch entry.
+drop this patch.
+
+A second patch is to the markdown parser (`parse_with` in
+`src/markdown.rs`). iced made the words before an image in a line part of
+the image's alternative text, which is shown nowhere: a README titled
+`# Tea ![build](…)` had no title. They are a heading or a paragraph of
+their own, before the image. And an image says whether it begins a line
+(`Item::Image::begins_line`): iced gives a paragraph's images one after
+another with nothing between two paragraphs', and Clew drew them all in
+one row. The test `words_before_a_picture_are_kept_and_each_paragraph_is_a_line`
+(`src/editor/mddoc.rs`) keeps it. When iced lays an image out in its line,
+drop this patch; with both gone, delete this copy and the patch entry.
 
 ## iced_winit 0.14.1
 

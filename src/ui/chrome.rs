@@ -374,38 +374,84 @@ pub(crate) const REMOVE_SIDE: f32 = 20.0;
 /// wherever it is (it was drawn at 10, 11, 12 and 15 px in three styles),
 /// named by `tip`, as a bare icon must be.
 pub(crate) fn remove_button<'a>(tip: &'a str, msg: Message) -> Element<'a, Message> {
-    row_icon(Glyph::Close, 11.0, tip, Some(msg))
+    row_icon(
+        glyph::icon(Glyph::Close, row_tint(true), REMOVE_ICON),
+        tip,
+        Some(msg),
+    )
 }
 
-/// Another action on one row (rename, edit, again): `glyph` in the same
-/// square as the row's [`remove_button`], so the two match side by side;
-/// with no message, drawn dimmed, and doing nothing.
+/// The size a row's × is drawn at.
+const REMOVE_ICON: f32 = 11.0;
+
+/// An action on a row that stands beside its [`remove_button`] (made again,
+/// edited): `glyph` as large as the × is and its line as thick, so the two
+/// look one size. Drawn from edge to edge of its grid, as it is elsewhere,
+/// Regenerate stood half as large again as the × it was beside.
+pub(crate) fn beside_remove<'a>(
+    glyph: Glyph,
+    tip: &'a str,
+    msg: Option<Message>,
+) -> Element<'a, Message> {
+    let tint = row_tint(msg.is_some());
+    let icon = glyph::icon_framed(glyph, tint, REMOVE_ICON, as_remove(glyph));
+    row_icon(icon, tip, msg)
+}
+
+/// [`beside_remove`]'s `glyph` while what it does is under way: turning
+/// where it stands at rest, as large, and nothing to press.
+pub(crate) fn beside_remove_at_work<'a>(glyph: Glyph) -> Element<'a, Message> {
+    let mark = glyph::handle_framed(glyph, theme::accent(), as_remove(glyph));
+    container(super::meter::turning(mark, REMOVE_ICON))
+        .center(REMOVE_SIDE)
+        .into()
+}
+
+/// The frame `glyph` is drawn in to be as far across as a row's × is, which
+/// is half its own.
+fn as_remove(glyph: Glyph) -> [f32; 3] {
+    let across = match glyph {
+        Glyph::Edit => 15.0,
+        Glyph::Expand => 16.0,
+        // Refresh, and whatever else fills its grid as most glyphs do.
+        _ => 18.0,
+    };
+    let side = 2.0 * across;
+    [12.0 - across, 12.0 - across, side]
+}
+
+/// Another action on one row (a step back, its id copied): `glyph` in the
+/// same square as a row's [`remove_button`]; with no message, drawn dimmed,
+/// and doing nothing.
 pub(crate) fn row_action<'a>(
     glyph: Glyph,
     tip: &'a str,
     msg: Option<Message>,
 ) -> Element<'a, Message> {
-    row_icon(glyph, 12.0, tip, msg)
+    row_icon(glyph::icon(glyph, row_tint(msg.is_some()), 12.0), tip, msg)
 }
 
-/// `glyph` at `size` in a [`REMOVE_SIDE`] square, quiet until pointed at,
-/// named by `tip`. (The × is drawn a size smaller: it fills its box more.)
-/// Muted, and with nothing to do, dimmed: an icon's colour is its own, and
-/// the button's disabled look never reached it (a walk's ‹ at its first
-/// step stood lit).
+/// A row's icon is muted, and with nothing to do, dimmed: an icon's colour
+/// is its own, and the button's disabled look never reached it (a walk's ‹
+/// at its first step stood lit).
+fn row_tint(able: bool) -> iced::Color {
+    if able {
+        theme::fg_muted()
+    } else {
+        theme::dim()
+    }
+}
+
+/// `icon` in a [`REMOVE_SIDE`] square, quiet until pointed at, named by
+/// `tip`.
 fn row_icon<'a>(
-    glyph: Glyph,
-    size: f32,
+    icon: Element<'a, Message>,
     tip: &'a str,
     msg: Option<Message>,
 ) -> Element<'a, Message> {
-    let tint = match msg {
-        Some(_) => theme::fg_muted(),
-        None => theme::dim(),
-    };
     let msg = msg.map(|m| super::heard::said(tip, m));
     super::chrome_tip(
-        button(container(glyph::icon(glyph, tint, size)).center(Fill))
+        button(container(icon).center(Fill))
             .style(theme::icon_button(false))
             .width(REMOVE_SIDE)
             .height(REMOVE_SIDE)

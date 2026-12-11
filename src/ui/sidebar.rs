@@ -610,7 +610,7 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
             container(
                 row![
                     text(label).size(ts::BODY).color(theme::fg()).width(Fill),
-                    walk_being_made(),
+                    super::chrome::beside_remove_at_work(Glyph::Refresh),
                     stop,
                 ]
                 .spacing(2)
@@ -767,7 +767,7 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
             // Stoppable while it is made: the row had no control at all.
             // Regenerate's mark turns where it stands at rest.
             row![
-                walk_being_made(),
+                super::chrome::beside_remove_at_work(Glyph::Refresh),
                 super::chrome::remove_button(
                     tr!("Stop Generating It"),
                     super::heard::said_to_with(
@@ -782,7 +782,7 @@ pub(crate) fn walk_library(app: &App) -> Element<'_, Message> {
         } else {
             // A debug run's tour is made again only from the run it records.
             let again = app.can_regenerate(&wt.scope);
-            let regenerate = super::chrome::row_action(
+            let regenerate = super::chrome::beside_remove(
                 Glyph::Refresh,
                 if !again {
                     tr!(
@@ -959,7 +959,7 @@ pub(crate) fn walk_narration<'a>(
         // figure is too small to read, and a long step a few words a
         // line. Not in a dialog over the window, which hid the code the
         // step is about.
-        super::chrome::row_action(
+        super::chrome::beside_remove(
             Glyph::Expand,
             tr!("Expand"),
             app.walk_panel_able().then(|| {
@@ -1238,21 +1238,6 @@ fn ways<'a>(
         })
         .width(Fill)
         .into()
-}
-
-/// A walkthrough being made: Regenerate's glyph turning, in the square and
-/// at the size that control has on a tour's row.
-fn walk_being_made<'a>() -> Element<'a, Message> {
-    container(super::meter::spinning(
-        Glyph::Refresh,
-        theme::accent(),
-        12.0,
-    ))
-    .width(REMOVE_SIDE)
-    .height(REMOVE_SIDE)
-    .align_x(iced::Center)
-    .align_y(iced::Center)
-    .into()
 }
 
 pub(crate) fn files_tab(app: &App) -> Element<'_, Message> {
@@ -3223,7 +3208,7 @@ fn note_row<'a>(note: NoteRow<'a>, room: f32) -> Element<'a, Message> {
             }),
         ),
     };
-    let pencil = super::chrome::row_action(
+    let pencil = super::chrome::beside_remove(
         Glyph::Edit,
         if words.is_empty() {
             tr!("Add a Note")

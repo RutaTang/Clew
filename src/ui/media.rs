@@ -44,16 +44,17 @@ pub(crate) fn no_preview(why: Opaque) -> &'static str {
 /// enlarged. One made smaller is pressed to be seen at its own size, in a
 /// view that scrolls, and pressed again to be fitted.
 fn picture<'a>(pane: usize, shown: &'a Picture) -> Element<'a, Message> {
-    let frame = shown.frame_at(shown.started.elapsed()).clone();
     responsive(move |room| {
         let fit = shown.fit(room);
         let scale = if shown.actual { 1.0 } else { fit };
         let width = (shown.width as f32 * scale).round().max(1.0);
         let height = (shown.height as f32 * scale).round().max(1.0);
-        let drawn = image(frame.clone())
-            .width(width)
-            .height(height)
-            .content_fit(iced::ContentFit::Fill);
+        let drawn = super::film::picture(
+            shown.still.clone(),
+            shown.film.clone(),
+            iced::Size::new(width, height),
+            iced::ContentFit::Fill,
+        );
         // What can be seen through stands on a chequered ground, as
         // picture editors show it: black marks on nothing were lost on a
         // dark sheet, white ones on a light.
@@ -66,7 +67,7 @@ fn picture<'a>(pane: usize, shown: &'a Picture) -> Element<'a, Message> {
             ]
             .into()
         } else {
-            drawn.into()
+            drawn
         };
         // Pressed only where a press changes what is seen.
         let drawn: Element<'a, Message> = if fit < 1.0 {

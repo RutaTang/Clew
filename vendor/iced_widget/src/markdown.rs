@@ -220,6 +220,9 @@ pub enum Item {
         title: String,
         /// The alternative text of the image.
         alt: Text,
+        /// clew patch: whether a line begins with it: it is the first thing
+        /// of its block but for other blocks, or follows a line break.
+        begins_line: bool,
     },
     /// A quote.
     Quote(Vec<Item>),
@@ -299,6 +302,16 @@ enum Span {
         color: Option<Color>,
         font: Option<Font>,
     },
+}
+
+/// clew patch: whether `spans` have no words: the space or line break
+/// between two images is all there is.
+fn is_blank(spans: &[Span]) -> bool {
+    spans.iter().all(|span| match span {
+        Span::Standard { text, .. } => text.trim().is_empty(),
+        #[cfg(feature = "highlighter")]
+        Span::Highlight { text, .. } => text.trim().is_empty(),
+    })
 }
 
 impl Span {
@@ -553,6 +566,10 @@ fn parse_with<'a>(
     let mut link = None;
     let mut image = None;
     let mut stack = Vec::new();
+    // clew patch: the heading being read whose words are not yet given, and
+    // whether an image met now begins a line.
+    let mut heading = None;
+    let mut begins_line = true;
 
     #[cfg(feature = "highlighter")]
     let mut highlighter = None;
@@ -628,6 +645,18 @@ fn parse_with<'a>(
     #[allow(clippy::drain_collect)]
     parser.filter_map(move |(event, source)| match event {
         pulldown_cmark::Event::Start(tag) => match tag {
+            // clew patch: see `heading` and `begins_line`.
+            pulldown_cmark::Tag::Heading { level, .. } if !metadata => {
+                heading = Some(level);
+                begins_line = true;
+                None
+            }
+            pulldown_cmark::Tag::Paragraph | pulldown_cmark::Tag::TableCell
+                if !metadata =>
+            {
+                begins_line = true;
+                None
+            }
             pulldown_cmark::Tag::Strong if !metadata => {
                 strong = true;
                 None
@@ -648,7 +677,25 @@ fn parse_with<'a>(
                 dest_url, title, ..
             } if !metadata => {
                 image = Some((dest_url.into_string(), title.into_string()));
-                None
+
+                // clew patch: the words before an image are a paragraph or
+                // a heading of their own; they were made its alternative
+                // text, and not shown.
+                if is_blank(&spans) {
+                    None
+                } else {
+                    let words = Text::new(spans.drain(..).collect());
+
+                    produce(
+                        state.borrow_mut(),
+                        &mut stack,
+                        match heading.take() {
+                            Some(level) => Item::Heading(level, words),
+                            None => Item::Paragraph(words),
+                        },
+                        source,
+                    )
+                }
             }
             pulldown_cmark::Tag::List(first_item) if !metadata => {
                 let prev = if spans.is_empty() {
@@ -674,6 +721,7 @@ fn parse_with<'a>(
                     list.bullets.push(Bullet::Point { items: Vec::new() });
                 }
 
+                begins_line = true;
                 None
             }
             pulldown_cmark::Tag::BlockQuote(_kind) if !metadata => {
@@ -764,12 +812,21 @@ fn parse_with<'a>(
             _ => None,
         },
         pulldown_cmark::Event::End(tag) => match tag {
-            pulldown_cmark::TagEnd::Heading(level) if !metadata => produce(
-                state.borrow_mut(),
-                &mut stack,
-                Item::Heading(level, Text::new(spans.drain(..).collect())),
-                source,
-            ),
+            pulldown_cmark::TagEnd::Heading(level) if !metadata => {
+                // clew patch: nothing more where its words came before an
+                // image, and no words came after.
+                if heading.take().is_none() && is_blank(&spans) {
+                    spans.clear();
+                    return None;
+                }
+
+                produce(
+                    state.borrow_mut(),
+                    &mut stack,
+                    Item::Heading(level, Text::new(spans.drain(..).collect())),
+                    source,
+                )
+            }
             pulldown_cmark::TagEnd::Strong if !metadata => {
                 strong = false;
                 None
@@ -851,7 +908,12 @@ fn parse_with<'a>(
                 produce(
                     state,
                     &mut stack,
-                    Item::Image { url, title, alt },
+                    Item::Image {
+                        url,
+                        title,
+                        alt,
+                        begins_line: mem::take(&mut begins_line),
+                    },
                     source,
                 )
             }
@@ -998,6 +1060,7 @@ fn parse_with<'a>(
             None
         }
         pulldown_cmark::Event::HardBreak if !metadata => {
+            begins_line = true;
             spans.push(Span::Standard {
                 text: String::from("\n"),
                 strikethrough,
@@ -1243,7 +1306,9 @@ where
     Renderer: core::text::Renderer<Font = Font> + 'a,
 {
     match item {
-        Item::Image { url, title, alt } => {
+        Item::Image {
+            url, title, alt, ..
+        } => {
             viewer.image(settings, url, title, alt)
         }
         Item::Heading(level, text) => {

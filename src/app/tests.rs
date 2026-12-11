@@ -620,7 +620,9 @@ fn consent_root(app: &App) -> PathBuf {
 /// Give `app` a server channel the way a completed handshake would leave it:
 /// the channel, and the server told about the open project instance (so its
 /// notifications apply — see `App::owns_server_event`).
-fn attach_server(app: &mut App) -> tokio::sync::mpsc::Receiver<clew_protocol::ClientMessage> {
+pub(crate) fn attach_server(
+    app: &mut App,
+) -> tokio::sync::mpsc::Receiver<clew_protocol::ClientMessage> {
     let (tx, rx) = tokio::sync::mpsc::channel(crate::server::REQUEST_QUEUE);
     app.server = crate::app::server::ServerLink::connected(tx);
     app.server.ready = true;
@@ -4348,22 +4350,18 @@ fn a_file_that_is_no_text_opens_as_what_it_is() {
     };
     assert_eq!((picture.width, picture.height), (40, 30));
     assert!(size > 0 && !picture.animated() && !picture.alpha);
-    assert!(!app.shows_moving_picture());
 
     open_synchronously(&mut app, "spin.gif", None);
     let Some((_, Body::Picture(picture))) = body(&app) else {
         panic!("a moving picture");
     };
     assert!(picture.animated());
-    assert_eq!(picture.frames.len(), 3);
-    assert!(app.shows_moving_picture(), "its frames are turned");
 
     open_synchronously(&mut app, "blob.bin", None);
     assert!(matches!(
         body(&app),
         Some((4, Body::Opaque(Opaque::Binary)))
     ));
-    assert!(!app.shows_moving_picture());
 
     open_synchronously(&mut app, "huge.txt", None);
     assert!(matches!(
@@ -16600,7 +16598,7 @@ fn a_pane_that_changes_file_does_not_keep_the_old_documents_find_matches() {
 
 /// An LLM config aimed at a port nothing listens on: a request that does get
 /// sent fails fast and locally, and never reaches a provider.
-fn unreachable_llm() -> llm::Config {
+pub(crate) fn unreachable_llm() -> llm::Config {
     llm::Config::from_parts(
         llm::Provider::OpenAI,
         "sk-test".into(),

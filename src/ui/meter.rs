@@ -447,10 +447,15 @@ pub(crate) fn spinning<'a, Message: 'a>(
     color: iced::Color,
     size: f32,
 ) -> Element<'a, Message> {
-    Element::new(Spinner {
-        handle: crate::glyph::handle(glyph, color),
-        size,
-    })
+    turning(crate::glyph::handle(glyph, color), size)
+}
+
+/// [`spinning`], of the image `handle`.
+pub(crate) fn turning<'a, Message: 'a>(
+    handle: iced::widget::svg::Handle,
+    size: f32,
+) -> Element<'a, Message> {
+    Element::new(Spinner { handle, size })
 }
 
 /// How large [`working`]'s mark is drawn.

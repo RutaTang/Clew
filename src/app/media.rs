@@ -7,7 +7,7 @@ use clew_protocol::FileBody;
 use iced::widget::image::Handle;
 
 use crate::app::prelude::*;
-use crate::editor::media::{Body, Decoded, Media, Opaque, Pdf, Picture};
+use crate::editor::media::{Body, Media, Opaque, Pdf, Picture};
 use crate::editor::pdf::{self, PageSize};
 use crate::*;
 
@@ -30,9 +30,6 @@ impl From<&str> for Loaded {
         Loaded::Text(text.to_string())
     }
 }
-
-/// How often a moving picture on screen is drawn again.
-pub(crate) const MEDIA_TICK: std::time::Duration = std::time::Duration::from_millis(33);
 
 impl App {
     /// What `abs`, read as `body`, is shown as, and the task that decodes
@@ -179,8 +176,7 @@ impl App {
 
     /// A picture's pixels, decoded: shown in every pane that waits for
     /// them. `None` is a file that is no picture after all.
-    pub(crate) fn on_picture_decoded(&mut self, id: u64, picture: Option<Decoded>) {
-        let picture = picture.map(Picture::new);
+    pub(crate) fn on_picture_decoded(&mut self, id: u64, picture: Option<Picture>) {
         for media in self.media_of_read(id) {
             media.body = match &picture {
                 Some(picture) => {
@@ -311,19 +307,6 @@ impl App {
             self.proj.active = pane;
         }
         Task::none()
-    }
-
-    /// Whether a moving picture is on screen: drawn again and again while
-    /// it is (`MEDIA_TICK`).
-    pub(crate) fn shows_moving_picture(&self) -> bool {
-        self.window_focused
-            && crate::ui::pane_cover(self).is_none()
-            && self.proj.panes.iter().flatten().any(|v| {
-                matches!(
-                    v.media.as_ref().map(|m| &m.body),
-                    Some(Body::Picture(picture)) if picture.animated()
-                )
-            })
     }
 
     /// The panes' media that came of read `id`: one, or the two halves of
