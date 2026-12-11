@@ -476,7 +476,7 @@ pub enum EditorMsg {
     /// came of read `id`.
     PictureDecoded {
         id: u64,
-        picture: Option<crate::editor::media::Decoded>,
+        picture: Option<crate::editor::media::Picture>,
     },
     /// A PDF's pages, measured (`None` for one that cannot be drawn).
     PdfOpened {
@@ -499,8 +499,6 @@ pub enum EditorMsg {
     },
     /// A press on the picture in this pane: its own size, or fitted again.
     PictureZoom(usize),
-    /// A moving picture's next frame is due: the window is drawn again.
-    MediaTick,
     /// Show this file in the system's file manager: a way on from a file
     /// with no preview.
     RevealFile(PathBuf),
@@ -2949,7 +2947,6 @@ impl EditorMsg {
             | EditorMsg::PdfPageDrawn { .. }
             | EditorMsg::MediaRoom { .. }
             | EditorMsg::PictureZoom(..)
-            | EditorMsg::MediaTick
             | EditorMsg::RevealFile(..)
             | EditorMsg::OpenInApp(..)
             | EditorMsg::Scrolled(..)

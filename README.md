@@ -6,12 +6,16 @@
 
 **Read any codebase easily and smoothly.**
 
-Your IDE is where you write code. Clew is where you understand it.<br />
-Open a folder and read it from the whole project down to one line, with the explanation beside the code.
+While an IDE is where you write code,<br />
+Clew is an Integrated Understanding Environment (IUE) where you understand it.
 
-<sub>**English** · [简体中文](README.zh-CN.md)</sub>
+[![Version](https://img.shields.io/github/v/release/RutaTang/Clew?style=flat-square&label=version&color=4078f2)](https://github.com/RutaTang/Clew/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/RutaTang/Clew/total?style=flat-square&color=50a14f)](https://github.com/RutaTang/Clew/releases)
+[![License](https://img.shields.io/badge/license-MIT-yellow?style=flat-square)](LICENSE)
 
-<a href="https://github.com/RutaTang/Clew/releases/latest"><img alt="Download for macOS" src="assets/readme/download-macos.svg" height="40"></a>
+**English** · [简体中文](README.zh-CN.md) · [Français](README.fr.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
+
+<a href="https://github.com/RutaTang/Clew/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-macos.dark.svg"><img alt="Download for macOS" src="assets/readme/download-macos.svg" height="48"></picture></a>
 
 <br />
 
@@ -21,92 +25,85 @@ Open a folder and read it from the whole project down to one line, with the expl
 
 ## What Clew does
 
-You read code far more than you write it, yet editors are built for writing. Clew is built for reading. It is an **IUE**, an *Integrated Understanding Environment*.
+As AI generates more code, keeping up with what it builds becomes increasingly difficult. Clew is designed to bridge this gap.
 
-Open any folder. Clew shows how the project fits together, explains each file and function next to its code, and lets you follow a call, a value or a change as far as you want. What an IDE gives a reader is here too: language servers, search, run, debug and git history.
+With architecture visualization, weak spot detection, import, call and project graphs, Fake Run, debugging, walkthroughs and more, Clew helps you understand any codebase, top-down, bottom-up or directly from the feature you care about.
 
-## Get started
+## Showcases
 
-1. **Download** the [latest release](https://github.com/RutaTang/Clew/releases/latest): the `.dmg` for macOS (Apple silicon) or the `.tar.gz` for Linux (x86-64).
-2. **Open a folder** with the code you want to read, and add your model's key in **Settings → Language Model**.
-3. **Take the tour**: **⌘⇧U** (Ctrl+Shift+U on Linux) walks you through Clew on a small sample project.
+### Overview
 
-Clew uses your own key: Anthropic, OpenAI, DeepSeek, or any OpenAI-compatible endpoint. The graphs, search, run and debug work without one.
+Overview helps you to know what a project does, why it exists, and how it works.
 
-<sub>On Linux, Clew needs ALSA (`libasound2`) and an X11 or Wayland desktop. Unpack the archive anywhere and run `clew`, keeping `clew-server` and `clew-speak` beside it.</sub>
+<img src="assets/readme/overview.gif" alt="Clew's Overview page for a small tea shop written in Python: What It Does, Why It Exists, How It Works, and the main flow from main to send. A press on checkout in the main flow opens its code, with its explanation beside it." width="1000" />
 
-## What reading looks like
+### Architecture
 
-A read goes from the top down. Each step below is one press away from the last.
+Architecture helps you to see what a project is made of, how its parts connect, and what is inside each one.
 
-### The whole project first
+<img src="assets/readme/architecture.gif" alt="Clew's Architecture page for the same tea shop: its parts inside a dashed boundary, who uses them above, and how it works beside. Pointed at, the teashop package lights up with its connections; a press goes inside it, to its own files and the path an order takes through them." width="1000" />
 
-<img src="assets/readme/overview.gif" alt="Clew's pages for a whole project, one after another: Overview, Architecture, Call Graph and Code Statistics." width="1000" />
+### Weak Spots
 
-See what the project does and how its parts fit before you open a file: Overview, Architecture, Call Graph, Import Graph, Type Graph, Code Statistics and a Glossary.
+Weak Spots helps you to find the code that needs attention first and why.
 
-### One thread at a time
+<img src="assets/readme/weak-spots.gif" alt="Clew's Weak Spots page for a tea shop with some careless code: six functions and tables, the weakest first, each with its reasons, such as 5 levels of nesting, 1 catch-all or no primary key. A press on the first, import_prices, opens its code, with its explanation beside it." width="1000" />
 
-<img src="assets/readme/follow.gif" alt="One function followed three ways: who calls it, where one of its values goes, and how its code changed in the project's history." width="1000" />
+### Call Graph
 
-Pick a function and follow it: who calls it, where a value comes from and where it goes, and how the code got this way, commit by commit, with Time Travel.
+Call Graph helps you to see which functions call which and why.
 
-### Run it, or fake the run
+<img src="assets/readme/call-graph.gif" alt="Clew's Call Graph of the tea shop: 29 functions as dots, an arrow from each to what it calls. A press on checkout opens a panel beside the map: what it does, the two functions that call it and the five it calls, each with the reason for the call." width="1000" />
 
-<img src="assets/readme/run.gif" alt="A program's output under its code, then the debugger stopped at a breakpoint with the call stack and the variables." width="1000" />
+### Import Graph
 
-Run and debug with breakpoints, as in an IDE. For code you cannot start, **Fake Run** walks it step by step without running anything.
+Import Graph helps you to see which files depend on which and why.
 
-### Ask where you are
+<img src="assets/readme/import-graph.gif" alt="Clew's Import Graph of the tea shop: 11 files as dots, an arrow from each to what it imports. A press on pricing.py opens a panel beside the map: what it does, the three files that import it and the two it imports, each with the reason for the import." width="1000" />
 
-<img src="assets/readme/ask.gif" alt="The Ask card: a question about the open file, and an answer that points at the files and lines it came from." width="1000" />
+### Fake Run
 
-Ask about the line under the caret or the whole project. Answers point at the files and lines they came from. Ask can use your MCP servers, and agents such as Claude Agent, Codex and Gemini CLI can sit in the same panel.
+Fake Run helps you to see what a function does with your inputs without running it.
 
-### Say it
+<img src="assets/readme/fake-run.gif" alt="A Fake Run of discounts in the tea shop: the sheet says in plain words what Ada ordered, and a press on Run opens the result under the code: the two discounts she earns and their amounts, the variables at the end, and what was assumed." width="1000" />
 
-<img src="assets/readme/voice.gif" alt="Clew listening, opening a file it was asked for by voice, and reading an answer aloud." width="1000" />
+### Walkthrough
 
-Say "Hey, Clew, open receipts" and the file opens. Ask a question aloud and hear the answer. Speech is heard and spoken on your computer.
+Walkthrough helps you to understand how something like a feature works through the code.
 
-### Keys only
+<img src="assets/readme/walkthrough.gif" alt="A Walkthrough of an order in the tea shop: six steps down the left, the code of each in the middle, and what it does under it. Two presses on Next Step go from the API to checkout, and on to where the tins are set aside." width="1000" />
 
-<img src="assets/readme/jump.gif" alt="Jump Mode: a short code of letters on every button and row, and one of them pressed by typing its code." width="1000" />
+### Ask Clew
 
-**⌘J** puts a short code on everything you can press. Type the code and it is pressed.
+Ask Clew helps you to resolve confusion and get answers about the code quickly and smoothly.
 
-## How Clew works
+<img src="assets/readme/ask.gif" alt="Ask Clew over the tea shop's checkout: a press on a suggested question, what happens to the tins when a card is declined. Clew searches the code, reads two files and answers that they go back on the shelf; a press on a line it cites opens it." width="1000" />
 
-1. **You open a folder**, on this computer or on another over SSH.
-2. **Clew reads it.** tree-sitter and language servers find the files, symbols, calls and imports.
-3. **Your model explains it.** One pass writes an explanation for each folder, file and function. They are kept, and written again when the code changes.
-4. **You read**, from the whole project down to one line, with the explanation beside the code.
+### Jump Mode
 
-Indexing, the graphs and voice run on your computer. Your code goes only to the models you chose, for explanations, answers and semantic search.
+Jump Mode helps you to navigate anywhere and use any feature in Clew with your keyboard.
 
-## What you can read
+<img src="assets/readme/jump.gif" alt="Jump Mode over the tea shop's pricing.py: ⌘J puts a short code on every button and row. Typing A keeps the codes that begin with it, and I after it opens checkout.py, the row marked AI." width="1000" />
 
-Rust, Python, TypeScript and JavaScript, Go, Dart, Java, Kotlin, Scala, C, C++, C#, PHP, Ruby, Erlang, Elixir, Haskell and Zig are fully supported. Lean 4 and SQL get most features, and other languages get syntax highlighting. See [language support](docs/languages.md).
+### Speak Mode
 
-Clew's window comes in English, 简体中文, Français, 한국어 and 日本語.
+Speak Mode helps you to navigate anywhere and use any feature in Clew with your voice.
 
-## Also in the box
+<img src="assets/readme/speak.gif" alt="Speak Mode over the tea shop's pricing.py: ⇧⌘S, and Clew listens. “Open receipts” opens receipts.py; asked where the receipt's total comes from, Clew reads its answer aloud, and a press on Ask shows it written out, with the lines it cites." width="1000" />
 
-- **Plugins.** Ask your agent for a command, a graph or a check Clew does not have. It writes the plugin, and Clew runs it in a sandbox. See [Plugins](docs/plugins.md).
-- **Clew for other agents.** `clew-server mcp` gives an agent such as Claude Code the project's search, outline, history and explanations. See [MCP and ACP](docs/mcp-acp.md).
-- **Project graphs.** Database schemas, routes, component trees and more, read from the code. See [Project graphs](docs/project-graphs.md).
-- **Proved rules.** The rules Clew's safety rests on are proved in Lean 4, not only tested. See [Formal verification](docs/verification.md).
+## Supported Languages
 
-## Documentation
-
-- [Keyboard](docs/keyboard.md): the palette, shortcuts, Jump Mode and the reading keys.
-- [Voice](docs/voice.md): what you can say, and the models that hear and speak.
-- [MCP and ACP](docs/mcp-acp.md): MCP servers in Ask, ACP agents, and Clew as an MCP server.
-- [Language support](docs/languages.md): what each language gets, and how to set it up.
-- [Project graphs](docs/project-graphs.md): the graphs Clew reads from a project's files.
-- [Plugins](docs/plugins.md): asking for one, and what a plugin can do.
-- [Formal verification](docs/verification.md): what is proved, and how the proofs are tied to the code.
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/languages.dark.svg"><img alt="Rust, Python, Lean 4, TypeScript, JavaScript, Dart, Java, Kotlin, Scala, C, C++, C#, PHP, Ruby, Erlang, Elixir, Haskell, Zig, Go, SQL" src="assets/readme/languages.svg" width="1000"></picture>
 
 ## Contributing
 
-Clew is young, and every issue, idea and pull request helps. [Open an issue](https://github.com/RutaTang/Clew/issues) to report a bug or ask for a feature, or [send a pull request](https://github.com/RutaTang/Clew/pulls).
+Clew is young, and we'd love your help with Clew. [Open an issue](https://github.com/RutaTang/Clew/issues) to report a bug or ask for a feature, or [send a pull request](https://github.com/RutaTang/Clew/pulls).
+
+<a href="https://github.com/RutaTang/Clew/graphs/contributors"><img src="https://raw.githubusercontent.com/RutaTang/Clew/readme-charts/contributors.svg" alt="Clew's contributors"></a>
+
+<a href="https://github.com/RutaTang/Clew/stargazers"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/RutaTang/Clew/readme-charts/star-history.dark.svg"><img src="https://raw.githubusercontent.com/RutaTang/Clew/readme-charts/star-history.svg" alt="Clew's GitHub stars over time" width="410"></picture></a>
+<a href="https://github.com/RutaTang/Clew/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/RutaTang/Clew/readme-charts/download-history.dark.svg"><img src="https://raw.githubusercontent.com/RutaTang/Clew/readme-charts/download-history.svg" alt="Clew's downloads over time" width="410"></picture></a>
+
+## License
+
+Clew is released under the [MIT License](LICENSE).

@@ -6,6 +6,7 @@ name = "clew-server"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
+license = "MIT"
 
 [dependencies]
 # DBGp (Xdebug's debugging protocol, `php-debug`) carries values in base64.

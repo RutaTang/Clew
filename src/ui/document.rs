@@ -14,7 +14,7 @@ use iced::widget::text::Span;
 use iced::widget::{checkbox, rich_text};
 
 use super::*;
-use crate::editor::mddoc::{self, Doc};
+use crate::editor::mddoc::{self, Doc, Drawing};
 
 /// The document's text size, and its lines' height.
 const TEXT: f32 = theme::DOCUMENT_SIZE;
@@ -153,16 +153,20 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    /// `items` one under another, `spacing` apart; pictures side by side
-    /// are one row of them, wrapped. `lead`: how many items came before.
+    /// `items` one under another, `spacing` apart; pictures in one line are
+    /// one row of them, wrapped. `lead`: how many items came before.
     fn items(&self, items: &'a [Item], spacing: f32, lead: usize) -> Element<'a, Message> {
         let mut column = Column::new().spacing(spacing).width(Fill);
         let mut i = 0;
         while i < items.len() {
-            let run = items[i..]
-                .iter()
-                .take_while(|item| matches!(item, Item::Image { .. }))
-                .count();
+            let mut run = usize::from(matches!(items[i], Item::Image { .. }));
+            while run > 0
+                && let Some(Item::Image {
+                    begins_line: false, ..
+                }) = items.get(i + run)
+            {
+                run += 1;
+            }
             if run > 0 {
                 column = column.push(self.pictures(&items[i..i + run]));
                 i += run;
@@ -185,8 +189,15 @@ impl<'a> Reader<'a> {
     ) -> Element<'a, Message> {
         let spans: Vec<Span<'static, String>> = spans
             .iter()
+            // What parted the words from a picture before them, which has a
+            // line of its own here.
+            .skip_while(|span| span.text.trim().is_empty())
             .cloned()
-            .map(|mut span| {
+            .enumerate()
+            .map(|(i, mut span)| {
+                if i == 0 && span.text.starts_with([' ', '\n']) {
+                    span.text = span.text.trim_start_matches([' ', '\n']).to_string().into();
+                }
                 if span.font == Some(crate::fonts::CODE) {
                     span.size = Some((size * CODE / TEXT).into());
                 }
@@ -251,12 +262,13 @@ impl<'a> Reader<'a> {
         let words = words.trim();
         let link = spans.iter().find_map(|s| s.link.clone());
         let dir = self.doc.dir.as_str();
+        let asked = self.doc.widths.get(url).copied();
+        // The page's own light or dark, where the file has one for each.
+        let url = self.doc.shown(url, theme::is_light());
         let file = self
             .root
             .zip(mddoc::picture_in_project(dir, url))
-            .map(|(root, rel)| root.join(rel))
-            .filter(|path| path.is_file());
-        let asked = self.doc.widths.get(url).copied();
+            .map(|(root, rel)| root.join(rel));
         let downloaded = || -> Option<Element<'a, Message>> {
             use crate::app::webpics::WebPicture;
             match self.web.get(url)? {
@@ -268,38 +280,30 @@ impl<'a> Reader<'a> {
                 ),
                 WebPicture::Raster {
                     handle,
+                    film,
                     width,
                     height,
-                } => Some(raster(handle.clone(), *width, *height, asked)),
+                } => Some(raster(handle.clone(), film.clone(), *width, *height, asked)),
                 WebPicture::Loading | WebPicture::Failed => None,
             }
         };
-        let drawn = file.and_then(|path| -> Option<Element<'a, Message>> {
-            let svg = path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
-            if svg {
-                let picture = iced::widget::svg(iced::widget::svg::Handle::from_path(&path));
-                return Some(
-                    match asked {
-                        Some(w) => picture.width(w),
-                        None => picture.width(Length::Shrink),
-                    }
+        let drawn = file
+            .and_then(|path| self.doc.drawing(&path))
+            .map(|drawing| match drawing {
+                Drawing::Svg(handle) => iced::widget::svg(handle)
+                    .width(asked.map_or(Length::Shrink, Length::Fixed))
                     .height(Length::Shrink)
                     .into(),
-                );
-            }
-            // Sized from its file, up front: the renderer reads a picture
-            // in the background, and one laid out before it was read
-            // stayed at no size until something else redrew the page.
-            let (natural_w, natural_h) = self.doc.picture_size(&path)?;
-            Some(raster(
-                iced::widget::image::Handle::from_path(&path),
-                natural_w,
-                natural_h,
-                asked,
-            ))
-        });
+                // Sized from its file, up front: the renderer reads a picture
+                // in the background, and one laid out before it was read
+                // stayed at no size until something else redrew the page.
+                Drawing::Raster {
+                    handle,
+                    film,
+                    width,
+                    height,
+                } => raster(handle, film, width, height, asked),
+            });
         let drawn = drawn.or_else(downloaded);
         let face: Element<'a, Message> = match drawn {
             Some(drawn) => drawn,
@@ -314,10 +318,12 @@ impl<'a> Reader<'a> {
                 } else {
                     words.to_string()
                 };
+                // On as many lines as it needs: a screenshot's words are a
+                // sentence or two, and on one line ran on past the chip.
                 container(
                     text(name)
                         .size(ts::SMALL)
-                        .wrapping(iced::widget::text::Wrapping::None),
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 )
                 .padding([2, 8])
                 .style(theme::chip)
@@ -385,18 +391,17 @@ impl<'a> Reader<'a> {
 /// A picture of pixels `natural_w` by `natural_h`: as wide as the file
 /// asks (`asked`), or its own width, and no wider than the page's text; as
 /// tall as that width makes it. A pane narrower than that narrows it, and
-/// it is drawn whole in the room it keeps.
+/// it is drawn whole in the room it keeps. A GIF plays.
 fn raster<'a>(
     handle: iced::widget::image::Handle,
+    film: Option<crate::editor::media::Film>,
     natural_w: f32,
     natural_h: f32,
     asked: Option<f32>,
 ) -> Element<'a, Message> {
     let w = asked.unwrap_or(natural_w).min(MEASURE);
-    iced::widget::image(handle)
-        .width(w)
-        .height(natural_h * w / natural_w)
-        .into()
+    let size = iced::Size::new(w, natural_h * w / natural_w);
+    super::film::picture(handle, film, size, iced::ContentFit::Contain)
 }
 
 /// A line of highlighted code, in the code view's colours.

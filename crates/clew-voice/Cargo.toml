@@ -3,6 +3,7 @@ name = "clew-voice"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
+license = "MIT"
 
 [dependencies]
 # What `clew-speak` answers: JSON lines, its audio in base64.

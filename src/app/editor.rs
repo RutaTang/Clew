@@ -2478,7 +2478,6 @@ impl App {
             }
             EditorMsg::MediaRoom { pane, room } => self.on_media_room(pane, room),
             EditorMsg::PictureZoom(pane) => self.on_picture_zoom(pane),
-            EditorMsg::MediaTick => Task::none(),
             EditorMsg::RevealFile(abs) => {
                 if let Err(why) = crate::app::content::reveal_in_file_manager(&abs) {
                     self.status = why;

@@ -833,6 +833,16 @@ pub fn icon_framed_faded<'a, M: 'a>(
     view: [f32; 3],
     opacity: f32,
 ) -> Element<'a, M> {
+    svg(handle_framed(glyph, color, view))
+        .width(size)
+        .height(size)
+        .opacity(opacity)
+        .into()
+}
+
+/// `glyph` in `color` framed by `view`, as an image to draw: what
+/// [`icon_framed`] shows.
+pub fn handle_framed(glyph: Glyph, color: Color, view: [f32; 3]) -> svg::Handle {
     let stroke = hex(color);
     let [x, y, side] = view;
     let doc = format!(
@@ -841,11 +851,7 @@ pub fn icon_framed_faded<'a, M: 'a>(
         body(glyph).replace("STROKE", &stroke),
         width = STROKE * side / 24.0,
     );
-    svg(svg::Handle::from_memory(doc.into_bytes()))
-        .width(size)
-        .height(size)
-        .opacity(opacity)
-        .into()
+    svg::Handle::from_memory(doc.into_bytes())
 }
 
 /// A glyph's stroke in its 24-unit grid.

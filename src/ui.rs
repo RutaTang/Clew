@@ -79,6 +79,8 @@ mod reader_scroll;
 pub(crate) use reader_scroll::*;
 mod docs_stats;
 mod document;
+// A picture that plays, where it is a GIF.
+mod film;
 mod glossary;
 pub(crate) use glossary::glossary_home;
 #[cfg(test)]

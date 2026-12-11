@@ -11,10 +11,13 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use iced::widget::markdown::{self, Bullet, Item};
+use iced::widget::{image, svg};
 use pulldown_cmark::{Event, Options, Parser, Tag};
 
+use crate::editor::media::Film;
 use crate::highlight::HlLine;
 
 /// A markdown document, ready to draw.
@@ -26,6 +29,9 @@ pub struct Doc {
     pub code: HashMap<String, Vec<HlLine>>,
     /// The width an `<img width=…>` asked for, by the picture's address.
     pub widths: HashMap<String, f32>,
+    /// What a `<picture>` shows in the place of its `<img>` on a light page
+    /// and on a dark one, by the `<img>`'s address.
+    schemes: HashMap<String, Schemes>,
     /// The folder the file is in, from the project's top: empty at the
     /// top, else ending in `/`. Its relative links and pictures are read
     /// from there, as GitHub reads them.
@@ -33,24 +39,99 @@ pub struct Doc {
     /// Its pictures on the web, by address, each once: downloaded to be
     /// drawn (`app::webpics`).
     pub web: Vec<String>,
-    /// Its pictures' sizes, each read from its file once it is drawn.
-    sizes: RefCell<HashMap<PathBuf, Option<(f32, f32)>>>,
+    /// Its pictures in the project, each read once it is drawn, and again
+    /// once its file has changed.
+    drawings: RefCell<HashMap<PathBuf, (Stamp, Option<Drawing>)>>,
+}
+
+/// When a file was last written, and how long it is: another of either and
+/// it is another picture.
+type Stamp = (Option<SystemTime>, u64);
+
+/// A picture in the project, as its file is now.
+#[derive(Debug, Clone)]
+pub enum Drawing {
+    Svg(svg::Handle),
+    Raster {
+        handle: image::Handle,
+        /// What it is played from, where it is a GIF.
+        film: Option<Film>,
+        /// Its size in pixels, from its file's head.
+        width: f32,
+        height: f32,
+    },
+}
+
+impl Drawing {
+    /// The picture in the file at `path`: `None` where there is none read
+    /// here.
+    fn read(path: &Path, stamp: Stamp) -> Option<Drawing> {
+        let svg = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+        if svg {
+            return Some(Drawing::Svg(svg::Handle::from_memory(
+                std::fs::read(path).ok()?,
+            )));
+        }
+        let size = imagesize::size(path).ok()?;
+        if size.width == 0 || size.height == 0 {
+            return None;
+        }
+        // The renderer reads it in the background, and keeps it by its id:
+        // that of a path is the path's, and a file drawn over was shown as
+        // it had been. This one's is the file's as it is now, the same
+        // however often the document is read again.
+        let handle = image::Handle::Path(
+            image::Handle::from_path(format!("{}\0{stamp:?}", path.display())).id(),
+            path.to_path_buf(),
+        );
+        Some(Drawing::Raster {
+            film: Film::of(&handle),
+            handle,
+            width: size.width as f32,
+            height: size.height as f32,
+        })
+    }
+}
+
+/// The addresses a `<picture>`'s `<source>`s give for a light page and for a
+/// dark one.
+#[derive(Debug, Clone, Default)]
+struct Schemes {
+    light: Option<String>,
+    dark: Option<String>,
 }
 
 impl Doc {
-    /// The size of the picture at `path` in pixels, from its file's head:
-    /// `None` for a file that is no picture read here.
-    pub fn picture_size(&self, path: &Path) -> Option<(f32, f32)> {
-        *self
-            .sizes
-            .borrow_mut()
-            .entry(path.to_path_buf())
-            .or_insert_with(|| {
-                let size = imagesize::size(path).ok()?;
-                (size.width > 0 && size.height > 0)
-                    .then_some((size.width as f32, size.height as f32))
-            })
+    /// The picture in the file at `path`, as the file is now: `None` for one
+    /// that is not there, or is no picture read here.
+    pub fn drawing(&self, path: &Path) -> Option<Drawing> {
+        let file = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+        let stamp = (file.modified().ok(), file.len());
+        let mut drawings = self.drawings.borrow_mut();
+        match drawings.get(path) {
+            Some((read, drawing)) if *read == stamp => drawing.clone(),
+            _ => {
+                let drawing = Drawing::read(path, stamp);
+                drawings.insert(path.to_path_buf(), (stamp, drawing.clone()));
+                drawing
+            }
+        }
     }
+
+    /// The address of the picture to show for the `<img>` at `url`, on a
+    /// light page or a dark one.
+    pub fn shown<'a>(&'a self, url: &'a str, light: bool) -> &'a str {
+        shown(&self.schemes, url, light)
+    }
+}
+
+fn shown<'a>(schemes: &'a HashMap<String, Schemes>, url: &'a str, light: bool) -> &'a str {
+    schemes
+        .get(url)
+        .and_then(|of| if light { &of.light } else { &of.dark }.as_deref())
+        .unwrap_or(url)
 }
 
 /// A run of a document's items, centred or not.
@@ -126,37 +207,41 @@ pub fn parse(source: &str, rel: &str) -> Doc {
     let mut web = Vec::new();
     for block in &blocks {
         highlight_code(&block.items, &mut code);
-        web_pictures(&block.items, &mut web);
+        web_pictures(&block.items, &runs.schemes, &mut web);
     }
     Doc {
         blocks,
         code,
         widths: runs.widths,
+        schemes: runs.schemes,
         dir,
         web,
-        sizes: RefCell::default(),
+        drawings: RefCell::default(),
     }
 }
 
-/// The pictures on the web among `items`, nested ones too, each once.
-fn web_pictures(items: &[Item], web: &mut Vec<String>) {
+/// The pictures on the web among `items`, nested ones too, each once: what a
+/// light page shows, and a dark one.
+fn web_pictures(items: &[Item], schemes: &HashMap<String, Schemes>, web: &mut Vec<String>) {
     for item in items {
         match item {
             Item::Image { url, .. } => {
-                let lower = url.to_ascii_lowercase();
-                if (lower.starts_with("https://") || lower.starts_with("http://"))
-                    && !web.contains(url)
-                {
-                    web.push(url.clone());
+                for url in [true, false].map(|light| shown(schemes, url, light)) {
+                    let lower = url.to_ascii_lowercase();
+                    if (lower.starts_with("https://") || lower.starts_with("http://"))
+                        && !web.iter().any(|u| u == url)
+                    {
+                        web.push(url.to_string());
+                    }
                 }
             }
             Item::List { bullets, .. } => {
                 for bullet in bullets {
                     let (Bullet::Point { items } | Bullet::Task { items, .. }) = bullet;
-                    web_pictures(items, web);
+                    web_pictures(items, schemes, web);
                 }
             }
-            Item::Quote(items) => web_pictures(items, web),
+            Item::Quote(items) => web_pictures(items, schemes, web),
             _ => {}
         }
     }
@@ -207,6 +292,10 @@ struct Runs {
     /// What an HTML block has been read into, not yet added to a run.
     pending: String,
     widths: HashMap<String, f32>,
+    schemes: HashMap<String, Schemes>,
+    /// What the `<source>`s of the `<picture>` being read give: `None`
+    /// outside one.
+    picture: Option<Schemes>,
 }
 
 /// How a piece of HTML stands in the file.
@@ -377,8 +466,44 @@ impl Runs {
                 Some(href) => format!("](<{href}>)"),
                 None => String::new(),
             },
+            ("picture", closing) => {
+                self.picture = (!closing).then(Schemes::default);
+                String::new()
+            }
+            // Those that go by the page's light or dark; one by its width or
+            // by a kind of file is the `<img>`'s, which every reader draws.
+            ("source", false) => {
+                let media: String = tag
+                    .attr("media")
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .split_whitespace()
+                    .collect();
+                // The first of the addresses, each for a denser screen.
+                let first = tag
+                    .attr("srcset")
+                    .and_then(|s| s.split_whitespace().next())
+                    .map(|s| s.trim_end_matches(','))
+                    .filter(|s| !s.is_empty() && !s.contains(['<', '>']));
+                if let (Some(of), Some(url)) = (self.picture.as_mut(), first) {
+                    let place = match media.as_str() {
+                        "(prefers-color-scheme:dark)" => Some(&mut of.dark),
+                        "(prefers-color-scheme:light)" => Some(&mut of.light),
+                        _ => None,
+                    };
+                    if let Some(place) = place {
+                        place.get_or_insert_with(|| url.to_string());
+                    }
+                }
+                String::new()
+            }
             ("img", _) => match tag.attr("src").filter(|s| !s.contains(['<', '>', '\n'])) {
                 Some(src) if !src.is_empty() => {
+                    if let Some(of) = self.picture.take()
+                        && (of.light.is_some() || of.dark.is_some())
+                    {
+                        self.schemes.insert(src.to_string(), of);
+                    }
                     if let Some(width) = tag.attr("width").and_then(pixels) {
                         self.widths.insert(src.to_string(), width);
                     }
@@ -615,6 +740,38 @@ mod tests {
         ));
     }
 
+    /// Words before a picture are shown, as the heading or the paragraph
+    /// they are: `# Tea ![build](…)` had no title. Pictures begin a line
+    /// where their paragraph does or a line break is, and nowhere else.
+    #[test]
+    fn words_before_a_picture_are_kept_and_each_paragraph_is_a_line() {
+        let doc = parse(
+            "# Tea ![build](b.svg)\n\nSee ![a](a.svg) here\n\n\
+             [![c](c.svg)](https://c.dev)\n![d](d.svg)\n\n\
+             <a href=\"https://e.dev\"><img src=\"e.svg\"></a>\n\n\
+             <img src=\"f.svg\"><br><img src=\"g.svg\">\n\n# ![logo](h.svg) Set\n",
+            "README.md",
+        );
+        let said: Vec<String> = doc
+            .blocks
+            .iter()
+            .flat_map(|b| &b.items)
+            .map(|item| match item {
+                Item::Heading(_, text) => format!("# {}", words(text).trim()),
+                Item::Paragraph(text) => words(text).trim().to_string(),
+                Item::Image {
+                    url, begins_line, ..
+                } => format!("{}{url}", if *begins_line { "/" } else { "+" }),
+                other => panic!("{other:#?}"),
+            })
+            .collect();
+        let expected = [
+            "# Tea", "/b.svg", "See", "/a.svg", "here", "/c.svg", "+d.svg", "/e.svg", "/f.svg",
+            "/g.svg", "/h.svg", "# Set",
+        ];
+        assert_eq!(said, expected, "{doc:#?}");
+    }
+
     /// A centred block opened in one HTML block and closed in another
     /// centres the markdown between them; a logo's width is kept.
     #[test]
@@ -828,5 +985,117 @@ mod tests {
         assert_eq!(picture_in_project("", "../outside.png"), None);
         assert_eq!(picture_in_project("", "https://x.dev/a.png"), None);
         assert_eq!(picture_in_project("", "data:image/png;base64,AAAA"), None);
+    }
+
+    /// A PNG's head, all that is read of one here.
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut file = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        file.extend(width.to_be_bytes());
+        file.extend(height.to_be_bytes());
+        file.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        file
+    }
+
+    /// A picture drawn over is another picture: the renderer keeps what it
+    /// drew by the picture's id, and a README went on showing its old button
+    /// after the file was drawn anew under the same name. One left as it was
+    /// is the same picture however often the document is read again, so it
+    /// does not blink at every edit of the text.
+    #[test]
+    fn a_picture_is_read_again_once_its_file_has_changed() {
+        let dir = crate::app::tests::test_dir("mddoc-pictures");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (button, shot) = (dir.join("button.svg"), dir.join("shot.png"));
+        std::fs::write(&button, "<svg fill='red'/>").unwrap();
+        std::fs::write(&shot, png(40, 20)).unwrap();
+        let svg = |doc: &Doc| match doc.drawing(&button) {
+            Some(Drawing::Svg(handle)) => handle.id(),
+            other => panic!("{other:?}"),
+        };
+        let raster = |doc: &Doc| match doc.drawing(&shot) {
+            Some(Drawing::Raster {
+                handle,
+                width,
+                height,
+                ..
+            }) => (handle.id(), width, height),
+            other => panic!("{other:?}"),
+        };
+        let doc = parse("![](button.svg) ![](shot.png)", "README.md");
+        let (was_svg, was_raster) = (svg(&doc), raster(&doc));
+        assert_eq!((was_raster.1, was_raster.2), (40.0, 20.0));
+        // As they were: the same, in the document read again too.
+        let again = parse("# New words\n\n![](button.svg) ![](shot.png)", "README.md");
+        for doc in [&doc, &again] {
+            assert_eq!(svg(doc), was_svg);
+            assert_eq!(raster(doc), was_raster);
+        }
+        // Drawn over, the SVG as long as it was.
+        let later = SystemTime::now() + std::time::Duration::from_secs(5);
+        for (path, bytes) in [
+            (&button, b"<svg fill='tan'/>".to_vec()),
+            (&shot, png(80, 20)),
+        ] {
+            std::fs::write(path, bytes).unwrap();
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(later).unwrap();
+        }
+        assert_ne!(svg(&doc), was_svg);
+        let now = raster(&doc);
+        assert_ne!(now.0, was_raster.0);
+        assert_eq!((now.1, now.2), (80.0, 20.0));
+        // Half written, it is no picture; whole again, it is one. Gone, it
+        // is none.
+        std::fs::write(&shot, b"\x89PNG").unwrap();
+        assert!(doc.drawing(&shot).is_none());
+        std::fs::write(&shot, png(10, 10)).unwrap();
+        assert_eq!(raster(&doc).1, 10.0);
+        std::fs::remove_file(&shot).unwrap();
+        assert!(doc.drawing(&shot).is_none());
+    }
+
+    /// A `<picture>` shows its `<source>` for the page's light or dark, as
+    /// GitHub does, and its `<img>` where it has none: for one the dark page
+    /// drew the light page's, black on black. Its picture's link, words and
+    /// width are the `<img>`'s.
+    #[test]
+    fn a_picture_for_a_dark_page_is_shown_on_one() {
+        let line = "<a href=\"https://x.dev/get\"><picture><source \
+                    media=\"(prefers-color-scheme: dark)\" srcset=\"get.dark.svg\">\
+                    <img alt=\"Get\" src=\"get.svg\" width=\"90\"></picture></a>\n";
+        let block = "<p align=\"center\">\n  <picture>\n    \
+                     <source media=\"(min-width: 600px)\" srcset=\"wide.png\">\n    \
+                     <source media=\"(Prefers-Color-Scheme:Dark)\" \
+                     srcset=\"https://x.dev/d.png 1x, https://x.dev/d2.png 2x\">\n    \
+                     <source media=\"(prefers-color-scheme: light)\" srcset=\"l.png\">\n    \
+                     <img src=\"https://x.dev/any.png\">\n  </picture>\n</p>\n";
+        let doc = parse(&format!("{line}\n{block}\n![](after.png)\n"), "README.md");
+        let mut urls = Vec::new();
+        for item in doc.blocks.iter().flat_map(|b| &b.items) {
+            if let Item::Image { url, .. } = item {
+                urls.push(url.as_str());
+            }
+        }
+        assert_eq!(urls, ["get.svg", "https://x.dev/any.png", "after.png"]);
+        assert_eq!(doc.widths.get("get.svg"), Some(&90.0));
+        let shown = |light| {
+            urls.iter()
+                .map(|url| doc.shown(url, light))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(true), ["get.svg", "l.png", "after.png"]);
+        assert_eq!(
+            shown(false),
+            ["get.dark.svg", "https://x.dev/d.png", "after.png"]
+        );
+        // What either page shows is downloaded, and not what neither does.
+        assert_eq!(doc.web, ["https://x.dev/d.png"]);
+        // A `<source>` in no `<picture>` — a video's — is none of it.
+        let doc = parse(
+            "<source media=\"(prefers-color-scheme: dark)\" srcset=\"v.png\">\n\n\
+             <img src=\"a.png\">\n",
+            "README.md",
+        );
+        assert_eq!(doc.shown("a.png", false), "a.png");
     }
 }

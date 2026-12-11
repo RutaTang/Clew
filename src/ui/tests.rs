@@ -29652,6 +29652,221 @@ fn a_downloaded_badge_takes_its_chips_place() {
     );
 }
 
+/// A README's pictures on screen are the ones on disk now, drawn through one
+/// renderer as a window is: a button drawn anew under its old name stayed
+/// the old one, the renderer keeping what it had drawn at that path. And the
+/// page's own light or dark shows, where the README has one for each.
+#[test]
+fn a_readmes_pictures_follow_their_files_and_the_theme() {
+    use iced::advanced::renderer::{Headless, Style};
+    let root = crate::app::tests::test_dir("readme-pictures");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut app = reader_app();
+    app.proj.project.as_mut().unwrap().root = root.clone();
+    let svg = |name: &str, fill: &str| {
+        let drawn = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='100'>\
+             <rect width='200' height='100' fill='{fill}'/></svg>"
+        );
+        std::fs::write(root.join(name), drawn).unwrap();
+    };
+    let png = |name: &str, pixel: [u8; 4]| {
+        image::RgbaImage::from_pixel(200, 100, image::Rgba(pixel))
+            .save(root.join(name))
+            .unwrap();
+    };
+    let source = "<picture>\n<source media=\"(prefers-color-scheme: dark)\" \
+                  srcset=\"dark.svg\">\n<img src=\"light.svg\">\n</picture>\n\n\
+                  # Between\n\n![](shot.png)\n";
+    let doc = crate::editor::mddoc::parse(source, "README.md");
+    let mut renderer = renderer();
+    // How many pixels of each colour the page has, drawn until it has both
+    // of `wanted`: a PNG is read in the background.
+    let mut drawn = |wanted: [[u8; 3]; 2]| -> [usize; 2] {
+        let (size, mut found) = (Size::new(960.0, 500.0), [0; 2]);
+        for _ in 0..100 {
+            let view = Element::<'_, Message>::from(
+                container(super::document::document(&app, &doc)).style(crate::theme::editor),
+            );
+            let mut ui = UserInterface::build(view, size, Cache::default(), &mut renderer);
+            let cursor = mouse::Cursor::Unavailable;
+            let _ = ui.update(
+                &redraw(),
+                cursor,
+                &mut renderer,
+                &mut clipboard::Null,
+                &mut Vec::new(),
+            );
+            let style = Style {
+                text_color: iced::Color::BLACK,
+            };
+            ui.draw(&mut renderer, &app.theme(), &style, cursor);
+            let pixels = renderer.screenshot(Size::new(960, 500), 1.0, iced::Color::WHITE);
+            found = wanted.map(|want| pixels.chunks_exact(4).filter(|p| p[..3] == want).count());
+            if found.iter().all(|n| *n > 0) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        found
+    };
+    let (red, lime, blue) = ([255, 0, 0], [0, 255, 0], [0, 0, 255]);
+    let (cyan, pink) = ([0, 255, 255], [255, 0, 255]);
+    let was = crate::theme::is_light();
+    crate::theme::set_light(true);
+    svg("light.svg", "#f00");
+    svg("dark.svg", "#00f");
+    png("shot.png", [0, 255, 255, 255]);
+    let first = drawn([red, cyan]);
+    // Both drawn over, in place, as long as they were.
+    svg("light.svg", "#0f0");
+    png("shot.png", [255, 0, 255, 255]);
+    for name in ["light.svg", "shot.png"] {
+        std::fs::File::options()
+            .write(true)
+            .open(root.join(name))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+            .unwrap();
+    }
+    let over = drawn([lime, pink]);
+    crate::theme::set_light(false);
+    let dark = drawn([blue, pink]);
+    crate::theme::set_light(was);
+    for (what, found) in [("first", first), ("drawn over", over), ("dark", dark)] {
+        assert!(found.iter().all(|n| *n > 15_000), "{what}: {found:?}");
+    }
+}
+
+/// What is half clear in an SVG lets half the page through, its own colour
+/// kept, and so do its soft edges: each was drawn twice as dark, and a
+/// picture's round edges had a hard dark rim.
+#[test]
+fn an_svgs_soft_colours_are_its_own() {
+    use iced::advanced::renderer::{Headless, Style};
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'>\
+               <rect width='40' height='40' fill='#f00' fill-opacity='.5'/></svg>";
+    let picture = iced::widget::svg(iced::widget::svg::Handle::from_memory(svg.as_bytes()));
+    let page: Element<'_, Message> = container(picture.width(40).height(40)).into();
+    let mut renderer = renderer();
+    let size = Size::new(40.0, 40.0);
+    let mut ui = UserInterface::build(page, size, Cache::default(), &mut renderer);
+    let style = Style {
+        text_color: iced::Color::BLACK,
+    };
+    let theme = crate::theme::app_theme();
+    ui.draw(&mut renderer, &theme, &style, mouse::Cursor::Unavailable);
+    let pixels = renderer.screenshot(Size::new(40, 40), 1.0, iced::Color::WHITE);
+    let middle = &pixels[4 * (20 * 40 + 20)..][..3];
+    assert!(
+        middle[0] >= 254 && middle[1..].iter().all(|c| c.abs_diff(127) <= 2),
+        "half red over white: {middle:?}"
+    );
+}
+
+/// A GIF in a document plays, as it does on GitHub: it was shown still. Each
+/// frame is drawn in the place of the last, with none blank between them
+/// however large it is, and the window is asked to draw again when the next
+/// is due. Out of sight it plays no more, and begins again once it is back.
+#[test]
+fn a_gif_in_a_document_plays_while_it_is_in_sight() {
+    use iced::advanced::renderer::{Headless, Style};
+    use iced::window::{Event as Window, RedrawRequest};
+    use std::time::{Duration, Instant};
+    let root = crate::app::tests::test_dir("readme-gif");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut app = reader_app();
+    app.proj.project.as_mut().unwrap().root = root.clone();
+    // Frames past the 2 MB iced draws at once, red and then blue.
+    let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    {
+        let file = std::fs::File::create(root.join("film.gif")).unwrap();
+        let mut encoder = image::codecs::gif::GifEncoder::new_with_speed(file, 30);
+        for pixel in [red, blue] {
+            let frame = image::RgbaImage::from_pixel(1280, 800, image::Rgba(pixel));
+            let lasts = image::Delay::from_numer_denom_ms(500, 1);
+            let frame = image::Frame::from_parts(frame, 0, 0, lasts);
+            encoder.encode_frame(frame).unwrap();
+        }
+    }
+    let source = "<img src=\"film.gif\" width=\"320\" />\n";
+    let doc = crate::editor::mddoc::parse(source, "README.md");
+    let mut renderer = renderer();
+    let mut cache = Cache::default();
+    let size = Size::new(960.0, 500.0);
+    // One window, drawn at `now` with the document `down` the page: how many
+    // pixels are red, how many blue, and when it asks to be drawn again.
+    let mut drawn = |now: Instant, down: f32| {
+        let page = super::document::document(&app, &doc);
+        let view = Element::<'_, Message>::from(iced::widget::column![space().height(down), page]);
+        let was = std::mem::take(&mut cache);
+        let mut ui = UserInterface::build(view, size, was, &mut renderer);
+        let (state, _) = ui.update(
+            &[Event::Window(Window::RedrawRequested(now))],
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut Vec::new(),
+        );
+        let next = match state {
+            iced_test::runtime::user_interface::State::Updated {
+                redraw_request: RedrawRequest::At(at),
+                ..
+            } => Some(at),
+            _ => None,
+        };
+        let style = Style {
+            text_color: iced::Color::BLACK,
+        };
+        let cursor = mouse::Cursor::Unavailable;
+        ui.draw(&mut renderer, &app.theme(), &style, cursor);
+        let pixels = renderer.screenshot(Size::new(960, 500), 1.0, iced::Color::WHITE);
+        cache = ui.into_cache();
+        let near = |p: &[u8], want: [u8; 4]| (0..3).all(|i| p[i].abs_diff(want[i]) < 12);
+        let count = |want| pixels.chunks_exact(4).filter(|p| near(p, want)).count();
+        (count(red), count(blue), next)
+    };
+    let whole = 320 * 200 - 2_000;
+
+    // Draws from `from` on until the first frame is decoded, which begins
+    // the film's time, and the next is too: when it began.
+    let begins = |drawn: &mut dyn FnMut(Instant, f32) -> (usize, usize, Option<Instant>),
+                  from: Instant| {
+        for tick in 0..500 {
+            let now = from + Duration::from_millis(8 * tick);
+            let (reds, _, next) = drawn(now, 0.0);
+            if next == Some(now + Duration::from_millis(500)) {
+                assert!(reds > whole, "its first frame: {reds}");
+                std::thread::sleep(Duration::from_millis(400));
+                return now;
+            }
+            assert!(next.is_some(), "looked for again");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("it never began");
+    };
+    let began = begins(&mut drawn, Instant::now());
+    let at = |ms: u64| began + Duration::from_millis(ms);
+    let (reds, _, next) = drawn(at(499), 0.0);
+    assert!(reds > whole && next == Some(at(500)), "{reds} {next:?}");
+    // The second, whole the first time it is drawn, and for its time.
+    let (reds, blues, next) = drawn(at(503), 0.0);
+    assert!(reds == 0 && blues > whole, "{reds} red, {blues} blue");
+    assert_eq!(next, Some(at(1000)), "counted from when it was due");
+    std::thread::sleep(Duration::from_millis(400));
+    let (reds, blues, _) = drawn(at(1000), 0.0);
+    assert!(reds > whole && blues == 0, "over, it begins again");
+
+    // Out of sight, nothing is drawn of it, nor asked for.
+    let (reds, blues, next) = drawn(at(1100), 600.0);
+    assert_eq!((reds, blues), (0, 0));
+    assert_eq!(next, None);
+    // In sight again in what was its second frame: from its first.
+    let again = begins(&mut drawn, at(1600));
+    let (_, blues, _) = drawn(again + Duration::from_millis(500), 0.0);
+    assert!(blues > whole, "{blues}");
+}
+
 /// The Code Statistics page of a small project — three languages, a
 /// dozen files — drawn to a PNG in `STATS_SHOT`. Not a test of anything:
 /// a way to look at the page. Without it, it passes.
@@ -29734,8 +29949,8 @@ fn probe_the_statistics_page() {
 }
 
 /// The markdown file `README_PROBE` names, drawn as the reader draws it,
-/// to a PNG in `README_SHOT`. Not a test of anything: a way to look at
-/// the page. Without them, it passes.
+/// to a PNG in `README_SHOT`, light with `PROBE_LIGHT`. Not a test of
+/// anything: a way to look at the page. Without them, it passes.
 #[test]
 #[ignore = "needs README_PROBE and README_SHOT"]
 fn probe_a_readme() {
@@ -29754,6 +29969,7 @@ fn probe_a_readme() {
     }
     let doc = crate::editor::mddoc::parse(&source, "README.md");
     crate::fonts::load();
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
     let theme = app.theme();
     let mut sim = iced_test::Simulator::with_size(
         iced::Settings {
@@ -29765,6 +29981,9 @@ fn probe_a_readme() {
             container(super::document::document(&app, &doc)).style(crate::theme::editor),
         ),
     );
+    // Once to have its pictures asked for: each is read in the background.
+    let _ = sim.snapshot(&theme).expect("a snapshot");
+    std::thread::sleep(std::time::Duration::from_secs(2));
     let shot = sim.snapshot(&theme).expect("a snapshot");
     std::fs::create_dir_all(&shots).unwrap();
     for old in std::fs::read_dir(&shots).unwrap().flatten() {
@@ -31185,6 +31404,59 @@ fn a_paths_stops_are_a_rail_of_dots() {
             .any(|m| matches!(m, Message::Walk(WalkMsg::Goto { step: 0, .. }))),
         "{heard:?}"
     );
+}
+
+/// An action beside a row's × is drawn as large as the ×: Regenerate stood
+/// half as large again beside Delete on a walkthrough's row, the pencil a
+/// third beside Remove on a note's. Turning, while a walkthrough is made,
+/// it keeps that size.
+#[test]
+fn what_stands_beside_a_rows_remove_is_drawn_its_size() {
+    use crate::glyph::Glyph;
+    use iced::advanced::renderer::{Headless, Style};
+    let theme = crate::theme::app_theme();
+    let mut renderer = renderer();
+    // How far what is drawn of `icon` goes, across and down, at 2x.
+    let mut ink = |icon: Element<'_, Message>| {
+        let side = 40;
+        let size = Size::new(side as f32, side as f32);
+        let page: Element<'_, Message> = container(icon).center(iced::Fill).into();
+        let mut ui = UserInterface::build(page, size, Cache::default(), &mut renderer);
+        let style = Style {
+            text_color: iced::Color::BLACK,
+        };
+        ui.draw(&mut renderer, &theme, &style, mouse::Cursor::Unavailable);
+        let pixels = renderer.screenshot(Size::new(2 * side, 2 * side), 2.0, iced::Color::WHITE);
+        let inked: Vec<(usize, usize)> = pixels
+            .chunks_exact(4)
+            .enumerate()
+            .filter(|(_, p)| p[..3].iter().any(|&c| c < 200))
+            .map(|(i, _)| (i % (2 * side as usize), i / (2 * side as usize)))
+            .collect();
+        let span = |of: fn(&(usize, usize)) -> usize| {
+            let (least, most) = (inked.iter().map(of).min(), inked.iter().map(of).max());
+            most.expect("something is drawn") - least.unwrap() + 1
+        };
+        (span(|p| p.0), span(|p| p.1))
+    };
+    let act = || Message::Walk(WalkMsg::Back);
+    let (across, down) = ink(super::chrome::remove_button("Delete", act()));
+    for glyph in [Glyph::Refresh, Glyph::Edit, Glyph::Expand] {
+        let (w, h) = ink(super::chrome::beside_remove(glyph, "Act", Some(act())));
+        // Within a pixel of the window's, two of these.
+        let near = |a: usize, b: usize| a.abs_diff(b) <= 2;
+        assert!(
+            near(w, across) && near(h, down),
+            "{glyph:?} is {w} by {h} beside an × of {across} by {down}"
+        );
+    }
+    let still = ink(super::chrome::beside_remove(
+        Glyph::Refresh,
+        "Act",
+        Some(act()),
+    ));
+    let turning = ink(super::chrome::beside_remove_at_work(Glyph::Refresh));
+    assert_eq!(turning, still, "as large while it is at work");
 }
 
 /// The Notes and Progress views in each state — empty, listed, a symbol
@@ -34858,16 +35130,44 @@ fn readme_frame(app: &App, dir: &std::path::Path, name: &str, size: Size) {
 /// [`readme_frame`]'s picture, in the theme set: for a probe that looks at
 /// the light one too.
 fn frame_at_2x(app: &App, dir: &std::path::Path, name: &str, size: Size) {
+    frame_pointed(app, dir, name, size, mouse::Cursor::Unavailable);
+}
+
+/// [`frame_at_2x`]'s picture, with the pointer at `cursor`: what is under it
+/// drawn lit.
+fn frame_pointed(app: &App, dir: &std::path::Path, name: &str, size: Size, cursor: mouse::Cursor) {
+    let (mut renderer, cache) = (window_renderer(), Cache::default());
+    let _ = frame_of_window(app, &dir.join(name), size, cursor, &mut renderer, cache);
+}
+
+/// A renderer to draw whole windows with.
+fn window_renderer() -> iced::Renderer {
+    use iced::advanced::renderer::Headless;
+    crate::fonts::load();
+    iced_test::futures::futures::executor::block_on(<iced::Renderer as Headless>::new(
+        crate::fonts::UI,
+        Pixels(16.0),
+        None,
+    ))
+    .expect("a headless renderer")
+}
+
+/// [`frame_pointed`]'s picture at `to` (`.png` put after it), of the window
+/// whose widgets are as `cache` keeps them: one window's frames follow one
+/// another — a graph where the last left it. What the window keeps then.
+fn frame_of_window(
+    app: &App,
+    to: &std::path::Path,
+    size: Size,
+    cursor: mouse::Cursor,
+    renderer: &mut iced::Renderer,
+    cache: Cache,
+) -> Cache {
     use iced::advanced::renderer::Headless;
     use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, scroll_to};
     use iced_test::core::theme::Base;
-    crate::fonts::load();
     let theme = app.theme();
-    let mut renderer = iced_test::futures::futures::executor::block_on(
-        <iced::Renderer as Headless>::new(crate::fonts::UI, Pixels(16.0), None),
-    )
-    .expect("a headless renderer");
-    let mut ui = UserInterface::build(super::view(app), size, Cache::default(), &mut renderer);
+    let mut ui = UserInterface::build(super::view(app), size, cache, renderer);
     for (pane, viewer) in app.proj.panes.iter().enumerate() {
         let Some(v) = viewer else { continue };
         // Time Travel's view stands in the active pane, under its id.
@@ -34882,9 +35182,8 @@ fn frame_at_2x(app: &App, dir: &std::path::Path, name: &str, size: Size) {
                 y: Some(y),
             },
         );
-        ui.operate(&renderer, &mut scroll);
+        ui.operate(renderer, &mut scroll);
     }
-    let cursor = mouse::Cursor::Unavailable;
     let before = std::time::Instant::now() - 2 * super::late::UNSAID;
     for frame in [
         super::late::frame(before),
@@ -34893,14 +35192,14 @@ fn frame_at_2x(app: &App, dir: &std::path::Path, name: &str, size: Size) {
         let _ = ui.update(
             &[frame],
             cursor,
-            &mut renderer,
+            renderer,
             &mut clipboard::Null,
             &mut Vec::new(),
         );
     }
     let base = theme.base();
     ui.draw(
-        &mut renderer,
+        renderer,
         &theme,
         &iced::advanced::renderer::Style {
             text_color: base.text_color,
@@ -34919,7 +35218,7 @@ fn frame_at_2x(app: &App, dir: &std::path::Path, name: &str, size: Size) {
     if app.proj.panes.iter().flatten().any(|v| v.media.is_some()) {
         std::thread::sleep(std::time::Duration::from_millis(500));
         ui.draw(
-            &mut renderer,
+            renderer,
             &theme,
             &iced::advanced::renderer::Style {
                 text_color: base.text_color,
@@ -34934,9 +35233,10 @@ fn frame_at_2x(app: &App, dir: &std::path::Path, name: &str, size: Size) {
         iced_test::core::Bytes::from(rgba),
     )
     .expect("a picture the window's size")
-    .save(dir.join(format!("{name}.png")))
+    .save(to.with_extension("png"))
     .expect("saved");
-    eprintln!("frame {name}");
+    eprintln!("frame {}", to.file_name().unwrap().display());
+    ui.into_cache()
 }
 
 /// Tea Shop, the sample Clew ships, written with its history into the
@@ -34947,7 +35247,137 @@ fn readme_teashop() -> App {
     let tour = crate::app::tests::isolated_data_dir().join("readme-tour");
     let placed = crate::app::tour_sample::place(&tour).expect("Tea Shop written");
     assert!(placed.history, "git writes its history");
+    readme_opened(placed.root.canonicalize().unwrap())
+}
+
+/// Tea Shop grown careless, for the Weak Spots picture: the sample itself
+/// has none. A copy of its own, with the files of [`README_CARELESS`].
+fn readme_careless_teashop() -> App {
+    let tour = crate::app::tests::isolated_data_dir().join("readme-careless");
+    let placed = crate::app::tour_sample::place(&tour).expect("Tea Shop written");
     let root = placed.root.canonicalize().unwrap();
+    for (rel, text) in README_CARELESS {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    readme_opened(root)
+}
+
+/// What [`readme_careless_teashop`] has that Tea Shop does not.
+const README_CARELESS: [(&str, &str); 5] = [
+    (
+        "teashop/suppliers.py",
+        r#""""New prices, as the tea growers send them."""
+
+import os
+import pickle
+from decimal import Decimal
+
+from teashop.catalog import Catalog
+
+
+def import_prices(folder: str, catalog: Catalog) -> dict[str, Decimal]:
+    """The prices that changed, from every supplier's list in `folder`."""
+    prices = {}
+    for name in sorted(os.listdir(folder)):
+        if name.endswith(".prices"):
+            try:
+                with open(os.path.join(folder, name), "rb") as file:
+                    for sku, price in pickle.load(file).items():
+                        if price != catalog.find(sku).price:
+                            prices[sku] = Decimal(price)
+            except:
+                pass  # TODO: say whose list was bad
+    return prices
+"#,
+    ),
+    (
+        "teashop/reports.py",
+        r#""""The month's figures, worked out as the owner asks and printed."""
+
+import os
+from decimal import Decimal
+
+
+def figure(formula: str, figures: dict[str, Decimal]) -> Decimal:
+    """What `formula` comes to, written with the names of `figures`."""
+    return Decimal(eval(formula, {}, figures))
+
+
+def print_report(path: str, printer: str) -> None:
+    """Send the report at `path` to the printer in the back room."""
+    os.system(f"lpr -P {printer} {path}")
+"#,
+    ),
+    (
+        "teashop/shipping.py",
+        r#""""What sending an order costs, by its weight and where it goes."""
+
+from decimal import Decimal
+
+EUROPE = ("DE", "ES", "FR", "IT")
+
+
+def postage(grams: int, country: str, express: bool) -> Decimal:
+    """The carrier's rates, typed in from its leaflet."""
+    if country == "GB":
+        if grams <= 100:
+            return Decimal("1.55")
+        if grams <= 500:
+            return Decimal("2.70")
+        return Decimal("8.95") if express else Decimal("4.20")
+    if country in EUROPE:
+        if grams <= 100:
+            return Decimal("3.25")
+        if grams <= 500:
+            return Decimal("6.10")
+        return Decimal("18.50") if express else Decimal("9.80")
+    if country == "US" or country == "CA":
+        if grams <= 100:
+            return Decimal("4.10")
+        if grams <= 500:
+            return Decimal("9.35")
+        return Decimal("31.00") if express else Decimal("16.40")
+    if grams <= 500:
+        return Decimal("11.20")
+    return Decimal("38.00") if express else Decimal("21.75")
+"#,
+    ),
+    (
+        "teashop/newsletter.py",
+        r#""""The letter members are sent each month."""
+
+import smtplib
+
+from teashop.models import Customer
+
+
+def send_newsletter(customers: list[Customer], words: str) -> None:
+    """Send `words` to every member."""
+    with smtplib.SMTP("localhost") as post:
+        for customer in customers:
+            if customer.member:
+                try:
+                    post.sendmail("shop@teashop.example", customer.email, words)
+                except smtplib.SMTPException:
+                    pass
+"#,
+    ),
+    (
+        "migrations/002_reviews.sql",
+        "-- What customers say of a tea.\n\n\
+         CREATE TABLE reviews (\n    \
+             sku    TEXT NOT NULL REFERENCES teas (sku),\n    \
+             stars  INTEGER NOT NULL,\n    \
+             words  TEXT\n\
+         );\n",
+    ),
+];
+
+/// The folder `root` opened for the README's pictures, as
+/// [`readme_teashop`] says.
+fn readme_opened(root: PathBuf) -> App {
     let mut app = blank_app();
     let _ = app.on_window_resized(README_WINDOW);
     app.scanning = true;
@@ -35004,18 +35434,14 @@ fn readme_teashop() -> App {
 }
 
 /// Open `rel` of the open project at the function `name`, as a click on it
-/// in the outline does, and land its read and its highlighting as the
-/// runtime would (its blame, which git reads, left unread). The function's
-/// 0-based line.
+/// in the outline does, and land its read ([`readme_land`]). The function's
+/// line, from 1.
 fn readme_open_at(app: &mut App, rel: &str, name: &str) -> usize {
-    let root = app.proj.project.as_ref().unwrap().root.clone();
-    let abs = root.join(rel);
-    let source = Arc::new(std::fs::read_to_string(&abs).unwrap());
-    let lang = crate::highlight::detect(&abs);
-    let (symbols, docs) = lang
-        .map(|key| crate::docs::outline_and_peek(&source, key))
-        .unwrap_or_default();
-    let line = symbols
+    let abs = app.proj.project.as_ref().unwrap().root.join(rel);
+    let source = std::fs::read_to_string(&abs).unwrap();
+    let line = crate::highlight::detect(&abs)
+        .map(|key| crate::docs::outline_and_peek(&source, key).0)
+        .unwrap_or_default()
         .iter()
         .find(|s| s.name == name)
         .map(|s| s.line)
@@ -35024,6 +35450,21 @@ fn readme_open_at(app: &mut App, rel: &str, name: &str) -> usize {
         rel: rel.into(),
         line: Some(line),
     }));
+    readme_land(app, rel, line);
+    line
+}
+
+/// Land the read of `rel` the active pane waits for, opened at its `line`,
+/// from 1, and its highlighting, as the runtime would (its blame, which git
+/// reads, left unread).
+fn readme_land(app: &mut App, rel: &str, line: usize) {
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let abs = root.join(rel);
+    let source = Arc::new(std::fs::read_to_string(&abs).unwrap());
+    let lang = crate::highlight::detect(&abs);
+    let (symbols, docs) = lang
+        .map(|key| crate::docs::outline_and_peek(&source, key))
+        .unwrap_or_default();
     let pane = app.proj.active;
     let req = app.proj.link.pane_pending[pane].expect("the open asked for the file");
     let _ = app.update(Message::Editor(EditorMsg::FileLoaded {
@@ -35052,7 +35493,1183 @@ fn readme_open_at(app: &mut App, rel: &str, name: &str) -> usize {
         target: Arc::new(target),
         facts,
     }));
-    line
+    // Its blame left unread, no date is on its way to a function's card: the
+    // room the card keeps for one stood empty.
+    app.proj.git_latest.clear();
+}
+
+/// What a model would write of Tea Shop for its Overview, true of its code.
+fn readme_overview() -> crate::overview::Overview {
+    crate::overview::Overview {
+        what: "Tea Shop is a small online tea shop written in Python: a catalog of five teas, \
+               orders that earn discounts, stock set aside at checkout, a card payment and a \
+               receipt. `main.py` places two orders, one of them declined; `teashop/api.py` \
+               offers the same as a Flask web API, and `schema.sql` holds the tables behind it."
+            .into(),
+        why: "A shop small enough to read in one sitting that still has the parts a real one \
+              has: a price worked out from rules, stock that must not be sold twice, and a \
+              payment that can fail."
+            .into(),
+        why_from: vec!["README.md".into()],
+        how: "An order is a `Customer` and the lines they add, each an `OrderLine` \
+              (`models.py`). \
+              `checkout` sets the order's tins aside with `Inventory.reserve`, charges \
+              `pricing.total(order)` through `payments.charge`, and sends a receipt; a \
+              declined card puts the tins back with `Inventory.release`.\n\n\
+              `total` takes the discounts off first — `MemberDiscount` and `BulkDiscount` — \
+              then adds 8% tax on what is left, rounded to cents."
+            .into(),
+        flow: vec![
+            "main".into(),
+            "checkout".into(),
+            "reserve".into(),
+            "total".into(),
+            "charge".into(),
+            "send".into(),
+        ],
+        ..Default::default()
+    }
+}
+
+/// What a model would write of Tea Shop's `checkout`, true of its code.
+const README_CHECKOUT: &str = "Checks an order out: sets its tins aside with `inventory.reserve`, charges the \
+     customer `pricing.total(order)`, marks the order paid and sends the receipt. If \
+     the card is declined, the tins go back on the shelf and the error is raised \
+     again. It returns the payment's reference.";
+
+/// The frames of the README's Overview, in `dir`: the page with no file
+/// open, and the code a press on `checkout` in its main flow opens. The
+/// press is the view's own, where the word is drawn; where that is, in the
+/// window's points, is left in `overview-press.txt` for the script to draw
+/// the pointer at.
+fn readme_overview_pressed(dir: &std::path::Path) {
+    let mut app = readme_teashop();
+    assert!(app.llm_config().is_none(), "a model key is configured");
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Files;
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let checkout = crate::explain::Node::Function {
+        file: root.join("teashop/checkout.py"),
+        name: "checkout".into(),
+        ordinal: 0,
+    };
+    let said = crate::explain::Cached {
+        calls: Vec::new(),
+        summary: README_CHECKOUT.into(),
+        prompt_hash: 1,
+        detail: None,
+        basis: None,
+    };
+    app.explain_cache_mut().insert(checkout.clone(), said);
+    let _ = app.install_overview(readme_overview());
+    let _ = app.update(Message::Overview(crate::OverviewMsg::Show));
+    app.status.clear();
+    app.proj.link.lsp.clear();
+    readme_frame(&app, dir, "overview-1", README_WINDOW);
+
+    let word = text_at(&mut sim_sized(&app, README_WINDOW), |t| t == "checkout", 0)
+        .expect("the main flow names checkout");
+    let (x, y) = (word.center_x(), word.center_y());
+    std::fs::write(dir.join("overview-press.txt"), format!("{x} {y}\n")).unwrap();
+    let sent = click(sim_sized(&app, README_WINDOW), "checkout");
+    let opens = |m: &Message| {
+        matches!(m, Message::Editor(EditorMsg::OpenRel { rel, line: Some(_) })
+            if rel == "teashop/checkout.py")
+    };
+    assert!(sent.iter().any(opens), "the press opens its code: {sent:?}");
+
+    let at = readme_open_at(&mut app, "teashop/checkout.py", "checkout") - 1;
+    app.proj.panes[0].as_mut().unwrap().caret = Some((at, 4));
+    app.show_right_panel = true;
+    app.margin_tab = crate::MarginTab::Notes;
+    let _ = app.show_explanation(checkout);
+    app.status.clear();
+    app.proj.link.lsp.clear();
+    readme_frame(&app, dir, "overview-2", README_WINDOW);
+}
+
+/// What a model would write of how two levels of Tea Shop work, the whole
+/// of it and its `teashop` package, true of its code.
+fn readme_levels() -> std::collections::BTreeMap<String, crate::archhow::Written> {
+    use crate::archlevel::Step;
+    let written = |how: &str, path: &[(&str, &str)]| crate::archhow::Written {
+        how: vec![how.into()],
+        path: path
+            .iter()
+            .map(|(part, does)| (part.to_string(), does.to_string()))
+            .collect(),
+        abouts: Vec::new(),
+        hash: Default::default(),
+        language: None,
+    };
+    let package = Step::Part {
+        name: "teashop".into(),
+        rel: "teashop".into(),
+    };
+    [
+        (
+            crate::archhow::key(&[]),
+            written(
+                "main.py builds two orders and hands each to checkout in the teashop \
+                 package, which sets the tins aside, prices the order with pricing.total, \
+                 charges the card and sends a receipt. tests checks the pricing on its own.",
+                &[
+                    ("(root)", "builds the orders"),
+                    ("teashop", "checks them out"),
+                ],
+            ),
+        ),
+        (
+            crate::archhow::key(&[package]),
+            written(
+                "checkout.py takes an order through the shop: its tins set aside in the \
+                 inventory, its price worked out, the card charged, the receipt sent. \
+                 pricing.py takes the discounts off before it adds tax.",
+                &[
+                    ("checkout.py", "takes the order"),
+                    ("inventory.py", "sets its tins aside"),
+                    ("pricing.py", "works out its price"),
+                    ("payments.py", "charges the card"),
+                    ("receipts.py", "sends the receipt"),
+                ],
+            ),
+        ),
+    ]
+    .into()
+}
+
+/// The frames of the README's Architecture, in `dir`: the whole project,
+/// its `teashop` package pointed at, and the inside of it a press opens.
+/// Where the package's box is drawn, in the window's points, is left in
+/// `architecture-press.txt` (where it is pressed, then its corners).
+fn readme_architecture_entered(dir: &std::path::Path) {
+    let mut app = readme_teashop();
+    assert!(app.llm_config().is_none(), "a model key is configured");
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Files;
+    let _ = app.update(Message::Arch(crate::ArchMsg::Show));
+    app.proj.arch.written = Some(readme_levels());
+    let shoot = |app: &mut App, name: &str| {
+        app.status.clear();
+        app.proj.link.lsp.clear();
+        readme_frame(app, dir, name, README_WINDOW);
+    };
+    shoot(&mut app, "architecture-1");
+
+    let level = app.proj.arch.level.clone().expect("the project's level");
+    let package = level.nodes.iter().position(|n| n.name == "teashop");
+    let package = package.expect("the package is a box of it");
+    let spot = readme_arch_box(&app, package);
+    // Beside its last line, clear of its words.
+    let at = Point::new(spot.center_x() + 22.0, spot.y + 0.8 * spot.height);
+    std::fs::write(
+        dir.join("architecture-press.txt"),
+        format!(
+            "{} {} {} {} {} {}\n",
+            at.x,
+            at.y,
+            spot.x,
+            spot.y,
+            spot.x + spot.width,
+            spot.y + spot.height
+        ),
+    )
+    .unwrap();
+    let _ = app.update(Message::Arch(crate::ArchMsg::Point(Some(package))));
+    shoot(&mut app, "architecture-2");
+    let mut sim = sim_sized(&app, README_WINDOW);
+    sim.point_at(at);
+    let _ = sim.simulate(iced_test::simulator::click());
+    let sent = sent_by(sim);
+    let enters =
+        |m: &Message| matches!(m, Message::Arch(crate::ArchMsg::Enter(n)) if *n == package);
+    assert!(sent.iter().any(enters), "the press goes inside: {sent:?}");
+    for message in sent {
+        let _ = app.update(message);
+    }
+    assert_eq!(app.proj.arch.path.len(), 1, "inside the package");
+    // Zoomed out a little, every part in the picture: it opens as small as
+    // its words are read easily, the last row under the frame's foot.
+    let _ = app.update(Message::Arch(crate::ArchMsg::Zoom {
+        zoom: 0.55,
+        about: None,
+    }));
+    shoot(&mut app, "architecture-3");
+}
+
+/// Where box `n` of the architecture's level is drawn in the window: where
+/// the pointer, taken over it point by point, is told it is on that box.
+fn readme_arch_box(app: &App, n: usize) -> iced::Rectangle {
+    let mut renderer = renderer();
+    let mut ui = UserInterface::build(
+        super::view(app),
+        README_WINDOW,
+        Cache::default(),
+        &mut renderer,
+    );
+    let step = 4.0;
+    let (mut from, mut to) = (Point::new(f32::MAX, f32::MAX), Point::ORIGIN);
+    let _ = ui.update(
+        &redraw(),
+        mouse::Cursor::Unavailable,
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut Vec::new(),
+    );
+    for at in (0..(README_WINDOW.height / step) as usize)
+        .flat_map(|y| (0..(README_WINDOW.width / step) as usize).map(move |x| (x, y)))
+        .map(|(x, y)| Point::new(x as f32 * step, y as f32 * step))
+    {
+        let mut told = Vec::new();
+        let _ = ui.update(
+            &[Event::Mouse(mouse::Event::CursorMoved { position: at })],
+            mouse::Cursor::Available(at),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut told,
+        );
+        if told
+            .iter()
+            .any(|m| matches!(m, Message::Arch(crate::ArchMsg::Point(Some(on))) if *on == n))
+        {
+            from = Point::new(from.x.min(at.x), from.y.min(at.y));
+            to = Point::new(to.x.max(at.x), to.y.max(at.y));
+        }
+    }
+    assert!(to.x > from.x && to.y > from.y, "the box is on screen");
+    iced::Rectangle::new(from, Size::new(to.x - from.x, to.y - from.y))
+}
+
+/// The frames of the README's Weak Spots, in `dir`: what Clew's own pass
+/// finds in [`readme_careless_teashop`], its first pointed at, and the code
+/// a press on it opens. Where that row is, in the window's points, is left
+/// in `weak-spots-press.txt` (where it is pressed, then its corners).
+fn readme_weak_spot_pressed(dir: &std::path::Path) {
+    let mut app = readme_careless_teashop();
+    assert!(app.llm_config().is_none(), "a model key is configured");
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Files;
+    let task = app.update(Message::Weak(crate::WeakMsg::Show));
+    crate::app::tests::drive(&mut app, task, |m| {
+        matches!(m, Message::Weak(crate::WeakMsg::Built { .. }))
+    });
+    let spots = app.proj.weak.spots.clone().expect("measured");
+    for spot in spots.iter() {
+        eprintln!("weak spot {spot:?}");
+    }
+    assert_eq!(spots[0].name, "import_prices", "the worst comes first");
+    app.status.clear();
+    app.proj.link.lsp.clear();
+    readme_frame(&app, dir, "weak-spots-1", README_WINDOW);
+
+    let mut sim = sim_sized(&app, README_WINDOW);
+    let name = text_at(&mut sim, |t| t == "import_prices", 0).expect("its row");
+    let chip = text_at(&mut sim, |t| t == "1 TODO or FIXME", 0).expect("its last reason");
+    let ask = text_at(&mut sim, |t| t == "Ask Why", 0).expect("its question");
+    drop(sim);
+    // Past its words, where the row is bare.
+    let at = Point::new(chip.x + chip.width + 60.0, chip.y - 4.0);
+    std::fs::write(
+        dir.join("weak-spots-press.txt"),
+        format!(
+            "{} {} {} {} {} {}\n",
+            at.x,
+            at.y,
+            name.x - 8.0,
+            name.y - 6.0,
+            ask.x - 18.0,
+            chip.y + chip.height + 9.0
+        ),
+    )
+    .unwrap();
+    let on = mouse::Cursor::Available(at);
+    frame_pointed(&app, dir, "weak-spots-2", README_WINDOW, on);
+    let mut sim = sim_sized(&app, README_WINDOW);
+    sim.point_at(at);
+    let _ = sim.simulate(iced_test::simulator::click());
+    let sent = sent_by(sim);
+    let opens = |m: &Message| matches!(m, Message::Weak(crate::WeakMsg::Open(0)));
+    assert!(sent.iter().any(opens), "the press opens its code: {sent:?}");
+
+    let line = readme_open_at(&mut app, "teashop/suppliers.py", "import_prices") - 1;
+    assert_eq!(line + 1, spots[0].line, "the spot's own line");
+    app.proj.panes[0].as_mut().unwrap().caret = Some((line, 4));
+    app.show_right_panel = true;
+    app.margin_tab = crate::MarginTab::Notes;
+    let node = crate::explain::Node::Function {
+        file: app
+            .proj
+            .project
+            .as_ref()
+            .unwrap()
+            .root
+            .join("teashop/suppliers.py"),
+        name: "import_prices".into(),
+        ordinal: 0,
+    };
+    let said = crate::explain::Cached {
+        calls: Vec::new(),
+        summary: "Reads every supplier's price list in `folder` and returns the prices that \
+                  differ from the catalog's. The lists are unpickled, so a file from outside \
+                  the shop can run code here. Any error is caught and dropped: a bad list is \
+                  skipped without a word."
+            .into(),
+        prompt_hash: 1,
+        detail: None,
+        basis: None,
+    };
+    app.explain_cache_mut().insert(node.clone(), said);
+    let _ = app.show_explanation(node);
+    app.status.clear();
+    app.proj.link.lsp.clear();
+    readme_frame(&app, dir, "weak-spots-3", README_WINDOW);
+}
+
+/// Tea Shop with `overlay`'s map open over it, flat.
+fn readme_map(overlay: crate::Overlay) -> App {
+    let mut app = readme_teashop();
+    assert!(app.llm_config().is_none(), "a model key is configured");
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Files;
+    let task = app.update(Message::Graph(GraphMsg::OpenOverlay(overlay)));
+    crate::app::tests::drive(&mut app, task, |m| {
+        matches!(
+            m,
+            Message::Graph(GraphMsg::ProjectCallsBuilt { .. } | GraphMsg::GraphLaidOut { .. })
+        )
+    });
+    if app.graph_3d {
+        let _ = app.update(Message::Graph(GraphMsg::Toggle3D));
+    }
+    app
+}
+
+/// What Explain All would have written of what `label` names on `overlay`'s
+/// map and of what leads to it, true of the code: `about`, and why each
+/// link is there (`why`, of the name at its other end), kept with the
+/// summary of the end it is from. Which node that is.
+fn readme_links_said(
+    app: &mut App,
+    overlay: crate::Overlay,
+    label: &str,
+    about: &str,
+    why: &[(&str, &str)],
+) -> usize {
+    use crate::explain::{Cached, CallWhy, Node, call_key, file_key};
+    let layout = app.proj.graph_layout.clone().expect("a map");
+    let node = layout.nodes.iter().position(|n| n.label == label);
+    let node = node.unwrap_or_else(|| {
+        let on: Vec<_> = layout.nodes.iter().map(|n| &n.label).collect();
+        panic!("no {label} on the map, which has {on:?}")
+    });
+    let links = super::node_links(app, overlay, &layout, node);
+    let of = links.explained.clone().expect("a function or a file");
+    let reason = |to: &Node, name: &str| {
+        let (file, called, ordinal) = match to {
+            Node::Function {
+                file,
+                name,
+                ordinal,
+            } => (file.clone(), name.clone(), *ordinal),
+            Node::File(file) => file_key(file),
+            other => panic!("no reason is kept of {other:?}"),
+        };
+        let why = why.iter().find(|(of, _)| *of == name);
+        CallWhy {
+            to: call_key(&file, &called, ordinal),
+            why: why
+                .unwrap_or_else(|| panic!("no reason is staged for {name}"))
+                .1
+                .into(),
+        }
+    };
+    let said = |summary: &str, calls: Vec<CallWhy>| Cached {
+        calls,
+        summary: summary.into(),
+        prompt_hash: 1,
+        detail: None,
+        basis: None,
+    };
+    let to = links.to.iter();
+    let to = to.map(|to| reason(to.explained.as_ref().expect("explained"), &to.name));
+    let mut written = vec![(of.clone(), said(about, to.collect()))];
+    for from in &links.from {
+        let end = from.explained.clone().expect("explained");
+        written.push((end, said("Uses it.", vec![reason(&of, &from.name)])));
+    }
+    for (node, said) in written {
+        app.explain_cache_mut().insert(node, said);
+    }
+    node
+}
+
+/// The frames of the README's Call Graph, in `dir`: Tea Shop's map, its
+/// `checkout` pointed at, and what a press on it opens beside the map.
+fn readme_call_graph_picked(dir: &std::path::Path) {
+    let overlay = crate::Overlay::ProjectCalls;
+    let mut app = readme_map(overlay);
+    let node = readme_links_said(
+        &mut app,
+        overlay,
+        "checkout",
+        "Checks an order out: sets its tins aside, charges the customer and \
+         sends the receipt. If the card is declined, the tins go back on the shelf.",
+        &[
+            ("main", "checks out each of its two orders"),
+            ("place_order", "checks out the order it was sent"),
+            ("Inventory.reserve", "sets the order's tins aside"),
+            ("total", "works out what to charge"),
+            ("charge", "takes the payment"),
+            ("send", "sends the receipt"),
+            (
+                "Inventory.release",
+                "puts the tins back when the card is declined",
+            ),
+        ],
+    );
+    readme_graph_pressed(dir, "call-graph", &mut app, node);
+}
+
+/// The frames of the README's Import Graph, in `dir`: as
+/// [`readme_call_graph_picked`]'s are, of Tea Shop's files and `pricing.py`.
+fn readme_import_graph_picked(dir: &std::path::Path) {
+    let overlay = crate::Overlay::ProjectImports;
+    let mut app = readme_map(overlay);
+    let node = readme_links_said(
+        &mut app,
+        overlay,
+        "pricing.py",
+        "Works out what an order costs: its subtotal, the discounts that apply \
+         to it, then tax on what is left.",
+        &[
+            ("checkout.py", "for the total it charges"),
+            ("receipts.py", "for the discounts and the total it lists"),
+            ("test_pricing.py", "to check the totals it works out"),
+            ("discounts.py", "for the rules it takes off an order"),
+            ("models.py", "for the order it prices"),
+        ],
+    );
+    readme_graph_pressed(dir, "import-graph", &mut app, node);
+}
+
+/// What the model would have answered of `discounts` of Ada's order: the
+/// trace of its run, every value what Python has there when it is run.
+const README_FAKE_RUN: &str = r#"{
+ "returns": "[('member 10%', Decimal('5.73')), ('fifth tin free', Decimal('9.90'))]",
+ "output": [],
+ "assumptions": ["rules keeps its default, ALL: the member's 10% and the fifth tin free"],
+ "steps": [
+  {"file": "teashop/pricing.py", "line": 15, "function": "discounts", "depth": 0,
+   "note": "discounts is called with Ada's order"},
+  {"file": "teashop/pricing.py", "line": 17, "function": "discounts", "depth": 0,
+   "note": "3 × 12.50 and 2 × 9.90", "vars": {"base": "Decimal('57.30')"}},
+  {"file": "teashop/pricing.py", "line": 20, "function": "discounts", "depth": 0,
+   "note": "Ada is a member: 10% off",
+   "vars": {"base": "Decimal('57.30')", "rule": "MemberDiscount()", "off": "Decimal('5.73')"}},
+  {"file": "teashop/pricing.py", "line": 20, "function": "discounts", "depth": 0,
+   "note": "five tins: the cheapest is free",
+   "vars": {"base": "Decimal('57.30')", "rule": "BulkDiscount()", "off": "Decimal('9.90')"}},
+  {"file": "teashop/pricing.py", "line": 23, "function": "discounts", "depth": 0,
+   "note": "both rules took something off",
+   "vars": {"base": "Decimal('57.30')", "rule": "BulkDiscount()", "off": "Decimal('9.90')"}}
+ ]}"#;
+
+/// The frames of the README's Fake Run, in `dir`: the sheet with an order
+/// for `discounts`, its Run pointed at, the run being worked out, and what
+/// it comes to. Where Run is, in the window's points, is left in
+/// `fake-run-press.txt` (where it is pressed, then its corners).
+fn readme_fake_run(dir: &std::path::Path) {
+    use crate::FakeMsg;
+    let mut app = readme_teashop();
+    assert!(app.llm_config().is_none(), "a model key is configured");
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Files;
+    let line = readme_open_at(&mut app, "teashop/pricing.py", "discounts");
+    {
+        let lh = app.line_height();
+        let v = app.proj.panes[0].as_mut().unwrap();
+        v.caret = Some((line - 1, 4));
+        v.scroll_y = 10.0 * lh;
+    }
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let node = crate::explain::Node::Function {
+        file: root.join("teashop/pricing.py"),
+        name: "discounts".into(),
+        ordinal: 0,
+    };
+    let said = crate::explain::Cached {
+        calls: Vec::new(),
+        summary: "What comes off an order: each rule that applies to it, by its name, with the \
+                  amount in cents."
+            .into(),
+        prompt_hash: 1,
+        detail: None,
+        basis: None,
+    };
+    app.explain_cache_mut().insert(node, said);
+    // A model that cannot be reached, behind a server that answers nothing:
+    // none is asked, and the answer is the one staged here.
+    app.llm_config_cache = Some(Some(crate::app::tests::unreachable_llm()));
+    let mut sent = crate::app::tests::attach_server(&mut app);
+    let _ = app.update(Message::Fake(FakeMsg::AtCaret { debug: false }));
+    let order = "Ada, a member: 3 Sencha at 12.50, 2 Earl Grey at 9.90";
+    let _ = app.update(Message::Fake(FakeMsg::Field(0, order.into())));
+    let still = |app: &mut App| {
+        app.status.clear();
+        app.proj.link.lsp.clear();
+    };
+    still(&mut app);
+    readme_frame(&app, dir, "fake-run-1", README_WINDOW);
+
+    let mut sim = sim_sized(&app, README_WINDOW);
+    let run = text_at(&mut sim, |t| t == "Run", 0).expect("its Run");
+    drop(sim);
+    // By its word, not on it.
+    let at = Point::new(run.x + run.width + 2.0, run.center_y() + 5.0);
+    let corners = (run.x - 30.0, run.y - 6.0);
+    let ends = (run.x + run.width + 16.0, run.y + run.height + 6.0);
+    std::fs::write(
+        dir.join("fake-run-press.txt"),
+        format!(
+            "{} {} {} {} {} {}\n",
+            at.x, at.y, corners.0, corners.1, ends.0, ends.1
+        ),
+    )
+    .unwrap();
+    let on = mouse::Cursor::Available(at);
+    frame_pointed(&app, dir, "fake-run-2", README_WINDOW, on);
+    let mut sim = sim_sized(&app, README_WINDOW);
+    sim.point_at(at);
+    let _ = sim.simulate(iced_test::simulator::click());
+    let pressed = sent_by(sim);
+    let runs = |m: &Message| matches!(m, Message::Fake(FakeMsg::Run));
+    assert!(pressed.iter().any(runs), "the press runs it: {pressed:?}");
+
+    let _ = app.update(Message::Fake(FakeMsg::Run));
+    let asked = std::iter::from_fn(|| sent.try_recv().ok());
+    let mut asked = asked.filter_map(|m| match m.request {
+        clew_protocol::Request::AgentAsk { stream, .. } => Some(stream),
+        _ => None,
+    });
+    let stream = asked.next().expect("an agent turn was asked");
+    let stamp = app.stamp();
+    for read in ["teashop/discounts.py", "teashop/models.py"] {
+        // As the server says what its agent read.
+        let source = std::fs::read_to_string(root.join(read)).unwrap();
+        let _ = app.update(Message::Fake(FakeMsg::Read {
+            stamp: stamp.clone(),
+            stream,
+            title: format!("read {read}:1-{}", source.lines().count()),
+        }));
+    }
+    still(&mut app);
+    readme_frame(&app, dir, "fake-run-3", README_WINDOW);
+    let _ = app.update(Message::Fake(FakeMsg::Delta {
+        stamp: stamp.clone(),
+        stream,
+        text: README_FAKE_RUN.into(),
+    }));
+    let _ = app.update(Message::Fake(FakeMsg::TurnEnded {
+        stamp,
+        stream,
+        outcome: clew_protocol::StreamOutcome::Done,
+    }));
+    let ran = app.proj.fake.sim.as_ref().expect("a trace");
+    assert_eq!(ran.trace.dropped, 0, "every step is on a line");
+    still(&mut app);
+    readme_frame(&app, dir, "fake-run-4", README_WINDOW);
+}
+
+/// The frames of the README's Ask Clew, in `dir`: a question offered about
+/// the code on screen, pointed at and asked; what is read for it; its answer
+/// coming in, and whole; a line it cites pointed at, and opened. Where the
+/// question and the citation are, in the window's points, is left in
+/// `ask-press.txt`, a line each (where it is pressed, then its corners).
+fn readme_ask(dir: &std::path::Path) {
+    let mut app = readme_teashop();
+    assert!(app.llm_config().is_none(), "a model key is configured");
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Files;
+    app.show_right_panel = false;
+    let line = readme_open_at(&mut app, "teashop/checkout.py", "checkout");
+    {
+        let v = app.proj.panes[0].as_mut().unwrap();
+        v.caret = Some((line - 1, 4));
+        v.scroll_y = 0.0;
+    }
+    // A model that cannot be reached, behind a server that answers nothing:
+    // none is asked, and the answer is the one staged here.
+    app.llm_config_cache = Some(Some(crate::app::tests::unreachable_llm()));
+    let mut sent = crate::app::tests::attach_server(&mut app);
+    let _ = app.update(Message::Ask(AskMsg::Open));
+    let question = "What happens to the tins when a card is declined?";
+    let here = app.suggest_key();
+    app.proj.suggestions.insert(
+        here,
+        vec![
+            question.into(),
+            "Why are the tins set aside before the card is charged?".into(),
+            "Can two customers buy the last tin?".into(),
+        ],
+    );
+    let still = |app: &mut App| {
+        app.status.clear();
+        app.proj.link.lsp.clear();
+    };
+    let card = iced::Rectangle::new(Point::new(816.0, 300.0), Size::new(400.0, 466.0));
+    let spot = |r: iced::Rectangle, at: Point| {
+        let (right, foot) = (r.x + r.width, r.y + r.height);
+        format!("{} {} {} {} {right} {foot}\n", at.x, at.y, r.x, r.y)
+    };
+    still(&mut app);
+    readme_frame(&app, dir, "ask-1", README_WINDOW);
+
+    let asks = |m: &Message| matches!(m, Message::Ask(AskMsg::Suggested(q)) if q == question);
+    let row = readme_spot(&app, card, asks);
+    // By the end of its words, not on them.
+    let at = Point::new(row.x + row.width - 8.0, row.center_y() + 5.0);
+    let mut presses = spot(row, at);
+    let on = mouse::Cursor::Available(at);
+    frame_pointed(&app, dir, "ask-2", README_WINDOW, on);
+
+    let _ = app.update(Message::Ask(AskMsg::Suggested(question.into())));
+    let asked = std::iter::from_fn(|| sent.try_recv().ok());
+    let mut asked = asked.filter_map(|m| match m.request {
+        clew_protocol::Request::AgentAsk { stream, .. } => Some(stream),
+        _ => None,
+    });
+    let stream = asked.next().expect("an agent turn was asked");
+    let stamp = app.stamp();
+    // As the server says what its agent looked for and read.
+    for (tool, title, rel, line) in [
+        (
+            "search",
+            "search \"PaymentDeclined\" → 5",
+            "teashop/payments.py",
+            9,
+        ),
+        (
+            "read",
+            "read teashop/checkout.py:1-24",
+            "teashop/checkout.py",
+            1,
+        ),
+        (
+            "read",
+            "read teashop/inventory.py:1-34",
+            "teashop/inventory.py",
+            1,
+        ),
+    ] {
+        let _ = app.update(Message::Ask(AskMsg::AgentStepped {
+            stamp: stamp.clone(),
+            stream,
+            step: crate::app::model::AgentStep {
+                tool: tool.into(),
+                title: title.into(),
+                refs: vec![(rel.into(), Some(line))],
+                state: Default::default(),
+            },
+        }));
+    }
+    still(&mut app);
+    readme_frame(&app, dir, "ask-3", README_WINDOW);
+    for (n, text) in [
+        (
+            4,
+            "They go back on the shelf.\n\n\
+             `checkout` sets the tins aside before it charges the card \
+             (`teashop/checkout.py:16`). ",
+        ),
+        (
+            5,
+            "If the card is declined, it calls `release`, which adds each tea's tins back \
+             to the stock (`teashop/inventory.py:29`), ",
+        ),
+        (
+            6,
+            "and raises the error again.\n\n\
+             So the order stays unpaid, and no receipt is sent.\n",
+        ),
+    ] {
+        let _ = app.update(Message::Ask(AskMsg::Delta {
+            stamp: stamp.clone(),
+            stream,
+            text: text.into(),
+        }));
+        if n == 6 {
+            let _ = app.update(Message::Ask(AskMsg::AgentTurnEnded {
+                stamp: stamp.clone(),
+                stream,
+                outcome: clew_protocol::StreamOutcome::Done,
+            }));
+        }
+        still(&mut app);
+        readme_frame(&app, dir, &format!("ask-{n}"), README_WINDOW);
+    }
+
+    let opens = |m: &Message| matches!(m, Message::Content(crate::ContentMsg::OpenLink(url)) if url == "clew:teashop/inventory.py:29");
+    let cited = readme_spot(&app, card, opens);
+    let at = Point::new(cited.x + cited.width - 8.0, cited.center_y() + 5.0);
+    presses += &spot(cited, at);
+    std::fs::write(dir.join("ask-press.txt"), presses).unwrap();
+    let on = mouse::Cursor::Available(at);
+    frame_pointed(&app, dir, "ask-7", README_WINDOW, on);
+    let _ = app.update(Message::Content(crate::ContentMsg::OpenLink(
+        "clew:teashop/inventory.py:29".into(),
+    )));
+    readme_land(&mut app, "teashop/inventory.py", 29);
+    still(&mut app);
+    frame_pointed(&app, dir, "ask-8", README_WINDOW, on);
+}
+
+/// The frames of the README's Jump Mode, in `dir`: a file read; its codes
+/// up, with what the status bar says of them; the first letter of one typed;
+/// and the file its row opens. The letters are left in `jump-keys.txt`.
+fn readme_jump(dir: &std::path::Path) {
+    use super::jump::{Typed, dealt, pressed};
+    let mut app = readme_teashop();
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Files;
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    for (_, file, symbol, _, summary) in README_WALK {
+        let node = crate::explain::Node::Function {
+            file: root.join(file),
+            name: symbol.into(),
+            ordinal: 0,
+        };
+        let said = crate::explain::Cached {
+            calls: Vec::new(),
+            summary: summary.into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        };
+        app.explain_cache_mut().insert(node, said);
+    }
+    let at = |app: &mut App, rel: &str, name: &str, down: f32| {
+        let line = readme_open_at(app, rel, name);
+        let lh = app.line_height();
+        let v = app.proj.panes[0].as_mut().unwrap();
+        v.caret = Some((line - 1, 4));
+        v.scroll_y = down * lh;
+        app.status.clear();
+        app.proj.link.lsp.clear();
+    };
+    at(&mut app, "teashop/pricing.py", "total", 9.0);
+    readme_frame(&app, dir, "jump-1", README_WINDOW);
+    let _ = app.update(Message::Editor(EditorMsg::RunAction(
+        crate::keymap::Action::Jump,
+    )));
+    assert!(app.jump.is_some(), "its codes are up");
+    // Drawn twice: the codes are dealt as the window is drawn, and worn
+    // from the next drawing on.
+    let twice = |app: &App, name: &str| {
+        readme_frame(app, dir, name, README_WINDOW);
+        readme_frame(app, dir, name, README_WINDOW);
+    };
+    twice(&app, "jump-2");
+    let opens = |m: &Message| matches!(m, Message::Editor(EditorMsg::OpenRel { rel, .. }) if rel == "teashop/checkout.py");
+    let (code, _) = dealt(app.main_window)
+        .into_iter()
+        .find(|(_, m)| opens(m))
+        .expect("checkout.py's row wears a code");
+    assert_eq!(code.len(), 2, "two letters to type");
+    std::fs::write(dir.join("jump-keys.txt"), code.to_uppercase()).unwrap();
+    app.jump = Some(code[..1].to_string());
+    twice(&app, "jump-3");
+    assert!(
+        matches!(pressed(app.main_window, &code), Typed::Press(m) if opens(&m)),
+        "the rest of it presses the row"
+    );
+    app.jump = None;
+    at(&mut app, "teashop/checkout.py", "checkout", 0.0);
+    readme_frame(&app, dir, "jump-4", README_WINDOW);
+}
+
+/// The frames of the README's Speak Mode, in `dir`: a file read
+/// (`speak-page`); Clew listening, louder by three steps (`speak-listen-1`
+/// on); a file opened by its name said (`speak-ran`); listening again over
+/// it (`speak-hear-1` on); a question said being answered
+/// (`speak-answering`); its answer read aloud, the card put away
+/// (`speak-aloud-1` on); Ask pointed at (`speak-lit`), and the card opened
+/// on the answer (`speak-open`). Where Ask is, in the window's points, is
+/// left in `speak-press.txt` (where it is pressed, then its corners).
+fn readme_speak(dir: &std::path::Path) {
+    use crate::app::voice::{Heard, HeardOutcome, VoicePhase};
+    let mut app = readme_teashop();
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Files;
+    app.show_right_panel = false;
+    let lh = app.line_height();
+    let line = readme_open_at(&mut app, "teashop/pricing.py", "total");
+    {
+        let v = app.proj.panes[0].as_mut().unwrap();
+        v.caret = Some((line - 1, 4));
+        v.scroll_y = 9.0 * lh;
+    }
+    let shoot = |app: &mut App, name: &str| {
+        app.status.clear();
+        app.proj.link.lsp.clear();
+        readme_frame(app, dir, &format!("speak-{name}"), README_WINDOW);
+    };
+    shoot(&mut app, "page");
+    app.voice.mic_on = true;
+    let levels = [0.0, 0.5, 1.0];
+    let listen = |app: &mut App, name: &str| {
+        app.voice.heard = None;
+        for (n, level) in levels.into_iter().enumerate() {
+            app.voice.phase = VoicePhase::Listening {
+                since: std::time::Instant::now(),
+                level,
+            };
+            shoot(app, &format!("{name}-{}", n + 1));
+        }
+    };
+    listen(&mut app, "listen");
+    // "Open receipts": the Files view's row, pressed by its name.
+    let render = readme_open_at(&mut app, "teashop/receipts.py", "render");
+    app.proj.panes[0].as_mut().unwrap().caret = Some((render - 1, 4));
+    app.proj.panes[0].as_mut().unwrap().scroll_y = 0.0;
+    app.voice.hear(Heard {
+        text: "open receipts".into(),
+        outcome: HeardOutcome::Ran("receipts.py".into()),
+    });
+    shoot(&mut app, "ran");
+    listen(&mut app, "hear");
+    let question = "Where does the receipt's total come from?";
+    app.proj.ask_turns.push(crate::app::model::AskTurn {
+        stream: 2,
+        question: question.into(),
+        spoken: true,
+        streaming: true,
+        ..Default::default()
+    });
+    app.proj.asking = true;
+    shoot(&mut app, "answering");
+    app.proj.asking = false;
+    let _ = app.on_ask_delta(
+        2,
+        "From `pricing.total`. `render` calls it for the Total row \
+         (`teashop/receipts.py:11`). It takes the order's discounts off its subtotal \
+         first, never going below zero, then adds 8% tax on what is left and rounds to \
+         cents (`teashop/pricing.py:30`).\n"
+            .into(),
+    );
+    let stamp = app.stamp();
+    let _ = app.update(Message::Ask(AskMsg::StreamEnded {
+        stamp,
+        stream: 2,
+        outcome: clew_protocol::StreamOutcome::Done,
+    }));
+    // Read aloud, its voice downloaded.
+    app.voice.speech.blocked = None;
+    app.voice.heard = None;
+    for (n, level) in levels.into_iter().enumerate() {
+        app.voice.speech.speak_for_test(Box::new(Playing), level);
+        shoot(&mut app, &format!("aloud-{}", n + 1));
+    }
+    let opens = |m: &Message| matches!(m, Message::Ask(AskMsg::Toggle | AskMsg::Open));
+    let strip = iced::Rectangle::new(Point::new(1232.0, 640.0), Size::new(46.0, 120.0));
+    let ask = readme_spot(&app, strip, opens);
+    let at = Point::new(ask.center_x() + 3.0, ask.center_y() + 5.0);
+    let (right, foot) = (ask.x + ask.width, ask.y + ask.height);
+    std::fs::write(
+        dir.join("speak-press.txt"),
+        format!("{} {} {} {} {right} {foot}\n", at.x, at.y, ask.x, ask.y),
+    )
+    .unwrap();
+    frame_pointed(
+        &app,
+        dir,
+        "speak-lit",
+        README_WINDOW,
+        mouse::Cursor::Available(at),
+    );
+    let _ = app.update(Message::Ask(AskMsg::Open));
+    shoot(&mut app, "open");
+}
+
+/// The walkthrough a model would have written of an order in Tea Shop, true
+/// of its code: each stop's title, file, function, narration, and what the
+/// function's card says.
+const README_WALK: [(&str, &str, &str, &str, &str); 6] = [
+    (
+        "An order comes in",
+        "teashop/api.py",
+        "place_order",
+        "The API is sent who is buying and which teas, as JSON. `place_order` looks each tea up \
+         in the catalog, adds it to an `Order`, and hands that to `checkout` with the \
+         inventory.\n\nWhat it sends back is the payment's reference.",
+        "Turns a request into an order, checks it out, and answers with the payment.",
+    ),
+    (
+        "Checkout runs the sale",
+        "teashop/checkout.py",
+        "checkout",
+        "The whole sale, in order: set the tins aside, work out the total, charge the card, \
+         send the receipt.\n\nThe tins come **first**, so two customers cannot buy the last \
+         one. If the card is declined, they go back on the shelf.",
+        "Sets an order's tins aside, charges for them and sends the receipt.",
+    ),
+    (
+        "The tins are set aside",
+        "teashop/inventory.py",
+        "reserve",
+        "Two loops, on purpose. The first only checks: if any tea is short, it raises \
+         `OutOfStock` before a single tin is taken. The second takes them.\n\nSo an order is \
+         set aside **whole or not at all**.",
+        "Takes an order's tins off the shelf, or none of them if a tea is short.",
+    ),
+    (
+        "The total is worked out",
+        "teashop/pricing.py",
+        "total",
+        "Discounts first, then tax on what is left, rounded to the cent.",
+        "What to charge for an order.",
+    ),
+    (
+        "The card is charged",
+        "teashop/payments.py",
+        "charge",
+        "A stand-in for a card processor: it answers with the payment's reference, or raises \
+         `PaymentDeclined`.",
+        "Charges a customer, or says the card was declined.",
+    ),
+    (
+        "The receipt is sent",
+        "teashop/receipts.py",
+        "send",
+        "The teas, the discounts and the total, printed where a real shop would email them.",
+        "Prints the receipt of an order.",
+    ),
+];
+
+/// The frames of the README's Walkthrough, in `dir`: an order's tour open at
+/// its first stop, the code above and what is said of it under it; Next
+/// pointed at; and the stops two presses on it go to. Where Next is, in the
+/// window's points, is left in `walkthrough-press.txt` (where it is pressed,
+/// then its corners).
+fn readme_walkthrough(dir: &std::path::Path) {
+    use crate::walkthrough::{Step, Walkthrough};
+    let mut app = readme_teashop();
+    assert!(app.llm_config().is_none(), "a model key is configured");
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Walk;
+    app.proj.walk.library = vec![Walkthrough {
+        title: "An order, from the API to the receipt".into(),
+        scope: "placing an order".into(),
+        steps: README_WALK
+            .iter()
+            .map(|&(title, file, symbol, narration, _)| Step {
+                title: title.into(),
+                file: file.into(),
+                symbol: Some(symbol.into()),
+                line: None,
+                narration: narration.into(),
+                depth: 0,
+                stop: None,
+            })
+            .collect(),
+        made: None,
+        about: None,
+        links: Vec::new(),
+        walked: None,
+    }];
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    for (_, file, symbol, _, summary) in README_WALK {
+        let node = crate::explain::Node::Function {
+            file: root.join(file),
+            name: symbol.into(),
+            ordinal: 0,
+        };
+        let said = crate::explain::Cached {
+            calls: Vec::new(),
+            summary: summary.into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        };
+        app.explain_cache_mut().insert(node, said);
+    }
+    // The stop the tour is at, its file read and its function in sight.
+    let arrive = |app: &mut App| {
+        let (_, rel, symbol, ..) = README_WALK[app.proj.walk.step];
+        let source = std::fs::read_to_string(root.join(rel)).unwrap();
+        let line = source
+            .lines()
+            .position(|l| l.trim_start().starts_with(&format!("def {symbol}(")))
+            .expect("the stop's function is in its file");
+        readme_land(app, rel, line + 1);
+        assert_eq!(app.proj.walk.anchor_note, None, "{symbol} is found");
+        app.status.clear();
+        app.proj.link.lsp.clear();
+    };
+    // The panel drawn down to what a stop says, the code above it.
+    app.bottom_height = 146.0;
+    let _ = app.update(Message::Walk(WalkMsg::Open("placing an order".into())));
+    let _ = app.update(Message::Window(WindowMsg::ShowPanel(
+        crate::app::state::PanelKind::Walk,
+    )));
+    arrive(&mut app);
+    readme_frame(&app, dir, "walkthrough-1", README_WINDOW);
+
+    // Next, beside the count: where a press goes a stop on.
+    let next = |m: &Message| matches!(m, Message::Walk(WalkMsg::Step(1)));
+    let presses = |app: &App, at: Point| {
+        let mut sim = sim_sized(app, README_WINDOW);
+        sim.point_at(at);
+        let _ = sim.simulate(iced_test::simulator::click());
+        sent_by(sim).iter().any(next)
+    };
+    let mut sim = sim_sized(&app, README_WINDOW);
+    let count = text_at(&mut sim, |t| t == "1/6", 0).expect("how far along it is");
+    drop(sim);
+    let right = count.x + count.width;
+    let spans: Vec<f32> = (0..60)
+        .map(|n| right + n as f32)
+        .filter(|&x| presses(&app, Point::new(x, count.center_y())))
+        .collect();
+    let (left, end) = (spans[0], spans[spans.len() - 1]);
+    let half = (end - left) / 2.0;
+    // By its arrow, not on it.
+    let at = Point::new(left + half + 4.0, count.center_y() + 5.0);
+    std::fs::write(
+        dir.join("walkthrough-press.txt"),
+        format!(
+            "{} {} {} {} {} {}\n",
+            at.x,
+            at.y,
+            left,
+            count.center_y() - half,
+            end,
+            count.center_y() + half
+        ),
+    )
+    .unwrap();
+    let on = mouse::Cursor::Available(at);
+    frame_pointed(&app, dir, "walkthrough-2", README_WINDOW, on);
+    for frame in ["walkthrough-3", "walkthrough-4"] {
+        assert!(presses(&app, at), "Next is where it was");
+        let _ = app.update(Message::Walk(WalkMsg::Step(1)));
+        arrive(&mut app);
+        frame_pointed(&app, dir, frame, README_WINDOW, on);
+    }
+}
+
+/// The frames `{name}-1` to `3` in `dir`: the map `app` shows, its node
+/// `node` pointed at, and what a press on it opens beside the map. Where
+/// that dot is, in the window's points, is left in `{name}-press.txt`
+/// (where it is pressed, then its corners).
+fn readme_graph_pressed(dir: &std::path::Path, name: &str, app: &mut App, node: usize) {
+    let spot = readme_graph_dot(app, node);
+    let at = spot.center();
+    std::fs::write(
+        dir.join(format!("{name}-press.txt")),
+        format!(
+            "{} {} {} {} {} {}\n",
+            at.x,
+            at.y,
+            spot.x,
+            spot.y,
+            spot.x + spot.width,
+            spot.y + spot.height
+        ),
+    )
+    .unwrap();
+
+    // One window from frame to frame: the map stays where it is when a dot
+    // of it is pressed, as it does in the app.
+    crate::theme::set_light(false);
+    let (off, on) = (mouse::Cursor::Unavailable, mouse::Cursor::Available(at));
+    let mut renderer = window_renderer();
+    let mut cache = Cache::default();
+    let frame = |n: usize| dir.join(format!("{name}-{n}"));
+    for (n, cursor) in [(1, off), (2, on)] {
+        app.status.clear();
+        app.proj.link.lsp.clear();
+        cache = frame_of_window(app, &frame(n), README_WINDOW, cursor, &mut renderer, cache);
+    }
+    let mut ui = UserInterface::build(super::view(app), README_WINDOW, cache, &mut renderer);
+    let mut sent = Vec::new();
+    let click: Vec<Event> = iced_test::simulator::click().collect();
+    let _ = ui.update(&click, on, &mut renderer, &mut clipboard::Null, &mut sent);
+    cache = ui.into_cache();
+    let picks =
+        |m: &Message| matches!(m, Message::Graph(GraphMsg::Picked(Some(p))) if p.node == node);
+    assert!(sent.iter().any(picks), "the press picks it: {sent:?}");
+    for message in sent.into_iter().filter(picks) {
+        let _ = app.update(message);
+    }
+    app.status.clear();
+    let _ = frame_of_window(app, &frame(3), README_WINDOW, on, &mut renderer, cache);
+}
+
+/// Where node `n` of the graph shown is drawn in the window.
+fn readme_graph_dot(app: &App, n: usize) -> iced::Rectangle {
+    let all = iced::Rectangle::with_size(README_WINDOW);
+    readme_spot(
+        app,
+        all,
+        |m| matches!(m, Message::Graph(GraphMsg::Picked(Some(p))) if p.node == n),
+    )
+}
+
+/// Where in `within` of the window a click sends what `wanted` says, looked
+/// for coarsely, then closely round where it is. A window is drawn afresh
+/// after each click that does something.
+fn readme_spot(
+    app: &App,
+    within: iced::Rectangle,
+    wanted: impl Fn(&Message) -> bool,
+) -> iced::Rectangle {
+    let mut renderer = renderer();
+    let fresh = |renderer: &mut iced::Renderer| {
+        let mut ui =
+            UserInterface::build(super::view(app), README_WINDOW, Cache::default(), renderer);
+        let off = mouse::Cursor::Unavailable;
+        let _ = ui.update(
+            &redraw(),
+            off,
+            renderer,
+            &mut clipboard::Null,
+            &mut Vec::new(),
+        );
+        ui
+    };
+    let mut ui = fresh(&mut renderer);
+    let mut sends = |at: Point| {
+        let mut events = vec![Event::Mouse(mouse::Event::CursorMoved { position: at })];
+        events.extend(iced_test::simulator::click());
+        let mut sent = Vec::new();
+        let on = mouse::Cursor::Available(at);
+        let _ = ui.update(&events, on, &mut renderer, &mut clipboard::Null, &mut sent);
+        if !sent.is_empty() {
+            ui = fresh(&mut renderer);
+        }
+        sent.iter().any(&wanted)
+    };
+    let step = 8.0;
+    let found = (0..(within.height / step) as usize)
+        .flat_map(|y| (0..(within.width / step) as usize).map(move |x| (x, y)))
+        .map(|(x, y)| Point::new(within.x + x as f32 * step, within.y + y as f32 * step))
+        .find(|at| sends(*at))
+        .expect("it is on screen");
+    let (mut from, mut to) = (found, found);
+    for (dx, dy) in (-20..=20).flat_map(|x| (-20..=20).map(move |y| (x, y))) {
+        let at = Point::new(found.x + 2.0 * dx as f32, found.y + 2.0 * dy as f32);
+        if sends(at) {
+            from = Point::new(from.x.min(at.x), from.y.min(at.y));
+            to = Point::new(to.x.max(at.x), to.y.max(at.y));
+        }
+    }
+    // Something wider than that, to its end.
+    while to.x + 2.0 < within.x + within.width
+        && sends(Point::new(to.x + 2.0, (from.y + to.y) / 2.0))
+    {
+        to.x += 2.0;
+    }
+    iced::Rectangle::new(from, Size::new(to.x - from.x, to.y - from.y))
 }
 
 /// The window the README's pictures are drawn at (2x).
@@ -35102,6 +36719,17 @@ fn probe_the_readme_pictures() {
         readme_frame(app, &dir, name, README_WINDOW)
     };
 
+    readme_overview_pressed(&dir);
+    readme_architecture_entered(&dir);
+    readme_weak_spot_pressed(&dir);
+    readme_call_graph_picked(&dir);
+    readme_import_graph_picked(&dir);
+    readme_fake_run(&dir);
+    readme_walkthrough(&dir);
+    readme_ask(&dir);
+    readme_jump(&dir);
+    readme_speak(&dir);
+
     let mut app = readme_teashop();
     assert!(app.llm_config().is_none(), "a model key is configured");
     let root = app.proj.project.as_ref().unwrap().root.clone();
@@ -35149,77 +36777,13 @@ fn probe_the_readme_pictures() {
     let _ = app.show_explanation(function("total"));
     shoot(&mut app, "hero");
 
-    // ------------------------------------------------------------ overview
-    // The whole project first: the overview, its architecture, the call
-    // graph, the statistics.
-    let _ = app.install_overview(crate::overview::Overview {
-        what: "Tea Shop is a small online tea shop written in Python: a catalog of five teas, \
-               orders that earn discounts, stock set aside at checkout, a card payment and a \
-               receipt. `main.py` places two orders, one of them declined; `teashop/api.py` \
-               offers the same as a Flask web API, and `schema.sql` holds the tables behind it."
-            .into(),
-        why: "A shop small enough to read in one sitting that still has the parts a real one \
-              has: a price worked out from rules, stock that must not be sold twice, and a \
-              payment that can fail."
-            .into(),
-        why_from: vec!["README.md".into()],
-        how: "An order is a `Customer` and the lines they add, each an `OrderLine` \
-              (`models.py`). \
-              `checkout` sets the order's tins aside with `Inventory.reserve`, charges \
-              `pricing.total(order)` through `payments.charge`, and sends a receipt; a \
-              declined card puts the tins back with `Inventory.release`.\n\n\
-              `total` takes the discounts off first — `MemberDiscount` and `BulkDiscount` — \
-              then adds 8% tax on what is left, rounded to cents."
-            .into(),
-        flow: vec![
-            "main".into(),
-            "checkout".into(),
-            "reserve".into(),
-            "total".into(),
-            "charge".into(),
-            "send".into(),
-        ],
-        ..Default::default()
-    });
-    let _ = app.update(Message::Overview(crate::OverviewMsg::Show));
-    shoot(&mut app, "overview-1");
-    let _ = app.update(Message::Arch(crate::ArchMsg::Show));
-    let key = app.proj.arch.key();
-    app.proj.arch.written = Some(std::collections::BTreeMap::from([(
-        key,
-        crate::archhow::Written {
-            how: vec![
-                "main.py builds two orders and hands each to checkout in the teashop \
-                 package, which sets the tins aside, prices the order with pricing.total, \
-                 charges the card and sends a receipt. tests checks the pricing on its own."
-                    .into(),
-            ],
-            path: Vec::new(),
-            abouts: Vec::new(),
-            hash: Default::default(),
-            language: None,
-        },
-    )]));
-    shoot(&mut app, "overview-2");
-    let task = app.update(Message::Graph(GraphMsg::OpenOverlay(
-        crate::Overlay::ProjectCalls,
-    )));
-    crate::app::tests::drive(&mut app, task, |m| {
-        matches!(
-            m,
-            Message::Graph(GraphMsg::ProjectCallsBuilt { .. } | GraphMsg::GraphLaidOut { .. })
-        )
-    });
-    if app.graph_3d {
-        let _ = app.update(Message::Graph(GraphMsg::Toggle3D));
-    }
-    shoot(&mut app, "overview-3");
-    let _ = app.update(Message::Graph(GraphMsg::CloseOverlay));
+    // ------------------------------------------------------------ pages
+    // The whole project's other page: the statistics.
     let task = app.update(Message::Overview(crate::OverviewMsg::ShowStats));
     crate::app::tests::drive(&mut app, task, |m| {
         matches!(m, Message::Overview(crate::OverviewMsg::StatsDone { .. }))
     });
-    shoot(&mut app, "overview-4");
+    shoot(&mut app, "statistics");
     let _ = app.update(Message::Overview(crate::OverviewMsg::Close));
 
     // ------------------------------------------------------------ follow
@@ -35352,173 +36916,9 @@ fn probe_the_readme_pictures() {
     let _ = app.show_explanation(function("total"));
     app.status.clear();
 
-    // ------------------------------------------------------------ ask
-    // A question about the code on screen, answered with where it is said.
-    app.llm_available = true;
-    app.show_right_panel = false;
-    let _ = app.update(Message::Ask(AskMsg::Open));
-    app.status.clear();
-    let here = app.suggest_key();
-    app.proj.suggestions.insert(
-        here,
-        vec![
-            "Why is tax worked out after the discounts?".into(),
-            "What happens to the tins when a card is declined?".into(),
-            "Which discounts can one order earn at once?".into(),
-        ],
-    );
-    shoot(&mut app, "ask-1");
-    {
-        use iced::widget::text_editor::{Action, Content, Motion};
-        let question = "Where is the tax added, and can a discount make the total negative?";
-        app.proj.ask_input = question.into();
-        app.proj.ask_editor = Content::with_text(question);
-        app.proj
-            .ask_editor
-            .perform(Action::Move(Motion::DocumentEnd));
-    }
-    shoot(&mut app, "ask-2");
-    let asked = std::mem::take(&mut app.proj.ask_input);
-    app.proj.ask_editor = Default::default();
-    app.proj.ask_turns.push(crate::app::model::AskTurn {
-        stream: 1,
-        question: asked,
-        streaming: true,
-        ..Default::default()
-    });
-    let _ = app.on_ask_delta(
-        1,
-        "Tax is added last, in `total`. `teashop/pricing.py:34` returns \
-         `cents(discounted + tax(discounted))`, and `tax` multiplies by `TAX_RATE`, 8% \
-         (`teashop/pricing.py:8`).\n\n\
-         It cannot go negative. The line before, `teashop/pricing.py:33`, keeps `discounted` \
-         at zero or above with `max(..., Decimal(0))`, so however many discounts an order \
-         earns, the most they bring it to is 0.00, and the tax on that is 0.00 too.\n"
-            .into(),
-    );
-    let whole = app.proj.ask_turns[0].answer_md.len();
-    let _ = app.settle_answer_to(0, whole);
-    app.proj.ask_turns[0].streaming = false;
-    app.status.clear();
-    shoot(&mut app, "ask-3");
-    app.proj.ask_turns.clear();
-    let _ = app.update(Message::Ask(AskMsg::Hide));
-
-    // ------------------------------------------------------------ voice
-    // Listening; a command said and done; a question said and its answer
-    // read aloud.
-    use crate::app::voice::{Heard, HeardOutcome, VoicePhase};
-    app.voice.mic_on = true;
-    app.voice.phase = VoicePhase::Listening {
-        since: std::time::Instant::now(),
-        level: 0.45,
-    };
-    shoot(&mut app, "voice-1");
-    // "Open receipts": the Files view's row, pressed by its name.
-    let receipts = readme_open_at(&mut app, "teashop/receipts.py", "render") - 1;
-    {
-        let v = app.proj.panes[0].as_mut().unwrap();
-        let at = v
-            .source
-            .lines()
-            .nth(receipts + 4)
-            .unwrap()
-            .find("total(")
-            .unwrap();
-        v.caret = Some((receipts + 4, at));
-        v.scroll_y = 0.0;
-    }
-    app.voice.hear(Heard {
-        text: "open receipts".into(),
-        outcome: HeardOutcome::Ran("receipts.py".into()),
-    });
-    app.status.clear();
-    shoot(&mut app, "voice-2");
-    app.voice.hear(Heard {
-        text: "where does the receipt's total come from".into(),
-        outcome: HeardOutcome::Asked,
-    });
-    app.proj.ask_turns.push(crate::app::model::AskTurn {
-        stream: 2,
-        question: "where does the receipt's total come from".into(),
-        spoken: true,
-        streaming: true,
-        ..Default::default()
-    });
-    let _ = app.on_ask_delta(
-        2,
-        "From `pricing.total`. `render` calls it for the Total row \
-         (`teashop/receipts.py:11`). It takes the order's discounts off its subtotal \
-         first, never going below zero, then adds 8% tax on what is left and rounds to \
-         cents (`teashop/pricing.py:30`).\n"
-            .into(),
-    );
-    let whole = app.proj.ask_turns[0].answer_md.len();
-    let _ = app.settle_answer_to(0, whole);
-    app.proj.ask_turns[0].streaming = false;
-    app.ask_view = crate::AskView::Compact;
-    // Read aloud, its voice downloaded.
-    app.voice.speech.blocked = None;
-    app.voice.speech.speak_for_test(Box::new(Playing), 0.6);
-    app.status.clear();
-    shoot(&mut app, "voice-3");
-    app.voice = crate::app::voice::VoiceState::new();
-    app.proj.ask_turns.clear();
-    app.ask_view = crate::AskView::Hidden;
-    // The reading trail begun afresh, at `total`.
-    app.proj.history = Default::default();
-    let line = readme_open_at(&mut app, "teashop/pricing.py", "total") - 1;
-    app.proj.panes[0].as_mut().unwrap().caret = Some((line, 6));
-    app.proj.panes[0].as_mut().unwrap().scroll_y = 9.0 * lh;
-    app.show_right_panel = true;
-    let _ = app.show_explanation(function("total"));
-    app.status.clear();
-
-    // ------------------------------------------------------------ jump
-    // Jump Mode: every control and row wears a code; a letter typed keeps
-    // those it begins; the rest of the code presses one.
-    shoot(&mut app, "jump-1");
-    // (Drawn twice: the codes are dealt as the window is drawn, and worn
-    // from the next drawing on.)
-    app.jump = Some(String::new());
-    shoot(&mut app, "jump-2");
-    shoot(&mut app, "jump-2");
-    let (code, _) = super::jump::dealt(app.main_window)
-        .into_iter()
-        .find(|(_, m)| {
-            matches!(m, Message::Editor(EditorMsg::OpenRel { rel, .. }) if rel == "teashop/checkout.py")
-        })
-        .expect("checkout.py's row wears a code");
-    app.jump = Some(code[..1].to_string());
-    shoot(&mut app, "jump-3");
-    shoot(&mut app, "jump-3");
-    // The rest of its code typed: the row pressed, the file opened.
-    app.jump = None;
-    let at = readme_open_at(&mut app, "teashop/checkout.py", "checkout") - 1;
-    app.proj.panes[0].as_mut().unwrap().caret = Some((at, 4));
-    app.proj.panes[0].as_mut().unwrap().scroll_y = 0.0;
-    let checkout = Node::Function {
-        file: root.join("teashop/checkout.py"),
-        name: "checkout".into(),
-        ordinal: 0,
-    };
-    app.explain_cache_mut().insert(
-        checkout.clone(),
-        said(
-            "Checks an order out: sets its tins aside with `inventory.reserve`, charges the \
-             customer `pricing.total(order)`, marks the order paid and sends the receipt. If \
-             the card is declined, the tins go back on the shelf and the error is raised \
-             again. It returns the payment's reference.",
-        ),
-    );
-    let _ = app.show_explanation(checkout);
-    app.status.clear();
-    shoot(&mut app, "jump-4");
-
     // ------------------------------------------------------------ run
     // main.py run, its output in the bottom panel (what Python prints for
     // it); then debugged, paused at a breakpoint in `total`.
-    let line = readme_open_at(&mut app, "teashop/pricing.py", "total") - 1;
     {
         let v = app.proj.panes[0].as_mut().unwrap();
         v.caret = Some((line + 4, 0));

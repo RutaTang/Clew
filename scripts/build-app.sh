@@ -107,11 +107,13 @@ cp assets/clew.icns       "$APP/Contents/Resources/clew.icns"
 # The languages clew speaks, each with the microphone prompt in its words.
 cp -R assets/lproj/. "$APP/Contents/Resources/"
 
-# License notices travel with the binaries: the bundled font's license and the
-# texts it refers to, the native libraries clew-speak is built with
-# (licenses/SPEECH.md), and every Rust crate compiled into the three programs.
+# License notices travel with the binaries: Clew's own license, the bundled
+# font's license and the texts it refers to, the native libraries clew-speak is
+# built with (licenses/SPEECH.md), and every Rust crate compiled into the three
+# programs.
 LICENSES="$APP/Contents/Resources/Licenses"
 mkdir -p "$LICENSES"
+cp LICENSE "$LICENSES/"
 cp assets/NERDFONT-LICENSE.md "$LICENSES/"
 cp -R assets/licenses "$LICENSES/licenses"
 ./scripts/third-party-notices.sh "$LICENSES/THIRD-PARTY-NOTICES.txt" clew clew-server clew-speak

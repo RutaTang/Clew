@@ -6,12 +6,16 @@
 
 **任何代码库，都能轻松、流畅地读懂。**
 
-IDE 是你写代码的地方，Clew 是你读懂代码的地方。<br />
-打开一个文件夹，从整个项目一路读到某一行，解释就在代码旁边。
+IDE 是你写代码的地方，<br />
+而 Clew 是你读懂代码的集成理解环境（Integrated Understanding Environment，IUE）。
 
-<sub>[English](README.md) · **简体中文**</sub>
+[![版本](https://img.shields.io/github/v/release/RutaTang/Clew?style=flat-square&label=version&color=4078f2)](https://github.com/RutaTang/Clew/releases/latest)
+[![下载量](https://img.shields.io/github/downloads/RutaTang/Clew/total?style=flat-square&color=50a14f)](https://github.com/RutaTang/Clew/releases)
+[![许可证](https://img.shields.io/badge/license-MIT-yellow?style=flat-square)](LICENSE)
 
-<a href="https://github.com/RutaTang/Clew/releases/latest"><img alt="下载 macOS 版" src="assets/readme/download-macos.zh-CN.svg" height="40"></a>
+[English](README.md) · **简体中文** · [Français](README.fr.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
+
+<a href="https://github.com/RutaTang/Clew/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-macos.zh-CN.dark.svg"><img alt="下载 macOS 版" src="assets/readme/download-macos.zh-CN.svg" height="48"></picture></a>
 
 <br />
 
@@ -21,92 +25,85 @@ IDE 是你写代码的地方，Clew 是你读懂代码的地方。<br />
 
 ## Clew 做什么
 
-读代码的时间远多于写代码，可编辑器是为写而造的。Clew 为读而造：它是一个 **IUE**，即*集成理解环境*（Integrated Understanding Environment）。
+AI 生成的代码越来越多，要跟上它写出的东西也越来越难。Clew 就是为弥合这道差距而设计的。
 
-打开任意文件夹，Clew 会告诉你项目是怎么组成的，在代码旁边解释每个文件和函数，并让你顺着一次调用、一个值或一次改动一直读下去。IDE 给读者的东西这里也都有：语言服务器、搜索、运行、调试和 git 历史。
+架构可视化、薄弱点检测、导入图、调用图和项目图、模拟运行、调试、导览，还有更多功能：无论自上而下、自下而上，还是直接从你关心的功能入手，Clew 都能帮你读懂任何代码库。
 
-## 开始使用
+## 功能展示
 
-1. **下载** [最新版本](https://github.com/RutaTang/Clew/releases/latest)：macOS（Apple 芯片）下载 `.dmg`，Linux（x86-64）下载 `.tar.gz`。
-2. **打开一个文件夹**，里面是你想读的代码；再在 **设置 → 语言模型** 中填入你的模型密钥。
-3. **跟着教程走一遍**：按 **⌘⇧U**（Linux 上是 Ctrl+Shift+U），Clew 会在一个小示例项目上带你熟悉它。
+### 概览
 
-Clew 用你自己的密钥：Anthropic、OpenAI、DeepSeek，或任何兼容 OpenAI 的接口。各种图、搜索、运行和调试不需要密钥。
+概览帮你了解一个项目做什么、为何存在，以及如何工作。
 
-<sub>在 Linux 上，Clew 需要 ALSA（`libasound2`）以及 X11 或 Wayland 桌面。把压缩包解压到任意位置后运行 `clew`，`clew-server` 和 `clew-speak` 要和它放在一起。</sub>
+<img src="assets/readme/overview.gif" alt="一个用 Python 写的小茶店在 Clew 里的概览页：它做什么、它为何存在、它如何工作，以及从 main 到 send 的主流程。点击主流程里的 checkout，就会打开它的代码，旁边是它的解释。" width="1000" />
 
-## 读代码是什么样子
+### 架构
 
-读代码是自上而下的。下面每一步，离上一步都只有一次按键。
+架构帮你看清一个项目由什么组成、各部分如何相连，以及每个部分里面有什么。
 
-### 先看整个项目
+<img src="assets/readme/architecture.gif" alt="同一个小茶店在 Clew 里的架构页：虚线框里是它的各个部分，上方是使用它们的一方，旁边说明它如何工作。指针移到 teashop 包上，它和它的连接会亮起来；点击后进入其中，看到它自己的文件，以及一笔订单经过它们的路径。" width="1000" />
 
-<img src="assets/readme/overview.gif" alt="Clew 里关于整个项目的几个页面，依次是概览、架构、调用图和代码统计。" width="1000" />
+### 薄弱点
 
-打开文件之前，先看项目做什么、各部分如何配合：概览、架构、调用图、导入图、类型图、代码统计和术语表。
+薄弱点帮你找到最需要先关注的代码，以及原因。
 
-### 一次只跟一条线
+<img src="assets/readme/weak-spots.gif" alt="一个代码写得有些粗心的小茶店在 Clew 里的薄弱点页：六个函数和数据表，最薄弱的排在最前，每一个都列出原因，例如嵌套五层、捕获所有异常、没有主键。点击第一个 import_prices，就会打开它的代码，旁边是它的解释。" width="1000" />
 
-<img src="assets/readme/follow.gif" alt="用三种方式跟着一个函数读：谁调用它，它的一个值流向哪里，以及它的代码在项目历史中怎样改变。" width="1000" />
+### 调用图
 
-选一个函数，顺着它读：谁调用它，一个值从哪里来、到哪里去，以及代码是怎样一次次提交变成现在这样的（时间旅行）。
+调用图帮你看清哪些函数调用了哪些函数，以及为什么。
 
-### 运行它，或者模拟运行
+<img src="assets/readme/call-graph.gif" alt="小茶店在 Clew 里的调用图：29 个函数画成圆点，箭头从每个函数指向它调用的函数。点击 checkout，地图旁会打开一个面板：它做什么、哪两个函数调用它、它又调用哪五个函数，每次调用都写明原因。" width="1000" />
 
-<img src="assets/readme/run.gif" alt="代码下方是程序的输出，接着是停在断点上的调试器，带着调用栈和变量。" width="1000" />
+### 导入图
 
-像在 IDE 里一样运行、打断点调试。对于没法启动的代码，**模拟运行**会一步步走过它，而不真的运行任何东西。
+导入图帮你看清哪些文件依赖哪些文件，以及为什么。
 
-### 就地提问
+<img src="assets/readme/import-graph.gif" alt="小茶店在 Clew 里的导入图：11 个文件画成圆点，箭头从每个文件指向它导入的文件。点击 pricing.py，地图旁会打开一个面板：它做什么、哪三个文件导入它、它又导入哪两个文件，每次导入都写明原因。" width="1000" />
 
-<img src="assets/readme/ask.gif" alt="提问卡片：一个关于当前文件的问题，以及一个指向所依据的文件和行的回答。" width="1000" />
+### 模拟运行
 
-可以问光标所在的那一行，也可以问整个项目。回答会指向它依据的文件和行。提问可以使用你的 MCP 服务器，Claude Agent、Codex、Gemini CLI 这样的智能体也可以在同一个面板里工作。
+模拟运行帮你看清一个函数拿到你给的输入会做什么，而无需真正运行它。
 
-### 说出来
+<img src="assets/readme/fake-run.gif" alt="对小茶店的 discounts 做模拟运行：在表单里用普通的话写下 Ada 订了什么，点击“运行”，代码下方给出结果：她享有的两项折扣及金额、结束时的变量，以及所作的假设。" width="1000" />
 
-<img src="assets/readme/voice.gif" alt="Clew 正在听，按语音打开了一个文件，并把回答读出来。" width="1000" />
+### 导览
 
-说“Hey, Clew，打开 receipts”，文件就打开。开口提问，听它回答。语音的识别和朗读都在你的电脑上完成。
+导览帮你沿着代码理解一项功能之类的东西是如何工作的。
 
-### 只用键盘
+<img src="assets/readme/walkthrough.gif" alt="小茶店里一笔订单的导览：左侧列出六个步骤，中间是每一步的代码，下方说明它做了什么。点击两次“下一步”，从 API 走到结账，再到预留茶罐的地方。" width="1000" />
 
-<img src="assets/readme/jump.gif" alt="跳转模式：每个按钮和每一行上都有一个由字母组成的短代码，输入其中一个代码就按下了它。" width="1000" />
+### 向 Clew 提问
 
-**⌘J** 会给屏幕上每个能按的东西标上一个短代码。输入代码，就等于按下它。
+向 Clew 提问，帮你又快又顺畅地解开困惑，得到关于代码的答案。
 
-## Clew 如何工作
+<img src="assets/readme/ask.gif" alt="在小茶店的结账代码旁向 Clew 提问：点击一个建议的问题，刷卡被拒时茶罐会怎样。Clew 搜索代码、读取两个文件，回答说它们会放回货架；点击它引用的一行，就会打开那一行。" width="1000" />
 
-1. **你打开一个文件夹**，在本机，或通过 SSH 在另一台机器上。
-2. **Clew 读它。** tree-sitter 和语言服务器找出文件、符号、调用和导入。
-3. **你的模型解释它。** 一遍下来，每个文件夹、文件和函数都有一段解释。解释会保存下来，代码变了就重新写。
-4. **你来读**，从整个项目到某一行，解释就在代码旁边。
+### 跳转模式
 
-索引、各种图和语音都在你的电脑上运行。你的代码只会发给你选定的模型，用于解释、回答和语义搜索。
+跳转模式帮你用键盘到达 Clew 里的任何地方，使用它的任何功能。
 
-## 能读哪些语言
+<img src="assets/readme/jump.gif" alt="在小茶店的 pricing.py 上使用跳转模式：按下 ⌘J，每个按钮和每一行上都出现一个短代码。输入 A，只留下以它开头的代码；再输入 I，就打开了标着 AI 的那一行，checkout.py。" width="1000" />
 
-完整支持 Rust、Python、TypeScript 和 JavaScript、Go、Dart、Java、Kotlin、Scala、C、C++、C#、PHP、Ruby、Erlang、Elixir、Haskell 和 Zig；Lean 4 和 SQL 支持大部分功能；其他语言有语法高亮。详见[语言支持](docs/languages.zh-CN.md)。
+### 语音模式
 
-Clew 的界面有 English、简体中文、Français、한국어 和 日本語。
+语音模式帮你用语音到达 Clew 里的任何地方，使用它的任何功能。
 
-## 还有这些
+<img src="assets/readme/speak.gif" alt="在小茶店的 pricing.py 上使用语音模式：按下 ⇧⌘S，Clew 开始聆听。说“open receipts”，就打开了 receipts.py；问收据上的总额从哪里来，Clew 把答案念出来，点击“提问”就能看到写下来的答案和它引用的代码行。" width="1000" />
 
-- **插件。** 向你的智能体要一个 Clew 没有的命令、图或检查。它来写插件，Clew 在沙箱里运行它。见[插件](docs/plugins.zh-CN.md)。
-- **给其他智能体用的 Clew。** `clew-server mcp` 把项目的搜索、大纲、历史和解释交给 Claude Code 这样的智能体。见 [MCP 与 ACP](docs/mcp-acp.zh-CN.md)。
-- **项目图。** 数据库结构、路由、组件树等等，都从代码里读出来。见[项目图](docs/project-graphs.zh-CN.md)。
-- **经过证明的规则。** Clew 的安全所依赖的规则用 Lean 4 证明过，而不只是测试过。见[形式化验证](docs/verification.zh-CN.md)。
+## 支持的语言
 
-## 文档
-
-- [键盘操作](docs/keyboard.zh-CN.md)：命令面板、快捷键、跳转模式和阅读按键。
-- [语音](docs/voice.zh-CN.md)：可以说什么，以及负责听和说的模型。
-- [MCP 与 ACP](docs/mcp-acp.zh-CN.md)：提问里的 MCP 服务器、ACP 智能体，以及把 Clew 用作 MCP 服务器。
-- [语言支持](docs/languages.zh-CN.md)：每种语言支持什么，以及如何设置。
-- [项目图](docs/project-graphs.zh-CN.md)：Clew 从项目文件里读出的图。
-- [插件](docs/plugins.zh-CN.md)：怎样要一个插件，以及插件能做什么。
-- [形式化验证](docs/verification.zh-CN.md)：证明了什么，以及证明如何与代码对应。
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/languages.dark.svg"><img alt="Rust、Python、Lean 4、TypeScript、JavaScript、Dart、Java、Kotlin、Scala、C、C++、C#、PHP、Ruby、Erlang、Elixir、Haskell、Zig、Go、SQL" src="assets/readme/languages.svg" width="1000"></picture>
 
 ## 参与贡献
 
-Clew 还很年轻，每一个 issue、想法和 pull request 都有帮助。[提一个 issue](https://github.com/RutaTang/Clew/issues) 来报告问题或提出需求，或者[发一个 pull request](https://github.com/RutaTang/Clew/pulls)。
+Clew 还很年轻，我们非常期待你的帮助。[提一个 issue](https://github.com/RutaTang/Clew/issues) 来报告问题或提出需求，或者[发一个 pull request](https://github.com/RutaTang/Clew/pulls)。
+
+<a href="https://github.com/RutaTang/Clew/graphs/contributors"><img src="https://raw.githubusercontent.com/RutaTang/Clew/readme-charts/contributors.svg" alt="Clew 的贡献者"></a>
+
+<a href="https://github.com/RutaTang/Clew/stargazers"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/RutaTang/Clew/readme-charts/star-history.dark.svg"><img src="https://raw.githubusercontent.com/RutaTang/Clew/readme-charts/star-history.svg" alt="Clew 的 GitHub 星标历史" width="410"></picture></a>
+<a href="https://github.com/RutaTang/Clew/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/RutaTang/Clew/readme-charts/download-history.dark.svg"><img src="https://raw.githubusercontent.com/RutaTang/Clew/readme-charts/download-history.svg" alt="Clew 的下载历史" width="410"></picture></a>
+
+## 许可证
+
+Clew 以 [MIT 许可证](LICENSE) 发布。

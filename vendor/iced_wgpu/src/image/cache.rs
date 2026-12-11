@@ -232,10 +232,17 @@ impl Cache {
 
         let image = memory.host()?;
 
-        const MAX_SYNC_SIZE: usize = 2 * 1024 * 1024;
+        // clew patch: pixels already decoded are uploaded at once up to a
+        // full HD screen of them, the frames of a film among them: handed to
+        // the worker, each was drawn a frame or two late, and nothing in its
+        // place meanwhile (vendor/README.md).
+        let max_sync_size = match handle {
+            core::image::Handle::Rgba { .. } => 8 * 1024 * 1024,
+            _ => 2 * 1024 * 1024,
+        };
 
         // TODO: Concurrent Wasm support
-        if image.len() < MAX_SYNC_SIZE || cfg!(target_arch = "wasm32") {
+        if image.len() < max_sync_size || cfg!(target_arch = "wasm32") {
             let entry = self.atlas.upload(
                 device,
                 encoder,
