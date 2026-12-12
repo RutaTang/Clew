@@ -47230,6 +47230,21 @@ fn a_web_apps_component_suggests_debugging_it_in_a_browser() {
     assert!(launch_example(&root, Some("tsx")).contains("localhost:3000"));
 }
 
+/// Whether a connection to `addr` comes to be refused. Not asked once: a
+/// program another test starts at that moment holds a copy of every socket
+/// of this process until it has begun, and through it a closed listener's
+/// port takes connections, which no one answers, a moment longer.
+fn refuses(addr: &str) -> bool {
+    let began = std::time::Instant::now();
+    while std::net::TcpStream::connect(addr).is_ok() {
+        if began.elapsed() > std::time::Duration::from_secs(10) {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    true
+}
+
 /// A web page's own script runs in its page, in a browser — under Node it
 /// stopped at its first `document`. Debug and Run serve the page for the
 /// run (its module scripts and root paths load as they do from a server)
@@ -47287,7 +47302,7 @@ fn a_pages_script_runs_in_its_page_served_for_the_run() {
         !app.debug.page_servers.contains_key(&tab),
         "the run over, the page is no longer served"
     );
-    assert!(std::net::TcpStream::connect(&addr).is_err());
+    assert!(refuses(&addr), "stopped with its run");
     // Run opens it too, without the debugger — and Stop, which ends the
     // run with no Terminated from its adapter, stops its server.
     let _ = app.start_run();
@@ -47304,10 +47319,7 @@ fn a_pages_script_runs_in_its_page_served_for_the_run() {
     assert!(std::net::TcpStream::connect(&addr).is_ok());
     let _ = app.update(Message::Debug(DebugMsg::Stop));
     assert!(app.debug.page_servers.is_empty());
-    assert!(
-        std::net::TcpStream::connect(&addr).is_err(),
-        "stopped with its run"
-    );
+    assert!(refuses(&addr), "stopped with its run");
     // The page itself, read: the same — and it ran itself, not one picked
     // for it, as the script's run says its page was.
     assert_eq!(app.debug.ran_for.as_deref(), Some("app.js"));

@@ -7863,10 +7863,10 @@ mod tests {
     /// the order the resolver gave the two families in.
     #[test]
     fn a_connect_no_address_takes_says_what_says_most() {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        // Nothing listens on port 1. (A port taken from a listener closed a
+        // moment ago is not refused for sure: a program another test starts
+        // then holds a copy of the listener until it has begun.)
+        let closed = SocketAddr::from(([127, 0, 0, 1], 1));
         let v6 = SocketAddr::from(([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1], closed.port()));
         let unreachable = |addr: SocketAddr| {
             if addr.is_ipv6() {

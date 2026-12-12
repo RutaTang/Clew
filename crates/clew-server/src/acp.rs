@@ -1010,18 +1010,14 @@ mod tests {
         }
     }
 
-    /// A model endpoint nothing listens on: a turn that reaches it fails.
+    /// A model endpoint nothing listens on (port 1): a turn that reaches it
+    /// fails.
     fn no_model() -> llm::Config {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
         llm::Config::from_parts(
             llm::Provider::Custom,
             "k".into(),
             "m".into(),
-            format!("http://127.0.0.1:{port}"),
+            "http://127.0.0.1:1".into(),
         )
     }
 

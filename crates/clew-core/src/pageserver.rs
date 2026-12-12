@@ -428,6 +428,22 @@ mod tests {
         (status, kind, body.to_string())
     }
 
+    /// Whether a connection to `addr` comes to be refused. Not asked once: a
+    /// program another test starts at that moment holds a copy of every
+    /// socket of this process until it has begun, and through it a closed
+    /// listener's port takes connections, which no one answers, a moment
+    /// longer.
+    fn refuses(addr: &str) -> bool {
+        let began = std::time::Instant::now();
+        while TcpStream::connect(addr).is_ok() {
+            if began.elapsed() > Duration::from_secs(10) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+
     fn site() -> PathBuf {
         site_named("clew-page-server")
     }
@@ -481,8 +497,12 @@ mod tests {
         let localhost = format!("localhost:{}", server.addr.port());
         assert_eq!(get(&addr, "/index.html", &localhost).0, 200);
         assert_eq!(get(&addr, "/index.html", "evil.example:80").0, 403);
+        let serving = server.stop.clone();
         drop(server);
-        assert!(TcpStream::connect(&addr).is_err(), "stopped when dropped");
+        // Stopped when dropped: the thread that held the listener has ended,
+        // and the listener with it.
+        assert_eq!(Arc::strong_count(&serving), 1, "stopped when dropped");
+        assert!(refuses(&addr), "its port is given back");
         let _ = std::fs::remove_dir_all(&root);
     }
 
