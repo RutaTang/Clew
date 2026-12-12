@@ -177,41 +177,9 @@ pub(crate) fn setup_sheet<'a>(
     };
     let mut body = column![header].spacing(14);
 
-    if mode == SetupMode::Open {
-        body = body.push(
-            column![
-                row![
-                    text(tr!("Project data folder:"))
-                        .size(ts::BODY)
-                        .color(theme::dim()),
-                    // In the folder the sheet is named for, always: its whole
-                    // path ran on, wrapped mid-name, where the pointer
-                    // finds it now.
-                    super::toolbar::tip_wrapped(
-                        text(".clew")
-                            .size(ts::BODY)
-                            .font(crate::fonts::CODE)
-                            .color(theme::fg_muted())
-                            .wrapping(iced::widget::text::Wrapping::None),
-                        format!("{}/.clew", root.display()),
-                        iced::widget::tooltip::Position::Bottom,
-                    ),
-                ]
-                .spacing(6)
-                .align_y(iced::Center),
-                // What of it git sees: its notes showed up among the
-                // reader's uncommitted changes with no word why.
-                text(tr!(
-                    "Its notes and project settings can be committed with the project. Your own reading state stays out of git."
-                ))
-                .size(ts::SMALL)
-                .color(theme::dim())
-                .wrapping(iced::widget::text::Wrapping::Word),
-            ]
-            .spacing(4),
-        );
-    }
-
+    // A first open says nothing of where Clew keeps its data: the folder's
+    // name and what of it git sees stood here, over the choices, and were
+    // nothing the reader had to decide.
     let choice = |label: &'a str,
                   on: bool,
                   toggle: Option<fn(bool) -> Message>,
@@ -486,6 +454,10 @@ pub(crate) fn setup_sheet<'a>(
     // pressed for less than the sheet is about to say — nor where the line
     // above it is still settling.
     let ready = (!gated || asked.ready) && something && !looking;
+    // Drawn as a button to press wherever only its question's gate holds
+    // it (`Press::on_press_held`): with nothing ticked, or the look still
+    // on its way, it is faded as it was.
+    let lit = (!gated || asked.lit) && something && !looking;
     // Why Apply or Explain has nothing to do, once the look is in.
     let idle: Option<&'static str> = (!something && !looking).then(|| match (mode, setup) {
         (SetupMode::Manage, Some(s))
@@ -545,7 +517,7 @@ pub(crate) fn setup_sheet<'a>(
     let accept_button = button(accept_face)
         .style(theme::primary_button)
         .padding([6, 16])
-        .on_press_maybe(accept_press);
+        .on_press_held(lit, accept_press);
     // Nothing it could do — every server already set up, nothing left to
     // explain: "Cancel" had nothing to cancel — the sheet only closes.
     let decline_label = if matches!(
@@ -557,20 +529,32 @@ pub(crate) fn setup_sheet<'a>(
         decline_label
     };
     let decline_ready = !decline_gated || asked.ready;
+    // Open without setup is the sheet's second answer, and does something:
+    // a button beside Open, in the well every second choice has. As a bare
+    // word — Cancel's way, which only puts the sheet away — it read as a
+    // caption beside Open, and held back, as grey text.
+    let decline_style: fn(&iced::Theme, button::Status) -> button::Style = if decline_gated {
+        theme::secondary_button
+    } else {
+        theme::toolbar_button
+    };
     let decline_button = button(text(decline_label).size(ts::BASE))
-        .style(theme::toolbar_button)
+        .style(decline_style)
         .padding([6, 16])
         // Open without setup opens the project: no "no" to opening it, which
         // the × is; Cancel is. Gated, it waits as the Open does.
-        .on_press_maybe(if decline_gated {
-            super::heard::said_when(decline_ready, decline_label, decline)
-        } else {
-            Some(super::heard::answer(
-                decline_label,
-                super::heard::Answer::No,
-                decline,
-            ))
-        });
+        .on_press_held(
+            !decline_gated || asked.lit,
+            if decline_gated {
+                super::heard::said_when(decline_ready, decline_label, decline)
+            } else {
+                Some(super::heard::answer(
+                    decline_label,
+                    super::heard::Answer::No,
+                    decline,
+                ))
+            },
+        );
     // A first open of a folder with no code, nothing to set up for it: the
     // two buttons did the same — Open alone.
     let nothing_to_set_up = mode == SetupMode::Open
@@ -579,14 +563,9 @@ pub(crate) fn setup_sheet<'a>(
     let decline_button: Element<'a, Message> = if nothing_to_set_up {
         space().into()
     } else if decline_gated {
-        // What it leaves out, said where the pointer rests: beside Open, it
-        // opened the project too, and said nothing of the ticks it ignored.
-        super::toolbar::tip_at(
-            crate::ui::fresh::allow(decline_ready, decline_button),
-            tr!("Open the project and set nothing up. The choices above are ignored."),
-            None,
-            iced::widget::tooltip::Position::Top,
-        )
+        // Its name says what it does: nothing more is said where the
+        // pointer rests.
+        crate::ui::fresh::allow(decline_ready, decline_button)
     } else {
         decline_button.into()
     };

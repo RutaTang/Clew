@@ -94,6 +94,11 @@ pub fn imports_in(tree: &Tree, source: &str, lang: Lang) -> Vec<RawImport> {
         Lang::Kotlin => kotlin_imports(root, source, query),
         Lang::Scala => scala_imports(root, source, query),
         Lang::Elixir => elixir_imports(root, source, query),
+        Lang::Dafny => dafny_imports(root, source, query),
+        Lang::Solidity => crate::solidity::imports(root, source, query),
+        // Read off the calls that load code ([`crate::lua::imports`]).
+        Lang::Lua => crate::lua::imports(root, source),
+        Lang::Swift => swift_imports(root, source, query),
         Lang::C | Lang::Cpp => c_includes(root, source, query),
         Lang::Bash => bash_imports(root, source, query),
         Lang::Json
@@ -132,6 +137,10 @@ pub fn import_query(lang: Lang) -> Result<&'static Query, QueryError> {
         Lang::Kotlin => Some(KOTLIN_QUERY),
         Lang::Scala => Some(SCALA_QUERY),
         Lang::Elixir => Some(ELIXIR_QUERY),
+        Lang::Dafny => Some(DAFNY_QUERY),
+        Lang::Solidity => Some(crate::solidity::IMPORT_QUERY),
+        Lang::Lua => Some(crate::lua::IMPORT_QUERY),
+        Lang::Swift => Some(SWIFT_QUERY),
         Lang::C | Lang::Cpp => Some(C_QUERY),
         Lang::Bash => Some(BASH_QUERY),
         Lang::Json
@@ -1355,6 +1364,13 @@ pub fn statement_of(raw: &RawImport, lang: Lang) -> String {
             .unwrap_or(&raw.module)
             .to_string(),
         Lang::CSharp if raw.is_mod_decl => format!("namespace {}", raw.module),
+        Lang::Lua => crate::lua::statement(&raw.module),
+        Lang::Dafny if raw.is_mod_decl => format!("module {}", raw.module),
+        Lang::Dafny => match raw.module.strip_prefix(DAFNY_INCLUDE) {
+            Some(path) => format!("include \"{path}\""),
+            None => format!("import {}", dafny_import_parts(&raw.module).0),
+        },
+        Lang::Swift => format!("import {}", raw.module),
         Lang::Erlang => match raw.module.strip_prefix(ERLANG_LIB) {
             Some(path) => format!("-include_lib(\"{path}\")"),
             None => raw
@@ -2433,6 +2449,244 @@ fn zig_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
     out
 }
 
+// Swift: each module a file imports.
+const SWIFT_QUERY: &str = "(import_declaration) @import";
+
+/// Swift: each module a file imports, by its name — `import Foundation`,
+/// `@testable import Shop`; of a declaration imported alone (`import
+/// struct Foundation.URL`), its path (`Foundation.URL`): the module is its
+/// first name.
+fn swift_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
+    let mut out = Vec::new();
+    for_each_match(root, query, src, |caps| {
+        if out.len() >= MAX_RUST_IMPORTS {
+            return;
+        }
+        let Some(import) = capture(caps, "import") else {
+            return;
+        };
+        let mut cursor = import.walk();
+        let name = import
+            .named_children(&mut cursor)
+            .find(|c| c.kind() == "identifier")
+            .map(|id| node_text(id, src).split_whitespace().collect::<String>());
+        if let Some(name) = name.filter(|n| n.len() <= MAX_RUST_IMPORT_LEN) {
+            push_module(&mut out, &name, line_of(import));
+        }
+    });
+    out
+}
+
+/// Prefix of the file a Dafny `include` names (`include:../util/Seq.dfy`),
+/// where an `import` names a module.
+pub const DAFNY_INCLUDE: &str = "include:";
+
+/// Separates the module a Dafny `import` names from the module it is
+/// written in: `Seq@Collections.Lists` is `import Seq` inside `module
+/// Collections.Lists`. Dafny looks a name up from the module that says it
+/// outward, so `Seq` there is `Collections.Lists.Seq`, `Collections.Seq` or
+/// `Seq`, the first there is. Never part of a module's name.
+pub const DAFNY_WITHIN: char = '@';
+
+/// A Dafny import's specifier as the module it names and the module it is
+/// written in (empty at a file's top level): see [`DAFNY_WITHIN`].
+pub fn dafny_import_parts(module: &str) -> (&str, &str) {
+    module.split_once(DAFNY_WITHIN).unwrap_or((module, ""))
+}
+
+// Dafny: the files a file includes, the modules it declares and the
+// modules those import, refine or replace.
+const DAFNY_QUERY: &str = r#"
+(include_directive (string_literal) @include)
+(module_definition name: (qualified_name) @name) @module
+(module_import) @import
+"#;
+
+/// Dafny: each `include`d file as written ([`DAFNY_INCLUDE`]); each module
+/// the file declares, by its full name (declarations, see
+/// `RawImport::is_mod_decl`): `module A { module B { … } }` declares `A`
+/// and `A.B`, and so does `module A.B { … }`; and each module one of them
+/// imports (`import opened M`, `import L = Std.Collections.Seq`), refines
+/// or replaces, with the module that says so ([`DAFNY_WITHIN`]) — a module
+/// refined is looked up from where the refining one is declared.
+fn dafny_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
+    let mut out = Vec::new();
+    // Each module declaration with its own name and what it refines or
+    // replaces; each import with the module it names and the name it
+    // gives it (`import S = Std.Seq`).
+    let mut modules: Vec<(Node, String, Option<String>)> = Vec::new();
+    let mut imports: Vec<(Node, String, Option<String>)> = Vec::new();
+    let name_of = |node: Node| {
+        let name: String = node_text(node, src).split_whitespace().collect();
+        (!name.is_empty() && name.len() <= MAX_RUST_IMPORT_LEN).then_some(name)
+    };
+    for_each_match(root, query, src, |caps| {
+        if out.len() + modules.len() + imports.len() >= MAX_RUST_IMPORTS {
+            return;
+        }
+        if let Some(include) = capture(caps, "include") {
+            if let Some(path) = dafny_string(node_text(include, src))
+                && path.len() <= MAX_RUST_IMPORT_LEN
+            {
+                push_module(
+                    &mut out,
+                    &format!("{DAFNY_INCLUDE}{path}"),
+                    line_of(include),
+                );
+            }
+            return;
+        }
+        if let (Some(decl), Some(name)) = (capture(caps, "module"), capture(caps, "name")) {
+            let mut cursor = decl.walk();
+            let base = decl
+                .named_children(&mut cursor)
+                .find(|c| matches!(c.kind(), "refines_clause" | "replaces_clause"))
+                .and_then(|c| c.named_child(0))
+                .and_then(name_of);
+            if let Some(name) = name_of(name) {
+                modules.push((decl, name, base));
+            }
+            return;
+        }
+        if let Some(import) = capture(caps, "import") {
+            let mut cursor = import.walk();
+            let target = import
+                .named_children(&mut cursor)
+                .find(|c| c.kind() == "qualified_name")
+                .and_then(name_of);
+            let alias = import.child_by_field_name("name").and_then(name_of);
+            if let Some(target) = target {
+                imports.push((import, target, alias));
+            }
+        }
+    });
+    // The declarations enclosing one start before it and end after it: a
+    // stack of the open ones, in source order, gives each its full name (as
+    // C#'s namespaces are read).
+    modules.sort_by_key(|(decl, ..)| decl.start_byte());
+    let mut open: Vec<(usize, String)> = Vec::new();
+    let mut spans: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let within = |name: &str, scope: &str| match scope.is_empty() {
+        true => name.to_string(),
+        false => format!("{name}{DAFNY_WITHIN}{scope}"),
+    };
+    let mut declared: std::collections::HashSet<String> = Default::default();
+    // What is named, from which module, on which line; and the names the
+    // imports bind, each in its module: `import S = Std.Seq` binds `S`,
+    // `import Std.Seq` binds `Seq`.
+    let mut named: Vec<(String, String, usize)> = Vec::new();
+    let mut bound: Vec<(String, String, String)> = Vec::new();
+    for (decl, name, base) in modules {
+        while open
+            .last()
+            .is_some_and(|(end, _)| *end <= decl.start_byte())
+        {
+            open.pop();
+        }
+        let outer = open
+            .last()
+            .map_or("", |(_, outer)| outer.as_str())
+            .to_string();
+        let full = match outer.is_empty() {
+            true => name,
+            false => format!("{outer}.{name}"),
+        };
+        if full.len() > MAX_RUST_IMPORT_LEN {
+            continue;
+        }
+        // `module A.B.C` declares `A` and `A.B` on its way to `A.B.C`.
+        let own = full.len() - outer.len();
+        for (at, _) in full
+            .match_indices('.')
+            .filter(|(at, _)| *at > full.len() - own)
+            .chain([(full.len(), "")])
+        {
+            if declared.insert(full[..at].to_string()) {
+                push_declaration(&mut out, &full[..at], line_of(decl));
+            }
+        }
+        if let Some(base) = base {
+            // Looked up from the module the refining one is in: its
+            // name's own parent (`module A.B.C refines X` reads `X` in
+            // `A.B`).
+            let parent = full.rsplit_once('.').map_or("", |(parent, _)| parent);
+            named.push((base, parent.to_string(), line_of(decl)));
+        }
+        spans.push((decl.byte_range(), full.clone()));
+        open.push((decl.end_byte(), full));
+    }
+    for (import, target, alias) in imports {
+        // The innermost module holding the import: the last one, in source
+        // order, that does.
+        let scope = spans
+            .iter()
+            .rev()
+            .find(|(span, _)| span.start <= import.start_byte() && import.end_byte() <= span.end)
+            .map_or("", |(_, name)| name.as_str());
+        let last = target.rsplit('.').next().unwrap_or(&target);
+        let name = alias.unwrap_or_else(|| last.to_string());
+        if name != target {
+            bound.push((scope.to_string(), name, target.clone()));
+        }
+        named.push((target, scope.to_string(), line_of(import)));
+    }
+    for (target, scope, line) in named {
+        // A path that begins with a name an import bound is that import's
+        // module's (`import Small = Large.Small` after `import Large =
+        // Uint16Seq`), read from where the import stands.
+        let (mut target, mut scope) = (target, scope);
+        for _ in 0..DAFNY_ALIAS_HOPS {
+            let first = target.split('.').next().unwrap_or("");
+            let mut around = Some(scope.as_str());
+            let mut found = None;
+            while let Some(module) = around {
+                found = bound
+                    .iter()
+                    .find(|(at, name, to)| at == module && name == first && *to != target);
+                if found.is_some() {
+                    break;
+                }
+                around = match module.rsplit_once('.') {
+                    Some((outer, _)) => Some(outer),
+                    None => (!module.is_empty()).then_some(""),
+                };
+            }
+            let Some((at, _, to)) = found else { break };
+            target = format!("{to}{}", &target[first.len()..]);
+            scope = at.clone();
+        }
+        if target.len() <= MAX_RUST_IMPORT_LEN {
+            push_module(&mut out, &within(&target, &scope), line);
+        }
+    }
+    out.sort_by_key(|raw| raw.line);
+    out
+}
+
+/// Most imports' names a Dafny path is read through: a name bound to a
+/// path that begins with another bound name, and so on.
+const DAFNY_ALIAS_HOPS: usize = 4;
+
+/// What a Dafny string literal says, when it writes a path out: a plain
+/// one's text with its escaped backslashes and quotes read, a verbatim
+/// one's (`@"…"`) with its doubled quotes.
+fn dafny_string(literal: &str) -> Option<String> {
+    let literal = literal.trim();
+    if let Some(verbatim) = literal.strip_prefix("@\"") {
+        return Some(verbatim.strip_suffix('"')?.replace("\"\"", "\""));
+    }
+    let inner = literal.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => out.push(chars.next()?),
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
 // A shell script's commands: the ones that read another script are picked
 // out by their words in `bash_imports`.
 const BASH_QUERY: &str = r#"
@@ -3304,6 +3558,21 @@ mod extraction_tests {
         let src = "const std = @import(\"std\");\nconst x = @import(\"util/x.zig\");\n\
                    const F = @import(\"../f.zig\").Foo;\nconst e = @embedFile(\"a.txt\");\n";
         assert_eq!(modules(src, "zig"), ["std", "util/x.zig", "../f.zig"]);
+    }
+
+    /// Swift: each module by its name, `@testable` or `@_exported` too,
+    /// and a declaration's path where one alone is imported.
+    #[test]
+    fn swift_imports_name_modules() {
+        let src = include_str!("../tests/fixtures/langs/a.swift");
+        assert_eq!(
+            modules(src, "swift"),
+            ["Foundation", "Foundation.URL", "XCTest", "Testing"]
+        );
+        let src = "@testable import Shop\n@_exported import Other\nimport func Darwin.sqrt\n";
+        assert_eq!(modules(src, "swift"), ["Shop", "Other", "Darwin.sqrt"]);
+        let raw = &imports_of(src, "swift")[0];
+        assert_eq!(statement_of(raw, Lang::Swift), "import Shop");
     }
 
     /// A PHP group gives each entry its prefix, and a nested C# namespace its

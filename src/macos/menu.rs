@@ -1,4 +1,4 @@
-//! The native macOS menu bar (clew / File / Edit / View / Go).
+//! The native macOS menu bar (clew / File / Edit / View / Tools / Go / Window).
 //!
 //! clew runs frameless, but the app menu bar lives at the top of the screen,
 //! independent of window chrome. Menu clicks are bridged into the iced update
@@ -71,6 +71,12 @@ const THEME_LIGHT: isize = 24;
 const THEME_DARK: isize = 25;
 const CHECK_UPDATES: isize = 26;
 const QUIT: isize = 27;
+const MINIMIZE: isize = 28;
+const ZOOM: isize = 29;
+
+/// The title of the menu of the windows themselves, which AppKit is given to
+/// list them in (`set_main_menu`).
+const WINDOW_MENU: &str = tr_noop!("Window");
 
 /// First tag of the keymap-action items: `ACTION_TAG_BASE + i` is
 /// `Action::ALL[i]`. Well clear of the fixed tags above.
@@ -141,6 +147,10 @@ fn message_for(tag: isize) -> Option<Message> {
         CHECK_UPDATES => Message::Updater(UpdaterMsg::Check),
         FULLSCREEN => Message::Window(WindowMsg::ToggleFullscreen),
         CLOSE_WINDOW => Message::Window(WindowMsg::Close),
+        // Bridged, as Close Window is: the windows' own buttons are hidden,
+        // and `performMiniaturize:` and `performZoom:` press those.
+        MINIMIZE => Message::Window(WindowMsg::Minimize),
+        ZOOM => Message::Window(WindowMsg::ToggleMaximize),
         _ => return None,
     })
 }
@@ -410,6 +420,22 @@ fn menu_model(keymap: &Keymap) -> Vec<MenuSpec> {
             entries,
         });
     }
+    // The windows themselves, last as on every Mac: with several open there
+    // was no menu to minimize one from, bring them all forward, or pick one
+    // by its name — AppKit lists them under these rows (`WINDOW_MENU`).
+    menus.push(MenuSpec {
+        title: WINDOW_MENU,
+        entries: vec![
+            command(tr_noop!("Minimize"), MINIMIZE),
+            command(tr_noop!("Zoom"), ZOOM),
+            Entry::Separator,
+            Entry::Standard {
+                title: tr_noop!("Bring All to Front"),
+                action: sel!(arrangeInFront:),
+                key: None,
+            },
+        ],
+    });
     let mut taken: Vec<KeyEquivalent> = Vec::new();
     for menu in &mut menus {
         for entry in &mut menu.entries {
@@ -435,10 +461,16 @@ fn set_main_menu(mtm: MainThreadMarker, keymap: &Keymap) {
         unsafe { msg_send![super(this), init] }
     });
     let main = NSMenu::new(mtm);
-    for spec in menu_model(keymap) {
-        main.addItem(&submenu(mtm, &spec, target));
-    }
     let app = NSApplication::sharedApplication(mtm);
+    for spec in menu_model(keymap) {
+        let carrier = submenu(mtm, &spec, target);
+        // AppKit keeps the open windows listed at the foot of this one, by
+        // their titles, the one in front ticked.
+        if spec.title == WINDOW_MENU {
+            app.setWindowsMenu(carrier.submenu().as_deref());
+        }
+        main.addItem(&carrier);
+    }
     app.setMainMenu(Some(&main));
 }
 
@@ -680,6 +712,52 @@ mod tests {
                 chord.caps()
             );
         }
+    }
+
+    /// The windows have a menu of their own, last in the bar as on every
+    /// Mac: Minimize on ⌘M and Zoom, both through the bridge to the window
+    /// in front (its own buttons are hidden, and AppKit's `perform…:`
+    /// press those), and Bring All to Front, AppKit's own. With several
+    /// windows open there was no menu to reach one from.
+    #[test]
+    fn the_windows_have_a_menu_of_their_own() {
+        let model = menu_model(&Keymap::defaults());
+        let window = model.last().expect("a menu bar");
+        assert_eq!(window.title, WINDOW_MENU);
+        let titles: Vec<&str> = window
+            .entries
+            .iter()
+            .map(|entry| match entry {
+                Entry::Bridged { title, .. } | Entry::Standard { title, .. } => *title,
+                Entry::Separator => "-",
+            })
+            .collect();
+        assert_eq!(titles, ["Minimize", "Zoom", "-", "Bring All to Front"]);
+        assert!(matches!(
+            &window.entries[0],
+            Entry::Bridged { tag: MINIMIZE, key: Some(key), .. }
+                if *key == KeyEquivalent::of(Chord::cmd('m'))
+        ));
+        assert!(matches!(
+            command_for(MINIMIZE),
+            Some(MenuCmd::App(Message::Window(WindowMsg::Minimize)))
+        ));
+        assert!(matches!(
+            command_for(ZOOM),
+            Some(MenuCmd::App(Message::Window(WindowMsg::ToggleMaximize)))
+        ));
+        assert!(matches!(
+            &window.entries[3],
+            Entry::Standard { action, .. } if *action == sel!(arrangeInFront:)
+        ));
+        // And File still begins with New Window, the shell's own.
+        let file = &model[1];
+        assert!(matches!(
+            &file.entries[0],
+            Entry::Bridged { title: "New Window", tag: NEW_WINDOW, key: Some(key) }
+                if *key == KeyEquivalent::of(Chord::cmd('n'))
+        ));
+        assert!(matches!(command_for(NEW_WINDOW), Some(MenuCmd::NewWindow)));
     }
 
     /// Unknown tags resolve to nothing rather than to some action.

@@ -575,6 +575,23 @@ pub static SERVERS: &[ServerSpec] = &[
         },
     },
     ServerSpec {
+        name: "solidity",
+        version: "latest",
+        languages: &["solidity"],
+        args: &["--stdio"],
+        runs_project_code: Some("its Hardhat or Truffle config, which it loads"),
+        // Nomic Foundation's server (the one Hardhat's editor extension
+        // runs): it reads Foundry's remappings and Hardhat's and Truffle's
+        // configs, and compiles with the solc each file's pragma asks for.
+        source: Source::Install {
+            tool: "npm",
+            kind: Installer::Npm {
+                packages: &["@nomicfoundation/solidity-language-server"],
+            },
+            binary: "node_modules/.bin/nomicfoundation-solidity-language-server",
+        },
+    },
+    ServerSpec {
         name: "ruby-lsp",
         version: "toolchain",
         languages: &["ruby"],
@@ -672,6 +689,44 @@ pub static SERVERS: &[ServerSpec] = &[
         runs_project_code: Some("its Mix project — mix.exs and the dependencies it compiles"),
         source: Source::Toolchain {
             binary: "elixir-ls",
+        },
+    },
+    ServerSpec {
+        name: "dafny",
+        version: "toolchain",
+        languages: &["dafny"],
+        args: &["server"],
+        // (It verifies the project's code and runs none of it.)
+        runs_project_code: None,
+        // Dafny's own language server, a command of the `dafny` program.
+        source: Source::Toolchain { binary: "dafny" },
+    },
+    ServerSpec {
+        name: "lua-language-server",
+        version: "toolchain",
+        languages: &["lua"],
+        args: &[],
+        // (A plugin script a project's `.luarc.json` names is loaded only
+        // once the client says to trust it, and Clew answers no question
+        // of a server's: none is run.)
+        runs_project_code: None,
+        // LuaLS, as Homebrew installs it; it speaks on stdio by default.
+        source: Source::Toolchain {
+            binary: "lua-language-server",
+        },
+    },
+    ServerSpec {
+        name: "sourcekit-lsp",
+        version: "toolchain",
+        languages: &["swift"],
+        args: &[],
+        runs_project_code: Some(
+            "its Package.swift, which SwiftPM runs to read the package, and the build plugins it names",
+        ),
+        // Swift's own server, from the toolchain: Xcode's, the Command Line
+        // Tools', or swift.org's.
+        source: Source::Toolchain {
+            binary: "sourcekit-lsp",
         },
     },
     ServerSpec {

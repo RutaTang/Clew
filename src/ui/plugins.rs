@@ -162,8 +162,10 @@ pub(crate) fn plugin_page<'a>(
     // and only pressable once none does — another command's run turned
     // it as if this page were being refreshed.
     let again = page.again.clone().map(|again| {
-        super::toolbar::busy_action(
+        // As large as the × it stands beside.
+        super::chrome::beside_close(
             crate::glyph::Glyph::Refresh,
+            tr!("Run Again"),
             tr!("Run Again"),
             (!running).then_some(Message::Plugin(PluginMsg::RunAgain(again))),
             its_own,
@@ -576,12 +578,15 @@ pub(crate) fn plugin_install_modal(
                     button(text(accept).size(ts::BASE))
                         .style(theme::primary_button)
                         .padding([6, 16])
-                        .on_press_maybe(heard::answer_when(
-                            ready,
-                            accept,
-                            heard::Answer::Yes,
-                            Message::Plugin(PluginMsg::InstallAllowed(number))
-                        ))
+                        .on_press_held(
+                            asked.lit,
+                            heard::answer_when(
+                                ready,
+                                accept,
+                                heard::Answer::Yes,
+                                Message::Plugin(PluginMsg::InstallAllowed(number))
+                            )
+                        )
                 ),
             ]
             .spacing(10)

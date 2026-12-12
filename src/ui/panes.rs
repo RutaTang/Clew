@@ -3118,9 +3118,11 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
             vec![
                 super::form::primary(
                     &open,
-                    Some(Message::Project(crate::ProjectMsg::FolderPicked(Some(
+                    // In the place of the folder open here, which it is
+                    // the right one for: not beside it, in another window.
+                    Some(Message::Project(crate::ProjectMsg::OpenInstead(
                         outer.clone(),
-                    )))),
+                    ))),
                 )
                 .into(),
             ],

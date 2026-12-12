@@ -54,19 +54,21 @@
 //! on the same chords.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iced::futures::FutureExt;
 use iced::futures::future::BoxFuture;
-use iced::{Element, Subscription, Task, Theme, keyboard, window};
+use iced::{Element, Size, Subscription, Task, Theme, keyboard, window};
 
 use crate::app::UnsavedEdits;
+use crate::app::beside::Spot;
 use crate::app::voice::Listening;
 use crate::tr_noop;
 use crate::{App, Message};
-use crate::{EditorMsg, SettingsMsg, TutorialMsg, UpdaterMsg, WindowMsg};
+use crate::{EditorMsg, ProjectMsg, SettingsMsg, TutorialMsg, UpdaterMsg, WindowMsg};
 
 /// The daemon's top-level state: one `App` per open window.
 pub struct Clew {
@@ -100,6 +102,10 @@ pub struct Clew {
     relaunch: bool,
     /// The last ticket handed out, to a question, a wait or a teardown.
     tickets: u64,
+    /// The windows opened for a folder ([`Clew::place_folder`]), and which,
+    /// until it is open in them: one whose folder is refused at its first
+    /// open has nothing else to be there for, and goes.
+    born_for: HashMap<window::Id, PathBuf>,
     /// What the shell leaves to the platform.
     platform: Box<dyn Platform>,
 }
@@ -277,6 +283,12 @@ trait Platform {
     /// End the sheets on `window`, each answering [`Answer::Ended`]: before
     /// it closes, and when the question they show no longer stands.
     fn dismiss(&self, window: window::Id) -> Task<()>;
+    /// Where a window opened beside `front` goes, and how large
+    /// (`crate::app::beside`) — `front` being `size` inside: `None` where
+    /// the window system says nothing of where a window is (Wayland, which
+    /// places windows itself). Nothing at all for a window iced no longer
+    /// has, or has not opened yet.
+    fn beside(&self, front: window::Id, size: Size) -> Task<Option<Spot>>;
     /// Resolves once every clew-server this process spawned has been reaped.
     fn servers_reaped(&self) -> BoxFuture<'static, ()>;
     /// How long an exit waits for one teardown at most — and a close, or a
@@ -314,6 +326,27 @@ impl Platform for Native {
 
     fn dismiss(&self, window: window::Id) -> Task<()> {
         end_sheets(window)
+    }
+
+    fn beside(&self, front: window::Id, size: Size) -> Task<Option<Spot>> {
+        let least = crate::window_settings().min_size.unwrap_or(Size::ZERO);
+        // On macOS from the window itself, which knows its screen: what of
+        // it is clear of the menu bar and the Dock, and which screen it is.
+        #[cfg(target_os = "macos")]
+        {
+            let _ = size;
+            iced::window::run(front, move |front| {
+                crate::macos::window::beside(front, least)
+            })
+        }
+        // Elsewhere iced says where the window is, and nothing of its
+        // screen: a step from it, wherever that falls.
+        #[cfg(not(target_os = "macos"))]
+        {
+            iced::window::position(front).map(move |at| {
+                at.map(|at| crate::app::beside::beside(iced::Rectangle::new(at, size), None, least))
+            })
+        }
     }
 
     fn servers_reaped(&self) -> BoxFuture<'static, ()> {
@@ -508,9 +541,15 @@ pub fn boot() -> (Clew, Task<Shell>) {
     // up at runtime, and the data root they now live in is never swept by the
     // OS. Off-thread: it can be removing a disk image, and nothing waits on it.
     std::thread::spawn(crate::updater::sweep_stale_downloads);
-    // The first window restores the last-opened project; New Window opens empty.
-    let task = clew.open_window(true);
-    (clew, task)
+    // The first window opens what clew was started with; New Window opens
+    // empty.
+    let task = clew.open_window(true, None);
+    // Clew's windows are never one window's tabs: macOS, told in System
+    // Settings to prefer tabs, made every new window a tab of the first —
+    // in a tab bar that sits in the title bar these windows hide — and put
+    // its tab commands in the Window menu.
+    let untabbed = iced::window::allow_automatic_tabbing(false);
+    (clew, Task::batch([task, untabbed]))
 }
 
 impl Clew {
@@ -527,6 +566,7 @@ impl Clew {
             exiting: false,
             relaunch: false,
             tickets: 0,
+            born_for: HashMap::new(),
             platform,
         }
     }
@@ -537,10 +577,32 @@ impl Clew {
         self.tickets
     }
 
-    /// Open a new window with a fresh `App`. `restore` reopens the last project
-    /// (used for the first window at launch); otherwise the window starts empty,
-    /// ready for the user to open a folder — the standard "New Window".
-    fn open_window(&mut self, restore: bool) -> Task<Shell> {
+    /// Open a new window with a fresh `App`. `restore` opens what clew was
+    /// started with (the first window, at launch); otherwise the window
+    /// starts empty, ready for the user to open a folder — the standard
+    /// "New Window" — or with `first` already told to it: the folder it is
+    /// opened for, so it is never drawn without it.
+    ///
+    /// It opens a step from the window in front ([`Platform::beside`]),
+    /// which every window opened exactly over, at the same size — nothing
+    /// but what was in it said a window had opened.
+    fn open_window(&mut self, restore: bool, first: Option<Message>) -> Task<Shell> {
+        self.open(restore, first).1
+    }
+
+    /// [`Clew::open_window`], and which window it opened.
+    fn open(&mut self, restore: bool, first: Option<Message>) -> (window::Id, Task<Shell>) {
+        // The window it opens beside: the one in front, as far as the shell
+        // knows — one that fills its screen has no room beside it, and the
+        // new one opens in the middle, at its own size.
+        let front = self
+            .focused
+            .filter(|front| self.windows.contains_key(front))
+            .or_else(|| self.windows.keys().next().copied());
+        let beside = front
+            .and_then(|front| self.windows.get(&front).map(|app| (front, app)))
+            .filter(|(_, app)| !app.fullscreen && !app.maximized)
+            .map(|(front, app)| (front, Size::new(app.window_width, app.window_height)));
         // What the windows already open run on: the keymap and the voice
         // settings. Building an `App` loads both from `config.toml`, so a
         // later window fired other chords than they did after a binding's
@@ -548,35 +610,134 @@ impl Clew {
         // setting whose save failed — and its next voice change carried that
         // to every window. It joins them instead. (The appearance it joins
         // by itself: `theme::init` applies the saved one once, for the first
-        // window.)
-        let live = self
-            .windows
-            .values()
-            .next()
-            .map(|app| (app.keymap.clone(), app.voice.prefs.clone()));
+        // window.) And what else is chosen for every window
+        // (`App::shared`), and the folders opened before: read from its
+        // file only at launch, so a new window's welcome screen offered
+        // none of them.
+        let live = front.and_then(|front| self.windows.get(&front)).map(|app| {
+            (
+                app.keymap.clone(),
+                app.voice.prefs.clone(),
+                app.shared(),
+                app.recent_folders.clone(),
+            )
+        });
         let (mut app, init) = if restore {
             App::new()
         } else {
             (App::blank(), Task::none())
         };
-        if let Some((keymap, voice)) = live {
+        if let Some((keymap, voice, shared, recent)) = live {
             app.keymap = keymap;
             app.voice.prefs = voice;
+            app.join(shared);
+            app.recent_folders = recent;
         }
-        let (id, open) = iced::window::open(crate::window_settings());
+        let id = window::Id::unique();
         // The App targets window operations (close / minimize / fullscreen) at
         // its own window.
         app.main_window = Some(id);
+        let first = match first {
+            Some(first) => app.update(first),
+            None => Task::none(),
+        };
         self.windows.insert(id, app);
         self.focused = Some(id);
         // Called by its name: the window in front waits for it.
         wait_in_front(self, id, None);
-        Task::batch([
+        let open = match beside {
+            // Where it goes is the window in front's to say first. Whatever
+            // comes of asking — a spot, none, or no answer at all, for a
+            // window iced does not have — the window opens: one with an
+            // `App` and nothing on screen would keep clew running unseen
+            // once every other window had closed.
+            Some((front, size)) => {
+                let spot = Arc::new(Mutex::new(None));
+                let found = spot.clone();
+                self.platform
+                    .beside(front, size)
+                    .map(move |at| {
+                        *found.lock().unwrap_or_else(|e| e.into_inner()) = at;
+                    })
+                    .discard()
+                    .chain(Task::done(()).then(move |()| {
+                        open_at(id, *spot.lock().unwrap_or_else(|e| e.into_inner()))
+                    }))
+            }
+            None => open_at(id, None),
+        };
+        let task = Task::batch([
             init.map(move |m| Shell::Window(id, m)),
+            first.map(move |m| Shell::Window(id, m)),
             // The window actually opens when this Task runs; its id output is
             // unused (chrome setup happens on the Window::Opened event instead).
             open.map(move |_| Shell::Window(id, Message::Noop)),
-        ])
+        ]);
+        (id, task)
+    }
+
+    /// Where a folder picked in window `id` opens, when that is not `id`
+    /// itself — `None` leaves it to the window, as before there was more
+    /// than one.
+    ///
+    /// One folder, one window. A folder open already — or being opened: the
+    /// question of its first open on screen, its files being read — is not
+    /// opened a second time: its window comes forward. Two windows on one
+    /// folder each kept the reading trail, the place in each file and the
+    /// explanations' cache in the same files under its `.clew`, the last to
+    /// write winning. And a window with a folder open keeps it: another
+    /// folder opens in a window of its own, beside it, where it used to take
+    /// the first one's place — everything running for that one stopped, and
+    /// its place on screen gone — for want of a second window. (Close Folder
+    /// empties a window for the next one.) So does a folder of this machine
+    /// picked in a window that is on another host, where the pick went
+    /// nowhere.
+    ///
+    /// `instead` is a folder asked for in the place of the one open in `id`
+    /// (`ProjectMsg::OpenInstead`): it comes forward where it is open
+    /// already, and is otherwise `id`'s to open, never another window's.
+    fn place_folder(&mut self, id: window::Id, root: &Path, instead: bool) -> Option<Task<Shell>> {
+        let app = self.windows.get(&id)?;
+        // A folder on another host is that window's own business: nothing
+        // here can look at it.
+        if instead && app.connection.is_remote() {
+            return None;
+        }
+        // Not there: the window says so, and takes it off its list.
+        if !root.is_dir() {
+            return None;
+        }
+        let real = root.canonicalize().ok();
+        let real = real.as_deref();
+        // Its own, picked again: read again here, as it was.
+        if app.holds_folder(root, real) {
+            return None;
+        }
+        // The pick is taken from the window it was made in: told so, it
+        // puts away the menu the pick came from.
+        let taken = Task::done(Shell::Window(
+            id,
+            Message::Project(ProjectMsg::FolderPicked(None)),
+        ));
+        let elsewhere = self
+            .windows
+            .iter()
+            .find(|(_, other)| other.holds_folder(root, real))
+            .map(|(other, _)| *other);
+        if let Some(other) = elsewhere {
+            let forward = self
+                .platform
+                .present(other, Asker::User, Arc::new(AtomicBool::new(false)))
+                .discard();
+            return Some(Task::batch([taken, forward]));
+        }
+        if instead || (app.proj.project.is_none() && !app.connection.is_remote()) {
+            return None;
+        }
+        let pick = Message::Project(ProjectMsg::FolderPicked(Some(root.to_path_buf())));
+        let (born, opened) = self.open(false, Some(pick));
+        self.born_for.insert(born, root.to_path_buf());
+        Some(Task::batch([taken, opened]))
     }
 
     /// Window `id` was asked to close, by `by`: it goes once its host has
@@ -1078,6 +1239,7 @@ impl Clew {
             return Task::none();
         };
         crate::ui::jump::forget(Some(id));
+        self.born_for.remove(&id);
         if self.focused == Some(id) {
             self.focused = self.windows.keys().next().copied();
         }
@@ -1221,6 +1383,23 @@ impl Clew {
     }
 }
 
+/// Open window `id` at `spot` — or, with none, in the middle of its screen at
+/// the size every first window has.
+///
+/// `iced::window::open` by another road: it picks the window's id as it is
+/// called, and this window's is known before where it goes is (its `App` is
+/// in the shell under it from the moment it is asked for).
+fn open_at(id: window::Id, spot: Option<Spot>) -> Task<window::Id> {
+    let mut settings = crate::window_settings();
+    if let Some(spot) = spot {
+        settings.position = window::Position::Specific(spot.at);
+        settings.size = spot.size;
+    }
+    iced_runtime::task::oneshot(move |opened| {
+        iced_runtime::Action::Window(iced_runtime::window::Action::Open(id, settings, opened))
+    })
+}
+
 pub fn update(clew: &mut Clew, message: Shell) -> Task<Shell> {
     match message {
         Shell::Window(id, msg) => {
@@ -1235,13 +1414,37 @@ pub fn update(clew: &mut Clew, message: Shell) -> Task<Shell> {
             if matches!(msg, Message::Window(WindowMsg::Close)) {
                 return clew.request_close(id, Asker::User);
             }
+            // Another window, asked for in this one — its ☰ menu's row, the
+            // palette's command, Ctrl+N: the shell's to open, as the menu
+            // bar's New Window is. The window is told too, which puts away
+            // the menu it was asked from.
+            if matches!(msg, Message::Window(WindowMsg::NewWindow)) {
+                let told = match clew.windows.get_mut(&id) {
+                    Some(app) => app.update(msg).map(move |m| Shell::Window(id, m)),
+                    None => Task::none(),
+                };
+                return Task::batch([told, clew.open_window(false, None)]);
+            }
+            // A folder picked — in the dialog, from the folders opened
+            // before — opens in the window that should have it, which is
+            // not always the one it was picked in.
+            let picked = match &msg {
+                Message::Project(ProjectMsg::FolderPicked(Some(root))) => Some((root, false)),
+                Message::Project(ProjectMsg::OpenInstead(root)) => Some((root, true)),
+                _ => None,
+            };
+            if let Some((root, instead)) = picked {
+                if let Some(placed) = clew.place_folder(id, root, instead) {
+                    return placed;
+                }
+                // Its own to open: a window used so is no longer one that
+                // is there only for the folder it was opened for.
+                clew.born_for.remove(&id);
+            }
             // The tour, begun in a window of its own: the project open in
             // this one stays as it is.
             if let Message::Tutorial(TutorialMsg::InNewWindow(start)) = msg {
-                let opened = clew.open_window(false);
-                let Some(tour) = clew.focused.filter(|new| *new != id) else {
-                    return opened;
-                };
+                let (tour, opened) = clew.open(false, None);
                 return Task::batch([
                     opened,
                     Task::done(Shell::Window(
@@ -1305,6 +1508,18 @@ pub fn update(clew: &mut Clew, message: Shell) -> Task<Shell> {
             // And the language, which the menu bar is built in.
             #[cfg(target_os = "macos")]
             let lang_before = crate::i18n::current();
+            // And what else is chosen for every window (`App::shared`), and
+            // the folders opened before, which each window offers.
+            let shared_before = clew.windows.get(&id).map(App::shared);
+            let recent_before = clew.windows.get(&id).map(recent_stamp);
+            // A window opened for a folder, told that folder is not to be
+            // opened: the first open's question, closed.
+            let refused = match &msg {
+                Message::Project(ProjectMsg::ConsentDenied(root)) => {
+                    clew.born_for.get(&id) == Some(root)
+                }
+                _ => false,
+            };
             let task = match clew.windows.get_mut(&id) {
                 Some(app) => app.update(msg).map(move |m| Shell::Window(id, m)),
                 // The window is gone; its async work is not. iced keeps
@@ -1328,6 +1543,36 @@ pub fn update(clew: &mut Clew, message: Shell) -> Task<Shell> {
             if keymap_before.is_some() && keymap_after != keymap_before {
                 adopt_keymap(clew, id);
             }
+            let task = match (shared_before, clew.windows.get(&id).map(App::shared)) {
+                (Some(before), Some(after)) if before != after => {
+                    Task::batch([task, share(clew, id)])
+                }
+                _ => task,
+            };
+            if recent_before.is_some() && clew.windows.get(&id).map(recent_stamp) != recent_before {
+                adopt_recent(clew, id);
+            }
+            // The folder a window was opened for is open in it: it is a
+            // window like any other from here. Or it was refused, and the
+            // window has nothing else to be there for — it goes, unless it
+            // is the last one, which closing would quit clew by.
+            if !clew.born_for.is_empty()
+                && clew
+                    .windows
+                    .get(&id)
+                    .is_some_and(|app| app.proj.project.is_some())
+            {
+                clew.born_for.remove(&id);
+            }
+            let empty = clew
+                .windows
+                .get(&id)
+                .is_some_and(|app| app.proj.project.is_none() && app.pending_consent.is_none());
+            let task = if refused && empty && clew.windows.len() > 1 {
+                Task::batch([task, clew.request_close(id, Asker::User)])
+            } else {
+                task
+            };
             let voice_after = clew.windows.get(&id).map(|app| app.voice.prefs.clone());
             if voice_before.is_some() && voice_after != voice_before {
                 adopt_voice_prefs(clew, id);
@@ -1401,7 +1646,7 @@ pub fn update(clew: &mut Clew, message: Shell) -> Task<Shell> {
             Some(id) => update(clew, Shell::Window(id, msg)),
             None => Task::none(),
         },
-        Shell::NewWindow => clew.open_window(false),
+        Shell::NewWindow => clew.open_window(false, None),
         Shell::Opened(id, size) => {
             // Strip the OS chrome to the frameless look and round the corners,
             // and install the native menu bar (both main-thread; the menu once,
@@ -1466,7 +1711,35 @@ pub fn title(clew: &Clew, id: window::Id) -> String {
 }
 
 pub fn theme(clew: &Clew, id: window::Id) -> Theme {
-    clew.windows.get(&id).map(App::theme).unwrap_or(Theme::Dark)
+    clew.windows.get(&id).map(App::theme).unwrap_or_else(gone)
+}
+
+/// What a window is drawn with once its `App` is gone
+/// ([`Clew::close_window`]), for the frame or two it stays on screen — its
+/// sheets are ended first, then it closes: nothing. Its surface carries an
+/// alpha channel (`crate::window_settings`), so cleared to no colour at
+/// all the window is gone to the eye from that frame on, as one that
+/// closed at once is. iced's dark theme stood here, and every window
+/// flashed dark as it closed — a light one most of all. Where the surface
+/// is opaque (Windows, presenting directly) there is no clearing it away:
+/// it is cleared to the app's own background, not to another theme's.
+fn gone() -> Theme {
+    let theme = crate::theme::app_theme();
+    let palette = theme.palette();
+    let opaque = cfg!(target_os = "windows") && !crate::app::corners::through_visual();
+    Theme::custom(
+        "clew-gone".to_string(),
+        iced::theme::Palette {
+            background: if opaque {
+                palette.background
+            } else {
+                // Black with no alpha: nothing, whether the surface takes
+                // its colours premultiplied or not.
+                iced::Color::TRANSPARENT
+            },
+            ..palette
+        },
+    )
 }
 
 /// What a window is cleared to before it is drawn: on Linux, and on Windows
@@ -1565,6 +1838,55 @@ fn adopt_voice_prefs(clew: &mut Clew, from: window::Id) {
     for (other, app) in clew.windows.iter_mut() {
         if *other != from {
             app.adopt_voice_prefs(prefs.clone());
+        }
+    }
+}
+
+/// Hand what window `from` just chose for every window ([`App::shared`]) to
+/// the others, each by the message its own control would send
+/// ([`App::follow`]) — run in it here, not sent round through the shell,
+/// which would hand it on again.
+fn share(clew: &mut Clew, from: window::Id) -> Task<Shell> {
+    let Some(shared) = clew.windows.get(&from).map(App::shared) else {
+        return Task::none();
+    };
+    let mut tasks = Vec::new();
+    for (other, app) in clew.windows.iter_mut() {
+        if *other == from {
+            continue;
+        }
+        let other = *other;
+        for message in app.follow(&shared) {
+            tasks.push(app.update(message).map(move |m| Shell::Window(other, m)));
+        }
+    }
+    Task::batch(tasks)
+}
+
+/// What tells one list of the folders opened before from another, without
+/// keeping a copy of it across every message.
+fn recent_stamp(app: &App) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    app.recent_folders.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Hand the folders opened before, as window `from` has them now — one
+/// opened in it, or taken off its list — to every other window: each
+/// offered what it had read at launch, so a folder opened in one window was
+/// not on the welcome screen of the next.
+fn adopt_recent(clew: &mut Clew, from: window::Id) {
+    let Some(recent) = clew
+        .windows
+        .get(&from)
+        .map(|app| app.recent_folders.clone())
+    else {
+        return;
+    };
+    for (other, app) in clew.windows.iter_mut() {
+        if *other != from {
+            app.recent_folders = recent.clone();
         }
     }
 }
@@ -1799,9 +2121,9 @@ mod tests {
     use super::*;
     use crate::ReadingMsg;
     use crate::app::tests::{
-        blank_app, data_dir_override, host_confirms, host_confirms_one, host_fails_one,
-        host_refuses_one, remote_app_with_unanswered_edits, remote_app_with_unsent_edits,
-        take_room, test_dir,
+        blank_app, data_dir_override, fixture_project, host_confirms, host_confirms_one,
+        host_fails_one, host_refuses_one, remote_app_with_unanswered_edits,
+        remote_app_with_unsent_edits, scan_synchronously, take_room, test_dir,
     };
     use crate::{DebugSession, DebugStatus};
     use iced::futures::StreamExt;
@@ -1836,6 +2158,24 @@ mod tests {
         /// Whether the windows present through a visual
         /// ([`Platform::presents_through_visual`]).
         through_visual: bool,
+        /// What the platform says of where a window opens beside another
+        /// ([`Platform::beside`]).
+        beside: Beside,
+        /// The windows it was asked that about, and the size of each.
+        asked_beside: Vec<(window::Id, Size)>,
+    }
+
+    /// A test's answer to where a window opens beside another.
+    #[derive(Default, Clone, Copy)]
+    enum Beside {
+        /// Nowhere it can say: a window system that places windows itself.
+        #[default]
+        Unknown,
+        /// There.
+        At(Spot),
+        /// No answer at all: the window asked about is one iced does not
+        /// have.
+        Silent,
     }
 
     /// A question whose sheet was begun.
@@ -1942,6 +2282,16 @@ mod tests {
 
         /// As AppKit does: every sheet on the window ends, each answered as
         /// one no button ended.
+        fn beside(&self, front: window::Id, size: Size) -> Task<Option<Spot>> {
+            let mut script = self.0.borrow_mut();
+            script.asked_beside.push((front, size));
+            match script.beside {
+                Beside::Unknown => Task::done(None),
+                Beside::At(spot) => Task::done(Some(spot)),
+                Beside::Silent => Task::none(),
+            }
+        }
+
         fn dismiss(&self, window: window::Id) -> Task<()> {
             let (sheets, steps) = {
                 let script = self.0.borrow();
@@ -2026,6 +2376,9 @@ mod tests {
         /// The windows iced was asked to restore (un-minimize): how a window
         /// is brought forward where no callback does it (anywhere but macOS).
         restored: Vec<window::Id>,
+        /// The windows iced was asked to open, in order, and where: `None`
+        /// in the middle of the screen, at the size every first window has.
+        opened: Vec<(window::Id, Option<Spot>)>,
     }
 
     impl Runtime {
@@ -2044,6 +2397,7 @@ mod tests {
                 exits: 0,
                 callbacks: Vec::new(),
                 restored: Vec::new(),
+                opened: Vec::new(),
             }
         }
 
@@ -2143,8 +2497,16 @@ mod tests {
         fn perform(&mut self, action: Action<Shell>) {
             match action {
                 Action::Output(message) => self.deliver(message),
-                Action::Window(WindowAction::Open(id, _, opened)) => {
+                Action::Window(WindowAction::Open(id, settings, opened)) => {
                     self.open.insert(id);
+                    let spot = match settings.position {
+                        window::Position::Specific(at) => Some(Spot {
+                            at,
+                            size: settings.size,
+                        }),
+                        _ => None,
+                    };
+                    self.opened.push((id, spot));
                     let _ = opened.send(id);
                 }
                 // Dropped unrun, as iced does for a window it no longer has.
@@ -2470,6 +2832,443 @@ mod tests {
         assert!(second != first && rt.is_open(second));
         assert_eq!(rt.clew.windows[&second].tour_sample.as_ref(), Some(&sample));
         assert!(rt.clew.windows[&first].tour_sample.is_none());
+    }
+
+    /// A window with `root` open in it.
+    fn window_on(rt: &mut Runtime, root: &Path) -> window::Id {
+        let mut app = blank_app();
+        scan_synchronously(&mut app, root.to_path_buf());
+        assert!(
+            app.proj.project.is_some(),
+            "{} did not open",
+            root.display()
+        );
+        rt.window(app)
+    }
+
+    /// The folder `id` is asked about before it is opened, or is reading.
+    fn opening(rt: &Runtime, id: window::Id) -> Option<PathBuf> {
+        let app = &rt.clew.windows[&id];
+        app.pending_consent
+            .clone()
+            .or_else(|| app.pending_scan_root.clone())
+    }
+
+    /// Another window is asked for in a window — its ☰ menu's row, the
+    /// palette's command, Ctrl+N — and the shell opens it, where the menu
+    /// bar's New Window was the only way to one: a step from the window it
+    /// was asked in, at the spot the platform gives, never over it. And the
+    /// window asked puts away the menu it was asked from.
+    #[tokio::test]
+    async fn a_window_asks_for_another_which_opens_beside_it() {
+        let mut rt = Runtime::new();
+        let spot = Spot {
+            at: iced::Point::new(144.0, 89.0),
+            size: Size::new(1100.0, 720.0),
+        };
+        rt.script.borrow_mut().beside = Beside::At(spot);
+        let mut app = blank_app();
+        app.window_width = 1100.0;
+        app.window_height = 720.0;
+        app.show_app_menu = true;
+        let first = rt.window(app);
+        rt.send(Shell::Window(first, Message::Window(WindowMsg::NewWindow)));
+        let second = rt.clew.focused.expect("the new window");
+        assert!(second != first && rt.is_open(second) && rt.is_open(first));
+        assert_eq!(
+            rt.script.borrow().asked_beside,
+            vec![(first, Size::new(1100.0, 720.0))],
+            "asked of the window in front, at its size"
+        );
+        assert_eq!(rt.opened, vec![(second, Some(spot))]);
+        assert!(!rt.clew.windows[&first].show_app_menu, "its menu stayed up");
+        assert!(rt.clew.windows[&second].proj.project.is_none());
+        // The menu bar's opens there too.
+        rt.send(Shell::NewWindow);
+        let third = rt.clew.focused.expect("the third window");
+        assert_eq!(rt.opened.last(), Some(&(third, Some(spot))));
+        assert_eq!(
+            rt.script.borrow().asked_beside.last().map(|a| a.0),
+            Some(second)
+        );
+    }
+
+    /// Whatever comes of asking where a window goes — nowhere the window
+    /// system can say (Wayland), or no answer at all, for a window iced
+    /// does not have — the window opens, in the middle of its screen: an
+    /// `App` in the shell with no window on screen would keep clew running
+    /// unseen after every other window had closed.
+    #[tokio::test]
+    async fn a_window_opens_though_nothing_says_where() {
+        for answer in [Beside::Unknown, Beside::Silent] {
+            let mut rt = Runtime::new();
+            rt.script.borrow_mut().beside = answer;
+            let first = rt.window(blank_app());
+            rt.send(Shell::Window(first, Message::Window(WindowMsg::NewWindow)));
+            let second = rt.clew.focused.expect("the new window");
+            assert!(second != first && rt.is_open(second));
+            assert_eq!(rt.opened, vec![(second, None)]);
+        }
+    }
+
+    /// Beside a window that fills its screen there is no room: the new one
+    /// opens in the middle, at its own size, and nothing is asked. So does
+    /// the first window, with none to open beside.
+    #[tokio::test]
+    async fn beside_a_window_that_fills_its_screen_one_opens_in_the_middle() {
+        for (fullscreen, maximized) in [(true, false), (false, true)] {
+            let mut rt = Runtime::new();
+            rt.script.borrow_mut().beside = Beside::At(Spot {
+                at: iced::Point::new(28.0, 28.0),
+                size: Size::new(2000.0, 1200.0),
+            });
+            let mut app = blank_app();
+            app.fullscreen = fullscreen;
+            app.maximized = maximized;
+            let first = rt.window(app);
+            rt.send(Shell::NewWindow);
+            let second = rt.clew.focused.expect("the new window");
+            assert!(second != first);
+            assert_eq!(rt.opened, vec![(second, None)]);
+            assert!(rt.script.borrow().asked_beside.is_empty());
+        }
+        let mut rt = Runtime::new();
+        rt.send(Shell::NewWindow);
+        let only = rt.clew.focused.expect("the first window");
+        assert_eq!(rt.opened, vec![(only, None)]);
+        assert!(rt.script.borrow().asked_beside.is_empty());
+    }
+
+    /// A new window offers the folders opened before, as the window it was
+    /// opened from does: they were read from their file at launch only, and
+    /// a new window's welcome screen had none. And a folder taken off the
+    /// list in one window is off it in every window.
+    #[tokio::test]
+    async fn every_window_offers_the_folders_opened_before() {
+        let mut rt = Runtime::new();
+        let (a, b) = (PathBuf::from("/code/a"), PathBuf::from("/code/b"));
+        let mut app = blank_app();
+        app.recent_folders = vec![a.clone(), b.clone()];
+        let first = rt.window(app);
+        rt.send(Shell::NewWindow);
+        let second = rt.clew.focused.expect("the new window");
+        assert_eq!(
+            rt.clew.windows[&second].recent_folders,
+            vec![a.clone(), b.clone()]
+        );
+        rt.send(Shell::Window(
+            second,
+            Message::Project(ProjectMsg::ForgetRecent(a.clone())),
+        ));
+        assert_eq!(rt.clew.windows[&second].recent_folders, vec![b.clone()]);
+        assert_eq!(rt.clew.windows[&first].recent_folders, vec![b]);
+    }
+
+    /// A folder opened in one window is first among the folders every
+    /// window offers.
+    #[tokio::test]
+    async fn a_folder_opened_in_one_window_is_offered_in_the_others() {
+        let root = fixture_project("shell-recent-shared");
+        let mut rt = Runtime::new();
+        let first = rt.window(blank_app());
+        let second = rt.window(blank_app());
+        let app = rt.clew.windows.get_mut(&second).unwrap();
+        app.scanning = true;
+        app.pending_scan_root = Some(root.clone());
+        let stamp = app.transport_stamp();
+        rt.send(Shell::Window(
+            second,
+            Message::Project(ProjectMsg::ScanDone {
+                stamp,
+                result: crate::fs_scan::scan(root.clone()),
+                report: Default::default(),
+            }),
+        ));
+        assert!(rt.clew.windows[&second].proj.project.is_some());
+        assert_eq!(rt.clew.windows[&second].recent_folders.first(), Some(&root));
+        assert_eq!(rt.clew.windows[&first].recent_folders.first(), Some(&root));
+    }
+
+    /// A window with a folder open keeps it: another folder picked in it —
+    /// in the dialog, from the folders opened before — opens in a window of
+    /// its own, beside it. It took the first one's place, everything
+    /// running for that one stopped, for want of a second window.
+    #[tokio::test]
+    async fn a_folder_picked_where_one_is_open_opens_in_a_window_of_its_own() {
+        let (a, b) = (
+            fixture_project("shell-own-window-a"),
+            fixture_project("shell-own-window-b"),
+        );
+        let mut rt = Runtime::new();
+        let first = window_on(&mut rt, &a);
+        rt.clew.windows.get_mut(&first).unwrap().show_app_menu = true;
+        rt.send(Shell::Window(
+            first,
+            Message::Project(ProjectMsg::FolderPicked(Some(b.clone()))),
+        ));
+        let second = rt.clew.focused.expect("the folder's window");
+        assert!(second != first && rt.is_open(second) && rt.is_open(first));
+        let kept = &rt.clew.windows[&first];
+        assert_eq!(kept.proj.project.as_ref().map(|p| p.root.clone()), Some(a));
+        assert!(kept.pending_consent.is_none() && !kept.scanning);
+        assert!(!kept.show_app_menu, "the menu the pick came from stayed up");
+        assert_eq!(opening(&rt, second), Some(b), "the new window opens it");
+        assert_eq!(rt.clew.windows.len(), 2);
+    }
+
+    /// A window with nothing in it takes the folder picked in it, as ever.
+    #[tokio::test]
+    async fn an_empty_window_opens_the_folder_picked_in_it() {
+        let (a, b) = (
+            fixture_project("shell-empty-takes-a"),
+            fixture_project("shell-empty-takes-b"),
+        );
+        let mut rt = Runtime::new();
+        let _other = window_on(&mut rt, &a);
+        let empty = rt.window(blank_app());
+        rt.send(Shell::Window(
+            empty,
+            Message::Project(ProjectMsg::FolderPicked(Some(b.clone()))),
+        ));
+        assert_eq!(rt.clew.windows.len(), 2, "no window opened for it");
+        assert!(rt.opened.is_empty());
+        assert_eq!(opening(&rt, empty), Some(b));
+    }
+
+    /// One folder, one window: a folder open in a window already — or being
+    /// opened there, its first open asked about — is not opened a second
+    /// time. Its window comes forward, from a window with a folder of its
+    /// own and from an empty one alike, and by any name that leads to it.
+    #[tokio::test]
+    async fn a_folder_open_in_a_window_brings_that_window_forward() {
+        let (a, b, c) = (
+            fixture_project("shell-forward-a"),
+            fixture_project("shell-forward-b"),
+            fixture_project("shell-forward-c"),
+        );
+        let mut rt = Runtime::new();
+        let first = window_on(&mut rt, &a);
+        let second = window_on(&mut rt, &b);
+        let empty = rt.window(blank_app());
+        for from in [second, empty] {
+            rt.send(Shell::Window(
+                from,
+                Message::Project(ProjectMsg::FolderPicked(Some(a.clone()))),
+            ));
+            assert_eq!(
+                rt.steps().last(),
+                Some(&Step::Presented(first, Asker::User))
+            );
+        }
+        assert_eq!(rt.clew.windows.len(), 3);
+        assert!(rt.opened.is_empty(), "a window was opened for it");
+        assert_eq!(
+            rt.clew.windows[&second]
+                .proj
+                .project
+                .as_ref()
+                .map(|p| p.root.clone()),
+            Some(b)
+        );
+        assert_eq!(
+            opening(&rt, empty),
+            None,
+            "the empty window began to open it"
+        );
+        // By another name: a link to it.
+        #[cfg(unix)]
+        {
+            let link = a.parent().unwrap().join("shell-forward-a-link");
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&a, &link).unwrap();
+            let before = rt.steps().len();
+            rt.send(Shell::Window(
+                empty,
+                Message::Project(ProjectMsg::FolderPicked(Some(link.clone()))),
+            ));
+            assert_eq!(
+                rt.steps()[before..],
+                [Step::Presented(first, Asker::User)],
+                "a link to an open folder is another folder"
+            );
+            assert_eq!(opening(&rt, empty), None);
+            let _ = std::fs::remove_file(&link);
+        }
+        // Asked about and not open yet: the window asking comes forward.
+        rt.send(Shell::Window(
+            empty,
+            Message::Project(ProjectMsg::FolderPicked(Some(c.clone()))),
+        ));
+        assert_eq!(opening(&rt, empty), Some(c.clone()));
+        let before = rt.steps().len();
+        rt.send(Shell::Window(
+            second,
+            Message::Project(ProjectMsg::FolderPicked(Some(c))),
+        ));
+        assert_eq!(rt.steps()[before..], [Step::Presented(empty, Asker::User)]);
+        assert_eq!(rt.clew.windows.len(), 3);
+        // Its own folder, picked in its own window: read again there.
+        let before = rt.steps().len();
+        rt.send(Shell::Window(
+            first,
+            Message::Project(ProjectMsg::FolderPicked(Some(a.clone()))),
+        ));
+        assert_eq!(rt.steps().len(), before, "it was brought forward to itself");
+        assert_eq!(rt.clew.windows.len(), 3);
+    }
+
+    /// A window opened for a folder has nothing else to be there for: the
+    /// folder refused at its first open, the window goes, and the one it
+    /// was picked in is as it was. A window the user opened stays, with its
+    /// welcome screen — and so does the last window, which closing would
+    /// quit clew by.
+    #[tokio::test]
+    async fn a_window_opened_for_a_folder_goes_when_the_folder_is_refused() {
+        let (a, b) = (
+            fixture_project("shell-refused-a"),
+            fixture_project("shell-refused-b"),
+        );
+        let mut rt = Runtime::new();
+        let first = window_on(&mut rt, &a);
+        rt.send(Shell::Window(
+            first,
+            Message::Project(ProjectMsg::FolderPicked(Some(b.clone()))),
+        ));
+        let second = rt.clew.focused.expect("the folder's window");
+        let asked = rt.clew.windows[&second]
+            .pending_consent
+            .clone()
+            .expect("its first open is asked about");
+        rt.send(Shell::Window(
+            second,
+            Message::Project(ProjectMsg::ConsentDenied(asked)),
+        ));
+        assert!(!rt.is_open(second), "the refused folder's window stayed");
+        assert!(rt.is_open(first));
+        assert_eq!(rt.exits, 0);
+
+        // Picked in an empty window the user opened: it stays.
+        let empty = rt.window(blank_app());
+        rt.send(Shell::Window(
+            empty,
+            Message::Project(ProjectMsg::FolderPicked(Some(b.clone()))),
+        ));
+        let asked = rt.clew.windows[&empty].pending_consent.clone().unwrap();
+        rt.send(Shell::Window(
+            empty,
+            Message::Project(ProjectMsg::ConsentDenied(asked)),
+        ));
+        assert!(rt.is_open(empty) && rt.is_open(first));
+
+        // The last window left: it stays too.
+        rt.send(Shell::Window(
+            first,
+            Message::Project(ProjectMsg::FolderPicked(Some(b.clone()))),
+        ));
+        let third = rt.clew.focused.expect("the folder's window");
+        assert!(third != first && third != empty);
+        for other in [first, empty] {
+            rt.send(Shell::Window(other, Message::Window(WindowMsg::Close)));
+            assert!(!rt.is_open(other));
+        }
+        let asked = rt.clew.windows[&third].pending_consent.clone().unwrap();
+        rt.send(Shell::Window(
+            third,
+            Message::Project(ProjectMsg::ConsentDenied(asked)),
+        ));
+        assert!(
+            rt.is_open(third),
+            "the last window closed, and clew with it"
+        );
+        assert_eq!(rt.exits, 0);
+    }
+
+    /// The folder that should have been opened, offered in the window of
+    /// the one that was (a Lake project's root): it opens there, in that
+    /// one's place — never beside it — and comes forward where it is open.
+    #[tokio::test]
+    async fn a_folder_opened_instead_takes_the_windows_place() {
+        let (a, b) = (
+            fixture_project("shell-instead-a"),
+            fixture_project("shell-instead-b"),
+        );
+        let mut rt = Runtime::new();
+        let first = window_on(&mut rt, &a);
+        rt.send(Shell::Window(
+            first,
+            Message::Project(ProjectMsg::OpenInstead(b.clone())),
+        ));
+        assert_eq!(rt.clew.windows.len(), 1, "a window was opened for it");
+        assert_eq!(opening(&rt, first), Some(b.clone()));
+        let second = window_on(&mut rt, &a);
+        let before = rt.steps().len();
+        rt.send(Shell::Window(
+            second,
+            Message::Project(ProjectMsg::OpenInstead(b)),
+        ));
+        assert_eq!(rt.steps()[before..], [Step::Presented(first, Asker::User)]);
+        assert_eq!(opening(&rt, second), None);
+    }
+
+    /// A folder of this machine picked in a window that is on another host
+    /// opens in a window of its own: there the pick went nowhere.
+    #[tokio::test]
+    async fn a_local_folder_picked_on_another_host_opens_in_a_window_of_its_own() {
+        let b = fixture_project("shell-remote-pick");
+        let mut rt = Runtime::new();
+        let (remote, _) = remote_app_with_unsent_edits("shell-remote-pick-host", 0);
+        assert!(remote.connection.is_remote());
+        let first = rt.window(remote);
+        rt.send(Shell::Window(
+            first,
+            Message::Project(ProjectMsg::FolderPicked(Some(b.clone()))),
+        ));
+        let second = rt.clew.focused.expect("the folder's window");
+        assert!(second != first && rt.is_open(second));
+        assert!(!rt.clew.windows[&second].connection.is_remote());
+        assert_eq!(opening(&rt, second), Some(b));
+    }
+
+    /// What is chosen for Clew is every window's: the code's text size, the
+    /// View menu's switches, and whether explanations are kept fresh — read
+    /// from the settings as a window was made, a window open already went
+    /// on as it was, paying for passes the switch had been turned off for.
+    #[tokio::test]
+    async fn what_is_chosen_for_clew_is_every_windows() {
+        let mut rt = Runtime::new();
+        let first = rt.window(blank_app());
+        let second = rt.window(blank_app());
+        let before = rt.clew.windows[&second].shared();
+        assert!(before.keep_fresh && !before.minimap);
+        for message in [
+            Message::Window(WindowMsg::ToggleMinimap),
+            Message::Window(WindowMsg::ToggleIndentGuides),
+            Message::Editor(EditorMsg::FontSizeDelta(3.0)),
+            Message::Usage(crate::UsageMsg::KeepFresh(false)),
+            Message::Usage(crate::UsageMsg::SuggestQuestions(false)),
+            Message::Lsp(crate::LspMsg::ToggleInlayHints),
+        ] {
+            rt.send(Shell::Window(first, message));
+        }
+        let (one, other) = (
+            rt.clew.windows[&first].shared(),
+            rt.clew.windows[&second].shared(),
+        );
+        assert_eq!(one, other);
+        assert!(other.minimap && other.indent_guides && !other.keep_fresh);
+        assert!(!other.suggest_questions && other.inlay_hints != before.inlay_hints);
+        assert_eq!(other.font_size, before.font_size + 3.0);
+        // And a window opened now has them as it opens.
+        rt.send(Shell::NewWindow);
+        let third = rt.clew.focused.expect("the new window");
+        assert_eq!(rt.clew.windows[&third].shared(), one);
+        // From any window, back again.
+        rt.send(Shell::Window(
+            third,
+            Message::Window(WindowMsg::ToggleMinimap),
+        ));
+        assert!(!rt.clew.windows[&first].shared().minimap);
+        assert!(!rt.clew.windows[&second].shared().minimap);
     }
 
     /// And on their voice settings: read from the file, a choice whose save
@@ -4516,6 +5315,42 @@ mod tests {
         assert_eq!(kept.model, "tiny.en");
         assert_eq!(kept.speed, 1.25);
         assert_eq!(clew.windows[&acting].voice.prefs.speed, 1.25);
+    }
+
+    /// A window whose `App` is gone — closing, and on screen for a frame or
+    /// two more — is cleared to nothing: iced's dark theme stood in for its
+    /// own there, and every window flashed dark as it closed. One still
+    /// open is cleared to its theme's background, as before.
+    #[test]
+    fn a_closing_window_is_cleared_to_nothing() {
+        let mut clew = test_clew();
+        let (stays, goes) = (window::Id::unique(), window::Id::unique());
+        for id in [stays, goes] {
+            let mut app = blank_app();
+            app.main_window = Some(id);
+            clew.windows.insert(id, app);
+        }
+        let cleared_to = |clew: &Clew, id| style(clew, &theme(clew, id)).background_color;
+        let own = cleared_to(&clew, goes);
+        let _ = clew.close_window(goes);
+        assert!(!clew.windows.contains_key(&goes));
+        let gone = cleared_to(&clew, goes);
+        if cfg!(target_os = "windows") {
+            // An opaque surface cannot be cleared away: its own background,
+            // not another theme's.
+            assert_eq!(gone, own);
+        } else {
+            assert_eq!(gone, iced::Color::TRANSPARENT);
+        }
+        // What it was written in stays the theme's: nothing is drawn in it.
+        assert_eq!(
+            theme(&clew, goes).palette().text,
+            theme(&clew, stays).palette().text
+        );
+        if !cfg!(all(unix, not(target_os = "macos"))) {
+            assert_eq!(cleared_to(&clew, stays), own, "an open window's own");
+            assert!(own.a > 0.99, "{own:?}");
+        }
     }
 
     /// Waiting for "Hey, Clew" follows the setting into every window — the

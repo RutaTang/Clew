@@ -1055,7 +1055,8 @@ impl App {
             return Task::none();
         }
         match command.action {
-            PaletteAction::Send(message) => self.update(message),
+            // Through the shell where it is the shell's to do: another window.
+            PaletteAction::Send(message) => self.press(message),
             PaletteAction::AtCaret(message) => {
                 let Some((pane, (line, col))) = self.caret() else {
                     return Task::none();
@@ -1534,7 +1535,12 @@ impl App {
                 send(Message::Settings(SettingsMsg::OpenAt(page))),
             );
         }
-        // The window itself.
+        // Another window, and the window itself.
+        add(
+            tr_noop!("New Window").into(),
+            Some(crate::keymap::local_keys("⌘N")),
+            send(Message::Window(WindowMsg::NewWindow)),
+        );
         add(
             tr_noop!("Window: Minimize").into(),
             None,

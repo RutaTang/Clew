@@ -994,7 +994,7 @@ impl App {
                             + 1;
                         lines.min(1_000) as f32 * 17.0 + 12.0
                     }
-                    NbOutput::Image(_) | NbOutput::Svg(_) => 332.0,
+                    NbOutput::Image(..) | NbOutput::Svg(_) => 332.0,
                     NbOutput::Placeholder(_) => 24.0,
                 })
                 .sum::<f32>()
@@ -1081,7 +1081,13 @@ impl App {
                         NbOutput::Text { spans, stderr }
                     }
                     clew_protocol::NotebookOutput::Image { data } => {
-                        NbOutput::Image(iced::widget::image::Handle::from_bytes(data))
+                        // Its size from its first bytes, up front: the
+                        // renderer reads a picture in the background.
+                        let size = imagesize::blob_size(&data)
+                            .ok()
+                            .filter(|size| size.width > 0 && size.height > 0)
+                            .map(|size| iced::Size::new(size.width as f32, size.height as f32));
+                        NbOutput::Image(iced::widget::image::Handle::from_bytes(data), size)
                     }
                     clew_protocol::NotebookOutput::Svg(svg) => {
                         NbOutput::Svg(iced::widget::svg::Handle::from_memory(svg.into_bytes()))

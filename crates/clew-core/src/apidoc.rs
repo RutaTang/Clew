@@ -307,6 +307,7 @@ pub fn module_doc(source: &str, lang_key: &str) -> String {
         // Its `@moduledoc`: a heredoc (`"""`, `~S"""`), dedented, or one
         // string; `@moduledoc false` hides the module, and says nothing.
         "elixir" => elixir_moduledoc(&lines.collect::<Vec<_>>()),
+        "lua" => crate::lua::module_doc(source),
         // The `///` lines on its `library` directive: a Dart library's doc.
         "dart" => {
             let all: Vec<&str> = lines.collect();
@@ -632,6 +633,8 @@ pub fn build_file(source: &str, lang_key: &str) -> Vec<DocItem> {
     // An Erlang module's `-export` and a Haskell module's export list say
     // what the module gives others, file-wide, not at each declaration.
     let module_exports = ModuleExports::of(source, lang);
+    // A Swift file that says `public` of anything is a library's.
+    let swift_library = lang == Lang::Swift && crate::swift::is_library_file(source);
     // In index order, so a parent's verdict exists before its members'.
     let mut public: Vec<bool> = vec![false; n];
     for i in 0..n {
@@ -658,6 +661,20 @@ pub fn build_file(source: &str, lang_key: &str) -> Vec<DocItem> {
             // C++ access is section-based, so a member's own declaration line
             // says nothing about it; its type's `public:`/`private:` labels do.
             (Lang::Cpp, _) if member_of.is_some() => located[i].cpp_public.unwrap_or(true),
+            // A Solidity member by what declares it: a library's, a
+            // struct's, a contract's ([`crate::solidity::is_public`]).
+            (Lang::Solidity, _) => crate::solidity::is_public(
+                &raws[i].signature,
+                member_of.map(|p| raws[p].kind.as_str()),
+            ),
+            // Swift: as its type is, and as its file is a library's or an
+            // app's (`crate::swift::is_public`).
+            (Lang::Swift, _) => crate::swift::is_public(
+                &raws[i].signature,
+                &raws[i].kind,
+                parent[i].map(|p| (raws[p].kind.as_str(), raws[p].signature.as_str(), public[p])),
+                swift_library,
+            ),
             (Lang::Python, _) if parent[i].is_none() && python_all.is_some() => python_all
                 .as_ref()
                 .is_some_and(|all| all.contains(raws[i].name.as_str())),
@@ -780,6 +797,10 @@ pub fn build_file(source: &str, lang_key: &str) -> Vec<DocItem> {
         if !aliases.is_empty() {
             expand_elixir_refs(&mut items, &aliases);
         }
+    }
+    // A Lua table's functions are written apart from it.
+    if lang == Lang::Lua {
+        items = crate::lua::nest_members(items, &located, source);
     }
     match lang {
         Lang::Rust => {
@@ -1980,8 +2001,82 @@ impl ModuleExports {
         match lang {
             Lang::Erlang => Self::erlang(source),
             Lang::Haskell => Self::haskell(source),
+            Lang::Dafny => Self::dafny(source),
             _ => None,
         }
+    }
+
+    /// The export sets of a Dafny file's modules (`export provides Add,
+    /// Sub reveals Money`, over the lines it runs on), each under its
+    /// module's name ([`Self::some`]): what any of a module's sets
+    /// provides or reveals is its API, and nothing else of it. `None`
+    /// where no module has one — a module without exports everything. A
+    /// set that gives all (`provides *`) is left out: so does its module.
+    fn dafny(source: &str) -> Option<ModuleExports> {
+        const LISTS: [&str; 3] = ["provides", "reveals", "extends"];
+        let mut out = Self::empty(Lang::Dafny);
+        let mut all: HashSet<String> = HashSet::new();
+        // The module the lines read are in: the last one opened above.
+        let mut module = String::new();
+        // Inside an export set; in one of its lists of names; with more
+        // to come on the next line.
+        let (mut inside, mut listing, mut open) = (false, false, false);
+        for line in source.lines() {
+            let code = line.split("//").next().unwrap_or("").trim();
+            if code.is_empty() {
+                continue;
+            }
+            let word = |keyword: &str| {
+                code.strip_prefix(keyword)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
+            };
+            if let Some(rest) = ["abstract module ", "module "]
+                .iter()
+                .find_map(|keyword| code.strip_prefix(keyword))
+            {
+                let rest = match rest.trim_start().strip_prefix("{:") {
+                    Some(after) => after.split_once('}').map_or("", |(_, after)| after),
+                    None => rest,
+                };
+                module = rest
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| *c == '_' || *c == '.' || *c == '\'' || c.is_alphanumeric())
+                    .collect();
+                inside = false;
+                continue;
+            }
+            let starts = word("export");
+            if !(starts || inside && (open || LISTS.iter().any(|k| word(k)))) {
+                inside = false;
+                continue;
+            }
+            if starts {
+                (inside, listing) = (true, false);
+                out.some.entry(module.clone()).or_default();
+            }
+            let words = code
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|w| !w.is_empty())
+                .skip(usize::from(starts));
+            for w in words {
+                match w {
+                    "provides" | "reveals" => listing = true,
+                    "extends" => listing = false,
+                    "*" if listing => drop(all.insert(module.clone())),
+                    name if listing => {
+                        let names = out.some.entry(module.clone()).or_default();
+                        names.insert(name.to_string());
+                    }
+                    // The set's own name, or a set it extends.
+                    _ => {}
+                }
+            }
+            open =
+                code.ends_with(',') || code == "export" || LISTS.iter().any(|k| code.ends_with(k));
+        }
+        out.some.retain(|module, _| !all.contains(module));
+        (!out.some.is_empty()).then_some(out)
     }
 
     fn empty(lang: Lang) -> ModuleExports {
@@ -2116,6 +2211,20 @@ impl ModuleExports {
     /// owner's verdict), is exported.
     fn allows(&self, name: &str, kind: &str, owner: Option<(&str, bool)>) -> bool {
         match self.lang {
+            // What a module with an export set gives is what the set
+            // names; a class's members go with their class, and a module
+            // with no set gives all it has.
+            Lang::Dafny => match owner {
+                Some((owner, owner_public)) => {
+                    owner_public
+                        && self
+                            .some
+                            .get(owner)
+                            .or_else(|| self.some.get(owner.rsplit('.').next()?))
+                            .is_none_or(|names| names.contains(name))
+                }
+                None => true,
+            },
             Lang::Erlang => match owner {
                 // A record's fields go with their record.
                 Some((_, owner_public)) => owner_public,
@@ -2281,6 +2390,15 @@ fn is_public(decl: &str, name: &str, lang: Lang, is_member: bool) -> bool {
         // The export list says, file-wide (`ModuleExports`); without one,
         // everything counts.
         Lang::Erlang | Lang::Haskell => true,
+        // A module's export sets say (one without any exports everything):
+        // not seen from one declaration either.
+        Lang::Dafny => true,
+        // What a declaration's visibility says ([`crate::solidity::is_public`]).
+        Lang::Solidity => crate::solidity::is_public(d, is_member.then_some("class")),
+        // A `local` is its file's own; a leading underscore marks a helper.
+        Lang::Lua => !d.starts_with("local") && !name.starts_with('_'),
+        // Read with its nesting: see `build_file`'s Swift arm.
+        Lang::Swift => crate::swift::is_public(d, "", None, false),
         // Public unless it says otherwise; `internal` is its module's own.
         Lang::Kotlin => !modifiers(d).any(|w| matches!(w, "private" | "protected" | "internal")),
         // Public unless it says otherwise (`private[pkg]` too).
@@ -2461,6 +2579,41 @@ mod module_export_tests {
             public(&items, "item") && public(&items, "name"),
             "{items:?}"
         );
+    }
+
+    /// A Dafny module's API is what its export sets provide or reveal —
+    /// over the lines a set runs on, and whichever of its sets names it —
+    /// with a class's members going with their class; a module with no
+    /// set, or one that gives `*`, gives all it has.
+    #[test]
+    fn a_dafny_modules_api_is_what_its_export_sets_name() {
+        let src = "module Files {\n  export provides Read,\n    Write\n    reveals Mode // how\n  export Spec\n    provides Model\n\n  datatype Mode = Text | Binary\n  method Read() { }\n  method Write() { }\n  function Model(): int { 0 }\n  method Helper() { }\n  class Cache {\n    method Get() { }\n  }\n}\n\nmodule Open {\n  method Anything() { }\n  class Box {\n    method Put() { }\n  }\n}\n\nmodule All {\n  export provides *\n  method Everything() { }\n}\n";
+        // (Every item, however deep: a class's methods are under their
+        // class, under its module.)
+        let mut items = Vec::new();
+        let mut left: Vec<super::DocItem> = build_file(src, "dafny");
+        while let Some(item) = left.pop() {
+            items.push((item.name.clone(), item.public));
+            left.extend(item.children);
+        }
+        for (name, want) in [
+            ("Files", true),
+            ("Read", true),
+            ("Write", true),
+            ("Mode", true),
+            ("Model", true),
+            ("Helper", false),
+            ("Cache", false),
+            ("Get", false),
+            ("Open", true),
+            ("Anything", true),
+            ("Box", true),
+            ("Put", true),
+            ("Everything", true),
+        ] {
+            assert_eq!(public(&items, name), want, "{name}: {items:?}");
+        }
+        assert!(public(&verdicts("method Free() { }\n", "dafny"), "Free"));
     }
 
     /// A Haskell module's API is its export list: `T(..)` with every
@@ -2989,6 +3142,40 @@ export class Cart {
         );
         assert!(find(&plain, "open_").public);
         assert!(!find(&plain, "closed").public);
+    }
+
+    /// A Swift library's API is what it says `public` or `open`, its
+    /// public protocols' requirements and enums' cases, a `public
+    /// extension`'s members; an app's is all it does not keep `private`.
+    #[test]
+    fn swift_public_api_of_a_library_and_of_an_app() {
+        let src = include_str!("../tests/fixtures/langs/a.swift");
+        let items = build_file(src, "swift");
+        let priced = find(&items, "Priced");
+        assert!(priced.public, "{items:#?}");
+        assert!(find(&priced.children, "price").public);
+        let kind = find(&items, "Kind");
+        assert!(find(&kind.children, "food").public);
+        assert!(!find(&kind.children, "taxed").public);
+        let item = find(&items, "Item");
+        assert!(find(&item.children, "init").public);
+        assert!(!find(&item.children, "free").public);
+        assert!(!find(&items, "GiftCart").public);
+        assert!(!find(&items, "rounded").public);
+        let app = "struct Cart {\n    var items: [Int] = []\n    func add() {}\n    private func check() {}\n}\nfileprivate func helper() {}\nextension Cart {\n    func clear() {}\n}\n";
+        let items = build_file(app, "swift");
+        let cart = find(&items, "Cart");
+        assert!(
+            cart.public && find(&cart.children, "add").public,
+            "{items:#?}"
+        );
+        assert!(!find(&cart.children, "check").public);
+        assert!(!find(&items, "helper").public);
+        let ext = items
+            .iter()
+            .find(|i| i.kind == "impl")
+            .expect("the extension");
+        assert!(find(&ext.children, "clear").public, "{items:#?}");
     }
 
     /// A function's nested helpers are its locals, whatever their names.

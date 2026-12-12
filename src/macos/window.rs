@@ -25,8 +25,11 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{MainThreadMarker, class, msg_send};
 use objc2_app_kit::{
-    NSApplication, NSModalResponseAbort, NSRequestUserAttentionType, NSView, NSWindow,
+    NSApplication, NSModalResponseAbort, NSRequestUserAttentionType, NSScreen, NSView, NSWindow,
 };
+use objc2_foundation::NSRect;
+
+use crate::app::beside::Spot;
 
 // NSWindowButton values for `standardWindowButton:`.
 const NS_WINDOW_CLOSE_BUTTON: usize = 0;
@@ -110,6 +113,36 @@ pub fn bring_forward(window: &dyn iced::window::Window, activate: bool, critical
             NSRequestUserAttentionType::InformationalRequest
         });
     }
+}
+
+/// Where a window opened beside `window` goes, and how large
+/// (`crate::app::beside`): a step down and to the right of it, on the screen
+/// it is on, clear of the menu bar and the Dock. `None` for a window on no
+/// screen.
+///
+/// In winit's points, which iced places a window in: from the top left of
+/// the first screen and down, where AppKit counts from its bottom left and
+/// up — whichever screen the window is on (winit's
+/// `flip_window_screen_coordinates`).
+pub fn beside(window: &dyn iced::window::Window, least: iced::Size) -> Option<Spot> {
+    let window = ns_window(window)?;
+    let mtm = MainThreadMarker::from(&*window);
+    let first = NSScreen::screens(mtm).firstObject()?.frame().size.height;
+    // What winit places is the content, which is the whole frame of clew's
+    // windows (`window_settings`): asked for all the same, so a title bar
+    // given back to them one day moves nothing.
+    let flipped = |rect: NSRect| {
+        iced::Rectangle::new(
+            iced::Point::new(
+                rect.origin.x as f32,
+                (first - rect.origin.y - rect.size.height) as f32,
+            ),
+            iced::Size::new(rect.size.width as f32, rect.size.height as f32),
+        )
+    };
+    let front = flipped(window.contentRectForFrameRect(window.frame()));
+    let screen = flipped(window.screen()?.visibleFrame());
+    Some(crate::app::beside::beside(front, Some(screen), least))
 }
 
 /// End every sheet on `window`, presented or queued, as if cancelled —

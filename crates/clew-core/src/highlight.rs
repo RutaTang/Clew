@@ -136,6 +136,10 @@ languages! {
     Kotlin => "kotlin",
     Scala => "scala",
     Elixir => "elixir",
+    Dafny => "dafny",
+    Solidity => "solidity",
+    Lua => "lua",
+    Swift => "swift",
 }
 
 /// How many languages there are; sizes the per-language caches below.
@@ -220,6 +224,10 @@ impl Lang {
             Lang::Kotlin => "Kotlin",
             Lang::Scala => "Scala",
             Lang::Elixir => "Elixir",
+            Lang::Dafny => "Dafny",
+            Lang::Solidity => "Solidity",
+            Lang::Lua => "Lua",
+            Lang::Swift => "Swift",
         }
     }
 
@@ -260,6 +268,11 @@ impl Lang {
             // sbt's build definitions are Scala, and Mill's.
             Lang::Scala => &["scala", "sc", "sbt", "mill"],
             Lang::Elixir => &["ex", "exs"],
+            Lang::Dafny => &["dfy"],
+            Lang::Solidity => &["sol"],
+            // A LuaRocks package description is a Lua script of assignments.
+            Lang::Lua => &["lua", "rockspec"],
+            Lang::Swift => &["swift"],
         }
     }
 
@@ -278,6 +291,8 @@ impl Lang {
                 "Dangerfile",
             ],
             Lang::Erlang => &["rebar.config", "sys.config"],
+            // luacheck's and busted's settings, Lua tables a script returns.
+            Lang::Lua => &[".luacheckrc", ".busted"],
             // The JavaScript tools' configuration files without an
             // extension: JSON, or YAML for some (`.eslintrc`, `.prettierrc`,
             // `.stylelintrc`), which [`Lang::for_source`] tells by reading.
@@ -342,6 +357,10 @@ impl Lang {
             Lang::Kotlin => &["kt", "kts"],
             Lang::Scala => &["sc"],
             Lang::Elixir => &["ex", "exs", "iex"],
+            Lang::Dafny => &["dfy"],
+            Lang::Solidity => &["sol"],
+            Lang::Lua => &[],
+            Lang::Swift => &[],
         }
     }
 
@@ -383,6 +402,10 @@ impl Lang {
             Lang::Kotlin => tree_sitter_kotlin_ng::LANGUAGE.into(),
             Lang::Scala => tree_sitter_scala::LANGUAGE.into(),
             Lang::Elixir => tree_sitter_elixir::LANGUAGE.into(),
+            Lang::Dafny => tree_sitter_dafny::LANGUAGE.into(),
+            Lang::Solidity => tree_sitter_solidity::LANGUAGE.into(),
+            Lang::Lua => tree_sitter_lua::LANGUAGE.into(),
+            Lang::Swift => tree_sitter_swift::LANGUAGE.into(),
         }
     }
 
@@ -454,6 +477,17 @@ impl Lang {
             Lang::Kotlin => &[KOTLIN_HIGHLIGHTS],
             Lang::Scala => &[tree_sitter_scala::HIGHLIGHTS_QUERY],
             Lang::Elixir => &[tree_sitter_elixir::HIGHLIGHTS_QUERY],
+            // The grammar's crate keeps its query out of its library.
+            Lang::Dafny => &[DAFNY_HIGHLIGHTS],
+            // The crate's query names captures of its own (`@repeat`,
+            // `@include`) and misses what calls and declarations are.
+            Lang::Solidity => &[crate::solidity::HIGHLIGHTS],
+            // The grammar's own query names captures as Neovim does
+            // (`@conditional`, `@method.call`): one written for Clew's.
+            Lang::Lua => &[crate::lua::HIGHLIGHTS],
+            // The grammar's own query is written in Neovim's capture names,
+            // most of which no style of Clew's matches.
+            Lang::Swift => &[SWIFT_HIGHLIGHTS],
         }
     }
 
@@ -464,9 +498,16 @@ impl Lang {
             Lang::Sql => SQL_CAPTURE_NAMES,
             Lang::Haskell => HASKELL_CAPTURE_NAMES,
             Lang::Scala => SCALA_CAPTURE_NAMES,
-            Lang::Php | Lang::Ruby | Lang::CSharp | Lang::Erlang | Lang::Kotlin | Lang::Elixir => {
-                &[]
-            }
+            Lang::Php
+            | Lang::Ruby
+            | Lang::CSharp
+            | Lang::Erlang
+            | Lang::Kotlin
+            | Lang::Elixir
+            | Lang::Dafny
+            | Lang::Solidity
+            | Lang::Lua
+            | Lang::Swift => &[],
             Lang::Rust
             | Lang::Python
             | Lang::JavaScript
@@ -529,7 +570,11 @@ impl Lang {
             | Lang::Less
             | Lang::Kotlin
             | Lang::Scala
-            | Lang::Elixir => &[],
+            | Lang::Elixir
+            | Lang::Dafny
+            | Lang::Solidity
+            | Lang::Lua
+            | Lang::Swift => &[],
         }
     }
 
@@ -579,6 +624,10 @@ impl Lang {
             Lang::Kotlin => &[KOTLIN_TAGS],
             Lang::Scala => &[SCALA_TAGS],
             Lang::Elixir => &[ELIXIR_TAGS],
+            Lang::Dafny => &[DAFNY_TAGS],
+            Lang::Solidity => &[crate::solidity::TAGS],
+            Lang::Lua => &[crate::lua::TAGS],
+            Lang::Swift => &[SWIFT_TAGS],
             Lang::Bash => &[BASH_TAGS],
             // A component file's outline is its script's ([`script_view`]).
             Lang::Yaml | Lang::Toml | Lang::Vue | Lang::Svelte | Lang::Astro => &[],
@@ -615,7 +664,11 @@ impl Lang {
             | Lang::Haskell
             | Lang::Scss
             | Lang::Less
-            | Lang::Elixir => Family::Alone(self),
+            | Lang::Elixir
+            | Lang::Dafny
+            | Lang::Solidity
+            | Lang::Lua
+            | Lang::Swift => Family::Alone(self),
         }
     }
 
@@ -999,6 +1052,263 @@ const ELIXIR_TAGS: &str = r#"
   (arguments . (string (quoted_content) @name))
   (do_block)
   (#eq? @_kw "describe")) @definition.suite
+"#;
+
+/// Dafny's highlights, for tree-sitter-dafny, whose crate keeps its query
+/// out of its library: keywords (a specification's too: `requires`,
+/// `ensures`, `decreases`), built-in types, declarations, calls, members,
+/// attributes and literals. Later patterns win (see
+/// [`Lang::highlight_parts`]).
+///
+/// The grammar reads an expression as a chain of ten nodes, one for each
+/// level of precedence, whatever the expression is; a call's callee is at
+/// the chain's end. And it reads a call after an operator as the whole
+/// expression's (`a + F(x)` as `(a + F)(x)`): the callee is the last
+/// operand at every level, which each pattern's `.` asks for. Its `<`, `&&`, `||`, `|` and the angle brackets of a
+/// type's arguments are tokens of its scanner that leave no node:
+/// [`dafny_mended`] draws them.
+const DAFNY_HIGHLIGHTS: &str = concat!(
+    r#"
+(identifier) @variable
+
+[
+  "abstract" "as" "assert" "assume" "break" "by" "calc" "case" "class"
+  "codatatype" "colemma" "const" "constructor" "continue" "copredicate"
+  "datatype" "decreases" "downto" "else" "ensures" "exists" "expect" "export"
+  "extends" "for" "forall" "fresh" "function" "ghost" "greatest" "hide" "if"
+  "import" "in" "!in" "include" "inductive" "invariant" "is" "iterator" "label"
+  "least" "lemma" "match" "method" "modifies" "modify" "module" "nameonly"
+  "new" "newtype" "old" "older" "opaque" "opened" "predicate" "print"
+  "provides" "reads" "refines" "replaceable" "replaces" "requires" "return"
+  "returns" "reveal" "reveals" "static" "then" "to" "trait" "twostate" "type"
+  "unchanged" "var" "while" "witness" "yield" "yields"
+] @keyword
+
+(rel_op) @operator
+(calc_op) @operator
+[
+  ":=" ":|" ":-" "+" "-" "*" "**" "/" "%" "!" "~" "=" "==" "!=" "!!" ".." "::"
+  "=>" "==>" "->" "~>" "-->" ">" ">=" ">>"
+] @operator
+(rel_op ["in" "!in"] @keyword)
+
+["(" ")" "[" "]" "{" "}"] @punctuation.bracket
+["," ";" ":" "."] @punctuation.delimiter
+
+[
+  (int_type) (nat_type) (real_type) (bool_type) (char_type) (string_type)
+  (object_type) (bitvector_type) (float_type) (ordinal_type) (array_type)
+] @type.builtin
+["set" "iset" "multiset" "seq" "map" "imap" "nat" "ORDINAL"] @type.builtin
+
+(named_type (qualified_name (identifier) @type))
+(type_parameter (identifier) @type)
+(class_decl name: (identifier) @type)
+(trait_decl name: (identifier) @type)
+(datatype_decl name: (identifier) @type)
+(newtype_decl name: (identifier) @type)
+(synonym_type_decl name: (identifier) @type)
+(datatype_ctor name: (identifier) @constructor)
+(constructor_pattern . (identifier) @constructor)
+
+(module_definition name: (qualified_name (identifier) @module))
+(module_import name: (identifier) @module)
+(module_import (qualified_name (identifier) @module))
+(refines_clause (qualified_name (identifier) @module))
+(replaces_clause (qualified_name (identifier) @module))
+
+(method_decl name: (identifier) @function.definition)
+(function_decl name: (identifier) @function.definition)
+(constructor_decl name: (identifier) @function.definition)
+(iterator_decl name: (identifier) @function.definition)
+
+(formal name: (identifier) @variable.parameter)
+(quantifier_var . (identifier) @variable.parameter)
+(datatype_formal name: (identifier) @property)
+(field_decl name: (identifier) @property)
+(constant_field_decl name: (identifier) @constant)
+(this_expression) @variable.builtin
+
+(suffix_expression "." (identifier) @property)
+(suffix_expression . "#,
+    "(equiv_expression (implies_explies_expression (logical_expression (relational_expression (shift_term (term (factor (bitvector_factor (as_expression (unary_expression (name_segment . (identifier) @function) .) .) .) .) .) .) .) .) .) .)",
+    r#" . "(")
+(suffix_expression . "#,
+    "(equiv_expression (implies_explies_expression (logical_expression (relational_expression (shift_term (term (factor (bitvector_factor (as_expression (unary_expression (suffix_expression \".\" (identifier) @function.method .) .) .) .) .) .) .) .) .) .) .)",
+    r#" . "(")
+"#,
+    "(suffix_expression . (equiv_expression (implies_explies_expression (logical_expression (relational_expression (shift_term (term (factor (bitvector_factor (as_expression (unary_expression (generic_expression . (equiv_expression (implies_explies_expression (logical_expression (relational_expression (shift_term (term (factor (bitvector_factor (as_expression (unary_expression (name_segment . (identifier) @function) .) .) .) .) .) .) .) .) .) .)) .) .) .) .) .) .) .) .) .) .) . \"(\")",
+    r#"
+(labeled_statement (identifier) @label)
+(break_statement (identifier) @label)
+(continue_statement (identifier) @label)
+
+(attribute) @attribute
+(attribute . (identifier) @attribute)
+(attribute "}" @attribute)
+
+[(integer_literal) (real_literal)] @number
+[(boolean_literal) (null_literal)] @constant.builtin
+[(string_literal) (char_literal)] @string
+
+[(line_comment) (block_comment)] @comment
+"#
+);
+
+/// The Dafny outline: modules, classes, traits, datatypes and their
+/// constructors, newtypes and type synonyms; methods, functions, predicates
+/// and lemmas (a class's, a trait's or a datatype's own first, so each is a
+/// method or a function, as in [`RUST_TAGS`]), constructors, iterators,
+/// fields and constants. A lemma is told from a method by its keyword
+/// (`outline::refine_kind`); a constructor without a name is named for its
+/// keyword, as `new C(…)` calls it.
+const DAFNY_TAGS: &str = r#"
+(module_definition name: (qualified_name) @name) @definition.module
+(class_decl name: (identifier) @name) @definition.class
+(trait_decl name: (identifier) @name) @definition.trait
+(datatype_decl name: (identifier) @name) @definition.enum
+(datatype_ctor name: (identifier) @name) @definition.variant
+(newtype_decl name: (identifier) @name) @definition.type
+(synonym_type_decl name: (identifier) @name) @definition.type
+(class_member (method_decl name: (identifier) @name) @definition.method)
+(class_member (function_decl name: (identifier) @name) @definition.method)
+(constructor_decl name: (identifier) @name) @definition.method
+(constructor_decl . "constructor" @name) @definition.method
+(method_decl name: (identifier) @name) @definition.function
+(function_decl name: (identifier) @name) @definition.function
+(iterator_decl name: (identifier) @name) @definition.function
+(field_decl name: (identifier) @name) @definition.field
+(constant_field_decl name: (identifier) @name) @definition.constant
+"#;
+
+/// Swift's highlights, for tree-sitter-swift, whose own query is written in
+/// Neovim's capture names (`@keyword.function`, `@variable.member`,
+/// `@function.call`, `@spell`), most of which no style of Clew's matches:
+/// keywords and modifiers, declarations, calls, members, types, attributes
+/// and macros, `#if` lines, literals and string interpolation. Later
+/// patterns win (see [`Lang::highlight_parts`]).
+const SWIFT_HIGHLIGHTS: &str = r#"
+(simple_identifier) @variable
+
+[
+  "actor" "any" "as" "as?" "as!" "associatedtype" "async" "await" "borrowing"
+  "break" "case" "class" "consume" "consuming" "continue" "convenience" "copy"
+  "deinit" "didSet" "discard" "distributed" "do" "dynamic" "each" "enum"
+  "extension" "fallthrough" "fileprivate" "final" "for" "func" "get" "guard"
+  "if" "import" "in" "indirect" "infix" "init" "inout" "internal" "is"
+  "isolated" "lazy" "let" "macro" "mutating" "nonisolated" "nonmutating"
+  "open" "operator" "optional" "override" "package" "postfix"
+  "precedencegroup" "prefix" "private" "protocol" "public" "repeat" "required"
+  "return" "sending" "set" "some" "static" "struct" "subscript" "switch" "try"
+  "typealias" "unowned" "unowned(safe)" "unowned(unsafe)" "unsafe" "var" "weak"
+  "while" "willSet" "yield" "@autoclosure" "@escaping"
+] @keyword
+[
+  (throws) (throw_keyword) (catch_keyword) (else) (default_keyword)
+  (where_keyword) (getter_specifier) (setter_specifier) (modify_specifier)
+  (try_operator) (visibility_modifier) (member_modifier) (function_modifier)
+  (property_modifier) (parameter_modifier) (inheritance_modifier)
+  (mutation_modifier) (ownership_modifier) (property_behavior_modifier)
+] @keyword
+(lambda_literal "in" @keyword)
+
+[
+  "!" "!=" "!==" "%" "%=" "&&" "&" "*" "*=" "+" "++" "+=" "-" "--" "-=" "->"
+  "..." "..<" "/" "/=" "<<" "<=" "=" "==" "===" ">=" ">>" "??" "^" "|" "||"
+  "~" "<" ">" "?" (bang) (custom_operator)
+] @operator
+(ternary_expression ["?" ":"] @operator)
+
+["(" ")" "[" "]" "{" "}"] @punctuation.bracket
+["," "." ";" ":"] @punctuation.delimiter
+(type_arguments ["<" ">"] @punctuation.bracket)
+(type_parameters ["<" ">"] @punctuation.bracket)
+
+[(self_expression) (super_expression)] @variable.builtin
+"self" @variable.builtin
+
+(type_identifier) @type
+(import_declaration (identifier (simple_identifier) @module))
+
+(function_declaration name: (simple_identifier) @function.definition)
+(protocol_function_declaration name: (simple_identifier) @function.definition)
+(macro_declaration (simple_identifier) @function.definition)
+(parameter external_name: (simple_identifier) @variable.parameter)
+(parameter name: (simple_identifier) @variable.parameter)
+(lambda_parameter (simple_identifier) @variable.parameter)
+(value_argument name: (value_argument_label (simple_identifier) @variable.parameter))
+
+(class_body (property_declaration name: (pattern (simple_identifier) @property)))
+(enum_class_body (property_declaration name: (pattern (simple_identifier) @property)))
+(protocol_property_declaration name: (pattern (simple_identifier) @property))
+(navigation_suffix suffix: (simple_identifier) @property)
+(enum_entry name: (simple_identifier) @constant)
+(prefix_expression operation: "." target: (simple_identifier) @constant)
+
+(call_expression . (simple_identifier) @function)
+(call_expression . (navigation_expression suffix: (navigation_suffix suffix: (simple_identifier) @function.method)))
+(call_expression . (prefix_expression operation: "." target: (simple_identifier) @function.method))
+((navigation_expression target: (simple_identifier) @type)
+  (#match? @type "^[A-Z]"))
+
+(attribute) @attribute
+(attribute (user_type (type_identifier) @attribute))
+[(macro_invocation) (diagnostic) (availability_condition) (selector_expression)
+ (key_path_string_expression) (playground_literal) (external_macro_definition)] @function.macro
+(macro_invocation (simple_identifier) @function.macro)
+(directive) @keyword
+(shebang_line) @comment
+(special_literal) @constant.builtin
+(statement_label) @label
+
+[(integer_literal) (hex_literal) (oct_literal) (bin_literal) (real_literal)] @number
+[(boolean_literal) (nil_literal)] @constant.builtin
+[(line_string_literal) (multi_line_string_literal) (raw_string_literal)] @string
+[(line_str_text) (multi_line_str_text) (raw_str_part) (raw_str_end_part)] @string
+(regex_literal) @string.special
+(str_escaped_char) @string.escape
+(interpolated_expression) @embedded
+(line_string_literal ["\\(" ")"] @punctuation.special)
+(multi_line_string_literal ["\\(" ")"] @punctuation.special)
+(raw_str_interpolation [(raw_str_interpolation_start) ")"] @punctuation.special)
+
+[(comment) (multiline_comment)] @comment
+"#;
+
+/// The Swift outline: classes and actors, structs, enums and their cases,
+/// protocols with their requirements (bodyless), extensions (by the type
+/// they extend, its members under them), functions and methods (a type's
+/// own first, so each is a method, as in [`RUST_TAGS`]), `init`, `deinit`
+/// and `subscript` by their keywords, operators by their sign, a type's or
+/// a file's properties (not a function's locals: a computed one is a
+/// method read as a property, see `outline::refine_kind`), type aliases,
+/// associated types and macros.
+const SWIFT_TAGS: &str = r#"
+(class_declaration declaration_kind: "class" name: (type_identifier) @name) @definition.class
+(class_declaration declaration_kind: "actor" name: (type_identifier) @name) @definition.class
+(class_declaration declaration_kind: "struct" name: (type_identifier) @name) @definition.struct
+(class_declaration declaration_kind: "enum" name: (type_identifier) @name) @definition.enum
+(class_declaration declaration_kind: "extension" name: (_) @name) @definition.impl
+(protocol_declaration name: (type_identifier) @name) @definition.interface
+(enum_entry name: (simple_identifier) @name) @definition.variant
+(class_body (function_declaration name: (simple_identifier) @name) @definition.method)
+(enum_class_body (function_declaration name: (simple_identifier) @name) @definition.method)
+(class_body (function_declaration name: ["+" "-" "*" "/" "%" "==" "!=" "===" "!==" "<" ">" "<=" ">=" "&&" "||" "!" "~" "..." "..<" "??" "+=" "-=" "*=" "/=" "%=" "&" "|" "^" "<<" ">>" (custom_operator)] @name) @definition.method)
+(enum_class_body (function_declaration name: ["+" "-" "*" "/" "%" "==" "!=" "===" "!==" "<" ">" "<=" ">=" "&&" "||" "!" "~" "..." "..<" "??" "+=" "-=" "*=" "/=" "%=" "&" "|" "^" "<<" ">>" (custom_operator)] @name) @definition.method)
+(protocol_body (protocol_function_declaration name: (simple_identifier) @name) @definition.method)
+(protocol_body (protocol_function_declaration name: ["+" "-" "*" "/" "%" "==" "!=" "===" "!==" "<" ">" "<=" ">=" "&&" "||" "!" "~" "..." "..<" "??" "+=" "-=" "*=" "/=" "%=" "&" "|" "^" "<<" ">>" (custom_operator)] @name) @definition.method)
+(init_declaration "init" @name) @definition.method
+(deinit_declaration "deinit" @name) @definition.method
+(subscript_declaration "subscript" @name) @definition.method
+(function_declaration name: (simple_identifier) @name) @definition.function
+(function_declaration name: ["+" "-" "*" "/" "%" "==" "!=" "===" "!==" "<" ">" "<=" ">=" "&&" "||" "!" "~" "..." "..<" "??" "+=" "-=" "*=" "/=" "%=" "&" "|" "^" "<<" ">>" (custom_operator)] @name) @definition.function
+(class_body (property_declaration name: (pattern bound_identifier: (simple_identifier) @name)) @definition.property)
+(enum_class_body (property_declaration name: (pattern bound_identifier: (simple_identifier) @name)) @definition.property)
+(source_file (property_declaration name: (pattern bound_identifier: (simple_identifier) @name)) @definition.property)
+(protocol_body (protocol_property_declaration name: (pattern bound_identifier: (simple_identifier) @name)) @definition.property)
+(typealias_declaration name: (type_identifier) @name) @definition.type
+(associatedtype_declaration name: (type_identifier) @name) @definition.type
+(macro_declaration (simple_identifier) @name) @definition.macro
 "#;
 
 /// The capture names of tree-sitter-haskell's highlight query that are not
@@ -3416,8 +3726,89 @@ pub fn highlight_lines(source: &str, lang_key: Option<&'static str>) -> Vec<HlLi
             None => highlight_with(source, config),
         }
         .unwrap_or_else(|| plain_lines(source)),
+        // Its operators the grammar leaves no node for, drawn as the
+        // others are ([`dafny_mended`]).
+        Lang::Dafny => highlight_with(source, config)
+            .map(dafny_mended)
+            .unwrap_or_else(|| plain_lines(source)),
         _ => highlight_with(source, config).unwrap_or_else(|| plain_lines(source)),
     }
+}
+
+/// Dafny's highlighting with the signs its grammar reads in its scanner
+/// drawn: `<`, `<=`, `<==>`, `&&`, `||`, `|`, `&`, `^`, `<<` and `<-` leave
+/// no node for a query to name — nor `>` where it closes a type's
+/// arguments — and stood plain beside a coloured `==`. Outside a comment
+/// or a string each is an operator — but the `<` that opens a type's
+/// arguments (`seq<int>`, `F<T>(x)`: right after a name, with no space on
+/// either side) and the `>` that closes them, brackets.
+fn dafny_mended(lines: Vec<HlLine>) -> Vec<HlLine> {
+    let style_of = |name: &str| {
+        HIGHLIGHT_NAMES
+            .iter()
+            .position(|n| *n == name)
+            .and_then(|i| u8::try_from(i).ok())
+    };
+    let (Some(operator), Some(bracket)) = (style_of("operator"), style_of("punctuation.bracket"))
+    else {
+        return lines;
+    };
+    let word = |c: char| c == '_' || c == '?' || c == '\'' || c.is_alphanumeric();
+    lines
+        .into_iter()
+        .map(|line| {
+            let mut chars: Vec<(char, Option<u8>)> = line
+                .spans
+                .iter()
+                .flat_map(|(text, style)| text.chars().map(move |c| (c, *style)))
+                .collect();
+            // How many type-argument lists are open.
+            let mut open = 0usize;
+            for i in 0..chars.len() {
+                let (c, style) = chars[i];
+                if style.is_some() || !matches!(c, '<' | '>' | '&' | '|' | '^' | '=' | '-') {
+                    continue;
+                }
+                if c == '>' {
+                    chars[i].1 = match open {
+                        0 => Some(operator),
+                        _ => {
+                            open -= 1;
+                            Some(bracket)
+                        }
+                    };
+                    continue;
+                }
+                let before = i.checked_sub(1).map(|j| chars[j].0);
+                let after = chars.get(i + 1).map(|ch| ch.0);
+                let opens_arguments = c == '<'
+                    && before.is_some_and(word)
+                    && after.is_some_and(|a| word(a) || a == '(' || a == '[');
+                // (`=` and `-` only as the rest of one of its signs:
+                // `<=`, `<==>`, `<-`.)
+                let part_of_sign = matches!(c, '=' | '-')
+                    && before.is_some_and(|b| matches!(b, '<' | '='))
+                    && i.checked_sub(1)
+                        .is_some_and(|j| chars[j].1 == Some(operator));
+                if opens_arguments {
+                    open += 1;
+                }
+                chars[i].1 = match c {
+                    '<' if opens_arguments => Some(bracket),
+                    '=' | '-' if !part_of_sign => None,
+                    _ => Some(operator),
+                };
+            }
+            let mut spans: Vec<(String, Option<u8>)> = Vec::new();
+            for (c, style) in chars {
+                match spans.last_mut() {
+                    Some((text, last)) if *last == style => text.push(c),
+                    _ => spans.push((c.to_string(), style)),
+                }
+            }
+            HlLine { spans }
+        })
+        .collect()
 }
 
 /// The highlighting of code another language's carries ([`Lang::injection_parts`]),
@@ -3772,6 +4163,271 @@ pub fn style_is_literal(idx: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Prints the tree of the Dafny file `DAFNY_DUMP` names, the ten-node
+    /// chain around every expression folded away.
+    #[test]
+    #[ignore = "prints the tree of the file DAFNY_DUMP names"]
+    fn dump_dafny_tree() {
+        let Ok(path) = std::env::var("DAFNY_DUMP") else {
+            return;
+        };
+        let text = std::fs::read_to_string(path).unwrap();
+        let tree = parse(&text, Lang::Dafny).unwrap();
+        fn show(node: tree_sitter::Node, field: Option<&str>, depth: usize, text: &str) {
+            const CHAIN: &[&str] = &[
+                "equiv_expression",
+                "implies_explies_expression",
+                "implies_expression",
+                "logical_expression",
+                "relational_expression",
+                "shift_term",
+                "term",
+                "factor",
+                "bitvector_factor",
+                "as_expression",
+                "unary_expression",
+            ];
+            if CHAIN.contains(&node.kind()) && node.child_count() == 1 {
+                return show(node.child(0).unwrap(), field, depth, text);
+            }
+            if !node.is_named() {
+                return;
+            }
+            let own = if node.named_child_count() == 0 {
+                format!(" {:?}", &text[node.byte_range()])
+            } else {
+                String::new()
+            };
+            println!(
+                "{}{}{}{}",
+                "  ".repeat(depth),
+                field.map(|f| format!("{f}: ")).unwrap_or_default(),
+                node.kind(),
+                own
+            );
+            let mut cursor = node.walk();
+            for (i, child) in node.children(&mut cursor).enumerate() {
+                show(child, node.field_name_for_child(i as u32), depth + 1, text);
+            }
+        }
+        show(tree.root_node(), None, 0, &text);
+    }
+
+    /// Prints the tree of the Swift file `SWIFT_DUMP` names, each node
+    /// with its field and, for a leaf, its text.
+    #[test]
+    #[ignore = "prints the tree of the file SWIFT_DUMP names"]
+    fn dump_swift_tree() {
+        let Ok(path) = std::env::var("SWIFT_DUMP") else {
+            return;
+        };
+        let text = std::fs::read_to_string(path).unwrap();
+        let tree = parse(&text, Lang::Swift).unwrap();
+        fn show(node: tree_sitter::Node, field: Option<&str>, depth: usize, text: &str) {
+            let own = if node.named_child_count() == 0 || !node.is_named() {
+                format!(" {:?}", &text[node.byte_range()])
+            } else {
+                String::new()
+            };
+            let kind = match node.is_named() {
+                true => node.kind().to_string(),
+                false => format!("'{}'", node.kind()),
+            };
+            println!(
+                "{}{}{}{} @{}",
+                "  ".repeat(depth),
+                field.map(|f| format!("{f}: ")).unwrap_or_default(),
+                kind,
+                own,
+                node.start_position().row + 1
+            );
+            let mut cursor = node.walk();
+            for (i, child) in node.children(&mut cursor).enumerate() {
+                show(child, node.field_name_for_child(i as u32), depth + 1, text);
+            }
+        }
+        show(tree.root_node(), None, 0, &text);
+    }
+
+    /// Reads every `.dfy` file under `DAFNY_SWEEP_DIR` and says what the
+    /// grammar could not: the files with errors, how much of each is under
+    /// one, and how long the slowest took.
+    /// `DAFNY_SWEEP_DIR=<folder> cargo test -p clew-core --lib
+    /// sweep_real_dafny -- --ignored --nocapture`
+    #[test]
+    #[ignore = "reads a folder of real Dafny named by DAFNY_SWEEP_DIR"]
+    fn sweep_real_dafny() {
+        let Ok(dir) = std::env::var("DAFNY_SWEEP_DIR") else {
+            return;
+        };
+        let mut files = Vec::new();
+        let mut stack = vec![std::path::PathBuf::from(dir)];
+        while let Some(d) = stack.pop() {
+            for entry in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "dfy") {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        let (mut clean, mut bytes, mut bad_bytes) = (0, 0usize, 0usize);
+        let mut slowest = (std::time::Duration::ZERO, String::new());
+        for path in &files {
+            let Ok(text) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            let started = std::time::Instant::now();
+            let Some(tree) = parse(&text, Lang::Dafny) else {
+                println!("UNPARSED {}", path.display());
+                continue;
+            };
+            let took = started.elapsed();
+            if took > slowest.0 {
+                slowest = (took, path.display().to_string());
+            }
+            bytes += text.len();
+            let mut errors: Vec<(usize, usize, String)> = Vec::new();
+            let mut cursor = tree.walk();
+            let mut stack = vec![tree.root_node()];
+            while let Some(node) = stack.pop() {
+                if node.is_error() || node.is_missing() {
+                    let line = text[node.start_byte()..]
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take(90)
+                        .collect();
+                    errors.push((node.start_position().row + 1, node.byte_range().len(), line));
+                    continue;
+                }
+                if node.has_error() {
+                    stack.extend(node.children(&mut cursor));
+                }
+            }
+            if errors.is_empty() {
+                clean += 1;
+                continue;
+            }
+            errors.sort();
+            let under: usize = errors.iter().map(|e| e.1).sum();
+            bad_bytes += under;
+            println!(
+                "{} — {} errors, {} of {} bytes",
+                path.display(),
+                errors.len(),
+                under,
+                text.len()
+            );
+            for (line, len, text) in errors.iter().take(4) {
+                println!("    {line}: [{len}] {text}");
+            }
+        }
+        println!(
+            "{clean} of {} files read whole; {bad_bytes} of {bytes} bytes under an error; slowest {:?} {}",
+            files.len(),
+            slowest.0,
+            slowest.1
+        );
+    }
+
+    /// A sweep of real Swift: every `.swift` file under SWIFT_SWEEP_DIR,
+    /// parsed, its errors and missing nodes counted and the first of them
+    /// shown, and read as Clew reads it (outline, docs, calls, tests, `#if`
+    /// lines), so that nothing panics on real code.
+    /// `SWIFT_SWEEP_DIR=<folder> cargo test -p clew-core --lib
+    /// sweep_real_swift -- --ignored --nocapture`
+    #[test]
+    #[ignore = "reads a folder of real Swift named by SWIFT_SWEEP_DIR"]
+    fn sweep_real_swift() {
+        let Ok(dir) = std::env::var("SWIFT_SWEEP_DIR") else {
+            return;
+        };
+        let mut files = Vec::new();
+        let mut stack = vec![std::path::PathBuf::from(dir)];
+        while let Some(d) = stack.pop() {
+            for entry in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "swift") {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        let (mut clean, mut bytes, mut bad_bytes, mut symbols) = (0, 0usize, 0usize, 0usize);
+        let mut slowest = (std::time::Duration::ZERO, String::new());
+        for path in &files {
+            let Ok(text) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            let started = std::time::Instant::now();
+            let Some(tree) = parse(&text, Lang::Swift) else {
+                println!("UNPARSED {}", path.display());
+                continue;
+            };
+            let took = started.elapsed();
+            if took > slowest.0 {
+                slowest = (took, path.display().to_string());
+            }
+            bytes += text.len();
+            let outline = crate::outline::extract(&text, "swift");
+            symbols += outline.len();
+            let _ = crate::docs::extract(&text, "swift", &outline);
+            let located = crate::outline::located_in(&tree, &text, Lang::Swift);
+            let _ = crate::swift::calls(tree.root_node(), &text, &located);
+            let _ = crate::swift::context(&text, &located);
+            let _ = crate::langtests::tests("swift", &path.to_string_lossy(), &text);
+            let _ = crate::swift::inactive_lines(&text, "macos", "aarch64");
+            let mut errors: Vec<(usize, usize, String)> = Vec::new();
+            let mut cursor = tree.walk();
+            let mut stack = vec![tree.root_node()];
+            while let Some(node) = stack.pop() {
+                if node.is_error() || node.is_missing() {
+                    let line = text[node.start_byte()..]
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take(90)
+                        .collect();
+                    errors.push((node.start_position().row + 1, node.byte_range().len(), line));
+                    continue;
+                }
+                if node.has_error() {
+                    stack.extend(node.children(&mut cursor));
+                }
+            }
+            if errors.is_empty() {
+                clean += 1;
+                continue;
+            }
+            errors.sort();
+            let under: usize = errors.iter().map(|e| e.1).sum();
+            bad_bytes += under;
+            println!(
+                "{} — {} errors, {} of {} bytes",
+                path.display(),
+                errors.len(),
+                under,
+                text.len()
+            );
+            for (line, len, text) in errors.iter().take(4) {
+                println!("    {line}: [{len}] {text}");
+            }
+        }
+        println!(
+            "{clean} of {} files read whole; {bad_bytes} of {bytes} bytes under an error; {symbols} symbols; slowest {:?} {}",
+            files.len(),
+            slowest.0,
+            slowest.1
+        );
+    }
 
     /// Python's `type` statement (PEP 695) opens with a keyword, as `class`
     /// does; a variable called `type` stays a name.
@@ -4334,6 +4990,20 @@ mod tests {
             ),
             ("scala", "val s = \"s{\" // c{\n", Some("s{"), Some("// c{")),
             ("elixir", "s = \"s{\" # c{\n", Some("s{"), Some("# c{")),
+            (
+                "dafny",
+                "const s := \"s{\" // c{\n",
+                Some("s{"),
+                Some("// c{"),
+            ),
+            (
+                "solidity",
+                "string constant S = \"s{\"; // c{\n",
+                Some("s{"),
+                Some("// c{"),
+            ),
+            ("lua", "local s = \"s{\" -- c{\n", Some("s{"), Some("-- c{")),
+            ("swift", "let s = \"s{\" // c{\n", Some("s{"), Some("// c{")),
         ];
         assert_eq!(cases.len(), Lang::ALL.len(), "a language is missing here");
         for (key, src, string, comment) in cases {
@@ -4897,6 +5567,168 @@ mod frontend_tests {
             .find(|(t, _)| t == word)
             .unwrap_or_else(|| panic!("no span {word:?} in {words:?}"))
             .1
+    }
+
+    /// Dafny is drawn in its parts: its keywords (a specification's too),
+    /// what a declaration names, a call, a member, a type, a datatype's
+    /// constructor, an attribute — and the operators its grammar reads in
+    /// its scanner and gives no node (`&&`, `<=`, `|`), as its `==` is; the
+    /// `<` of a type's arguments a bracket, as its `>` is.
+    #[test]
+    fn dafny_is_drawn_in_its_parts() {
+        let src = "module Shop {\n  import opened Util\n  datatype Line = Line(name: string, qty: nat)\n  function {:opaque} Total(lines: seq<Line>): nat\n    requires |lines| <= 9 && Cheap(lines)\n    decreases lines\n  {\n    if lines == [] then 0 else lines[0].qty + Total(lines[1..])\n  }\n  class Cart {\n    var rate: nat\n    method Pay(c: Cart) returns (due: nat) {\n      due := c.Price(2) + Double(rate); // twice\n      print \"due\", due;\n    }\n  }\n}\n";
+        let w = words(src, "dafny");
+        for keyword in [
+            "module",
+            "import",
+            "opened",
+            "datatype",
+            "function",
+            "requires",
+            "decreases",
+            "if",
+            "then",
+            "else",
+            "class",
+            "var",
+            "method",
+            "returns",
+            "print",
+        ] {
+            assert_eq!(style(&w, keyword), "keyword", "{keyword}");
+        }
+        assert_eq!(style(&w, "Shop"), "module");
+        assert_eq!(style(&w, "Util"), "module");
+        assert_eq!(styles(&w, "Line")[0], "type");
+        assert_eq!(styles(&w, "Line")[1], "constructor");
+        assert_eq!(styles(&w, "Total")[0], "function.definition");
+        assert_eq!(styles(&w, "Total")[1], "function", "a call");
+        assert_eq!(style(&w, "Cheap"), "function");
+        assert_eq!(style(&w, "Double"), "function");
+        assert_eq!(style(&w, "Price"), "function.method");
+        assert_eq!(style(&w, "Pay"), "function.definition");
+        assert_eq!(styles(&w, "qty")[1], "property", "a member read");
+        assert_eq!(style(&w, "string"), "type.builtin");
+        assert_eq!(style(&w, "seq"), "type.builtin");
+        assert_eq!(style(&w, "Cart"), "type");
+        assert_eq!(style(&w, "{:opaque}"), "attribute");
+        assert_eq!(style(&w, "\"due\""), "string");
+        assert_eq!(style(&w, "// twice"), "comment");
+        assert_eq!(style(&w, "9"), "number");
+        for sign in ["<=", "&&", "==", ":=", "+", "|"] {
+            assert_eq!(style(&w, sign), "operator", "{sign}");
+        }
+        assert_eq!(style(&w, "<"), "punctuation.bracket");
+        assert_eq!(style(&w, ">)"), "punctuation.bracket");
+    }
+
+    /// Solidity is drawn in its parts: its keywords, what a declaration
+    /// names (a contract, a function, a modifier), a call and a member
+    /// call, a type (an elementary one, and a mapping, built in), an event
+    /// and an error as the types they declare, where emitted and reverted
+    /// too, a NatSpec comment, a number with its unit, and its operators.
+    #[test]
+    fn solidity_is_drawn_in_its_parts() {
+        let src = "pragma solidity ^0.8.24;\nimport {Math} from \"./Math.sol\";\n\
+                   /// @notice A vault.\ncontract Vault is Owned {\n    \
+                   event Paid(address who);\n    error Late(uint256 at);\n    \
+                   mapping(address => uint256) public paid;\n    \
+                   modifier onlyOwner() { _; }\n    \
+                   function pay(address who) external payable onlyOwner returns (bool) {\n        \
+                   if (block.timestamp > 1 days) revert Late(block.timestamp);\n        \
+                   paid[who] += Math.min(msg.value, 10);\n        emit Paid(who);\n        \
+                   return true; // done\n    }\n}\n";
+        let w = words(src, "solidity");
+        for keyword in [
+            "pragma", "import", "from", "contract", "is", "event", "error", "public", "modifier",
+            "function", "external", "payable", "returns", "if", "revert", "emit", "return",
+        ] {
+            assert_eq!(style(&w, keyword), "keyword", "{keyword}");
+        }
+        assert_eq!(style(&w, "Vault"), "type");
+        assert_eq!(style(&w, "Owned"), "type");
+        assert_eq!(styles(&w, "Paid"), ["type", "type"], "an event, emitted");
+        assert_eq!(styles(&w, "Late"), ["type", "type"], "an error, reverted");
+        assert_eq!(style(&w, "mapping"), "type.builtin");
+        assert_eq!(style(&w, "days"), "keyword");
+        assert_eq!(style(&w, "block"), "variable.builtin");
+        assert_eq!(style(&w, "onlyOwner"), "function.definition");
+        assert_eq!(styles(&w, "onlyOwner")[1], "function", "a modifier applied");
+        assert_eq!(style(&w, "pay"), "function.definition");
+        assert_eq!(style(&w, "min"), "function.method");
+        assert_eq!(style(&w, "address"), "type.builtin");
+        assert_eq!(style(&w, "uint256"), "type.builtin");
+        assert_eq!(style(&w, "\"./Math.sol\""), "string");
+        assert_eq!(style(&w, "/// @notice A vault."), "comment");
+        assert_eq!(style(&w, "// done"), "comment");
+        assert_eq!(style(&w, "10"), "number");
+        assert_eq!(style(&w, "true"), "constant.builtin");
+        for sign in ["=>", ">", "+="] {
+            assert_eq!(style(&w, sign), "operator", "{sign}");
+        }
+    }
+
+    /// Lua in its parts: keywords, a definition apart from a call and a
+    /// method call, the standard library's tables as modules and its
+    /// functions as builtins, `self`, an attribute, a label, a long string
+    /// and a long comment.
+    #[test]
+    fn lua_is_drawn_in_its_parts() {
+        let src = "local M = {}\nfunction M.total(items, ...)\n  local sum <const> = 0 -- c\n  for _, it in ipairs(items) do\n    if it.price == nil then goto skip end\n    sum = sum + it:price() // 2\n    ::skip::\n  end\n  return string.format(\"%d\", sum), self, nil, [[long]]\nend\n--[[ block ]]\nreturn M\n";
+        let w = words(src, "lua");
+        for keyword in [
+            "local", "function", "for", "in", "do", "if", "then", "goto", "end", "return",
+        ] {
+            assert_eq!(style(&w, keyword), "keyword", "{keyword}");
+        }
+        assert_eq!(style(&w, "total"), "function.definition");
+        assert_eq!(style(&w, "price"), "property", "a field read");
+        assert_eq!(styles(&w, "price")[1], "function.method", "a method call");
+        assert_eq!(style(&w, "ipairs"), "function.builtin");
+        assert_eq!(style(&w, "string"), "module");
+        assert_eq!(style(&w, "self"), "variable.builtin");
+        assert_eq!(style(&w, "nil"), "constant.builtin");
+        assert_eq!(style(&w, "const"), "attribute");
+        assert_eq!(style(&w, "skip"), "label");
+        assert_eq!(style(&w, "\"%d\""), "string");
+        assert_eq!(style(&w, "[[long]]"), "string");
+        assert_eq!(style(&w, "--[[ block ]]"), "comment");
+        assert_eq!(style(&w, "-- c"), "comment");
+        assert_eq!(style(&w, "0"), "number");
+        for sign in ["==", "+", "//"] {
+            assert_eq!(style(&w, sign), "operator", "{sign}");
+        }
+        assert_eq!(style(&w, "..."), "variable.parameter");
+    }
+
+    /// Swift is drawn in its parts: its keywords, what a declaration
+    /// names, a call and a method call, a type, an attribute, a macro, an
+    /// interpolation, a parameter's label and name.
+    #[test]
+    fn swift_is_drawn_in_its_parts() {
+        let src = "import Foundation\n@MainActor\nopen class Cart: Priced {\n    private(set) var items: [Item] = []\n    func add(_ item: Item, at index: Int = 0) async throws -> Bool {\n        guard let first = items.first else { return false }\n        self.total(of: first)\n        let n = Item.free(\"map\\(index)\") // one\n        #expect(n != nil)\n        return items.contains { $0.name == \"x\" }\n    }\n}\n";
+        let w = words(src, "swift");
+        for keyword in [
+            "import", "open", "class", "private", "var", "func", "async", "throws", "guard", "let",
+            "else", "return",
+        ] {
+            assert_eq!(style(&w, keyword), "keyword", "{keyword}");
+        }
+        assert_eq!(style(&w, "Foundation"), "module");
+        assert_eq!(style(&w, "Cart"), "type");
+        assert_eq!(style(&w, "Priced"), "type");
+        assert_eq!(style(&w, "add"), "function.definition");
+        assert_eq!(style(&w, "total"), "function.method");
+        assert_eq!(style(&w, "free"), "function.method");
+        assert_eq!(style(&w, "self"), "variable.builtin");
+        assert_eq!(style(&w, "MainActor"), "attribute");
+        assert_eq!(style(&w, "expect"), "function.macro");
+        assert_eq!(style(&w, "\\("), "punctuation.special");
+        assert_eq!(style(&w, "nil"), "constant.builtin");
+        assert_eq!(style(&w, "// one"), "comment");
+        assert_eq!(style(&w, "0"), "number");
+        assert_eq!(style(&w, "->"), "operator");
+        assert_eq!(styles(&w, "items")[0], "property");
     }
 
     /// The styles of every span reading exactly `word`, in order.

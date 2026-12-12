@@ -1608,7 +1608,7 @@ pub(crate) fn lsp_consent_modal(
                             theme::primary_button
                         })
                         .padding([6, 16])
-                        .on_press_maybe({
+                        .on_press_held(asked.lit, {
                             let allowed = Message::Lsp(LspMsg::ConsentAllowed(number));
                             if use_path {
                                 heard::said_when(ready, &action, allowed)
@@ -1622,12 +1622,15 @@ pub(crate) fn lsp_consent_modal(
                     button(text(tr!("Use That One")).size(ts::BASE))
                         .style(theme::primary_button)
                         .padding([6, 16])
-                        .on_press_maybe(heard::answer_when(
-                            ready,
-                            tr!("Use That One"),
-                            heard::Answer::Yes,
-                            Message::Lsp(LspMsg::ConsentUsePath(number))
-                        ))
+                        .on_press_held(
+                            asked.lit,
+                            heard::answer_when(
+                                ready,
+                                tr!("Use That One"),
+                                heard::Answer::Yes,
+                                Message::Lsp(LspMsg::ConsentUsePath(number))
+                            )
+                        )
                 )),
             ]
             .spacing(10)
@@ -1774,12 +1777,15 @@ pub(crate) fn lsp_command_modal(
                     button(text(accept).size(ts::BASE))
                         .style(theme::toolbar_button)
                         .padding([6, 16])
-                        .on_press_maybe(heard::answer_when(
-                            ready,
-                            accept,
-                            heard::Answer::Yes,
-                            Message::Lsp(LspMsg::CommandAllowed(number))
-                        ))
+                        .on_press_held(
+                            asked.lit,
+                            heard::answer_when(
+                                ready,
+                                accept,
+                                heard::Answer::Yes,
+                                Message::Lsp(LspMsg::CommandAllowed(number))
+                            )
+                        )
                 ),
             ]
             .spacing(10)

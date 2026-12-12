@@ -597,17 +597,24 @@ fn header_button<'a>(g: Glyph, tip: &'a str, msg: Message) -> Element<'a, Messag
 
 /// A [`header_button`] whose tooltip also shows its key (`keys`), in the
 /// keycap every control's tooltip shows its own in. Drawn as
-/// `chrome::close_button` is, the card's Close beside them: its × a size
-/// smaller, as there (it fills its box more).
+/// `chrome::close_button` is, the card's Close beside them, and at the
+/// ×'s size.
 fn header_button_keyed<'a>(
     g: Glyph,
     tip: &'a str,
     keys: Option<&str>,
     msg: Message,
 ) -> Element<'a, Message> {
-    let size = if g == Glyph::Close { 14.0 } else { 15.0 };
+    // Each as far across as the × they end in (`chrome::as_remove`): at a
+    // size of their own, Expand and Shrink stood two fifths larger.
+    let icon = glyph::icon_framed(
+        g,
+        theme::fg_muted(),
+        super::chrome::CLOSE_ICON,
+        super::chrome::as_remove(g),
+    );
     super::tip_at(
-        button(container(glyph::icon(g, theme::fg_muted(), size)).center(Fill))
+        button(container(icon).center(Fill))
             .style(theme::icon_button(false))
             .width(Length::Fixed(HEADER_BUTTON))
             .height(Length::Fixed(HEADER_BUTTON))

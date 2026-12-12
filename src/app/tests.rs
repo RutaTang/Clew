@@ -40,6 +40,7 @@ mod typemap;
 mod voice;
 mod walk_record;
 mod weakspots;
+mod windows;
 mod windowtools;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -447,7 +448,7 @@ pub(crate) fn test_dir(tag: &str) -> PathBuf {
 
 /// Each test gets its own directory: tests run in parallel and would
 /// otherwise race on remove_dir_all/create of a shared fixture.
-fn fixture_project(tag: &str) -> PathBuf {
+pub(crate) fn fixture_project(tag: &str) -> PathBuf {
     let dir = test_dir(tag);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
@@ -1168,7 +1169,7 @@ fn a_refusal_for_a_read_nothing_waits_on_says_nothing() {
 
 /// Feed a scan result the way the runtime would: `ScanDone` is accepted only
 /// for a scan the app is actually waiting on (see the `ScanDone` arm).
-fn scan_synchronously(app: &mut App, root: PathBuf) {
+pub(crate) fn scan_synchronously(app: &mut App, root: PathBuf) {
     app.scanning = true;
     app.pending_scan_root = Some(root.clone());
     let _ = app.update(Message::Project(ProjectMsg::ScanDone {

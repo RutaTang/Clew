@@ -501,6 +501,9 @@ fn install_hint(binary: &str) -> &'static str {
         "metals" => "install it with Coursier: “cs install metals”",
         "expert" => "install Expert, the Elixir language server, from its releases",
         "elixir-ls" => "install it with “brew install elixir-ls”",
+        "dafny" => "install Dafny, for example with “brew install dafny”",
+        "lua-language-server" => "install it with “brew install lua-language-server”",
+        "sourcekit-lsp" => "install Xcode, or the Swift toolchain from swift.org",
         _ => "install its toolchain",
     }
 }
@@ -1691,6 +1694,9 @@ mod tests {
             "metals",
             "expert",
             "elixir-ls",
+            "dafny",
+            "lua-language-server",
+            "sourcekit-lsp",
             "something-else",
         ]
         .into_iter()

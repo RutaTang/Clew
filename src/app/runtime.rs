@@ -945,6 +945,10 @@ impl App {
             // it tears the window down. It takes this message before it
             // reaches the App, so a close can never skip the question.
             WindowMsg::Close => Task::none(),
+            // Another window is the shell's to open too: it holds them all.
+            // This one only puts away the menu the row was picked from
+            // (`ui::closes_app_menu`).
+            WindowMsg::NewWindow => Task::none(),
             // These act on *this* App's own window (not `window::latest()`, which
             // is wrong once there are several windows).
             WindowMsg::Minimize => {
@@ -1342,7 +1346,127 @@ fn saved_code_size() -> f32 {
         .unwrap_or(DEFAULT_FONT_SIZE)
 }
 
+/// What is chosen for Clew, not for one window: the code's text size, the
+/// View menu's switches and the two that decide what the AI is asked
+/// unasked. Each is kept in `config.toml` for the next launch, and read from
+/// it as a window is made — so a window open already went on as it was:
+/// "Keep Explanations Fresh" switched off in one window was still on in the
+/// one beside it, which went on paying for passes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Shared {
+    pub font_size: f32,
+    pub minimap: bool,
+    pub inline_blame: bool,
+    pub indent_guides: bool,
+    pub peek_on_rest: bool,
+    pub inlay_hints: bool,
+    pub lean_math: bool,
+    pub keep_fresh: bool,
+    pub suggest_questions: bool,
+}
+
 impl App {
+    /// What this window has of what is chosen for every window.
+    pub(crate) fn shared(&self) -> Shared {
+        Shared {
+            font_size: self.font_size,
+            minimap: self.show_minimap,
+            inline_blame: self.show_inline_blame,
+            indent_guides: self.show_indent_guides,
+            peek_on_rest: self.peek_on_rest,
+            inlay_hints: self.show_inlay_hints,
+            lean_math: self.show_lean_math,
+            keep_fresh: self.keep_explanations_fresh,
+            suggest_questions: self.suggest_questions,
+        }
+    }
+
+    /// Take `shared` as it is: for a window not on screen yet, with nothing
+    /// in it to draw again.
+    pub(crate) fn join(&mut self, shared: Shared) {
+        self.font_size = shared.font_size;
+        self.show_minimap = shared.minimap;
+        self.show_inline_blame = shared.inline_blame;
+        self.show_indent_guides = shared.indent_guides;
+        self.peek_on_rest = shared.peek_on_rest;
+        self.show_inlay_hints = shared.inlay_hints;
+        self.show_lean_math = shared.lean_math;
+        self.keep_explanations_fresh = shared.keep_fresh;
+        self.suggest_questions = shared.suggest_questions;
+    }
+
+    /// What brings this window to `shared`, another window's: for each
+    /// choice it has otherwise, the message its own control sends — so what
+    /// follows a choice follows here too (the hints fetched, the scroll kept
+    /// in place under another text size, a pass begun or left alone).
+    pub(crate) fn follow(&self, shared: &Shared) -> Vec<Message> {
+        let mine = self.shared();
+        let mut out = Vec::new();
+        if mine.font_size != shared.font_size {
+            out.push(Message::Editor(EditorMsg::FontSizeDelta(
+                shared.font_size - mine.font_size,
+            )));
+        }
+        for (differs, message) in [
+            (
+                mine.minimap != shared.minimap,
+                Message::Window(WindowMsg::ToggleMinimap),
+            ),
+            (
+                mine.inline_blame != shared.inline_blame,
+                Message::Window(WindowMsg::ToggleInlineBlame),
+            ),
+            (
+                mine.indent_guides != shared.indent_guides,
+                Message::Window(WindowMsg::ToggleIndentGuides),
+            ),
+            (
+                mine.peek_on_rest != shared.peek_on_rest,
+                Message::Window(WindowMsg::TogglePeekOnRest),
+            ),
+            (
+                mine.inlay_hints != shared.inlay_hints,
+                Message::Lsp(LspMsg::ToggleInlayHints),
+            ),
+            (
+                mine.lean_math != shared.lean_math,
+                Message::Proof(ProofMsg::ToggleMath),
+            ),
+            (
+                mine.keep_fresh != shared.keep_fresh,
+                Message::Usage(UsageMsg::KeepFresh(shared.keep_fresh)),
+            ),
+            (
+                mine.suggest_questions != shared.suggest_questions,
+                Message::Usage(UsageMsg::SuggestQuestions(shared.suggest_questions)),
+            ),
+        ] {
+            if differs {
+                out.push(message);
+            }
+        }
+        out
+    }
+
+    /// Whether `root`, a folder on this machine, is the one open in this
+    /// window, or the one it is opening — asked about, or being read.
+    /// `real` is `root` with its links followed, where that could be told:
+    /// a folder reached by another name is the same folder.
+    pub(crate) fn holds_folder(&self, root: &Path, real: Option<&Path>) -> bool {
+        if self.connection.is_remote() {
+            return false;
+        }
+        let same = |held: &Path| {
+            held == root
+                || real.is_some_and(|real| {
+                    held == real || held.canonicalize().is_ok_and(|held| held == real)
+                })
+        };
+        self.proj.project.as_ref().is_some_and(|p| same(&p.root))
+            || self.pending_consent.as_deref().is_some_and(same)
+            || self.pending_scan_root.as_deref().is_some_and(same)
+    }
+
     /// Keep the code's text size for the next launch. Not kept, it still
     /// holds for this session, and the reader is told.
     pub(crate) fn keep_code_size(&mut self) {

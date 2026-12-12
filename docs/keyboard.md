@@ -21,3 +21,7 @@ With the keys on the code, Vim's reading keys work as they are — no mode to tu
 | **za zR zM** | Fold here, open every fold, close every fold |
 
 On a Mac, **⌃d** and **⌃u** scroll half a page, **⌃f** and **⌃b** a whole one, and **⌃o** and **⌃i** go back and forward. On Linux and Windows, where Ctrl is the command key, use Page Up and Page Down, and **Alt+←** and **Alt+→**.
+
+## Windows
+
+**⌘N** opens another window beside the one in front, and **⌘W** closes one. Each window holds one folder: a folder opened where one is open already gets a window of its own, and a folder that is open already brings its window forward. To open another folder in the same window, close the folder first (Close Folder in the command palette).

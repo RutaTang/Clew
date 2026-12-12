@@ -258,12 +258,14 @@ impl TypeGraph {
             /// namespace otherwise.
             mixin: bool,
         }
-        /// An Elixir `defimpl`: the protocol, what it is implemented for,
-        /// and the file it is written in.
+        /// An Elixir `defimpl`, or a Swift extension's conformance: the
+        /// protocol, what it is implemented for, the file it is written in
+        /// and its language.
         struct Impl {
             protocol: String,
             of: Vec<String>,
             rel: String,
+            lang: &'static str,
         }
         let mut raws: Vec<Raw> = Vec::new();
         let mut impls: Vec<Impl> = Vec::new();
@@ -333,6 +335,21 @@ impl TypeGraph {
                                 protocol,
                                 of,
                                 rel: rel.to_string(),
+                                lang: "elixir",
+                            });
+                        }
+                        None
+                    }
+                    // A Swift `extension Item: Priced` makes the type it
+                    // extends conform: the type implements the protocol,
+                    // wherever the extension is written.
+                    (Some("swift"), "impl") => {
+                        for protocol in inherited_names(&item.signature, lang) {
+                            into.impls.push(Impl {
+                                protocol,
+                                of: vec![item.name.clone()],
+                                rel: rel.to_string(),
+                                lang: "swift",
                             });
                         }
                         None
@@ -504,11 +521,18 @@ impl TypeGraph {
         }
         let mut inherits: HashSet<(usize, usize)> = HashSet::new();
         let mut uses: HashSet<(usize, usize)> = HashSet::new();
-        // An Elixir type implements each protocol a `defimpl` gives it,
-        // wherever that is written.
+        // An Elixir type implements each protocol a `defimpl` gives it, a
+        // Swift type each its extensions conform it to, wherever that is
+        // written.
         for implemented in &impls {
             let at = |name: &str, inherited: bool| {
-                lookup(name, Some("elixir"), &implemented.rel, None, inherited)
+                lookup(
+                    name,
+                    Some(implemented.lang),
+                    &implemented.rel,
+                    None,
+                    inherited,
+                )
             };
             let Some(protocol) = at(&implemented.protocol, true) else {
                 continue;
@@ -784,6 +808,52 @@ mod tests {
                 ("recent", "orders", Relation::Uses),
             ]
         );
+    }
+
+    /// Solidity's contracts inherit from the contracts and interfaces they
+    /// are declared `is`, past a base's constructor arguments; a struct, a
+    /// state variable or a function that names a project type uses it.
+    #[test]
+    fn solidity_contracts_inherit_what_they_are_declared_is() {
+        let fixture = include_str!("../../crates/clew-core/tests/fixtures/langs/a.sol");
+        let more = "contract Token is Vault, IVault {\n    Ledger.Entry[] kept;\n}\n\
+                    contract Bank is Owned(msg.sender) {\n    Vault vault;\n}\n";
+        let file = |rel: &str, source: &str| DocFile {
+            rel: rel.into(),
+            doc: String::new(),
+            items: clew_core::apidoc::build_file(source, "solidity"),
+        };
+        let graph = TypeGraph::build(
+            Path::new("/p"),
+            &[file("src/a.sol", fixture), file("src/b.sol", more)],
+            &StructureIndex::default(),
+        );
+        let id = |name: &str| graph.nodes.iter().position(|n| n.name == name).expect(name);
+        assert_eq!(graph.nodes[id("IVault")].kind, "interface");
+        assert_eq!(graph.nodes[id("Vault")].kind, "class");
+        let mut edges: Vec<(&str, &str, Relation)> = graph
+            .edges
+            .iter()
+            .map(|&(a, b, r)| {
+                (
+                    graph.nodes[a].name.as_str(),
+                    graph.nodes[b].name.as_str(),
+                    r,
+                )
+            })
+            .collect();
+        edges.sort();
+        for edge in [
+            ("Bank", "Owned", Relation::Inherits),
+            ("Bank", "Vault", Relation::Uses),
+            ("Token", "IVault", Relation::Inherits),
+            ("Token", "Vault", Relation::Inherits),
+            ("Vault", "IVault", Relation::Inherits),
+            ("Vault", "Owned", Relation::Inherits),
+            ("VaultTest", "Vault", Relation::Uses),
+        ] {
+            assert!(edges.contains(&edge), "{edge:?} in {edges:?}");
+        }
     }
 
     /// The rankings are of the project's own types: one in a folder of
@@ -1146,6 +1216,61 @@ mod tests {
         }
     }
 
+    /// Dafny's classes, traits and datatypes extend traits — a datatype's
+    /// stand before its `=` — and use the types their fields and
+    /// constructors name, across the project's files.
+    #[test]
+    fn dafny_types_extend_traits_and_use_one_another() {
+        let file = |rel: &str, source: &str| DocFile {
+            rel: rel.into(),
+            doc: String::new(),
+            items: clew_core::apidoc::build_file(source, "dafny"),
+        };
+        let graph = TypeGraph::build(
+            Path::new("/p"),
+            &[
+                file(
+                    "shapes.dfy",
+                    "module Shapes {\n  trait Shape {\n    function Area(): nat\n  }\n  trait Named extends Shape {\n    const name: string\n  }\n  datatype Point = Point(x: int, y: int)\n}\n",
+                ),
+                file(
+                    "square.dfy",
+                    "module Squares {\n  import opened Shapes\n  class Square extends Shape, Named {\n    var side: nat\n    var origin: Point\n    function Area(): nat { side * side }\n  }\n  datatype Tagged<T(==)> extends Named = Tagged(at: Point, tag: T)\n  newtype Small = n: int | 0 <= n < 8\n}\n",
+                ),
+            ],
+            &StructureIndex::default(),
+        );
+        let edge = |from: &str, to: &str, relation: Relation| {
+            graph.edges.iter().any(|e| {
+                graph.nodes[e.0].name == from && graph.nodes[e.1].name == to && e.2 == relation
+            })
+        };
+        for (from, to) in [
+            ("Named", "Shape"),
+            ("Square", "Shape"),
+            ("Square", "Named"),
+            ("Tagged", "Named"),
+        ] {
+            assert!(
+                edge(from, to, Relation::Inherits),
+                "{from} extends {to}: {:?}",
+                graph.edges
+            );
+        }
+        for from in ["Square", "Tagged"] {
+            assert!(
+                edge(from, "Point", Relation::Uses),
+                "{from} uses Point: {:?}",
+                graph.edges
+            );
+        }
+        assert!(!edge("Tagged", "Point", Relation::Inherits));
+        let names: Vec<&str> = graph.nodes.iter().map(|n| n.name.as_str()).collect();
+        for name in ["Shape", "Named", "Point", "Square", "Tagged", "Small"] {
+            assert!(names.contains(&name), "{name} in {names:?}");
+        }
+    }
+
     #[test]
     fn rust_trait_modifiers_preserve_supertrait_edges() {
         let source = "pub trait Base {}\n\
@@ -1489,6 +1614,65 @@ mod tests {
     /// a type where a class mixes it in; an Erlang record names another by
     /// `#name{}` and a type by `name()`, and a type that only renames its
     /// record is the record.
+    /// Swift's types: a class, struct, enum, actor and protocol are nodes;
+    /// what a declaration conforms to is inherited, and so is what an
+    /// extension conforms the type it extends to — written in another
+    /// file, too. The extension itself is no node.
+    #[test]
+    fn swift_types_conform_where_declared_and_in_extensions() {
+        let file = |rel: &str, source: &str| DocFile {
+            rel: rel.into(),
+            doc: String::new(),
+            items: clew_core::apidoc::build_file(source, "swift"),
+        };
+        let files = [
+            file(
+                "Sources/Shop/Item.swift",
+                "public protocol Priced {\n    var price: Int { get }\n}\n\npublic struct Item: Priced {\n    public var price: Int\n}\n\npublic class Cart {\n    var items: [Item] = []\n}\n\nactor Ledger {}\n",
+            ),
+            file(
+                "Sources/Shop/Cart+Priced.swift",
+                "extension Cart: Priced, CustomStringConvertible {\n    public var price: Int { 0 }\n    public var description: String { \"\" }\n}\n",
+            ),
+        ];
+        let graph = TypeGraph::build(Path::new("/p"), &files, &StructureIndex::default());
+        let mut nodes: Vec<(&str, &str)> = graph
+            .nodes
+            .iter()
+            .map(|n| (n.name.as_str(), n.kind.as_str()))
+            .collect();
+        nodes.sort();
+        assert_eq!(
+            nodes,
+            [
+                ("Cart", "class"),
+                ("Item", "struct"),
+                ("Ledger", "class"),
+                ("Priced", "interface"),
+            ]
+        );
+        let mut edges: Vec<(&str, &str, Relation)> = graph
+            .edges
+            .iter()
+            .map(|&(a, b, r)| {
+                (
+                    graph.nodes[a].name.as_str(),
+                    graph.nodes[b].name.as_str(),
+                    r,
+                )
+            })
+            .collect();
+        edges.sort();
+        assert_eq!(
+            edges,
+            [
+                ("Cart", "Item", Relation::Uses),
+                ("Cart", "Priced", Relation::Inherits),
+                ("Item", "Priced", Relation::Inherits),
+            ]
+        );
+    }
+
     #[test]
     fn elixir_modules_ruby_mixins_and_erlang_records_are_types() {
         let file = |rel: &str, source: &str, lang: &str| DocFile {
@@ -1605,6 +1789,80 @@ mod tests {
                 ("Shop.Stall", "Shop.Sellable", Relation::Inherits),
                 ("order", "line", Relation::Uses),
                 ("order", "money", Relation::Uses),
+            ]
+        );
+    }
+
+    /// A Lua table made a class is a type, its functions written apart
+    /// from it its members: by `T.__index = T` and `setmetatable(…, {
+    /// __index = Base })`, by middleclass's `class('B', A)` and
+    /// `A:subclass('C')`, by LuaLS's `---@class D : A` — each inheriting
+    /// what it names, in another file too.
+    #[test]
+    fn lua_tables_made_classes_are_types() {
+        let file = |rel: &str, source: &str| DocFile {
+            rel: rel.into(),
+            doc: String::new(),
+            items: clew_core::apidoc::build_file(source, "lua"),
+        };
+        let files = [
+            file(
+                "shop/a.lua",
+                include_str!("../../crates/clew-core/tests/fixtures/langs/a.lua"),
+            ),
+            file(
+                "shop/shapes.lua",
+                "local class = require(\"middleclass\")\nlocal Item = require(\"shop.a\").Item\n\n\
+                 local Shape = class(\"Shape\")\nfunction Shape:initialize(n) self.n = n end\n\n\
+                 local Square = class(\"Square\", Shape)\nlocal Circle = Shape:subclass(\"Circle\")\n\n\
+                 ---@class Gift : Item\nlocal Gift = setmetatable({}, Item)\n\n\
+                 return { Shape = Shape, Square = Square, Circle = Circle, Gift = Gift }\n",
+            ),
+        ];
+        let graph = TypeGraph::build(Path::new("/p"), &files, &StructureIndex::default());
+        let mut nodes: Vec<(&str, &str)> = graph
+            .nodes
+            .iter()
+            .map(|n| (n.name.as_str(), n.kind.as_str()))
+            .collect();
+        nodes.sort();
+        assert_eq!(
+            nodes,
+            [
+                ("Cart", "class"),
+                ("Circle", "class"),
+                ("Food", "class"),
+                ("Gift", "class"),
+                ("Item", "class"),
+                ("Shape", "class"),
+                ("Square", "class"),
+                ("TestCart", "class"),
+            ],
+            "{nodes:?}"
+        );
+        let item = graph.nodes.iter().find(|n| n.name == "Item").unwrap();
+        let members: Vec<&str> = item.members.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(members, ["new", "total"]);
+        let mut edges: Vec<(&str, &str, Relation)> = graph
+            .edges
+            .iter()
+            .map(|&(a, b, r)| {
+                (
+                    graph.nodes[a].name.as_str(),
+                    graph.nodes[b].name.as_str(),
+                    r,
+                )
+            })
+            .filter(|e| e.2 == Relation::Inherits)
+            .collect();
+        edges.sort();
+        assert_eq!(
+            edges,
+            [
+                ("Circle", "Shape", Relation::Inherits),
+                ("Food", "Item", Relation::Inherits),
+                ("Gift", "Item", Relation::Inherits),
+                ("Square", "Shape", Relation::Inherits),
             ]
         );
     }

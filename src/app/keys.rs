@@ -239,12 +239,19 @@ impl App {
 
     /// What pressing a control sends, sent as its click sends it: through
     /// the window's shell when that takes it before the App does — closing
-    /// the window (which asks about unsaved edits first), a tour begun in a
-    /// window of its own — else to the App now.
+    /// the window (which asks about unsaved edits first), another window
+    /// opened, a folder picked, a tour begun in a window of its own — else
+    /// to the App now.
     pub(crate) fn press(&mut self, message: Message) -> Task<Message> {
         let shells = matches!(
             message,
-            Message::Window(WindowMsg::Close) | Message::Tutorial(TutorialMsg::InNewWindow(_))
+            Message::Window(WindowMsg::Close | WindowMsg::NewWindow)
+                | Message::Tutorial(TutorialMsg::InNewWindow(_))
+                // A folder picked: the shell says which window opens it
+                // (`Clew::place_folder`).
+                | Message::Project(
+                    ProjectMsg::FolderPicked(Some(_)) | ProjectMsg::OpenInstead(_)
+                )
         );
         if shells {
             Task::done(message)
@@ -720,6 +727,28 @@ impl App {
             && matches!(key.as_ref(), Key::Character(","))
         {
             return self.update(Message::Settings(SettingsMsg::Open));
+        }
+
+        // The windows' own: ⌘N another window, ⌘W this one closed — the
+        // menu bar's too on macOS, Ctrl+N and Ctrl+W on Windows and Linux,
+        // where the ☰ menu's rows were the only way to either. Both are the
+        // shell's to do, which holds the windows: sent, not run here.
+        if cmd
+            && !modifiers.shift()
+            && !modifiers.alt()
+            && let Key::Character(c) = key.as_ref()
+        {
+            let window = if c.eq_ignore_ascii_case("n") {
+                Some(WindowMsg::NewWindow)
+            } else if c.eq_ignore_ascii_case("w") {
+                Some(WindowMsg::Close)
+            } else {
+                None
+            };
+            if let Some(window) = window {
+                self.clear_pending_keys();
+                return Task::done(Message::Window(window));
+            }
         }
 
         // While a view stands in the code's place — a past revision, the

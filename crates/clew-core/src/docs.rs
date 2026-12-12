@@ -110,17 +110,20 @@ fn extract_with(
     let openers = match style {
         DocStyle::Block(syntax) if syntax.nests => nested_block_openers(&lines),
         DocStyle::Block(syntax) => block_openers(&lines, syntax.open),
+        DocStyle::Dafny => block_openers(&lines, DAFNY_BLOCK.open),
         _ => Vec::new(),
     };
     // Every style that reads above a signature consults this one.
     let ends = match style {
         DocStyle::Block(_)
+        | DocStyle::Dafny
         | DocStyle::RustLike
         | DocStyle::SlashSlash
         | DocStyle::DashDash
         | DocStyle::Hash
         | DocStyle::Percent
-        | DocStyle::Haddock => doc_ends(&lines, lang),
+        | DocStyle::Haddock
+        | DocStyle::Lua => doc_ends(&lines, lang),
         DocStyle::PyDocstring | DocStyle::ElixirAttr | DocStyle::None => Vec::new(),
     };
     let mut out = HashMap::new();
@@ -344,6 +347,14 @@ fn has_overloading(lang: Lang) -> bool {
         | Lang::Scala => true,
         // An Elixir function is its name and arity: `f/1` and `f/2` are two.
         Lang::Php | Lang::Ruby | Lang::Erlang | Lang::Haskell | Lang::Elixir => false,
+        // One name, one declaration: Dafny has no overloading.
+        Lang::Dafny => false,
+        // `f(uint)` and `f(address)` are two functions of one contract.
+        Lang::Solidity => true,
+        // A second `function f` replaces the first.
+        Lang::Lua => false,
+        // Swift overloads by labels and types: `add(_:)`, `add(_:at:)`.
+        Lang::Swift => true,
         Lang::Rust
         | Lang::JavaScript
         | Lang::Go
@@ -391,6 +402,16 @@ const C_BLOCK: BlockSyntax = BlockSyntax {
     nests: false,
 };
 
+/// Dafny: `/** … */` — and the plain `/* … */` its libraries write above
+/// their lemmas as often.
+const DAFNY_BLOCK: BlockSyntax = BlockSyntax {
+    doc: "/*",
+    open: "/*",
+    close: "*/",
+    gutter: true,
+    nests: false,
+};
+
 /// Lean: `/-- … -/`. A `/-! … -/` block documents the module it sits in.
 const LEAN_BLOCK: BlockSyntax = BlockSyntax {
     doc: "/--",
@@ -420,6 +441,13 @@ enum DocStyle {
     /// Elixir: the `@doc` above a `def` (a heredoc or a string), past the
     /// `@spec` and `@impl` between them.
     ElixirAttr,
+    /// Dafny: the block comment above a declaration, and the comments
+    /// right after its signature, before its specification or body —
+    /// both where it has both.
+    Dafny,
+    /// Lua: the `--` lines (LDoc's, LuaLS's `---@` annotations) or the long
+    /// comment above ([`crate::lua::doc_above`]).
+    Lua,
     None,
 }
 
@@ -446,6 +474,13 @@ impl DocStyle {
             | Lang::Scala => DocStyle::Block(&C_BLOCK),
             Lang::Elixir => DocStyle::ElixirAttr,
             Lang::Lean => DocStyle::Block(&LEAN_BLOCK),
+            Lang::Dafny => DocStyle::Dafny,
+            // NatSpec: `///` lines or a `/** … */` block.
+            Lang::Solidity => DocStyle::RustLike,
+            Lang::Lua => DocStyle::Lua,
+            // `///` lines or a `/** … */` block, as Rust's, past the
+            // attributes (`@MainActor`) between it and the declaration.
+            Lang::Swift => DocStyle::RustLike,
             Lang::Python => DocStyle::PyDocstring,
             Lang::Sql => DocStyle::DashDash,
             Lang::Json
@@ -478,6 +513,14 @@ impl DocStyle {
                 .then(|| py_docstring(lines, target.anchor))
                 .flatten(),
             DocStyle::None => None,
+            DocStyle::Dafny => {
+                let above = self.above_doc(lines, openers, ends, target.anchor);
+                let after = dafny_after_doc(lines, target.anchor);
+                match (above, after) {
+                    (Some(above), Some(after)) => Some(format!("{above}\n\n{after}")),
+                    (above, after) => above.or(after),
+                }
+            }
             _ => self.above_doc(lines, openers, ends, target.anchor),
         }
     }
@@ -507,8 +550,11 @@ impl DocStyle {
         let end = end?;
         match self {
             DocStyle::Block(syntax) => collect_block(lines, openers, end, syntax),
+            DocStyle::Dafny => collect_block(lines, openers, end, &DAFNY_BLOCK)
+                .and_then(|doc| non_empty(&unruled(&doc))),
             DocStyle::SlashSlash => collect_line_docs(lines, end, &["//"]),
             DocStyle::DashDash => collect_line_docs(lines, end, &["--"]),
+            DocStyle::Lua => crate::lua::doc_above(lines, end),
             // A magic comment (`# frozen_string_literal: true`) or a
             // shebang is no doc.
             DocStyle::Hash => collect_line_docs(lines, end, &["#"])
@@ -522,6 +568,123 @@ impl DocStyle {
             _ => None,
         }
     }
+}
+
+/// A comment's text less the rules drawn in it: the lines that are only
+/// `*`, `-`, `=` or `/` (a banner's top and bottom).
+fn unruled(doc: &str) -> String {
+    doc.lines()
+        .filter(|l| {
+            let t = l.trim();
+            t.is_empty() || !t.chars().all(|c| matches!(c, '*' | '-' | '=' | '/'))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+/// Most lines a Dafny signature is read as running over, and most lines
+/// of the comments after it that are read.
+const MAX_DAFNY_HEAD: usize = 40;
+
+/// The comments right after a Dafny declaration's signature, which begins
+/// on line `sig_line` (1-based): the `//` lines and block comments on the
+/// lines after the signature's last — past its parameters, its `returns`
+/// and result type, where those run on — and before its specification or
+/// its body. None where the body opens on the signature's own line, where
+/// a comment under it is the body's.
+fn dafny_after_doc(lines: &[&str], sig_line: usize) -> Option<String> {
+    let first = sig_line.checked_sub(1)?;
+    let mut depth = 0usize;
+    let mut at = first;
+    loop {
+        let line = lines.get(at)?;
+        work::add(1);
+        let mut chars = line.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth = depth.saturating_sub(1),
+                '"' => {
+                    // (A string: a default value's.)
+                    while let Some((_, c)) = chars.next() {
+                        match c {
+                            '\\' => drop(chars.next()),
+                            '"' => break,
+                            _ => {}
+                        }
+                    }
+                }
+                '/' if line[i..].starts_with("//") => break,
+                // An attribute (`{:opaque}`) is the signature's; any other
+                // brace opens the body — or a value — on this line.
+                '{' if line[i..].starts_with("{:") => {
+                    let mut open = 1usize;
+                    for (_, c) in chars.by_ref() {
+                        match c {
+                            '{' => open += 1,
+                            '}' => open -= 1,
+                            _ => {}
+                        }
+                        if open == 0 {
+                            break;
+                        }
+                    }
+                }
+                '{' | '=' if depth == 0 => return None,
+                _ => {}
+            }
+        }
+        at += 1;
+        if at - first > MAX_DAFNY_HEAD {
+            return None;
+        }
+        if depth > 0 {
+            continue;
+        }
+        // The signature runs on where the next line continues it.
+        let next = lines.get(at)?.trim_start();
+        let continues = ["returns", "yields", ":", "(", "extends", "refines", "<"]
+            .iter()
+            .any(|word| next.starts_with(word));
+        if !continues {
+            break;
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut in_block = false;
+    for line in lines.get(at..)?.iter().take(MAX_DAFNY_HEAD) {
+        work::add(1);
+        let t = line.trim();
+        if in_block {
+            let (text, closed) = match t.split_once("*/") {
+                Some((text, _)) => (text, true),
+                None => (t, false),
+            };
+            let text = text.trim_end();
+            out.push(
+                text.strip_prefix('*')
+                    .unwrap_or(text)
+                    .trim_start()
+                    .to_string(),
+            );
+            in_block = !closed;
+        } else if let Some(rest) = t.strip_prefix("//") {
+            out.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
+        } else if let Some(rest) = t.strip_prefix("/*") {
+            let rest = rest.strip_prefix('*').unwrap_or(rest);
+            let (text, closed) = match rest.split_once("*/") {
+                Some((text, _)) => (text, true),
+                None => (rest, false),
+            };
+            out.push(text.trim().to_string());
+            in_block = !closed;
+        } else {
+            break;
+        }
+    }
+    non_empty(&unruled(&out.join("\n")))
 }
 
 /// A Rust item's doc, as rustdoc reads it: its `///` lines — or its
@@ -942,6 +1105,10 @@ fn language_glue(lang: Lang, line: &str, continued: &mut bool) -> Option<bool> {
             }
             None
         }
+        // Dafny's attributes above a declaration (`@Test`,
+        // `@IsolateAssertions`) stand between it and its doc; a one-line
+        // `/* … */` is a doc there, not a pragma.
+        Lang::Dafny => Some(t.starts_with('@') && !t.starts_with("@\"")),
         // `set_option maxHeartbeats 400000 in`, `open Function in`: a
         // command that scopes the declaration under it stands between the
         // declaration and its doc, as it does for Lean.
@@ -1280,8 +1447,13 @@ fn clean_doc_text(s: &str, lang: Lang) -> String {
         Lang::CSharp => render_xml_doc(s),
         Lang::Erlang => render_edoc(s),
         Lang::Scala => scaladoc_markdown(s),
-        // KDoc and Elixir's docs are Markdown.
-        Lang::Ruby | Lang::Haskell | Lang::Kotlin | Lang::Elixir => s.to_string(),
+        // KDoc and Elixir's docs are Markdown; Dafny's are plain text its
+        // own tools read as Markdown.
+        Lang::Ruby | Lang::Haskell | Lang::Kotlin | Lang::Elixir | Lang::Dafny => s.to_string(),
+        Lang::Solidity => crate::solidity::natspec_markdown(s),
+        // LDoc's and LuaLS's tags, read as JSDoc's ([`crate::lua::doc_above`]).
+        Lang::Lua => jsdoc_markdown(s, "lua"),
+        Lang::Swift => crate::swift::doc_markdown(s),
         Lang::Rust
         | Lang::Go
         | Lang::Json
@@ -3546,6 +3718,33 @@ class ArgParser {\n\
             "method doc above @annotation: {docs:?}"
         );
     }
+
+    /// Swift's `///` lines and `/** … */` blocks, past the attributes
+    /// between a doc and its declaration, their callouts as sections.
+    #[test]
+    fn swift_markup_docs_are_extracted() {
+        let src = include_str!("../tests/fixtures/langs/a.swift");
+        let docs = docs_of(src, "swift");
+        assert_eq!(
+            docs.get(&10).map(String::as_str),
+            Some(
+                "Something with a price.\n\n**Parameters**\n\n- `quantity`: How many are bought.\n\n**Returns**\n\nThe price, in cents."
+            ),
+            "{docs:?}"
+        );
+        assert_eq!(
+            docs.get(&17).map(String::as_str),
+            Some("Twice the price of one: a default every conforming type has.")
+        );
+        let src = "/// Runs it.\n@MainActor\n@available(macOS 13, *)\nfunc run() {}\n/**\n Stops it.\n - Throws: ``StopError``\n */\nfunc stop() throws {}\n";
+        let docs = docs_of(src, "swift");
+        let all: Vec<&str> = docs.values().map(String::as_str).collect();
+        assert!(all.contains(&"Runs it."), "{docs:?}");
+        assert!(
+            all.contains(&"Stops it.\n\n**Throws**\n\n`StopError`"),
+            "{docs:?}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -3996,6 +4195,36 @@ mod language_tests {
         assert!(docs_of("-- just a note\nf :: Int\nf = 1\n", "haskell").is_empty());
     }
 
+    /// A Dafny declaration's doc is the block comment above it — `/** */`,
+    /// or the plain `/* */` its libraries write — and the comments right
+    /// after its signature, before its specification or body; both where
+    /// it has both. A comment in a body is the body's, a `//` line above
+    /// a declaration a note, and a banner's rules are not text.
+    #[test]
+    fn dafny_docs_above_and_after_the_signature() {
+        let docs: std::collections::HashMap<usize, String> =
+            docs_of(include_str!("../tests/fixtures/langs/a.dfy"), "dafny")
+                .into_iter()
+                .collect();
+        let at = |line: usize| docs.get(&line).map(String::as_str);
+        assert_eq!(at(9), Some("An item's kind."));
+        assert_eq!(at(14), Some("An order and its lines."));
+        assert_eq!(at(23), Some("The total of an order's lines."));
+        assert_eq!(at(29), Some("Whether the order costs less than a hundred."));
+        assert_eq!(at(4), None, "a `//` line above is a note");
+        assert_eq!(at(11), None);
+        assert_eq!(at(74), None, "a body's comment is the body's");
+        let src = "/*******\n * Sums.\n *******/\n@IsolateAssertions\nfunction {:opaque} Sum(xs: seq<int>,\n                       from: int := 0): (total: int)\n  // From `from` on.\n  /** Never negative. */\n  requires from >= 0\n{\n  0\n}\n\n/* Twice a number. */\nfunction Twice(x: int): int { x + x }\n\nmethod Quiet()\n{\n  // Nothing to say.\n}\n\nmethod Split(xs: seq<int>)\n  returns (a: seq<int>, b: seq<int>)\n  /* In two\n   * halves. */\n{\n}\n\nconst Limit := 8\n// A note under a constant.\n";
+        let docs: std::collections::HashMap<usize, String> =
+            docs_of(src, "dafny").into_iter().collect();
+        let at = |line: usize| docs.get(&line).map(String::as_str);
+        assert_eq!(at(5), Some("Sums.\n\nFrom `from` on.\nNever negative."));
+        assert_eq!(at(15), Some("Twice a number."));
+        assert_eq!(at(17), None);
+        assert_eq!(at(22), Some("In two\nhalves."));
+        assert_eq!(at(29), None);
+    }
+
     /// KDoc and Scaladoc as Javadoc's blocks — Scaladoc's `{{{ }}}` a code
     /// block, its `[[link]]` the name — and Elixir's `@doc`, a heredoc
     /// (dedented, its example kept) or a string, past the `@spec` between
@@ -4037,5 +4266,37 @@ mod language_tests {
             )
             .is_empty()
         );
+    }
+
+    /// Lua's docs: LuaLS's `---@` annotations and LDoc's `--` tags read as
+    /// JSDoc's are, a plain comment as itself, and none past a blank line.
+    #[test]
+    fn lua_docs() {
+        let lua: std::collections::HashMap<usize, String> =
+            docs_of(include_str!("../tests/fixtures/langs/a.lua"), "lua")
+                .into_iter()
+                .collect();
+        let new = lua.get(&25).map(String::as_str).unwrap_or_default();
+        assert!(new.starts_with("Make an item."), "{new}");
+        assert!(new.contains("`name` (string): The item's name."), "{new}");
+        assert!(new.contains("Its price, in cents."), "{new}");
+        assert!(!new.contains("@param"), "tags read: {new}");
+        assert_eq!(
+            lua.get(&32).map(String::as_str),
+            Some("What the item costs with its tax.")
+        );
+        assert_eq!(
+            lua.get(&47).map(String::as_str),
+            Some("Food loses a cent a day.")
+        );
+        assert_eq!(lua.get(&54), None, "{lua:?}");
+        let ldoc = "--- Add two numbers.\n-- @tparam number a the first\n-- @param[opt] b the second\n-- @treturn number the sum\nlocal function add(a, b) return a + (b or 0) end\n";
+        let ldoc: std::collections::HashMap<usize, String> =
+            docs_of(ldoc, "lua").into_iter().collect();
+        let add = ldoc.get(&5).map(String::as_str).unwrap_or_default();
+        assert!(add.starts_with("Add two numbers."), "{add}");
+        assert!(add.contains("`a` (number): the first"), "{add}");
+        assert!(add.contains("`number`: the sum"), "{add}");
+        assert!(!add.contains("tparam") && !add.contains("treturn"), "{add}");
     }
 }

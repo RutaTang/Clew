@@ -1886,8 +1886,9 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
     // turn grew above it — a step, a plan entry, each scrolling the panel —
     // its Allow with it, to under the pointer. Here the conversation grows
     // in its own scroll while it is asked, and the card stays put. Its Allow
-    // is drawn enabled once it has been within reach long enough to be read
-    // (`App::may_allow`); the cards are answered in turn.
+    // counts once it has been within reach long enough to be read
+    // (`App::may_allow`), and looks the same before
+    // (`App::looks_ready`); the cards are answered in turn.
     let pinned: Element<'_, Message> = match app.first_approval() {
         Some((turn, approval)) => {
             let asked = app.asked(crate::app::model::Question::Approval {
@@ -2465,8 +2466,9 @@ pub(crate) fn approval_card<'a>(
             // "Yes" allows this call, "no" declines it — never one that
             // answers every such call from now on, which is pressed by its
             // own words ("Always allow…") alone. What allows waits until it
-            // may be pressed, what is said for it with it.
-            .on_press_maybe({
+            // may be pressed, what is said for it with it — drawn all the
+            // while as a button to press (`Press::on_press_held`).
+            .on_press_held(asked.lit, {
                 let ready = ready || !option.allows;
                 if option.always && option.allows {
                     super::heard::said_when(ready, &option.label, answer)

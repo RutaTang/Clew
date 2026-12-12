@@ -3520,6 +3520,57 @@ mod tests {
         assert!(targets[0].path.ends_with("src/main.rs"));
     }
 
+    /// Swift's sourcekit-lsp, as Clew runs it (no arguments, from the
+    /// package's folder): in a SwiftPM package of two files in one target,
+    /// it hovers a call and finds its definition in the other file. Ignored
+    /// by default: it runs the toolchain's sourcekit-lsp (CLEW_TEST_SOURCEKIT
+    /// names one, else `/usr/bin`'s), and SwiftPM reads the manifest.
+    #[tokio::test]
+    #[ignore = "spawns the toolchain's sourcekit-lsp; run explicitly"]
+    async fn live_definition_against_sourcekit_lsp() {
+        let exe = std::path::PathBuf::from(
+            std::env::var("CLEW_TEST_SOURCEKIT").unwrap_or("/usr/bin/sourcekit-lsp".into()),
+        );
+        assert!(exe.exists(), "needs sourcekit-lsp at {exe:?}");
+        let root = crate::testutil::TempDir::new("sourcekit-live");
+        let sources = root.join("Sources/Shop");
+        std::fs::create_dir_all(&sources).unwrap();
+        std::fs::write(
+            root.join("Package.swift"),
+            "// swift-tools-version:5.9\nimport PackageDescription\n\nlet package = Package(\n    name: \"Shop\",\n    targets: [.target(name: \"Shop\")]\n)\n",
+        )
+        .unwrap();
+        std::fs::write(
+            sources.join("Item.swift"),
+            "/// What an item costs.\npublic func price(of name: String) -> Int {\n    name.count\n}\n",
+        )
+        .unwrap();
+        let src = "public func total() -> Int {\n    price(of: \"tea\")\n}\n";
+        let cart = sources.join("Cart.swift");
+        std::fs::write(&cart, src).unwrap();
+
+        let client = LspClient::start(&exe, &[], &root, None).await.unwrap();
+        client.did_open(&cart, "swift", 1, src);
+        // Line 1 (0-based), the call `price(` — character 6 is inside it.
+        // The server reads the package first; poll until it answers.
+        let mut targets = Vec::new();
+        for _ in 0..120 {
+            targets = client.definition(&cart, 1, 6).await.unwrap_or_default();
+            if !targets.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        eprintln!("definition targets: {targets:?}");
+        assert!(!targets.is_empty(), "expected a definition target");
+        assert_eq!(targets[0].line, 1);
+        assert!(targets[0].path.ends_with("Sources/Shop/Item.swift"));
+        let hover = client.hover(&cart, 1, 6).await.unwrap().unwrap_or_default();
+        eprintln!("hover: {hover}");
+        assert!(hover.contains("price(of"), "{hover}");
+        client.shutdown().await;
+    }
+
     /// A notebook's script, opened by its own path beside the notebook
     /// (never written) with its magics commented out, as Clew opens it:
     /// real pyright hovers its names and finds their definitions in the
@@ -3906,6 +3957,66 @@ mod tests {
         client.shutdown().await;
     }
 
+    /// A real lua-language-server (the one `CLEW_TEST_LUALS` names, else
+    /// Homebrew's), as Clew runs it — on stdio, no arguments: a call through
+    /// a `require`d module's table goes to the function in that module's
+    /// file, and the hover of a function documented with LuaLS's
+    /// annotations carries its signature. Ignored by default: it needs the
+    /// server.
+    #[tokio::test]
+    #[ignore = "needs lua-language-server (CLEW_TEST_LUALS=path, else /opt/homebrew/bin); run explicitly"]
+    async fn live_lua_definition_and_hover_against_lua_language_server() {
+        let exe = std::path::PathBuf::from(
+            std::env::var("CLEW_TEST_LUALS")
+                .unwrap_or_else(|_| "/opt/homebrew/bin/lua-language-server".into()),
+        );
+        assert!(exe.exists(), "needs lua-language-server at {exe:?}");
+        let root = crate::testutil::TempDir::new("luals-live");
+        std::fs::create_dir_all(root.join("shop")).unwrap();
+        let util = "local M = {}\n\n---Round to a whole number.\n---@param x number\n---@return integer\nfunction M.round(x)\n  return math.floor(x + 0.5)\nend\n\nreturn M\n";
+        std::fs::write(root.join("shop/util.lua"), util).unwrap();
+        let src = "local util = require(\"shop.util\")\n\nlocal function total(a, b)\n  return util.round(a + b)\nend\n\nprint(total(1, 2))\n";
+        let main = root.join("main.lua");
+        std::fs::write(&main, src).unwrap();
+        let client = LspClient::start(&exe, &[], &root, None).await.unwrap();
+        client.did_open(&main, "lua", 1, src);
+        // `round` in `util.round(a + b)`, line 3 (0-based). The server reads
+        // the workspace first; until then it has no answer.
+        let mut targets = Vec::new();
+        for _ in 0..120 {
+            targets = client.definition(&main, 3, 16).await.unwrap_or_default();
+            if !targets.is_empty() {
+                break;
+            }
+            assert!(client.alive(), "the server stopped");
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        eprintln!("round: {targets:?}");
+        assert!(
+            targets
+                .iter()
+                .any(|t| t.path.ends_with("shop/util.lua") && t.line == 5),
+            "{targets:?}"
+        );
+        let hover = client
+            .hover(&main, 3, 16)
+            .await
+            .unwrap()
+            .unwrap_or_default();
+        eprintln!("hover: {hover:?}");
+        assert!(hover.contains("function M.round(x: number)"), "{hover}");
+        assert!(hover.contains("Round to a whole number."), "{hover}");
+        // `total`, a local function, from its call.
+        let total = client.definition(&main, 6, 7).await.unwrap();
+        assert!(
+            total
+                .iter()
+                .any(|t| t.path.ends_with("main.lua") && t.line == 2),
+            "{total:?}"
+        );
+        client.shutdown().await;
+    }
+
     /// The type at a point against a real haskell-language-server (the one
     /// `CLEW_TEST_HLS` names, built for the GHC on `PATH`): its hover of a
     /// name defined here and of one from `base`, and the signature Show Type
@@ -3949,6 +4060,118 @@ mod tests {
             sig.contains("Show a") && sig.ends_with("a -> IO ()"),
             "{sig}"
         );
+        client.shutdown().await;
+    }
+
+    /// Dafny's own server (`dafny server`, the `dafny` on `PATH` or the
+    /// one `CLEW_TEST_DAFNY` names), started as Clew starts it: where a
+    /// call's definition is, what a hover says of it, and what the
+    /// verifier makes of a postcondition that does not hold — and of the
+    /// same file put right. Ignored by default: it needs Dafny.
+    #[tokio::test]
+    #[ignore = "needs Dafny (on PATH, or CLEW_TEST_DAFNY=path); run explicitly"]
+    async fn live_dafny_verifies_and_finds_definitions() {
+        let exe = match std::env::var("CLEW_TEST_DAFNY") {
+            Ok(named) => std::path::PathBuf::from(named),
+            Err(_) => ["/opt/homebrew/bin/dafny", "/usr/local/bin/dafny"]
+                .iter()
+                .map(std::path::PathBuf::from)
+                .find(|p| p.exists())
+                .expect("needs dafny"),
+        };
+        let spec = crate::lsp::registry::default_for_language("dafny").expect("a server for Dafny");
+        let args: Vec<String> = spec.args.iter().map(|a| a.to_string()).collect();
+        let root = crate::testutil::TempDir::new("dafny-live");
+        let wrong = "\
+module Shop {
+  function Double(x: int): int { x * 2 }
+  method Twice(x: int) returns (y: int)
+    ensures y == x * 3
+  {
+    y := Double(x);
+  }
+}
+";
+        let file = root.join("shop.dfy");
+        std::fs::write(&file, wrong).unwrap();
+        let client = LspClient::start(&exe, &args, &root, None).await.unwrap();
+        client.did_open(&file, "dafny", 1, wrong);
+        // `Double` in `y := Double(x);`, line 5.
+        let mut targets = Vec::new();
+        for _ in 0..120 {
+            targets = client.definition(&file, 5, 10).await.unwrap_or_default();
+            if !targets.is_empty() {
+                break;
+            }
+            assert!(client.alive(), "the server stopped");
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        eprintln!("definition: {targets:?}");
+        assert_eq!(targets.first().map(|t| t.line), Some(1));
+        let hover = client.hover(&file, 5, 10).await.unwrap();
+        eprintln!("hover: {hover:?}");
+        assert!(hover.is_some_and(|h| h.contains("Double")));
+        // The verifier's word, on the method whose promise fails.
+        live_diagnostics(&client, &file, "a postcondition that fails", |diags| {
+            diags
+                .iter()
+                .any(|d| d.message.to_lowercase().contains("postcondition"))
+        })
+        .await;
+        eprintln!("diagnostics: {:?}", client.diagnostics(&file));
+        // Put right, it has nothing to say.
+        let right = wrong.replace("x * 3", "x * 2");
+        std::fs::write(&file, &right).unwrap();
+        client.did_change(&file, 2, &right);
+        live_diagnostics(&client, &file, "nothing, once it holds", |diags| {
+            diags.is_empty()
+        })
+        .await;
+        client.shutdown().await;
+    }
+
+    /// Hover and definition against a real Nomic Foundation Solidity
+    /// language server (the `nomicfoundation-solidity-language-server`
+    /// `CLEW_TEST_SOLIDITY_LS` names), in a Foundry project. Ignored by
+    /// default: it needs the server and Node.
+    #[tokio::test]
+    #[ignore = "needs the Solidity language server (CLEW_TEST_SOLIDITY_LS=path); run explicitly"]
+    async fn live_solidity_against_the_nomic_foundation_server() {
+        let exe = std::path::PathBuf::from(
+            std::env::var("CLEW_TEST_SOLIDITY_LS").expect("CLEW_TEST_SOLIDITY_LS names the server"),
+        );
+        let root = crate::testutil::TempDir::new("solidity-ls");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("foundry.toml"),
+            "[profile.default]\nsrc = 'src'\n",
+        )
+        .unwrap();
+        let src = "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.0;\n\n\
+                   contract Counter {\n    uint256 public count;\n\n    \
+                   function bump(uint256 by) public {\n        count += by;\n    }\n\n    \
+                   function twice() external {\n        bump(2);\n    }\n}\n";
+        let file = root.join("src/Counter.sol");
+        std::fs::write(&file, src).unwrap();
+        let client = LspClient::start(&exe, &["--stdio".into()], &root, None)
+            .await
+            .unwrap();
+        client.did_open(&file, "solidity", 1, src);
+        // `bump` in `bump(2);`, line 11 (0-based). The server indexes the
+        // project first; until then it has no answer.
+        let mut targets = Vec::new();
+        for _ in 0..120 {
+            targets = client.definition(&file, 11, 9).await.unwrap_or_default();
+            if !targets.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        eprintln!("definition: {targets:?}");
+        assert_eq!(targets.first().map(|t| t.line), Some(6));
+        let hover = client.hover(&file, 11, 9).await.ok().flatten();
+        eprintln!("hover: {hover:?}");
+        assert!(hover.is_some_and(|h| h.contains("bump")));
         client.shutdown().await;
     }
 }

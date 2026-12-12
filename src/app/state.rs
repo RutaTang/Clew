@@ -1997,7 +1997,8 @@ pub struct App {
     /// The window draws an overlay of a widget's own — a picker's menu, a
     /// tooltip — over everything else, as last reported (`ui::placed::
     /// watch_overlays`): it may hide any question (see
-    /// `App::question_on_screen`).
+    /// `App::question_on_screen`). A question's own tooltip, shown where
+    /// the pointer rests on one of its controls, is not one.
     pub overlay_open: bool,
     /// The window system tells the window nothing of where it is on the
     /// screen (Wayland): a window moved under a resting pointer is seen

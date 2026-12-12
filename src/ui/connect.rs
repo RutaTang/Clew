@@ -811,6 +811,9 @@ pub(crate) fn languages_section(app: &App) -> Element<'_, Message> {
             "kotlin",
             "scala",
             "elixir",
+            "dafny",
+            "lua",
+            "swift",
         ]
         .iter()
         .any(|l| has(l));
@@ -858,7 +861,8 @@ pub(crate) fn languages_section(app: &App) -> Element<'_, Message> {
         parts.push(c_block(app, options.and_then(|o| o.c.as_ref())));
     }
     for language in [
-        "lean", "dart", "ruby", "erlang", "haskell", "kotlin", "scala", "elixir",
+        "lean", "dart", "ruby", "erlang", "haskell", "kotlin", "scala", "elixir", "dafny", "lua",
+        "swift",
     ] {
         if has(language) {
             let found = options
@@ -1596,6 +1600,21 @@ fn toolchain_block<'a>(
             tr!("The Elixir language server to run."),
             "expert",
         ),
+        "dafny" => (
+            "Dafny",
+            tr!("The Dafny that verifies and runs the code."),
+            "dafny",
+        ),
+        "lua" => (
+            "Lua",
+            tr!("The Lua language server to run."),
+            "lua-language-server",
+        ),
+        "swift" => (
+            "Swift",
+            tr!("The Swift language server to run."),
+            "sourcekit-lsp",
+        ),
         _ => (
             "Dart",
             tr!("The Dart SDK the language server runs from."),
@@ -2321,14 +2340,17 @@ pub(crate) fn trust_host_prompt<'a>(
                 button(text(tr!("Trust and Connect")).size(ts::BASE))
                     .style(theme::primary_button)
                     .padding([6, 16])
-                    .on_press_maybe(super::heard::answer_when(
-                        ready,
-                        tr!("Trust and Connect"),
-                        super::heard::Answer::Yes,
-                        Message::Connect(ConnectMsg::TrustHost {
-                            fingerprint: key.fingerprint.clone(),
-                        }),
-                    ))
+                    .on_press_held(
+                        asked.lit,
+                        super::heard::answer_when(
+                            ready,
+                            tr!("Trust and Connect"),
+                            super::heard::Answer::Yes,
+                            Message::Connect(ConnectMsg::TrustHost {
+                                fingerprint: key.fingerprint.clone(),
+                            }),
+                        )
+                    )
             ),
         ]
         .spacing(8)
@@ -2394,14 +2416,17 @@ pub(crate) fn host_key_changed_prompt<'a>(
                 button(text(tr!("Forget the Old Key")).size(ts::BASE))
                     .style(theme::toolbar_button)
                     .padding([6, 16])
-                    .on_press_maybe(super::heard::answer_when(
-                        ready,
-                        tr!("Forget the Old Key"),
-                        super::heard::Answer::Yes,
-                        Message::Connect(ConnectMsg::ForgetHostKey {
-                            host: forget_host.to_string(),
-                        }),
-                    ))
+                    .on_press_held(
+                        asked.lit,
+                        super::heard::answer_when(
+                            ready,
+                            tr!("Forget the Old Key"),
+                            super::heard::Answer::Yes,
+                            Message::Connect(ConnectMsg::ForgetHostKey {
+                                host: forget_host.to_string(),
+                            }),
+                        )
+                    )
             ),
         ]
         .spacing(8)

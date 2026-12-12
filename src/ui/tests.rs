@@ -7568,10 +7568,10 @@ fn a_held_open_says_nothing_where_the_pointer_rests() {
     assert!(!says_why(true), "a ready Open says it waits");
 }
 
-/// The setup sheet says, in a line each, where clew keeps its data, what
-/// its servers take and what explaining costs — and no more than that: not
-/// where the figures come from, nor what else explaining builds. Its ticks
-/// and buttons send what they say.
+/// The setup sheet says, in a line each, what its servers take and what
+/// explaining costs — and no more than that: not where clew keeps its data,
+/// not where the figures come from, nor what else explaining builds. Its
+/// ticks and buttons send what they say.
 #[test]
 fn the_setup_sheet_says_what_each_choice_takes() {
     use crate::app::setup::{Census, Fetch, ProjectSetup, SetupMode, SetupServer};
@@ -7607,19 +7607,19 @@ fn the_setup_sheet_says_what_each_choice_takes() {
     let mut sim = sim_elem(sheet(&app, &root));
     for said in [
         "Open iced",
-        ".clew",
-        "Its notes and project settings can be committed with the project. Your own reading state stays out of git.",
         "Language Servers",
-        "rust-analyzer: download, builds the project (runs its code)",
+        "rust-analyzer: download, builds the project",
         "Explain All",
         "Open Without Setup",
     ] {
         assert!(shows(&mut sim, said), "{said:?}");
     }
     assert!(!shows(&mut sim, "semantic index"), "the app on itself");
-    // The data folder by its name, in the folder the sheet is named for:
-    // its whole path, which wrapped mid-name, only where the pointer asks.
-    assert!(!shows(&mut sim, "/nonexistent/iced/.clew"));
+    // Nor of its data folder: a name and two sentences on git stood over
+    // the choices, nothing the reader had to decide.
+    for unsaid in [".clew", "Project data folder:", "/nonexistent/iced/.clew"] {
+        assert!(!shows(&mut sim, unsaid), "{unsaid:?}");
+    }
     // And what those calls are likely to cost, with their count: three
     // figures on one line.
     let estimate = app.explain_estimate(3617, 0).expect("an estimate");
@@ -8008,7 +8008,7 @@ fn the_setup_sheet_holds_still_while_it_looks() {
     {
         let mut sim = sim_elem(sheet(&app, &root));
         assert!(
-            shows(&mut sim, "(runs its code)\nclangd: download"),
+            shows(&mut sim, "builds the project\nclangd: download"),
             "a server shares another's line"
         );
         assert!(!shows(&mut sim, "; clangd"), "the servers run on");
@@ -8881,6 +8881,351 @@ fn a_question_moved_or_out_of_view_waits_again() {
         sent.iter().any(|m| matches!(m, Message::Placed { question: Question::Approval { key, .. }, place: Some(_) } if *key == next)),
         "{sent:?}"
     );
+}
+
+/// A question's own tooltip, shown where the pointer rests on one of its
+/// controls, leaves its answers within reach. "Open Without Setup" had one
+/// (it has none now: its name says what it does), and its coming up
+/// counted as drawn over the question, so both answers went dead under the
+/// pointer that had come to press one — and again at once each time it
+/// came back, a tooltip shown straight after another. The sheet's × still
+/// names itself: resting there, then pressing an answer, answers.
+#[test]
+fn a_questions_own_tooltip_leaves_its_answers_within_reach() {
+    use crate::app::model::Question;
+    let mut app = reader_app();
+    let delay = std::time::Duration::from_secs(5);
+    app.asking.delay = delay;
+    let folder = PathBuf::from("/nonexistent/clew-ui-own-tip");
+    let consent = Question::Project(folder.clone());
+    app.pending_consent = Some(folder.clone());
+    let _ = app.update(Message::Noop);
+    let mut renderer = renderer();
+    let mut cache = Cache::default();
+    // One frame of the window, `events` at `cursor`: what it sent — the
+    // gate's own fed back, as the runtime does — and where `label` is.
+    let mut step = |app: &mut App, events: &[Event], cursor: mouse::Cursor, label: &str| {
+        use iced_test::selector::{Candidate, Selector};
+        let mut ui = UserInterface::build(
+            super::view(app),
+            Size::new(app.window_width, app.window_height),
+            std::mem::take(&mut cache),
+            &mut renderer,
+        );
+        let mut messages = Vec::new();
+        let _ = ui.update(
+            events,
+            cursor,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+        let wanted = label.to_string();
+        let mut find = (move |c: Candidate<'_>| match c {
+            Candidate::Text {
+                content,
+                visible_bounds,
+                ..
+            } if content == wanted => visible_bounds,
+            _ => None,
+        })
+        .find();
+        ui.operate(&renderer, &mut black_box(&mut find));
+        let found = match Operation::finish(&find) {
+            Outcome::Some(found) => found,
+            _ => None,
+        };
+        cache = ui.into_cache();
+        let mut sent = Vec::new();
+        for message in messages {
+            match message {
+                Message::OverlayOpen(_) | Message::Placed { .. } => {
+                    sent.push(message.clone());
+                    let _ = app.update(message);
+                }
+                other => sent.push(other),
+            }
+        }
+        (found, sent)
+    };
+    let read = |app: &mut App| {
+        app.asking.since = app.asking.since.checked_sub(delay).unwrap();
+        for p in &mut app.asking.places {
+            p.since = p.since.checked_sub(delay).unwrap();
+        }
+    };
+    let nowhere = mouse::Cursor::Unavailable;
+    let (answer, _) = step(&mut app, &redraw(), nowhere, "Open Without Setup");
+    let answer = answer.expect("the sheet's second answer").center();
+    let (open, _) = step(&mut app, &redraw(), nowhere, "Open");
+    let (title, _) = step(&mut app, &redraw(), nowhere, "Open clew-ui-own-tip");
+    // The × ends the title's row, its edge on Open's (whose words stand
+    // 16 in from it): half its side in from there.
+    let open = open.expect("Open");
+    let close = iced::Point::new(
+        open.x + open.width + 16.0 - super::chrome::CLOSE_SIDE / 2.0,
+        title.expect("the sheet's title").center_y(),
+    );
+    read(&mut app);
+    assert!(app.may_allow(&consent));
+
+    // The pointer comes to rest on the ×, and its tooltip shows.
+    let words = "Close Without Opening";
+    let on = mouse::Cursor::Available(close);
+    let moved = [Event::Mouse(mouse::Event::CursorMoved { position: close })];
+    super::tip::warm_now();
+    let _ = step(&mut app, &moved, on, words);
+    let (tip, sent) = step(&mut app, &redraw(), on, words);
+    assert!(tip.is_some(), "its tooltip shows");
+    assert!(
+        !sent.iter().any(|m| matches!(m, Message::OverlayOpen(true))),
+        "its own tooltip hides nothing of it: {sent:?}"
+    );
+    assert!(app.may_allow(&consent), "still within reach");
+
+    // Open without setup says nothing more where the pointer rests, and
+    // pressed, it answers.
+    let on = mouse::Cursor::Available(answer);
+    let moved = [Event::Mouse(mouse::Event::CursorMoved { position: answer })];
+    let _ = step(&mut app, &moved, on, words);
+    let (tip, sent) = step(&mut app, &redraw(), on, words);
+    assert!(tip.is_none(), "the ×'s went as the pointer left it");
+    assert!(
+        !sent.iter().any(|m| matches!(m, Message::OverlayOpen(_))),
+        "nothing comes up over it: {sent:?}"
+    );
+    assert!(app.may_allow(&consent));
+    let press = [
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    let (_, sent) = step(&mut app, &press, on, words);
+    assert!(
+        sent.iter().any(|m| matches!(
+            m,
+            Message::Project(ProjectMsg::OpenWithoutSetup(r)) if *r == folder
+        )),
+        "{sent:?}"
+    );
+}
+
+/// A question's answers look and feel like the window's other buttons
+/// whatever its gate is waiting for: come up a moment ago, its window
+/// behind another or just raised, dragged, a menu of the window's over it.
+/// None of those waits is drawn — each faded the answers and brought them
+/// back, which read as something gone wrong with them — and a press made
+/// in one goes nowhere, as it did. What lasts shows: not all of its
+/// answers in view.
+#[test]
+fn a_questions_answers_look_the_same_through_every_wait() {
+    use crate::app::model::Question;
+    use crate::app::setup::{Census, Fetch, ProjectSetup, SetupMode, SetupServer};
+    use iced::advanced::renderer::{Headless as _, Style};
+    let mut app = reader_app();
+    let delay = std::time::Duration::from_secs(5);
+    app.asking.delay = delay;
+    let folder = PathBuf::from("/nonexistent/clew-ui-waits");
+    let consent = Question::Project(folder.clone());
+    // Asked while the window is behind another.
+    let _ = app.update(Message::Window(crate::WindowMsg::FocusChanged(false)));
+    app.pending_consent = Some(folder.clone());
+    app.setup = Some(ProjectSetup {
+        mode: SetupMode::Open,
+        root: folder.clone(),
+        servers: true,
+        servers_declined: false,
+        explain: false,
+        census: Some(Census {
+            servers: vec![SetupServer {
+                language: "rust".into(),
+                name: "rust-analyzer".into(),
+                fetch: Fetch::Download,
+                builds: true,
+            }],
+            calls: Some(10),
+            left: None,
+            nodes: 40,
+        }),
+        no_code: false,
+    });
+    let _ = app.update(Message::Noop);
+    let mut renderer = renderer();
+    let mut cache = Cache::default();
+    let size = Size::new(app.window_width, app.window_height);
+    // One frame of the window, `events` at `cursor`: what it sent — the
+    // gate's own fed back, as the runtime does — the sheet's two answers
+    // as they are drawn, cut out of it, and where the second of them is.
+    let mut frame = |app: &mut App, events: &[Event], cursor: mouse::Cursor| {
+        use iced_test::selector::{Candidate, Selector};
+        let mut ui = UserInterface::build(
+            super::view(app),
+            size,
+            std::mem::take(&mut cache),
+            &mut renderer,
+        );
+        let mut messages = Vec::new();
+        let _ = ui.update(
+            events,
+            cursor,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+        let mut bounds = |label: &str| {
+            let wanted = label.to_string();
+            let mut find = (move |c: Candidate<'_>| match c {
+                Candidate::Text {
+                    content,
+                    visible_bounds,
+                    ..
+                } if content == wanted => visible_bounds,
+                _ => None,
+            })
+            .find();
+            ui.operate(&renderer, &mut black_box(&mut find));
+            match Operation::finish(&find) {
+                Outcome::Some(Some(found)) => found,
+                _ => panic!("{label} is drawn"),
+            }
+        };
+        let (decline, accept) = (bounds("Open Without Setup"), bounds("Open"));
+        let style = Style {
+            text_color: iced::Color::BLACK,
+        };
+        ui.draw(&mut renderer, &app.theme(), &style, cursor);
+        cache = ui.into_cache();
+        let (wide, high) = (size.width as u32, size.height as u32);
+        let rgba = renderer.screenshot(Size::new(wide, high), 1.0, iced::Color::WHITE);
+        // Both buttons whole: their words, and the wells around them.
+        let (left, right) = (
+            (decline.x - 16.0) as usize,
+            (accept.x + accept.width + 16.0) as usize,
+        );
+        let (top, bottom) = (
+            (decline.y - 6.0) as usize,
+            (decline.y + decline.height + 6.0) as usize,
+        );
+        let drawn: Vec<u8> = (top..bottom)
+            .flat_map(|y| {
+                let row = y * wide as usize;
+                rgba[(row + left) * 4..(row + right) * 4].to_vec()
+            })
+            .collect();
+        let mut sent = Vec::new();
+        for message in messages {
+            match message {
+                Message::OverlayOpen(_) | Message::Placed { .. } => {
+                    let _ = app.update(message);
+                }
+                other => sent.push(other),
+            }
+        }
+        (sent, drawn, decline.center())
+    };
+    let read = |app: &mut App| {
+        app.asking.since = app.asking.since.checked_sub(delay).unwrap();
+        for p in &mut app.asking.places {
+            p.since = p.since.checked_sub(delay).unwrap();
+        }
+    };
+    let nowhere = mouse::Cursor::Unavailable;
+    let press = [
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    let answered = |sent: &Vec<Message>| sent.iter().any(|m| matches!(m, Message::Project(_)));
+
+    // Come up a moment ago, behind another window: as it will look read,
+    // and in front.
+    let _ = frame(&mut app, &redraw(), nowhere);
+    let (_, come_up, at) = frame(&mut app, &redraw(), nowhere);
+    let on = mouse::Cursor::Available(at);
+    assert!(app.looks_ready(&consent) && !app.may_allow(&consent));
+    // Under the pointer it answers to it as a button does — and pressed,
+    // sends no answer.
+    let moved = [Event::Mouse(mouse::Event::CursorMoved { position: at })];
+    let _ = frame(&mut app, &moved, on);
+    let (_, come_up_under, _) = frame(&mut app, &redraw(), on);
+    assert!(come_up_under != come_up, "the pointer's wash over it");
+    let (sent, _, _) = frame(&mut app, &press, on);
+    assert!(!answered(&sent), "{sent:?}");
+
+    // Read, the window still behind.
+    read(&mut app);
+    assert!(!app.may_allow(&consent), "behind another window");
+    let (_, behind, _) = frame(&mut app, &redraw(), nowhere);
+    assert!(behind == come_up, "as it came up");
+    let (sent, _, _) = frame(&mut app, &press, on);
+    assert!(!answered(&sent), "{sent:?}");
+
+    // Raised: the click that raised it is no answer.
+    let _ = app.update(Message::Window(crate::WindowMsg::FocusChanged(true)));
+    assert!(app.looks_ready(&consent) && !app.may_allow(&consent));
+    let (_, raised, _) = frame(&mut app, &redraw(), nowhere);
+    assert!(raised == come_up, "as it was behind");
+    let (sent, _, _) = frame(&mut app, &press, on);
+    assert!(!answered(&sent), "{sent:?}");
+
+    // In front for long enough: its answers count, and look as they did
+    // — under the pointer too.
+    read(&mut app);
+    assert!(app.may_allow(&consent));
+    let (_, in_front, _) = frame(&mut app, &redraw(), nowhere);
+    assert!(in_front == come_up, "one look, counting or not");
+    let _ = frame(&mut app, &moved, on);
+    let (_, in_front_under, _) = frame(&mut app, &redraw(), on);
+    assert!(
+        in_front_under == come_up_under,
+        "one look under the pointer"
+    );
+
+    // Dragged: each move makes it wait anew, and shows nothing of it.
+    let _ = app.update(Message::Window(crate::WindowMsg::Moved));
+    assert!(!app.may_allow(&consent), "moved under the pointer");
+    let (_, dragged, _) = frame(&mut app, &redraw(), nowhere);
+    assert!(dragged == come_up, "as it was before the drag");
+    let (_, dragging, _) = frame(&mut app, &redraw(), nowhere);
+    assert!(dragging == come_up && !app.may_allow(&consent));
+    let (sent, _, _) = frame(&mut app, &press, on);
+    assert!(!answered(&sent), "{sent:?}");
+    read(&mut app);
+    assert!(app.may_allow(&consent));
+
+    // A menu of the window's over it.
+    let _ = app.update(Message::OverlayOpen(true));
+    assert!(!app.may_allow(&consent), "covered");
+    let (_, covered, _) = frame(&mut app, &redraw(), nowhere);
+    assert!(covered == come_up, "as it was uncovered");
+    let _ = app.update(Message::OverlayOpen(false));
+    let (_, uncovered, _) = frame(&mut app, &redraw(), nowhere);
+    assert!(uncovered == come_up && !app.may_allow(&consent));
+    let (sent, _, _) = frame(&mut app, &press, on);
+    assert!(!answered(&sent), "{sent:?}");
+
+    // Read again where it is: a press answers.
+    read(&mut app);
+    assert!(app.may_allow(&consent));
+    let _ = frame(&mut app, &redraw(), on);
+    let (sent, _, _) = frame(&mut app, &press, on);
+    assert!(
+        sent.iter().any(|m| matches!(
+            m,
+            Message::Project(ProjectMsg::OpenWithoutSetup(r)) if *r == folder
+        )),
+        "{sent:?}"
+    );
+
+    // Not all of its answers in view, for as long as a wait is: that
+    // lasts, and shows — faded, and no button under the pointer.
+    let _ = app.update(Message::Placed {
+        question: consent.clone(),
+        place: None,
+    });
+    assert!(app.looks_ready(&consent), "not at once: a layout settling");
+    read(&mut app);
+    assert!(!app.looks_ready(&consent) && !app.may_allow(&consent));
+    let (_, cut, _) = frame(&mut app, &redraw(), nowhere);
+    assert!(cut != come_up, "drawn out of reach");
 }
 
 /// "Yes" said to an approval card allows this call, and "no" declines it:
@@ -10075,6 +10420,7 @@ fn every_question_is_drawn_fresh_for_what_it_asks() {
     use crate::app::model::Question;
     let asked = |question: Question| crate::ui::placed::Asked {
         ready: false,
+        lit: false,
         report: Some((question, None)),
         arm: false,
     };
@@ -11123,11 +11469,13 @@ fn the_goals_margin_says_the_folder_is_in_a_lake_project() {
         &mut sim_of(&app),
         "This folder is part of a Lake project"
     ));
+    // In this folder's place, not in a window beside it: this one was
+    // opened by mistake for that.
     let sent = click(sim_of(&app), "Open proofs");
     assert!(
         sent.iter().any(|m| matches!(
             m,
-            Message::Project(crate::ProjectMsg::FolderPicked(Some(p))) if *p == outer
+            Message::Project(crate::ProjectMsg::OpenInstead(p)) if *p == outer
         )),
         "{sent:?}"
     );
@@ -16333,7 +16681,7 @@ fn sent_by_pressing(app: &App, said: &str) -> Vec<Message> {
 }
 
 /// The status bar's target picker is there for a file whose dimming the
-/// platform decides — Rust's, Go's, Haskell's — and not for one whose does
+/// platform decides — Rust's, Go's, Haskell's, Swift's — and not for one whose does
 /// not (C#'s, Erlang's: their files' own symbols decide).
 #[test]
 fn the_target_picker_shows_for_languages_the_platform_dims() {
@@ -16347,6 +16695,7 @@ fn the_target_picker_shows_for_languages_the_platform_dims() {
         ("go", true),
         ("zig", true),
         ("haskell", true),
+        ("swift", true),
         ("csharp", false),
         ("erlang", false),
         ("python", false),
@@ -29738,6 +30087,133 @@ fn a_readmes_pictures_follow_their_files_and_the_theme() {
     }
 }
 
+/// A picture a README asks for wider than its pane is as tall as the width
+/// it gets makes it, and what follows it stands right under it: it kept the
+/// height of the width it asked for, so that a screenshot asked for at 1000
+/// stood in a narrow pane with half a page of nothing over and under it. A
+/// GIF as a still picture, and one downloaded as one in the folder.
+#[test]
+fn a_picture_a_narrow_pane_narrows_keeps_no_room_it_is_not_drawn_in() {
+    use crate::app::webpics::WebPicture;
+    let root = crate::app::tests::test_dir("readme-narrow-picture");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut app = reader_app();
+    app.proj.project.as_mut().unwrap().root = root.clone();
+    // Twice as wide as tall, each of them.
+    let pixels = || image::RgbaImage::from_pixel(200, 100, image::Rgba([0, 255, 255, 255]));
+    pixels().save(root.join("shot.png")).unwrap();
+    {
+        let file = std::fs::File::create(root.join("film.gif")).unwrap();
+        let mut film = image::codecs::gif::GifEncoder::new(file);
+        for _ in 0..2 {
+            film.encode_frame(image::Frame::new(pixels())).unwrap();
+        }
+    }
+    let web = "https://example.com/far.png";
+    let far = image::DynamicImage::from(pixels());
+    app.web_pictures.insert(
+        web.to_string(),
+        WebPicture::Raster {
+            handle: iced::widget::image::Handle::from_rgba(200, 100, far.into_rgba8().into_raw()),
+            film: None,
+            width: 200.0,
+            height: 100.0,
+        },
+    );
+    // From the foot of the line over the picture to the top of the one
+    // under it, in a pane `pane` wide: each a list of one item, whose dot
+    // is where its line is.
+    let between = |src: &str, pane: f32| -> f32 {
+        let source = format!("- over\n\n<img src=\"{src}\" width=\"1000\">\n\n- under\n");
+        let doc = crate::editor::mddoc::parse(&source, "README.md");
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        let mut sim = iced_test::Simulator::with_size(
+            Default::default(),
+            Size::new(pane, 1200.0),
+            super::document::document(&app, &doc),
+        );
+        let over = text_at(&mut sim, |t| t == "•", 0).expect("the line over it");
+        let under = text_at(&mut sim, |t| t == "•", 1).expect("the line under it");
+        under.y - (over.y + over.height)
+    };
+    // What a picture is not: the room around a block, a line's own leading.
+    let around = 60.0;
+    for src in ["shot.png", "film.gif", web] {
+        // Wide enough for the page: as wide as its text, 832, and so 416.
+        let wide = between(src, 1200.0);
+        assert!(
+            (416.0..416.0 + around).contains(&wide),
+            "{src} in a wide pane: {wide}"
+        );
+        // 400 wide, less the page's margins: 336, and so 168.
+        let narrow = between(src, 400.0);
+        assert!(
+            (168.0..168.0 + around).contains(&narrow),
+            "{src} in a narrow pane: {narrow}"
+        );
+    }
+}
+
+/// A notebook's picture too: as tall as an output's picture is where the
+/// pane has the width for it, and in a narrower one as tall as the width it
+/// gets makes it, with what follows right under it. An SVG as one of pixels.
+#[test]
+fn a_notebooks_picture_keeps_no_room_it_is_not_drawn_in() {
+    // Twice as wide as tall, each.
+    let pixels = image::RgbaImage::from_pixel(200, 100, image::Rgba([0, 255, 255, 255]));
+    let raster = crate::NbOutput::Image(
+        iced::widget::image::Handle::from_rgba(200, 100, pixels.into_raw()),
+        Some(Size::new(200.0, 100.0)),
+    );
+    let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='800' height='400'>\
+                <rect width='800' height='400' fill='#07c'/></svg>";
+    let drawn = crate::NbOutput::Svg(iced::widget::svg::Handle::from_memory(svg.to_vec()));
+    // Where what is under the picture begins, in a pane `pane` wide.
+    let under = |output: &crate::NbOutput, pane: f32| -> f32 {
+        crate::app::tests::isolated_data_dir();
+        crate::fonts::load();
+        let page: Element<'_, Message> = iced::widget::column![
+            super::notebook::output_view(output),
+            iced::widget::text("under")
+        ]
+        .into();
+        let mut sim =
+            iced_test::Simulator::with_size(Default::default(), Size::new(pane, 900.0), page);
+        text_at(&mut sim, |t| t == "under", 0)
+            .expect("the line under it")
+            .y
+    };
+    for (what, output) in [("pixels", &raster), ("an SVG", &drawn)] {
+        assert_eq!(under(output, 1000.0), 360.0, "{what} in a wide pane");
+        assert_eq!(under(output, 300.0), 150.0, "{what} in a narrow pane");
+    }
+}
+
+/// A picture is made smaller for less room in either direction, its shape
+/// kept; never larger for more.
+#[test]
+fn a_picture_keeps_its_shape_in_less_room() {
+    use super::film::within;
+    let size = Size::new(832.0, 416.0);
+    assert_eq!(within(size, Size::new(2000.0, f32::INFINITY)), size);
+    assert_eq!(
+        within(size, Size::new(336.0, f32::INFINITY)),
+        Size::new(336.0, 168.0)
+    );
+    assert_eq!(
+        within(size, Size::new(2000.0, 104.0)),
+        Size::new(208.0, 104.0)
+    );
+    assert_eq!(
+        within(size, Size::new(416.0, 104.0)),
+        Size::new(208.0, 104.0)
+    );
+    // No room, and a picture of no size: none, and nothing not a number.
+    assert_eq!(within(size, Size::new(0.0, 500.0)), Size::new(0.0, 416.0));
+    assert_eq!(within(Size::ZERO, Size::new(300.0, 300.0)), Size::ZERO);
+}
+
 /// What is half clear in an SVG lets half the page through, its own colour
 /// kept, and so do its soft edges: each was drawn twice as dark, and a
 /// picture's round edges had a hard dark rim.
@@ -29971,14 +30447,26 @@ fn probe_a_readme() {
     crate::fonts::load();
     crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
     let theme = app.theme();
+    // As wide as README_W says: a narrow pane narrows its pictures.
+    let wide = std::env::var("README_W")
+        .ok()
+        .and_then(|w| w.parse().ok())
+        .unwrap_or(1100.0);
     let mut sim = iced_test::Simulator::with_size(
         iced::Settings {
             default_font: crate::fonts::UI,
             ..Default::default()
         },
-        Size::new(1100.0, 2600.0),
+        Size::new(wide, 2600.0),
+        // In a view that scrolls, as its pane is: a picture at the foot of
+        // the window is cut there, not made to fit what room is left.
         Element::<'_, Message>::from(
-            container(super::document::document(&app, &doc)).style(crate::theme::editor),
+            container(
+                iced::widget::scrollable(super::document::document(&app, &doc))
+                    .width(iced::Length::Fill)
+                    .height(iced::Length::Fill),
+            )
+            .style(crate::theme::editor),
         ),
     );
     // Once to have its pictures asked for: each is read in the background.
@@ -31440,16 +31928,53 @@ fn what_stands_beside_a_rows_remove_is_drawn_its_size() {
         (span(|p| p.0), span(|p| p.1))
     };
     let act = || Message::Walk(WalkMsg::Back);
+    // Within a pixel of the window's, two of these.
+    let near = |a: usize, b: usize| a.abs_diff(b) <= 2;
     let (across, down) = ink(super::chrome::remove_button("Delete", act()));
-    for glyph in [Glyph::Refresh, Glyph::Edit, Glyph::Expand] {
+    for glyph in [Glyph::Refresh, Glyph::Edit, Glyph::Expand, Glyph::Restart] {
         let (w, h) = ink(super::chrome::beside_remove(glyph, "Act", Some(act())));
-        // Within a pixel of the window's, two of these.
-        let near = |a: usize, b: usize| a.abs_diff(b) <= 2;
         assert!(
             near(w, across) && near(h, down),
             "{glyph:?} is {w} by {h} beside an × of {across} by {down}"
         );
     }
+    // So is what stands beside a panel's or a page's ×: the Overview's
+    // Refresh stood half as large again, a walkthrough's Start Over in the
+    // bottom panel's head a fifth.
+    let (across, down) = ink(super::chrome::close_button(act()));
+    for glyph in [Glyph::Refresh, Glyph::Restart, Glyph::Expand, Glyph::Shrink] {
+        for (place, icon) in [
+            (
+                "a page's header",
+                super::chrome::beside_close(glyph, "Act", "Act", Some(act()), false),
+            ),
+            (
+                "a panel's head",
+                super::chrome::panel_action(glyph, "Act", Some(act())),
+            ),
+        ] {
+            let (w, h) = ink(icon);
+            assert!(
+                near(w, across) && near(h, down),
+                "{glyph:?} in {place} is {w} by {h} beside an × of {across} by {down}"
+            );
+        }
+    }
+    let still = ink(super::chrome::beside_close(
+        Glyph::Refresh,
+        "Act",
+        "Act",
+        Some(act()),
+        false,
+    ));
+    let turning = ink(super::chrome::beside_close(
+        Glyph::Refresh,
+        "Act",
+        "Act",
+        None,
+        true,
+    ));
+    assert_eq!(turning, still, "as large while it is at work");
     let still = ink(super::chrome::beside_remove(
         Glyph::Refresh,
         "Act",
@@ -31457,6 +31982,112 @@ fn what_stands_beside_a_rows_remove_is_drawn_its_size() {
     ));
     let turning = ink(super::chrome::beside_remove_at_work(Glyph::Refresh));
     assert_eq!(turning, still, "as large while it is at work");
+}
+
+/// Probe: the ☰ menu of Windows and Linux, drawn to `MENU_SHOT` (light
+/// with `PROBE_LIGHT`), to look at its rows — New Window at its head, its
+/// icon beside the others'. Not a test of anything.
+#[test]
+#[ignore = "a probe: writes screenshots to MENU_SHOT"]
+fn probe_the_app_menu() {
+    let Some(shots) = std::env::var_os("MENU_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: MENU_SHOT is not set");
+        return;
+    };
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let mut app = reader_app();
+    app.recent_folders = vec![
+        PathBuf::from("/Users/reader/code/teashop"),
+        PathBuf::from("/Users/reader/code/ledger"),
+    ];
+    app.show_app_menu = true;
+    shoot_window(&app, &shots, "m01-the-app-menu");
+    let mut empty = blank_app();
+    empty.recent_folders = app.recent_folders.clone();
+    empty.show_app_menu = true;
+    shoot_window(&empty, &shots, "m02-with-no-folder-open");
+}
+
+/// Probe: what stands beside a × where there is one — a page's header, a
+/// panel's head, a row — each strip drawn large to `BESIDE_SHOT`, to look
+/// at whether its icons read as one size. Not a test of anything.
+#[test]
+#[ignore = "a probe: writes screenshots to BESIDE_SHOT"]
+fn probe_what_stands_beside_a_close() {
+    use crate::glyph::Glyph;
+    let Some(shots) = std::env::var_os("BESIDE_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: BESIDE_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    crate::app::tests::isolated_data_dir();
+    crate::fonts::load();
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let act = || Message::Walk(WalkMsg::Back);
+    let strips = || -> Element<'static, Message> {
+        let page = iced::widget::row![
+            iced::widget::text("Overview")
+                .size(super::ts::HEADING)
+                .color(crate::theme::fg()),
+            space().width(iced::Fill),
+            super::chrome::beside_close(Glyph::Refresh, "Act", "Act", Some(act()), false),
+            super::chrome::close_button(act()),
+        ]
+        .spacing(8)
+        .align_y(iced::Center);
+        let panel = iced::widget::row![
+            iced::widget::text("Panel")
+                .size(super::ts::BASE)
+                .color(crate::theme::fg()),
+            space().width(iced::Fill),
+            super::chrome::panel_action(Glyph::Restart, "Act", Some(act())),
+            super::chrome::panel_action(Glyph::ChevronLeft, "Act", Some(act())),
+            super::chrome::panel_action(Glyph::ChevronRight, "Act", Some(act())),
+            super::chrome::panel_action(Glyph::Plus, "Act", Some(act())),
+            super::chrome::panel_action(Glyph::Expand, "Act", Some(act())),
+            super::chrome::close_button(act()),
+        ]
+        .spacing(2)
+        .align_y(iced::Center);
+        let line = iced::widget::row![
+            iced::widget::text("Row")
+                .size(super::ts::BASE)
+                .color(crate::theme::fg()),
+            space().width(iced::Fill),
+            super::chrome::beside_remove(Glyph::Restart, "Act", Some(act())),
+            super::chrome::row_action(Glyph::ChevronLeft, "Act", Some(act())),
+            super::chrome::row_action(Glyph::ChevronRight, "Act", Some(act())),
+            super::chrome::beside_remove(Glyph::Expand, "Act", Some(act())),
+            super::chrome::beside_remove(Glyph::Refresh, "Act", Some(act())),
+            super::chrome::beside_remove(Glyph::Edit, "Act", Some(act())),
+            super::chrome::remove_button("Act", act()),
+        ]
+        .spacing(2)
+        .align_y(iced::Center);
+        container(iced::widget::column![page, panel, line].spacing(10))
+            .padding(12)
+            .width(iced::Fill)
+            .height(iced::Fill)
+            .style(|_: &iced::Theme| container::Style {
+                background: Some(crate::theme::bg().into()),
+                ..container::Style::default()
+            })
+            .into()
+    };
+    let theme = crate::theme::app_theme();
+    let mut sim = iced_test::Simulator::with_size(
+        iced::Settings {
+            default_font: crate::fonts::UI,
+            ..Default::default()
+        },
+        Size::new(300.0, 130.0),
+        strips(),
+    );
+    let shot = sim.snapshot(&theme).expect("a snapshot");
+    for old in std::fs::read_dir(&shots).unwrap().flatten() {
+        let _ = std::fs::remove_file(old.path());
+    }
+    assert!(shot.matches_image(shots.join("beside")).expect("saved"));
 }
 
 /// The Notes and Progress views in each state — empty, listed, a symbol
@@ -34600,6 +35231,20 @@ fn probe_explain_all_and_set_up() {
         found(vec![rust()], Some(3617)),
     );
     shoot(&app, "o01-first-open");
+    // Its second answer under the pointer.
+    shoot_at(
+        &app,
+        "o01b-first-open-under-the-pointer",
+        Some(iced::Point::new(655.0, 520.0)),
+    );
+    // The window behind another: as in front. And covered by a menu of
+    // the window's: held back.
+    app.window_focused = false;
+    shoot(&app, "o01c-first-open-behind");
+    app.window_focused = true;
+    app.overlay_open = true;
+    shoot(&app, "o01d-first-open-covered");
+    app.overlay_open = false;
     app.setup = sheet(SetupMode::Open, true, false, None);
     shoot(&app, "o02-first-open-looking");
 }

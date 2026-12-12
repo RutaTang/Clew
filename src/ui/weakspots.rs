@@ -50,6 +50,8 @@ pub(crate) fn reason_words(reason: &Reason) -> String {
                 "adds {n} NOT NULL columns with no default to a table with rows",
                 n
             ),
+            Risk::LowLevelCall => trn!("1 low-level call", "{n} low-level calls", n),
+            Risk::TxOrigin => trn!("1 check of tx.origin", "{n} checks of tx.origin", n),
             Risk::LocksTable => trn!(
                 "holds writes to a table while it works",
                 "holds writes to a table while it works, {n} times",

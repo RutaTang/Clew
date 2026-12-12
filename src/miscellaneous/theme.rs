@@ -1535,7 +1535,7 @@ fn kind_ink(t: &TokenColors, kind: &str) -> Option<u32> {
     match kind {
         "function" | "method" | "macro" | "test" => Some(t.function),
         "class" | "struct" | "enum" | "union" | "trait" | "interface" | "type" | "table"
-        | "view" | "inductive" => Some(t.type_),
+        | "view" | "inductive" | "event" | "error" => Some(t.type_),
         "module" | "implementation" | "instance" | "suite" => Some(t.keyword),
         "rule" => Some(t.type_),
         "field" => Some(t.property),
@@ -1599,6 +1599,10 @@ pub fn language_hue(lang: Option<&str>) -> Color {
         Some("kotlin") => rgb(0xa97bff),
         Some("scala") => rgb(0xdc3d4b),
         Some("elixir") => rgb(0x8e6bbf),
+        Some("dafny") => rgb(0xd8b23a),
+        Some("solidity") => rgb(0x62a0b0),
+        Some("lua") => rgb(0x4a63d6),
+        Some("swift") => rgb(0xf56a3f),
         _ => rgb(0x8a93a6),
     }
 }

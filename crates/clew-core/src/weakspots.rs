@@ -71,8 +71,9 @@ pub enum Risk {
     RawHtml,
     /// Every exception caught: Python's bare `except:`.
     CatchAll,
-    /// A proof left unfinished: Lean's `sorry` or `admit`. What it states
-    /// is not proved, and everything proved from it rests on it.
+    /// A proof left unfinished: Lean's `sorry` or `admit`, Dafny's
+    /// `assume`, `{:axiom}` and `{:verify false}`. What it states is not
+    /// proved, and everything proved from it rests on it.
     Sorry,
     /// A check turned off where it would speak: TypeScript's `as any`,
     /// `@ts-ignore` and `@ts-nocheck`, an `eslint-disable`.
@@ -89,6 +90,14 @@ pub enum Risk {
     NotNullNoDefault,
     /// A migration holding writes to an existing table while it works.
     LocksTable,
+    /// Solidity's low-level calls: `.call{…}(…)`, `.delegatecall(…)` (the
+    /// other contract's code run on this one's storage), `.staticcall`,
+    /// `.send(…)` and `selfdestruct(…)` — a failure that only a returned
+    /// `false` says, and a way back in for the contract called.
+    LowLevelCall,
+    /// Solidity's `tx.origin` compared: who started the transaction taken
+    /// for who calls, which any contract between them can pass for.
+    TxOrigin,
 }
 
 impl Risk {
@@ -97,7 +106,7 @@ impl Risk {
         match self {
             Risk::Unwrap | Risk::Unchecked => 1,
             Risk::Panic | Risk::CatchAll => 2,
-            Risk::Unsafe | Risk::RawHtml => 3,
+            Risk::Unsafe | Risk::RawHtml | Risk::LowLevelCall | Risk::TxOrigin => 3,
             Risk::Eval | Risk::Shell | Risk::UnboundedCopy | Risk::Deserialize | Risk::Sorry => 4,
             Risk::UnindexedKey => 1,
             Risk::LocksTable => 2,
@@ -278,6 +287,61 @@ fn risks(lang: Lang) -> &'static [(&'static str, Risk)] {
             ("raw(", Risk::RawHtml),
             ("rescue _ ->", Risk::CatchAll),
         ],
+        // What the verifier is told to take on trust — an `assume`, a
+        // declaration marked an axiom or left unverified — and the checks
+        // left to run time (`expect` halts the program where it fails).
+        Lang::Dafny => &[
+            ("assume ", Risk::Sorry),
+            ("{:axiom}", Risk::Sorry),
+            ("{:verify false}", Risk::Sorry),
+            ("expect ", Risk::Panic),
+            ("{:termination false}", Risk::Unchecked),
+            ("{:only}", Risk::Unchecked),
+        ],
+        // Inline assembly sets the compiler's checks aside, as `unsafe`
+        // does; `unchecked` turns its overflow checks off.
+        Lang::Solidity => &[
+            ("assembly {", Risk::Unsafe),
+            ("assembly (", Risk::Unsafe),
+            ("assembly \"evmasm\"", Risk::Unsafe),
+            ("unchecked {", Risk::Unchecked),
+            (".call{", Risk::LowLevelCall),
+            (".call(", Risk::LowLevelCall),
+            (".delegatecall{", Risk::LowLevelCall),
+            (".delegatecall(", Risk::LowLevelCall),
+            (".staticcall{", Risk::LowLevelCall),
+            (".staticcall(", Risk::LowLevelCall),
+            (".send(", Risk::LowLevelCall),
+            ("selfdestruct(", Risk::LowLevelCall),
+            ("tx.origin ==", Risk::TxOrigin),
+            ("== tx.origin", Risk::TxOrigin),
+            ("tx.origin !=", Risk::TxOrigin),
+            ("!= tx.origin", Risk::TxOrigin),
+        ],
+        Lang::Lua => crate::lua::RISKS,
+        // `x!`, `try!` and `as!` trap where the value is not there; the
+        // unsafe pointers and casts, and what turns a check off.
+        Lang::Swift => &[
+            ("!.", Risk::Unwrap),
+            ("!)", Risk::Unwrap),
+            ("!,", Risk::Unwrap),
+            ("!]", Risk::Unwrap),
+            ("try!", Risk::Unwrap),
+            ("as!", Risk::Unwrap),
+            ("unowned ", Risk::Unwrap),
+            ("fatalError(", Risk::Panic),
+            ("preconditionFailure(", Risk::Panic),
+            ("assertionFailure(", Risk::Panic),
+            ("unowned(unsafe)", Risk::Unsafe),
+            ("Unsafe", Risk::Unsafe),
+            ("withUnsafe", Risk::Unsafe),
+            ("unsafeBitCast(", Risk::Unsafe),
+            ("unsafeDowncast(", Risk::Unsafe),
+            ("nonisolated(unsafe)", Risk::Unchecked),
+            ("@unchecked Sendable", Risk::Unchecked),
+            ("Process()", Risk::Shell),
+            ("NSKeyedUnarchiver.unarchiveObject(", Risk::Deserialize),
+        ],
         _ => &[],
     }
 }
@@ -442,7 +506,26 @@ pub fn scan_file(rel: &str, source: &str, lang_key: &str) -> Vec<Spot> {
     let mut covered: Vec<(usize, usize)> = Vec::new();
     for item in &located {
         let symbol = &item.symbol;
-        if !outline::is_callable(&symbol.kind) || item.body.is_none() {
+        if !outline::is_callable(&symbol.kind) {
+            continue;
+        }
+        if item.body.is_none() {
+            // A Dafny lemma or function stated as an axiom has no body
+            // to measure, and is the weakest spot there is: everything
+            // that uses it rests on what nobody proved.
+            let (start, end) = item.declaration;
+            let stated = source.get(start..end).unwrap_or("");
+            if lang == Lang::Dafny && stated.contains("{:axiom}") {
+                covered.push(item.declaration);
+                spots.push(Spot {
+                    rel: rel.to_string(),
+                    name: symbol.name.clone(),
+                    line: item.decl_line.max(1),
+                    end_line: symbol.end_line,
+                    score: Risk::Sorry.weight(),
+                    reasons: vec![Reason::Risky(Risk::Sorry, 1)],
+                });
+            }
             continue;
         }
         if tests.is_test(symbol.line, &symbol.name) {
@@ -767,7 +850,11 @@ fn measure(node: Node, source: &str, lang: Lang) -> Measured {
         if ecma && risk == Risk::Shell && !shell_here {
             continue;
         }
-        let n = occurrences(&code, pattern);
+        let mut n = occurrences(&code, pattern);
+        // Dafny's `assume {:axiom} P;` is one assumption, not two.
+        if lang == Lang::Dafny && pattern == "{:axiom}" {
+            n -= occurrences(&code, "assume {:axiom}");
+        }
         if n == 0 {
             continue;
         }
@@ -787,6 +874,15 @@ fn measure(node: Node, source: &str, lang: Lang) -> Measured {
         match counts.iter_mut().find(|(r, _)| *r == Risk::Unchecked) {
             Some((_, c)) => *c += unchecked,
             None => counts.push((Risk::Unchecked, unchecked)),
+        }
+    }
+    // Lua's `load(code)`: text run as code, where it is no literal; its
+    // `and` and `or`, more ways through.
+    if lang == Lang::Lua {
+        m.branches += crate::lua::short_circuits(node);
+        let n = crate::lua::computed_loads(&code);
+        if n > 0 {
+            counts.push((Risk::Eval, n));
         }
     }
     m.risks = counts;
@@ -839,6 +935,18 @@ fn walk(node: Node, depth: usize, m: &mut Measured, source: &str) {
         if is_catch(kind) && swallows(child) {
             m.swallowed += 1;
         }
+        // A Swift `do`'s `catch`: one more way through, and an empty one
+        // drops what it caught. (Kotlin's `catch_block` is a `try`'s.)
+        if kind == "catch_block" && node.kind() == "do_statement" {
+            m.branches += 1;
+            let mut cursor = child.walk();
+            if !child
+                .named_children(&mut cursor)
+                .any(|c| c.kind() == "statements")
+            {
+                m.swallowed += 1;
+            }
+        }
         if kind == "call_expression" && swallowing_catch(child, source) {
             m.swallowed += 1;
         }
@@ -866,7 +974,11 @@ fn decision(kind: &str) -> Option<bool> {
         "while_expression",
         "while_let_expression",
         "do_statement",
+        "do_while_statement",
         "loop_expression",
+        // Swift's.
+        "guard_statement",
+        "repeat_while_statement",
         "match_expression",
         "match_statement",
         "switch_statement",
@@ -882,6 +994,8 @@ fn decision(kind: &str) -> Option<bool> {
         "until",
         "for",
         "case",
+        // Lua's `repeat … until`.
+        "repeat_statement",
     ];
     const BRANCHES: &[&str] = &[
         "match_arm",
@@ -895,10 +1009,16 @@ fn decision(kind: &str) -> Option<bool> {
         "catch_clause",
         "except_clause",
         "elif_clause",
+        "case_stmt_clause",
+        "case_expr_clause",
         "conditional_expression",
         "ternary_expression",
         "when",
         "rescue",
+        // Lua's `elseif`, beside its `if`.
+        "elseif_statement",
+        // A Swift `switch`'s `case`.
+        "switch_entry",
     ];
     if NESTS.contains(&kind) {
         Some(true)
@@ -1123,6 +1243,29 @@ mod tests {
             .unwrap_or_default()
     }
 
+    /// Dafny's weak spots are what the verifier takes on trust: an
+    /// `assume` (one, with its `{:axiom}`), a lemma stated as an axiom
+    /// with no body, a method left unverified — and not the word in a
+    /// comment, nor a proved lemma, nor a test's `expect`.
+    #[test]
+    fn dafny_spots_are_what_the_verifier_takes_on_trust() {
+        let src = "lemma {:axiom} Trusted(x: int)\n  ensures x * x >= 0\n\nlemma Proved(x: int)\n  ensures x + 0 == x\n{\n  // assume nothing here\n}\n\nmethod {:verify false} Skipped() returns (r: int)\n  ensures r > 0\n{\n  r := 0;\n}\n\nmethod Pay(due: int) returns (r: int)\n{\n  assume {:axiom} due >= 0;\n  assume due < 9;\n  match due {\n    case 0 => r := 1;\n    case _ => r := due;\n  }\n}\n\nmethod {:test} Checks() {\n  expect 1 + 1 == 2;\n}\n";
+        let spots = scan_file("src/pay.dfy", src, "dafny");
+        assert_eq!(
+            reasons(&spots, "Trusted"),
+            [Reason::Risky(Risk::Sorry, 1)],
+            "{spots:?}"
+        );
+        assert_eq!(reasons(&spots, "Proved"), []);
+        assert_eq!(reasons(&spots, "Skipped"), [Reason::Risky(Risk::Sorry, 1)]);
+        assert_eq!(reasons(&spots, "Pay"), [Reason::Risky(Risk::Sorry, 2)]);
+        assert_eq!(
+            reasons(&spots, "Checks"),
+            [],
+            "a test's checks are its work"
+        );
+    }
+
     #[test]
     fn rust_panics_unsafe_and_nesting_are_found_in_code_only() {
         let src = r#"
@@ -1167,6 +1310,33 @@ fn a_test() {
             "a test unwraps by design"
         );
         assert!(scan_file("tests/config.rs", src, "rust").is_empty());
+    }
+
+    /// Lua's own risks: text loaded and run as code (not a literal's),
+    /// a shell command, the `debug` library's hooks and upvalues; its
+    /// `elseif`s, `repeat`s, `and`s and `or`s more ways through. A
+    /// `require`, a `rawset` and a literal `load` are none.
+    #[test]
+    fn lua_loads_shells_and_debug_hooks() {
+        let mut src = String::from(
+            "local M = {}\nfunction M.run(code, cmd)\n  local f = load(code)\n  local g = load(\"return 1\")\n  os.execute(cmd)\n  local p = io.popen(\"ls\")\n  debug.sethook(print, \"l\")\n  rawset(M, \"x\", 1)\n  -- TODO: check cmd\n",
+        );
+        for i in 0..6 {
+            src.push_str(&format!(
+                "  if code == {i} and cmd then return {i}\n  elseif cmd == {i} or code then return 0 end\n"
+            ));
+        }
+        src.push_str("  repeat code = code - 1 until code < 0\n  return f, g, p\nend\nfunction M.fine() return require(\"x\") end\nreturn M\n");
+        let spots = scan_file("src/run.lua", &src, "lua");
+        let run = reasons(&spots, "run");
+        assert!(run.contains(&Reason::Risky(Risk::Eval, 1)), "{run:?}");
+        assert!(run.contains(&Reason::Risky(Risk::Shell, 2)), "{run:?}");
+        assert!(run.contains(&Reason::Risky(Risk::Unsafe, 1)), "{run:?}");
+        assert!(run.contains(&Reason::Marked(1)), "{run:?}");
+        // 6 ifs, 6 elseifs, 12 `and`s and `or`s, the repeat.
+        assert!(run.contains(&Reason::Branchy(25)), "{run:?}");
+        assert!(reasons(&spots, "fine").is_empty());
+        assert!(scan_file("spec/run_spec.lua", &src, "lua").is_empty());
     }
 
     #[test]
@@ -1257,11 +1427,25 @@ fn a_test() {
                 &[Risk::Eval, Risk::Deserialize],
             ),
             (
+                "dafny",
+                "src/cart.dfy",
+                "method Pay(due: int) returns (r: int)\n{\n  assume {:axiom} due >= 0;\n  expect due < 100, \"too much\";\n  r := due;\n}\n",
+                "Pay",
+                &[Risk::Sorry, Risk::Panic],
+            ),
+            (
                 "go",
                 "cart/cart.go",
                 "package cart\n\nfunc Raw(p *int) {\n\t_ = unsafe.Pointer(p)\n}\n",
                 "Raw",
                 &[Risk::Unsafe],
+            ),
+            (
+                "swift",
+                "Sources/Shop/Cart.swift",
+                "func load(_ p: String?) -> Int {\n    let s = \"x!.\"\n    let d = try! read(p!)\n    do { try go() } catch {}\n    return unsafeBitCast(d, to: Int.self)\n}\n",
+                "load",
+                &[Risk::Unwrap, Risk::Unsafe],
             ),
             (
                 "java",
@@ -1286,6 +1470,13 @@ fn a_test() {
         // Kotlin's `!!` in a string is no `!!`.
         let spots = scan_file("a.kt", "fun s() = \"wow!!\"\n", "kotlin");
         assert!(reasons(&spots, "s").is_empty(), "{spots:?}");
+        // A Swift `catch {}` drops what it caught; `!=` unwraps nothing.
+        let spots = scan_file(
+            "Sources/A/a.swift",
+            "func f(a: Int) {\n    if a != 1 { print(a) }\n    do { try g() } catch {}\n}\n",
+            "swift",
+        );
+        assert_eq!(reasons(&spots, "f"), [Reason::Swallowed(1)], "{spots:?}");
     }
 
     #[test]

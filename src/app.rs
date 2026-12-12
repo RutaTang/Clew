@@ -50,6 +50,7 @@ pub(crate) mod tasks;
 pub(crate) mod message;
 pub(crate) mod state;
 
+pub(crate) mod beside;
 pub(crate) mod corners;
 
 pub(crate) mod archpage;

@@ -256,6 +256,8 @@ impl App {
         // A widget's own overlay — a picker's menu, a tooltip — is drawn
         // over everything, modals and the tour included, and may hide any
         // question: none is within reach until it goes, and each waits anew.
+        // (Not a question's own tooltip where the pointer rests on it: see
+        // `ui::placed::watch_overlays`.)
         if self.tutorial.is_some() || !self.window_focused || self.overlay_open {
             return None;
         }
@@ -362,9 +364,9 @@ impl App {
             .find_map(|turn| Some((turn, turn.extras.approvals.first()?)))
     }
 
-    /// Whether an Allow given to `question` counts — and is drawn enabled:
-    /// it is the question within reach, and has been for the delay, all of
-    /// its answers in view where they are for as long (`ui::placed`).
+    /// Whether an Allow given to `question` counts: it is the question
+    /// within reach, and has been for the delay, all of its answers in view
+    /// where they are for as long (`ui::placed`).
     pub(crate) fn may_allow(&self, question: &crate::app::model::Question) -> bool {
         let asking = &self.asking;
         self.question_on_screen().as_ref() == Some(question)
@@ -378,6 +380,29 @@ impl App {
                     })))
     }
 
+    /// Whether `question`'s Allow is drawn — and felt, under the pointer —
+    /// as a button to press, counting yet or not ([`App::may_allow`]). The
+    /// gate's waits are not drawn: a question come up, its window raised,
+    /// dragged or resized, a menu or the tour gone from over it — each
+    /// holds its answers for a moment, and each faded them and brought
+    /// them back, which read as something gone wrong with the buttons. A
+    /// press made in such a moment goes nowhere, as it did, and the next
+    /// one answers. Two things do show, since they last and a press would
+    /// keep going nowhere: not all of its answers in view, for as long as
+    /// a wait is; and the pointer moving over it where the window cannot
+    /// tell it moved, where a press at once is the usual one.
+    pub(crate) fn looks_ready(&self, question: &crate::app::model::Question) -> bool {
+        let asking = &self.asking;
+        let cut = asking.places.iter().any(|p| {
+            &p.question == question && p.place.is_none() && p.since.elapsed() >= asking.delay
+        });
+        let armed = asking
+            .armed
+            .as_ref()
+            .is_some_and(|(q, at)| q == question && at.elapsed() < asking.delay);
+        !cut && !armed
+    }
+
     /// What `question`'s view needs of the gate ([`crate::ui::placed::Asked`]).
     pub(crate) fn asked(&self, question: crate::app::model::Question) -> crate::ui::placed::Asked {
         let known = self
@@ -388,6 +413,7 @@ impl App {
             .map(|p| p.place);
         crate::ui::placed::Asked {
             ready: self.may_allow(&question),
+            lit: self.looks_ready(&question),
             report: Some((question, known)),
             arm: self.arm_on_enter,
         }
@@ -406,7 +432,9 @@ impl App {
         else {
             return Task::none();
         };
-        placement.since = std::time::Instant::now();
+        let now = std::time::Instant::now();
+        placement.since = now;
+        self.asking.armed = Some((question, now));
         let delay = self.asking.delay;
         if delay.is_zero() {
             return Task::none();
@@ -508,8 +536,11 @@ impl App {
         if places.len() > MAX_PLACEMENTS {
             places.remove(0);
         }
+        // The redraw once the delay is over: its Allow counting where it
+        // is in view, drawn as out of reach where it still is not
+        // (`App::looks_ready`).
         let delay = self.asking.delay;
-        if place.is_none() || delay.is_zero() {
+        if delay.is_zero() {
             return Task::none();
         }
         Task::perform(async move { tokio::time::sleep(delay).await }, |()| {

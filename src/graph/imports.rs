@@ -28,8 +28,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use clew_core::imports::{
-    DART_PART_OF, ERLANG_LIB, JVM_DECLARES, MENTION, PY_NAME_SEP, SHELL_EXTENSIONS, SHELL_RUN,
-    shell_path,
+    DAFNY_INCLUDE, DART_PART_OF, ERLANG_LIB, JVM_DECLARES, MENTION, PY_NAME_SEP, SHELL_EXTENSIONS,
+    SHELL_RUN, dafny_import_parts, shell_path,
 };
 use clew_core::rustscope::RustUse;
 
@@ -210,6 +210,9 @@ pub struct Resolver {
     /// Each shell script's file name (`pricing.sh`) with the files so named,
     /// sorted.
     shell_scripts: HashMap<String, Vec<PathBuf>>,
+    /// Each Lua file's name (`util.lua`, `init.lua`) with the files so
+    /// named, sorted. See [`Resolver::resolve_lua`].
+    lua_files: HashMap<String, Vec<PathBuf>>,
     /// Each Erlang application the project holds by its `src/<app>.app.src`,
     /// with the application's directory — whatever that directory is called.
     erlang_apps: HashMap<String, PathBuf>,
@@ -217,6 +220,17 @@ pub struct Resolver {
     /// folder and what it exports ([`clew_protocol::JsPackage`]): a
     /// workspace's packages import one another by name, not by path.
     js_packages: HashMap<String, JsPackageAt>,
+    /// A Solidity project's remappings and the folders its paths start
+    /// from ([`clew_core::solidity::Layout`]): a local project's read off
+    /// disk ([`Resolver::new`]), a remote one's from its files alone.
+    solidity: clew_core::solidity::Layout,
+    /// Each SwiftPM target of the project by its name (what `import Name`
+    /// says), with its folder: a conventional `Sources/<Name>` or
+    /// `Tests/<Name>` beside a `Package.swift`, and — a local project's,
+    /// read off its manifests ([`Resolver::new`]) — one its `path:` puts
+    /// elsewhere. Each folder is a package in `packages`, holding every
+    /// Swift file under it.
+    swift_targets: HashMap<String, PathBuf>,
 }
 
 /// One of the project's JavaScript packages: its folder, and each subpath
@@ -705,11 +719,43 @@ pub struct Declared<'a> {
     namespaces: Option<&'a Namespaces>,
 }
 
+/// The full names a Dafny module named `name` may have where it is named
+/// inside the module `scope`, the likeliest first: under `scope`, under
+/// each module around it, then at the top — and at each, the whole path
+/// before its beginnings (`Seq.Small` under `Lists` is `Lists.Seq.Small`,
+/// else `Lists.Seq`): a path through a module the project declares ends
+/// in that module's file, whatever the rest names there (a name one of
+/// its own imports binds).
+fn dafny_lookups(name: &str, scope: &str) -> Vec<String> {
+    let mut scopes: Vec<&str> = Vec::new();
+    let mut outer = Some(scope).filter(|s| !s.is_empty());
+    while let Some(within) = outer {
+        scopes.push(within);
+        outer = within.rsplit_once('.').map(|(outer, _)| outer);
+    }
+    let mut out = Vec::new();
+    for within in scopes.into_iter().map(Some).chain([None]) {
+        let mut path = Some(name);
+        while let Some(part) = path {
+            out.push(match within {
+                Some(within) => format!("{within}.{part}"),
+                None => part.to_string(),
+            });
+            path = part.rsplit_once('.').map(|(shorter, _)| shorter);
+        }
+    }
+    out
+}
+
 /// Whether `raw`, an import of a `lang` file, is a declaration of what the
 /// file is part of (a Java package, a C# namespace) rather than an import:
 /// no edge of its own. A Rust `mod x;` is an edge — the module tree's.
 fn is_declaration(lang: &str, raw: &RawImport) -> bool {
-    raw.is_mod_decl && matches!(lang, "java" | "kotlin" | "scala" | "csharp" | "elixir")
+    raw.is_mod_decl
+        && matches!(
+            lang,
+            "java" | "kotlin" | "scala" | "csharp" | "elixir" | "dafny"
+        )
 }
 
 /// The C# namespaces the graph's files declare (`namespace A.B { … }`,
@@ -795,12 +841,15 @@ impl Resolver {
         // A local project reads its module metadata straight off disk.
         let mut r = Self::with_meta(root, files, read_go_module(root), read_dart_package(root));
         r.ts_configs = Arc::new(read_ts_configs(root, files));
+        r.solidity =
+            clew_core::solidity::Layout::of(root, files, &|p| std::fs::read_to_string(p).ok());
         let rels: Vec<String> = files
             .iter()
             .filter_map(|f| f.strip_prefix(root).ok())
             .map(clew_core::rel_string)
             .collect();
         r = r.with_manifests(&clew_core::imports::source_manifests(root, &rels));
+        r.read_swift_manifests(|manifest| std::fs::read_to_string(manifest).ok());
         r
     }
 
@@ -1026,10 +1075,17 @@ impl Resolver {
         let mut erlang_apps: HashMap<String, PathBuf> = HashMap::new();
         let mut c_headers: HashMap<String, Vec<PathBuf>> = HashMap::new();
         let mut shell_scripts: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        let mut lua_files: HashMap<String, Vec<PathBuf>> = HashMap::new();
         for file in &file_set {
             let Some(name) = file.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
+            if name.ends_with(".lua") {
+                lua_files
+                    .entry(name.to_string())
+                    .or_default()
+                    .push(file.clone());
+            }
             if SHELL_EXTENSIONS.iter().any(|e| name.ends_with(e)) {
                 shell_scripts
                     .entry(name.to_string())
@@ -1073,6 +1129,7 @@ impl Resolver {
             .chain(erlang_headers.values_mut())
             .chain(c_headers.values_mut())
             .chain(shell_scripts.values_mut())
+            .chain(lua_files.values_mut())
         {
             files.sort();
         }
@@ -1100,7 +1157,7 @@ impl Resolver {
         for files in lean_modules.values_mut() {
             files.sort();
         }
-        Resolver {
+        let mut resolver = Resolver {
             root: root.to_path_buf(),
             files: file_set,
             dirs,
@@ -1124,8 +1181,87 @@ impl Resolver {
             erlang_apps,
             c_headers,
             shell_scripts,
+            lua_files,
             js_packages: HashMap::new(),
+            solidity: clew_core::solidity::Layout::of(root, files, &|_| None),
+            swift_targets: HashMap::new(),
+        };
+        resolver.read_swift_manifests(|_| None);
+        resolver
+    }
+
+    /// Take the project's SwiftPM targets ([`Resolver::swift_targets`]):
+    /// beside each `Package.swift`, the folders under `Sources/` and
+    /// `Tests/` holding Swift files, each a target of its folder's name;
+    /// and what `read` gives of a manifest, its targets by name with the
+    /// folder each is in. A name two packages have is the shallower's.
+    fn read_swift_manifests(&mut self, read: impl Fn(&Path) -> Option<String>) {
+        let mut manifests: Vec<&PathBuf> = self
+            .files
+            .iter()
+            .filter(|f| f.file_name().is_some_and(|n| n == "Package.swift"))
+            .collect();
+        manifests.sort_by_key(|f| (f.components().count(), f.to_path_buf()));
+        let mut targets: HashMap<String, PathBuf> = HashMap::new();
+        for manifest in manifests {
+            let Some(base) = manifest.parent() else {
+                continue;
+            };
+            let mut found: Vec<(String, PathBuf)> = Vec::new();
+            match read(manifest) {
+                Some(src) => {
+                    for target in clew_core::swift::package_targets(&src) {
+                        let dir = target
+                            .folders()
+                            .into_iter()
+                            .map(|folder| normalize(&base.join(folder)))
+                            .find(|dir| self.dirs.contains(dir));
+                        found.extend(dir.map(|dir| (target.name.clone(), dir)));
+                    }
+                }
+                None => {
+                    for root in ["Sources", "Tests"] {
+                        let folder = base.join(root);
+                        let mut names: Vec<PathBuf> = self
+                            .dirs
+                            .iter()
+                            .filter(|d| d.parent() == Some(folder.as_path()))
+                            .cloned()
+                            .collect();
+                        names.sort();
+                        found.extend(names.into_iter().filter_map(|dir| {
+                            let name = dir.file_name()?.to_string_lossy().into_owned();
+                            Some((name, dir))
+                        }));
+                    }
+                }
+            }
+            for (name, dir) in found {
+                targets.entry(name).or_insert(dir);
+            }
         }
+        if targets.is_empty() && self.swift_targets.is_empty() {
+            return;
+        }
+        let packages = Arc::make_mut(&mut self.packages);
+        for dir in self.swift_targets.values() {
+            packages.remove(dir);
+        }
+        for dir in targets.values() {
+            let mut files: Vec<PathBuf> = self
+                .files
+                .iter()
+                .filter(|f| {
+                    f.starts_with(dir)
+                        && f.extension().is_some_and(|e| e == "swift")
+                        && !clew_core::swift::is_manifest(f)
+                })
+                .cloned()
+                .collect();
+            files.sort();
+            packages.insert(dir.clone(), files);
+        }
+        self.swift_targets = targets;
     }
 
     /// The directory `crate::` resolves against for `from`: the module
@@ -1188,8 +1324,12 @@ impl Resolver {
             "erlang" => self.resolve_erlang(raw, from),
             "haskell" => self.resolve_haskell(raw, from),
             "zig" => self.resolve_zig(raw, from),
+            "dafny" => self.resolve_dafny(raw, from, declared),
+            "solidity" => self.resolve_solidity(raw, from),
             "c" | "cpp" => self.resolve_c(raw, from),
             "bash" => self.resolve_shell(raw, from),
+            "lua" => self.resolve_lua(raw, from),
+            "swift" => self.resolve_swift(raw),
             "html" | "css" | "scss" | "less" => self.resolve_web(raw, from, lang),
             _ => Target::External(raw.module.clone()),
         }
@@ -1819,6 +1959,73 @@ impl Resolver {
             .unwrap_or_else(|| Target::External(spec.split('/').next().unwrap_or(spec).to_string()))
     }
 
+    /// What a Lua `require "a.b"` loads, as `package.path` would find it
+    /// run from the project: `a/b.lua` or `a/b/init.lua` beside the
+    /// requiring file or in a folder above it, or in one's `src/`, `lua/`
+    /// or `lib/` — where projects and their rockspecs keep their modules.
+    /// Else a project file whose path ends so (`lua/pl/utils.lua` for
+    /// `pl.utils`, wherever the package's folder is), the one nearest the
+    /// requiring file. A module the project has none of is a rock's or the
+    /// standard library's; one written relative (`.x`), no module of any.
+    /// A `dofile` or `loadfile` names its file from the project's folder,
+    /// or from the requiring file's.
+    fn resolve_lua(&self, raw: &RawImport, from: &Path) -> Target {
+        let dir = from.parent().unwrap_or(&self.root);
+        if let Some(path) = raw.module.strip_prefix(clew_core::lua::FILE) {
+            return [self.root.as_path(), dir]
+                .iter()
+                .map(|base| normalize(&base.join(path)))
+                .find(|f| self.has_file(f))
+                .map(Target::Internal)
+                .unwrap_or_else(|| Target::Unresolved(path.to_string()));
+        }
+        let module = raw.module.as_str();
+        // (`require "performance/time"` names its file's path: `/` is
+        // kept, as `package.searchpath` keeps it.)
+        if module.starts_with(['.', '/']) || module.contains('\\') || module.is_empty() {
+            return Target::Unresolved(module.to_string());
+        }
+        let wanted = clew_core::lua::module_files(module);
+        for at in dir.ancestors().take_while(|d| d.starts_with(&self.root)) {
+            for base in [
+                at.to_path_buf(),
+                at.join("src"),
+                at.join("lua"),
+                at.join("lib"),
+            ] {
+                if let Some(file) = wanted
+                    .iter()
+                    .map(|w| base.join(w))
+                    .find(|f| f != from && self.has_file(f))
+                {
+                    return Target::Internal(file);
+                }
+            }
+        }
+        for want in &wanted {
+            let name = Path::new(want).file_name().and_then(|n| n.to_str());
+            let Some(files) = name.and_then(|n| self.lua_files.get(n)) else {
+                continue;
+            };
+            // The nearest: the most folders in common with the requiring
+            // file's.
+            let shared = |f: &Path| {
+                f.components()
+                    .zip(from.components())
+                    .take_while(|(a, b)| a == b)
+                    .count()
+            };
+            if let Some(file) = files
+                .iter()
+                .filter(|f| f.as_path() != from && f.ends_with(want))
+                .max_by_key(|f| (shared(f), std::cmp::Reverse(f.components().count())))
+            {
+                return Target::Internal(file.clone());
+            }
+        }
+        Target::External(module.split('.').next().unwrap_or(module).to_string())
+    }
+
     /// The file a Ruby feature path names: `x` is `x.rb`; one that already
     /// names its file (`load "x.rb"`) is itself.
     fn ruby_file(&self, path: &Path) -> Option<PathBuf> {
@@ -1992,6 +2199,26 @@ impl Resolver {
             .unwrap_or_else(|| Target::External(module.to_string()))
     }
 
+    // --- Solidity ---
+
+    /// A Solidity import, as solc reads it with the project's remappings
+    /// ([`clew_core::solidity::Layout::resolve`]): a project file is
+    /// internal, a package not among the project's files (an empty
+    /// `lib/forge-std`, `@openzeppelin/contracts` in `node_modules`) is
+    /// external by its name, a path into the project to no file is
+    /// unresolved.
+    fn resolve_solidity(&self, raw: &RawImport, from: &Path) -> Target {
+        use clew_core::solidity::Found;
+        match self
+            .solidity
+            .resolve(&raw.module, from, &|p| self.has_file(p))
+        {
+            Found::File(file) => Target::Internal(file),
+            Found::Package(name) => Target::External(name),
+            Found::Missing => Target::Unresolved(raw.module.clone()),
+        }
+    }
+
     // --- Zig ---
 
     /// A Zig `@import` of a path (`x.zig`, `../y.zig`, a `.zon`) is the file
@@ -2018,6 +2245,40 @@ impl Resolver {
             return Target::Internal(file);
         }
         Target::Unresolved(spec.to_string())
+    }
+
+    // --- Dafny ---
+
+    /// A Dafny `include "../util/Seq.dfy"` is the file at that path from
+    /// the including one. An `import` names a module, which is no file:
+    /// the file that declares it is the target — looked up, as Dafny
+    /// does, from the module the import is written in outward (`import
+    /// Seq` inside `Collections.Lists` is `Collections.Lists.Seq`, then
+    /// `Collections.Seq`, then `Seq`). A module no project file declares
+    /// is a library's, named by its first part (`Std`, Dafny's own).
+    fn resolve_dafny(&self, raw: &RawImport, from: &Path, declared: &Declared<'_>) -> Target {
+        if let Some(path) = raw.module.strip_prefix(DAFNY_INCLUDE) {
+            let file = normalize(&from.parent().unwrap_or(&self.root).join(path));
+            return match !path.starts_with('/') && self.has_file(&file) {
+                true => Target::Internal(file),
+                false => Target::Unresolved(path.to_string()),
+            };
+        }
+        let (name, scope) = dafny_import_parts(&raw.module);
+        dafny_lookups(name, scope)
+            .into_iter()
+            .find_map(|full| {
+                let files = declared.namespaces?.files(&self.package_node(&full))?;
+                // The importer's own where it declares the module itself
+                // (no edge), else the first that does.
+                files
+                    .iter()
+                    .find(|f| f.as_path() == from)
+                    .or_else(|| files.first())
+                    .cloned()
+            })
+            .map(Target::Internal)
+            .unwrap_or_else(|| Target::External(name.split('.').next().unwrap_or(name).to_string()))
     }
 
     // --- Shell ---
@@ -3144,6 +3405,18 @@ impl Resolver {
     }
 
     // --- Go ---
+
+    /// A Swift `import Name` (or `import struct Name.Type`): one of the
+    /// project's SwiftPM targets by its name — the target's folder, every
+    /// file of the module — else a module of the system's or of a
+    /// dependency's.
+    fn resolve_swift(&self, raw: &RawImport) -> Target {
+        let module = raw.module.split('.').next().unwrap_or("").trim();
+        match self.swift_targets.get(module) {
+            Some(dir) if self.packages.contains_key(dir) => Target::Internal(dir.clone()),
+            _ => Target::External(module.to_string()),
+        }
+    }
 
     fn resolve_go(&self, raw: &RawImport) -> Target {
         let path = raw.module.as_str();
@@ -4475,8 +4748,9 @@ impl ImportGraph {
                     .filter(|r| r.is_mod_decl)
                     .map(|r| resolver.package_node(&r.module))
                     .collect(),
-                // Each module an Elixir file defines, wherever it is.
-                Some("elixir") => queued
+                // Each module an Elixir or a Dafny file defines, wherever
+                // it is.
+                Some("elixir" | "dafny") => queued
                     .raw
                     .iter()
                     .filter(|r| r.is_mod_decl)
@@ -4630,6 +4904,12 @@ impl ImportGraph {
                             })
                     })
                 }
+                Some("dafny") => raws.iter().filter(|r| !r.is_mod_decl).any(|r| {
+                    let (name, scope) = dafny_import_parts(&r.module);
+                    dafny_lookups(name, scope)
+                        .iter()
+                        .any(|full| changed.contains(&resolver.package_node(full)))
+                }),
                 Some("elixir") => raws.iter().filter(|r| !r.is_mod_decl).any(|r| {
                     let module = r.module.strip_prefix(MENTION).unwrap_or(&r.module);
                     // A library's module is named by what the project owns
@@ -4734,8 +5014,10 @@ impl ImportGraph {
             // Java static import of the file's own class, is not a
             // dependency.
             .filter(|e| {
-                !(matches!(lang, "rust" | "java" | "kotlin" | "scala" | "elixir")
-                    && e.target == Target::Internal(file.to_path_buf()))
+                !(matches!(
+                    lang,
+                    "rust" | "java" | "kotlin" | "scala" | "elixir" | "dafny"
+                ) && e.target == Target::Internal(file.to_path_buf()))
             })
             // A script a shell script runs is a dependency where the project
             // has it; any other (`./configure`) is the machine's. So is a
@@ -7004,6 +7286,93 @@ mod tests {
         assert_eq!(at("<>", "src/main.cpp"), Target::Unresolved("<>".into()));
     }
 
+    /// Solidity imports resolve by the remappings a local project's
+    /// `remappings.txt` writes, read off disk: a remapped package of the
+    /// project's own is its file, one into an empty `lib/` folder is that
+    /// package; a relative path is from the importer.
+    #[test]
+    fn solidity_imports_resolve_by_the_projects_remappings() {
+        let dir = clew_core::testutil::TempDir::new("solidity-remappings");
+        std::fs::write(
+            dir.join("remappings.txt"),
+            "@openzeppelin/contracts/=contracts/\nforge-std/=lib/forge-std/src/\n",
+        )
+        .unwrap();
+        let files: Vec<PathBuf> = ["remappings.txt", "contracts/Token.sol", "test/Token.t.sol"]
+            .iter()
+            .map(|f| dir.join(f))
+            .collect();
+        let r = Resolver::new(&dir, &files);
+        let from = dir.join("test/Token.t.sol");
+        let at = |spec: &str| r.resolve(&ri(spec), &from, "solidity");
+        assert_eq!(
+            at("@openzeppelin/contracts/Token.sol"),
+            Target::Internal(dir.join("contracts/Token.sol"))
+        );
+        assert_eq!(
+            at("../contracts/Token.sol"),
+            Target::Internal(dir.join("contracts/Token.sol"))
+        );
+        assert_eq!(
+            at("forge-std/Test.sol"),
+            Target::External("forge-std".into())
+        );
+        assert_eq!(at("./Gone.sol"), Target::Unresolved("./Gone.sol".into()));
+    }
+
+    /// A Swift `import` of one of the project's SwiftPM targets is the
+    /// target's folder, every Swift file under it: a conventional
+    /// `Sources/<Name>` or `Tests/<Name>` with no manifest read (a remote
+    /// project's), and a target its `Package.swift` puts at a `path:` once
+    /// the manifest is read; a system module is external.
+    #[test]
+    fn swift_imports_name_the_projects_targets() {
+        let root = Path::new("/p");
+        let r = resolver(
+            root,
+            &[
+                "Package.swift",
+                "Sources/Shop/Cart.swift",
+                "Sources/Shop/Model/Item.swift",
+                "Tests/ShopTests/CartTests.swift",
+            ],
+        );
+        let at = |spec: &str| {
+            r.resolve(
+                &ri(spec),
+                &root.join("Tests/ShopTests/CartTests.swift"),
+                "swift",
+            )
+        };
+        assert_eq!(at("Shop"), Target::Internal(root.join("Sources/Shop")));
+        assert_eq!(at("Foundation.URL"), Target::External("Foundation".into()));
+        assert_eq!(at("XCTest"), Target::External("XCTest".into()));
+        assert_eq!(
+            r.packages.get(&root.join("Sources/Shop")).cloned(),
+            Some(vec![
+                root.join("Sources/Shop/Cart.swift"),
+                root.join("Sources/Shop/Model/Item.swift")
+            ])
+        );
+
+        let dir = clew_core::testutil::TempDir::new("swift-targets");
+        std::fs::write(
+            dir.join("Package.swift"),
+            "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(\n    name: \"Kit\",\n    targets: [\n        .target(name: \"Kit\", path: \"Source\"),\n        .testTarget(name: \"KitTests\", dependencies: [\"Kit\"], path: \"Tests\"),\n    ]\n)\n",
+        )
+        .unwrap();
+        let names = [
+            "Package.swift",
+            "Source/Core/Session.swift",
+            "Tests/SessionTests.swift",
+        ];
+        let files: Vec<PathBuf> = names.iter().map(|f| dir.join(f)).collect();
+        let r = Resolver::new(&dir, &files);
+        let at = |spec: &str| r.resolve(&ri(spec), &dir.join("Tests/SessionTests.swift"), "swift");
+        assert_eq!(at("Kit"), Target::Internal(dir.join("Source")));
+        assert_eq!(at("Core"), Target::External("Core".into()));
+    }
+
     #[test]
     fn zig_imports_resolve_files_and_leave_packages_external() {
         let root = Path::new("/p");
@@ -7721,6 +8090,108 @@ mod resolution_tests {
 
     fn graph_from_sources(root: &Path, sources: &[(&str, &str)]) -> ImportGraph {
         graph_with(root, sources, true)
+    }
+
+    /// A Dafny file reaches the files it includes, by their paths, and
+    /// the files that declare the modules it imports, refines or opens —
+    /// a module looked up from the one that names it outward. A module
+    /// no file declares is a library's; a module of the file's own is no
+    /// edge; an include of nothing is missing.
+    #[test]
+    fn a_dafny_file_reaches_what_it_includes_and_the_modules_it_imports() {
+        let root = Path::new("/p");
+        let sources: &[(&str, &str)] = &[
+            (
+                "src/shop.dfy",
+                "include \"util/seq.dfy\"\ninclude \"gone.dfy\"\n\nmodule Shop {\n  import opened Collections.Seq\n  import M = Money\n  import Std.Wrappers\n  import Local\n  module Local { }\n}\n",
+            ),
+            (
+                "src/util/seq.dfy",
+                "module Collections {\n  module Seq {\n    import Base\n  }\n  module Base { }\n}\n",
+            ),
+            ("src/money.dfy", "module Money refines Abstract.Money { }\n"),
+            ("src/abstract.dfy", "abstract module Abstract.Money { }\n"),
+        ];
+        let g = graph_from_sources(root, sources);
+        let shop = root.join("src/shop.dfy");
+        assert_eq!(
+            internal_uses(&g, &shop),
+            [root.join("src/money.dfy"), root.join("src/util/seq.dfy")]
+        );
+        let other: Vec<&Target> = g
+            .imports(&shop)
+            .iter()
+            .map(|e| &e.target)
+            .filter(|t| !matches!(t, Target::Internal(_)))
+            .collect();
+        assert_eq!(
+            other,
+            [
+                &Target::Unresolved("gone.dfy".into()),
+                &Target::External("Std".into())
+            ]
+        );
+        // A path through a name an import bound is that import's module's
+        // (`Str.Parametric` after `import Utils.Str`), whatever its end
+        // names there; a dotted module's refined one is read from its
+        // parent; and a name bound to the file's own module is no edge.
+        let sources: &[(&str, &str)] = &[
+            (
+                "json/str.dfy",
+                "module JSON.Utils.Str {\n  abstract module Parametric { }\n}\n",
+            ),
+            (
+                "json/de.dfy",
+                "module JSON.Deserializer {\n  import Utils.Str\n  module Conversion refines Str.Parametric { }\n}\n",
+            ),
+            (
+                "json/tests.dfy",
+                "abstract module JSON.Tests.Wrapper { }\nmodule JSON.Tests.ZeroCopy refines Wrapper { }\n",
+            ),
+            (
+                "nat.dfy",
+                "module Conversions {\n  module Uint8Seq { }\n  module Uint16Seq {\n    import Small = Uint8Seq\n  }\n  import opened Large = Uint16Seq\n  import Small = Large.Small\n  import S = JSON.Utils.Str\n  import P = S.Parametric\n}\n",
+            ),
+        ];
+        let g = graph_from_sources(root, sources);
+        let all = |file: &str| -> Vec<Target> {
+            g.imports(&root.join(file))
+                .iter()
+                .map(|e| e.target.clone())
+                .collect()
+        };
+        let internal = |file: &str| Target::Internal(root.join(file));
+        assert_eq!(
+            all("json/de.dfy"),
+            [internal("json/str.dfy"), internal("json/str.dfy")]
+        );
+        assert_eq!(all("json/tests.dfy"), []);
+        assert_eq!(
+            all("nat.dfy"),
+            [internal("json/str.dfy"), internal("json/str.dfy")]
+        );
+        let g = graph_from_sources(
+            root,
+            &[
+                (
+                    "src/shop.dfy",
+                    "include \"util/seq.dfy\"\nmodule Shop { }\n",
+                ),
+                (
+                    "src/util/seq.dfy",
+                    "module Collections {\n  module Seq {\n    import Base\n  }\n  module Base { }\n}\n",
+                ),
+                ("src/money.dfy", "module Money refines Abstract.Money { }\n"),
+                ("src/abstract.dfy", "abstract module Abstract.Money { }\n"),
+            ],
+        );
+        // `import Base` inside `Collections.Seq` is `Collections.Base`, of
+        // the same file: no edge. A refined module is an import.
+        assert!(g.imports(&root.join("src/util/seq.dfy")).is_empty());
+        assert_eq!(
+            internal_uses(&g, &root.join("src/money.dfy")),
+            [root.join("src/abstract.dfy")]
+        );
     }
 
     fn internal_uses(g: &ImportGraph, file: &Path) -> Vec<PathBuf> {

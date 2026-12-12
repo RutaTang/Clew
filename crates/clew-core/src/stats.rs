@@ -58,6 +58,8 @@ pub fn compute_files(root: &Path, files: &[FileEntry]) -> StatsReport {
 /// One counted file.
 struct Counted {
     lang: LanguageType,
+    /// The language's name where tokei has none for it ([`own_language`]).
+    named: Option<&'static str>,
     rel: String,
     code: usize,
     comments: usize,
@@ -80,7 +82,12 @@ fn compute_files_capped(root: &Path, files: &[FileEntry], max_bytes: u64) -> Sta
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(file) = files.get(i) else { break };
-                    let Some(lang) = language_of(&file.abs) else {
+                    let own = own_language(&file.abs);
+                    let lang = match own {
+                        Some((_, like)) => Some(Some(like)),
+                        None => language_of(&file.abs),
+                    };
+                    let Some(lang) = lang else {
                         continue;
                     };
                     // A package manager's lockfile is its record, not code
@@ -115,6 +122,7 @@ fn compute_files_capped(root: &Path, files: &[FileEntry], max_bytes: u64) -> Sta
                     let stats = lang.parse_from_slice(&bytes, &config);
                     mine.push(Counted {
                         lang,
+                        named: own.map(|(name, _)| name),
                         rel: file.rel.clone(),
                         code: stats.code,
                         comments: stats.comments,
@@ -132,14 +140,14 @@ fn compute_files_capped(root: &Path, files: &[FileEntry], max_bytes: u64) -> Sta
 
     // Code by language, and the data and configuration files beside it, each
     // to its own list: only code is in the totals and the largest files.
-    let mut by_lang: HashMap<LanguageType, LangStat> = HashMap::new();
-    let mut by_data: HashMap<LanguageType, LangStat> = HashMap::new();
+    let mut by_lang: HashMap<(LanguageType, Option<&str>), LangStat> = HashMap::new();
+    let mut by_data: HashMap<(LanguageType, Option<&str>), LangStat> = HashMap::new();
     let mut top: Vec<FileStat> = Vec::with_capacity(counted.len());
     for c in counted {
-        let name = c.lang.name().to_string();
+        let name = c.named.unwrap_or(c.lang.name()).to_string();
         let data = is_data(c.lang);
         let into = if data { &mut by_data } else { &mut by_lang };
-        let lang = into.entry(c.lang).or_insert_with(|| LangStat {
+        let lang = into.entry((c.lang, c.named)).or_insert_with(|| LangStat {
             name: name.clone(),
             files: 0,
             code: 0,
@@ -280,6 +288,17 @@ fn is_data(lang: LanguageType) -> bool {
     )
 }
 
+/// A language tokei has no entry for, by `path`'s extension: its name, and
+/// the tokei language its lines are counted as — one whose comments and
+/// strings are written the same way. Dafny's are Kotlin's: `//`, a
+/// `/* … */` that nests, strings in double quotes.
+fn own_language(path: &Path) -> Option<(&'static str, LanguageType)> {
+    match path.extension()?.to_str()? {
+        "dfy" => Some(("Dafny", LanguageType::Kotlin)),
+        _ => None,
+    }
+}
+
 /// The tokei language of `path` from its NAME alone: `Some(Some(lang))` for a
 /// known filename or extension, `Some(None)` for a file without an extension
 /// (decided by its shebang once read), `None` for a file tokei does not count.
@@ -329,6 +348,34 @@ fn language_from_shebang(bytes: &[u8]) -> Option<LanguageType> {
 mod tests {
     use super::*;
     use crate::testutil::TempDir;
+
+    /// A Dafny file is counted under its own name — tokei has none for
+    /// it — its `//` lines and nested `/* */` blocks as comments.
+    #[test]
+    fn dafny_is_counted_under_its_own_name() {
+        let dir = TempDir::new("stats-dafny");
+        std::fs::write(
+            dir.join("shop.dfy"),
+            "// A shop.\n/* One /* nested */ note. */\nmodule Shop {\n\n  const s := \"// no comment\"\n}\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("a.kt"), "fun main() {}\n").unwrap();
+        let report = compute(dir.path());
+        let of = |name: &str| {
+            report
+                .langs
+                .iter()
+                .find(|l| l.name == name)
+                .unwrap_or_else(|| panic!("{name}: {:?}", report.langs))
+        };
+        let dafny = of("Dafny");
+        assert_eq!(
+            (dafny.files, dafny.code, dafny.comments, dafny.blanks),
+            (1, 3, 2, 1)
+        );
+        assert_eq!(of("Kotlin").files, 1);
+        assert_eq!(report.top_files[0].lang, "Dafny");
+    }
 
     #[test]
     fn compute_counts_by_language_and_ranks_files() {

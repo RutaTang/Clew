@@ -441,7 +441,9 @@ pub enum NbOutput {
         spans: Vec<(String, Option<u8>)>,
         stderr: bool,
     },
-    Image(iced::widget::image::Handle),
+    /// A picture of pixels, and how large its file says it is: none where it
+    /// does not say.
+    Image(iced::widget::image::Handle, Option<iced::Size>),
     Svg(iced::widget::svg::Handle),
     /// Not natively renderable (interactive widgets / HTML-only).
     Placeholder(String),
@@ -2225,7 +2227,10 @@ impl ConsentQueue {
 }
 
 /// How long a question must have been within the user's reach before its
-/// Allow counts — and is drawn enabled. Asked one after another, the next
+/// Allow counts. The wait is not drawn (`App::looks_ready`): a button that
+/// faded and came back as its window was raised, dragged or resized, or as
+/// a menu closed, read as something gone wrong with it, and a press made
+/// in that moment goes nowhere either way. Asked one after another, the next
 /// question comes up where the last one was answered: a double-click on
 /// Allow answered it too, unread, and its Allow runs a program, or trusts a
 /// host. The usual guard of a permission prompt (a browser's is a second).
@@ -2270,6 +2275,10 @@ pub enum Question {
 pub struct Asking {
     pub question: Option<Question>,
     pub since: std::time::Instant,
+    /// The question the pointer last moved over where nothing tells the
+    /// window it moved (`App::arm_on_enter`), and when: the one wait that
+    /// is drawn (`App::looks_ready`).
+    pub armed: Option<(Question, std::time::Instant)>,
     /// Where the questions drawn lately have their answers laid out, and
     /// since when (`ui::placed`), the latest last.
     pub places: Vec<Placement>,
@@ -2304,6 +2313,7 @@ impl Default for Asking {
     fn default() -> Self {
         Asking {
             question: None,
+            armed: None,
             places: Vec::new(),
             raised_for: None,
             wake_due: None,

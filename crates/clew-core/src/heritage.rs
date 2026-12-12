@@ -4,7 +4,7 @@
 
 /// The names a type's declaration says it extends, implements or is based
 /// on: after `extends`, `implements` and `with` (Java, TypeScript, Dart,
-/// PHP, Scala); a Python class's bases; a Rust trait's supertraits; a C++
+/// PHP, Scala, Dafny); a Python class's bases; a Rust trait's supertraits; a C++
 /// class's bases after `:`, and a Kotlin or C# type's after the `:` past its
 /// constructor's parameters (`class Circle(val r: Double) : Shape(),
 /// Drawable`, `record Point(int X) : IShape where …`); a Ruby class's after
@@ -15,6 +15,13 @@
 pub fn inherited_names(signature: &str, lang: Option<&str>) -> Vec<String> {
     let flat = without_angle_brackets(signature);
     let flat = flat.split('{').next().unwrap_or("").trim();
+    // A Dafny datatype's traits stand before its `=` (`datatype Tagged
+    // extends Named = Tagged(at: Point)`): what follows is its
+    // constructors.
+    let flat = match lang {
+        Some("dafny") => flat.split('=').next().unwrap_or("").trim(),
+        _ => flat,
+    };
     let mut names = Vec::new();
     let mut push = |part: &str| {
         let part = part.trim();
@@ -82,7 +89,9 @@ pub fn inherited_names(signature: &str, lang: Option<&str>) -> Vec<String> {
                 }
             }
         }
-        Some("kotlin") | Some("csharp") => {
+        // Swift's `struct Item: Priced, Sendable`, `extension Cart:
+        // Equatable`, `protocol Store: AnyObject where …` alike.
+        Some("kotlin") | Some("csharp") | Some("swift") => {
             if let Some(bases) = colon_bases(flat) {
                 // `Drawable by b` delegates to `b`; `Shape(1, 2)` passes
                 // arguments, whose commas part nothing — nor do they name a
@@ -107,6 +116,12 @@ pub fn inherited_names(signature: &str, lang: Option<&str>) -> Vec<String> {
         }
         Some("haskell") => {
             for name in haskell_bases(signature) {
+                push(&name);
+            }
+        }
+        // `contract Vault is Owned(msg.sender), IVault`.
+        Some("solidity") => {
+            for name in crate::solidity::bases(signature) {
                 push(&name);
             }
         }

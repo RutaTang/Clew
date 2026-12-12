@@ -176,6 +176,10 @@ pub(crate) fn module_label(rel: &str) -> String {
         Some("kt") | Some("kts") => "kotlin",
         Some("scala") | Some("sc") => "scala",
         Some("ex") | Some("exs") => "elixir",
+        Some("dfy") => "dafny",
+        Some("sol") => "solidity",
+        Some("lua") => "lua",
+        Some("swift") => "swift",
         _ => "",
     };
     let no_ext = rel.rsplit_once('.').map(|(a, _)| a).unwrap_or(rel);
@@ -190,6 +194,16 @@ pub(crate) fn module_label(rel: &str) -> String {
         segs.drain(..3);
     } else if segs.len() > 1 && matches!(segs.first().copied(), Some("src") | Some("lib")) {
         segs.remove(0);
+    }
+    // A Lua module by the name `require` gives it (`lua/pl/utils.lua` is
+    // `pl.utils`, `shop/init.lua` is `shop`).
+    if lang == "lua" {
+        if segs.len() > 1 && segs[0] == "lua" {
+            segs.remove(0);
+        }
+        if segs.len() > 1 && segs.last() == Some(&"init") {
+            segs.pop();
+        }
     }
     // An Erlang module is its file, whatever the folder.
     if lang == "erlang" {
@@ -209,16 +223,20 @@ pub(crate) fn module_label(rel: &str) -> String {
     if is_dir_file {
         segs.pop();
     }
-    // Go's unit is the package = the directory.
-    if lang == "go" && !segs.is_empty() {
+    // Go's unit is the package = the directory; Swift's a target's
+    // folder (`Sources/Shop`), named without SwiftPM's `Sources`.
+    if matches!(lang, "go" | "swift") && !segs.is_empty() {
         segs.pop();
+    }
+    if lang == "swift" && segs.len() > 1 && matches!(segs[0], "Sources" | "Source") {
+        segs.remove(0);
     }
     if segs.is_empty() {
         return tr_noop!("(root)").to_string();
     }
     let sep = match lang {
         "rust" => "::",
-        "python" | "lean" | "java" | "csharp" | "haskell" => ".",
+        "python" | "lean" | "java" | "csharp" | "haskell" | "lua" => ".",
         _ => "/",
     };
     segs.join(sep)
@@ -755,7 +773,8 @@ fn regen_control(app: &App, generated: bool, generating: bool) -> Element<'_, Me
     } else {
         tr!("Generate Overview")
     };
-    let icon = super::toolbar::busy_action_tip(
+    // As large as the × it stands beside, in a square like the ×'s.
+    let icon = super::chrome::beside_close(
         Glyph::Refresh,
         name,
         name,
@@ -766,7 +785,7 @@ fn regen_control(app: &App, generated: bool, generating: bool) -> Element<'_, Me
     super::dropdown::dropdown(
         icon,
         open.then(|| regen_menu(app)),
-        iced::Vector::new(24.0 - REGEN_MENU_W, 6.0),
+        iced::Vector::new(super::chrome::CLOSE_SIDE - REGEN_MENU_W, 6.0),
     )
     .dismiss(Message::Overview(OverviewMsg::RegenMenu(false)))
     .into()
