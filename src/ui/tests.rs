@@ -32022,6 +32022,90 @@ fn probe_the_app_menu() {
     shoot_window(&empty, &shots, "m02-with-no-folder-open");
 }
 
+/// Probe: Tea Shop's window — its files, `total` in the code, its
+/// explanation beside it — and its Settings, in each theme named in
+/// `THEME_IDS` (their ids, with commas between; every theme without it), at
+/// 2x as `<id>-code.png` and `<id>-settings.png` in `THEME_SHOT`: to look at
+/// a theme in the real view. Not a test of anything. No model is asked: the
+/// explanation is staged here.
+#[test]
+#[ignore = "a probe: writes screenshots to THEME_SHOT"]
+fn probe_the_themes() {
+    use crate::explain::{Cached, Node};
+    let Some(dir) = std::env::var_os("THEME_SHOT")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+    else {
+        eprintln!("skipped: THEME_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let _no_keys = crate::app::tests::EnvVars::new()
+        .remove("ANTHROPIC_API_KEY")
+        .remove("OPENAI_API_KEY")
+        .remove("DEEPSEEK_API_KEY");
+    let wanted = std::env::var("THEME_IDS").unwrap_or_default();
+    // The first app made reads the saved theme: before any is chosen here.
+    drop(blank_app());
+    let before = (
+        crate::theme::is_light(),
+        crate::theme::current_light().id,
+        crate::theme::current_dark().id,
+    );
+    for def in crate::theme::THEMES
+        .iter()
+        .filter(|t| wanted.is_empty() || wanted.split(',').any(|id| id.trim() == t.id))
+    {
+        if def.is_light {
+            crate::theme::set_light_theme(def.id);
+        } else {
+            crate::theme::set_dark_theme(def.id);
+        }
+        crate::theme::set_light(def.is_light);
+        // Opened in the theme: its code is coloured as it is read.
+        let mut app = readme_teashop();
+        assert!(app.llm_config().is_none(), "a model key is configured");
+        let root = app.proj.project.as_ref().unwrap().root.clone();
+        let total = Node::Function {
+            file: root.join("teashop/pricing.py"),
+            name: "total".into(),
+            ordinal: 0,
+        };
+        let line = readme_open_at(&mut app, "teashop/pricing.py", "total") - 1;
+        let lh = app.line_height();
+        {
+            let v = app.proj.panes[0].as_mut().unwrap();
+            v.caret = Some((line, 6));
+            v.scroll_y = 9.0 * lh;
+        }
+        app.show_left_sidebar = true;
+        app.sidebar = crate::SidebarTab::Files;
+        app.show_right_panel = true;
+        app.margin_tab = crate::MarginTab::Notes;
+        app.explain_cache_mut().insert(
+            total.clone(),
+            Cached {
+                calls: Vec::new(),
+                summary: "This function computes the final amount to charge for an `Order`: it \
+                          sums every discount `discounts(order)` returns, takes that from the \
+                          subtotal, never below zero, and adds `tax` on what remains."
+                    .into(),
+                prompt_hash: 1,
+                detail: None,
+                basis: None,
+            },
+        );
+        let _ = app.show_explanation(total);
+        app.proj.link.lsp.clear();
+        frame_at_2x(&app, &dir, &format!("{}-code", def.id), README_WINDOW);
+        let _ = app.update(Message::Settings(crate::SettingsMsg::Open));
+        frame_at_2x(&app, &dir, &format!("{}-settings", def.id), README_WINDOW);
+    }
+    crate::theme::set_light_theme(before.1);
+    crate::theme::set_dark_theme(before.2);
+    crate::theme::set_light(before.0);
+}
+
 /// Probe: what stands beside a × where there is one — a page's header, a
 /// panel's head, a row — each strip drawn large to `BESIDE_SHOT`, to look
 /// at whether its icons read as one size. Not a test of anything.
