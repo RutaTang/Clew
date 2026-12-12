@@ -192,6 +192,9 @@ fn marks_main(lang: &str) -> bool {
             | "haskell"
             | "erlang"
             | "ruby"
+            | "dafny"
+            | "lua"
+            | "swift"
     )
 }
 

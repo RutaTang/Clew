@@ -319,6 +319,10 @@ pub const THROUGH: &str = "\u{21a6}";
 /// override.
 pub const SUPER: &str = "\u{2191}";
 
+/// The most types whose methods of one name a Swift call on a value of no
+/// type read may be linked to: past that, the name says nothing of which.
+const SWIFT_MOST_GUESSED: usize = 3;
+
 /// The kinds of definition that are types another can extend or a value be
 /// declared as.
 fn is_type_kind(kind: &str, lang: Lang) -> bool {
@@ -2799,7 +2803,7 @@ pub fn context_in(src: &str, lang: Lang, symbols: &[Located]) -> FileContext {
         Lang::Elixir => elixir_using_options(src),
         _ => Default::default(),
     };
-    FileContext {
+    let context = FileContext {
         package: package_of(src, lang),
         enclosing: enclosing_packages(src, lang),
         types,
@@ -2927,7 +2931,63 @@ pub fn context_in(src: &str, lang: Lang, symbols: &[Located]) -> FileContext {
             Lang::Kotlin => kotlin_primaries(src, symbols),
             _ => Vec::new(),
         },
+    };
+    // Dafny's modules, what they open and name, its classes' fields and
+    // its callables' results ([`crate::dafny::Context`]).
+    if lang == Lang::Dafny {
+        let said = crate::dafny::context(src, symbols);
+        return FileContext {
+            namespaces: said.places,
+            imports: said.opened,
+            module_aliases: said.names,
+            fields: said.fields,
+            returns: said.returns,
+            aliases: said.aliases,
+            ..context
+        };
     }
+    // Solidity's state variables and struct members, what its functions
+    // return and what its value types wrap ([`crate::solidity::Context`]).
+    if lang == Lang::Solidity {
+        let said = crate::solidity::context(src, symbols);
+        return FileContext {
+            fields: said.fields,
+            returns: said.returns,
+            aliases: said.aliases,
+            arities: said.arities,
+            ..context
+        };
+    }
+    // Lua's classes, and the table its file returns ([`crate::lua::Context`]).
+    if lang == Lang::Lua
+        && let Some(tree) = crate::highlight::parse(src, Lang::Lua)
+    {
+        let said = crate::lua::context(tree.root_node(), src);
+        return FileContext {
+            types: said.types,
+            modules: said.returns,
+            ..context
+        };
+    }
+    // Swift's types (an extension's, with what it conforms its type to),
+    // fields, results and labels; a manifest's targets
+    // ([`crate::swift::Context`]). Every file of a module sees the
+    // module's: its package is said in the graph, by its path.
+    if lang == Lang::Swift {
+        let said = crate::swift::context(src, symbols);
+        return FileContext {
+            package: Some("swift".to_string()),
+            types: said.types,
+            fields: said.fields,
+            returns: said.returns,
+            parameters: said.labels.clone(),
+            parameter_names: said.labels,
+            aliases: said.aliases,
+            module_aliases: said.targets,
+            ..context
+        };
+    }
+    context
 }
 
 /// Each Kotlin secondary constructor's class's primary constructor's
@@ -4983,8 +5043,50 @@ impl ProjectCallGraph {
         // Each package's (namespace's) files: what a file of it reaches with
         // no import — Go's in its folder, the JVM languages' wherever they
         // are (a test beside its class under `src/test`), C#'s.
+        // Each Swift file's module, by the targets its package's manifest
+        // declares ([`crate::swift::module_of`]): a module is no folder.
+        let mut swift_manifests: HashMap<&Path, (&Path, Vec<crate::swift::Target>)> =
+            HashMap::new();
+        for f in files.iter().filter(|f| {
+            f.lang == Lang::Swift
+                && !f.context.module_aliases.is_empty()
+                && crate::swift::is_manifest(&f.file)
+        }) {
+            let Some(dir) = f.file.parent() else {
+                continue;
+            };
+            // (`Package.swift` over a version's `Package@swift-6.0.swift`.)
+            let plain = f.file.ends_with("Package.swift");
+            if swift_manifests
+                .get(dir)
+                .is_some_and(|(held, _)| held.ends_with("Package.swift") || !plain)
+            {
+                continue;
+            }
+            let targets = f
+                .context
+                .module_aliases
+                .iter()
+                .map(|(name, said)| crate::swift::Target::decode(name, said))
+                .collect();
+            swift_manifests.insert(dir, (f.file.as_path(), targets));
+        }
+        let swift_modules: HashMap<&Path, String> = files
+            .iter()
+            .filter(|f| f.lang == Lang::Swift)
+            .map(|f| {
+                let module = crate::swift::module_of(
+                    &f.file,
+                    swift_manifests
+                        .iter()
+                        .map(|(dir, (_, targets))| (*dir, targets.as_slice())),
+                );
+                (f.file.as_path(), crate::swift::module_key(module.as_ref()))
+            })
+            .collect();
         let package_key = |fc: &FileCalls, package: &str| -> Option<String> {
             match fc.lang {
+                Lang::Swift => swift_modules.get(fc.file.as_path()).cloned(),
                 Lang::Go => Some(format!("go\0{}\0{package}", fc.file.parent()?.display())),
                 Lang::Java | Lang::Kotlin | Lang::Scala => Some(format!("jvm\0{package}")),
                 Lang::CSharp => Some(format!("cs\0{package}")),
@@ -6440,6 +6542,56 @@ impl ProjectCallGraph {
                         }))
             })
             .collect();
+        // Dafny looks a name up by module ([`crate::dafny::Modules`]):
+        // every module some callable is in and those around it, what
+        // each opens or refines, and the modules its imports name.
+        let dafny = {
+            let of = || files.iter().filter(|f| f.lang == Lang::Dafny);
+            crate::dafny::Modules::of(
+                of().flat_map(|f| f.context.namespaces.iter().map(|(_, place)| place.as_str())),
+                of().flat_map(|f| f.context.imports.iter().map(String::as_str)),
+                of().flat_map(|f| {
+                    f.context
+                        .module_aliases
+                        .iter()
+                        .map(|(said, target)| (said.as_str(), target.as_str()))
+                }),
+            )
+        };
+        // Where a Dafny callable is: its module, and whether it is a
+        // class's member.
+        let dafny_place = |c: usize| -> (&str, bool) {
+            let place = node_namespace
+                .get(&(nodes[c].file.as_path(), nodes[c].line))
+                .copied()
+                .unwrap_or("");
+            match place.split_once(crate::dafny::MEMBER) {
+                Some((module, _)) => (module, true),
+                None => (place, false),
+            }
+        };
+        // Each Solidity contract's bases as written, in order: what its C3
+        // order is made of ([`crate::solidity::linearization`]).
+        let solidity_bases: HashMap<&str, &Vec<String>> = files
+            .iter()
+            .filter(|f| f.lang == Lang::Solidity)
+            .flat_map(|f| f.context.types.iter())
+            .map(|(ty, bases)| (ty.as_str(), bases))
+            .collect();
+        // Each Lua file's module: the tables it returns ([`crate::lua`]).
+        let lua_returns: HashMap<&Path, &[String]> = files
+            .iter()
+            .filter(|f| f.lang == Lang::Lua)
+            .map(|f| (f.file.as_path(), f.context.modules.as_slice()))
+            .collect();
+        // Each Swift type alias with the type it names (`typealias Money
+        // = Amount`): a value of one is of the other.
+        let swift_aliases: HashMap<&str, &str> = files
+            .iter()
+            .filter(|f| f.lang == Lang::Swift)
+            .flat_map(|f| f.context.aliases.iter())
+            .map(|(alias, of)| (alias.as_str(), of.as_str()))
+            .collect();
         let empty_scope: HashSet<PathBuf> = HashSet::new();
         let mut edges: HashSet<(usize, usize)> = HashSet::new();
         for fc in files {
@@ -6471,8 +6623,13 @@ impl ProjectCallGraph {
                 loaded
             });
             let direct = spec_loaded.as_ref().unwrap_or(direct);
-            let included = (matches!(fc.lang, Lang::C | Lang::Cpp | Lang::Ruby | Lang::Dart)
-                && !fc.calls.is_empty())
+            // And a Dafny file what the files it includes include, and the
+            // files of the modules its modules' own import: a value's type
+            // is often declared a module further than the one named.
+            let included = (matches!(
+                fc.lang,
+                Lang::C | Lang::Cpp | Lang::Ruby | Lang::Dart | Lang::Dafny
+            ) && !fc.calls.is_empty())
             .then(|| include_closure(&fc.file, direct, scope));
             let imported = included.as_ref().unwrap_or(direct);
             let siblings = siblings_of(fc);
@@ -7136,7 +7293,7 @@ impl ProjectCallGraph {
                         // (A type alias's, `system: PollingSystem.WithPoller[P]`:
                         // the type it names, whose implementations it calls.)
                         let ty = ty.map(|t| match fc.lang {
-                            Lang::Scala | Lang::Kotlin => {
+                            Lang::Scala | Lang::Kotlin | Lang::Dafny => {
                                 let last = t.rsplit(['.', ':']).next().unwrap_or(&t);
                                 match unaliased(&alias_of, last) {
                                     named if named != last => named.to_string(),
@@ -7232,6 +7389,457 @@ impl ProjectCallGraph {
                 ) else {
                     continue;
                 };
+                // A Dafny call by a bare name, or through a path of names
+                // (`Math.Max(a, b)`, `Cart.Empty()`): looked up as Dafny
+                // does, whatever file each definition is in.
+                if fc.lang == Lang::Dafny
+                    && cs.receiver.is_none()
+                    && (!cs.method || cs.qualifier.is_some())
+                {
+                    let named: Vec<usize> = defs
+                        .named
+                        .get(cs.callee.as_str())
+                        .into_iter()
+                        .flat_map(|named| named.all.iter().copied())
+                        .filter(|&c| facts[c].lang == Some(Lang::Dafny))
+                        .collect();
+                    let (module, in_class) = dafny_place(caller);
+                    let in_module = |of: &str| -> Vec<usize> {
+                        named
+                            .iter()
+                            .copied()
+                            .filter(|&c| dafny_place(c) == (of, false))
+                            .collect()
+                    };
+                    let members_of = |class: &str, below: bool| -> Vec<usize> {
+                        family(class, &cs.callee, below)
+                            .into_iter()
+                            .filter(|&c| dafny_place(c).1)
+                            .collect()
+                    };
+                    let found: Vec<usize> = match cs.qualifier.as_deref() {
+                        // Its own class's (or one above it, or the one a
+                        // class below gives it); then its module's, and
+                        // each module's around it — with what each opens.
+                        None => {
+                            let own = match (in_class, owner[caller]) {
+                                (true, Some(class)) => members_of(class, true),
+                                _ => Vec::new(),
+                            };
+                            let mut found = own;
+                            let mut scope = Some(module);
+                            while let Some(within) = scope.filter(|_| found.is_empty()) {
+                                found = in_module(within);
+                                // (The top level's: its own file's, then
+                                // one of a file it includes, where either
+                                // has the name.)
+                                if within.is_empty() {
+                                    for near in [
+                                        &(|c: usize| nodes[c].file == fc.file)
+                                            as &dyn Fn(usize) -> bool,
+                                        &|c: usize| sees(&nodes[c].file),
+                                    ] {
+                                        if found.iter().any(|&c| near(c)) {
+                                            found.retain(|&c| near(c));
+                                            break;
+                                        }
+                                    }
+                                }
+                                if found.is_empty() {
+                                    let opened = dafny.opens(within);
+                                    found = named
+                                        .iter()
+                                        .copied()
+                                        .filter(|&c| {
+                                            let (of, member) = dafny_place(c);
+                                            !member && opened.iter().any(|m| m == of)
+                                        })
+                                        .collect();
+                                }
+                                scope = crate::dafny::outer(within);
+                            }
+                            found
+                        }
+                        Some(path) => {
+                            // A module's function, by the module's path:
+                            // its own, or one of a module it refines.
+                            let of_module = dafny
+                                .path(path, module)
+                                .and_then(|full| {
+                                    let refined = dafny.refined(&full);
+                                    std::iter::once(full)
+                                        .chain(refined)
+                                        .map(|of| in_module(&of))
+                                        .find(|found| !found.is_empty())
+                                })
+                                .unwrap_or_default();
+                            // A class's member (a static one, a datatype's
+                            // function): the class by its name, in the
+                            // module the path names before it.
+                            let (before, class) = match path.rsplit_once('.') {
+                                Some((before, class)) => (Some(before), class),
+                                None => (None, path),
+                            };
+                            // (A subset type's members are its base's:
+                            // `View.OfBytes` of `type View = v: View_ | …`.)
+                            let class = unaliased(&alias_of, class);
+                            let mut of_class = match of_module.is_empty() {
+                                true => members_of(class, false),
+                                false => Vec::new(),
+                            };
+                            if let Some(within) = before.and_then(|b| dafny.path(b, module))
+                                && of_class.iter().any(|&c| dafny_place(c).0 == within)
+                            {
+                                of_class.retain(|&c| dafny_place(c).0 == within);
+                            }
+                            // A constant's or a field's value, read bare
+                            // (`Origin.Area()`): of the type it declares.
+                            let of_field =
+                                match (of_module.is_empty() && of_class.is_empty(), before) {
+                                    // (Or a type's own constant, by the
+                                    // type: `Dirents.zero.enc()`.)
+                                    (true, Some(before)) => {
+                                        let of = before.rsplit('.').next().unwrap_or(before);
+                                        field_type(unaliased(&alias_of, of), class, &fc.file)
+                                            .map(|ty| members_of(unaliased(&alias_of, ty), true))
+                                            .unwrap_or_default()
+                                    }
+                                    (true, None) => {
+                                        let mut owners: Vec<&str> = Vec::new();
+                                        if in_class && let Some(class) = owner[caller] {
+                                            owners.push(class);
+                                        }
+                                        let mut scope = Some(module);
+                                        while let Some(within) = scope {
+                                            if !within.is_empty() {
+                                                owners.push(within);
+                                            }
+                                            scope = crate::dafny::outer(within);
+                                        }
+                                        owners
+                                            .into_iter()
+                                            .find_map(|o| field_type(o, path, &fc.file))
+                                            .map(|ty| members_of(unaliased(&alias_of, ty), true))
+                                            .unwrap_or_default()
+                                    }
+                                    (false, _) => Vec::new(),
+                                };
+                            of_module
+                                .into_iter()
+                                .chain(of_class)
+                                .chain(of_field)
+                                .collect()
+                        }
+                    };
+                    for callee in found {
+                        if edges.len() < MAX_EDGES
+                            && (in_test || !test_node[callee])
+                            && facts[callee].takes_call(cs, fc.lang, owner[callee])
+                        {
+                            edges.insert((caller, callee));
+                        }
+                    }
+                    continue;
+                }
+                // A Lua call, by what it was made through ([`crate::lua`]):
+                // a module a `require` gave, a table by its name, `self` or
+                // a value built from a class, or nothing known.
+                if fc.lang == Lang::Lua {
+                    let named: Vec<usize> = defs
+                        .named
+                        .get(cs.callee.as_str())
+                        .into_iter()
+                        .flat_map(|named| named.all.iter().copied())
+                        .filter(|&c| facts[c].lang == Some(Lang::Lua))
+                        .collect();
+                    let lua = |found: Vec<usize>| -> Vec<usize> {
+                        found
+                            .into_iter()
+                            .filter(|&c| facts[c].lang == Some(Lang::Lua))
+                            .collect()
+                    };
+                    // Of `found`, the nearest the call: its own file's, else
+                    // those of the files it loads, else — `anywhere` — the
+                    // project's, where one file has them all.
+                    let nearest = |found: Vec<usize>, anywhere: bool| -> Vec<usize> {
+                        for near in [
+                            &(|c: usize| nodes[c].file == fc.file) as &dyn Fn(usize) -> bool,
+                            &|c: usize| site.sees(&nodes[c].file),
+                        ] {
+                            if found.iter().any(|&c| near(c)) {
+                                return found.into_iter().filter(|&c| near(c)).collect();
+                            }
+                        }
+                        let one_file = found.first().is_some_and(|&f| {
+                            found.iter().all(|&c| nodes[c].file == nodes[f].file)
+                        });
+                        match anywhere && one_file {
+                            true => found,
+                            false => Vec::new(),
+                        }
+                    };
+                    // The files a module's name is: of those the call's
+                    // file loads, else of the project's.
+                    // (A module reached through a field of another,
+                    // `shop.store`, that is no file of the project's is
+                    // looked for as the one it is a field of: `shop`.)
+                    let module_files = |module: &str| -> HashSet<&Path> {
+                        let mut module = module;
+                        loop {
+                            let paths = crate::lua::module_files(module);
+                            let all: HashSet<&Path> = lua_returns
+                                .keys()
+                                .copied()
+                                .filter(|f| paths.iter().any(|p| f.ends_with(p)))
+                                .collect();
+                            let seen: HashSet<&Path> =
+                                all.iter().copied().filter(|f| site.sees(f)).collect();
+                            match (seen.is_empty(), all.is_empty(), module.rsplit_once('.')) {
+                                (false, _, _) => return seen,
+                                (true, false, _) => return all,
+                                (true, true, Some((outer, _))) => module = outer,
+                                (true, true, None) => return all,
+                            }
+                        }
+                    };
+                    // The tables a module's files return.
+                    let returned = |files: &HashSet<&Path>| -> Vec<&str> {
+                        files
+                            .iter()
+                            .filter_map(|f| lua_returns.get(f))
+                            .flat_map(|names| names.iter().map(String::as_str))
+                            .collect()
+                    };
+                    let found: Vec<usize> = match (&cs.receiver, cs.qualifier.as_deref()) {
+                        // `util.round(x)` with `util = require "shop.util"`:
+                        // the module's own table's, else its file's.
+                        (None, Some(q)) if q.starts_with(crate::lua::REQUIRED) => {
+                            let files = module_files(&q[crate::lua::REQUIRED.len()..]);
+                            let tables = returned(&files);
+                            let of: Vec<usize> = named
+                                .iter()
+                                .copied()
+                                .filter(|&c| files.contains(nodes[c].file.as_path()))
+                                .collect();
+                            match of
+                                .iter()
+                                .any(|&c| owner[c].is_some_and(|o| tables.contains(&o)))
+                            {
+                                true => of
+                                    .into_iter()
+                                    .filter(|&c| owner[c].is_some_and(|o| tables.contains(&o)))
+                                    .collect(),
+                                false => of,
+                            }
+                        }
+                        // `Item.total(self)`, `M.handlers.run()`: the table's,
+                        // or what it inherits.
+                        (None, Some(path)) => {
+                            let table = path.rsplit('.').next().unwrap_or(path);
+                            let own: Vec<usize> = named
+                                .iter()
+                                .copied()
+                                .filter(|&c| owner[c] == Some(table))
+                                .collect();
+                            let found = match nearest(own.clone(), false).is_empty() {
+                                true => lua(family(table, &cs.callee, false)),
+                                false => own,
+                            };
+                            nearest(found, true)
+                        }
+                        // `self:add(x)`: its own table's, or what it
+                        // inherits — or a subclass's override.
+                        (Some(Receiver::Own), _) => match owner[caller] {
+                            Some(class) => nearest(lua(family(class, &cs.callee, true)), false),
+                            None => Vec::new(),
+                        },
+                        // `cart:add(x)` with `cart = Cart.new()`: the class
+                        // made is the one the value has, no subclass of it;
+                        // of a module's class, that module's first.
+                        (Some(Receiver::Type(ty) | Receiver::Declared(ty)), _) => {
+                            match ty.strip_prefix(crate::lua::REQUIRED) {
+                                Some(module) => {
+                                    let files = module_files(module);
+                                    let found: Vec<usize> = returned(&files)
+                                        .into_iter()
+                                        .flat_map(|class| lua(family(class, &cs.callee, false)))
+                                        .collect();
+                                    match found
+                                        .iter()
+                                        .any(|&c| files.contains(nodes[c].file.as_path()))
+                                    {
+                                        true => found
+                                            .into_iter()
+                                            .filter(|&c| files.contains(nodes[c].file.as_path()))
+                                            .collect(),
+                                        false => nearest(found, false),
+                                    }
+                                }
+                                None => nearest(lua(family(ty, &cs.callee, false)), true),
+                            }
+                        }
+                        // `f(x)`: a function of no table — its file's, a
+                        // global of a file it loads, or the program's one.
+                        (None, None) if !cs.method => nearest(
+                            named
+                                .iter()
+                                .copied()
+                                .filter(|&c| owner[c].is_none())
+                                .filter(|&c| nodes[c].file == fc.file || !facts[c].internal)
+                                .collect(),
+                            true,
+                        ),
+                        // `x:total()` on a value of no type read: a method of
+                        // the name its file or a file it loads has.
+                        (None, None) => {
+                            let found = nearest(
+                                named
+                                    .iter()
+                                    .copied()
+                                    .filter(|&c| owner[c].is_some())
+                                    .collect(),
+                                false,
+                            );
+                            match found.len() > MAX_CANDIDATES {
+                                true => Vec::new(),
+                                false => found,
+                            }
+                        }
+                    };
+                    for callee in found {
+                        if edges.len() < MAX_EDGES
+                            && (in_test || !test_node[callee])
+                            && !calls_only(&nodes[callee].kind)
+                        {
+                            edges.insert((caller, callee));
+                        }
+                    }
+                    continue;
+                }
+                // A Swift call, looked up as Swift does ([`crate::swift`]):
+                // by its receiver's type — the caller's own, `super`'s, a
+                // type named, a value's the code says the type of — with
+                // what extensions add to it and what the protocols it
+                // conforms to give it; a bare name in the caller's type,
+                // then in the module and what it imports. Of each name,
+                // those whose parameters the call's labels fit.
+                if fc.lang == Lang::Swift {
+                    let arguments = cs.arguments.as_deref().unwrap_or("");
+                    let fits = |c: &usize| {
+                        facts[*c].lang == Some(Lang::Swift)
+                            && node_parameter_names[*c]
+                                .is_some_and(|labels| crate::swift::labels_fit(labels, arguments))
+                            && (nodes[*c].file == fc.file
+                                || (!facts[*c].internal && sees(&nodes[*c].file)))
+                    };
+                    let real = |ty: &'a str| -> &'a str {
+                        let mut ty = ty;
+                        for _ in 0..4 {
+                            match swift_aliases.get(ty) {
+                                Some(&of) if of != ty => ty = of,
+                                _ => break,
+                            }
+                        }
+                        ty
+                    };
+                    let typed = |ty: &str, overrides: bool| -> Vec<usize> {
+                        let ty = ty.rsplit('.').next().unwrap_or(ty);
+                        let ty = swift_aliases.get(ty).map_or(ty, |&of| real(of));
+                        let found: Vec<usize> = family(ty, &cs.callee, overrides)
+                            .into_iter()
+                            .filter(fits)
+                            .collect();
+                        if !found.is_empty() {
+                            return found;
+                        }
+                        // A standard type: what the project adds to the
+                        // protocols it conforms to.
+                        crate::swift::standard_protocols(ty)
+                            .iter()
+                            .map(|protocol| -> Vec<usize> {
+                                family(protocol, &cs.callee, overrides)
+                                    .into_iter()
+                                    .filter(fits)
+                                    .collect()
+                            })
+                            .find(|found| !found.is_empty())
+                            .unwrap_or_default()
+                    };
+                    let named_as = |name: &str| -> Vec<usize> {
+                        defs.named
+                            .get(name)
+                            .into_iter()
+                            .flat_map(|named| named.all.iter().copied())
+                            .filter(fits)
+                            .collect()
+                    };
+                    let named = || named_as(cs.callee.as_str());
+                    let guessed = || -> Vec<usize> {
+                        if crate::swift::is_standard_method(&cs.callee) {
+                            return Vec::new();
+                        }
+                        let mut found = named();
+                        found.retain(|&c| owner[c].is_some());
+                        let owners: HashSet<Option<&str>> =
+                            found.iter().map(|&c| owner[c]).collect();
+                        if owners.len() > SWIFT_MOST_GUESSED {
+                            found.clear();
+                        }
+                        found
+                    };
+                    let own = owner[caller];
+                    let found: Vec<usize> = match &cs.receiver {
+                        Some(Receiver::Own) => own.map(|t| typed(t, true)).unwrap_or_default(),
+                        Some(Receiver::Declared(t)) if t == SUPER => own
+                            .and_then(|t| bases_of.get(t))
+                            .into_iter()
+                            .flatten()
+                            .flat_map(|base| typed(base, false))
+                            .collect(),
+                        // A chain whose type was not found, a value of no
+                        // type read (a closure's parameter, a chain
+                        // through a library's), or an implicit member: the
+                        // methods of the name it fits, where they are few
+                        // enough to say which.
+                        Some(Receiver::Declared(t))
+                            if t.starts_with(THROUGH) || t.starts_with(RETURNED) =>
+                        {
+                            guessed()
+                        }
+                        // `Name(…)`: the type's `init`, else a free
+                        // function so named (`AssertParse(…)`).
+                        Some(Receiver::Type(t)) => match typed(t, false) {
+                            found if found.is_empty() && cs.callee == "init" => {
+                                let mut found = named_as(t);
+                                found.retain(|&c| owner[c].is_none());
+                                found
+                            }
+                            found => found,
+                        },
+                        Some(Receiver::Declared(t)) => typed(t, true),
+                        None if cs.method => guessed(),
+                        // A bare name: the caller's type's (its own, its
+                        // bases', its protocols' defaults), else the
+                        // module's functions and those of what it imports.
+                        None => {
+                            let members = own.map(|t| typed(t, true)).unwrap_or_default();
+                            match members.is_empty() {
+                                true => {
+                                    let mut found = named();
+                                    found.retain(|&c| owner[c].is_none());
+                                    found
+                                }
+                                false => members,
+                            }
+                        }
+                    };
+                    for callee in found {
+                        if edges.len() < MAX_EDGES && (in_test || !test_node[callee]) {
+                            edges.insert((caller, callee));
+                        }
+                    }
+                    continue;
+                }
                 // Which kind of Ruby method the call wants: a singleton
                 // (`true`) or an instance's — and, of methods of the class,
                 // those of that kind where one is (with none, the others:
@@ -7694,6 +8302,35 @@ impl ProjectCallGraph {
                     }
                     continue;
                 }
+                // Solidity's `super.f()`: the first contract after the
+                // caller's own, in its C3 order, that defines `f`.
+                if fc.lang == Lang::Solidity
+                    && matches!(&cs.receiver, Some(Receiver::Declared(t)) if t == SUPER)
+                {
+                    let order = owner[caller]
+                        .map(|own| {
+                            crate::solidity::linearization(own, &|class| {
+                                solidity_bases
+                                    .get(class)
+                                    .map(|b| b.to_vec())
+                                    .unwrap_or_default()
+                            })
+                        })
+                        .unwrap_or_default();
+                    let found = order.iter().skip(1).find_map(|class| {
+                        by_owner
+                            .get(&(class.as_str(), cs.callee.as_str()))
+                            .filter(|found| !found.is_empty())
+                    });
+                    for &callee in found.into_iter().flatten() {
+                        if edges.len() < MAX_EDGES
+                            && facts[callee].takes_call(cs, fc.lang, owner[callee])
+                        {
+                            edges.insert((caller, callee));
+                        }
+                    }
+                    continue;
+                }
                 // `super.f()`, `base.F()`: the method of the caller's class's
                 // bases (the nearest's), which it overrides — a library's
                 // where no project class above it has one.
@@ -7783,7 +8420,11 @@ impl ProjectCallGraph {
                     Some(Receiver::Own) => owner[caller],
                     // (A C++ alias by the type it names: a `log_levels`
                     // field is the `std::unordered_map` it aliases.)
-                    Some(Receiver::Type(ty) | Receiver::Declared(ty)) if fc.lang == Lang::Cpp => {
+                    // (And a Dafny subset type by its base, whose members
+                    // a value of it has.)
+                    Some(Receiver::Type(ty) | Receiver::Declared(ty))
+                        if matches!(fc.lang, Lang::Cpp | Lang::Dafny) =>
+                    {
                         let last = ty.rsplit(':').next().unwrap_or(ty);
                         match unaliased(&alias_of, last) {
                             named if named != last => Some(named),
@@ -8204,8 +8845,14 @@ impl ProjectCallGraph {
                 // them: the method may be a base class's.)
                 // So does a Lean name in a namespace the project has none
                 // of: `Nat.succ` is no project `succ`.
+                // A Solidity value of a known type calls its type's, or a
+                // library's its `using` binds (a site of its own): a
+                // `bytes`' `slice` is no `Arrays.slice` the file can see.
                 let foreign = match (&cs.receiver, fc.lang) {
                     (Some(Receiver::Type(ty)), Lang::Rust) => !project_types.contains(ty.as_str()),
+                    (Some(Receiver::Type(_) | Receiver::Declared(_)), Lang::Solidity) => {
+                        narrowed.is_empty()
+                    }
                     (Some(Receiver::Type(ty)), Lang::Lean) => {
                         !(0..nodes.len()).any(|c| owner[c].is_some() && owned_by(c, ty))
                     }
@@ -11455,6 +12102,40 @@ fn lang_spec(lang: Lang) -> Option<LangSpec> {
         }
         // Read from the text (see `crate::lean::calls`): no tree's kinds.
         Lang::Lean => spec(&[], &[]),
+        // A call is the grammar's suffix `f(x)` (`f<T>(x)` a node of its
+        // own); a member, an index and a slice are suffixes too, read as
+        // calls only where an argument list follows (see
+        // [`crate::dafny::calls`], which reads them).
+        Lang::Dafny => spec(
+            &[
+                "method_decl",
+                "function_decl",
+                "constructor_decl",
+                "iterator_decl",
+            ],
+            &["suffix_expression", "call_expression"],
+        ),
+        // A modifier named on a function runs as a call of it; `new C(…)`
+        // runs a constructor (see `crate::solidity::calls`).
+        Lang::Solidity => spec(
+            crate::solidity::FN_KINDS,
+            &["call_expression", "modifier_invocation", "new_expression"],
+        ),
+        // Read by a reader of its own (see `crate::lua::calls`).
+        Lang::Lua => spec(
+            &["function_declaration", "function_definition"],
+            &["function_call"],
+        ),
+        // Read by a reader of its own (`crate::swift::calls`).
+        Lang::Swift => spec(
+            &[
+                "function_declaration",
+                "init_declaration",
+                "deinit_declaration",
+                "subscript_declaration",
+            ],
+            &["call_expression"],
+        ),
     })
 }
 
@@ -11487,6 +12168,26 @@ pub fn calls_of(source: &str, lang: &str) -> Vec<CallSite> {
 pub fn calls_in(tree: &Tree, source: &str, lang: Lang, symbols: &[Located]) -> Vec<CallSite> {
     if lang == Lang::Lean {
         return crate::lean::calls(source, symbols);
+    }
+    // Dafny's are read off its tree by a reader of its own: a name there
+    // is looked up by module, not by file ([`crate::dafny`]).
+    if lang == Lang::Dafny {
+        return crate::dafny::calls(tree.root_node(), source, symbols);
+    }
+    // Solidity's, by a reader of its own: what a receiver is declared as,
+    // and what `using L for T` binds to a value of `T`.
+    if lang == Lang::Solidity {
+        return crate::solidity::calls(tree.root_node(), source, symbols);
+    }
+    // Lua's say what each was made through: a module, a table, `self`, a
+    // class's value ([`crate::lua`]).
+    if lang == Lang::Lua {
+        return crate::lua::calls(tree.root_node(), source, symbols);
+    }
+    // Swift's too: a call says its labels and its receiver's type, which
+    // pick its callee where the module is read whole ([`crate::swift`]).
+    if lang == Lang::Swift {
+        return crate::swift::calls(tree.root_node(), source, symbols);
     }
     let Some(spec) = lang_spec(lang) else {
         return Vec::new();
@@ -20505,6 +21206,11 @@ fn owner_from(node: Node, src: &str, lang: Lang) -> Option<String> {
         Lang::Elixir => return elixir_module_of(node, src),
         Lang::Erlang => return erlang_module_of(node, src),
         Lang::Zig => return zig_container_of(node, src),
+        Lang::Dafny => return crate::dafny::owner_of(node, src),
+        Lang::Solidity => return crate::solidity::owner_of(node, src),
+        Lang::Lua => return crate::lua::owner_of(node, src),
+        // (An extension's members are the type's it extends.)
+        Lang::Swift => return crate::swift::owner_of(node, src),
         _ => {}
     }
     let mut cur = Some(node);
@@ -21453,6 +22159,7 @@ fn has_inheritance(lang: Lang) -> bool {
             | Lang::TypeScript
             | Lang::Tsx
             | Lang::Go
+            | Lang::Solidity
     )
 }
 
@@ -21470,6 +22177,7 @@ fn implicit_self(lang: Lang) -> bool {
             | Lang::Dart
             | Lang::Cpp
             | Lang::Ruby
+            | Lang::Solidity
     )
 }
 
@@ -22060,7 +22768,11 @@ fn is_builtin(lang: Lang, name: &str) -> bool {
         | Lang::Zig
         | Lang::Sql
         | Lang::Lean
-        | Lang::CSharp => false,
+        | Lang::CSharp
+        | Lang::Dafny
+        | Lang::Solidity => false,
+        Lang::Lua => crate::lua::BUILTINS.contains(&name),
+        Lang::Swift => crate::swift::is_builtin(name),
     }
 }
 
@@ -29718,6 +30430,620 @@ public class Config
                 "Shop.Web.Forms"
             ]
         );
+    }
+
+    /// A graph of files that each see the others, as one import or
+    /// include between them gives.
+    fn graph_seeing_all(files: &[(&str, &str)]) -> ProjectCallGraph {
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        let mut scope: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::new();
+        for (file, _) in &sources {
+            let others = sources.iter().map(|(f, _)| f.clone()).filter(|f| f != file);
+            scope.insert(file.clone(), others.collect());
+        }
+        ProjectCallGraph::build(defs_of(files), &sources, &scope)
+    }
+
+    /// What real Dafny libraries write, each of which had no edge: a
+    /// method of a subset type's value (`v: View` of `type View = v: View_
+    /// | …`) and a static one by the subset type's name; a call on a
+    /// function's named result (`ensures r.Valid?()`) and on a `var` of an
+    /// expression; a module's function through a module that refines it,
+    /// bare and by an import's name; a name an opened module's import
+    /// binds; a type's constant by the type, and a constant whose type is
+    /// the constructor that builds it.
+    #[test]
+    fn a_dafny_call_follows_subset_types_refinement_and_opened_names() {
+        let views = "\
+module JSON.Utils.Views.Core {
+  datatype View_ = View(s: seq<int>) {
+    function Bytes(): seq<int> { s }
+    predicate Valid?() { true }
+    static function OfBytes(b: seq<int>): View { View(b) }
+  }
+  type View = v: View_ | v.Valid?() witness View([])
+  function Twice(v: View): (r: View)
+    ensures r.Valid?()
+  {
+    var w := View.OfBytes(v.Bytes());
+    var u: View := w;
+    u
+  }
+}
+";
+        let spec = "\
+module Spec {
+  import Vs = JSON.Utils.Views.Core
+  import JSON.Utils.Views.Core
+  function F(v: Vs.View): seq<int> { v.Bytes() }
+  function G(v: Core.View): seq<int> { Core.Twice(v).Bytes() }
+  function H(s: seq<int>): seq<int> { var t := Vs.View.OfBytes(s); t.Bytes() }
+}
+abstract module Abs {
+  function Base(): int { 1 }
+  function Other(): int
+}
+abstract module Mid refines Abs { }
+module Conc refines Mid {
+  function Other(): int { Base() }
+}
+module User {
+  import opened C = Conc
+  import Q = Conc
+  function Use(): int { Base() + Q.Base() + C.Other() }
+  trait T {
+    function content(): int
+    method Put() ensures this.content() == 1
+  }
+  class K extends T {
+    function content(): int { 1 }
+    method Put() ensures this.content() == 1 { }
+  }
+}
+module Nat {
+  function Zero(): int { 0 }
+}
+module Wide {
+  import Small = Nat
+  function One(): int { Small.Zero() + 1 }
+}
+module Reader {
+  import opened Wide
+  function Two(): int { Small.Zero() + One() + 1 }
+}
+module Dir {
+  datatype Entry = Entry(n: int) | Free {
+    static const zero := Entry(0)
+    function Enc(): int { 1 }
+  }
+  const top := Free
+  function A(): int { Entry.zero.Enc() + top.Enc() }
+}
+";
+        let g = graph_seeing_all(&[("/p/views.dfy", views), ("/p/spec.dfy", spec)]);
+        let expected: &[(&str, &str, u32, &[&str])] = &[
+            // A subset type's value, in its own file and through an
+            // import's name; after a call that returns one; a `var`'s.
+            (
+                "/p/views.dfy",
+                "Bytes",
+                0,
+                &["F@4", "G@5", "H@6", "Twice@8"],
+            ),
+            ("/p/views.dfy", "OfBytes", 0, &["H@6", "Twice@8"]),
+            // The named result's, in a postcondition.
+            ("/p/views.dfy", "Valid?", 0, &["Twice@8"]),
+            ("/p/views.dfy", "Twice", 0, &["G@5"]),
+            // `Abs.Base` from `Conc`, which refines `Mid`, which refines
+            // `Abs`: bare there, bare where `Conc` is opened, and as
+            // `Q.Base()`.
+            ("/p/spec.dfy", "Base", 0, &["Other@14", "Use@19"]),
+            // The one with a body is called; the declaration it gives one
+            // is not.
+            ("/p/spec.dfy", "Other", 0, &[]),
+            ("/p/spec.dfy", "Other", 1, &["Use@19"]),
+            ("/p/spec.dfy", "content", 0, &[]),
+            ("/p/spec.dfy", "content", 1, &["Put@22", "Put@26"]),
+            // `Small` is `Wide`'s import, read bare where `Wide` is opened.
+            ("/p/spec.dfy", "Zero", 0, &["One@34", "Two@38"]),
+            ("/p/spec.dfy", "One", 0, &["Two@38"]),
+            // `Entry.zero.Enc()` and `top.Enc()`.
+            ("/p/spec.dfy", "Enc", 0, &["A@46"]),
+        ];
+        for (file, name, ordinal, callers) in expected {
+            assert_eq!(
+                callers_named(&g, file, name, *ordinal),
+                *callers,
+                "{name} #{ordinal}"
+            );
+        }
+    }
+
+    /// How many of a real Dafny folder's calls land (DAFNY_SWEEP_DIR): of
+    /// the calls of a name the folder defines, the ones with no arrow,
+    /// by name and with a sample of each to read.
+    #[test]
+    #[ignore = "a sweep of a real Dafny folder's calls (DAFNY_SWEEP_DIR)"]
+    fn sweep_real_dafny_calls() {
+        let Ok(dir) = std::env::var("DAFNY_SWEEP_DIR") else {
+            return;
+        };
+        let mut paths = Vec::new();
+        let mut left = vec![PathBuf::from(&dir)];
+        while let Some(at) = left.pop() {
+            for entry in std::fs::read_dir(&at).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    left.push(path);
+                } else if path.extension().is_some_and(|e| e == "dfy") {
+                    paths.push(path);
+                }
+            }
+        }
+        paths.sort();
+        let read: Vec<(String, String)> = paths
+            .iter()
+            .filter_map(|p| {
+                Some((
+                    p.to_string_lossy().into_owned(),
+                    std::fs::read_to_string(p).ok()?,
+                ))
+            })
+            .collect();
+        let files: Vec<(&str, &str)> = read.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
+        // (Every file seeing every other, as one `dafny` run over them
+        // all has it — or none, with DAFNY_SWEEP_ALONE: the app's import
+        // graph is between the two.)
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        let mut scope: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::new();
+        if std::env::var("DAFNY_SWEEP_ALONE").is_err() {
+            for (file, _) in &sources {
+                let others = sources.iter().map(|(f, _)| f.clone()).filter(|f| f != file);
+                scope.insert(file.clone(), others.collect());
+            }
+        }
+        let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
+        let defined: HashSet<&str> = (0..g.node_count())
+            .map(|id| g.node(id).name.as_str())
+            .collect();
+        let (mut sites, mut landed, mut foreign) = (0usize, 0usize, 0usize);
+        let mut missed: HashMap<String, Vec<String>> = HashMap::new();
+        for (path, src) in &files {
+            let Some(calls) = FileCalls::read(Path::new(path), src) else {
+                continue;
+            };
+            for site in &calls.calls {
+                let Some(caller) = &site.caller else { continue };
+                sites += 1;
+                if !defined.contains(site.callee.as_str()) {
+                    foreign += 1;
+                    continue;
+                }
+                let drawn = (0..g.node_count()).any(|id| {
+                    let node = g.node(id);
+                    node.name == *caller
+                        && node.file == Path::new(path)
+                        && g.callees_of(id)
+                            .iter()
+                            .any(|&to| g.node(to).name == site.callee)
+                });
+                if drawn {
+                    landed += 1;
+                } else {
+                    missed.entry(site.callee.clone()).or_default().push(format!(
+                        "{}:{} {caller} method={} receiver={:?} qualifier={:?}",
+                        path.strip_prefix(&dir).unwrap_or(path),
+                        site.line,
+                        site.method,
+                        site.receiver,
+                        site.qualifier
+                    ));
+                }
+            }
+        }
+        println!("sites {sites} landed {landed} of names not the folder's {foreign}");
+        let mut missed: Vec<(String, Vec<String>)> = missed.into_iter().collect();
+        missed.sort_by_key(|(name, at)| (std::cmp::Reverse(at.len()), name.clone()));
+        println!(
+            "missed {}",
+            missed.iter().map(|(_, at)| at.len()).sum::<usize>()
+        );
+        for (name, at) in missed.iter().take(60) {
+            println!("  {name} x{}  {}", at.len(), at[0]);
+        }
+    }
+
+    /// A Solidity call lands where Solidity sends it: a bare name in the
+    /// contract and what it inherits, then the file's own functions and
+    /// those of the files it imports; `this.f()` the contract's own,
+    /// `super.f()` the next in its C3 order; `v.f()` the type `v` is
+    /// declared as (an interface's function runs a contract's below it);
+    /// `L.f()` the library's; `x.f()` on a value of a type a library is
+    /// bound to by `using L for T`, the library's; `new C(…)` and a base
+    /// named with its arguments the constructor; a modifier named on a
+    /// function the modifier.
+    #[test]
+    fn a_solidity_call_lands_where_solidity_sends_it() {
+        let lib = "\
+pragma solidity ^0.8.0;
+library Math {
+    function min(uint256 a, uint256 b) internal pure returns (uint256) { return a < b ? a : b; }
+    function twice(uint256 a) internal pure returns (uint256) { return a * 2; }
+}
+function feeOf(uint256 amount) pure returns (uint256) { return amount / 100; }
+interface IVault {
+    function deposit() external payable;
+}
+abstract contract Owned {
+    address public owner;
+    constructor(address o) { owner = o; }
+    modifier onlyOwner() { require(msg.sender == owner); _; }
+    function _open() internal view virtual returns (bool) { return true; }
+}
+abstract contract Paused is Owned {
+    function _open() internal view virtual override returns (bool) { return super._open(); }
+}
+";
+        let vault = "\
+pragma solidity ^0.8.0;
+import {Math as M} from \"./lib.sol\";
+import \"./lib.sol\";
+contract Vault is Owned, Paused, IVault {
+    using M for uint256;
+    Vault next;
+    constructor() Owned(msg.sender) {}
+    function deposit() public payable override {
+        uint256 fee = feeOf(msg.value);
+        uint256 low = M.min(fee, 1);
+        uint256 two = low.twice();
+        this.deposit();
+    }
+    function _open() internal view override returns (bool) { return super._open(); }
+    function sweep(IVault other) external onlyOwner {
+        other.deposit();
+        next.deposit();
+        Vault made = new Vault();
+        made.sweep(other);
+        _open();
+    }
+}
+";
+        let files = [("/p/lib.sol", lib), ("/p/Vault.sol", vault)];
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        // (`Vault.sol` imports `lib.sol`, as the import graph says.)
+        let scope = HashMap::from([(
+            PathBuf::from("/p/Vault.sol"),
+            HashSet::from([PathBuf::from("/p/lib.sol")]),
+        )]);
+        let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
+        assert_eq!(callers_named(&g, "/p/lib.sol", "feeOf", 0), ["deposit@8"]);
+        assert_eq!(callers_named(&g, "/p/lib.sol", "min", 0), ["deposit@8"]);
+        assert_eq!(callers_named(&g, "/p/lib.sol", "twice", 0), ["deposit@8"]);
+        assert_eq!(
+            callers_named(&g, "/p/Vault.sol", "deposit", 0),
+            ["sweep@15"]
+        );
+        assert_eq!(
+            callers_named(&g, "/p/lib.sol", "onlyOwner", 0),
+            ["sweep@15"]
+        );
+        assert_eq!(
+            callers_named(&g, "/p/lib.sol", "constructor", 0),
+            ["constructor@7"]
+        );
+        assert_eq!(
+            callers_named(&g, "/p/Vault.sol", "constructor", 0),
+            ["sweep@15"]
+        );
+        // `super._open()` in `Vault` is `Paused`'s (C3: Vault, Paused,
+        // Owned), in `Paused` `Owned`'s.
+        assert_eq!(callers_named(&g, "/p/lib.sol", "_open", 1), ["_open@14"]);
+        assert_eq!(callers_named(&g, "/p/lib.sol", "_open", 0), ["_open@17"]);
+        assert_eq!(callers_named(&g, "/p/Vault.sol", "_open", 0), ["sweep@15"]);
+    }
+
+    /// A Swift call is looked up as Swift does: by its receiver's type —
+    /// the caller's own (bare or on `self`), `super`'s, a type named, a
+    /// value's whose type the code says (a local built by an `init` or a
+    /// static method, a field, a chain of them) — through the protocols a
+    /// type conforms to and their extensions' defaults; a bare name else
+    /// in the module (a SwiftPM target, as `Package.swift` says) and what
+    /// the file imports. Of each name, the overloads whose parameters the
+    /// call's labels fit; another module's function of the name is not it.
+    #[test]
+    fn a_swift_call_is_looked_up_by_type_labels_and_module() {
+        let manifest = "\
+// swift-tools-version:5.9
+import PackageDescription
+let package = Package(name: \"Shop\", targets: [
+    .target(name: \"Shop\"),
+    .target(name: \"Other\"),
+    .testTarget(name: \"ShopTests\", dependencies: [\"Shop\"]),
+])
+";
+        let item = "\
+public protocol Priced {
+    func price(quantity: Int) -> Int
+}
+
+extension Priced {
+    func double() -> Int { price(quantity: 2) }
+}
+
+public struct Item: Priced {
+    var cents: Int
+    public init(cents: Int) { self.cents = cents }
+    public func price(quantity: Int) -> Int { cents * quantity }
+    public func price(each: Int, quantity: Int) -> Int { each * quantity }
+    static func free() -> Item { Item(cents: 0) }
+}
+
+func helper(_ x: Int) -> Int { x }
+func AssertPriced(_ item: Item) {}
+";
+        let cart = "\
+class Cart {
+    var items: [Item] = []
+    var first: Item = Item(cents: 1)
+    func add(_ item: Item) { items.append(item) }
+    func total() -> Int {
+        let one = Item.free()
+        let a = one.price(quantity: 1)
+        let b = first.price(each: 2, quantity: 3)
+        add(Item(cents: helper(2)))
+        return a + b + self.first.double()
+    }
+}
+
+final class GiftCart: Cart {
+    override func add(_ item: Item) { super.add(.free()) }
+}
+";
+        let other = "\
+func helper(_ x: Int) -> Int { x + 1 }
+func use() -> Int { helper(1) }
+";
+        let test = "\
+@testable import Shop
+import XCTest
+
+final class CartTests: XCTestCase {
+    func testTotal() {
+        let cart = Cart()
+        XCTAssertEqual(cart.total(), 3)
+        AssertPriced(Item(cents: 1))
+    }
+}
+";
+        let files = [
+            ("/p/Package.swift", manifest),
+            ("/p/Sources/Shop/Item.swift", item),
+            ("/p/Sources/Shop/Cart.swift", cart),
+            ("/p/Sources/Other/Other.swift", other),
+            ("/p/Tests/ShopTests/CartTests.swift", test),
+        ];
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        // `@testable import Shop` reaches the target's files.
+        let scope: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::from([(
+            PathBuf::from("/p/Tests/ShopTests/CartTests.swift"),
+            HashSet::from([
+                PathBuf::from("/p/Sources/Shop/Item.swift"),
+                PathBuf::from("/p/Sources/Shop/Cart.swift"),
+            ]),
+        )]);
+        let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
+        let item = "/p/Sources/Shop/Item.swift";
+        let cart = "/p/Sources/Shop/Cart.swift";
+        // A protocol extension's default calls the requirement: what each
+        // conforming type defines, of the labels it passes.
+        assert!(callers_named(&g, item, "price", 0).is_empty());
+        assert_eq!(callers_named(&g, item, "price", 1), ["double@6", "total@5"]);
+        assert_eq!(callers_named(&g, item, "price", 2), ["total@5"]);
+        // A default through a field's type and the protocol it conforms to.
+        assert_eq!(callers_named(&g, item, "double", 0), ["total@5"]);
+        // A type called runs its `init`; a static method by its type, and
+        // as an implicit member.
+        assert_eq!(
+            callers_named(&g, item, "init", 0),
+            ["free@14", "testTotal@5", "total@5"]
+        );
+        assert_eq!(callers_named(&g, item, "free", 0), ["add@15", "total@5"]);
+        // The module's function, never another module's of the name.
+        assert_eq!(callers_named(&g, item, "helper", 0), ["total@5"]);
+        assert_eq!(
+            callers_named(&g, "/p/Sources/Other/Other.swift", "helper", 0),
+            ["use@2"]
+        );
+        // Bare, the caller's own (or an override); `super`'s, the base's.
+        assert_eq!(callers_named(&g, cart, "add", 0), ["add@15", "total@5"]);
+        assert_eq!(callers_named(&g, cart, "add", 1), ["total@5"]);
+        // A test reaches what it imports.
+        assert_eq!(callers_named(&g, cart, "total", 0), ["testTotal@5"]);
+        // A function with a type's capital is called as a function.
+        assert_eq!(callers_named(&g, item, "AssertPriced", 0), ["testTotal@5"]);
+    }
+
+    /// A Dafny call is looked up as Dafny does, whatever file a definition
+    /// is in: a bare name in its class (or the trait above it, or the
+    /// class below that gives the trait's its body), then in its module
+    /// and those around it, then in what they open or refine; a name
+    /// through a path in the module or class the path names; a method in
+    /// the class of the value it is called on.
+    #[test]
+    fn a_dafny_call_is_looked_up_by_module_and_class() {
+        let util = "\
+module Util {
+  function Double(x: int): int { x * 2 }
+  module Math {
+    function Max(a: int, b: int): int { if a > b then a else Double(b) }
+  }
+}
+module Other {
+  function Double(x: int): int { x }
+  function Lone(): int { Double(1) }
+}
+abstract module Spec {
+  function Id(x: int): int
+  lemma Same(x: int) ensures Id(x) == Id(x) { }
+}
+";
+        let shop = "\
+include \"util.dfy\"
+module Shop refines Spec {
+  import opened Util
+  import M = Util.Math
+  function Id(x: int): int { x }
+  trait Pricing {
+    function Price(n: int): int
+    method Describe() { var p := Price(1); }
+  }
+  class Checkout extends Pricing {
+    var next: Checkout
+    constructor(n: int) { }
+    function Price(n: int): int { Double(n) }
+    static method Make() returns (c: Checkout) { c := new Checkout(M.Max(1, 2)); }
+    method Pay(other: Checkout) {
+      var a := Price(2);
+      var b := other.Price(3);
+      var c := this.next.Price(1);
+      var d := Checkout.Make();
+      var e := d.Price(1);
+      Same(e);
+    }
+  }
+  method Main() {
+    var c := Checkout.Make();
+    c.Pay(c);
+    var t: Pricing := c;
+    var q := t.Price(Util.Math.Max(1, 2));
+  }
+}
+";
+        let g = graph(&[("/p/util.dfy", util), ("/p/shop.dfy", shop)]);
+        // `Util.Double`: the function `Shop` opens, and its own module's
+        // nested one — never `Other`'s caller.
+        assert_eq!(
+            callers_named(&g, "/p/util.dfy", "Double", 0),
+            ["Max@4", "Price@13"]
+        );
+        assert_eq!(callers_named(&g, "/p/util.dfy", "Double", 1), ["Lone@9"]);
+        // `M.Max` through the import's name, `Util.Math.Max` by its path.
+        assert_eq!(
+            callers_named(&g, "/p/util.dfy", "Max", 0),
+            ["Main@24", "Make@14"]
+        );
+        // The class's `Price`: called bare in the trait and on a value
+        // declared as the trait (it is the body the trait's runs — a call
+        // lands on a definition, as everywhere), and by its own callers:
+        // bare, on a value of the class, through a field, on what `Make`
+        // returns.
+        assert!(callers_named(&g, "/p/shop.dfy", "Price", 0).is_empty());
+        assert_eq!(
+            callers_named(&g, "/p/shop.dfy", "Price", 1),
+            ["Describe@8", "Main@24", "Pay@15"]
+        );
+        assert_eq!(
+            callers_named(&g, "/p/shop.dfy", "Make", 0),
+            ["Main@24", "Pay@15"]
+        );
+        assert_eq!(callers_named(&g, "/p/shop.dfy", "Pay", 0), ["Main@24"]);
+        // `new Checkout(…)` runs the class's constructor.
+        assert_eq!(
+            callers_named(&g, "/p/shop.dfy", "constructor", 0),
+            ["Make@14"]
+        );
+        // A lemma of the module refined is the refining module's own.
+        assert_eq!(callers_named(&g, "/p/util.dfy", "Same", 0), ["Pay@15"]);
+        // The refining module's `Id` is its own; the abstract one is
+        // called where it is declared.
+        assert_eq!(callers_named(&g, "/p/util.dfy", "Id", 0), ["Same@13"]);
+    }
+
+    /// A Lua call is looked up by what it is made through: a `require`d
+    /// module's function in that module's file (not another's of the
+    /// name), a table's in that table, `self`'s in its class or the class
+    /// it inherits from, a value built from a class (`Cart.new()`) in that
+    /// class, a name alone the file's own local function first.
+    #[test]
+    fn a_lua_call_is_looked_up_by_module_table_and_class() {
+        let util = "\
+local M = {}
+function M.round(x) return math.floor(x + 0.5) end
+local function helper() return 1 end
+function M.twice(x) return helper() * x end
+return M
+";
+        let other = "\
+local O = {}
+function O.round(x) return x end
+local function helper() return 2 end
+return O
+";
+        let shop = "\
+local util = require(\"shop.util\")
+local round = util.round
+
+local Item = {}
+Item.__index = Item
+function Item.new(p) return setmetatable({ p = p }, Item) end
+function Item:total() return self:base() end
+function Item:base() return util.round(self.p) end
+
+local Food = setmetatable({}, { __index = Item })
+Food.__index = Food
+function Food:total() return Item.total(self) - self:days() end
+function Food:days() return round(1) end
+
+local function main()
+  local item = Item.new(3)
+  return item:total() + util.twice(2)
+end
+return { main = main, Item = Item, Food = Food }
+";
+        let g = graph(&[
+            ("/p/shop/util.lua", util),
+            ("/p/other/o.lua", other),
+            ("/p/shop.lua", shop),
+        ]);
+        // `util.round` and `round = util.round`: the required module's.
+        assert_eq!(
+            callers_named(&g, "/p/shop/util.lua", "round", 0),
+            ["base@8", "days@13"]
+        );
+        assert!(callers_named(&g, "/p/other/o.lua", "round", 0).is_empty());
+        // A local function of its own file.
+        assert_eq!(
+            callers_named(&g, "/p/shop/util.lua", "helper", 0),
+            ["twice@4"]
+        );
+        assert!(callers_named(&g, "/p/other/o.lua", "helper", 0).is_empty());
+        assert_eq!(
+            callers_named(&g, "/p/shop/util.lua", "twice", 0),
+            ["main@15"]
+        );
+        // `self:base()` in `Item`, and from `Food`, which inherits it.
+        assert_eq!(callers_named(&g, "/p/shop.lua", "base", 0), ["total@7"]);
+        assert_eq!(callers_named(&g, "/p/shop.lua", "days", 0), ["total@12"]);
+        // `Item.total(self)` by its table; `item:total()` on `Item.new()`'s
+        // value: `Item`'s own, not `Food`'s.
+        assert_eq!(
+            callers_named(&g, "/p/shop.lua", "total", 0),
+            ["main@15", "total@12"]
+        );
+        assert!(callers_named(&g, "/p/shop.lua", "total", 1).is_empty());
+        assert_eq!(callers_named(&g, "/p/shop.lua", "new", 0), ["main@15"]);
     }
 
     /// An Elixir bare call reaches its own module, the modules it imports,

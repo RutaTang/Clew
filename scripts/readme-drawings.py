@@ -53,7 +53,7 @@ APPLE_HEIGHT = 21
 
 # The blocks of the languages' picture, five across, in its points: as wide
 # as the README's other pictures.
-WIDTH, ACROSS, BETWEEN = 1000, 5, 15
+WIDTH, ACROSS, BETWEEN = 1000, 6, 15
 BLOCK = (WIDTH - (ACROSS - 1) * BETWEEN) / ACROSS
 TALL = 124
 # The middle of a block's logo, and its name's baseline, from its top.
@@ -65,10 +65,14 @@ READS, REACH = 44, 58
 # Each theme's block, its edge, the ink of names and of marks with no colour.
 BLOCKS = [("", "#f6f8fa", "#d1d9e0", "#1f2328"), (".dark", "#151b23", "#3d444d", "#f0f6fc")]
 INK = "ink"
+# Every outline of a mark after its first: a badge's letters.
+REST = "rest"
 # Each language: its name, its logo in the icon font, how large it is drawn
 # beside the others, and its colours: which of the logo's outlines, in what on
 # light ground, in what on dark. With a last colour, that is what shows
-# through it: the letters cut out of a badge.
+# through it: the letters cut out of a badge. In place of a logo's number,
+# letters: a language whose mark the icon font has not is a round badge with
+# them, as its files are in the app's tree (Dafny).
 LANGUAGES = [
     ("Rust", 0xE7A8, 1.06, [(None, INK, INK)], None),
     ("Python", 0xE73C, 1.0, [((0, 1), "#3776ab", "#4b8bc8"), ((2, 3), "#f2bf27", "#ffd43b")], None),
@@ -78,11 +82,11 @@ LANGUAGES = [
     ("Dart", 0xE798, 1.0, [((0, 1), "#13b9fd", "#13b9fd"), ((2, 3, 4, 5), "#0175c2", "#2a94dd")], None),
     ("Java", 0xE738, 1.06, [((2, 6), "#e76f00", "#f58219"), ((0, 1, 3, 4, 5, 7), "#4c7a9b", "#79a8c9")], None),
     ("Kotlin", 0xE81B, 0.9, [(None, "kotlin", "kotlin")], None),
-    ("Scala", 0xE737, 0.9, [(None, "#dc322f", "#e5504d")], None),
+    ("Swift", 0xE755, 1.0, [(None, "#f05138", "#f05138")], None),
     ("C", 0xE771, 1.02, [(None, "#5c8dbc", "#5c8dbc")], "#fff"),
     ("C++", 0xE7A3, 1.02, [(None, "#00599c", "#1a6fb3")], "#fff"),
     ("C#", 0xE7B2, 1.02, [(None, "#813084", "#9a4b9d")], "#fff"),
-    ("PHP", 0xE73D, 1.06, [(None, "#777bb4", "#777bb4")], "#fff"),
+    ("Scala", 0xE737, 0.9, [(None, "#dc322f", "#e5504d")], None),
     ("Ruby", 0xE739, 1.0, [(None, "#cc342d", "#e0514a")], None),
     ("Erlang", 0xE7B1, 0.96, [(None, "#a90533", "#d63a64")], None),
     ("Elixir", 0xE62D, 0.96, [(None, "#6e4a7e", "#a87cbd")], None),
@@ -96,6 +100,10 @@ LANGUAGES = [
     ("Zig", 0xE8EF, 1.0, [(None, "#f7a41d", "#f7a41d")], None),
     ("Go", 0xF07D3, 1.0, [(None, "#00add8", "#00add8")], None),
     ("SQL", 0xE706, 0.96, [(None, "#64748b", "#94a3b8")], None),
+    ("Dafny", "Df", 0.98, [((0,), "#d9a520", "#e3b341"), (REST, "#1d1d1f", "#1d1d1f")], None),
+    ("Solidity", 0xE8A6, 1.0, [(None, INK, INK)], None),
+    ("Lua", 0xE826, 1.0, [(None, "#000080", "#6f86e8")], None),
+    ("PHP", 0xE73D, 1.06, [(None, "#777bb4", "#777bb4")], "#fff"),
 ]
 
 
@@ -120,6 +128,30 @@ def drawn(parts, matrix):
     pen = SVGPathPen(None, ntos=short)
     play(parts, TransformPen(pen, matrix))
     return pen.getCommands()
+
+
+def badge(face, letters):
+    """A round badge and, after it, `letters` set in its middle."""
+    parts, x = [], 0
+    for letter in letters:
+        glyph = face.glyphs[face.cmap[ord(letter)]]
+        pen = DecomposingRecordingPen(None)
+        play(face.parts(ord(letter)), TransformPen(pen, (1, 0, 0, 1, x, 0)))
+        parts.append(pen.value)
+        x += glyph.width
+    x0, y0, x1, y1 = extent(parts)
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    # Round the letters with room to spare, by four arcs.
+    r, k = 0.66 * ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5, 0.5523
+    disc = [
+        ("moveTo", ((cx + r, cy),)),
+        ("curveTo", ((cx + r, cy + k * r), (cx + k * r, cy + r), (cx, cy + r))),
+        ("curveTo", ((cx - k * r, cy + r), (cx - r, cy + k * r), (cx - r, cy))),
+        ("curveTo", ((cx - r, cy - k * r), (cx - k * r, cy - r), (cx, cy - r))),
+        ("curveTo", ((cx + k * r, cy - r), (cx + r, cy - k * r), (cx + r, cy))),
+        ("closePath", ()),
+    ]
+    return [disc, *parts]
 
 
 def lean(inter):
@@ -206,7 +238,10 @@ def languages(icons):
             left = n % ACROSS * (BLOCK + BETWEEN)
             top = n // ACROSS * (TALL + BETWEEN)
             middle = left + BLOCK / 2
-            parts = icons.parts(code) if code else lean(semi)
+            if isinstance(code, str):
+                parts = badge(semi, code)
+            else:
+                parts = icons.parts(code) if code else lean(semi)
             x0, y0, x1, y1 = extent(parts)
             wide, high = x1 - x0, y1 - y0
             scale = min(READS * size / (wide * high) ** 0.5, REACH / max(wide, high))
@@ -226,7 +261,10 @@ def languages(icons):
                 within += (top + LOGO_AT + (y0 + y1) / 2 * inset,)
                 mark += f'<path fill="{under}" d="{drawn(parts[:1], within)}"/>'
             for which, light, night in colours:
-                chosen = parts if which is None else [parts[i] for i in which]
+                if which == REST:
+                    chosen = parts[1:]
+                else:
+                    chosen = parts if which is None else [parts[i] for i in which]
                 colour = night if dark else light
                 colour = {INK: ink, "kotlin": "url(#kotlin)"}.get(colour, colour)
                 mark += f'<path fill="{colour}" d="{drawn(chosen, matrix)}"/>'

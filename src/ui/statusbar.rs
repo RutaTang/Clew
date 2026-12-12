@@ -29,6 +29,9 @@ pub(crate) fn short_kind(kind: &str) -> &'static str {
         "instance" => "inst",
         "inductive" => "ind",
         "axiom" => "axiom",
+        // A Solidity event and custom error.
+        "event" => "event",
+        "error" => "error",
         // A stylesheet's rule (`.card > h2`), and a test file's suites and
         // tests (`describe`, `it`).
         "rule" => "rule",

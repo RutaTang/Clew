@@ -514,13 +514,14 @@ impl MenuPlacement {
 ///
 /// The titles are in English, whatever the interface speaks: the menu finds
 /// its items' chords by them. They are shown through `crate::i18n::lookup`.
-pub const MENU_RESERVED: [(Chord, &str); 6] = [
+pub const MENU_RESERVED: [(Chord, &str); 7] = [
     (Chord::cmd('q'), tr_noop!("Quit Clew")),
     (Chord::cmd('w'), tr_noop!("Close Window")),
     (Chord::cmd('n'), tr_noop!("New Window")),
     (Chord::cmd('o'), tr_noop!("Open Folder…")),
     (Chord::cmd(','), tr_noop!("Settings…")),
     (Chord::cmd('h'), tr_noop!("Hide Clew")),
+    (Chord::cmd('m'), tr_noop!("Minimize")),
 ];
 
 /// The key part of a chord, normalized so equal chords compare equal:

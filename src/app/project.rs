@@ -1438,7 +1438,7 @@ impl App {
                 self.recent_folders = folders;
                 Task::none()
             }
-            ProjectMsg::FolderPicked(Some(root)) => {
+            ProjectMsg::FolderPicked(Some(root)) | ProjectMsg::OpenInstead(root) => {
                 // The user asking for a project is the retry a latched
                 // handshake refusal does not take on its own; without it
                 // `start_scan` would park this root waiting for a server that

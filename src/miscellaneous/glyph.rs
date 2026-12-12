@@ -211,6 +211,8 @@ pub enum Glyph {
     SplitView,
     /// A window with its title bar: another application's.
     AppWindow,
+    /// A window with its title bar and a plus in it: another of Clew's.
+    NewWindow,
 }
 
 impl Glyph {
@@ -518,10 +520,14 @@ fn body(g: Glyph) -> &'static str {
             "<path d='M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z'/>\
              <circle cx='7.5' cy='7.5' r='1.2' fill='STROKE' stroke='none'/>"
         }
+        // Lucide's list, edge to edge of the grid as [`ListChecks`] beside
+        // it is, its lines where that one's are: drawn 14 across and 10
+        // down it stood a fifth smaller than every icon in the View menu's
+        // column.
         List => {
-            "<circle cx='5.5' cy='7' r='1' fill='STROKE' stroke='none'/><path d='M9 7 H19'/>\
-             <circle cx='5.5' cy='12' r='1' fill='STROKE' stroke='none'/><path d='M9 12 H19'/>\
-             <circle cx='5.5' cy='17' r='1' fill='STROKE' stroke='none'/><path d='M9 17 H19'/>"
+            "<path d='M3 5h.01'/><path d='M8 5h13'/>\
+             <path d='M3 12h.01'/><path d='M8 12h13'/>\
+             <path d='M3 19h.01'/><path d='M8 19h13'/>"
         }
         Cube => {
             "<path d='M12 3.8 L19.5 8 V16 L12 20.2 L4.5 16 V8 Z'/>\
@@ -761,6 +767,12 @@ fn body(g: Glyph) -> &'static str {
         AppWindow => {
             "<rect width='18' height='18' x='3' y='3' rx='2'/><path d='M3 9h18'/>\
              <path d='M7 6h.01'/><path d='M10.5 6h.01'/>"
+        }
+        // The same frame and bar, so the two stand alike in a menu, and the
+        // plus in the middle of the room under the bar.
+        NewWindow => {
+            "<rect width='18' height='18' x='3' y='3' rx='2'/><path d='M3 9h18'/>\
+             <path d='M12 12v6'/><path d='M9 15h6'/>"
         }
     }
 }

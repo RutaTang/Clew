@@ -2,7 +2,10 @@
 """The README's contributors and its two charts, drawn from what GitHub says of
 the project today: contributors.svg, a wall of who has committed;
 star-history.svg and download-history.svg, each for GitHub's light theme and
-for its dark one.
+for its dark one. Each chart is drawn on a ground of its own, the theme's
+page: where a reader's device asks for dark and the page stays light (or the
+other way round), the one shown is still ink on its own ground, never pale
+ink on a white page.
 
 A job draws them every day (.github/workflows/readme-charts.yml), through
 readme-charts.sh. To see them without putting them anywhere:
@@ -48,9 +51,13 @@ FACE_PIXELS = 3 * FACE
 # A chart, in points: two stand side by side in the README, whose page is 830
 # wide on GitHub.
 WIDTH, HEIGHT = 410, 296
-LEFT, RIGHT, TOP, FOOT = 54, 396, 50, 238
-# The suffix of each theme's file, and its ink.
-THEMES = [("", "#1f2328"), (".dark", "#e6edf3")]
+LEFT, RIGHT, TOP, FOOT = 58, 396, 50, 238
+# The suffix of each theme's file, its ink, and the ground under it: GitHub's
+# page in that theme, so that on its own page the ground is not seen.
+THEMES = [("", "#1f2328", "#ffffff"), (".dark", "#e6edf3", "#0d1117")]
+# How round the ground's corners are, and how far the words keep from its
+# edge.
+CORNER, EDGE = 12, 10
 
 Day = datetime.date
 Spot = tuple[float, float]
@@ -248,12 +255,12 @@ def chart(
     words = hand.write(title, start + 28, 31, 20)
     for d, month in months(first, last):
         # One begun just now has no room for its name yet.
-        if across(d) + hand.width(month, 12) / 2 <= WIDTH:
+        if across(d) + hand.width(month, 12) / 2 <= WIDTH - EDGE:
             words += hand.write(month, across(d), FOOT + 19, 12, 0.5)
     for n in counts(most):
         words += hand.write(said_short(n), LEFT - 8, up(n) + 4, 12, 1.0)
     words += hand.write("Date", (LEFT + RIGHT) / 2, FOOT + 43, 13, 0.5)
-    upright = hand.write(side, -(TOP + FOOT) / 2, 15, 13, 0.5)
+    upright = hand.write(side, -(TOP + FOOT) / 2, 20, 13, 0.5)
 
     box = hand.width(REPO, 13) + 36
     x, y = LEFT + 9, TOP + 4
@@ -264,8 +271,9 @@ def chart(
     corners += [(x + box - a, y + 26 - b) for a, b in turn]
     corners += [(x + a, y + 26 - b) for a, b in reversed(turn)]
     said = f"{title}: {days[-1][1]:,} by {last:%B} {last.day}, {last.year}"
-    for theme, ink in THEMES:
-        body = round_face(0, REPO, owner, start, 14, 21)
+    for theme, ink, ground in THEMES:
+        body = f'  <rect width="{WIDTH}" height="{HEIGHT}" rx="{CORNER}" fill="{ground}"/>\n'
+        body += round_face(0, REPO, owner, start, 14, 21)
         pen = f'fill="none" stroke="{ink}" stroke-width="2.4" stroke-linecap="round"'
         body += f'  <path {pen} d="{by_hand([(LEFT, TOP), (LEFT, FOOT)], 1)}"/>\n'
         body += f'  <path {pen} d="{by_hand([(LEFT, FOOT), (RIGHT, FOOT)], 2)}"/>\n'

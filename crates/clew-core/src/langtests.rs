@@ -30,6 +30,10 @@ pub fn handles(lang: &str) -> bool {
             | "erlang"
             | "elixir"
             | "haskell"
+            | "dafny"
+            | "solidity"
+            | "lua"
+            | "swift"
             | "c"
             | "cpp"
     )
@@ -59,6 +63,16 @@ pub fn tests(lang: &str, rel: &str, source: &str) -> Vec<Runnable> {
         ),
         "ruby" => minitest_tests(&lines),
         "zig" => zig_tests(&lines),
+        "dafny" => dafny_tests(&lines),
+        "solidity" => crate::solidity::tests(rel, source),
+        // busted's spec files (`describe`, `it`), else LuaUnit's tests.
+        "lua" if rel.ends_with("_spec.lua") => called_tests(
+            &lines,
+            &["it", "pending", "spec", "test"],
+            &["describe", "context", "insulate", "expose"],
+        ),
+        "lua" => crate::lua::luaunit_tests(&lines),
+        "swift" => swift_tests(rel, source),
         "erlang" => erlang_tests(rel, &lines),
         "elixir" => called_tests(&lines, &["test"], &["describe"]),
         "haskell" => {
@@ -90,7 +104,14 @@ pub fn tests(lang: &str, rel: &str, source: &str) -> Vec<Runnable> {
     // A Dart test file's `main` is its tests' (`group`, `test` inside it):
     // they are what its ▶s run.
     let tests_main = lang == "dart" && !out.is_empty();
-    if let Some(line) = main_line(lang, &lines).filter(|_| !tests_main) {
+    // A Swift program's `main.swift` (or a script) starts at its first
+    // statement.
+    let main = main_line(lang, &lines).or_else(|| {
+        (lang == "swift")
+            .then(|| swift_script_start(rel, &lines))
+            .flatten()
+    });
+    if let Some(line) = main.filter(|_| !tests_main) {
         out.push(Runnable {
             kind: RunnableKind::Main,
             name: "main".to_string(),
@@ -248,6 +269,15 @@ pub fn main_line(lang: &str, lines: &[&str]) -> Option<usize> {
                 .any(|p| t.starts_with(p))
         }),
         "zig" => at(&|l, t| top(l) && t.starts_with("pub fn main(")),
+        // The type marked `@main`: its attribute's line, where its
+        // declaration starts.
+        "swift" => at(&|_, t| t == "@main" || t.starts_with("@main ") || t.starts_with("@main\t")),
+        // Dafny's `method Main(`, in a module or not, or the method its
+        // `{:main}` names.
+        "dafny" => at(&|_, t| {
+            dafny_method(t)
+                .is_some_and(|(name, attributes)| name == "Main" || attributes.contains("{:main}"))
+        }),
         "haskell" => {
             let module = lines
                 .iter()
@@ -269,6 +299,7 @@ pub fn main_line(lang: &str, lines: &[&str]) -> Option<usize> {
                 .then(|| at(&|l, _| l.starts_with("main(")))
                 .flatten()
         }
+        "lua" => crate::lua::main_line(lines),
         "ruby" => at(&|_, t| {
             t.starts_with("if __FILE__ == $0")
                 || t.starts_with("if $0 == __FILE__")
@@ -647,6 +678,269 @@ fn zig_tests(lines: &[&str]) -> Vec<Runnable> {
     out
 }
 
+/// The method a Dafny line declares: its name, and what stands between
+/// `method` and it (its attributes). Past the words a method may begin
+/// with (`static`, `ghost`, `opaque`).
+fn dafny_method(line: &str) -> Option<(&str, &str)> {
+    let mut rest = line.trim_start();
+    for word in ["static ", "ghost ", "opaque "] {
+        rest = rest.strip_prefix(word).map_or(rest, str::trim_start);
+    }
+    let rest = rest.strip_prefix("method")?;
+    if !rest.starts_with([' ', '\t', '{']) {
+        return None;
+    }
+    // (Past its attributes, each `{:name …}`.)
+    let mut at = 0;
+    let bytes = rest.as_bytes();
+    loop {
+        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        if rest[at..].starts_with("{:") {
+            at += rest[at..].find('}')? + 1;
+        } else {
+            break;
+        }
+    }
+    let name = &rest[at..];
+    let end = name
+        .find(|c: char| !(c == '_' || c == '?' || c == '\'' || c.is_alphanumeric()))
+        .unwrap_or(name.len());
+    (end > 0).then(|| (&name[..end], &rest[..at]))
+}
+
+/// Dafny: a method `dafny test` runs — one with the attribute `{:test}`,
+/// or `@Test` on the lines above it — in its module and class, by which
+/// the runner names it (`Shop.Checkout.TestPay`).
+fn dafny_tests(lines: &[&str]) -> Vec<Runnable> {
+    let mut out = Vec::new();
+    // The modules and classes open, each with the indentation it was
+    // opened at.
+    let mut open: Vec<(usize, String)> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let t = line.trim_start();
+        if t.is_empty() || t.starts_with("//") {
+            continue;
+        }
+        let depth = indent(line);
+        while open.last().is_some_and(|(at, _)| *at >= depth) && !t.starts_with('{') {
+            open.pop();
+        }
+        let scope = ["abstract module ", "module ", "class ", "trait "]
+            .iter()
+            .find_map(|keyword| t.strip_prefix(keyword))
+            .and_then(|rest| {
+                // (Past a module's attributes.)
+                let rest = match rest.trim_start().strip_prefix("{:") {
+                    Some(after) => after.split_once('}')?.1,
+                    None => rest,
+                };
+                let name: String = rest
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| *c == '_' || *c == '.' || c.is_alphanumeric())
+                    .collect();
+                (!name.is_empty()).then_some(name)
+            });
+        if let Some(name) = scope {
+            open.push((depth, name));
+            continue;
+        }
+        let Some((name, attributes)) = dafny_method(t) else {
+            continue;
+        };
+        let annotated = lines[..i]
+            .iter()
+            .rev()
+            .map(|l| l.trim())
+            .take_while(|l| l.starts_with('@') || l.starts_with("//") || l.is_empty())
+            .any(|l| l == "@Test" || l.starts_with("@Test "));
+        if !(attributes.contains("{:test}") || annotated) {
+            continue;
+        }
+        let end = span_from(lines, i);
+        let scopes = open.iter().map(|(_, name)| name.clone()).collect();
+        out.push(test(name.to_string(), i, end, scopes));
+    }
+    out
+}
+
+/// Swift: Swift Testing's `@Test` functions and XCTest's `test…()`
+/// methods ([`crate::swift::is_test`]), each in the types around it (`Outer`,
+/// `Inner`), by which `swift test` names it; each type holding some, a
+/// group of its own.
+fn swift_tests(rel: &str, source: &str) -> Vec<Runnable> {
+    let lang = crate::highlight::Lang::Swift;
+    let Some(tree) = crate::highlight::parse(source, lang) else {
+        return Vec::new();
+    };
+    let located = crate::outline::located_in(&tree, source, lang);
+    let lines: Vec<&str> = source.lines().collect();
+    let entries = crate::outline::EntryPoints::new(&lines, "swift", rel);
+    let types: Vec<&crate::outline::Located> = located
+        .iter()
+        .filter(|l| matches!(l.symbol.kind.as_str(), "class" | "struct" | "enum" | "impl"))
+        .collect();
+    // The types around `l`, outermost first.
+    let around = |l: &crate::outline::Located| -> Vec<&crate::outline::Located> {
+        let mut found: Vec<&crate::outline::Located> = types
+            .iter()
+            .copied()
+            .filter(|t| t.declaration.0 < l.declaration.0 && l.declaration.1 <= t.declaration.1)
+            .collect();
+        found.sort_by_key(|t| t.declaration.0);
+        found
+    };
+    let mut out = Vec::new();
+    let mut groups: Vec<&crate::outline::Located> = Vec::new();
+    for l in located.iter().filter(|l| {
+        crate::outline::is_callable(&l.symbol.kind)
+            && entries.is_test(l.symbol.line, &l.symbol.name)
+    }) {
+        let scopes = around(l);
+        if let Some(own) = scopes.last()
+            && !groups.iter().any(|g| g.declaration == own.declaration)
+        {
+            groups.push(own);
+        }
+        let names = scopes.iter().map(|t| t.symbol.name.clone()).collect();
+        let (line, end) = (l.symbol.line - 1, l.symbol.end_line.max(l.symbol.line) - 1);
+        // Its mark on the line naming it: the declaration starts at its
+        // attributes.
+        let named = (line..=end)
+            .find(|&i| {
+                lines
+                    .get(i)
+                    .is_some_and(|t| t.contains(&format!("func {}", l.symbol.name)))
+            })
+            .unwrap_or(line);
+        out.push(test(l.symbol.name.clone(), named, end, names));
+    }
+    for group in groups {
+        let outer = around(group)
+            .iter()
+            .map(|t| t.symbol.name.clone())
+            .collect();
+        out.push(Runnable {
+            kind: RunnableKind::Tests,
+            name: group.symbol.name.clone(),
+            line: group.symbol.line,
+            span: (
+                group.symbol.line,
+                group.symbol.end_line.max(group.symbol.line),
+            ),
+            scopes: outer,
+        });
+    }
+    out.sort_by_key(|r| r.line);
+    out
+}
+
+/// The 1-based line a Swift program with no `@main` starts at: the first
+/// statement of its `main.swift`, or of a script (a file whose first line
+/// is a `#!`) — what is no import, declaration or attribute.
+fn swift_script_start(rel: &str, lines: &[&str]) -> Option<usize> {
+    let main = rel.rsplit('/').next() == Some("main.swift");
+    let script = lines.first().is_some_and(|l| l.starts_with("#!"));
+    if !main && !script {
+        return None;
+    }
+    const DECLARES: &[&str] = &[
+        "import",
+        "func",
+        "class",
+        "struct",
+        "enum",
+        "protocol",
+        "extension",
+        "actor",
+        "typealias",
+        "precedencegroup",
+        "operator",
+        "prefix",
+        "postfix",
+        "infix",
+        "macro",
+        "public",
+        "private",
+        "fileprivate",
+        "internal",
+        "package",
+        "open",
+        "final",
+        "indirect",
+    ];
+    let mut comment = false;
+    for (i, line) in lines.iter().enumerate() {
+        let t = line.trim();
+        if comment {
+            comment = !t.contains("*/");
+            continue;
+        }
+        if t.starts_with("/*") {
+            comment = !t.contains("*/");
+            continue;
+        }
+        if t.is_empty() || t.starts_with("//") || t.starts_with('#') || t.starts_with('@') {
+            continue;
+        }
+        // Only what starts at the file's top level: a declaration's body
+        // is indented.
+        if line.starts_with([' ', '\t', '}', ')', ']']) {
+            continue;
+        }
+        let first = t
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .next()
+            .unwrap_or("");
+        if DECLARES.contains(&first) {
+            continue;
+        }
+        return Some(i + 1);
+    }
+    None
+}
+
+/// The package `file` is in — its folder, the one holding `Package.swift`
+/// at or above `file`'s, up to `root` — with the target it is in, as the
+/// manifest says ([`crate::swift::module_of`]).
+fn swift_package(root: &Path, file: &Path) -> Option<(PathBuf, Option<crate::swift::Target>)> {
+    let dir = above(root, file, &["Package.swift"])?;
+    let manifest = std::fs::read_to_string(dir.join("Package.swift")).unwrap_or_default();
+    let targets = crate::swift::package_targets(&manifest);
+    let module = crate::swift::module_of(file, [(dir.as_path(), targets.as_slice())]);
+    let target = module.and_then(|(_, name)| targets.iter().find(|t| t.name == name).cloned());
+    Some((dir, target))
+}
+
+/// The pattern `swift test --filter` is given for `runnable`, a test of
+/// the module `module` (`""` where it is not known): a test by its module,
+/// its types and its name — an XCTest method's ID ends there, a Swift
+/// Testing function's goes on with its labels (`adds(n:)`); a group by its
+/// types. A regular expression: its dots escaped.
+fn swift_filter(module: &str, runnable: &Runnable) -> String {
+    let escape = |s: &str| {
+        s.chars()
+            .flat_map(|c| match c.is_alphanumeric() || c == '_' {
+                true => vec![c],
+                false => vec!['\\', c],
+            })
+            .collect::<String>()
+    };
+    let mut path: Vec<String> = runnable.scopes.iter().map(|s| escape(s)).collect();
+    path.push(escape(&runnable.name));
+    let prefix = match module.is_empty() {
+        true => String::new(),
+        false => format!("^{}\\.", escape(module)),
+    };
+    let joined = path.join("/");
+    match runnable.kind {
+        RunnableKind::Test => format!("{prefix}{joined}(\\(|$)"),
+        _ => format!("{prefix}{joined}/"),
+    }
+}
+
 /// Erlang: EUnit's `x_test()` functions and `x_test_()` generators, and a
 /// Common Test suite's (`x_SUITE.erl`) cases — its functions of one
 /// argument, less the suite's own callbacks.
@@ -978,6 +1272,83 @@ pub fn test_command(
             }
             let dir = file.parent().unwrap_or(root);
             Ok(command(tool("zig")?, args, dir))
+        }
+        // `dafny test`, of the file — or of its project, where a
+        // `dfyconfig.toml` above it says which files and options make
+        // it — with the one test by its name in full, as the runner's
+        // filter reads it (a regular expression).
+        "dafny" => {
+            let mut args = vec!["test".to_string()];
+            if !whole_file {
+                let mut path: Vec<String> = runnable.scopes.clone();
+                if runnable.kind == RunnableKind::Test {
+                    path.push(runnable.name.clone());
+                }
+                let named = path.join(".").replace('.', "\\.").replace('?', "\\?");
+                args.push("--methods-to-test".into());
+                args.push(match runnable.kind {
+                    RunnableKind::Test => format!("(^|\\.){named}$"),
+                    _ => format!("(^|\\.){named}\\."),
+                });
+            }
+            let (target, dir) = dafny_target(root, file);
+            args.push(target);
+            Ok(command(tool("dafny")?, args, &dir))
+        }
+        // `forge test`, from the folder holding `foundry.toml`.
+        "solidity" => {
+            let dir = above(root, file, &["foundry.toml"])
+                .ok_or_else(|| no_manifest("foundry.toml", file))?;
+            let args = crate::solidity::forge_args(runnable, &rel_slash(&dir, file));
+            Ok(command(tool("forge")?, args, &dir))
+        }
+        // busted, of a spec file, from the folder its `.busted` settings
+        // are in, one test or group by its full name; LuaUnit's, the file
+        // run by `lua` with the test or class named after it.
+        "lua" if file.to_string_lossy().ends_with("_spec.lua") => {
+            let dir = above(root, file, &[".busted"]).unwrap_or_else(|| root.to_path_buf());
+            let mut args = vec![rel_slash(&dir, file)];
+            if !whole_file {
+                let mut names = runnable.scopes.clone();
+                names.push(runnable.name.clone());
+                args.push("--filter".into());
+                args.push(crate::lua::busted_filter(
+                    &names,
+                    runnable.kind == RunnableKind::Tests,
+                ));
+            }
+            Ok(command(tool("busted")?, args, &dir))
+        }
+        "lua" => {
+            let mut args = vec![rel_slash(root, file)];
+            if !whole_file {
+                let mut names = runnable.scopes.clone();
+                names.push(runnable.name.clone());
+                args.push(names.join("."));
+            }
+            Ok(command(tool("lua")?, args, root))
+        }
+        // `swift test`, from the package's folder, the test (or a group, or
+        // each of the file's) picked by `--filter` ([`swift_filter`]); the
+        // build builds the tests first.
+        "swift" => {
+            let (dir, target) =
+                swift_package(root, file).ok_or_else(|| no_manifest("Package.swift", file))?;
+            let module = target.map(|t| t.name).unwrap_or_default();
+            let mut args = vec!["test".to_string()];
+            let picked: Vec<Runnable> = match whole_file {
+                true => swift_tests(&file.to_string_lossy(), source)
+                    .into_iter()
+                    // (Each type of tests, and each test of none.)
+                    .filter(|r| r.scopes.is_empty())
+                    .collect(),
+                false => vec![runnable.clone()],
+            };
+            for r in &picked {
+                args.push("--filter".into());
+                args.push(swift_filter(&module, r));
+            }
+            Ok(command(tool("swift")?, args, &dir))
         }
         "erlang" => {
             let project = above(root, file, &["rebar.config"])
@@ -2295,7 +2666,7 @@ pub fn test_end(lang: &str, said: &str) -> Option<i64> {
 pub fn handles_main(lang: &str) -> bool {
     matches!(
         lang,
-        "kotlin" | "scala" | "elixir" | "csharp" | "zig" | "bash"
+        "kotlin" | "scala" | "elixir" | "csharp" | "zig" | "bash" | "dafny" | "lua" | "swift"
     )
 }
 
@@ -2809,6 +3180,48 @@ pub fn main_command_given(
                 ))
             }
         },
+        // `dafny run`, of the file with a `Main` — or of its project,
+        // where a `dfyconfig.toml` above it makes one.
+        "dafny" => {
+            let (target, dir) = dafny_target(root, file);
+            let project = target.ends_with("dfyconfig.toml");
+            let has_main = std::fs::read_to_string(file).is_ok_and(|source| {
+                main_line("dafny", &source.lines().collect::<Vec<_>>()).is_some()
+            });
+            if !project && !has_main {
+                return Err(no_main(file));
+            }
+            let dir = if project { dir } else { own(&dir) };
+            Ok(command(
+                tool("dafny")?,
+                after(vec!["run".into(), target], Some("--")),
+                &dir,
+            ))
+        }
+        // A Lua script, by `lua`, from the project's folder, where its
+        // `require`s are looked for (`package.path`'s `./?.lua`).
+        "lua" => Ok(command(tool("lua")?, after(vec![name], None), &own(root))),
+        // `swift run` of the executable target the file is in (by its
+        // product's name, where one names it), from its package's folder;
+        // a file in no package, a script, by `swift` itself — each given
+        // the program's arguments as they are.
+        "swift" => match swift_package(root, file) {
+            Some((dir, target)) => {
+                let target = target
+                    .filter(|t| t.kind == crate::swift::TargetKind::Executable)
+                    .ok_or_else(|| no_main(file))?;
+                let product = target.product.unwrap_or(target.name);
+                Ok(command(
+                    tool("swift")?,
+                    after(vec!["run".into(), product], None),
+                    &dir,
+                ))
+            }
+            None => {
+                let dir = file.parent().unwrap_or(root);
+                Ok(command(tool("swift")?, after(vec![name], None), &own(dir)))
+            }
+        },
         // A shell script, by the shell its first line names, from the
         // project's folder, where a script's own paths most often start.
         "bash" => {
@@ -2826,6 +3239,22 @@ pub fn main_command_given(
             Ok(command(shell, after(words, None), &own(root)))
         }
         _ => Err(format!("{rel} has no program to run", rel = lang)),
+    }
+}
+
+/// What `dafny` is given for `file`, and the folder it runs in: the
+/// project file above it (`dfyconfig.toml`, which names the project's
+/// files and options) from its folder, else the file by its name from its
+/// own folder.
+fn dafny_target(root: &Path, file: &Path) -> (String, PathBuf) {
+    match above(root, file, &["dfyconfig.toml"]) {
+        Some(dir) => ("dfyconfig.toml".to_string(), dir),
+        None => (
+            file.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            file.parent().unwrap_or(root).to_path_buf(),
+        ),
     }
 }
 
@@ -4179,6 +4608,439 @@ mod tests {
         assert!(
             run.starts_with("ExUnit.configure(timeout: :infinity)\n"),
             "{run}"
+        );
+    }
+
+    /// Swift's tests are Swift Testing's `@Test` functions and XCTest's
+    /// `test…()` methods, each in its types; `swift test --filter` runs
+    /// one by its module (the target `Package.swift` puts it in), types and
+    /// name, a type's by the type, a file's by each of its types. `swift
+    /// run` runs the executable target a file is in, by its product; a
+    /// file in no package is a script `swift` runs. No debugger.
+    #[cfg(unix)]
+    #[test]
+    fn swift_runs_and_tests_by_its_own_tool() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = include_str!("../tests/fixtures/langs/a.swift");
+        let found = tests("swift", "Tests/ShopTests/a.swift", fixture);
+        let got: Vec<(RunnableKind, &str, usize, Vec<String>)> = found
+            .iter()
+            .map(|r| (r.kind, r.name.as_str(), r.line, r.scopes.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (RunnableKind::Tests, "", 1, vec![]),
+                (RunnableKind::Tests, "CartTests", 91, vec![]),
+                (
+                    RunnableKind::Test,
+                    "testAdd",
+                    92,
+                    vec!["CartTests".to_string()]
+                ),
+                (RunnableKind::Tests, "ShopSuite", 99, vec![]),
+                (
+                    RunnableKind::Test,
+                    "freeIsFree",
+                    101,
+                    vec!["ShopSuite".to_string()]
+                ),
+                (RunnableKind::Main, "main", 106, vec![]),
+            ]
+        );
+        let free = "import Testing\n\n@Test func adds() {}\n\nstruct Outer {\n    @Suite struct Inner {\n        @Test(arguments: [1, 2]) func each(n: Int) {}\n    }\n}\n";
+        let found = tests("swift", "Tests/T/b.swift", free);
+        let got: Vec<(&str, Vec<String>)> = found
+            .iter()
+            .filter(|r| r.kind == RunnableKind::Test)
+            .map(|r| (r.name.as_str(), r.scopes.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("adds", vec![]),
+                ("each", vec!["Outer".to_string(), "Inner".to_string()]),
+            ]
+        );
+        // `main.swift` starts at its first statement; a library file has
+        // no start.
+        let main = "import Foundation\n\n// Greets.\nfunc greet() {}\n\ngreet()\n";
+        let at = tests("swift", "Sources/shop/main.swift", main);
+        assert_eq!(
+            at.last().map(|r| (r.kind, r.line)),
+            Some((RunnableKind::Main, 6))
+        );
+        assert!(tests("swift", "Sources/Shop/lib.swift", main).is_empty());
+
+        let tmp = crate::testutil::TempDir::new("langtests-swift");
+        let root = tmp.path().to_path_buf();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let swift = write("bin/swift", "#!/bin/sh\n");
+        std::fs::set_permissions(&swift, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let search = root.join("bin");
+        let search = search.as_os_str();
+        write(
+            "shop/Package.swift",
+            "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(\n    name: \"Shop\",\n    products: [.executable(name: \"shop\", targets: [\"ShopCLI\"])],\n    targets: [\n        .target(name: \"ShopLib\"),\n        .executableTarget(name: \"ShopCLI\", dependencies: [\"ShopLib\"]),\n        .testTarget(name: \"ShopLibTests\", dependencies: [\"ShopLib\"]),\n    ]\n)\n",
+        );
+        let file = write("shop/Tests/ShopLibTests/a.swift", fixture);
+        let found = tests("swift", "shop/Tests/ShopLibTests/a.swift", fixture);
+        let one = |r: &Runnable| test_command(&root, &file, "swift", fixture, r, search).unwrap();
+        let xc = one(&found[2]);
+        assert_eq!(xc.program, swift);
+        assert_eq!(
+            xc.args,
+            [
+                "test",
+                "--filter",
+                r"^ShopLibTests\.CartTests/testAdd(\(|$)"
+            ]
+        );
+        assert_eq!(xc.cwd, root.join("shop"));
+        assert_eq!(
+            one(&found[4]).args,
+            [
+                "test",
+                "--filter",
+                r"^ShopLibTests\.ShopSuite/freeIsFree(\(|$)"
+            ]
+        );
+        assert_eq!(
+            one(&found[3]).args,
+            ["test", "--filter", r"^ShopLibTests\.ShopSuite/"]
+        );
+        assert_eq!(
+            one(&found[0]).args,
+            [
+                "test",
+                "--filter",
+                r"^ShopLibTests\.CartTests/",
+                "--filter",
+                r"^ShopLibTests\.ShopSuite/"
+            ]
+        );
+        assert!(handles_main("swift") && main_debugger(&root, &file, "swift").is_none());
+        assert!(test_debugger(&root, &file, "swift").is_none());
+        // The executable target's product, from the package's folder.
+        let main = write("shop/Sources/ShopCLI/main.swift", "print(1)\n");
+        let run = main_command(&root, &main, "swift", search).unwrap();
+        assert_eq!(
+            (run.args, run.cwd),
+            (vec!["run".to_string(), "shop".into()], root.join("shop"))
+        );
+        let given = ["--fast".to_string()];
+        let run = main_command_given(&root, &main, "swift", search, &given, None).unwrap();
+        assert_eq!(run.args, ["run", "shop", "--fast"]);
+        // A library's file runs nothing; a file in no package is a script.
+        let lib = write("shop/Sources/ShopLib/Cart.swift", "struct Cart {}\n");
+        assert!(main_command(&root, &lib, "swift", search).is_err());
+        let script = write("tools/hello.swift", "#!/usr/bin/env swift\nprint(\"hi\")\n");
+        let run = main_command_given(&root, &script, "swift", search, &given, None).unwrap();
+        assert_eq!(
+            (run.args, run.cwd),
+            (
+                vec![script.to_string_lossy().into_owned(), "--fast".into()],
+                root.join("tools")
+            )
+        );
+    }
+
+    /// Dafny's tests are its `{:test}` methods (and those under `@Test`),
+    /// each named for the runner by its module and class; `dafny test`
+    /// runs one by that name, a file's by the file, a project's by its
+    /// `dfyconfig.toml`. `dafny run` runs a file with a `Main`, or the
+    /// project; it has no debugger.
+    #[cfg(unix)]
+    #[test]
+    fn dafny_runs_and_tests_by_its_own_tool() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = include_str!("../tests/fixtures/langs/a.dfy");
+        let found = tests("dafny", "a.dfy", fixture);
+        let got: Vec<(RunnableKind, &str, usize, Vec<String>)> = found
+            .iter()
+            .map(|r| (r.kind, r.name.as_str(), r.line, r.scopes.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (RunnableKind::Tests, "", 1, vec![]),
+                (
+                    RunnableKind::Test,
+                    "TestTotal",
+                    74,
+                    vec!["Shop".to_string()]
+                ),
+                (RunnableKind::Main, "main", 79, vec![]),
+            ]
+        );
+        let lines: Vec<&str> = fixture.lines().collect();
+        assert_eq!(main_line("dafny", &lines), Some(79));
+        let other = "module A.B {\n  class C {\n    @Test\n    static method Checks() { }\n    method {:main} Start() { }\n    method {:testing} Not() { }\n  }\n}\n@Test\n@IsolateAssertions\nmethod Top() { }\n";
+        let found = tests("dafny", "b.dfy", other);
+        let got: Vec<(&str, Vec<String>)> = found
+            .iter()
+            .filter(|r| r.kind == RunnableKind::Test)
+            .map(|r| (r.name.as_str(), r.scopes.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("Checks", vec!["A.B".to_string(), "C".to_string()]),
+                ("Top", vec![]),
+            ]
+        );
+        assert_eq!(
+            main_line("dafny", &other.lines().collect::<Vec<_>>()),
+            Some(5)
+        );
+
+        let tmp = crate::testutil::TempDir::new("langtests-dafny");
+        let root = tmp.path().to_path_buf();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let dafny = write("bin/dafny", "#!/bin/sh\n");
+        std::fs::set_permissions(&dafny, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let search = root.join("bin");
+        let search = search.as_os_str();
+        let file = write("one/a.dfy", fixture);
+        let found = tests("dafny", "one/a.dfy", fixture);
+        let one = test_command(&root, &file, "dafny", fixture, &found[1], search).unwrap();
+        assert_eq!(one.program, dafny);
+        assert_eq!(
+            one.args,
+            [
+                "test",
+                "--methods-to-test",
+                r"(^|\.)Shop\.TestTotal$",
+                "a.dfy"
+            ]
+        );
+        assert_eq!(one.cwd, root.join("one"));
+        let all = test_command(&root, &file, "dafny", fixture, &found[0], search).unwrap();
+        assert_eq!(all.args, ["test", "a.dfy"]);
+        assert!(handles_main("dafny") && main_debugger(&root, &file, "dafny").is_none());
+        let run = main_command(&root, &file, "dafny", search).unwrap();
+        assert_eq!(
+            (run.args, run.cwd),
+            (vec!["run".to_string(), "a.dfy".into()], root.join("one"))
+        );
+        let given = ["--fast".to_string()];
+        let run = main_command_given(&root, &file, "dafny", search, &given, None).unwrap();
+        assert_eq!(run.args, ["run", "a.dfy", "--", "--fast"]);
+        // A file with no `Main` is no program; in a project, the project's.
+        let lib = write("one/lib.dfy", "function Twice(x: int): int { x + x }\n");
+        assert!(main_command(&root, &lib, "dafny", search).is_err());
+        write("proj/dfyconfig.toml", "includes = [\"src/**/*.dfy\"]\n");
+        let lib = write(
+            "proj/src/lib.dfy",
+            "function Twice(x: int): int { x + x }\n",
+        );
+        let run = main_command(&root, &lib, "dafny", search).unwrap();
+        assert_eq!(
+            (run.args, run.cwd),
+            (
+                vec!["run".to_string(), "dfyconfig.toml".into()],
+                root.join("proj")
+            )
+        );
+        let all = test_command(&root, &lib, "dafny", "", &found[0], search).unwrap();
+        assert_eq!(
+            (all.args, all.cwd),
+            (
+                vec!["test".to_string(), "dfyconfig.toml".into()],
+                root.join("proj")
+            )
+        );
+    }
+
+    /// Solidity's tests are Foundry's: a `*.t.sol` file's `test…` and
+    /// `invariant…` functions, each in its contract, the contract a group.
+    /// `forge test` runs one by contract and name, a contract by its name,
+    /// a file by its path, from the folder holding `foundry.toml`. Solidity
+    /// has no program to run and no debugger.
+    #[cfg(unix)]
+    #[test]
+    fn solidity_tests_run_by_forge() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = include_str!("../tests/fixtures/langs/a.sol");
+        assert!(tests("solidity", "a.sol", fixture).is_empty());
+        let found = tests("solidity", "test/a.t.sol", fixture);
+        let got: Vec<(RunnableKind, &str, usize, Vec<String>)> = found
+            .iter()
+            .map(|r| (r.kind, r.name.as_str(), r.line, r.scopes.clone()))
+            .collect();
+        let scope = || vec!["VaultTest".to_string()];
+        assert_eq!(
+            got,
+            [
+                (RunnableKind::Tests, "", 1, vec![]),
+                (RunnableKind::Tests, "VaultTest", 109, vec![]),
+                (RunnableKind::Test, "test_Deposit", 116, scope()),
+                (RunnableKind::Test, "testFuzz_Fee", 121, scope()),
+                (RunnableKind::Test, "invariant_Open", 125, scope()),
+            ]
+        );
+        assert_eq!(
+            main_line("solidity", &fixture.lines().collect::<Vec<_>>()),
+            None
+        );
+
+        let tmp = crate::testutil::TempDir::new("langtests-solidity");
+        let root = tmp.path().to_path_buf();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let forge = write("bin/forge", "#!/bin/sh\n");
+        std::fs::set_permissions(&forge, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let search = root.join("bin");
+        let search = search.as_os_str();
+        let file = write("vault/test/a.t.sol", fixture);
+        // No `foundry.toml` above it: no project to run its tests in.
+        assert!(test_command(&root, &file, "solidity", fixture, &found[2], search).is_err());
+        write("vault/foundry.toml", "[profile.default]\n");
+        let one = test_command(&root, &file, "solidity", fixture, &found[2], search).unwrap();
+        assert_eq!(one.program, forge);
+        assert_eq!(
+            one.args,
+            [
+                "test",
+                "--match-contract",
+                "^VaultTest$",
+                "--match-test",
+                "^test_Deposit$"
+            ]
+        );
+        assert_eq!(one.cwd, root.join("vault"));
+        let group = test_command(&root, &file, "solidity", fixture, &found[1], search).unwrap();
+        assert_eq!(group.args, ["test", "--match-contract", "^VaultTest$"]);
+        let all = test_command(&root, &file, "solidity", fixture, &found[0], search).unwrap();
+        assert_eq!(all.args, ["test", "--match-path", "test/a.t.sol"]);
+        assert!(!handles_main("solidity") && !debugs_main("solidity"));
+        assert!(main_debugger(&root, &file, "solidity").is_none());
+    }
+
+    /// Lua's tests: a busted spec file's `it`s in their `describe`s, run
+    /// by busted with a filter for the full name, from the folder of the
+    /// project's `.busted`; a LuaUnit file's `TestX:testY` methods (the
+    /// class a group), run by `lua` with the name after the file. A Lua
+    /// file runs as a program by `lua`, from the project's folder, its
+    /// guard against `require` the margin's ▶; it has no debugger.
+    #[cfg(unix)]
+    #[test]
+    fn lua_runs_by_lua_and_tests_by_busted_or_luaunit() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = include_str!("../tests/fixtures/langs/a.lua");
+        let found = tests("lua", "a.lua", fixture);
+        let got: Vec<(RunnableKind, &str, usize, Vec<String>)> = found
+            .iter()
+            .map(|r| (r.kind, r.name.as_str(), r.line, r.scopes.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (RunnableKind::Tests, "", 1, vec![]),
+                (RunnableKind::Tests, "TestCart", 91, vec![]),
+                (
+                    RunnableKind::Test,
+                    "testSum",
+                    93,
+                    vec!["TestCart".to_string()]
+                ),
+                (RunnableKind::Main, "main", 103, vec![]),
+            ]
+        );
+        assert_eq!(found[2].span, (93, 96));
+        // No LuaUnit loaded, no tests.
+        assert!(tests("lua", "b.lua", "function TestA:testB() end\n").is_empty());
+        let spec = "describe(\"Cart\", function()\n  describe(\"sum\", function()\n    it(\"adds 1.5%\", function()\n      assert.equal(2, 1 + 1)\n    end)\n  end)\n  pending(\"empties\")\nend)\n";
+        let found = tests("lua", "spec/cart_spec.lua", spec);
+        let got: Vec<(RunnableKind, &str, usize, Vec<String>)> = found
+            .iter()
+            .map(|r| (r.kind, r.name.as_str(), r.line, r.scopes.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (RunnableKind::Tests, "", 1, vec![]),
+                (RunnableKind::Tests, "Cart", 1, vec![]),
+                (RunnableKind::Tests, "sum", 2, vec!["Cart".to_string()]),
+                (
+                    RunnableKind::Test,
+                    "adds 1.5%",
+                    3,
+                    vec!["Cart".to_string(), "sum".to_string()]
+                ),
+                (RunnableKind::Test, "empties", 7, vec!["Cart".to_string()]),
+            ]
+        );
+
+        let tmp = crate::testutil::TempDir::new("langtests-lua");
+        let root = tmp.path().to_path_buf();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        for tool in ["bin/lua", "bin/busted"] {
+            let path = write(tool, "#!/bin/sh\n");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let search = root.join("bin");
+        let search = search.as_os_str();
+        let file = write("pkg/spec/cart_spec.lua", spec);
+        write("pkg/.busted", "return {}\n");
+        let one = test_command(&root, &file, "lua", spec, &found[3], search).unwrap();
+        assert_eq!(one.program, root.join("bin/busted"));
+        assert_eq!(
+            one.args,
+            ["spec/cart_spec.lua", "--filter", "^Cart sum adds 1%.5%%$"]
+        );
+        assert_eq!(one.cwd, root.join("pkg"));
+        let group = test_command(&root, &file, "lua", spec, &found[1], search).unwrap();
+        assert_eq!(group.args, ["spec/cart_spec.lua", "--filter", "^Cart "]);
+        let all = test_command(&root, &file, "lua", spec, &found[0], search).unwrap();
+        assert_eq!(all.args, ["spec/cart_spec.lua"]);
+
+        let file = write("src/a.lua", fixture);
+        let found = tests("lua", "src/a.lua", fixture);
+        let one = test_command(&root, &file, "lua", fixture, &found[2], search).unwrap();
+        assert_eq!(one.program, root.join("bin/lua"));
+        assert_eq!(
+            (one.args, one.cwd),
+            (
+                vec!["src/a.lua".to_string(), "TestCart.testSum".into()],
+                root.clone()
+            )
+        );
+        let class = test_command(&root, &file, "lua", fixture, &found[1], search).unwrap();
+        assert_eq!(class.args, ["src/a.lua", "TestCart"]);
+        assert!(handles_main("lua") && main_debugger(&root, &file, "lua").is_none());
+        let given = ["x".to_string(), "y z".into()];
+        let run = main_command_given(&root, &file, "lua", search, &given, None).unwrap();
+        assert_eq!(run.program, root.join("bin/lua"));
+        assert_eq!(
+            (run.args, run.cwd),
+            (
+                vec![
+                    file.to_string_lossy().into_owned(),
+                    "x".into(),
+                    "y z".into()
+                ],
+                root.clone()
+            )
         );
     }
 

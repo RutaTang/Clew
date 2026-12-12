@@ -1,5 +1,7 @@
 //! A question's answers, reporting where they are laid out (see [`placed`]).
 
+use std::cell::Cell;
+
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Shell, Widget, mouse, overlay, renderer};
@@ -9,13 +11,17 @@ use crate::Message;
 use crate::app::model::Question;
 
 /// What a question's view needs of the gate its Allow goes through
-/// (`App::may_allow`): whether the Allow counts, and — to report where the
-/// answers are now ([`placed`]) — which question it is and where its
+/// (`App::may_allow`): whether the Allow counts, whether it is drawn as a
+/// button to press all the same (`App::looks_ready`), and — to report where
+/// the answers are now ([`placed`]) — which question it is and where its
 /// answers were last laid out. A bare `bool` (a view drawn on its own, in a
 /// test) reports nothing.
 #[derive(Debug, Clone)]
 pub(crate) struct Asked {
     pub ready: bool,
+    /// A button to press to look at, whether or not it counts yet
+    /// (`ui::press::Press::on_press_held`).
+    pub lit: bool,
     pub report: Option<(Question, Option<Option<Rectangle>>)>,
     /// Report the pointer moving over it too (`App::arm_on_enter`).
     pub arm: bool,
@@ -25,6 +31,7 @@ impl From<bool> for Asked {
     fn from(ready: bool) -> Self {
         Asked {
             ready,
+            lit: ready,
             report: None,
             arm: false,
         }
@@ -54,6 +61,46 @@ pub(crate) fn placed<'a>(
             content,
         }),
     }
+}
+
+thread_local! {
+    /// The window is being asked for its overlays inside a question's own
+    /// view (`Placed::overlay`).
+    static IN_QUESTION: Cell<bool> = const { Cell::new(false) };
+    /// A question's own tooltip gave its bubble in this asking.
+    static OWN_TIP: Cell<bool> = const { Cell::new(false) };
+    /// This asking leaves a question's own tooltips out: what else is open.
+    static WITHOUT_OWN_TIPS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `flag` set for as long as this lives, then as it was.
+struct Set(&'static std::thread::LocalKey<Cell<bool>>, bool);
+
+impl Set {
+    fn on(flag: &'static std::thread::LocalKey<Cell<bool>>) -> Self {
+        Set(flag, flag.replace(true))
+    }
+}
+
+impl Drop for Set {
+    fn drop(&mut self) {
+        self.0.set(self.1);
+    }
+}
+
+/// A tooltip shown where the pointer rests on what it names, about to
+/// give its bubble: whether to. A question's own is noted — it hides none
+/// of the question's answers from the pointer that rests on one of its
+/// controls, so the question stays within reach under it
+/// ([`watch_overlays`]) — and left out of the asking that looks for what
+/// else is open. Not for a tooltip clicked to stay: that one keeps its
+/// place while the pointer goes elsewhere, over an answer perhaps.
+pub(crate) fn hover_tip_given() -> bool {
+    if !IN_QUESTION.get() {
+        return true;
+    }
+    OWN_TIP.set(true);
+    !WITHOUT_OWN_TIPS.get()
 }
 
 /// See [`placed`].
@@ -322,6 +369,8 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Placed<'_> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        // What is asked under here is the question's own (`hover_tip_given`).
+        let _within = Set::on(&IN_QUESTION);
         self.content.as_widget_mut().overlay(
             &mut tree.children[0],
             layout,
@@ -355,8 +404,13 @@ pub(crate) struct Known {
 /// draws such an overlay over everything, so it may hide any question:
 /// read from what is drawn, frame by frame, it cannot be left standing by
 /// a picker taken away with its menu open, nor dropped by one picker's
-/// close while another opens. `content` is drawn with the window's
-/// corners as `known` says (`theme::with_window_corners`).
+/// close while another opens. Not a question's own tooltip, shown where
+/// the pointer rests on one of its controls ([`hover_tip_given`]): it
+/// comes up beside what the pointer is on, and a press there lands on that
+/// — counted, "Open Without Setup" went dead under the pointer as its
+/// tooltip came up, and again each time the pointer came back. `content`
+/// is drawn with the window's corners as `known` says
+/// (`theme::with_window_corners`).
 pub(crate) fn watch_overlays<'a>(
     known: Known,
     content: impl Into<Element<'a, Message>>,
@@ -541,15 +595,35 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Overlays<'_> {
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
         let (seen, children) = (&mut tree.state, &mut tree.children);
-        let overlay = self.content.as_widget_mut().overlay(
+        // Asked first for what is open: anything, and whether a question's
+        // own tooltip is among it — then, where one is, asked without
+        // those for what else is.
+        OWN_TIP.set(false);
+        let any = self
+            .content
+            .as_widget_mut()
+            .overlay(&mut children[0], layout, renderer, viewport, translation)
+            .is_some();
+        let open = if any && OWN_TIP.replace(false) {
+            let _without = Set::on(&WITHOUT_OWN_TIPS);
+            self.content
+                .as_widget_mut()
+                .overlay(&mut children[0], layout, renderer, viewport, translation)
+                .is_some()
+        } else {
+            any
+        };
+        seen.downcast_mut::<Seen>().open = open;
+        if !any {
+            return None;
+        }
+        self.content.as_widget_mut().overlay(
             &mut children[0],
             layout,
             renderer,
             viewport,
             translation,
-        );
-        seen.downcast_mut::<Seen>().open = overlay.is_some();
-        overlay
+        )
     }
 }
 
@@ -562,6 +636,7 @@ mod tests {
     use iced::widget::{button, column, space};
     use iced::{Event, Font, Pixels, Point, Rectangle, Size, mouse};
     use iced_test::runtime::user_interface::{Cache, UserInterface};
+    use std::cell::Cell;
 
     /// A release that is the first event after a move — what is above the
     /// question grew while its Allow was held — is told after where the
@@ -581,6 +656,7 @@ mod tests {
             |above: f32, known: Option<Option<Rectangle>>| -> iced::Element<'static, Message> {
                 let asked = Asked {
                     ready: true,
+                    lit: true,
                     report: Some((question.clone(), known)),
                     arm: false,
                 };
@@ -679,5 +755,132 @@ mod tests {
             ),
             "{sent:?}"
         );
+    }
+
+    /// A question's own tooltip, shown where the pointer rests on one of
+    /// its controls, is no overlay over it; a tooltip elsewhere is, one of
+    /// its own clicked to stay is, and its own is not counted out while
+    /// another overlay is up beside it.
+    #[test]
+    fn a_questions_own_resting_tooltip_is_no_overlay_over_it() {
+        use crate::ui::tip::tip;
+        use iced::widget::text;
+        use iced::widget::tooltip::Position;
+        let mut renderer = iced_test::futures::futures::executor::block_on(
+            <iced::Renderer as iced::advanced::renderer::Headless>::new(
+                Font::with_name("Fira Sans"),
+                Pixels(16.0),
+                None,
+            ),
+        )
+        .expect("a headless renderer");
+        let software = matches!(renderer, iced::Renderer::Secondary(_));
+        let question = Question::LspConsent(1);
+        // Four controls, each 40 high, each with a tooltip: one outside the
+        // question, one outside clicked to stay, the question's Allow, and
+        // the question's ⓘ, clicked to stay.
+        let view = |open: bool| -> iced::Element<'static, Message> {
+            let control = |name: &'static str| button(name).height(40).on_press(Message::Noop);
+            let asked = Asked {
+                ready: true,
+                lit: true,
+                report: None,
+                arm: false,
+            };
+            let asked = Asked {
+                report: Some((question.clone(), Some(None))),
+                ..asked
+            };
+            let known = super::Known {
+                overlay_open: open,
+                software_renderer: software,
+                corners: 0.0,
+            };
+            watch_overlays(
+                known,
+                column![
+                    tip(control("Outside"), text("outside"), Position::Right),
+                    tip(control("Pin"), text("pinned"), Position::Right).sticky(),
+                    placed(
+                        &asked,
+                        column![
+                            tip(control("Allow"), text("allow"), Position::Right),
+                            tip(control("Info"), text("info"), Position::Right).sticky(),
+                        ],
+                    ),
+                    space().height(140),
+                ],
+            )
+        };
+        let size = Size::new(300.0, 300.0);
+        let mut cache = Cache::default();
+        let open = Cell::new(false);
+        // The pointer at `y`, with `events`, then a frame drawn: what the
+        // window says of its overlays, taken as the app takes it.
+        let mut frame = |events: &[Event], y: f32| -> Vec<bool> {
+            let cursor = mouse::Cursor::Available(Point::new(20.0, y));
+            let redraw = [Event::Window(iced::window::Event::RedrawRequested(
+                std::time::Instant::now(),
+            ))];
+            let mut said = Vec::new();
+            for events in [events, &redraw, &redraw] {
+                let mut sent: Vec<Message> = Vec::new();
+                let mut ui = UserInterface::build(
+                    view(open.get()),
+                    size,
+                    std::mem::take(&mut cache),
+                    &mut renderer,
+                );
+                let _ = ui.update(
+                    events,
+                    cursor,
+                    &mut renderer,
+                    &mut clipboard::Null,
+                    &mut sent,
+                );
+                cache = ui.into_cache();
+                for message in sent {
+                    if let Message::OverlayOpen(now) = message {
+                        open.set(now);
+                        said.push(now);
+                    }
+                }
+            }
+            said
+        };
+        let moved = |y: f32| {
+            [Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(20.0, y),
+            })]
+        };
+        let click = [
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ];
+        let (outside, pin, allow, info, nowhere) = (20.0, 60.0, 100.0, 140.0, 250.0);
+        crate::ui::tip::warm_now();
+
+        // Resting on the question's Allow: its tooltip, and nothing said.
+        assert_eq!(frame(&moved(allow), allow), [] as [bool; 0]);
+        // On a control outside it: an overlay, as before.
+        assert_eq!(frame(&moved(outside), outside), [true]);
+        assert_eq!(frame(&moved(nowhere), nowhere), [false]);
+        // The question's ⓘ rested on is its own too; clicked to stay, its
+        // words keep their place wherever the pointer goes: an overlay.
+        assert_eq!(frame(&moved(info), info), [] as [bool; 0]);
+        let _ = frame(&moved(info), info);
+        assert_eq!(frame(&click, info), [true]);
+        assert_eq!(frame(&moved(allow), allow), [] as [bool; 0]);
+        assert!(open.get(), "still up, the pointer elsewhere");
+        let _ = frame(&moved(nowhere), nowhere);
+        assert_eq!(frame(&click, nowhere), [false]);
+        // Another's kept up, the question's own beside it is not counted
+        // out: the other is still over the window.
+        assert_eq!(frame(&moved(pin), pin), [true]);
+        assert_eq!(frame(&click, pin), [] as [bool; 0], "kept up");
+        assert_eq!(frame(&moved(allow), allow), [] as [bool; 0]);
+        assert!(open.get(), "the other one is still up");
+        let _ = frame(&moved(nowhere), nowhere);
+        assert_eq!(frame(&click, nowhere), [false]);
     }
 }

@@ -391,7 +391,7 @@ impl<'a> Reader<'a> {
 /// A picture of pixels `natural_w` by `natural_h`: as wide as the file
 /// asks (`asked`), or its own width, and no wider than the page's text; as
 /// tall as that width makes it. A pane narrower than that narrows it, and
-/// it is drawn whole in the room it keeps. A GIF plays.
+/// it is as tall as the narrower width makes it. A GIF plays.
 fn raster<'a>(
     handle: iced::widget::image::Handle,
     film: Option<crate::editor::media::Film>,

@@ -923,7 +923,9 @@ pub(crate) fn walk_narration<'a>(
         // no other ticked (`WalkMsg::ClearRecord`). With the steps it
         // goes back over, as a fake run's Start over is; faded on a tour
         // still at its first stop with no other walked.
-        super::chrome::row_action(
+        // (As large as the row's ×, as Expand before it is: at a row
+        // icon's own size it stood a quarter larger.)
+        super::chrome::beside_remove(
             Glyph::Restart,
             tr!("Start Over"),
             wt.walked_on()

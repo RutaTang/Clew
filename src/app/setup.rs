@@ -510,7 +510,7 @@ pub(crate) fn servers_listed(servers: &[SetupServer]) -> String {
 }
 
 /// A server with what setting it up takes: "rust-analyzer: download,
-/// builds the project (runs its code)".
+/// builds the project".
 fn server_said(s: &SetupServer) -> String {
     let mut takes: Vec<String> = Vec::new();
     match &s.fetch {
@@ -524,7 +524,7 @@ fn server_said(s: &SetupServer) -> String {
         )),
     }
     if s.builds {
-        takes.push(tr!("builds the project (runs its code)").into());
+        takes.push(tr!("builds the project").into());
     }
     if takes.is_empty() {
         s.name.clone()
@@ -1257,13 +1257,13 @@ mod tests {
         ];
         assert_eq!(
             servers_line(&servers),
-            "rust-analyzer: download, builds the project (runs its code); pyright: install with npm"
+            "rust-analyzer: download, builds the project; pyright: install with npm"
         );
         // As a list is written in the reader's language.
         crate::i18n::with_lang(crate::i18n::Lang::Zh, || {
             assert_eq!(
                 servers_line(&servers),
-                "rust-analyzer：需下载、会构建项目（运行其代码）；pyright：使用 npm 安装"
+                "rust-analyzer：需下载、会构建项目；pyright：使用 npm 安装"
             );
         });
         assert_eq!(

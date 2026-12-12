@@ -303,7 +303,8 @@ pub fn is_dotnet_build_dir(dir: &Path) -> bool {
 /// .NET project's `bin`/`obj` ([`is_dotnet_build_dir`]), Gradle's and
 /// Flutter's `build/` beside their build file (its test reports' pages and
 /// scripts, its generated sources), a CMake build folder (its
-/// `CMakeCache.txt`) and Mill's `out/`. A `build/` of a project's own
+/// `CMakeCache.txt`), Mill's `out/`, and Foundry's `out/` and `cache/` and
+/// Hardhat's `artifacts/` and `cache/`. A `build/` of a project's own
 /// scripts (Bootstrap's) is none of these.
 pub fn is_build_output_dir(dir: &Path) -> bool {
     if is_dotnet_build_dir(dir) {
@@ -327,7 +328,16 @@ pub fn is_build_output_dir(dir: &Path) -> bool {
                     "pubspec.yaml",
                 ])
         }
-        "out" => beside(&["build.mill", "build.sc"]),
+        // Foundry's compiled contracts and its cache beside foundry.toml;
+        // Hardhat's beside its config.
+        "out" => beside(&["build.mill", "build.sc", "foundry.toml"]),
+        "cache" | "artifacts" => beside(&[
+            "foundry.toml",
+            "hardhat.config.ts",
+            "hardhat.config.js",
+            "hardhat.config.cjs",
+            "hardhat.config.mjs",
+        ]),
         _ => dir.join("CMakeCache.txt").is_file(),
     }
 }
@@ -983,6 +993,23 @@ mod tests {
         assert!(is_build_output_dir(&dir.join("cmake/cmake-build-debug")));
         assert!(is_build_output_dir(&dir.join("mill/out")));
         assert!(!is_build_output_dir(&dir.join("site/build")));
+        // Foundry's and Hardhat's, beside their configs; a `cache/` of
+        // the project's own stays.
+        for rel in [
+            "forge/out",
+            "forge/cache",
+            "hh/artifacts",
+            "hh/cache",
+            "app/cache",
+        ] {
+            make(rel);
+        }
+        write("forge/foundry.toml");
+        write("hh/hardhat.config.ts");
+        for rel in ["forge/out", "forge/cache", "hh/artifacts", "hh/cache"] {
+            assert!(is_build_output_dir(&dir.join(rel)), "{rel}");
+        }
+        assert!(!is_build_output_dir(&dir.join("app/cache")));
     }
 
     #[test]

@@ -62,6 +62,7 @@ pub fn language_options(
     let mut toolchains = BTreeMap::new();
     for language in [
         "lean", "dart", "zig", "java", "ruby", "erlang", "haskell", "kotlin", "scala", "elixir",
+        "dafny", "lua", "swift",
     ] {
         if has(language) {
             toolchains.insert(
@@ -657,6 +658,21 @@ pub fn toolchain_candidates(
             &["/opt/homebrew/bin", "/usr/local/bin"],
             &[".local/bin", ".mix/escripts"],
         ),
+        // Homebrew's, or the .NET tool (`dotnet tool install --global
+        // dafny`).
+        "dafny" => programs(
+            host,
+            "dafny",
+            &["/opt/homebrew/bin", "/usr/local/bin"],
+            &[".dotnet/tools", ".local/bin"],
+        ),
+        "lua" => programs(
+            host,
+            "lua-language-server",
+            &["/opt/homebrew/bin", "/usr/local/bin"],
+            &[".local/bin"],
+        ),
+        "swift" => sourcekit_lsps(host),
         _ => Vec::new(),
     };
     let repo = std::fs::canonicalize(root).ok();
@@ -670,6 +686,47 @@ pub fn toolchain_candidates(
     found.sort_by_key(|c| !c.project);
     found.truncate(MAX_TOOLCHAINS);
     found
+}
+
+/// The sourcekit-lsp builds on `host`: the one on `PATH` (on macOS,
+/// `/usr/bin`'s, which runs the selected Xcode's), the selected Xcode's
+/// and the Command Line Tools' own, swiftly's, each swift.org toolchain
+/// installed, and Homebrew's.
+fn sourcekit_lsps(host: &ToolHost) -> Vec<ToolchainCandidate> {
+    const BINARY: &str = "sourcekit-lsp";
+    let mut out = programs(
+        host,
+        BINARY,
+        &["/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"],
+        &[".swiftly/bin", ".local/share/swiftly/bin"],
+    );
+    // What `xcode-select` chose (the link xcrun itself reads), and the
+    // Command Line Tools: their toolchains' own programs.
+    if let Ok(xcode) = std::fs::read_link("/var/db/xcode_select_link") {
+        let inner = xcode.join("Toolchains/XcodeDefault.xctoolchain/usr/bin");
+        out.extend(candidate(inner.join(BINARY), "Xcode".into(), false));
+    }
+    let tools = Path::new("/Library/Developer/CommandLineTools/usr/bin").join(BINARY);
+    out.extend(candidate(tools, "Command Line Tools".into(), false));
+    // swift.org's toolchains, for the user and for every user.
+    let mut roots = vec![PathBuf::from("/Library/Developer/Toolchains")];
+    if let Some(home) = &host.home {
+        roots.insert(0, home.join("Library/Developer/Toolchains"));
+    }
+    for root in roots {
+        for toolchain in linked_subdirs(&root, |n| n.ends_with(".xctoolchain")) {
+            let name = toolchain
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            out.extend(candidate(
+                toolchain.join("usr/bin").join(BINARY),
+                name,
+                false,
+            ));
+        }
+    }
+    out
 }
 
 /// The executable `dir/binary`, when there is one, as a candidate.
@@ -1700,5 +1757,29 @@ exclude = ["crates/skip"]
             .map(|c| c.name)
             .collect();
         assert_eq!(hls, ["~/.ghcup/bin"]);
+    }
+
+    /// Swift's sourcekit-lsp: swiftly's, and each swift.org toolchain in
+    /// the user's Library, named for the toolchain.
+    #[test]
+    fn sourcekit_lsp_is_found_in_swiftly_and_the_toolchains() {
+        let dir = TempDir::new("langopts-swift");
+        let home = dir.path().join("home");
+        let root = dir.path().join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        executable(&home.join(".swiftly/bin/sourcekit-lsp"));
+        executable(&home.join(
+            "Library/Developer/Toolchains/swift-6.2-RELEASE.xctoolchain/usr/bin/sourcekit-lsp",
+        ));
+        let host = ToolHost {
+            home: Some(home.clone()),
+            ..Default::default()
+        };
+        let names: Vec<String> = toolchain_candidates("swift", &root, &host)
+            .into_iter()
+            .filter(|c| c.command.starts_with(&*home.to_string_lossy()))
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, ["~/.swiftly/bin", "swift-6.2-RELEASE"]);
     }
 }

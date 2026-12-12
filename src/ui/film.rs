@@ -1,4 +1,5 @@
-//! A picture, playing where it is a GIF (see [`picture`]).
+//! A picture in the room it is given, playing where it is a GIF (see
+//! [`picture`]).
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Tree, tree};
@@ -16,6 +17,11 @@ const SOON: Duration = Duration::from_millis(8);
 /// The picture `still`, `size` large, as `fit` fits it there — and where it
 /// is a `film`, played in its place, `still` being its first frame.
 ///
+/// Where there is less room than `size` it is made smaller, its shape kept
+/// ([`within`]): a picture a narrow pane narrows is as tall as that width
+/// makes it. It kept the height it was asked at, and stood in the middle
+/// of that with nothing above and below it.
+///
 /// A film plays for as long as any of it is in sight, begins each time from
 /// its first frame, and costs nothing out of sight: no frame of it is
 /// decoded, or kept.
@@ -25,24 +31,32 @@ pub(super) fn picture<'a, Message: 'a>(
     size: Size,
     fit: ContentFit,
 ) -> Element<'a, Message> {
-    match film {
-        Some(film) => Element::new(Playing {
-            film,
-            still,
-            size,
-            fit,
-        }),
-        None => iced::widget::image(still)
-            .width(size.width)
-            .height(size.height)
-            .content_fit(fit)
-            .into(),
+    Element::new(Shown {
+        film,
+        still,
+        size,
+        fit,
+    })
+}
+
+/// `size`, or where `room` is less in either direction, as much of it as
+/// fits there with its shape kept.
+pub(super) fn within(size: Size, room: Size) -> Size {
+    let scale = (room.width / size.width)
+        .min(room.height / size.height)
+        .min(1.0);
+    if scale.is_finite() && scale > 0.0 {
+        Size::new(size.width * scale, size.height * scale)
+    } else {
+        // No room at all, or a picture of no size: nothing to keep the
+        // shape of.
+        Size::new(size.width.min(room.width), size.height.min(room.height))
     }
 }
 
 /// See [`picture`].
-struct Playing {
-    film: Film,
+struct Shown {
+    film: Option<Film>,
     still: Handle,
     size: Size,
     fit: ContentFit,
@@ -91,28 +105,27 @@ impl Reel {
     }
 }
 
-impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Playing {
+impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Shown {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<Reel>()
+        tree::Tag::of::<Option<Reel>>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(Reel::of(&self.film))
+        tree::State::new(self.film.as_ref().map(Reel::of))
     }
 
     fn diff(&self, tree: &mut Tree) {
-        let reel = tree.state.downcast_mut::<Reel>();
-        // Another film here, or its file written anew.
-        if reel.id != self.film.id() {
-            *reel = Reel::of(&self.film);
+        let reel = tree.state.downcast_mut::<Option<Reel>>();
+        // Another film here, its file written anew, or a still in its
+        // place.
+        let film = self.film.as_ref().map(Film::id);
+        if reel.as_ref().map(|reel| &reel.id) != film.as_ref() {
+            *reel = self.film.as_ref().map(Reel::of);
         }
     }
 
     fn size(&self) -> Size<Length> {
-        Size::new(
-            Length::Fixed(self.size.width),
-            Length::Fixed(self.size.height),
-        )
+        Size::new(Length::Shrink, Length::Shrink)
     }
 
     fn layout(
@@ -121,7 +134,8 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Playing {
         _renderer: &iced::Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        layout::atomic(limits, self.size.width, self.size.height)
+        let size = within(self.size, limits.max());
+        layout::atomic(limits, size.width, size.height)
     }
 
     fn update(
@@ -138,11 +152,16 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Playing {
         let Event::Window(iced::window::Event::RedrawRequested(now)) = event else {
             return;
         };
-        let reel = tree.state.downcast_mut::<Reel>();
+        let (Some(film), Some(reel)) = (
+            self.film.as_ref(),
+            tree.state.downcast_mut::<Option<Reel>>(),
+        ) else {
+            return;
+        };
         if layout.bounds().intersection(viewport).is_none() {
             // Its frames go, and the thread that decodes them.
-            *reel = Reel::of(&self.film);
-        } else if let Some(next) = reel.turn(&self.film, *now) {
+            *reel = Reel::of(film);
+        } else if let Some(next) = reel.turn(film, *now) {
             shell.request_redraw_at(next);
         }
     }
@@ -157,11 +176,12 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Playing {
         _cursor: mouse::Cursor,
         _viewport: &Rectangle,
     ) {
-        let reel = tree.state.downcast_ref::<Reel>();
+        let reel = tree.state.downcast_ref::<Option<Reel>>();
+        let shown = reel.as_ref().and_then(|reel| reel.shown.as_ref());
         image::draw(
             renderer,
             layout,
-            reel.shown.as_ref().unwrap_or(&self.still),
+            shown.unwrap_or(&self.still),
             None,
             iced::border::Radius::default(),
             self.fit,

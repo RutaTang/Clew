@@ -2432,6 +2432,486 @@ end
     );
 }
 
+/// (Verified and run by Dafny 4.11 as it stands.)
+#[test]
+fn every_graph_of_a_dafny_project() {
+    let drawn = drawn(
+        "everylang-dafny",
+        &[
+            (
+                "src/main.dfy",
+                r#"include "pricing.dfy"
+include "model.dfy"
+
+module Shop {
+  import Model
+  import P = Pricing
+
+  method Run() returns (total: nat)
+  {
+    var order := new Model.Order([Model.Line(3)]);
+    total := P.TotalOf(order);
+  }
+
+  method Main()
+  {
+    var total := Run();
+    print total, "\n";
+  }
+}
+"#,
+            ),
+            (
+                "src/pricing.dfy",
+                r#"include "model.dfy"
+
+module Pricing {
+  import opened Model
+
+  function WithTax(amount: nat): nat {
+    amount + amount / 10
+  }
+
+  method TotalOf(order: Order) returns (total: nat)
+  {
+    total := WithTax(order.Price());
+  }
+}
+"#,
+            ),
+            (
+                "src/model.dfy",
+                r#"module Model {
+  /** What has a price. */
+  trait Priced {
+    function Price(): nat
+      reads this
+  }
+
+  datatype Line = Line(cost: nat)
+
+  class Order extends Priced {
+    var lines: seq<Line>
+    const tax: nat
+
+    constructor (lines: seq<Line>)
+      ensures this.lines == lines
+    {
+      this.lines := lines;
+      this.tax := 2;
+    }
+
+    function Price(): nat
+      reads this
+    {
+      Sum(lines) + tax
+    }
+  }
+
+  function Sum(lines: seq<Line>): nat {
+    if lines == [] then 0 else lines[0].cost + Sum(lines[1..])
+  }
+}
+"#,
+            ),
+        ],
+    );
+    drawn.has(
+        &[
+            "Main -> Run",
+            "Run -> constructor",
+            "Run -> TotalOf",
+            "TotalOf -> WithTax",
+            "TotalOf -> Price",
+            "Price -> Sum",
+            "Sum -> Sum",
+        ],
+        &[
+            "src/main.dfy -> src/model.dfy",
+            "src/main.dfy -> src/pricing.dfy",
+            "src/pricing.dfy -> src/model.dfy",
+        ],
+        &["Order extends Priced", "Order uses Line"],
+        &[],
+    );
+}
+
+/// (Compiled by solc 0.8.39 as it stands.)
+#[test]
+fn every_graph_of_a_solidity_project() {
+    let drawn = drawn(
+        "everylang-solidity",
+        &[
+            (
+                "src/Token.sol",
+                r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {Owned} from "./Owned.sol";
+import {Fees} from "./lib/Fees.sol";
+
+/// @notice A token with an owner, who mints it.
+contract Token is Owned {
+    using Fees for uint256;
+
+    mapping(address => uint256) public balanceOf;
+
+    constructor() Owned(msg.sender) {}
+
+    function mint(address to, uint256 amount) external onlyOwner {
+        balanceOf[to] += amount.afterFee();
+    }
+}
+"#,
+            ),
+            (
+                "src/Owned.sol",
+                r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+abstract contract Owned {
+    address public owner;
+
+    error NotOwner();
+
+    constructor(address owner_) {
+        owner = owner_;
+    }
+
+    modifier onlyOwner() {
+        if (msg.sender != owner) revert NotOwner();
+        _;
+    }
+}
+"#,
+            ),
+            (
+                "src/lib/Fees.sol",
+                r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+library Fees {
+    function afterFee(uint256 amount) internal pure returns (uint256) {
+        return amount - fee(amount);
+    }
+
+    function fee(uint256 amount) internal pure returns (uint256) {
+        return amount / 100;
+    }
+}
+"#,
+            ),
+            (
+                "test/Token.t.sol",
+                r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {Token} from "../src/Token.sol";
+
+contract TokenTest {
+    Token token;
+
+    function setUp() public {
+        token = new Token();
+    }
+
+    function test_Mint() public {
+        token.mint(address(1), 100);
+    }
+}
+"#,
+            ),
+        ],
+    );
+    drawn.has(
+        &[
+            "mint -> onlyOwner",
+            "mint -> afterFee",
+            "afterFee -> fee",
+            "constructor -> constructor",
+            "setUp -> constructor",
+            "test_Mint -> mint",
+        ],
+        &[
+            "src/Token.sol -> src/Owned.sol",
+            "src/Token.sol -> src/lib/Fees.sol",
+            "test/Token.t.sol -> src/Token.sol",
+        ],
+        &["Token extends Owned", "TokenTest uses Token"],
+        &["mint -> fee"],
+    );
+}
+
+#[test]
+fn every_graph_of_a_lua_project() {
+    let drawn = drawn(
+        "everylang-lua",
+        &[
+            (
+                "shop-dev-1.rockspec",
+                "package = \"shop\"\nversion = \"dev-1\"\nsource = { url = \"git+https://example.com/shop\" }\nbuild = {\n  type = \"builtin\",\n  modules = {\n    [\"shop\"] = \"src/shop/init.lua\",\n    [\"shop.order\"] = \"src/shop/order.lua\",\n  },\n}\n",
+            ),
+            (
+                "main.lua",
+                r#"local shop = require("shop")
+local Order = require("shop.order")
+
+local function run()
+  local order = Order.new(300)
+  shop.store:save(order)
+  return shop.pricing.total_of(order)
+end
+
+print(run())
+"#,
+            ),
+            (
+                "src/shop/init.lua",
+                r#"local M = {}
+
+M.store = require("shop.store")
+M.pricing = require("shop.pricing")
+
+return M
+"#,
+            ),
+            (
+                "src/shop/model.lua",
+                r#"---@class Model
+local Model = {}
+Model.__index = Model
+
+function Model:describe()
+  return tostring(self.id)
+end
+
+return Model
+"#,
+            ),
+            (
+                "src/shop/order.lua",
+                r#"local Model = require("shop.model")
+local Line = require "shop.line"
+
+---@class Order : Model
+local Order = setmetatable({}, { __index = Model })
+Order.__index = Order
+
+function Order.new(cents)
+  local self = setmetatable({ lines = {} }, Order)
+  self:add(Line.new(cents))
+  return self
+end
+
+function Order:add(line)
+  table.insert(self.lines, line)
+  return self
+end
+
+return Order
+"#,
+            ),
+            (
+                "src/shop/line.lua",
+                r#"local Line = {}
+Line.__index = Line
+
+function Line.new(cents)
+  return setmetatable({ cents = cents }, Line)
+end
+
+return Line
+"#,
+            ),
+            (
+                "src/shop/pricing.lua",
+                r#"local pricing = {}
+
+local function with_tax(cents)
+  return cents + cents // 10
+end
+
+function pricing.price(order)
+  local sum = 0
+  for _, line in ipairs(order.lines) do
+    sum = sum + line.cents
+  end
+  return sum
+end
+
+function pricing.total_of(order)
+  return with_tax(pricing.price(order))
+end
+
+return pricing
+"#,
+            ),
+            (
+                "src/shop/store.lua",
+                r#"local ok, json = pcall(require, "cjson")
+local pricing = require("shop.pricing")
+
+local Store = { saved = {} }
+
+function Store:save(order)
+  self:log(order)
+  self.saved[#self.saved + 1] = order
+end
+
+function Store:log(order)
+  print(ok and json.encode(order) or pricing.price(order))
+end
+
+return Store
+"#,
+            ),
+        ],
+    );
+    drawn.has(
+        &[
+            "run -> new",
+            "run -> save",
+            "run -> total_of",
+            "new -> add",
+            "total_of -> with_tax",
+            "total_of -> price",
+            "save -> log",
+            "log -> price",
+        ],
+        &[
+            "main.lua -> src/shop/init.lua",
+            "main.lua -> src/shop/order.lua",
+            "src/shop/init.lua -> src/shop/store.lua",
+            "src/shop/init.lua -> src/shop/pricing.lua",
+            "src/shop/order.lua -> src/shop/model.lua",
+            "src/shop/order.lua -> src/shop/line.lua",
+            "src/shop/store.lua -> src/shop/pricing.lua",
+        ],
+        &["Order extends Model"],
+        &["log -> encode", "new -> describe"],
+    );
+    assert!(
+        drawn.external.iter().any(|e| e.contains("cjson")),
+        "{}",
+        drawn.said()
+    );
+}
+
+#[test]
+fn every_graph_of_a_swift_project() {
+    let drawn = drawn(
+        "everylang-swift",
+        &[
+            (
+                "Package.swift",
+                "// swift-tools-version:5.9\nimport PackageDescription\n\nlet package = Package(\n    name: \"Shop\",\n    products: [.executable(name: \"shop\", targets: [\"ShopCLI\"])],\n    targets: [\n        .target(name: \"Shop\"),\n        .executableTarget(name: \"ShopCLI\", dependencies: [\"Shop\"]),\n        .testTarget(name: \"ShopTests\", dependencies: [\"Shop\"]),\n    ]\n)\n",
+            ),
+            (
+                "Sources/Shop/Priced.swift",
+                r#"/// What has a price.
+public protocol Priced {
+    var cents: Int { get }
+}
+
+extension Priced {
+    /// The price with tax.
+    public func taxed() -> Int {
+        withTax(cents)
+    }
+}
+
+func withTax(_ cents: Int) -> Int {
+    cents + cents / 10
+}
+"#,
+            ),
+            (
+                "Sources/Shop/Item.swift",
+                r#"public struct Item: Priced {
+    public let name: String
+    public let cents: Int
+
+    public init(name: String, cents: Int) {
+        self.name = name
+        self.cents = cents
+    }
+}
+"#,
+            ),
+            (
+                "Sources/Shop/Cart.swift",
+                r#"import Foundation
+
+public class Base {
+    public init() {}
+}
+
+public final class Cart: Base {
+    private(set) var items: [Item] = []
+
+    public func add(_ item: Item) {
+        items.append(item)
+    }
+
+    public func total() -> Int {
+        items.map { $0.taxed() }.reduce(0, +)
+    }
+}
+
+extension Cart: CustomStringConvertible, Priced {
+    public var description: String { "\(total())" }
+    public var cents: Int { total() }
+}
+"#,
+            ),
+            (
+                "Sources/ShopCLI/main.swift",
+                r#"import Shop
+
+let cart = Cart()
+cart.add(Item(name: "tea", cents: 300))
+print(cart.total())
+"#,
+            ),
+            (
+                "Tests/ShopTests/CartTests.swift",
+                r#"import XCTest
+@testable import Shop
+
+final class CartTests: XCTestCase {
+    func testTotal() {
+        let cart = Cart()
+        cart.add(Item(name: "tea", cents: 100))
+        XCTAssertEqual(cart.total(), 110)
+    }
+}
+"#,
+            ),
+        ],
+    );
+    drawn.has(
+        &[
+            "taxed -> withTax",
+            "total -> taxed",
+            "testTotal -> add",
+            "testTotal -> total",
+            "testTotal -> init",
+        ],
+        &[
+            "Sources/ShopCLI/main.swift -> Sources/Shop",
+            "Tests/ShopTests/CartTests.swift -> Sources/Shop",
+        ],
+        &[
+            "Item extends Priced",
+            "Cart extends Base",
+            "Cart extends Priced",
+            "Cart uses Item",
+        ],
+        &["Sources/Shop/Cart.swift -> Sources/Shop"],
+    );
+    assert!(drawn.external.contains("XCTest") && drawn.external.contains("Foundation"));
+}
+
 #[test]
 fn every_graph_of_a_haskell_project() {
     let drawn = drawn(

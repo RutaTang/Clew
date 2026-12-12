@@ -132,13 +132,15 @@ fn by_extension(ext: &str) -> Option<FileMark> {
         "swift" => tile("SW", 0xF05138),
         "m" | "mm" => tile("OC", 0x438EFF),
         "zig" | "zon" => tile("Z", 0xEC915C),
+        "dfy" => tile("DF", 0xD9A520),
+        "sol" => tile("SO", 0x62a0b0),
         "lean" => tile("LN", 0x4E70B8),
         "hs" | "lhs" => tile("HS", 0x5E5086),
         "cabal" => tile("HS", 0x5E5086),
         "erl" | "hrl" => tile("ER", 0xB83998),
         "ex" | "exs" | "heex" => tile("EX", 0x6E4A7E),
         "sql" => tile("SQL", 0xE38C00),
-        "lua" => tile("LU", 0x000080),
+        "lua" | "rockspec" => tile("LU", 0x000080),
         "dart" => tile("DT", 0x00B4AB),
         "r" => tile("R", 0x198CE7),
         "jl" => tile("JL", 0xA270BA),
@@ -479,10 +481,11 @@ mod tests {
     fn every_mark_is_drawn_to_its_frame() {
         let exts = [
             "rs", "py", "ipynb", "ts", "js", "go", "c", "h", "cpp", "hpp", "java", "kt", "scala",
-            "groovy", "cs", "fs", "php", "rb", "swift", "m", "zig", "lean", "hs", "cabal", "erl",
-            "ex", "sql", "lua", "dart", "r", "jl", "ml", "clj", "elm", "nim", "v", "pl", "vue",
-            "svelte", "astro", "sh", "ps1", "bat", "html", "xml", "css", "scss", "less", "md",
-            "rst", "txt", "json", "toml", "lock", "proto", "graphql", "wasm", "csv", "pdf", "png",
+            "groovy", "cs", "fs", "php", "rb", "swift", "m", "zig", "dfy", "sol", "lean", "hs",
+            "cabal", "erl", "ex", "sql", "lua", "rockspec", "dart", "r", "jl", "ml", "clj", "elm",
+            "nim", "v", "pl", "vue", "svelte", "astro", "sh", "ps1", "bat", "html", "xml", "css",
+            "scss", "less", "md", "rst", "txt", "json", "toml", "lock", "proto", "graphql", "wasm",
+            "csv", "pdf", "png",
         ];
         let names = [".gitignore", "Dockerfile", "README", "Makefile", "data.xyz"];
         let all = exts

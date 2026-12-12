@@ -56,6 +56,24 @@ impl<'a> Press<'a> {
         }
     }
 
+    /// [`Press::on_press_maybe`] for a question's answer its gate may hold
+    /// (`App::may_allow`): with nothing to send yet while `lit`
+    /// (`App::looks_ready`), it stays a button to press — its look, the
+    /// pointer's wash over it, the hand — and a press of it goes nowhere.
+    /// Faded for the gate's short waits and brought back, it read as
+    /// broken. No code marks it in jump mode and it has no name: neither
+    /// would do anything.
+    pub(crate) fn on_press_held(self, lit: bool, message: Option<Message>) -> Self {
+        match message {
+            None if lit => Press {
+                inner: self.inner.on_press(Message::Noop),
+                press: None,
+                name: None,
+            },
+            message => self.on_press_maybe(message),
+        }
+    }
+
     pub(crate) fn padding(mut self, padding: impl Into<Padding>) -> Self {
         self.inner = self.inner.padding(padding);
         self

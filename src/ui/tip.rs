@@ -256,10 +256,14 @@ impl<Message> Widget<Message, Theme, Renderer> for Tip<'_, Message> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        let shown = matches!(
-            tree.state.downcast_ref::<State>(),
-            State::Shown | State::Pinned
-        );
+        // Shown where the pointer rests, a question's own is told to the
+        // gate, which may ask without it (`placed::hover_tip_given`); one
+        // clicked to stay is an overlay as any other.
+        let shown = match tree.state.downcast_ref::<State>() {
+            State::Shown => super::placed::hover_tip_given(),
+            State::Pinned => true,
+            _ => false,
+        };
         let mut children = tree.children.iter_mut();
         let content = self.content.as_widget_mut().overlay(
             children.next()?,

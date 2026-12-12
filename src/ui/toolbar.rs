@@ -2412,6 +2412,14 @@ const APP_MENU_LANE: f32 = super::chrome::BAR_GUTTER;
 pub(crate) fn app_menu_head(app: &App) -> Vec<(Glyph, &'static str, Option<String>, Message)> {
     let _ = app;
     vec![
+        // Another window, first as in the menu bar's File menu: this menu
+        // had no row for it, and nothing off macOS opened a second window.
+        (
+            Glyph::NewWindow,
+            tr!("New Window"),
+            Some(crate::keymap::local_keys("⌘N")),
+            Message::Window(WindowMsg::NewWindow),
+        ),
         (
             Glyph::FolderOpen,
             tr!("Open Folder…"),
@@ -2445,7 +2453,7 @@ pub(crate) fn closes_app_menu(message: &Message) -> bool {
             )
             | Message::Connect(ConnectMsg::Open)
             | Message::Settings(SettingsMsg::Open)
-            | Message::Window(WindowMsg::Close)
+            | Message::Window(WindowMsg::Close | WindowMsg::NewWindow)
     )
 }
 
@@ -2571,7 +2579,10 @@ pub(crate) fn app_menu(app: &App) -> Element<'_, Message> {
     items.push(menu_item(
         Some(Glyph::Close),
         tr!("Close Window").into(),
-        slot(),
+        text(crate::keymap::local_keys("⌘W"))
+            .size(ts::SMALL)
+            .color(theme::dim())
+            .into(),
         Some(Message::Window(WindowMsg::Close)),
     ));
     let max_h = (app.window_height - TOOLBAR_H - 24.0).max(160.0);

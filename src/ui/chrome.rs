@@ -407,12 +407,25 @@ pub(crate) fn beside_remove_at_work<'a>(glyph: Glyph) -> Element<'a, Message> {
         .into()
 }
 
-/// The frame `glyph` is drawn in to be as far across as a row's × is, which
-/// is half its own.
-fn as_remove(glyph: Glyph) -> [f32; 3] {
+/// The frame `glyph` is drawn in to be as far across as a × is, which is
+/// half its own: the ×'s lines run from 6 to 18 of the grid's 24, most
+/// glyphs' from 3 to 21. What stands beside a × — on a row, in a panel's
+/// head, in a page's header — is drawn in this frame at the ×'s size, and
+/// the two look one size; at its own, Refresh stood half as large again.
+pub(crate) fn as_remove(glyph: Glyph) -> [f32; 3] {
     let across = match glyph {
+        // The small marks, drawn as far across as the × already.
+        Glyph::Close
+        | Glyph::Plus
+        | Glyph::Minus
+        | Glyph::ChevronLeft
+        | Glyph::ChevronRight
+        | Glyph::ChevronUp
+        | Glyph::ChevronDown => 12.0,
+        Glyph::Restart => 14.4,
         Glyph::Edit => 15.0,
         Glyph::Expand => 16.0,
+        Glyph::Shrink => 17.0,
         // Refresh, and whatever else fills its grid as most glyphs do.
         _ => 18.0,
     };
@@ -483,6 +496,53 @@ pub(crate) fn slot<'a>() -> Element<'a, Message> {
 /// Side of a panel's close button.
 pub(crate) const CLOSE_SIDE: f32 = 28.0;
 
+/// The size a panel's × is drawn at.
+pub(crate) const CLOSE_ICON: f32 = 14.0;
+
+/// An action in a page's or a panel's header that stands beside its
+/// [`close_button`] (the Overview written again, a plugin's page run
+/// again): `glyph` as large as the × is and its line as thick
+/// ([`as_remove`]), in the ×'s square, named by `tip`. Turning where it
+/// stands while `busy`, and then nothing to press; with no message, faded.
+/// At a toolbar icon's size, Refresh stood half as large again as the ×
+/// beside it.
+pub(crate) fn beside_close<'a>(
+    glyph: Glyph,
+    name: &'a str,
+    tip: &'a str,
+    msg: Option<Message>,
+    busy: bool,
+) -> Element<'a, Message> {
+    let frame = as_remove(glyph);
+    let icon: Element<'a, Message> = if busy {
+        super::meter::turning(
+            glyph::handle_framed(glyph, theme::accent(), frame),
+            CLOSE_ICON,
+        )
+    } else if msg.is_some() {
+        glyph::icon_framed(glyph, theme::fg_muted(), CLOSE_ICON, frame)
+    } else {
+        glyph::icon_framed_faded(
+            glyph,
+            theme::fg_muted(),
+            CLOSE_ICON,
+            frame,
+            super::toolbar::DISABLED_OPACITY,
+        )
+    };
+    let msg = msg.filter(|_| !busy).map(|m| super::heard::said(name, m));
+    super::chrome_tip(
+        button(container(icon).center(Fill))
+            .style(theme::icon_button(false))
+            .width(CLOSE_SIDE)
+            .height(CLOSE_SIDE)
+            .padding(0)
+            .on_press_maybe(msg),
+        tip,
+        None,
+    )
+}
+
 /// The × at the end of a panel's title (Settings, Connect, Glossary, the
 /// language servers): quiet until the pointer is over it, named in its tip.
 pub(crate) fn close_button<'a>(msg: Message) -> Element<'a, Message> {
@@ -498,13 +558,17 @@ pub(crate) fn panel_action<'a>(
     tip: &'a str,
     msg: Option<Message>,
 ) -> Element<'a, Message> {
+    // As far across as the × it stands beside ([`as_remove`]): Start Over
+    // was a fifth larger.
+    let frame = as_remove(glyph);
     let icon = if msg.is_some() {
-        glyph::icon(glyph, theme::fg_muted(), 14.0)
+        glyph::icon_framed(glyph, theme::fg_muted(), CLOSE_ICON, frame)
     } else {
-        glyph::icon_faded(
+        glyph::icon_framed_faded(
             glyph,
             theme::fg_muted(),
-            14.0,
+            CLOSE_ICON,
+            frame,
             super::toolbar::DISABLED_OPACITY,
         )
     };
@@ -548,7 +612,7 @@ pub(crate) fn sheet_remove<'a>(
 pub(crate) fn close_button_saying<'a>(msg: Message, tip: &'a str) -> Element<'a, Message> {
     let msg = super::heard::said(tip, msg);
     super::chrome_tip(
-        button(container(glyph::icon(Glyph::Close, theme::fg_muted(), 14.0)).center(Fill))
+        button(container(glyph::icon(Glyph::Close, theme::fg_muted(), CLOSE_ICON)).center(Fill))
             .style(theme::icon_button(false))
             .width(CLOSE_SIDE)
             .height(CLOSE_SIDE)

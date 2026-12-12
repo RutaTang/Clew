@@ -278,7 +278,14 @@ pub enum ConnectMsg {
 #[derive(Debug, Clone)]
 pub enum ProjectMsg {
     OpenFolderPressed,
+    /// A folder picked to open — in the dialog, from the folders opened
+    /// before — or none. Which window opens it is the shell's to say
+    /// (`Clew::place_folder`): this one when it has no folder open.
     FolderPicked(Option<PathBuf>),
+    /// Open this folder in the place of the one open here: the folder that
+    /// should have been opened (a Lake project's root, above the one that
+    /// was). In this window, whatever is open in it.
+    OpenInstead(PathBuf),
     /// Allow creating `.clew` in the folder the consent modal names (see
     /// `crate::app::model::Question`).
     ConsentAllowed(PathBuf),
@@ -2634,6 +2641,9 @@ pub enum WindowMsg {
     RetryFailure,
     /// Custom window controls (frameless window has no OS buttons).
     Close,
+    /// Open another window beside this one, with no folder in it: the
+    /// shell's, which holds the windows (`Shell::NewWindow`).
+    NewWindow,
     Minimize,
     ToggleFullscreen,
     /// What the window is in now, for its controls to show: asked after a
@@ -2890,6 +2900,7 @@ impl ProjectMsg {
             | ProjectMsg::HeadRead { stamp, .. } => Some(Origin::Stamped(stamp)),
             ProjectMsg::OpenFolderPressed
             | ProjectMsg::FolderPicked(..)
+            | ProjectMsg::OpenInstead(..)
             | ProjectMsg::RecentRead(..)
             | ProjectMsg::CloseFolder
             | ProjectMsg::ForgetRecent(..)
@@ -3711,6 +3722,7 @@ impl WindowMsg {
             | WindowMsg::DismissFailure
             | WindowMsg::RetryFailure
             | WindowMsg::Close
+            | WindowMsg::NewWindow
             | WindowMsg::Minimize
             | WindowMsg::ToggleFullscreen
             | WindowMsg::ModeIs(..)

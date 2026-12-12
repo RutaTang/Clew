@@ -172,7 +172,10 @@ fn cell_view<'a>(
     styled.into()
 }
 
-fn output_view(output: &crate::NbOutput) -> Element<'_, Message> {
+/// The tallest an output's picture is drawn.
+const PICTURE_H: f32 = 360.0;
+
+pub(super) fn output_view(output: &crate::NbOutput) -> Element<'_, Message> {
     match output {
         crate::NbOutput::Text { spans, stderr } => {
             let rows: Vec<Element<'_, Message>> = spans_to_lines(spans)
@@ -221,19 +224,35 @@ fn output_view(output: &crate::NbOutput) -> Element<'_, Message> {
             .style(theme::editor)
             .into()
         }
-        crate::NbOutput::Image(handle) => container(
+        // As tall as an output's picture is at most, its shape kept; a pane
+        // too narrow for that narrows it, and it is as tall as that width
+        // makes it. It stood in a room that tall whatever its shape, with
+        // nothing over and under it in a narrow pane.
+        crate::NbOutput::Image(handle, Some(size)) => container(super::film::picture(
+            handle.clone(),
+            None,
+            iced::Size::new(size.width * PICTURE_H / size.height, PICTURE_H),
+            iced::ContentFit::Contain,
+        ))
+        .center_x(Fill)
+        .into(),
+        // One whose file does not say its size: in the room a picture has.
+        crate::NbOutput::Image(handle, None) => container(
             iced::widget::image(handle.clone())
                 .width(Fill)
-                .height(Length::Fixed(360.0)),
+                .height(Length::Fixed(PICTURE_H)),
         )
         .width(Fill)
         .into(),
+        // At the size it gives itself, made smaller for a narrow pane or
+        // for the room a picture has: as tall as it is drawn, no more.
         crate::NbOutput::Svg(handle) => container(
             iced::widget::svg(handle.clone())
                 .width(Fill)
-                .height(Length::Fixed(360.0)),
+                .height(Length::Shrink),
         )
         .width(Fill)
+        .max_height(PICTURE_H)
         .into(),
         crate::NbOutput::Placeholder(label) => text(format!(
             "⧉ {}",

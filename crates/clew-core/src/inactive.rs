@@ -21,6 +21,9 @@
 //! - Erlang: the groups of `-ifdef`/`-ifndef`/`-if`/`-elif`/`-else` over the
 //!   macros the file `-define`s and `-undef`s; `TEST`, `OTP_RELEASE` and the
 //!   rest come from the build.
+//! - Swift: the branches of `#if`/`#elseif`/`#else` whose condition the
+//!   target decides false: `os(…)` and `arch(…)`, and `!`, `&&`, `||` of
+//!   them. `DEBUG`, `canImport(…)`, `swift(>=…)` are the build's to say.
 //! - Zig: the branches of an `if` or a `switch` on `builtin.os.tag` or
 //!   `builtin.cpu.arch` the compiler does not analyze for the target —
 //!   comptime-known, so only the one taken is compiled.
@@ -252,10 +255,14 @@ impl From<clew_protocol::TargetSpec> for Target {
 
 /// Whether what `lang_key`'s build leaves out depends on the platform it is
 /// built for: Rust's `cfg`s, Go's build constraints, C's and C++'s
-/// predefined macros, Zig's `builtin.os.tag`, Haskell's `<os>_HOST_OS`.
-/// C# and Erlang decide by their files' own symbols alone.
+/// predefined macros, Zig's `builtin.os.tag`, Haskell's `<os>_HOST_OS`,
+/// Swift's `#if os(…)` and `arch(…)`. C# and Erlang decide by their files'
+/// own symbols alone.
 pub fn reads_target(lang_key: &str) -> bool {
-    matches!(lang_key, "rust" | "go" | "c" | "cpp" | "zig" | "haskell")
+    matches!(
+        lang_key,
+        "rust" | "go" | "c" | "cpp" | "zig" | "haskell" | "swift"
+    )
 }
 
 /// 0-based line numbers the build leaves out for `target`, with nothing
@@ -292,6 +299,7 @@ pub fn inactive_lines_in(
         "haskell" => haskell_inactive(source, target),
         "erlang" => erlang_inactive(source),
         "zig" => zig_inactive(source, target),
+        "swift" => crate::swift::inactive_lines(source, &target.os, &target.arch),
         _ => HashSet::new(),
     }
 }
@@ -3572,6 +3580,7 @@ y() -> ok.
                 "haskell",
                 "{-# LANGUAGE CPP #-}\nmodule A where\n#ifdef mingw32_HOST_OS\na = 1\n#endif\n",
             ),
+            ("swift", "#if os(Windows)\nfunc a() {}\n#endif\n"),
         ] {
             assert!(reads_target(lang), "{lang}");
             assert!(differs(source, lang), "{lang}'s dimming reads the target");

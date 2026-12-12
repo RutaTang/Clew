@@ -224,8 +224,14 @@ pub struct Located {
 /// `static` member is the class's, reached from anywhere — or declared in an
 /// anonymous namespace.
 fn file_local(def: Node, lang: Lang, source: &str) -> bool {
+    if lang == Lang::Swift {
+        return crate::swift::file_local(def, source);
+    }
     if matches!(lang, Lang::Java | Lang::Kotlin | Lang::Scala | Lang::CSharp) {
         return class_private(def, lang, source);
+    }
+    if lang == Lang::Lua {
+        return crate::lua::is_local(def);
     }
     if !matches!(lang, Lang::C | Lang::Cpp) {
         return false;
@@ -1558,7 +1564,8 @@ fn located_in_tree(tree: &Tree, source: &str, lang: Lang) -> Vec<Located> {
             body,
             container: container_of(def, lang),
             owner: owner_of(def, source, lang),
-            accessed: lang == Lang::Python && python_property(def, source),
+            accessed: (lang == Lang::Python && python_property(def, source))
+                || (lang == Lang::Swift && crate::swift::computed(def)),
             internal: file_local(def, lang, source),
             cpp_only: cpp_only(def, lang),
         });
@@ -1609,6 +1616,17 @@ fn declaration_bytes(def: Node, lang: Lang, source: &str) -> ((usize, usize), us
         declaration = parent;
     }
     let mut body = declaration.child_by_field_name("body");
+    // A Swift computed property's or subscript's accessors.
+    if lang == Lang::Swift && body.is_none() {
+        body = declaration
+            .child_by_field_name("computed_value")
+            .or_else(|| {
+                let mut cursor = declaration.walk();
+                declaration
+                    .named_children(&mut cursor)
+                    .find(|c| c.kind() == "computed_property")
+            });
+    }
     // Function-valued bindings and fields hold their body in a value node.
     if body.is_none() {
         let mut cursor = declaration.walk();
@@ -1641,6 +1659,11 @@ fn declaration_bytes(def: Node, lang: Lang, source: &str) -> ((usize, usize), us
                 .named_children(&mut cursor)
                 .find(|c| c.kind() == "class_body");
         }
+    }
+    // A Lua function bound by `local f = function`: its statement whole;
+    // one a name or a field holds, its function's body.
+    if lang == Lang::Lua {
+        (declaration, body) = crate::lua::declaration_and_body(declaration);
     }
     let end = body.map_or(declaration.end_byte(), |b| {
         b.end_byte().max(declaration.end_byte())
@@ -1968,6 +1991,29 @@ fn refine_kind<'a>(def: Node, kind: &'a str, lang: Lang, name: &str, source: &st
             }
         }
         Lang::Python if kind == "constant" => python_assignment_kind(def, name, source),
+        Lang::Lua if kind == "constant" => crate::lua::table_kind(def, name, source),
+        // A computed property is code run on each read: a method read as
+        // a property (see `Located::accessed`).
+        Lang::Swift if kind == "property" && crate::swift::computed(def) => "method",
+        // A lemma is a method by another keyword, alone or after `least`,
+        // `greatest` or `twostate`: a proof, as a Lean theorem is.
+        Lang::Dafny if def.kind() == "method_decl" => {
+            let mut cursor = def.walk();
+            let lemma = def
+                .children(&mut cursor)
+                .take(2)
+                .any(|k| matches!(k.kind(), "lemma" | "colemma"));
+            if lemma { "theorem" } else { kind }
+        }
+        // A state variable declared `constant` is one.
+        Lang::Solidity
+            if def.kind() == "state_variable_declaration" && {
+                let mut cursor = def.walk();
+                def.children(&mut cursor).any(|c| c.kind() == "constant")
+            } =>
+        {
+            "constant"
+        }
         _ => kind,
     }
 }
@@ -2178,7 +2224,7 @@ fn shape_of(def: Node, lang: Lang) -> (usize, Option<(usize, usize)>) {
             _ => (first(def), whole),
         },
         Lang::Python | Lang::JavaScript | Lang::Sql | Lang::Lean => (first(def), whole),
-        Lang::Ruby | Lang::Erlang | Lang::Haskell | Lang::Zig => (first(def), whole),
+        Lang::Ruby | Lang::Erlang | Lang::Haskell | Lang::Zig | Lang::Lua => (first(def), whole),
         // An interface's or an abstract class's function has no body.
         Lang::Kotlin => match def.kind() {
             "function_declaration" if !has_child(def, "function_body") => (first(def), None),
@@ -2190,6 +2236,30 @@ fn shape_of(def: Node, lang: Lang) -> (usize, Option<(usize, usize)>) {
             _ => (first(def), whole),
         },
         Lang::Elixir => (first(def), whole),
+        // A trait's method, a lemma taken on trust or a function left to an
+        // `{:extern}` has no body.
+        Lang::Dafny => match def.kind() {
+            "method_decl" | "constructor_decl" | "iterator_decl"
+                if !has_child(def, "block_statement") =>
+            {
+                (first(def), None)
+            }
+            "function_decl" if !has_child(def, "function_body") => (first(def), None),
+            _ => (first(def), whole),
+        },
+        // An interface's function, an abstract contract's unimplemented
+        // one (and a modifier's) has no body.
+        Lang::Solidity => match def.kind() {
+            "function_definition" | "modifier_definition" | "fallback_receive_definition"
+                if def.child_by_field_name("body").is_none() =>
+            {
+                (first(def), None)
+            }
+            _ => (first(def), whole),
+        },
+        // A protocol's requirement has no body.
+        Lang::Swift if crate::swift::bodyless(def) => (first(def), None),
+        Lang::Swift => (first(def), whole),
         Lang::Json
         | Lang::Bash
         | Lang::Yaml
@@ -2234,6 +2304,8 @@ fn owner_of(def: Node, source: &str, lang: Lang) -> Owner {
         scope: (scope.start_byte(), scope.end_byte()),
         member_of: match lang {
             Lang::Cpp => cpp_member_of(def, scope, source),
+            // `function Cart:add` is `Cart`'s, written apart from it.
+            Lang::Lua => crate::lua::member_of(def, source),
             _ => None,
         },
     }
@@ -2295,6 +2367,13 @@ fn is_scope(kind: &str) -> bool {
                 | "translation_unit"
                 | "source_file"
                 | "compilation_unit"
+                // Dafny's classes, traits and datatypes hold their members
+                // between their own braces, with no body node around them.
+                | "class_decl"
+                | "trait_decl"
+                | "datatype_decl"
+                | "newtype_decl"
+                | "synonym_type_decl"
         )
 }
 
@@ -2369,7 +2448,11 @@ fn container_of(def: Node, lang: Lang) -> Option<Container> {
         | Lang::Haskell
         | Lang::Kotlin
         | Lang::Scala
-        | Lang::Elixir => None,
+        | Lang::Elixir
+        | Lang::Dafny
+        | Lang::Solidity
+        | Lang::Lua
+        | Lang::Swift => None,
     }
 }
 
@@ -3055,7 +3138,61 @@ impl<'a> EntryPoints<'a> {
                 kind: None,
             },
             Lang::CSharp => self.csharp_marks(line1, name),
+            Lang::Dafny => self.dafny_marks(line1, name),
+            // Foundry's `test…` and `invariant…` functions, in a test file.
+            Lang::Solidity => Marks {
+                test: crate::solidity::is_test(self.rel, name),
+                kind: None,
+            },
+            // LuaUnit's `TestCart:testSum` and `test_sum` in a file that
+            // loads it; busted's tests are calls (`it(…)`).
+            Lang::Lua => Marks {
+                test: crate::lua::is_luaunit_test(self.lines, name),
+                kind: None,
+            },
+            // Swift Testing's `@Test`, XCTest's `test…()` methods.
+            Lang::Swift => Marks {
+                test: line1
+                    .checked_sub(1)
+                    .is_some_and(|at| crate::swift::is_test(self.lines, at, name)),
+                kind: None,
+            },
         }
+    }
+
+    /// What marks the Dafny method `name` at 1-based `line1`: `{:test}`
+    /// between its keyword and its name, or `@Test` on the lines of
+    /// attributes right above it (or before its keyword), makes it a test
+    /// `dafny test` runs; `{:main}` (`@Main`) the method a program starts
+    /// at in place of `Main`.
+    fn dafny_marks(&self, line1: usize, name: &str) -> Marks {
+        let Some(start) = line1.checked_sub(1).filter(|&i| i < self.lines.len()) else {
+            return Marks::default();
+        };
+        let own = self.lines[start]
+            .find(name)
+            .map(|at| &self.lines[start][..at])
+            .unwrap_or_default();
+        let above = (start.saturating_sub(MAX_ATTRIBUTE_RUN)..start)
+            .rev()
+            .map(|i| self.lines[i].trim())
+            .take_while(|l| l.starts_with('@') || l.starts_with("{:"));
+        let mut marks = Marks::default();
+        for text in std::iter::once(own).chain(above) {
+            // An attribute's name ends at its arguments or its brace:
+            // `{:testEntry}` is another's.
+            let has = |attribute: &str| {
+                text.match_indices(attribute).any(|(at, _)| {
+                    !text[at + attribute.len()..]
+                        .starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                })
+            };
+            marks.test |= has("{:test") || has("@Test");
+            if has("{:main") || has("@Main") {
+                marks.kind = Some(EntryKind::Main);
+            }
+        }
+        marks
     }
 
     /// Whether the `/** … */` docblock right above the declaration at
@@ -3500,7 +3637,23 @@ impl<'a> EntryPoints<'a> {
             | Lang::Astro
             | Lang::Sql
             | Lang::Lean
-            | Lang::Elixir => {}
+            | Lang::Elixir
+            | Lang::Lua => {}
+            // A Dafny program starts at `Main`.
+            Lang::Dafny => {
+                if name == "Main" {
+                    mark(EntryKind::Main);
+                }
+            }
+            // A contract's `public` and `external` functions are what a
+            // transaction calls, `receive` and `fallback` what a payment
+            // runs ([`crate::solidity::entry_kind`]).
+            Lang::Solidity => {
+                if let Some(k) = crate::solidity::entry_kind(self.lines, self.rel, line1, name) {
+                    mark(k);
+                }
+            }
+            Lang::Swift => {}
         }
         found
     }
@@ -6497,6 +6650,351 @@ mod language_tests {
                 (2, 3, "Priced Item", "instance"),
                 (4, 7, "Priced (Maybe a)", "instance")
             ]
+        );
+    }
+
+    /// Swift: types and their members, an extension's under the type it
+    /// extends, a protocol's requirements with no body, a computed
+    /// property a method read as one, `init`/`deinit`/`subscript` and
+    /// operators by their keyword or sign; what is `private` or
+    /// `fileprivate` its file's alone; XCTest's and Swift Testing's tests,
+    /// and `main` the entry.
+    #[test]
+    fn swift_outline() {
+        let src = include_str!("../tests/fixtures/langs/a.swift");
+        let swift = outline(src, "swift");
+        for (kind, name, line) in [
+            ("interface", "Priced", 10),
+            ("method", "price", 11),
+            ("property", "name", 12),
+            ("impl", "Priced", 15),
+            ("method", "double", 17),
+            ("enum", "Kind", 21),
+            ("variant", "food", 22),
+            ("variant", "tool", 22),
+            ("variant", "gift", 23),
+            ("method", "taxed", 25),
+            ("struct", "Item", 28),
+            ("property", "cents", 30),
+            ("method", "init", 32),
+            ("method", "price", 37),
+            ("method", "free", 39),
+            ("class", "Cart", 42),
+            ("property", "items", 43),
+            ("method", "count", 44),
+            ("property", "owner", 48),
+            ("method", "init", 52),
+            ("method", "deinit", 54),
+            ("method", "subscript", 56),
+            ("method", "add", 58),
+            ("method", "total", 60),
+            ("class", "GiftCart", 65),
+            ("method", "add", 66),
+            ("type", "Money", 71),
+            ("impl", "Item", 73),
+            ("method", "description", 74),
+            ("method", "+", 76),
+            ("class", "Ledger", 81),
+            ("method", "record", 84),
+            ("function", "rounded", 89),
+            ("method", "testAdd", 92),
+            ("struct", "ShopSuite", 99),
+            ("method", "freeIsFree", 100),
+            ("struct", "Shop", 106),
+            ("method", "main", 108),
+        ] {
+            assert!(
+                has(&swift, kind, name, line),
+                "swift {kind} {name}: {swift:?}"
+            );
+        }
+        assert!(
+            !swift.iter().any(|(_, n, _, _)| n == "cart"),
+            "a function's locals: {swift:?}"
+        );
+        let located = extract_located(src, "swift");
+        let of = |name: &str, line: usize| {
+            located
+                .iter()
+                .find(|l| l.symbol.name == name && l.symbol.line == line)
+                .unwrap_or_else(|| panic!("no {name} at {line}"))
+        };
+        // A requirement declares; a conforming type's method defines.
+        assert!(of("price", 11).body.is_none());
+        assert_eq!(of("price", 37).body, Some((37, 37)));
+        assert_eq!(of("count", 44).symbol.end_line, 47);
+        assert!(of("count", 44).accessed && !of("owner", 48).accessed);
+        assert!(of("rounded", 89).internal && of("entries", 82).internal);
+        assert!(!of("record", 84).internal);
+        // Members are their type's.
+        let cart = of("Cart", 42);
+        for (name, line) in [
+            ("items", 43),
+            ("init", 52),
+            ("subscript", 56),
+            ("total", 60),
+        ] {
+            let member = of(name, line);
+            assert!(
+                cart.declaration.0 <= member.owner.scope.0
+                    && member.owner.scope.1 <= cart.declaration.1,
+                "{name} in its class"
+            );
+        }
+        let lines: Vec<&str> = src.lines().collect();
+        let entries = EntryPoints::new(&lines, "swift", "Tests/ShopTests/a.swift");
+        assert!(entries.is_test(92, "testAdd"));
+        assert!(entries.is_test(100, "freeIsFree"));
+        assert!(!entries.is_test(58, "add"));
+        assert_eq!(
+            entries.kind_of(108, "main", "method"),
+            Some(EntryKind::Main)
+        );
+        assert_eq!(entries.kind_of(58, "add", "method"), None);
+    }
+
+    /// Dafny's outline: its modules, datatypes with their constructors,
+    /// type synonyms and newtypes, constants, functions and predicates,
+    /// lemmas (a theorem, as Lean's are), traits and classes with their
+    /// fields and methods — a constructor without a name by its keyword,
+    /// a trait's method without a body as a declaration. Each member
+    /// belongs to its class, not to the module around it. A `{:test}`
+    /// method is a test, `Main` the program's entry.
+    #[test]
+    fn dafny_outline() {
+        let src = include_str!("../tests/fixtures/langs/a.dfy");
+        let dfy = outline(src, "dafny");
+        for (kind, name, line) in [
+            ("module", "Shop", 4),
+            ("enum", "Kind", 9),
+            ("variant", "Food", 9),
+            ("variant", "Tool", 9),
+            ("enum", "Line", 11),
+            ("enum", "Order", 14),
+            ("type", "Money", 16),
+            ("type", "Cents", 18),
+            ("constant", "Rate", 20),
+            ("function", "Total", 23),
+            ("function", "Cheap", 29),
+            ("theorem", "TotalAppend", 35),
+            ("trait", "Pricing", 46),
+            ("method", "Price", 47),
+            ("class", "Checkout", 50),
+            ("field", "count", 51),
+            ("constant", "rate", 52),
+            ("method", "constructor", 54),
+            ("method", "Price", 61),
+            ("method", "Pay", 65),
+            ("function", "TestTotal", 74),
+            ("function", "Main", 79),
+        ] {
+            assert!(has(&dfy, kind, name, line), "dafny {kind} {name}: {dfy:?}");
+        }
+        assert!(
+            !dfy.iter().any(|(_, n, _, _)| n == "due" || n == "c"),
+            "a method's locals: {dfy:?}"
+        );
+        let located = extract_located(src, "dafny");
+        let of = |name: &str, line: usize| {
+            located
+                .iter()
+                .find(|l| l.symbol.name == name && l.symbol.line == line)
+                .unwrap_or_else(|| panic!("no {name} at {line}"))
+        };
+        // A function's lines are its whole declaration, its
+        // specification too.
+        assert_eq!(of("Total", 23).symbol.end_line, 27);
+        assert_eq!(of("TotalAppend", 35).symbol.end_line, 44);
+        // A trait's method with no body declares; the class's defines.
+        assert!(of("Price", 47).body.is_none());
+        assert!(of("Price", 61).body.is_some());
+        // Members are their class's.
+        let class = of("Checkout", 50);
+        for (name, line) in [
+            ("count", 51),
+            ("constructor", 54),
+            ("Price", 61),
+            ("Pay", 65),
+        ] {
+            let member = of(name, line);
+            assert!(
+                class.declaration.0 <= member.owner.scope.0
+                    && member.owner.scope.1 <= class.declaration.1,
+                "{name} in its class"
+            );
+        }
+        assert_ne!(of("Main", 79).owner.scope, of("Pay", 65).owner.scope);
+        // Tests and the entry.
+        let lines: Vec<&str> = src.lines().collect();
+        let entries = EntryPoints::new(&lines, "dafny", "a.dfy");
+        assert!(entries.is_test(74, "TestTotal"));
+        assert!(!entries.is_test(79, "Main"));
+        assert!(!entries.is_test(23, "Total"));
+        assert_eq!(
+            entries.kind_of(79, "Main", "function"),
+            Some(EntryKind::Main)
+        );
+        assert_eq!(entries.kind_of(65, "Pay", "method"), None);
+        // An attribute says so too, wherever the name: `{:main}`, and the
+        // newer `@Test` on the line above.
+        let other =
+            "method {:main} Start() { }\n@Test\nmethod Checks() { }\nmethod {:testing} Not() { }\n";
+        let lines: Vec<&str> = other.lines().collect();
+        let entries = EntryPoints::new(&lines, "dafny", "b.dfy");
+        assert_eq!(
+            entries.kind_of(1, "Start", "function"),
+            Some(EntryKind::Main)
+        );
+        assert!(entries.is_test(3, "Checks"));
+        assert!(!entries.is_test(4, "Not"));
+    }
+
+    /// Solidity's outline: contracts as classes, interfaces, libraries as
+    /// modules, structs and their fields, enums and their values, events,
+    /// errors, a user-defined value type, constants, state variables,
+    /// functions free and member, modifiers, constructors and `receive`;
+    /// an interface's functions have no body. Foundry's tests are a test
+    /// file's `test…` and `invariant…` functions; what a transaction can
+    /// call is an entry.
+    #[test]
+    fn solidity_outline() {
+        let src = include_str!("../tests/fixtures/langs/a.sol");
+        let sol = outline(src, "solidity");
+        for (kind, name, line) in [
+            ("type", "Shares", 7),
+            ("constant", "FEE_BPS", 10),
+            ("error", "Unauthorized", 13),
+            ("function", "feeOf", 16),
+            ("interface", "IVault", 21),
+            ("event", "Deposited", 22),
+            ("method", "deposit", 25),
+            ("class", "Owned", 31),
+            ("field", "owner", 32),
+            ("method", "constructor", 34),
+            ("method", "onlyOwner", 38),
+            ("module", "Ledger", 48),
+            ("struct", "Entry", 49),
+            ("field", "who", 50),
+            ("method", "total", 54),
+            ("class", "Vault", 65),
+            ("enum", "State", 68),
+            ("constant", "Open", 68),
+            ("field", "balances", 72),
+            ("method", "constructor", 74),
+            ("method", "withdraw", 91),
+            ("method", "receive", 104),
+            ("class", "VaultTest", 109),
+            ("method", "test_Deposit", 116),
+        ] {
+            assert!(
+                has(&sol, kind, name, line),
+                "solidity {kind} {name}: {sol:?}"
+            );
+        }
+        let located = extract_located(src, "solidity");
+        let of = |name: &str, line: usize| {
+            located
+                .iter()
+                .find(|l| l.symbol.name == name && l.symbol.line == line)
+                .unwrap_or_else(|| panic!("no {name} at {line}"))
+        };
+        assert!(of("deposit", 25).body.is_none(), "an interface's");
+        assert!(of("deposit", 77).body.is_some());
+        assert_eq!(of("withdraw", 91).symbol.end_line, 94);
+        let lines: Vec<&str> = src.lines().collect();
+        let tests = EntryPoints::new(&lines, "solidity", "test/Vault.t.sol");
+        for (line, name) in [
+            (116, "test_Deposit"),
+            (121, "testFuzz_Fee"),
+            (125, "invariant_Open"),
+        ] {
+            assert!(tests.is_test(line, name), "{name}");
+        }
+        assert!(!tests.is_test(112, "setUp"));
+        assert!(
+            !EntryPoints::new(&lines, "solidity", "src/Vault.sol").is_test(116, "test_Deposit")
+        );
+        let entries = EntryPoints::new(&lines, "solidity", "src/Vault.sol");
+        assert_eq!(
+            entries.kind_of(91, "withdraw", "method"),
+            Some(EntryKind::Route)
+        );
+        assert_eq!(
+            entries.kind_of(104, "receive", "method"),
+            Some(EntryKind::Handler)
+        );
+        assert_eq!(
+            entries.kind_of(100, "_open", "method"),
+            None,
+            "an internal function"
+        );
+        assert_eq!(
+            entries.kind_of(16, "feeOf", "function"),
+            None,
+            "a free function"
+        );
+        assert_eq!(
+            tests.kind_of(112, "setUp", "method"),
+            Some(EntryKind::Handler)
+        );
+    }
+
+    /// Lua's outline: a file's tables, a table made a class (`T.__index =
+    /// T`, `setmetatable({}, { __index = Base })`) a class, the returned one
+    /// its module; `function T.f` and `T:m` its functions and methods, a
+    /// table constructor's functions its; a `local` the file's own. A
+    /// LuaUnit `TestX:testY` in a file loading `luaunit` is a test.
+    #[test]
+    fn lua_outline() {
+        let src = include_str!("../tests/fixtures/langs/a.lua");
+        let lua = outline(src, "lua");
+        for (kind, name, line) in [
+            ("module", "M", 10),
+            ("class", "Item", 18),
+            ("function", "new", 25),
+            ("method", "total", 32),
+            ("class", "Food", 37),
+            ("method", "total", 47),
+            ("class", "Cart", 51),
+            ("method", "add", 58),
+            ("method", "sum", 65),
+            ("function", "describe", 76),
+            ("function", "checkout", 82),
+            ("function", "show", 83),
+            ("method", "testSum", 93),
+            ("function", "main", 98),
+        ] {
+            assert!(has(&lua, kind, name, line), "lua {kind} {name}: {lua:?}");
+        }
+        assert!(
+            !lua.iter()
+                .any(|(_, n, _, _)| matches!(n.as_str(), "item" | "self" | "count" | "banner")),
+            "a function's locals: {lua:?}"
+        );
+        let located = extract_located(src, "lua");
+        let of = |name: &str, line: usize| {
+            located
+                .iter()
+                .find(|l| l.symbol.name == name && l.symbol.line == line)
+                .unwrap_or_else(|| panic!("no {name} at {line}"))
+        };
+        assert_eq!(of("sum", 65).symbol.end_line, 74);
+        assert_eq!(of("new", 25).owner.member_of.as_deref(), Some("Item"));
+        assert_eq!(of("total", 47).owner.member_of.as_deref(), Some("Food"));
+        assert_eq!(
+            of("checkout", 82).owner.member_of.as_deref(),
+            Some("handlers")
+        );
+        assert_eq!(of("main", 98).owner.member_of.as_deref(), Some("M"));
+        assert!(of("describe", 76).internal, "a local function");
+        assert!(!of("main", 98).internal);
+        let lines: Vec<&str> = src.lines().collect();
+        let entries = EntryPoints::new(&lines, "lua", "a.lua");
+        assert!(entries.is_test(93, "testSum"));
+        assert!(!entries.is_test(65, "sum"));
+        assert_eq!(
+            entries.kind_of(98, "main", "function"),
+            Some(EntryKind::Main)
         );
     }
 

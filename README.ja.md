@@ -93,7 +93,7 @@ AI が生成するコードが増えるほど、AI が何を作っているの�
 
 ## 対応言語
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/languages.dark.svg"><img alt="Rust、Python、Lean 4、TypeScript、JavaScript、Dart、Java、Kotlin、Scala、C、C++、C#、PHP、Ruby、Erlang、Elixir、Haskell、Zig、Go、SQL" src="assets/readme/languages.svg" width="1000"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/languages.dark.svg"><img alt="Rust、Python、Lean 4、TypeScript、JavaScript、Dart、Java、Kotlin、Swift、C、C++、C#、Scala、Ruby、Erlang、Elixir、Haskell、Zig、Go、SQL、Dafny、Solidity、Lua、PHP" src="assets/readme/languages.svg" width="1000"></picture>
 
 ## コントリビュート
 
