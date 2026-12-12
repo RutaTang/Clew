@@ -31894,10 +31894,13 @@ fn a_paths_stops_are_a_rail_of_dots() {
     );
 }
 
-/// An action beside a row's × is drawn as large as the ×: Regenerate stood
-/// half as large again beside Delete on a walkthrough's row, the pencil a
-/// third beside Remove on a note's. Turning, while a walkthrough is made,
-/// it keeps that size.
+/// An action beside a row's × is drawn to look as large as the ×:
+/// Regenerate stood half as large again beside Delete on a walkthrough's
+/// row, the pencil a third beside Remove on a note's. What ends in the
+/// corners of its box, as the ×'s lines do, is as far across as the ×; a
+/// ring or a pencil goes a little farther, since exactly as far across it
+/// read the smaller. Turning, while a walkthrough is made, it keeps that
+/// size.
 #[test]
 fn what_stands_beside_a_rows_remove_is_drawn_its_size() {
     use crate::glyph::Glyph;
@@ -31930,11 +31933,22 @@ fn what_stands_beside_a_rows_remove_is_drawn_its_size() {
     let act = || Message::Walk(WalkMsg::Back);
     // Within a pixel of the window's, two of these.
     let near = |a: usize, b: usize| a.abs_diff(b) <= 2;
+    // Farther than the ×, and by no more than a quarter of it.
+    let over = |a: usize, b: usize| a > b && 4 * a <= 5 * b + 4;
+    // Whether `glyph`'s lines end in the corners of its box.
+    let cornered = |glyph: Glyph| matches!(glyph, Glyph::Expand | Glyph::Shrink);
+    let sized = |glyph: Glyph, (w, h): (usize, usize), (across, down): (usize, usize)| {
+        if cornered(glyph) {
+            near(w, across) && near(h, down)
+        } else {
+            over(w, across) && over(h, down)
+        }
+    };
     let (across, down) = ink(super::chrome::remove_button("Delete", act()));
     for glyph in [Glyph::Refresh, Glyph::Edit, Glyph::Expand, Glyph::Restart] {
         let (w, h) = ink(super::chrome::beside_remove(glyph, "Act", Some(act())));
         assert!(
-            near(w, across) && near(h, down),
+            sized(glyph, (w, h), (across, down)),
             "{glyph:?} is {w} by {h} beside an × of {across} by {down}"
         );
     }
@@ -31955,7 +31969,7 @@ fn what_stands_beside_a_rows_remove_is_drawn_its_size() {
         ] {
             let (w, h) = ink(icon);
             assert!(
-                near(w, across) && near(h, down),
+                sized(glyph, (w, h), (across, down)),
                 "{glyph:?} in {place} is {w} by {h} beside an × of {across} by {down}"
             );
         }
