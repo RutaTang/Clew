@@ -407,13 +407,17 @@ pub(crate) fn beside_remove_at_work<'a>(glyph: Glyph) -> Element<'a, Message> {
         .into()
 }
 
-/// The frame `glyph` is drawn in to be as far across as a × is, which is
-/// half its own: the ×'s lines run from 6 to 18 of the grid's 24, most
-/// glyphs' from 3 to 21. What stands beside a × — on a row, in a panel's
-/// head, in a page's header — is drawn in this frame at the ×'s size, and
-/// the two look one size; at its own, Refresh stood half as large again.
+/// The frame `glyph` is drawn in to look as large as a × does. The ×'s
+/// lines run from 6 to 18 of the grid's 24, most glyphs' from 3 to 21: at
+/// its own size, Refresh stood half as large again as the × beside it.
+/// What stands beside a × — on a row, in a panel's head, in a page's
+/// header — is drawn in this frame at the ×'s size. A glyph whose lines end
+/// in the corners of its box, as the ×'s do, is as far across as the ×;
+/// one that does not reach them goes [`ROUND_OVER`] farther.
 pub(crate) fn as_remove(glyph: Glyph) -> [f32; 3] {
-    let across = match glyph {
+    // How far across the glyph's own lines go, and whether they end in the
+    // corners of that box.
+    let (across, cornered) = match glyph {
         // The small marks, drawn as far across as the × already.
         Glyph::Close
         | Glyph::Plus
@@ -421,17 +425,29 @@ pub(crate) fn as_remove(glyph: Glyph) -> [f32; 3] {
         | Glyph::ChevronLeft
         | Glyph::ChevronRight
         | Glyph::ChevronUp
-        | Glyph::ChevronDown => 12.0,
-        Glyph::Restart => 14.4,
-        Glyph::Edit => 15.0,
-        Glyph::Expand => 16.0,
-        Glyph::Shrink => 17.0,
-        // Refresh, and whatever else fills its grid as most glyphs do.
-        _ => 18.0,
+        | Glyph::ChevronDown => (12.0, true),
+        Glyph::Restart => (14.4, false),
+        Glyph::Edit => (15.0, false),
+        Glyph::Expand => (16.0, true),
+        Glyph::Shrink => (17.0, true),
+        Glyph::Refresh => (18.0, false),
+        // Whatever else fills its grid as most glyphs do.
+        _ => (18.0, true),
+    };
+    let across = if cornered {
+        across
+    } else {
+        across / ROUND_OVER
     };
     let side = 2.0 * across;
     [12.0 - across, 12.0 - across, side]
 }
+
+/// How much farther across than a × a ring, or a pencil, is drawn to look
+/// the ×'s size. The ×'s lines end in the corners of its box, and a ring
+/// exactly as far across read a little smaller beside it; at a quarter
+/// over, it read the larger.
+const ROUND_OVER: f32 = 1.16;
 
 /// Another action on one row (a step back, its id copied): `glyph` in the
 /// same square as a row's [`remove_button`]; with no message, drawn dimmed,

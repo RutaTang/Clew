@@ -509,6 +509,290 @@ const CYBERPUNK_TOK: TokenColors = TokenColors {
     macro_: None,
 };
 
+// ---- Phosphor -----------------------------------------------------------
+// An old terminal's green glass: pale phosphor on near-black green, the
+// called and the defined a brighter green, and amber, the other phosphor,
+// for keywords and warnings. Dark only: the glow is the dark around it.
+
+const PHOSPHOR_PAL: Palette = Palette {
+    bg: rgb(0x07120c),
+    bg_panel: rgb(0x050d09),
+    bg_hover: rgb(0x0e1f15),
+    selected: rgb(0x143524),
+    fg: rgb(0xc8f5d4),
+    fg_bright: rgb(0xeafff0),
+    fg_muted: rgb(0x7fb893),
+    dim: rgb(0x5f9472),
+    accent: rgb(0x3dff8f),
+    warn: rgb(0xff6b5e),
+    border: rgb(0x1c3a2a),
+    hairline: rgb(0x10261a),
+    elevated: rgb(0x0b1a12),
+    on_accent: rgb(0x04140a),
+    accent_hover: rgb(0x7dffb3),
+    scrollbar: rgb(0x2f6b4a),
+    success: rgb(0x9cf26b),
+    warning: rgb(0xffbf47),
+    danger: rgb(0xff6b5e),
+    info: rgb(0x45e0c2),
+    find: rgb(0xffbf47),
+    selection: rgb(0x1b4a31),
+};
+const PHOSPHOR_TOK: TokenColors = TokenColors {
+    comment: 0x4f8f66,
+    keyword: 0xffb347,
+    escape: 0x45e0c2,
+    string: 0xa5e86c,
+    number: 0xffd866,
+    function: 0x4dff9a,
+    type_: 0x45e0c2,
+    property: 0x7fd6a0,
+    parameter: 0xb5e6c4,
+    operator: 0x7fb893,
+    punctuation: 0x6da985,
+    plain: None,
+    definition: Some(0xeafff0),
+    module: Some(0x5f9472),
+    attribute: Some(0xd9a441),
+    macro_: None,
+};
+
+// ---- Ember --------------------------------------------------------------
+// Charcoal and fire: a warm black, molten orange for what is current, red
+// and gold in the code, and one cool steel blue for types so the warm
+// colours stay apart. Dark only.
+
+const EMBER_PAL: Palette = Palette {
+    bg: rgb(0x17110e),
+    bg_panel: rgb(0x100c0a),
+    bg_hover: rgb(0x221915),
+    selected: rgb(0x30211a),
+    fg: rgb(0xf3e7dc),
+    fg_bright: rgb(0xfff7ef),
+    fg_muted: rgb(0xb39c8c),
+    dim: rgb(0x8f7868),
+    accent: rgb(0xff7a3d),
+    warn: rgb(0xff5d5d),
+    border: rgb(0x33261f),
+    hairline: rgb(0x261c17),
+    elevated: rgb(0x1d1512),
+    on_accent: rgb(0x1a0d06),
+    accent_hover: rgb(0xff9a66),
+    scrollbar: rgb(0x6b5547),
+    success: rgb(0xa5d66f),
+    warning: rgb(0xffc145),
+    danger: rgb(0xff5d5d),
+    info: rgb(0x7fc6d9),
+    find: rgb(0xffc145),
+    selection: rgb(0x432a1c),
+};
+const EMBER_TOK: TokenColors = TokenColors {
+    comment: 0x867362,
+    keyword: 0xff6b57,
+    escape: 0x7fc6d9,
+    string: 0xb9cc8c,
+    number: 0xff9e64,
+    function: 0xffc66d,
+    type_: 0x7fc6d9,
+    property: 0xe792a6,
+    parameter: 0xe3cfc0,
+    operator: 0xc9b6a8,
+    punctuation: 0xa8968a,
+    plain: None,
+    definition: Some(0xffe0a3),
+    module: Some(0x9a8676),
+    attribute: Some(0xe792a6),
+    macro_: None,
+};
+
+// ---- Sakura -------------------------------------------------------------
+// Blossom paper: a pink-white page, plum ink, cherry for what is current,
+// matcha strings and indigo names. Light only.
+
+const SAKURA_PAL: Palette = Palette {
+    bg: rgb(0xfff9fa),
+    bg_panel: rgb(0xfbeff2),
+    bg_hover: rgb(0xf8e8ec),
+    selected: rgb(0xf5dde5),
+    fg: rgb(0x3a2e34),
+    fg_bright: rgb(0x24191e),
+    fg_muted: rgb(0x6f5a63),
+    dim: rgb(0x8c7580),
+    accent: rgb(0xc2306a),
+    warn: rgb(0xc62f3f),
+    border: rgb(0xe6cbd4),
+    hairline: rgb(0xf1dfe4),
+    elevated: rgb(0xfffcfd),
+    on_accent: rgb(0xffffff),
+    accent_hover: rgb(0xa82659),
+    scrollbar: rgb(0xd9b8c3),
+    success: rgb(0x2f7b4e),
+    warning: rgb(0x9a5b00),
+    danger: rgb(0xc62f3f),
+    info: rgb(0x2f6fb0),
+    find: rgb(0xf5a623),
+    selection: rgb(0xfad9e6),
+};
+const SAKURA_TOK: TokenColors = TokenColors {
+    comment: 0x897780,
+    keyword: 0xc2306a,
+    escape: 0x1d7e7e,
+    string: 0x3a7d52,
+    number: 0xb05a14,
+    function: 0x3565b5,
+    type_: 0x7d49ad,
+    property: 0x1d7e7e,
+    parameter: 0x4a3c43,
+    operator: 0x5c4a52,
+    punctuation: 0x6f5a63,
+    plain: None,
+    definition: None,
+    module: Some(0x8c7580),
+    attribute: Some(0x9b4fb0),
+    macro_: None,
+};
+
+// ---- Glacier ------------------------------------------------------------
+// Ice: a blue-white page, navy ink, glacier blue and deep cyan, and one
+// coral for numbers. Light only.
+
+const GLACIER_PAL: Palette = Palette {
+    bg: rgb(0xf7fbfe),
+    bg_panel: rgb(0xeaf3fa),
+    bg_hover: rgb(0xdfecf6),
+    selected: rgb(0xcfe3f3),
+    fg: rgb(0x1d2b3a),
+    fg_bright: rgb(0x0f1a26),
+    fg_muted: rgb(0x4d6175),
+    dim: rgb(0x6b8096),
+    accent: rgb(0x1668b8),
+    warn: rgb(0xc8323c),
+    border: rgb(0xc5d9e8),
+    hairline: rgb(0xdbe8f2),
+    elevated: rgb(0xfcfeff),
+    on_accent: rgb(0xffffff),
+    accent_hover: rgb(0x0f559c),
+    scrollbar: rgb(0xa9c1d4),
+    success: rgb(0x1b7a52),
+    warning: rgb(0x9a5a00),
+    danger: rgb(0xc8323c),
+    info: rgb(0x0a7391),
+    find: rgb(0xf2b23a),
+    selection: rgb(0xc8e1f7),
+};
+const GLACIER_TOK: TokenColors = TokenColors {
+    comment: 0x6a7c8f,
+    keyword: 0x2460c2,
+    escape: 0xb0457f,
+    string: 0x2e7d57,
+    number: 0xb7512d,
+    function: 0x077d8a,
+    type_: 0x6d4cc4,
+    property: 0x4a6f94,
+    parameter: 0x2c3f52,
+    operator: 0x4d6175,
+    punctuation: 0x5e7388,
+    plain: None,
+    definition: None,
+    module: Some(0x6b8096),
+    attribute: Some(0x9a4a8a),
+    macro_: None,
+};
+
+// ---- Matcha -------------------------------------------------------------
+// A tea house: a pale green page, moss ink, matcha for what is current and
+// what is called, azuki red, roasted-tea brown and indigo. Light only.
+
+const MATCHA_PAL: Palette = Palette {
+    bg: rgb(0xf8faf1),
+    bg_panel: rgb(0xeef2e2),
+    bg_hover: rgb(0xe8eedb),
+    selected: rgb(0xdfe7cf),
+    fg: rgb(0x2b3524),
+    fg_bright: rgb(0x1a2215),
+    fg_muted: rgb(0x586650),
+    dim: rgb(0x728166),
+    accent: rgb(0x47741c),
+    warn: rgb(0xb83a2e),
+    border: rgb(0xcdd8bb),
+    hairline: rgb(0xe1e8d3),
+    elevated: rgb(0xfcfdf7),
+    on_accent: rgb(0xffffff),
+    accent_hover: rgb(0x3b6116),
+    scrollbar: rgb(0xb4c1a2),
+    success: rgb(0x2f7a3d),
+    warning: rgb(0x94600a),
+    danger: rgb(0xb83a2e),
+    info: rgb(0x1f6f8f),
+    find: rgb(0xe8b339),
+    selection: rgb(0xdcecc4),
+};
+const MATCHA_TOK: TokenColors = TokenColors {
+    comment: 0x747d6b,
+    keyword: 0xa63d32,
+    escape: 0x1b7b78,
+    string: 0x8a6510,
+    number: 0x7252ad,
+    function: 0x3f7421,
+    type_: 0x1b7b78,
+    property: 0x3a659c,
+    parameter: 0x3a4631,
+    operator: 0x586650,
+    punctuation: 0x66735c,
+    plain: None,
+    definition: None,
+    module: Some(0x768569),
+    attribute: Some(0xb3541e),
+    macro_: None,
+};
+
+// ---- Wisteria -----------------------------------------------------------
+// A lilac page, deep violet ink, wisteria violet and iris blue, jade
+// strings and one amber for fields. Light only.
+
+const WISTERIA_PAL: Palette = Palette {
+    bg: rgb(0xfbf9ff),
+    bg_panel: rgb(0xf2edfb),
+    bg_hover: rgb(0xece6f8),
+    selected: rgb(0xe6def5),
+    fg: rgb(0x2e2840),
+    fg_bright: rgb(0x1c1730),
+    fg_muted: rgb(0x5d5578),
+    dim: rgb(0x7f7799),
+    accent: rgb(0x6b46c9),
+    warn: rgb(0xc22f4f),
+    border: rgb(0xd6cdea),
+    hairline: rgb(0xe6dff3),
+    elevated: rgb(0xfefdff),
+    on_accent: rgb(0xffffff),
+    accent_hover: rgb(0x5635a8),
+    scrollbar: rgb(0xbdb2d9),
+    success: rgb(0x2a7854),
+    warning: rgb(0x96590a),
+    danger: rgb(0xc22f4f),
+    info: rgb(0x2a6cb5),
+    find: rgb(0xf0b43c),
+    selection: rgb(0xe5dbfa),
+};
+const WISTERIA_TOK: TokenColors = TokenColors {
+    comment: 0x7f7895,
+    keyword: 0x6b46c9,
+    escape: 0xbf4679,
+    string: 0x2f7d5e,
+    number: 0xbf4679,
+    function: 0x2a62b8,
+    type_: 0x0f7c8c,
+    property: 0x93600f,
+    parameter: 0x3e3654,
+    operator: 0x5d5578,
+    punctuation: 0x6d6588,
+    plain: None,
+    definition: None,
+    module: Some(0x7f7799),
+    attribute: Some(0xa1569b),
+    macro_: None,
+};
+
 // ---- Nord, Dracula, Tokyo Night, Catppuccin, Rosé Pine, Solarized ---------
 //
 // Well-loved open palettes, each with its own syntax colours. Where a
@@ -969,6 +1253,48 @@ pub static THEMES: &[ThemeDef] = &[
         is_light: false,
         palette: CYBERPUNK_PAL,
         tokens: CYBERPUNK_TOK,
+    },
+    ThemeDef {
+        id: "phosphor",
+        name: "Phosphor",
+        is_light: false,
+        palette: PHOSPHOR_PAL,
+        tokens: PHOSPHOR_TOK,
+    },
+    ThemeDef {
+        id: "ember",
+        name: "Ember",
+        is_light: false,
+        palette: EMBER_PAL,
+        tokens: EMBER_TOK,
+    },
+    ThemeDef {
+        id: "sakura",
+        name: "Sakura",
+        is_light: true,
+        palette: SAKURA_PAL,
+        tokens: SAKURA_TOK,
+    },
+    ThemeDef {
+        id: "glacier",
+        name: "Glacier",
+        is_light: true,
+        palette: GLACIER_PAL,
+        tokens: GLACIER_TOK,
+    },
+    ThemeDef {
+        id: "matcha",
+        name: "Matcha",
+        is_light: true,
+        palette: MATCHA_PAL,
+        tokens: MATCHA_TOK,
+    },
+    ThemeDef {
+        id: "wisteria",
+        name: "Wisteria",
+        is_light: true,
+        palette: WISTERIA_PAL,
+        tokens: WISTERIA_TOK,
     },
     ThemeDef {
         id: "nord",
@@ -2999,10 +3325,20 @@ mod tests {
     /// (The others' are their authors'.)
     #[test]
     fn clews_own_themes_quiet_words_read() {
-        for theme in THEMES
-            .iter()
-            .filter(|t| matches!(t.id, "clew-dark" | "clew-light" | "cyberpunk"))
-        {
+        for theme in THEMES.iter().filter(|t| {
+            matches!(
+                t.id,
+                "clew-dark"
+                    | "clew-light"
+                    | "cyberpunk"
+                    | "phosphor"
+                    | "ember"
+                    | "sakura"
+                    | "glacier"
+                    | "matcha"
+                    | "wisteria"
+            )
+        }) {
             let p = &theme.palette;
             let ratio = contrast(p.dim, p.bg);
             assert!(ratio >= 3.5, "{}: dim on bg is {ratio:.2}:1", theme.id);
