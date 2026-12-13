@@ -3969,7 +3969,6 @@
  "Scroll to Bottom": "一番下へスクロール",
  "Go Up a Level": "一つ上の階層へ",
  "Other Pane": "もう一方のペイン",
- "Could not do “{text}”": "「{text}」を実行できませんでした",
  "No part is named “{name}”": "「{name}」という部分はありません",
  "back to the code, back to code, go back to the code, show the code, show code, back to the file, show the file": "コードに戻る, コードへ戻る, コードを表示, ファイルに戻る, ファイルを表示",
  "About 700 MB. Installed plugins run without it.": "約 700 MB。インストール済みのプラグインはこれなしで動きます。",
@@ -4046,5 +4045,6 @@
  "View: Show Math Notation": "表示: 数式表記を表示",
  "View: Hide Math Notation": "表示: 数式表記を隠す",
  "No Goals": "ゴールはありません",
- "exited": "終了しました"
+ "exited": "終了しました",
+ "wait, hold on, hang on, one moment, one second, just a moment": "待って, ちょっと待って, 少し待って, ちょっと"
 }

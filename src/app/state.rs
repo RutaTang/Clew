@@ -3723,6 +3723,10 @@ pub struct ProjectLink {
     /// Window commands the agent asked to run, waiting for the user's
     /// approval, by `(stream, call)` (`app::windowtools`).
     pub window_pending: HashMap<(u64, u64), crate::app::windowtools::PendingCommand>,
+    /// What is left of a window call's commands, waiting on what the one
+    /// before them set going — a file on its way to the pane
+    /// (`app::windowtools`).
+    pub window_waiting: Option<crate::app::windowtools::WaitingCommands>,
     /// Stream id of the in-flight server-side `ChatStream`, if any. Abandoning
     /// the answer (project switch, Ask Clear) must tell the SERVER to stop:
     /// dropping the client-side pump leaves the provider call running on the

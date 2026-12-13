@@ -3969,7 +3969,6 @@
  "Scroll to Bottom": "Défiler jusqu’en bas",
  "Go Up a Level": "Remonter d’un niveau",
  "Other Pane": "Autre volet",
- "Could not do “{text}”": "Impossible de faire « {text} »",
  "No part is named “{name}”": "Aucune partie ne s’appelle « {name} »",
  "back to the code, back to code, go back to the code, show the code, show code, back to the file, show the file": "retour au code, retourner au code, revenir au code, afficher le code, montrer le code, retour au fichier, afficher le fichier",
  "About 700 MB. Installed plugins run without it.": "Environ 700 Mo. Les plugins installés fonctionnent sans lui.",
@@ -4046,5 +4045,6 @@
  "View: Show Math Notation": "Affichage : Afficher la notation mathématique",
  "View: Hide Math Notation": "Affichage : Masquer la notation mathématique",
  "No Goals": "Aucun but",
- "exited": "terminé"
+ "exited": "terminé",
+ "wait, hold on, hang on, one moment, one second, just a moment": "attends, attendez, une seconde, un instant, un moment, minute"
 }

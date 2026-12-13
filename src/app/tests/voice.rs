@@ -872,9 +872,9 @@ fn the_microphone_listens_for_one_thing_said() {
     assert_eq!(app.proj.overlay, Some(Overlay::ProjectCalls));
     assert!(!app.voice.mic_on, "it stays off");
     assert_eq!(app.voice.phase, VoicePhase::Idle);
-    // Smart Turn hearing a finished turn ends it sooner, as the longer
-    // pause does without it — the pause waited out first: the microphone
-    // closes with it, on whatever the speaker went on to say.
+    // Smart Turn hearing a finished turn ends it as the pause does
+    // without it, and no sooner — the pause waited out first: the
+    // microphone closes with it, on whatever the speaker went on to say.
     let (mut app, script, judge) = judged_app("voice-mic-once-turn", vec![Ok(0.9)], true);
     let _ = app.update(Message::Voice(VoiceMsg::Toggle));
     assert!(app.voice.once);
@@ -885,7 +885,9 @@ fn the_microphone_listens_for_one_thing_said() {
     }
     assert_eq!(judge.asked.lock().unwrap().len(), 1, "Smart Turn was asked");
     assert!(app.voice.mic_on, "closed at the verdict, mid-sentence");
-    let _ = quiet_for(&mut app, &script, crate::app::turn::SOONEST + 0.01);
+    let _ = quiet_for(&mut app, &script, END_SILENCE - 0.3);
+    assert!(app.voice.mic_on, "closed sooner than without the model");
+    let _ = quiet_for(&mut app, &script, END_SILENCE + 0.01);
     assert!(!app.voice.mic_on, "the turn ended it");
     assert!(transcribing(&app));
 }
@@ -2252,15 +2254,16 @@ fn transcribing(app: &App) -> bool {
     app.voice.transcribing()
 }
 
-/// A turn that sounds finished ends listening sooner than the pause
-/// listening waits out without the model — but not at the verdict: the
-/// pause is waited out a while yet, the less sure the model the longer, and
-/// a verdict that comes late, the pause already that long, ends it there.
-/// The model hears the last of what was said.
+/// A turn that sounds finished ends listening as the pause does without
+/// the model, and no sooner, however sure the model is — nor at the
+/// verdict. It ended it after 0.8 s, and the model is as sure of half the
+/// pauses people make mid-sentence: one that long cut the speaker off,
+/// which the pause waited out without the model never did. The model hears
+/// the last of what was said.
 #[test]
-fn a_finished_turn_ends_listening_sooner() {
-    use crate::app::turn::{DONE, HOLD_FOR, JUDGE_AFTER, SOONEST, SURE, wait_for};
-    let (mut app, script, judge) = turn_app("turn-finished", vec![Ok(0.95)], true);
+fn a_finished_turn_ends_listening_no_sooner() {
+    use crate::app::turn::{AHEAD_AFTER, DONE, HOLD_FOR, JUDGE_AFTER, wait_for};
+    let (mut app, script, judge) = turn_app("turn-finished", vec![Ok(0.99)], true);
     assert!(
         quiet_for(&mut app, &script, 0.1).units() == 0,
         "too short to judge"
@@ -2276,40 +2279,150 @@ fn a_finished_turn_ends_listening_sooner() {
         app.voice.is_listening() && !transcribing(&app),
         "ended by the verdict alone, a third of a second into the pause"
     );
-    let _ = quiet_for(&mut app, &script, SOONEST - 0.05);
-    assert!(!transcribing(&app), "ended before the shortest pause");
-    let _ = quiet_for(&mut app, &script, SOONEST + 0.01);
+    for quiet in [0.85, 1.0, END_SILENCE - 0.05] {
+        let _ = quiet_for(&mut app, &script, quiet);
+        assert!(
+            app.voice.is_listening() && !transcribing(&app),
+            "ended {quiet} s into the pause, sooner than without the model"
+        );
+        assert_eq!(script.lock().unwrap().taken, 0, "{quiet}");
+    }
+    let _ = quiet_for(&mut app, &script, END_SILENCE + 0.01);
     assert!(transcribing(&app), "a finished turn ends listening");
     assert_eq!(script.lock().unwrap().taken, 1);
-    // More sure than not, and no more: waited out longer, though not as
-    // long as without the model.
-    let (mut app, script, _) = turn_app("turn-likely", vec![Ok(0.6)], true);
-    let task = quiet_for(&mut app, &script, JUDGE_AFTER + 0.05);
-    for message in run_task(task) {
-        let _ = app.update(message);
-    }
-    let wait = wait_for(Some(0.6));
-    assert!(SOONEST < wait && wait < END_SILENCE, "{wait}");
-    let _ = quiet_for(&mut app, &script, wait - 0.05);
-    assert!(!transcribing(&app));
-    let _ = quiet_for(&mut app, &script, wait + 0.01);
-    assert!(transcribing(&app));
-    // The verdict late — the model slow — and the pause long enough
-    // already: it ends as the verdict comes.
-    let (mut app, script, _) = turn_app("turn-late", vec![Ok(0.95)], true);
-    let task = quiet_for(&mut app, &script, JUDGE_AFTER + 0.05);
-    script.lock().unwrap().silence = Some(SOONEST + 0.1);
-    for message in run_task(task) {
-        let _ = app.update(message);
-    }
-    assert!(transcribing(&app), "waited for a tick");
     // How long a pause is waited out, by what the model heard.
     assert_eq!(wait_for(None), END_SILENCE);
     assert_eq!(wait_for(Some(DONE - 0.01)), HOLD_FOR);
     assert_eq!(wait_for(Some(DONE)), END_SILENCE);
-    assert_eq!(wait_for(Some(SURE)), SOONEST);
-    assert_eq!(wait_for(Some(1.0)), SOONEST);
-    const { assert!(JUDGE_AFTER < SOONEST && SOONEST < END_SILENCE && END_SILENCE < HOLD_FOR) };
+    assert_eq!(wait_for(Some(1.0)), END_SILENCE);
+    const { assert!(JUDGE_AFTER < AHEAD_AFTER && AHEAD_AFTER < END_SILENCE && END_SILENCE < HOLD_FOR) };
+}
+
+/// What was said so far is worked out while the pause after it is waited
+/// out, the microphone listening on: when the pause ends it, what was
+/// heard is acted on at once — or as soon as it is worked out — and not
+/// worked out again. Waited for first, a pause as long as it is without
+/// Smart Turn cost a wait after every command.
+#[test]
+fn what_was_said_is_worked_out_while_its_pause_is_waited_out() {
+    use crate::app::turn::AHEAD_AFTER;
+    let listening = |tag: &str| {
+        let (mut app, script, hears) = voice_app(tag, "open the call graph");
+        let _ = app.update(Message::Voice(VoiceMsg::Toggle));
+        keep_listening(&mut app);
+        (app, script, hears)
+    };
+    let worked_out = |hears: &Hears| hears.hints.lock().unwrap().len();
+    let feed = |app: &mut App, task: Task<Message>| {
+        for message in run_task(task) {
+            let _ = app.update(message);
+        }
+    };
+
+    // Worked out before the pause ends: acted on as it ends.
+    let (mut app, script, hears) = listening("ahead-ready");
+    assert_eq!(
+        quiet_for(&mut app, &script, AHEAD_AFTER - 0.1).units(),
+        0,
+        "a breath"
+    );
+    let ahead = quiet_for(&mut app, &script, AHEAD_AFTER + 0.05);
+    assert!(app.voice.is_listening() && !transcribing(&app));
+    feed(&mut app, ahead);
+    assert_eq!(worked_out(&hears), 1, "worked out ahead");
+    assert_eq!(app.proj.overlay, None, "done before the pause ended");
+    assert!(app.voice.heard.is_none());
+    assert_eq!(
+        quiet_for(&mut app, &script, AHEAD_AFTER + 0.3).units(),
+        0,
+        "once a pause"
+    );
+    let end = quiet_for(&mut app, &script, END_SILENCE + 0.01);
+    assert_eq!(script.lock().unwrap().taken, 1, "the pause ended it");
+    assert_eq!(
+        app.proj.overlay,
+        Some(Overlay::ProjectCalls),
+        "done as the pause ends: {}",
+        app.status
+    );
+    script.lock().unwrap().silence = None;
+    feed(&mut app, end);
+    assert_eq!(worked_out(&hears), 1, "worked out again");
+    assert!(!transcribing(&app) && app.voice.is_listening());
+
+    // Still being worked out as the pause ends: done when it is, by that
+    // run.
+    let (mut app, script, hears) = listening("ahead-running");
+    let ahead = quiet_for(&mut app, &script, AHEAD_AFTER + 0.05);
+    let end = quiet_for(&mut app, &script, END_SILENCE + 0.01);
+    assert!(transcribing(&app), "what was said is being worked out");
+    assert_eq!(end.units(), 0, "by a second run");
+    assert_eq!(app.proj.overlay, None);
+    script.lock().unwrap().silence = None;
+    feed(&mut app, ahead);
+    assert_eq!(
+        app.proj.overlay,
+        Some(Overlay::ProjectCalls),
+        "{}",
+        app.status
+    );
+    assert_eq!(worked_out(&hears), 1);
+    assert!(!transcribing(&app));
+
+    // The speaker goes on before the pause ends: what was worked out was
+    // half of what they said, and is dropped — all of it is worked out
+    // when they have finished.
+    let (mut app, script, hears) = listening("ahead-goes-on");
+    let ahead = quiet_for(&mut app, &script, AHEAD_AFTER + 0.05);
+    feed(&mut app, ahead);
+    assert_eq!(worked_out(&hears), 1);
+    let _ = quiet_for(&mut app, &script, 0.02);
+    assert_eq!(app.proj.overlay, None);
+    assert!(app.voice.heard.is_none() && !transcribing(&app));
+    assert_eq!(script.lock().unwrap().taken, 0, "cut in two");
+    let end = quiet_for(&mut app, &script, END_SILENCE + 0.01);
+    assert_eq!(app.proj.overlay, None, "half of what was said was done");
+    assert!(transcribing(&app));
+    script.lock().unwrap().silence = None;
+    feed(&mut app, end);
+    assert_eq!(worked_out(&hears), 2, "all of it, worked out afresh");
+    assert_eq!(
+        app.proj.overlay,
+        Some(Overlay::ProjectCalls),
+        "{}",
+        app.status
+    );
+    // And one still running as they go on is stopped: what it would have
+    // heard is nothing's.
+    let (mut app, script, hears) = listening("ahead-stopped");
+    let ahead = quiet_for(&mut app, &script, AHEAD_AFTER + 0.05);
+    let _ = quiet_for(&mut app, &script, 0.02);
+    feed(&mut app, ahead);
+    assert_eq!(worked_out(&hears), 0, "stopped before it ran");
+    assert_eq!(app.proj.overlay, None);
+    assert!(app.voice.heard.is_none() && !transcribing(&app));
+
+    // Listening for one thing said, the microphone stays open until the
+    // pause ends it: closed as what was said began to be worked out, it
+    // closed on the rest of the sentence.
+    let (mut app, script, hears) = voice_app("ahead-once", "open the call graph");
+    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
+    assert!(app.voice.once);
+    let ahead = quiet_for(&mut app, &script, AHEAD_AFTER + 0.05);
+    feed(&mut app, ahead);
+    assert!(app.voice.mic_on && app.voice.is_listening());
+    assert!(!script.lock().unwrap().stopped, "closed mid-pause");
+    assert_eq!(app.proj.overlay, None);
+    let end = quiet_for(&mut app, &script, END_SILENCE + 0.01);
+    assert!(!app.voice.mic_on && script.lock().unwrap().stopped);
+    assert_eq!(
+        app.proj.overlay,
+        Some(Overlay::ProjectCalls),
+        "{}",
+        app.status
+    );
+    feed(&mut app, end);
+    assert_eq!(worked_out(&hears), 1);
 }
 
 /// A breath between two halves of a sentence, the first of which sounds
@@ -2319,14 +2432,16 @@ fn a_finished_turn_ends_listening_sooner() {
 /// closed on the rest.
 #[test]
 fn a_breath_mid_sentence_does_not_end_listening() {
-    use crate::app::turn::{JUDGE_AFTER, SOONEST};
+    use crate::app::turn::JUDGE_AFTER;
     let (mut app, script, judge) = turn_app("turn-breath", vec![Ok(0.97), Ok(0.97)], true);
     let task = quiet_for(&mut app, &script, JUDGE_AFTER + 0.05);
     for message in run_task(task) {
         let _ = app.update(message);
     }
-    // Half a second of quiet, sure as the model is: still listening.
+    // A second of quiet, nearly, sure as the model is: still listening.
     let _ = quiet_for(&mut app, &script, 0.5);
+    assert!(app.voice.is_listening() && !transcribing(&app));
+    let _ = quiet_for(&mut app, &script, 0.95);
     assert!(app.voice.is_listening() && !transcribing(&app));
     // The speaker goes on, and stops: a pause of its own, judged afresh.
     let _ = quiet_for(&mut app, &script, 0.02);
@@ -2337,7 +2452,7 @@ fn a_breath_mid_sentence_does_not_end_listening() {
         let _ = app.update(message);
     }
     assert_eq!(judge.asked.lock().unwrap().len(), 2);
-    let _ = quiet_for(&mut app, &script, SOONEST + 0.01);
+    let _ = quiet_for(&mut app, &script, END_SILENCE + 0.01);
     assert!(transcribing(&app));
     assert_eq!(script.lock().unwrap().taken, 1, "one thing said");
 }
@@ -2352,7 +2467,7 @@ fn the_next_turn_is_judged_for_itself() {
     for message in run_task(task) {
         let _ = app.update(message);
     }
-    let _ = quiet_for(&mut app, &script, crate::app::turn::SOONEST + 0.01);
+    let _ = quiet_for(&mut app, &script, END_SILENCE + 0.01);
     assert_eq!(script.lock().unwrap().taken, 1, "the first turn ended");
     assert!(app.voice.is_listening());
     // The next one's first pause, no shorter than the last: asked about.
@@ -2413,7 +2528,7 @@ fn each_pause_is_judged_afresh() {
         let _ = app.update(message);
     }
     assert_eq!(judge.asked.lock().unwrap().len(), 3, "once a pause");
-    let _ = quiet_for(&mut app, &script, crate::app::turn::SOONEST + 0.01);
+    let _ = quiet_for(&mut app, &script, END_SILENCE + 0.01);
     assert!(transcribing(&app));
 }
 
@@ -2428,7 +2543,7 @@ fn a_pause_is_judged_once() {
     for message in run_task(first) {
         let _ = app.update(message);
     }
-    let third = quiet_for(&mut app, &script, JUDGE_AFTER + 0.2);
+    let third = quiet_for(&mut app, &script, JUDGE_AFTER + 0.15);
     assert_eq!(third.units(), 0, "nor once it has been");
     assert_eq!(judge.asked.lock().unwrap().len(), 1);
 }
@@ -4363,7 +4478,7 @@ fn called_by_name_it_listens_turn_by_turn_until_bye_clew() {
         let _ = app.update(Message::Voice(VoiceMsg::Tick));
         let task = quiet_for(app, &script, JUDGE_AFTER + 0.05);
         pump(app, task, 4);
-        let task = quiet_for(app, &script, crate::app::turn::SOONEST + 0.01);
+        let task = quiet_for(app, &script, END_SILENCE + 0.01);
         pump(app, task, 4);
     };
     say(&mut app);
@@ -4398,11 +4513,14 @@ fn the_voice_key_while_waiting_listens_with_that_microphone() {
     let (_turn, mut app, script, _, _) = wake_app("wake-key", "open settings", 0);
     assert!(!wait_step(&mut app));
     assert!(!wait_step(&mut app));
+    let taken = script.lock().unwrap().taken;
     let _ = app.update(Message::Voice(VoiceMsg::Toggle));
     assert!(app.voice.is_listening());
     assert!(!app.voice.wake.is_waiting());
     assert!(!script.lock().unwrap().stopped);
     assert!(app.voice.wake.lead.is_none());
+    // Nor what the microphone still held, not yet handed on: let go of.
+    assert_eq!(script.lock().unwrap().taken, taken + 1);
     app.voice.forget_last_press();
     let _ = app.update(Message::Voice(VoiceMsg::Toggle));
     assert!(!app.voice.mic_on && app.voice.wake.is_waiting());
@@ -6877,4 +6995,254 @@ fn a_box_of_the_architecture_is_gone_inside_by_its_code() {
     }
     assert!(app.jump.is_none(), "{}", app.status);
     assert_eq!(app.proj.arch.path.len(), 1, "gone inside: {}", app.status);
+}
+
+/// A yes to a command waiting for one is weighed for what it goes on to
+/// say. Taken back — "Okay, never mind", "Okay, wait" — it is a no: the
+/// command ran, for the "okay" the sentence opens with. Going on to ask
+/// for something else, that is what was said, and the command is put
+/// away; joined to the yes — "Yes, and then …" — it is done after the
+/// command.
+#[test]
+fn a_yes_that_goes_on_is_weighed_for_what_it_goes_on_to_say() {
+    // A bookmark, and "remove" said of it: it waits for a yes.
+    let waiting = |tag: &str| {
+        let (mut app, script, _) = voice_app(tag, "");
+        let root = app.proj.project.as_ref().unwrap().root.clone();
+        let seed = vec![bookmarks::Bookmark {
+            rel: "src/lib.rs".into(),
+            line: 3,
+            preview: "fn".into(),
+            note: None,
+        }];
+        bookmarks::save(&root, &seed).unwrap();
+        app.proj.bookmarks = bookmarks::load(&root);
+        let _ = app.update(Message::Window(WindowMsg::SidebarTabPicked(
+            SidebarTab::Notes,
+        )));
+        say_words(&mut app, &script, "remove src/lib.rs 3");
+        assert!(app.voice.confirm.is_some(), "{}", app.status);
+        // A file to go to a line of, opened by the reader meanwhile.
+        index_synchronously(&mut app);
+        open_synchronously(&mut app, "src/lib.rs", None);
+        assert!(app.voice.confirm.is_some(), "put away by a file opened");
+        (app, script)
+    };
+    for (i, (answer, removes)) in [
+        ("Okay, never mind.", false),
+        ("OK, cancel.", false),
+        ("Okay, no.", false),
+        ("Okay, wait.", false),
+        ("Sure, go ahead.", true),
+        ("Yes, do it now.", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mut app, script) = waiting(&format!("told-yes-goes-on-{i}"));
+        say_words(&mut app, &script, answer);
+        assert!(app.voice.confirm.is_none(), "{answer}");
+        assert_eq!(
+            app.proj.bookmarks.is_empty(),
+            removes,
+            "{answer}: {}",
+            app.status
+        );
+    }
+    // Something else asked for, not joined to the yes: that is done, and
+    // the bookmark stays.
+    let (mut app, script) = waiting("told-yes-instead");
+    say_words(&mut app, &script, "Okay, go to line 2.");
+    assert_eq!(caret_line(&app), Some(2), "{}", app.status);
+    assert_eq!(app.proj.bookmarks.len(), 1, "removed for the okay");
+    assert!(app.voice.confirm.is_none());
+    // Joined to it: the bookmark goes, and then the line is gone to.
+    let (mut app, script) = waiting("told-yes-and-then");
+    say_words(&mut app, &script, "Yes, and then go to line 4.");
+    assert!(app.proj.bookmarks.is_empty(), "{}", app.status);
+    assert_eq!(caret_line(&app), Some(4), "{}", app.status);
+    assert!(app.voice.then.is_none(), "nothing left to do");
+}
+
+/// What is asked for after a command that asks first waits for its yes
+/// with it, and is done once it is said — it was dropped, with nothing
+/// said of it. A no, or something else said, lets it go with the command.
+#[test]
+fn what_follows_a_command_that_asks_waits_for_its_yes() {
+    let (mut app, script, _) = voice_app("told-chain-asks", "");
+    index_synchronously(&mut app);
+    open_synchronously(&mut app, "src/lib.rs", None);
+    let said = "Go to line 2, then start debugging, then show the overview.";
+    say_words(&mut app, &script, said);
+    assert_eq!(caret_line(&app), Some(2), "{}", app.status);
+    assert_eq!(
+        app.voice.confirm.as_ref().map(|w| w.said()),
+        Some("Debug"),
+        "{}",
+        app.status
+    );
+    assert!(!app.proj.overview.showing, "done over the question");
+    assert!(app.voice.then.is_some(), "the rest waits with it");
+    say_words(&mut app, &script, "Yes.");
+    assert!(app.proj.overview.showing, "{}", app.status);
+    assert!(app.voice.then.is_none());
+
+    app.put_away_page();
+    say_words(&mut app, &script, said);
+    say_words(&mut app, &script, "No.");
+    assert!(app.voice.confirm.is_none() && app.voice.then.is_none());
+    assert!(!app.proj.overview.showing, "done after a no");
+
+    say_words(&mut app, &script, said);
+    say_words(&mut app, &script, "go to line 1");
+    assert_eq!(caret_line(&app), Some(1));
+    assert!(app.voice.confirm.is_none() && app.voice.then.is_none());
+    assert!(
+        !app.proj.overview.showing,
+        "done after the question was put away"
+    );
+}
+
+/// A question joined to a command is asked once the command is done: it
+/// was said not to be doable, and never asked.
+#[test]
+fn a_question_joined_to_a_command_is_asked() {
+    let (mut app, script, _) = voice_app("told-chain-question", "");
+    index_synchronously(&mut app);
+    open_synchronously(&mut app, "notes.txt", None);
+    say_words(
+        &mut app,
+        &script,
+        "Open lib.rs and show me where the point is made.",
+    );
+    assert_eq!(
+        app.active_viewer().map(|v| v.rel.as_str()),
+        Some("src/lib.rs"),
+        "{}",
+        app.status
+    );
+    assert!(asked(&app), "{}", app.status);
+    assert_eq!(app.proj.ask_input, "show me where the point is made");
+    assert!(app.proj.ask_spoken);
+    assert!(app.voice.then.is_none());
+}
+
+/// What is joined to a search is done after it, not searched for: "search
+/// for needle and show the overview" searched the project for "needle and
+/// show the overview". It waits for the search, whose results it may be
+/// of. Words to look for that only have an "and" in them are still what
+/// is searched for.
+#[test]
+fn what_is_joined_to_a_search_is_not_searched_for() {
+    let (mut app, script, _) = voice_app("told-search-joined", "");
+    index_synchronously(&mut app);
+    open_synchronously(&mut app, "src/lib.rs", None);
+    say_words(
+        &mut app,
+        &script,
+        "Search for needle and show the overview.",
+    );
+    assert_eq!(app.proj.search.query, "needle", "{}", app.status);
+    assert!(app.proj.search.running, "{}", app.status);
+    assert!(!app.proj.overview.showing, "before the search has ended");
+    let (root, files) = {
+        let project = app.proj.project.as_ref().unwrap();
+        (project.root.clone(), project.files.clone())
+    };
+    let result = search::search_in(
+        &root,
+        files,
+        search::SearchOptions {
+            query: "needle".to_string(),
+            ..Default::default()
+        },
+    );
+    let _ = app.update(Message::Nav(NavMsg::SearchDone {
+        stamp: app.stamp(),
+        seq: app.proj.search_seq,
+        result: search::SearchReport {
+            hits: result.hits,
+            error: result.error,
+            skipped: Vec::new(),
+        },
+    }));
+    assert!(app.proj.overview.showing, "{}", app.status);
+    assert!(app.voice.then.is_none());
+    app.put_away_page();
+    for (said, query) in [
+        ("Search for salt and pepper.", "salt and pepper"),
+        ("Search for open and close.", "open and close"),
+    ] {
+        say_words(&mut app, &script, said);
+        assert_eq!(app.proj.search.query, query, "{}", app.status);
+        assert!(app.voice.then.is_none(), "{said}");
+    }
+}
+
+/// In Chinese a question is no few words to find — counted by its spaces
+/// it was one word, and went to the find bar — and "带我看看…", the
+/// everyday "show me …", starts no walkthrough, which spends on a model
+/// unasked.
+#[test]
+fn a_question_in_chinese_is_not_words_to_find() {
+    crate::i18n::with_lang(crate::i18n::Lang::Zh, || {
+        let (mut app, script, _) = voice_app("told-zh-question", "");
+        index_synchronously(&mut app);
+        open_synchronously(&mut app, "src/lib.rs", None);
+        say_words(&mut app, &script, "查找总价在哪里计算的");
+        assert!(asked(&app), "{}", app.status);
+        assert!(!app.proj.find.open, "{}", app.status);
+        app.proj.ask_input.clear();
+        // A word to find is found.
+        say_words(&mut app, &script, "查找 origin");
+        assert!(app.proj.find.open, "{}", app.status);
+        assert_eq!(app.proj.find.query, "origin");
+        say_words(&mut app, &script, "带我看看架构");
+        assert!(app.proj.walk.generating.is_none(), "{}", app.status);
+        assert!(asked(&app), "{}", app.status);
+    });
+}
+
+/// What is said is asked alone. A draft the reader is writing in Ask stays
+/// theirs, in the field: it was sent with what was said, as one question
+/// said aloud. And what was said before and could not be asked, still in
+/// the field, is said anew by what is said now — not asked with it.
+#[test]
+fn what_is_said_is_asked_apart_from_what_is_being_written() {
+    let (mut app, script, _) = voice_app("voice-draft", "");
+    // No key: what was said waits in the field.
+    say_words(&mut app, &script, "Where is the origin defined?");
+    assert_eq!(app.proj.ask_input, "Where is the origin defined?");
+    say_words(&mut app, &script, "What calls origin?");
+    assert_eq!(app.proj.ask_input, "What calls origin?", "asked joined");
+    assert!(app.proj.ask_spoken);
+    // A draft typed there is the reader's, asked or not.
+    app.proj.ask_input = "why does parse skip".into();
+    app.proj.ask_spoken = false;
+    say_words(&mut app, &script, "What calls origin?");
+    assert_eq!(app.proj.ask_input, "why does parse skip");
+    assert!(!app.proj.ask_spoken);
+    assert!(app.proj.ask_turns.is_empty());
+    app.llm_config_cache = Some(Some(unreachable_llm()));
+    let _rx = attach_server(&mut app);
+    say_words(&mut app, &script, "What calls origin?");
+    let turn = app.proj.ask_turns.last().expect("asked");
+    assert_eq!(turn.question, "What calls origin?");
+    assert!(turn.spoken);
+    assert_eq!(app.proj.ask_input, "why does parse skip");
+    assert!(!app.proj.ask_spoken);
+    // And a question that could not be answered after all, the field
+    // holding the draft: kept, first of those still to ask, held — it was
+    // dropped, in no turn, no queue and not the field.
+    app.return_question("Who calls origin?".into(), true);
+    assert_eq!(app.proj.ask_input, "why does parse skip");
+    assert_eq!(
+        app.proj.ask_queue.first(),
+        Some(&("Who calls origin?".to_string(), true))
+    );
+    assert!(app.proj.ask_queue_held);
+    // The field empty, it goes back there.
+    app.proj.ask_input.clear();
+    app.return_question("Why?".into(), false);
+    assert_eq!(app.proj.ask_input, "Why?");
 }

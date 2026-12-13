@@ -2521,6 +2521,37 @@ fn what_is_left_of_clews_voice_holds_nothing() {
     assert_eq!(app.proj.ask_turns.len(), 1, "nothing asked");
 }
 
+/// What was left of Clew's voice as it read an answer is not something
+/// said once Clew falls quiet: the microphone, kept on through the answer,
+/// had heard only that — bursts, no unbroken run — and the first tick after
+/// Clew's last word took their sum for speech, the quiet since for its
+/// pause, and worked Clew's own voice out as what the reader said.
+#[test]
+fn what_is_left_of_clews_voice_is_not_said_once_clew_falls_quiet() {
+    let (mut app, output) = talked_over("speech-left-after", "the total price");
+    TALK.with(|t| t.set(Some(0.4)));
+    OVER.with(|o| o.set(None));
+    voice_tick(&mut app);
+    assert!(app.voice.speech.is_speaking());
+    all_played(&mut app, &output);
+    assert!(!app.voice.speech.is_speaking(), "Clew has said it all");
+    // Quiet since the last of those bursts for longer than any pause is
+    // waited out.
+    TALK.with(|t| t.set(Some(crate::app::turn::HOLD_FOR + 0.5)));
+    voice_tick(&mut app);
+    assert_eq!(
+        given("the total price"),
+        None,
+        "Clew's own voice was worked out as something said"
+    );
+    assert!(
+        matches!(app.voice.phase, VoicePhase::Listening { .. }),
+        "still listening: {:?}",
+        app.voice.phase
+    );
+    assert_eq!(app.proj.ask_turns.len(), 1, "nothing asked");
+}
+
 /// What is worked out of words said over Clew starts where they began —
 /// half a second before — not with what was heard of Clew before them.
 #[test]

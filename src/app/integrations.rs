@@ -901,6 +901,10 @@ impl App {
             .window_pending
             .retain(|(s, _), _| *s != stream);
         self.proj
+            .link
+            .window_waiting
+            .take_if(|waiting| waiting.stream == stream);
+        self.proj
             .inflight
             .mcp_calls
             .retain(|(s, _), _| *s != stream);
@@ -948,6 +952,7 @@ impl App {
             .chain(self.proj.inflight.mcp_calls.keys())
             .chain(self.proj.link.window_pending.keys())
             .map(|(s, _)| *s)
+            .chain(self.proj.link.window_waiting.as_ref().map(|w| w.stream))
             .collect();
         for stream in streams {
             self.drop_turn_tools(stream);

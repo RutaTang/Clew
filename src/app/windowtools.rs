@@ -53,6 +53,22 @@ pub struct PendingCommand {
     pub call: Commands,
 }
 
+/// What is left of a `window_run_command` call's commands, waiting on what
+/// the one before them set going ([`App::window_commands_next`]).
+#[derive(Debug, Clone)]
+pub struct WaitingCommands {
+    pub stream: u64,
+    pub call: u64,
+    pub commands: Commands,
+    /// When they began to wait: not for ever ([`SETTLES_WITHIN`]).
+    pub since: std::time::Instant,
+}
+
+/// How long the rest of a call's commands waits on the file the one before
+/// them opens, before it runs all the same: as long as the rest of things
+/// said one after another does.
+const SETTLES_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The commands of one `window_run_command` call, as it is worked through.
 #[derive(Debug, Clone, Default)]
 pub struct Commands {
@@ -480,7 +496,8 @@ impl App {
     }
 
     /// Run what is left of call `call`'s commands, one after another, each
-    /// as the window stands once the one before it is done. One that costs
+    /// as the window stands once the one before it is done — a file it
+    /// opens landed first ([`App::window_commands_next`]). One that costs
     /// something waits for the user on its card, the rest behind it
     /// ([`App::on_window_command_answered`]); one that cannot be run ends
     /// them, the model told what ran, what did not, and why.
@@ -497,6 +514,20 @@ impl App {
                     commands.told.push(told);
                     commands.did.push(did);
                     tasks.push(task);
+                    // What it set going is not there yet — a file on its
+                    // way to the pane: the next is of that file, and waits
+                    // for it. Run at once, "Go to Line 30" after a jump to
+                    // a function elsewhere went to line 30 of the file open
+                    // before.
+                    if !commands.rest.is_empty() && self.window_settling() {
+                        self.proj.link.window_waiting = Some(WaitingCommands {
+                            stream,
+                            call,
+                            commands,
+                            since: std::time::Instant::now(),
+                        });
+                        return Task::batch(tasks);
+                    }
                 }
                 Ran::Asks(title) => {
                     self.proj.link.window_pending.insert(
@@ -522,6 +553,31 @@ impl App {
         let told = commands.told.join(" ");
         tasks.push(self.window_call_ran(stream, call, told, &commands.did, commands.done));
         Task::batch(tasks)
+    }
+
+    /// Whether what a command set going is still on its way: a file to
+    /// the pane in front, or a search of the project.
+    fn window_settling(&self) -> bool {
+        self.proj.link.pane_pending[self.proj.active].is_some() || self.proj.search.running
+    }
+
+    /// The rest of a window call's commands, run once what the one before
+    /// them set going is there — after every update, as the rest of things
+    /// said one after another is ([`App::said_next`]) — or has not come for
+    /// too long. Its turn ended meanwhile, they are dropped.
+    pub(crate) fn window_commands_next(&mut self) -> Option<Task<Message>> {
+        let waiting = self.proj.link.window_waiting.as_ref()?;
+        if self.window_settling() && waiting.since.elapsed() <= SETTLES_WITHIN {
+            return None;
+        }
+        let waiting = self.proj.link.window_waiting.take()?;
+        let live = self.proj.link.agent_stream == Some(waiting.stream)
+            && self
+                .proj
+                .ask_turns
+                .iter()
+                .any(|t| t.stream == waiting.stream && t.streaming);
+        live.then(|| self.run_window_commands(waiting.stream, waiting.call, waiting.commands))
     }
 
     /// What the model is told of a call that stopped short at `why`: what

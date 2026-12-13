@@ -59,39 +59,79 @@ impl Kind {
 const YES: &str =
     tr_noop!("yes, yeah, yep, sure, okay, ok, run, run it, do it, go ahead, confirm, allow");
 const NO: &str = tr_noop!("no, nope, cancel, don't, do not, never mind, not now");
+/// What, said after a yes, takes it back ("Okay, wait"): no yes to a
+/// command that costs something. Said alone it opens a question or a
+/// request ("Wait, what does this do?"), and is read as one.
+const HOLD_ON: &str = tr_noop!("wait, hold on, hang on, one moment, one second, just a moment");
 
 /// Whether `said` answers a command waiting for a yes: `Some(true)` for a
 /// yes, `Some(false)` for a no, `None` when it says something else. What it
 /// opens with answers ("Yes, do it", "No, thank you", "Run it now"): the
 /// longest of the yes and the no it begins with, as words of their own —
-/// "not now" is not "no", and "nothing" not "no".
+/// "not now" is not "no", and "nothing" not "no". But a yes that goes on to
+/// say no, or to wait, is a no — "Okay, never mind", "OK, cancel", "Okay,
+/// wait", "好的，算了": the "okay" only said the question was heard, and it
+/// ran what it asked about.
 pub(crate) fn yes_or_no(said: &str) -> Option<bool> {
     let said = plain(said);
-    let phrases = |list: &'static str| -> Vec<String> {
-        [list, crate::i18n::lookup(list)]
-            .into_iter()
-            .flat_map(|l| l.split([',', '，', '、']))
-            .map(plain)
-            .filter(|p| !p.is_empty())
-            .collect()
-    };
-    let opens = |phrase: &String| {
-        said.strip_prefix(phrase.as_str())
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-    };
-    let longest = |list: &'static str| {
-        phrases(list)
-            .into_iter()
-            .filter(opens)
-            .map(|p| p.len())
-            .max()
-    };
-    match (longest(YES), longest(NO)) {
-        (Some(yes), Some(no)) => Some(yes > no),
-        (Some(_), None) => Some(true),
+    match (opening(&said, YES), opening(&said, NO)) {
+        (Some(yes), Some(no)) if no >= yes => Some(false),
+        (Some(yes), _) => {
+            let rest = &said[yes..];
+            Some(!holds_phrase(rest, NO) && !holds_phrase(rest, HOLD_ON))
+        }
         (None, Some(_)) => Some(false),
         (None, None) => None,
     }
+}
+
+/// The phrases of `list`, the English and the reader's, as [`plain`]
+/// writes them.
+fn answers(list: &'static str) -> Vec<String> {
+    [list, crate::i18n::lookup(list)]
+        .into_iter()
+        .flat_map(|l| l.split([',', '，', '、']))
+        .map(plain)
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// How much of `said` ([`plain`]) the longest phrase of `list` it opens
+/// with takes, as words of its own.
+fn opening(said: &str, list: &'static str) -> Option<usize> {
+    answers(list)
+        .into_iter()
+        .filter(|phrase| {
+            said.strip_prefix(phrase.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        })
+        .map(|p| p.len())
+        .max()
+}
+
+/// Whether `said` ([`plain`]) holds a phrase of `list` as words of its
+/// own, anywhere.
+fn holds_phrase(said: &str, list: &'static str) -> bool {
+    let said = format!(" {} ", said.trim());
+    answers(list)
+        .iter()
+        .any(|phrase| said.contains(&format!(" {phrase} ")))
+}
+
+/// What `said` goes on to say after the yes it opens with — every yes it
+/// opens with, one after another ("Yes, okay, …") — or `None` when it
+/// opens with none or says nothing more: what may ask for something else
+/// than the command waiting ("Okay, show the overview instead"). As
+/// [`plain`] writes it.
+pub(crate) fn after_yes(said: &str) -> Option<String> {
+    let said = plain(said);
+    let mut rest = said.as_str();
+    let mut opened = false;
+    while let Some(yes) = opening(rest, YES) {
+        rest = rest[yes..].trim_start();
+        opened = true;
+    }
+    (opened && !rest.is_empty()).then(|| rest.to_string())
 }
 
 /// Whether `said` is nothing but a yes, or nothing but a no ("yes", "yes,
@@ -297,6 +337,20 @@ const BYE: &[&str] = &[
 /// Chinese, Japanese — or with its syllables run together, as Korean is.
 pub(crate) fn cjk(c: char) -> bool {
     matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF)
+}
+
+/// How many words `said` is, to tell a name or a few words to look for
+/// from a sentence: its words between spaces — and for what is written
+/// without spaces, Chinese and Japanese, a word for every two characters.
+/// Counted by spaces alone, "查找总价在哪里计算的" was one word to find, and
+/// the question was put in the find bar.
+pub(crate) fn words(said: &str) -> usize {
+    said.split_whitespace()
+        .map(|word| {
+            let unspaced = word.chars().filter(|c| han(*c) || kana(*c)).count();
+            unspaced.div_ceil(2).max(1)
+        })
+        .sum()
 }
 
 /// Whether `c` is a Chinese character, as Japanese writes them too.
@@ -857,7 +911,7 @@ impl App {
         let a_question = |kind: Kind, value: &str| {
             !spending
                 && matches!(kind, Kind::Search | Kind::Find | Kind::Filter)
-                && value.split_whitespace().count() > 3
+                && words(value) > 3
         };
         ways.iter().find_map(|said| {
             PHRASES
@@ -950,7 +1004,7 @@ impl App {
             Kind::Find => {
                 // Words to find, not a request: "find where the total is
                 // worked out" is Ask's.
-                if value.split_whitespace().count() > 3 {
+                if words(value) > 3 {
                     return None;
                 }
                 self.active_viewer()?;
@@ -978,9 +1032,7 @@ impl App {
             Kind::Inside => self.arch_part_said(value, true).or_else(|| {
                 // A name, not a sentence: "go inside the parser and say
                 // what it does" is a question.
-                let named = aloud
-                    && self.proj.overview.architecture.is_some()
-                    && value.split_whitespace().count() <= 3;
+                let named = aloud && self.proj.overview.architecture.is_some() && words(value) <= 3;
                 named.then(|| {
                     (
                         Done::Cannot(tr!("No part is named “{name}”", name = value)),
@@ -1656,6 +1708,36 @@ pub(crate) fn reads_as_phrase(said: &str) -> bool {
                 .into_iter()
                 .any(|t| value_in(t, said).is_some())
         })
+    })
+}
+
+/// `said` without the word that joins it to what was said before it
+/// ([`THEN`]) — "and then show the call graph" — or `None` when it opens
+/// with none, or says nothing after it.
+pub(crate) fn joined_on(said: &str) -> Option<String> {
+    let lower = said.trim().to_lowercase();
+    list_of(THEN).iter().find_map(|join| {
+        let rest = lower.strip_prefix(join.as_str())?;
+        (word_ends(join, rest) && !rest.trim().is_empty()).then(|| rest.trim().to_string())
+    })
+}
+
+/// Whether `said` reads as a phrase that takes any words for its value —
+/// "search for …", "find …", "watch …" — the first of the [`PHRASES`] it
+/// reads as: read whole, a sentence that joins it to something else asked
+/// ("search for discount and open the first result") gave it the rest of
+/// the sentence to look for.
+pub(crate) fn takes_any_words(said: &str) -> bool {
+    let bare = without_fillers(said);
+    [said, bare.as_str()].into_iter().any(|said| {
+        PHRASES
+            .iter()
+            .find(|&&(_, template)| {
+                [crate::i18n::lookup(template), template]
+                    .into_iter()
+                    .any(|t| value_in(t, said).is_some())
+            })
+            .is_some_and(|(_, template)| template.contains("{text}"))
     })
 }
 
@@ -2695,5 +2777,89 @@ mod tests {
         assert!(file_words("it").is_empty());
         assert_eq!(squeezed("apply discount"), squeezed("apply_discount"));
         assert_eq!(squeezed("Apply Discount"), squeezed("applyDiscount"));
+    }
+
+    /// A yes that goes on to say no, or to wait, is a no to the command
+    /// waiting: "Okay, never mind" ran it, for the "okay" it opens with.
+    /// What a yes goes on to say is read apart from it.
+    #[test]
+    fn a_yes_that_goes_on_to_say_no_is_a_no() {
+        for no in [
+            "Okay, never mind.",
+            "OK, cancel.",
+            "Okay, no.",
+            "Okay, don't.",
+            "Sure, not now.",
+            "Okay, wait.",
+            "Yeah, hold on.",
+            "Okay, one moment.",
+        ] {
+            assert_eq!(yes_or_no(no), Some(false), "{no}");
+        }
+        for yes in ["Okay, now.", "Yes, knowing that.", "Okay, waiter"] {
+            assert_eq!(yes_or_no(yes), Some(true), "{yes}");
+        }
+        // Said alone, "wait" opens a question, and is read as one.
+        assert_eq!(yes_or_no("Wait, what does this do?"), None);
+        crate::i18n::with_lang(crate::i18n::Lang::Zh, || {
+            assert_eq!(yes_or_no("好的，算了"), Some(false));
+            assert_eq!(yes_or_no("好的，等一下"), Some(false));
+            assert_eq!(yes_or_no("好的，运行"), Some(true));
+        });
+        crate::i18n::with_lang(crate::i18n::Lang::Fr, || {
+            assert_eq!(yes_or_no("D’accord, laisse tomber."), Some(false));
+            assert_eq!(yes_or_no("Oui, attends."), Some(false));
+        });
+
+        assert_eq!(
+            after_yes("Okay, show the overview instead.").as_deref(),
+            Some("show the overview instead")
+        );
+        assert_eq!(
+            after_yes("Yes, okay, and then go to line 2").as_deref(),
+            Some("and then go to line 2")
+        );
+        assert_eq!(after_yes("Run it now").as_deref(), Some("now"));
+        assert_eq!(after_yes("Yes."), None);
+        assert_eq!(after_yes("Yes, do it."), None);
+        assert_eq!(after_yes("show the call graph"), None);
+
+        assert_eq!(
+            joined_on("and then go to line 2").as_deref(),
+            Some("go to line 2")
+        );
+        assert_eq!(joined_on("Then close it").as_deref(), Some("close it"));
+        assert_eq!(joined_on("android studio"), None);
+        assert_eq!(joined_on("then"), None);
+        assert_eq!(joined_on("go to line 2"), None);
+    }
+
+    /// What is written without spaces is counted by its characters: by
+    /// its spaces, a question in Chinese was one word, few enough to find.
+    /// And a phrase that takes any words is told from one that takes a
+    /// name or a number.
+    #[test]
+    fn words_are_counted_where_none_are_spaced() {
+        assert_eq!(words("where the total is"), 4);
+        assert_eq!(words("total"), 1);
+        assert_eq!(words(""), 0);
+        assert_eq!(words("总价"), 1);
+        assert_eq!(words("总价在哪里计算的"), 4);
+        assert_eq!(words("total 在哪里"), 3);
+        assert_eq!(words("合計はどこで計算されますか"), 7);
+        // Korean is written with spaces.
+        assert_eq!(words("합계 계산"), 2);
+
+        for any in ["search for discount", "Find total", "watch cart.total"] {
+            assert!(takes_any_words(any), "{any}");
+        }
+        for named in [
+            "go to line 30",
+            "open cart.py",
+            "go inside src",
+            "what is this",
+        ] {
+            assert!(!takes_any_words(named), "{named}");
+        }
     }
 }

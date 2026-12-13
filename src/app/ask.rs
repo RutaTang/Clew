@@ -600,14 +600,23 @@ impl App {
     }
 
     /// A question that could not be answered goes back into the Ask input,
-    /// from which it was cleared at submit — unless the user has typed
-    /// something there since, which stays. Failing used to take the question
-    /// with it. Back in the input, it is still the question said aloud, if
-    /// it was one.
+    /// from which it was cleared at submit. Failing used to take the
+    /// question with it. Back in the input, it is still the question said
+    /// aloud, if it was one.
+    ///
+    /// The input holding something else — typed since, or the draft that
+    /// was there as a suggestion was pressed, a question asked again or one
+    /// said aloud, put back as the question was taken — keeps it: the
+    /// question waits first among those still to be asked, held, for the
+    /// reader to see and send. It was dropped, and was then in no turn, no
+    /// queue and not the input.
     pub(crate) fn return_question(&mut self, question: String, spoken: bool) {
         if self.proj.ask_input.trim().is_empty() {
             self.proj.ask_input = question;
             self.proj.ask_spoken = spoken;
+        } else {
+            self.proj.ask_queue.insert(0, (question, spoken));
+            self.proj.ask_queue_held = true;
         }
     }
 

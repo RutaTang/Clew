@@ -248,8 +248,14 @@ const SPEECH_CAP: f32 = 0.02;
 /// How far above the room's own level a frame must be to count, as a
 /// factor of amplitude: about +12 dB.
 const OVER_FLOOR: f32 = 4.0;
-/// Fewest frames above the threshold that make speech: 120 ms. A key's
-/// click or a knock on the desk is shorter.
+/// Fewest frames in a row above the threshold that make speech: 120 ms
+/// unbroken. A key's click or a knock on the desk is shorter, and so is
+/// each burst of what is left of Clew's own voice once its echo is taken
+/// out — three frames at most, measured through a speaker the microphone
+/// hears — while a word, even a short one said softly, is longer. Counted
+/// anywhere, not in a row, four key clicks were speech: the keys let go of
+/// as listening began ended it before a word was said, and what was left
+/// of an answer Clew read aloud was worked out as something said to it.
 const MIN_VOICED: usize = 4;
 /// Kept before the first and after the last frame of speech, so a soft
 /// first consonant or trailing syllable is not cut: 300 and 450 ms.
@@ -269,18 +275,27 @@ pub fn speech(samples: &[f32]) -> Option<Range<usize>> {
         return None;
     }
     let threshold = threshold(&levels);
-    let voiced: Vec<usize> = levels
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| **l >= threshold)
-        .map(|(i, _)| i)
-        .collect();
-    if voiced.len() < MIN_VOICED {
-        return None;
-    }
-    let first = voiced[0] * FRAME;
-    let last = ((voiced[voiced.len() - 1] + 1) * FRAME).min(samples.len());
+    first_run(&levels, threshold, &(0..0))?;
+    // From the first frame above the threshold to the last, short ones
+    // too: a soft first word, or a last one, is not cut for being short.
+    let first = levels.iter().position(|l| *l >= threshold)? * FRAME;
+    let last = ((levels.iter().rposition(|l| *l >= threshold)? + 1) * FRAME).min(samples.len());
     Some(first.saturating_sub(PAD_BEFORE)..(last + PAD_AFTER).min(samples.len()))
+}
+
+/// Where the first run of [`MIN_VOICED`] frames in a row at or above
+/// `threshold` begins in `levels` — what makes speech — frames in `skip`
+/// not counting; `None` while there is none.
+fn first_run(levels: &[f32], threshold: f32, skip: &Range<usize>) -> Option<usize> {
+    let mut run = 0;
+    for (i, level) in levels.iter().enumerate() {
+        let speech = *level >= threshold && !skip.contains(&i);
+        run = if speech { run + 1 } else { 0 };
+        if run == MIN_VOICED {
+            return Some(i + 1 - MIN_VOICED);
+        }
+    }
+    None
 }
 
 /// Whether `samples`, heard at `rate`, hold speech as listening hears it
@@ -312,43 +327,27 @@ pub fn trailing_silence(levels: &[f32]) -> Option<f32> {
         return None;
     }
     let threshold = threshold(levels);
-    let voiced = levels.iter().filter(|l| **l >= threshold).count();
-    if voiced < MIN_VOICED {
-        return None;
-    }
+    first_run(levels, threshold, &(0..0))?;
+    // Once something was said, the last frame above the threshold is
+    // where it ended, however short: a last soft syllable is waited out.
     let last = levels.iter().rposition(|l| *l >= threshold)?;
     Some((levels.len() - 1 - last) as f32 * FRAME_SECONDS)
 }
 
-/// Fewest frames in a row above the threshold that make speech said over
-/// Clew: 120 ms unbroken. What is left of Clew's own voice once its echo
-/// is taken out comes in shorter bursts — three frames at most, measured
-/// through a speaker the microphone hears — and a word, even a short one
-/// said softly, is longer.
-const OVER_RUN: usize = 4;
-
 /// While Clew speaks: where, in seconds from the start of `levels` (the
 /// [`rms`] of each [`FRAME_SECONDS`] heard), speech said over it began —
-/// four frames in a row above the threshold, 120 ms — or `None` while
-/// nothing has: what holds Clew for the reader. Stricter than
-/// [`trailing_silence`], which a few frames anywhere satisfy. Frames heard
-/// while the echo canceller was still learning the room — `learning` — do
-/// not count: what it lets through of Clew's voice then comes in bursts as
-/// long and loud as a word.
+/// four frames in a row above the threshold, 120 ms (`MIN_VOICED`) — or
+/// `None` while nothing has: what holds Clew for the reader. Stricter
+/// than [`trailing_silence`] in one thing: frames heard while the echo
+/// canceller was still learning the room — `learning` — do not count.
+/// What it lets through of Clew's voice then comes in bursts as long and
+/// loud as a word.
 pub fn speech_over(levels: &[f32], learning: Range<usize>) -> Option<f32> {
     if levels.is_empty() {
         return None;
     }
     let threshold = threshold(levels);
-    let mut run = 0;
-    for (i, level) in levels.iter().enumerate() {
-        let speech = *level >= threshold && !learning.contains(&i);
-        run = if speech { run + 1 } else { 0 };
-        if run == OVER_RUN {
-            return Some((i + 1 - OVER_RUN) as f32 * FRAME_SECONDS);
-        }
-    }
-    None
+    first_run(levels, threshold, &learning).map(|from| from as f32 * FRAME_SECONDS)
 }
 
 /// Shortest clip handed to whisper: it refuses less than a second, and
@@ -572,6 +571,42 @@ mod tests {
         assert_eq!(speech(&x), None);
     }
 
+    /// Clicks are not speech however many there are: keys let go of, or
+    /// typed, as the microphone listens — each short, with quiet between.
+    /// Their frames counted anywhere, four clicks were something said, and
+    /// the pause after them ended listening before a word was.
+    #[test]
+    fn clicks_one_after_another_are_not_speech() {
+        let levels = |x: &[f32]| x.chunks(FRAME).map(rms).collect::<Vec<_>>();
+        let mut x = room_then_voice(0.0, 0.0, 4.0);
+        // Eight clicks, 40 ms each, a fifth of a second apart; the last
+        // straddles three frames.
+        for click in 0..8 {
+            let at = 8_000 + click * 3_200 + if click == 7 { 400 } else { 0 };
+            x[at..at + 640].iter_mut().for_each(|s| *s = 0.5);
+        }
+        assert_eq!(speech(&x), None);
+        assert_eq!(trailing_silence(&levels(&x)), None);
+        assert!(!holds_speech(&x, 16_000));
+        // A word said after them is speech, and the quiet is counted from
+        // its end: half a second said from the third second.
+        let voice = room_then_voice(3.0, 3.5, 4.0);
+        for (s, v) in x.iter_mut().zip(&voice).skip(48_000) {
+            *s = *v;
+        }
+        let span = speech(&x).expect("speech");
+        // The clicks before it are kept with it: whisper is given what was
+        // heard from the first frame above the threshold.
+        assert!(span.start < 8_000, "{span:?}");
+        let quiet = trailing_silence(&levels(&x)).expect("speech");
+        assert!((quiet - 0.5).abs() < 0.04, "{quiet}");
+        // And a click after the word puts off its end: it may be the last
+        // of what is said.
+        x[60_000..60_640].iter_mut().for_each(|s| *s = 0.5);
+        let quiet = trailing_silence(&levels(&x)).expect("speech");
+        assert!(quiet < 0.25, "{quiet}");
+    }
+
     /// Speech from the first sample to the last is still speech: the room's
     /// level is never taken to be the voice's own.
     #[test]
@@ -601,7 +636,9 @@ mod tests {
 
     /// Said over Clew: speech is a run of frames above the threshold, and
     /// where the run began is where it was said. Bursts shorter than the
-    /// run — what is left of Clew's echo — are not, however many.
+    /// run — what is left of Clew's echo — are not, however many: not
+    /// while Clew speaks, and not once it has fallen quiet, when the pause
+    /// after them ended something no one said.
     #[test]
     fn speech_over_clew_is_an_unbroken_run() {
         let quiet = 0.0005;
@@ -612,10 +649,7 @@ mod tests {
             .map(|i| if i % 8 < 3 { loud } else { quiet })
             .collect();
         assert_eq!(speech_over(&bursts, 0..0), None);
-        assert!(
-            trailing_silence(&bursts).is_some(),
-            "the looser test takes them"
-        );
+        assert_eq!(trailing_silence(&bursts), None, "nor is a pause after them");
         // Four frames in a row from the 40th: speech, from there.
         let mut said = bursts.clone();
         said[40..44].iter_mut().for_each(|l| *l = loud);
