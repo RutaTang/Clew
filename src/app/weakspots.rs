@@ -327,7 +327,7 @@ impl App {
                 let place = format!("{}:{}", spot.rel, spot.line);
                 let reasons: Vec<String> =
                     spot.reasons.iter().map(crate::ui::reason_words).collect();
-                self.proj.ask_input = if spot.name.is_empty() && crate::ui::only_notes(&spot) {
+                let question = if spot.name.is_empty() && crate::ui::only_notes(&spot) {
                     tr!(
                         "Review the notes left in {place} ({reasons}). What do they say is wrong, and does the code bear it out?",
                         place = place,
@@ -342,7 +342,11 @@ impl App {
                     )
                 };
                 self.reveal_ask();
-                self.on_ask_submit()
+                // Asked apart from what the reader is writing in Ask, which
+                // it replaced; and as a question pressed, not one said —
+                // it took the field's word for that, and after a question
+                // said aloud its answer was read aloud.
+                self.ask_typed(question.to_string())
             }
             WeakMsg::Close => {
                 self.proj.weak.showing = false;

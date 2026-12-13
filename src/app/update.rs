@@ -62,6 +62,11 @@ impl App {
             Some(next) => Task::batch([task, next]),
             None => task,
         };
+        // And the rest of the commands the agent asked for in one call.
+        let task = match self.window_commands_next() {
+            Some(next) => Task::batch([task, next]),
+            None => task,
+        };
         // The first-run question about updates, once nothing else asks.
         let task = match self.ask_update_consent() {
             Some(ask) => Task::batch([task, ask]),

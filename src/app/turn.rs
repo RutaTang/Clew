@@ -2,20 +2,30 @@
 //! each pause while listening.
 //!
 //! Without it, listening ends after a fixed pause ([`END_SILENCE`]): long
-//! enough not to cut most people off mid-thought, and so a wait after every
-//! short command. With it, a short pause ([`JUDGE_AFTER`]) is judged, and
-//! how long the pause is then waited out depends on what the model heard
-//! ([`wait_for`]): a turn that sounds finished ends sooner — the surer the
-//! model, the sooner, though never before [`SOONEST`] — and one that does
-//! not is waited for up to [`HOLD_FOR`]. Whatever goes wrong with the model
-//! — not downloaded, `clew-speak` missing, an answer too slow or none —
-//! listening ends as it would without it.
+//! enough not to cut most people off mid-thought. With it, a short pause
+//! ([`JUDGE_AFTER`]) is judged, and a turn that sounds unfinished — a
+//! pause to think — is waited for longer, up to [`HOLD_FOR`]
+//! ([`wait_for`]). Whatever goes wrong with the model — not downloaded,
+//! `clew-speak` missing, an answer too slow or none — listening ends as it
+//! would without it.
 //!
-//! A verdict does not end listening by itself. It did, the moment the
-//! model was more sure than not, a third of a second into the pause: a
-//! breath between two halves of a sentence ended it, the first half was
-//! sent as the question, and — listening for one thing said — the
-//! microphone closed on the rest.
+//! A verdict never ends listening sooner than it ends without the model.
+//! It did twice. First by itself, the moment the model was more sure than
+//! not, a third of a second into the pause: a breath between two halves of
+//! a sentence ended it, the first half was sent as the question, and —
+//! listening for one thing said — the microphone closed on the rest. Then
+//! after a shorter pause, 0.8 s for a turn it was sure had finished: but
+//! the model hears a turn finished at most pauses, mid-sentence too — at
+//! two of three of 192 measured, in sentences a synthesized voice said and
+//! paused in — and of 126 such sentences paused for 0.9 s it cut off every
+//! second one, none of which the fixed pause cuts. What it is good for is
+//! the other verdict: of those paused for longer than the fixed pause it
+//! kept a third from being cut.
+//!
+//! The wait is not what it costs to act on what was said: what was heard
+//! so far is worked out from [`AHEAD_AFTER`] into the pause, while it is
+//! waited out ([`App::hear_ahead`](crate::App)), and is ready, or nearly,
+//! when the pause ends it.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,31 +45,26 @@ pub(crate) const JUDGE_AFTER: f32 = 0.3;
 /// ends all the same.
 pub(crate) const HOLD_FOR: f32 = 3.0;
 /// How sure the model must be that the speaker is done for the pause to
-/// end sooner than it would without it — and, less sure than this, for it
-/// to be waited for ([`HOLD_FOR`]).
+/// end as it would without it — less sure than this, it is waited for
+/// ([`HOLD_FOR`]).
 pub(crate) const DONE: f32 = 0.5;
-/// How sure it must be for the pause to end soonest ([`SOONEST`]).
-pub(crate) const SURE: f32 = 0.9;
-/// The shortest pause that ends listening, however sure the model is.
-/// People pause this long between two halves of a sentence, the first of
-/// which sounds whole — "center the view … on parse_config" — and a pause
-/// ended there costs a question asked of half a sentence; one waited out
-/// costs half a second.
-pub(crate) const SOONEST: f32 = 0.8;
+/// A pause after speech this long, and what was said so far starts being
+/// worked out, while the pause is waited out: people pause this long
+/// between two halves of a sentence, and go on — what was worked out is
+/// then dropped — but past it most have finished, and what they said is
+/// ready when the pause ends it.
+pub(crate) const AHEAD_AFTER: f32 = 0.5;
 
 /// How long a pause is waited out before it ends listening, given how
 /// likely the model found it — `p`, 0 to 1 — that the speaker is done:
-/// [`END_SILENCE`] with no verdict, as without the model; [`HOLD_FOR`] for
-/// a turn that sounds unfinished; and for one that sounds finished, from
-/// [`END_SILENCE`] at [`DONE`] down to [`SOONEST`] at [`SURE`] and over.
+/// [`END_SILENCE`] with no verdict, as without the model, and for a turn
+/// that sounds finished — never sooner, however sure the model is: it is
+/// as sure of half of the pauses people make mid-sentence — and
+/// [`HOLD_FOR`] for a turn that sounds unfinished.
 pub(crate) fn wait_for(p: Option<f32>) -> f32 {
     match p {
-        None => END_SILENCE,
         Some(p) if p < DONE => HOLD_FOR,
-        Some(p) => {
-            let sure = ((p - DONE) / (SURE - DONE)).clamp(0.0, 1.0);
-            END_SILENCE + (SOONEST - END_SILENCE) * sure
-        }
+        Some(_) | None => END_SILENCE,
     }
 }
 
@@ -163,6 +168,9 @@ impl App {
             model: model.clone(),
             ..Pause::default()
         };
+        // What was worked out ahead was of what the microphone heard
+        // before.
+        self.drop_ahead();
         if let (Some(file), Some(judges)) = (model, self.voice.turn.judges.clone()) {
             std::thread::Builder::new()
                 .name("clew-turn-warm".into())

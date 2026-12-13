@@ -3969,7 +3969,6 @@
  "Scroll to Bottom": "맨 아래로 스크롤",
  "Go Up a Level": "한 단계 위로",
  "Other Pane": "다른 창",
- "Could not do “{text}”": "“{text}”을(를) 수행할 수 없습니다",
  "No part is named “{name}”": "“{name}”(이)라는 부분이 없습니다",
  "back to the code, back to code, go back to the code, show the code, show code, back to the file, show the file": "코드로 돌아가기, 코드로 돌아가, 코드 표시, 코드 보여 줘, 파일로 돌아가기, 파일 표시",
  "About 700 MB. Installed plugins run without it.": "약 700MB. 설치된 플러그인은 이것 없이도 실행됩니다.",
@@ -4046,5 +4045,6 @@
  "View: Show Math Notation": "보기: 수학 표기 표시",
  "View: Hide Math Notation": "보기: 수학 표기 숨기기",
  "No Goals": "목표가 없습니다",
- "exited": "종료됨"
+ "exited": "종료됨",
+ "wait, hold on, hang on, one moment, one second, just a moment": "잠깐, 잠깐만, 잠시만, 기다려, 기다려 줘"
 }

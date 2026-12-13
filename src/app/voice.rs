@@ -261,6 +261,26 @@ pub(crate) struct Chain {
     /// When they were asked: what waits on a file that never lands is let
     /// go ([`CHAIN_KEPT`]), not done under whatever is read later.
     since: Instant,
+    /// The one before them asks before it runs, and waits for its yes:
+    /// they wait with it — done once it is said ([`App::run_waiting`]), let
+    /// go with it when it is not.
+    asked: bool,
+}
+
+/// What was said so far, worked out ahead of the pause that may end it
+/// ([`App::hear_ahead`]).
+pub(crate) struct Ahead {
+    /// The run working it out.
+    token: u64,
+    /// The pause it was begun in, of which listening
+    /// ([`crate::app::turn::Pause`]), and how long it had lasted: speech
+    /// come back makes what was worked out less than what was said.
+    pause: (u64, u64),
+    quiet: f32,
+    /// Set, the run stops: nothing waits for it.
+    cancel: Arc<AtomicBool>,
+    /// What was heard, once worked out.
+    result: Option<Result<String, String>>,
 }
 
 /// How long the rest of things asked one after another waits for the file
@@ -303,10 +323,23 @@ impl Waiting {
 impl App {
     /// Do what waited for a yes.
     fn run_waiting(&mut self, waiting: Waiting) -> Task<Message> {
-        match waiting {
+        // What was asked for after it ("… then explain all, then show the
+        // call graph") waited with it, and is done now it is: taken while
+        // it runs — an update of its own finds no question waiting, and
+        // would let the rest go.
+        let then = self.voice.then.take().filter(|chain| chain.asked);
+        let task = match waiting {
             Waiting::Command(title) => self.run_palette(&title),
             Waiting::Press { message, .. } => self.press(*message),
-        }
+        };
+        let Some(mut chain) = then else {
+            return task;
+        };
+        chain.asked = false;
+        chain.since = Instant::now();
+        self.voice.then = Some(chain);
+        let rest = self.said_next().unwrap_or_else(Task::none);
+        Task::batch([task, rest])
     }
 }
 
@@ -596,8 +629,14 @@ pub(crate) struct VoiceState {
     /// was found, or the moment kept from before it ([`OVER_LEAD`]): Clew's
     /// own words may be heard back in what is worked out.
     over_from: Option<(f32, bool)>,
+    /// Clew spoke, not held, as the microphone last heard: what it heard
+    /// that was no unbroken run of speech was what was left of Clew's own
+    /// voice ([`App::on_voice_tick`]).
+    clew_heard: bool,
     /// The run working out what was said, by its token.
     transcribing: Option<u64>,
+    /// What is being said, worked out ahead while its pause is waited out.
+    ahead: Option<Ahead>,
     /// The last run started.
     token: u64,
     /// When the voice key last started or stopped listening.
@@ -664,7 +703,9 @@ impl VoiceState {
             run_said: Said::default(),
             listenings: 0,
             over_from: None,
+            clew_heard: false,
             transcribing: None,
+            ahead: None,
             token: 0,
             last_toggle: None,
             heard: None,
@@ -1231,7 +1272,14 @@ impl App {
             | VoiceMsg::WaitLost { .. }
             | VoiceMsg::WakeDownloadProgress { .. }
             | VoiceMsg::WakeDownloaded(_)) => self.on_wake(message),
-            VoiceMsg::Transcribed { token, result } => self.on_transcribed(token, result),
+            VoiceMsg::Transcribed { token, result } => {
+                // Worked out ahead of its pause's end: kept for it.
+                if let Some(ahead) = self.voice.ahead.as_mut().filter(|a| a.token == token) {
+                    ahead.result = Some(result);
+                    return Task::none();
+                }
+                self.on_transcribed(token, result)
+            }
             VoiceMsg::Confirm => match self.voice.confirm.take() {
                 Some(waiting) => {
                     self.voice.heard = self.voice.heard.take().map(|h| Heard {
@@ -1512,6 +1560,7 @@ impl App {
         if let Some((listening, _)) = self.voice.listening.take() {
             drop(listening.stop());
         }
+        self.drop_ahead();
         // Words said over Clew, let go of with what the microphone heard,
         // will not be heard out: Clew, held for them, goes on — unless a
         // call holds it too.
@@ -1604,6 +1653,13 @@ impl App {
         self.open_mic();
         if waiting && call.is_none() {
             self.voice.wake.lead = None;
+            // Nor is what the microphone still holds: it is handed to what
+            // hears "Hey, Clew" in pieces, and one is as long as that took
+            // over the piece before — seconds, while it loads. Heard before
+            // the key, it was worked out as said after it.
+            if let Some((listening, _)) = self.voice.listening.as_mut() {
+                drop(listening.take());
+            }
         }
         if self.voice.mic_on {
             self.say_listening();
@@ -1730,8 +1786,28 @@ impl App {
                         tr!("Listening… say a command or a question, or “Bye, Clew” to stop")
                             .into();
                 }
-                None => quiet = None,
+                None => {
+                    quiet = None;
+                    self.voice.clew_heard = true;
+                }
             }
+        } else if std::mem::take(&mut self.voice.clew_heard)
+            && !self.voice.speech.is_speaking()
+            && over.is_none()
+            && quiet.is_some()
+            && self.voice.over_from.is_none()
+            && self.voice.wake.lead.is_none()
+        {
+            // Clew has fallen quiet, and nothing was said over it: what
+            // sounded like speech as it spoke — let through while its echo
+            // was still being learned — was its own voice. Let go, as quiet
+            // kept too long is: the pause after it ended something no one
+            // said, and Clew's last words were worked out as the reader's.
+            if self.listen_on_afresh().is_none() {
+                self.close_mic();
+                self.open_mic();
+            }
+            return Task::none();
         }
         // The pause ends what is being said — sooner when Smart Turn hears
         // a turn finished, later when it hears one that is not, after
@@ -1740,9 +1816,10 @@ impl App {
         if full || paused {
             return self.end_utterance();
         }
-        if quiet.is_some() {
-            return judge;
+        if let Some(quiet) = quiet {
+            return Task::batch([judge, self.hear_ahead(quiet)]);
         }
+        self.drop_ahead();
         let quiet_for = since.elapsed().as_secs_f32();
         // Nothing said for a moment after a call: what was heard as Clew
         // was called is worked out on its own — its words prove the call,
@@ -1824,6 +1901,131 @@ impl App {
         }
     }
 
+    /// What was said so far worked out ahead, off the UI thread, the pause
+    /// after it [`AHEAD_AFTER`](crate::app::turn::AHEAD_AFTER) long and
+    /// still being waited out: the wait is then not what acting on it
+    /// costs — it is ready, or nearly, when the pause ends
+    /// ([`App::transcribe_said`]). The microphone listens on meanwhile, and
+    /// the speaker going on drops it: all of it is worked out when they
+    /// have finished. One at a time, with nothing said before still being
+    /// worked out; and not what will be cut before it is
+    /// ([`App::said_from`]).
+    fn hear_ahead(&mut self, quiet: f32) -> Task<Message> {
+        let pause = &self.voice.turn.pause;
+        let now = (pause.listen, pause.number);
+        if self.voice.ahead.as_ref().is_some_and(|a| a.pause != now) {
+            self.drop_ahead();
+        }
+        if self.voice.ahead.is_some()
+            || quiet < crate::app::turn::AHEAD_AFTER
+            || self.voice.transcribing.is_some()
+            || !self.voice.unheard.is_empty()
+            || self.voice.over_from.is_some()
+            || self.voice.wake.lead.is_some()
+        {
+            return Task::none();
+        }
+        let Some((listening, model)) = self.voice.listening.as_ref() else {
+            return Task::none();
+        };
+        let Some(path) = self.voice.store.as_ref().map(|s| s.path(model)) else {
+            return Task::none();
+        };
+        let (samples, rate) = listening.recent(MAX_SECONDS as f32);
+        self.voice.token += 1;
+        let token = self.voice.token;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.voice.ahead = Some(Ahead {
+            token,
+            pause: now,
+            quiet,
+            cancel: cancel.clone(),
+            result: None,
+        });
+        let options = Options {
+            language: self.voice.prefs.language.clone(),
+            hint: self.whisper_hint(),
+            threads: 0,
+        };
+        let transcriber = self.voice.transcriber.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    match clew_voice::audio::prepare(&samples, rate) {
+                        None => Ok(String::new()),
+                        Some(audio) => {
+                            transcriber.transcribe(&path, audio.as_slice(), &options, &cancel)
+                        }
+                    }
+                })
+                .await
+                .map_err(|_| tr!("transcribing failed unexpectedly").to_string())?
+            },
+            move |result| Message::Voice(VoiceMsg::Transcribed { token, result }),
+        )
+    }
+
+    /// What was worked out ahead let go of, its run stopped: the speaker
+    /// went on, or the microphone hears afresh.
+    pub(crate) fn drop_ahead(&mut self) {
+        if let Some(ahead) = self.voice.ahead.take() {
+            ahead.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// What was worked out ahead, if it is of all that was said: begun in
+    /// the pause that is ending, nothing said since. Else it is let go.
+    fn ahead_of_what_was_said(&mut self) -> Option<Ahead> {
+        let pause = &self.voice.turn.pause;
+        let now = (pause.listen, pause.number);
+        let quiet = self
+            .voice
+            .listening_now()
+            .and_then(|l| l.silence_after_speech());
+        let whole = self
+            .voice
+            .ahead
+            .as_ref()
+            .is_some_and(|a| a.pause == now && quiet.is_some_and(|quiet| quiet >= a.quiet));
+        if !whole {
+            self.drop_ahead();
+        }
+        self.voice.ahead.take()
+    }
+
+    /// Work out what was just said — the last of what waits to be: worked
+    /// out `ahead`, as it was heard ([`App::hear_ahead`]), it is not worked
+    /// out again; what that run heard is what was said, now if it has
+    /// ended, as it ends if not.
+    fn transcribe_said(&mut self, ahead: Option<Ahead>) -> Task<Message> {
+        let Some(ahead) = ahead else {
+            return self.transcribe_next();
+        };
+        // Only what was said, alone and as it was heard: not cut to where
+        // words said over Clew began, nor with what was heard before a
+        // call — and nothing said before it still to be worked out.
+        let as_heard = self.voice.transcribing.is_none()
+            && self.voice.unheard.len() == 1
+            && self
+                .voice
+                .unheard
+                .front()
+                .is_some_and(|(_, _, said)| !said.lead && said.over.is_none());
+        if !as_heard {
+            ahead.cancel.store(true, Ordering::Relaxed);
+            return self.transcribe_next();
+        }
+        let Some((_, _, said)) = self.voice.unheard.pop_front() else {
+            return Task::none();
+        };
+        self.voice.run_said = said;
+        self.voice.transcribing = Some(ahead.token);
+        match ahead.result {
+            Some(result) => self.on_transcribed(ahead.token, result),
+            None => Task::none(),
+        }
+    }
+
     /// What the microphone heard so far, handed over, and it listening on
     /// afresh — the same one, kept open: opened anew, its echo canceller
     /// would learn the room again, and let Clew's voice through meanwhile.
@@ -1864,10 +2066,13 @@ impl App {
             return task;
         }
         let model = self.voice.listening.as_ref().map(|(_, model)| *model);
+        let ahead = self.ahead_of_what_was_said();
         if let (Some((recording, said)), Some(model)) = (self.listen_on_afresh(), model) {
             self.voice.unheard.push_back((recording, model, said));
-            return self.transcribe_next();
+            return self.transcribe_said(ahead);
         }
+        // Put back for the microphone's closing to take.
+        self.voice.ahead = ahead;
         let task = self.end_utterance_now();
         self.resume_listening();
         task
@@ -1876,6 +2081,7 @@ impl App {
     /// What the microphone heard, taken to be worked out; the microphone
     /// closed.
     fn end_utterance_now(&mut self) -> Task<Message> {
+        let ahead = self.ahead_of_what_was_said();
         let Some((listening, model)) = self.voice.listening.take() else {
             return Task::none();
         };
@@ -1883,7 +2089,7 @@ impl App {
         let mut recording = listening.stop();
         let said = self.said_from(&mut recording);
         self.voice.unheard.push_back((recording, model, said));
-        self.transcribe_next()
+        self.transcribe_said(ahead)
     }
 
     /// Work out the next of what was said, off the UI thread — once what
@@ -2156,6 +2362,32 @@ impl App {
         // done; `route` decides from it alone.
         let bye = crate::app::spoken::says_bye(&text, call);
         let stop_listening_said = crate::app::spoken::says_stop_listening(named);
+        // What a yes to a command waiting goes on to ask for, when it asks
+        // for more. Joined to the yes — "Yes, and then show the call
+        // graph" — it is done after the command (`then_too`). Not joined —
+        // "Okay, show the overview instead" — it is what was said, and no
+        // yes: the "okay" only says the question was heard, and the command
+        // waiting is put away, as by anything else said. Either way the
+        // command ran, for the yes the sentence opened with, and nothing
+        // more was done.
+        let yes_or_no = crate::app::spoken::yes_or_no(named);
+        let (mut then_too, mut instead) = (None, None);
+        if self.voice.confirm.is_some()
+            && yes_or_no == Some(true)
+            && let Some(more) = crate::app::spoken::after_yes(named)
+        {
+            let joined = crate::app::spoken::joined_on(&more);
+            let rest = joined.as_deref().unwrap_or(&more);
+            let parts = self
+                .commands_joined(rest)
+                .or_else(|| self.reads_as_command(rest).then(|| vec![rest.to_string()]));
+            match parts {
+                Some(parts) if joined.is_some() => then_too = Some(parts),
+                Some(_) => instead = Some(more),
+                None => {}
+            }
+        }
+        let named = instead.as_deref().unwrap_or(named);
         let to = if bye || stop_listening_said || named.is_empty() {
             None
         } else {
@@ -2167,7 +2399,7 @@ impl App {
             empty: named.is_empty(),
             confirm_waiting: self.voice.confirm.is_some(),
             hush: crate::app::onscreen::hushes(named),
-            yes_or_no: crate::app::spoken::yes_or_no(named),
+            yes_or_no: if instead.is_some() { None } else { yes_or_no },
             to_question: to.as_ref().map(|to| match to {
                 crate::app::onscreen::ToQuestion::YesOrNo => QuestionWord::YesOrNo,
                 crate::app::onscreen::ToQuestion::Answer(_) => QuestionWord::Answer,
@@ -2223,6 +2455,16 @@ impl App {
                         text: said,
                         outcome: HeardOutcome::Ran(waiting.done()),
                     });
+                    // What was asked for after the yes waits on the
+                    // command, as what is asked for after a command does.
+                    if let Some(parts) = then_too.take() {
+                        self.voice.then = Some(Chain {
+                            parts: parts.into(),
+                            typed: false,
+                            since: Instant::now(),
+                            asked: true,
+                        });
+                    }
                     return self.run_waiting(waiting);
                 }
                 // A no — "stop", "okay, stop" too, though it opens with a yes.
@@ -2265,26 +2507,36 @@ impl App {
             self.voice.heard = None;
             return Task::none();
         }
-        // Anything else: to Ask, where Clew's AI reads it for what is meant
-        // — something to do in the window, done there
-        // (`app::windowtools`), or a question, answered. The card is not
-        // opened over the code for it, nor for its answer: the pill says it
-        // is being answered, and the answer is read aloud, or the pill says
-        // it was answered.
+        self.ask_what_was_said(text)
+    }
+
+    /// What was said and is no command, asked of Ask, where Clew's AI
+    /// reads it for what is meant — something to do in the window, done
+    /// there (`app::windowtools`), or a question, answered. The card is
+    /// not opened over the code for it, nor for its answer: the pill says
+    /// it is being answered, and the answer is read aloud, or the pill says
+    /// it was answered.
+    fn ask_what_was_said(&mut self, text: String) -> Task<Message> {
         self.voice.hear(Heard {
             text: text.clone(),
             outcome: HeardOutcome::Asked,
         });
-        let mut input = self.proj.ask_input.trim_end().to_string();
-        if !input.is_empty() {
-            input.push(' ');
-        }
-        input.push_str(&text);
-        self.proj.ask_input = input;
+        // Asked alone. What the reader is writing in Ask is theirs, and
+        // stays there: it was sent with what was said, as one question
+        // said aloud, and gone from the field. And what was said before
+        // and could not be asked — no key — which still waits there, is
+        // said anew by this: it was asked twice over, joined.
+        let draft = std::mem::replace(&mut self.proj.ask_input, text.clone());
+        let typed = !draft.trim().is_empty() && !self.proj.ask_spoken;
         self.proj.ask_spoken = true;
         // While one is answered, it is queued, and asked next.
         self.status = tr!("Asking “{text}”", text = text);
-        self.update(Message::Ask(AskMsg::Submit))
+        let task = self.update(Message::Ask(AskMsg::Submit));
+        if typed {
+            self.proj.ask_input = draft;
+            self.proj.ask_spoken = false;
+        }
+        task
     }
 
     /// A word that stops Clew said, not over it, nothing on screen named by
@@ -2352,7 +2604,9 @@ impl App {
     /// window stands once the one before it is done. `None` leaves it to
     /// Ask.
     fn heard_command(&mut self, text: &str) -> Option<Task<Message>> {
-        if let Some(task) = self.heard_one(text) {
+        if !self.joins_any_words(text)
+            && let Some(task) = self.heard_one(text)
+        {
             return Some(task);
         }
         let mut parts: VecDeque<String> = self.commands_joined(text)?.into();
@@ -2362,6 +2616,7 @@ impl App {
             parts,
             typed: false,
             since: Instant::now(),
+            asked: false,
         });
         let rest = self.said_next().unwrap_or_else(Task::none);
         Some(Task::batch([task, rest]))
@@ -2379,41 +2634,85 @@ impl App {
             return None;
         }
         let commands = self.palette_commands();
+        parts
+            .iter()
+            .all(|part| self.reads_among(part, &commands))
+            .then_some(parts)
+    }
+
+    /// Whether `part` reads as a command: it names one as the window
+    /// stands, or is a phrase with a value, or opens as a command does.
+    fn reads_as_command(&self, part: &str) -> bool {
+        self.reads_among(part, &self.palette_commands())
+    }
+
+    /// [`Self::reads_as_command`], among `commands`.
+    fn reads_among(&self, part: &str, commands: &[crate::app::palette::PaletteCommand]) -> bool {
         let shown: Vec<&str> = commands.iter().map(|c| c.shown()).collect();
-        let reads = |part: &str| {
-            !matches!(
-                crate::app::palette::command_named(part, &commands),
-                crate::app::palette::Named::Nothing
-            ) || said_as_shown(crate::i18n::current(), part, &shown).is_some()
-                || crate::app::spoken::reads_as_phrase(part)
-                || crate::app::spoken::opens_as_command(part)
-        };
-        parts.iter().all(|part| reads(part)).then_some(parts)
+        !matches!(
+            crate::app::palette::command_named(part, commands),
+            crate::app::palette::Named::Nothing
+        ) || said_as_shown(crate::i18n::current(), part, &shown).is_some()
+            || crate::app::spoken::reads_as_phrase(part)
+            || crate::app::spoken::opens_as_command(part)
+    }
+
+    /// Whether `text` joins several things asked, the first a phrase that
+    /// takes any words ("search for discount and open the first result",
+    /// "watch total, then step over"): done each in its turn, never read
+    /// whole — whole, it reads as that phrase with the rest of the sentence
+    /// for its words, and searched for "discount and open the first
+    /// result". Only where what is joined to it is a few words of its own:
+    /// one word may be the last of what to look for ("search for open and
+    /// close").
+    fn joins_any_words(&self, text: &str) -> bool {
+        self.commands_joined(text).is_some_and(|parts| {
+            crate::app::spoken::takes_any_words(&parts[0])
+                && parts[1..]
+                    .iter()
+                    .all(|part| crate::app::spoken::words(part) > 1)
+        })
     }
 
     /// Do the next of the things asked one after another ([`Chain`]), and
     /// the ones after it: after every update, so that one waiting on the
     /// file the last opened is done once it lands — "open cart.py and go
-    /// to line 30" went to line 30 of the file open before. One that cannot
-    /// be done ends them: said so when it was said; typed, it and what
-    /// follows are asked of Ask, where a command that costs something is
-    /// the agent's to ask about.
+    /// to line 30" went to line 30 of the file open before. One that is no
+    /// command — a question joined to one, "open cart.py and show me where
+    /// the discount is applied" — is asked of Ask with what follows it,
+    /// said or typed: said, it was only said not to be doable, and never
+    /// asked. Typed, so is a command that costs something, the agent's to
+    /// ask about.
     pub(crate) fn said_next(&mut self) -> Option<Task<Message>> {
         // Taken while it is done: what it does runs updates of its own,
         // each ending here.
         let mut chain = self.voice.then.take()?;
+        // The one before them waits for its yes, and they with it; the
+        // question put away — a no, Esc, something else said — they go
+        // with it.
+        if chain.asked {
+            if self.voice.confirm.is_some() {
+                self.voice.then = Some(chain);
+            }
+            return None;
+        }
         let mut tasks: Vec<Task<Message>> = Vec::new();
         loop {
             if chain.parts.is_empty() || chain.since.elapsed() > CHAIN_KEPT {
                 break;
             }
             // A command waiting for its yes is what was asked last: the
-            // rest is not done over it.
+            // rest is not done over it, but once it is said yes to. They
+            // were dropped, and nothing said of it.
             if self.voice.confirm.is_some() {
+                chain.asked = true;
+                self.voice.then = Some(chain);
                 break;
             }
-            // A file on its way to the pane: the next is of that file.
-            if self.proj.link.pane_pending[self.proj.active].is_some() {
+            // A file on its way to the pane: the next is of that file. And
+            // a search of the project still running: the next may be of
+            // what it finds.
+            if self.proj.link.pane_pending[self.proj.active].is_some() || self.proj.search.running {
                 self.voice.then = Some(chain);
                 break;
             }
@@ -2435,12 +2734,9 @@ impl App {
                     break;
                 }
                 None => {
-                    let why = tr!("Could not do “{text}”", text = part);
-                    self.status = why.clone();
-                    self.voice.hear(Heard {
-                        text: part,
-                        outcome: HeardOutcome::Failed(why),
-                    });
+                    let rest: Vec<String> =
+                        std::iter::once(part).chain(chain.parts.drain(..)).collect();
+                    tasks.push(self.ask_what_was_said(rest.join(", ")));
                     break;
                 }
             }
@@ -2455,7 +2751,9 @@ impl App {
     /// call to open a page, and with no agent to act it was answered in
     /// words. `None` for anything else, which is a question.
     pub(crate) fn typed_command(&mut self, text: &str) -> Option<Task<Message>> {
-        if let Some(task) = self.typed_one(text) {
+        if !self.joins_any_words(text)
+            && let Some(task) = self.typed_one(text)
+        {
             return Some(task);
         }
         let mut parts: VecDeque<String> = self.commands_joined(text)?.into();
@@ -2465,6 +2763,7 @@ impl App {
             parts,
             typed: true,
             since: Instant::now(),
+            asked: false,
         });
         let rest = self.said_next().unwrap_or_else(Task::none);
         Some(Task::batch([task, rest]))

@@ -76,16 +76,21 @@ fn the_page_lists_a_local_projects_weak_spots() {
     // Ask why: the question names it, where it is, and why it is listed.
     app.llm_config_cache = Some(Some(unreachable_llm()));
     let _rx = attach_server(&mut app);
+    // Asked apart from what waits in Ask's field — here a question said
+    // aloud that could not be asked: it replaced it, and was asked as one
+    // said aloud itself, its answer read aloud.
+    app.proj.ask_input = "half a thought".into();
+    app.proj.ask_spoken = true;
     let _ = app.update(Message::Weak(WeakMsg::AskWhy(0)));
-    let asked = app
-        .proj
-        .ask_turns
-        .last()
-        .map(|t| t.question.clone())
-        .expect("a question was asked");
+    let turn = app.proj.ask_turns.last().expect("a question was asked");
+    let asked = turn.question.clone();
     assert!(asked.contains("load"), "{asked}");
     assert!(asked.contains("src/load.rs:1"), "{asked}");
     assert!(asked.contains("1 unwrap"), "{asked}");
+    assert!(!asked.contains("half a thought"), "{asked}");
+    assert!(!turn.spoken, "a question pressed, asked as one said aloud");
+    assert_eq!(app.proj.ask_input, "half a thought");
+    assert!(app.proj.ask_spoken, "what waits there is as it was");
 }
 
 /// A remote project's files are measured as its host has them, read over

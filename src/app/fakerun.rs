@@ -715,9 +715,10 @@ impl App {
         if !inputs.is_empty() {
             q.push_str(&format!("\n({})", inputs.join("; ")));
         }
-        self.proj.ask_input = q;
         self.reveal_ask();
-        self.on_ask_submit()
+        // Asked apart from what the reader is writing in Ask, and as a
+        // question pressed, not one said ([`App::ask_typed`]).
+        self.ask_typed(q)
     }
 
     /// Ask the model for inputs to fill the sheet's empty fields with.

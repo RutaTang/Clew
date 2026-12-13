@@ -456,6 +456,78 @@ fn the_agent_runs_a_phrase_with_a_value() {
     assert!(app.proj.walk.generating.is_none());
 }
 
+/// Commands in one call are each run as the window stands once the one
+/// before is done: one after a command that opens a file waits for the
+/// file. Run at once, "go to line 4" went to line 4 of the file open
+/// before — or, that one too short, ended the call saying it has no such
+/// line. A turn stopped while they wait runs none of them.
+#[test]
+fn a_command_waits_for_the_file_the_one_before_it_opens() {
+    let land = |app: &mut App| {
+        let pane = app.proj.active;
+        let req = app.proj.link.pane_pending[pane].expect("a file is on its way");
+        let open = app.proj.link.pane_opening[pane]
+            .clone()
+            .filter(|o| o.req == req)
+            .expect("the pane's open is kept");
+        land_active_load(app, open.abs, open.target);
+        // The server's answer is applied here outside an update: the next
+        // one, whatever it is of, is where the rest is run.
+        let _ = app.update(Message::Noop);
+    };
+    let (mut app, stream, mut rx) = turn_app("wt-waits");
+    open_synchronously(&mut app, "notes.txt", None);
+    let _ = results(&mut rx);
+    let _ = call(
+        &mut app,
+        stream,
+        1,
+        RUN_COMMAND,
+        json!({"titles": ["open lib.rs", "go to line 4"]}),
+    );
+    assert_eq!(
+        results(&mut rx),
+        [],
+        "told of the line before the file was there"
+    );
+    assert!(app.proj.link.window_waiting.is_some());
+    land(&mut app);
+    assert_eq!(
+        app.active_viewer().map(|v| v.rel.as_str()),
+        Some("src/lib.rs")
+    );
+    assert_eq!(
+        app.active_viewer().and_then(|v| v.caret).map(|c| c.0 + 1),
+        Some(4),
+        "{}",
+        app.status
+    );
+    let sent = results(&mut rx);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(!sent[0].2 && sent[0].1.contains("Line 4"), "{sent:?}");
+    assert!(app.proj.link.window_waiting.is_none());
+
+    // The turn stopped as the rest waits: not run when the file lands.
+    let (mut app, stream, mut rx) = turn_app("wt-waits-stopped");
+    open_synchronously(&mut app, "notes.txt", None);
+    let _ = call(
+        &mut app,
+        stream,
+        1,
+        RUN_COMMAND,
+        json!({"titles": ["open lib.rs", "Call Graph"]}),
+    );
+    assert!(app.proj.link.window_waiting.is_some());
+    let _ = app.update(Message::Ask(AskMsg::Stop));
+    assert!(app.proj.link.window_waiting.is_none(), "kept past its turn");
+    let _ = results(&mut rx);
+    if app.proj.link.pane_pending[app.proj.active].is_some() {
+        land(&mut app);
+    }
+    assert_eq!(app.proj.overlay, None, "run for a turn that was stopped");
+    assert_eq!(results(&mut rx), []);
+}
+
 /// Everything the app sent the server since it was last read.
 fn requests(
     rx: &mut tokio::sync::mpsc::Receiver<clew_protocol::ClientMessage>,

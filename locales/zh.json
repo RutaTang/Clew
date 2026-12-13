@@ -3146,7 +3146,7 @@
  "waiting for permission to build the project": "等待你允许构建项目",
  "waiting for your answer": "等待你的答复",
  "waiting for {name}: {e}": "等待 {name} 结束时出错：{e}",
- "walk me through {text}": "带我看看{text}",
+ "walk me through {text}": "带我过一遍{text}",
  "walkthroughs": "导览",
  "was written by a newer Clew (schema {found}, but this version understands {supported})": "是由更新版本的 Clew 写入的（格式版本 {found}，当前版本只能识别 {supported}）",
  "watch {text}": "监视{text}",
@@ -3969,7 +3969,6 @@
  "Scroll to Bottom": "滚动到底部",
  "Go Up a Level": "返回上一层",
  "Other Pane": "另一个窗格",
- "Could not do “{text}”": "无法执行“{text}”",
  "No part is named “{name}”": "没有名为“{name}”的部分",
  "back to the code, back to code, go back to the code, show the code, show code, back to the file, show the file": "回到代码, 返回代码, 显示代码, 回到文件, 返回文件, 显示文件",
  "About 700 MB. Installed plugins run without it.": "约 700 MB。已安装的插件不需要它也能运行。",
@@ -4046,5 +4045,6 @@
  "View: Show Math Notation": "视图：显示数学记法",
  "View: Hide Math Notation": "视图：隐藏数学记法",
  "No Goals": "没有目标",
- "exited": "已退出"
+ "exited": "已退出",
+ "wait, hold on, hang on, one moment, one second, just a moment": "等等, 等一下, 等一等, 稍等, 慢着"
 }
