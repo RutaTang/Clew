@@ -7389,6 +7389,58 @@ impl ProjectCallGraph {
                 ) else {
                     continue;
                 };
+                // A Lean call by a bare name is first a name of the
+                // namespaces its caller is declared in, innermost first —
+                // the ones around it and its own name's, as Lean reads it:
+                // inside `theorem Point.add_comm`, `add` is `Point.add`.
+                // Looked up by the bare name alone, it was drawn as a call
+                // of the plain `add` beside it, and `Point.add` had no
+                // caller. Its own file's, then one of a file it imports;
+                // with none so named, the name is looked up as any is.
+                if fc.lang == Lang::Lean
+                    && cs.receiver.is_none()
+                    && !cs.method
+                    && !cs.callee.contains('.')
+                {
+                    let lean_name = |c: usize| match owner[c] {
+                        Some(namespace) => format!("{namespace}.{}", nodes[c].name),
+                        None => nodes[c].name.clone(),
+                    };
+                    let full = lean_name(caller);
+                    let mut within = full.rsplit_once('.').map(|(namespace, _)| namespace);
+                    let mut found: Vec<usize> = Vec::new();
+                    while let Some(namespace) = within.filter(|_| found.is_empty()) {
+                        let wanted = format!("{namespace}.{}", cs.callee);
+                        // A declaration is named by an end of its full
+                        // name: `add` in `namespace Point`, or `Point.add`.
+                        let named: Vec<usize> = std::iter::once(0)
+                            .chain(wanted.match_indices('.').map(|(dot, _)| dot + 1))
+                            .filter_map(|from| defs.named.get(&wanted[from..]))
+                            .flat_map(|named| named.all.iter().copied())
+                            .filter(|&c| {
+                                facts[c].lang == Some(Lang::Lean) && lean_name(c) == wanted
+                            })
+                            .collect();
+                        for near in [
+                            &(|c: usize| nodes[c].file == fc.file) as &dyn Fn(usize) -> bool,
+                            &|c: usize| sees(&nodes[c].file),
+                        ] {
+                            if named.iter().any(|&c| near(c)) {
+                                found = named.iter().copied().filter(|&c| near(c)).collect();
+                                break;
+                            }
+                        }
+                        within = namespace.rsplit_once('.').map(|(outer, _)| outer);
+                    }
+                    if !found.is_empty() {
+                        for callee in found {
+                            if edges.len() < MAX_EDGES && (in_test || !test_node[callee]) {
+                                edges.insert((caller, callee));
+                            }
+                        }
+                        continue;
+                    }
+                }
                 // A Dafny call by a bare name, or through a path of names
                 // (`Math.Max(a, b)`, `Cart.Empty()`): looked up as Dafny
                 // does, whatever file each definition is in.
@@ -9749,7 +9801,89 @@ impl ProjectCallGraph {
                     .flatten()
                     .copied()
                     .filter(|&i| nodes[i].file == fc.file || imported.contains(&nodes[i].file));
-                for callee in targets.iter().copied().chain(constructed) {
+                // A class with no `__init__` of its own runs the nearest
+                // its bases define (`class Admin(User): pass`, then
+                // `Admin("x")`: `User.__init__`), wherever that base is —
+                // the class called is the one this file defines or
+                // imports. Looked for under the class's own name alone, an
+                // exception's, a form's or a mixin's constructor had no
+                // caller.
+                // A class with no `__init__` of its own runs the nearest
+                // its bases define (`class Admin(User): pass`, then
+                // `Admin("x")`: `User.__init__`), wherever that base is —
+                // the class called is the one this file defines or
+                // imports, and each base the one its own file does (a
+                // namesake's bases are not its). Looked for under the
+                // class's own name alone, an exception's, a form's or a
+                // mixin's constructor had no caller.
+                let mut inherited: Vec<usize> = Vec::new();
+                if fc.lang == Lang::Python
+                    && !inits.contains_key(cs.callee.as_str())
+                    && let Some((&class, declaring)) = type_files.get_key_value(cs.callee.as_str())
+                {
+                    let mut seen: HashSet<(&Path, &str)> = HashSet::new();
+                    let mut level: Vec<(&Path, &str)> = declaring
+                        .iter()
+                        .copied()
+                        .filter(|file| *file == fc.file.as_path() || imported.contains(*file))
+                        .map(|file| (file, class))
+                        .collect();
+                    // (Bounded as a hierarchy anyone wrote is: a class met
+                    // again is passed over.)
+                    for _ in 0..32 {
+                        let mut above: Vec<(&Path, &str)> = Vec::new();
+                        for (file, class) in level.drain(..) {
+                            if !seen.insert((file, class)) {
+                                continue;
+                            }
+                            let sees = scope.get(file);
+                            for base in file_bases
+                                .get(&(file, class))
+                                .into_iter()
+                                .flat_map(|b| b.iter())
+                            {
+                                let base = without_arity(base);
+                                let base = base.rsplit(['.', ':']).next().unwrap_or(base);
+                                let Some((&base, declaring)) = type_files.get_key_value(base)
+                                else {
+                                    continue;
+                                };
+                                if base == class {
+                                    continue;
+                                }
+                                // The base its file defines or imports;
+                                // any of the name, where it reaches it
+                                // some other way (a package's re-export).
+                                let seen_from: Vec<&Path> = declaring
+                                    .iter()
+                                    .copied()
+                                    .filter(|f| *f == file || sees.is_some_and(|s| s.contains(*f)))
+                                    .collect();
+                                match seen_from.is_empty() {
+                                    true => above.extend(declaring.iter().map(|f| (*f, base))),
+                                    false => above.extend(seen_from.into_iter().map(|f| (f, base))),
+                                }
+                            }
+                        }
+                        for &(file, base) in &above {
+                            inherited.extend(
+                                inits
+                                    .get(base)
+                                    .into_iter()
+                                    .flatten()
+                                    .copied()
+                                    .filter(|&i| nodes[i].file.as_path() == file),
+                            );
+                        }
+                        if !inherited.is_empty() || above.is_empty() {
+                            break;
+                        }
+                        level = above;
+                    }
+                    inherited.sort_unstable();
+                    inherited.dedup();
+                }
+                for callee in targets.iter().copied().chain(constructed).chain(inherited) {
                     // `f(a)` is `f/1`: no call of `f/2`.
                     if !facts[callee].takes_call(cs, fc.lang, owner[callee])
                         || !fits_arguments(callee, cs, fc.lang, &sees)
@@ -23135,6 +23269,54 @@ void main() {
         assert_eq!(callees("speak"), ["toModel"]);
     }
 
+    /// A Lean declaration calls the names of its own name's namespaces by
+    /// their bare name: inside `theorem Point.add_comm`, `add` is
+    /// `Point.add`, with no `namespace Point` around it, and a plain
+    /// theorem's `add` is the plain one.
+    #[test]
+    fn a_lean_declaration_calls_its_own_namespaces_names() {
+        let geo = PathBuf::from("/p/Geo.lean");
+        let src = [
+            "structure Point where",
+            "  x : Nat",
+            "",
+            "def Point.add (a b : Point) : Point := ⟨a.x + b.x⟩",
+            "",
+            "def add (n : Nat) : Nat := n",
+            "",
+            "theorem Point.add_comm (a b : Point) : True := by",
+            "  have := add a b",
+            "  trivial",
+            "",
+            "theorem plain (n : Nat) : True := by",
+            "  have := add n",
+            "  trivial",
+            "",
+        ]
+        .join("\n");
+        let sources = vec![(geo.clone(), src.clone())];
+        let defs: Vec<Def> = crate::outline::extract_located(&src, "lean")
+            .into_iter()
+            .map(|l| Def {
+                name: l.symbol.name,
+                kind: l.symbol.kind,
+                file: geo.clone(),
+                line: l.symbol.line,
+            })
+            .collect();
+        let g = ProjectCallGraph::build(defs, &sources, &HashMap::new());
+        let callees = |line: usize| -> Vec<usize> {
+            let id = (0..g.node_count())
+                .find(|&i| g.node(i).line == line)
+                .expect("a declaration on the line");
+            let mut out: Vec<usize> = g.node(id).callees.iter().map(|&c| g.node(c).line).collect();
+            out.sort_unstable();
+            out
+        };
+        assert_eq!(callees(8), [4], "Point.add_comm calls Point.add");
+        assert_eq!(callees(12), [6], "plain calls add");
+    }
+
     #[test]
     fn builds_graph_and_finds_hubs_and_uncalled() {
         let defs = vec![
@@ -24052,6 +24234,77 @@ class Inventory:
         assert!(callers_named(&g, "/p/other.py", "__init__", 0).is_empty());
         let calls = FileCalls::read(Path::new("/p/shop.py"), shop).unwrap();
         assert_eq!(calls.accessed, HashSet::from([10]));
+    }
+
+    /// A Python class with no `__init__` of its own runs the nearest one
+    /// its bases define when it is called: `Admin("x")` calls
+    /// `User.__init__`, in a file the caller does not import itself. A
+    /// class that defines its own runs that one, and a class of the same
+    /// name the caller does not import is not the one called.
+    #[test]
+    fn calling_a_python_class_calls_the_init_it_inherits() {
+        let users = "\
+class User:
+    def __init__(self, name):
+        self.name = name
+";
+        let admins = "\
+from users import User
+
+class Staff(User):
+    pass
+
+class Admin(Staff):
+    pass
+
+class Owner(Admin):
+    def __init__(self, name):
+        super().__init__(name)
+";
+        let main = "\
+from admins import Admin, Owner
+
+def make():
+    return Admin('x')
+
+def own():
+    return Owner('y')
+";
+        let other = "\
+class Base:
+    def __init__(self):
+        pass
+
+class Admin(Base):
+    pass
+";
+        let files = [
+            ("/p/users.py", users),
+            ("/p/admins.py", admins),
+            ("/p/main.py", main),
+            ("/p/other.py", other),
+        ];
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(f, s)| (PathBuf::from(f), s.to_string()))
+            .collect();
+        let scope = HashMap::from([
+            (
+                PathBuf::from("/p/main.py"),
+                HashSet::from([PathBuf::from("/p/admins.py")]),
+            ),
+            (
+                PathBuf::from("/p/admins.py"),
+                HashSet::from([PathBuf::from("/p/users.py")]),
+            ),
+        ]);
+        let g = ProjectCallGraph::build(defs_of(&files), &sources, &scope);
+        let callers = callers_named(&g, "/p/users.py", "__init__", 0);
+        assert!(callers.contains(&"make@3".to_string()), "{callers:?}");
+        assert!(!callers.contains(&"own@6".to_string()), "{callers:?}");
+        assert_eq!(callers_named(&g, "/p/admins.py", "__init__", 0), ["own@6"]);
+        // The namesake's base is not the one above the class called.
+        assert!(callers_named(&g, "/p/other.py", "__init__", 0).is_empty());
     }
 
     /// A method called on a receiver whose type the caller states links to

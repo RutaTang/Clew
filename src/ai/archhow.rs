@@ -26,7 +26,7 @@ from a diagram of it: the parts inside its boundary, those that use it from outs
 calls of the other.\n\n\
 Answer with one JSON object and nothing else, of this shape:\n\
 {\"how\": \"…\", \"path\": [{\"part\": \"…\", \"does\": \"…\"}], \
-\"abouts\": [{\"name\": \"…\", \"about\": \"…\"}]}\n\n\
+\"abouts\": [{\"name\": \"…\", \"about\": \"…\"}], \"key\": [\"…\"]}\n\n\
 - how: two or three short paragraphs, separated by a blank line, at most 120 words in \
 all, plain text with no Markdown: what this part of the project is for; how a request, \
 a call or a run moves through its parts; and where its boundary is — what comes in from \
@@ -35,7 +35,11 @@ above it and what it relies on below.\n\
 inside its boundary, each named exactly as the diagram names it, with what it does \
 there in a few words (at most 8).\n\
 - abouts: one for each part inside the boundary, named exactly as the diagram names it: \
-what it is for, in one short line (at most 12 words).\n\n\
+what it is for, in one short line (at most 12 words).\n\
+- key: the names of the parts inside the boundary that the rest turns on — those a \
+reader must understand to understand the others: one to three of them and at most a \
+third of the parts, each named exactly as the diagram names it; none, where no part \
+stands out.\n\n\
 Name only parts the diagram names; say nothing the diagram and the summaries do not \
 support.",
     clew_core::untrusted_text_rule!()
@@ -58,6 +62,10 @@ pub struct Written {
     pub path: Vec<(String, String)>,
     /// What each part is for, by its name.
     pub abouts: Vec<(String, String)>,
+    /// The parts the level turns on, by their names; `None`: written
+    /// before the model was asked which.
+    #[serde(default)]
+    pub key: Option<Vec<String>>,
     /// The hash of the prompt it was written from: another, where the
     /// level changed since.
     pub hash: Version,
@@ -201,6 +209,9 @@ struct Raw {
     path: Vec<RawStep>,
     #[serde(default)]
     abouts: Vec<RawAbout>,
+    /// Names, as an array of strings; anything else is read as none.
+    #[serde(default)]
+    key: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -279,10 +290,23 @@ pub fn parse(answer: &str, level: &Level) -> Result<Written, String> {
             (!about.is_empty() && said.insert(name.clone())).then_some((name, about))
         })
         .collect();
+    // No more than a third of the parts: where most are marked, none is.
+    let most = (inside.len() / 3).max(1);
+    let mut marked: HashSet<String> = HashSet::new();
+    let key: Vec<String> = raw
+        .key
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|name| inside.get(&same(name.as_str()?)).cloned())
+        .filter(|name| marked.insert(name.clone()))
+        .take(most)
+        .collect();
     Ok(Written {
         how,
         path,
         abouts,
+        key: Some(key),
         hash: 0,
         language: None,
     })
@@ -397,8 +421,20 @@ mod tests {
                      {"part": "http-body", "does": "reads it"},
                      {"part": "routing", "does": "again"}],
             "abouts": [{"name": "HTTP_BODY", "about": "The body."},
-                       {"name": "hyper", "about": "below, not inside"}]}"#;
+                       {"name": "hyper", "about": "below, not inside"}],
+            "key": ["hyper", "Routing", "routing", "http-body"]}"#;
         let w = parse(answer, &level()).unwrap();
+        // The parts it turns on: inside it, each once, no more than a
+        // third of them — of two, one.
+        assert_eq!(w.key, Some(vec!["routing".to_string()]));
+        // Asked and none named: none, not "not asked".
+        let none = parse(r#"{"how": "It routes.", "key": "routing"}"#, &level()).unwrap();
+        assert_eq!(none.key, Some(Vec::new()));
+        // Written before the model was asked: not known.
+        let before: Written =
+            serde_json::from_str(r#"{"how": ["It routes."], "path": [], "abouts": [], "hash": 1}"#)
+                .unwrap();
+        assert_eq!(before.key, None);
         assert_eq!(w.how, vec!["It routes.", "Then it serves."]);
         assert_eq!(
             w.path,

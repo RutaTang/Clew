@@ -1017,6 +1017,16 @@ impl App {
                 };
                 self.update(Message::Arch(ArchMsg::Zoom { zoom, about: None }))
             }
+            // Over the roadmap, its map.
+            ZoomIn | ZoomOut | ZoomReset if self.zooms_road_page() => {
+                let zoom = self.road_zoom_now();
+                let zoom = match action {
+                    ZoomIn => ui::arch_zoom_step(zoom, true),
+                    ZoomOut => ui::arch_zoom_step(zoom, false),
+                    _ => 1.0,
+                };
+                self.update(Message::Road(RoadMsg::Zoom { zoom, about: None }))
+            }
             ZoomIn => self.update(Message::Editor(EditorMsg::FontSizeDelta(1.0))),
             ZoomOut => self.update(Message::Editor(EditorMsg::FontSizeDelta(-1.0))),
             ZoomReset => self.update(Message::Editor(EditorMsg::FontSizeReset)),
@@ -1046,6 +1056,7 @@ impl App {
             })),
             WeakSpots => self.update(Message::Weak(WeakMsg::Show)),
             Architecture => self.update(Message::Arch(ArchMsg::Show)),
+            Roadmap => self.update(Message::Road(RoadMsg::Show)),
             Jump => self.start_jump(),
             CallGraph => self.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls))),
             TypeGraph => self.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectTypes))),

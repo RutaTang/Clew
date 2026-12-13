@@ -3478,14 +3478,26 @@ mod tests {
         assert!(parse_hover(&json!({"contents": {"value": "  "}})).is_none());
     }
 
+    /// The rust-analyzer the live tests start: the one
+    /// `CLEW_TEST_RUST_ANALYZER` names, else the developer's in
+    /// `~/.cargo/bin` — which is rustup's stand-in, and runs nothing where
+    /// the toolchain has no rust-analyzer of its own.
+    fn live_rust_analyzer() -> std::path::PathBuf {
+        let exe = match std::env::var_os("CLEW_TEST_RUST_ANALYZER") {
+            Some(named) => std::path::PathBuf::from(named),
+            None => std::path::PathBuf::from(std::env::var("HOME").unwrap())
+                .join(".cargo/bin/rust-analyzer"),
+        };
+        assert!(exe.exists(), "needs rust-analyzer at {exe:?}");
+        exe
+    }
+
     /// Full protocol round-trip against a real rust-analyzer. Ignored by
     /// default (spawns an external dev tool); run explicitly to verify.
     #[tokio::test]
     #[ignore = "spawns the developer's rust-analyzer; run explicitly"]
     async fn live_definition_against_rust_analyzer() {
-        let exe = std::path::PathBuf::from(std::env::var("HOME").unwrap())
-            .join(".cargo/bin/rust-analyzer");
-        assert!(exe.exists(), "needs rust-analyzer at {exe:?}");
+        let exe = live_rust_analyzer();
 
         // Minimal cargo project: `origin()` defined and called.
         let root = crate::testutil::TempDir::new("ra-live");
@@ -3628,9 +3640,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "spawns the developer's rust-analyzer; run explicitly"]
     async fn live_expand_macro_against_rust_analyzer() {
-        let exe = std::path::PathBuf::from(std::env::var("HOME").unwrap())
-            .join(".cargo/bin/rust-analyzer");
-        assert!(exe.exists(), "needs rust-analyzer at {exe:?}");
+        let exe = live_rust_analyzer();
         let root = crate::testutil::TempDir::new("ra-expand");
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(

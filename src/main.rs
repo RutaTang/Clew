@@ -39,11 +39,11 @@ mod editor;
 pub(crate) use editor::{analyze, codeview, find, flow, highlight, viewer};
 mod graph;
 pub(crate) use graph::{
-    architecture, archlevel, callgraph, graphlayout, imports, index, projectcalls, schemalayout,
-    structure, typegraph,
+    architecture, archlevel, callgraph, graphlayout, imports, index, projectcalls, roadmap,
+    schemalayout, structure, typegraph,
 };
 mod ai;
-pub(crate) use ai::{archhow, fakerun, overview, render, richmd, walkthrough};
+pub(crate) use ai::{archhow, fakerun, overview, render, richmd, roadplan, walkthrough};
 mod session;
 pub(crate) use session::{bookmarks, cache, finder, history, notes, reading};
 mod backend;
@@ -56,7 +56,7 @@ mod shell;
 pub use app::message::{
     ArchMsg, AskMsg, CallsMsg, ConnectMsg, ContentMsg, DebugMsg, DocsMsg, EditorMsg, ExplainMsg,
     FakeMsg, FlowMsg, GlossaryMsg, GraphMsg, HistoryMsg, HoverMsg, IntegrationsMsg, LangField,
-    LanguagesMsg, LspMsg, Message, NavMsg, OverviewMsg, ProjectMsg, ProofMsg, ReadingMsg,
+    LanguagesMsg, LspMsg, Message, NavMsg, OverviewMsg, ProjectMsg, ProofMsg, ReadingMsg, RoadMsg,
     SemanticMsg, ServerMsg, SettingsMsg, SimCmd, TerminalMsg, TimeTravelMsg, TutorialMsg,
     UpdaterMsg, UsageMsg, WalkMsg, WatchMsg, WeakMsg, WindowMsg,
 };
@@ -167,8 +167,9 @@ pub(crate) fn window_settings_for(through_visual: bool) -> iced::window::Setting
         size: Size::new(1280.0, 860.0),
         // Below this the chrome no longer fits: the toolbar's two clusters
         // collide, the modals lose their margins, and the strip's tools
-        // run into its foot.
-        min_size: Some(Size::new(760.0, 552.0)),
+        // run into its foot (a tool more on the strip is its button's
+        // pitch more here).
+        min_size: Some(Size::new(760.0, 584.0)),
         position: iced::window::Position::Centered,
         // macOS keeps decorations on (a standard, tile-manageable window) and
         // hides the chrome in AppKit; elsewhere, borderless is the frameless look.

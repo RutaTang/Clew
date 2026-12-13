@@ -3079,6 +3079,8 @@ pub struct ProjectSession {
     pub reread: Reread,
     /// The architecture page (`app::archpage`).
     pub arch: crate::app::archpage::ArchPage,
+    /// The roadmap page (`app::roadpage`).
+    pub road: crate::app::roadpage::RoadPage,
     /// The API documentation view's state (see [`DocsState`]).
     pub docs: DocsState,
     /// The Glossary page (`app::glossary`).
@@ -3512,6 +3514,7 @@ impl Default for ProjectSession {
             weak: Default::default(),
             reread: Default::default(),
             arch: Default::default(),
+            road: Default::default(),
             docs: Default::default(),
             glossary: Default::default(),
             plugin_page: None,

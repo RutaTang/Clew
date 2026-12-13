@@ -26,6 +26,7 @@ mod projectmap;
 mod proof;
 mod readkeys;
 mod remote_state_refresh;
+mod roadpage;
 mod rundebug;
 mod runmenu;
 mod runplan;
@@ -1347,7 +1348,7 @@ fn apply_rehash(app: &mut App, msg: Message) {
 /// Run `task` and apply every import-graph job it (and what it leads to)
 /// produces, the way the runtime would: the graph is written only by those
 /// jobs, so a test reads it after they land.
-fn settle_imports(app: &mut App, task: Task<Message>) {
+pub(crate) fn settle_imports(app: &mut App, task: Task<Message>) {
     drive(app, task, |m| {
         matches!(m, Message::Graph(GraphMsg::ImportGraphUpdated { .. }))
     });
@@ -7000,7 +7001,12 @@ fn definition_result_jumps_and_records_history() {
 #[tokio::test]
 #[ignore = "spawns the developer's rust-analyzer; run explicitly"]
 async fn live_goto_definition_through_app() {
-    let ra = PathBuf::from(std::env::var("HOME").unwrap()).join(".cargo/bin/rust-analyzer");
+    // The one `CLEW_TEST_RUST_ANALYZER` names, else the developer's (rustup's
+    // stand-in there runs nothing where the toolchain has none of its own).
+    let ra = match std::env::var_os("CLEW_TEST_RUST_ANALYZER") {
+        Some(named) => PathBuf::from(named),
+        None => PathBuf::from(std::env::var("HOME").unwrap()).join(".cargo/bin/rust-analyzer"),
+    };
     assert!(ra.exists(), "needs rust-analyzer at {ra:?}");
 
     // Cargo project with origin() defined and called.
@@ -27047,6 +27053,13 @@ fn stamped_samples(app: &App, stamp: &Stamp) -> Vec<Message> {
             result: Ok(Vec::new()),
         }),
         Message::Arch(crate::ArchMsg::Written {
+            stamp: s(),
+            seq: 0,
+            key: String::new(),
+            hash: incremental::content_hash(b""),
+            result: Err(String::new()),
+        }),
+        Message::Road(crate::RoadMsg::Planned {
             stamp: s(),
             seq: 0,
             key: String::new(),

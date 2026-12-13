@@ -105,7 +105,7 @@ pub(crate) use graph::*;
 mod archview;
 // The architecture page: a level of the project at a time.
 mod archpage;
-pub(crate) use archpage::{arch_home, arch_shown_zoom};
+pub(crate) use archpage::{arch_home, arch_shown_zoom, road_home, road_shown_zoom};
 // A walkthrough drawn as the graph it is.
 mod walkgraph;
 pub(crate) use archview::{

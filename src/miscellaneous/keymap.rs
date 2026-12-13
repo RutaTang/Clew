@@ -94,6 +94,8 @@ pub enum Action {
     Overview,
     /// The architecture page (`app::archpage`).
     Architecture,
+    /// The roadmap page (`app::roadpage`).
+    Roadmap,
     Stats,
     /// The weak spots page (`app::weakspots`).
     WeakSpots,
@@ -103,7 +105,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 43] = [
+    pub const ALL: [Action; 44] = [
         Action::OpenFile,
         Action::OpenSymbol,
         Action::ProjectSearch,
@@ -142,6 +144,7 @@ impl Action {
         Action::Voice,
         Action::Overview,
         Action::Architecture,
+        Action::Roadmap,
         Action::Stats,
         Action::WeakSpots,
         Action::Glossary,
@@ -190,6 +193,7 @@ impl Action {
             Action::Voice => "voice",
             Action::Overview => "overview",
             Action::Architecture => "architecture",
+            Action::Roadmap => "roadmap",
             Action::Stats => "stats",
             Action::WeakSpots => "weak_spots",
             Action::Glossary => "glossary",
@@ -249,6 +253,7 @@ impl Action {
             Action::Voice => tr!("Talk"),
             Action::Overview => tr!("Overview"),
             Action::Architecture => tr!("Architecture"),
+            Action::Roadmap => tr!("Roadmap"),
             Action::Stats => tr!("Code Statistics"),
             Action::WeakSpots => tr!("Weak Spots"),
             Action::Glossary => tr!("Glossary"),
@@ -309,6 +314,7 @@ impl Action {
             Action::Voice => at(MenuSection::Tools, tr_noop!("Talk")),
             Action::Overview => at(MenuSection::Tools, tr_noop!("Overview")),
             Action::Architecture => at(MenuSection::Tools, tr_noop!("Architecture")),
+            Action::Roadmap => at(MenuSection::Tools, tr_noop!("Roadmap")),
             Action::Stats => at(MenuSection::Tools, tr_noop!("Code Statistics")),
             Action::WeakSpots => at(MenuSection::Tools, tr_noop!("Weak Spots")),
             Action::Glossary => at(MenuSection::Tools, tr_noop!("Glossary")),
@@ -382,6 +388,8 @@ impl Action {
             Action::Overview => Chord::cmd_shift('o'),
             // Its Blueprint: how it is put together.
             Action::Architecture => Chord::cmd('b'),
+            // The waY through it.
+            Action::Roadmap => Chord::cmd('y'),
             Action::Stats => Chord::cmd_shift('n'),
             // Where the Issues are likely to be.
             Action::WeakSpots => Chord::cmd('i'),

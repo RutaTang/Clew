@@ -2392,12 +2392,64 @@ pub fn script_view(source: &str, lang: Lang) -> Option<(Lang, String)> {
 /// outline, imports, calls, docs and weak spots — and the text to read:
 /// [`Lang::for_source`]'s, with a component file's script read as the
 /// code it is ([`script_view`]).
+///
+/// And Rust's with a spaced `macro_rules ! name` closed up
+/// ([`rust_macro_rules_view`]).
 pub fn read_as<'a>(key: &str, source: &'a str) -> Option<(Lang, std::borrow::Cow<'a, str>)> {
     let lang = Lang::for_source(key, source)?;
     Some(match script_view(source, lang) {
         Some((script, view)) => (script, std::borrow::Cow::Owned(view)),
-        None => (lang, std::borrow::Cow::Borrowed(source)),
+        None => match (lang == Lang::Rust)
+            .then(|| rust_macro_rules_view(source))
+            .flatten()
+        {
+            Some(view) => (lang, std::borrow::Cow::Owned(view)),
+            None => (lang, std::borrow::Cow::Borrowed(source)),
+        },
     })
+}
+
+/// Rust `source` with the `!` of each `macro_rules ! name { … }` moved
+/// against its `macro_rules` — a definition as a token stream prints it, in
+/// code a tool wrote out (prisma-client-rust's `db.rs`) — or `None` where
+/// it has none. The compiler reads the spaced one; the grammar reads a
+/// definition only at `macro_rules!`, so the outline listed no such macro,
+/// and a `pub use _select_user as select;` under it named a library the
+/// project does not have.
+///
+/// The same bytes long, a space and the `!` changing places: every position
+/// in it is the source's. Only where an item can begin — at the start, or
+/// after a `;`, a brace or an attribute — so a comment's or a doc's words
+/// are left as they are.
+fn rust_macro_rules_view(source: &str) -> Option<String> {
+    const WORD: &str = "macro_rules";
+    let bytes = source.as_bytes();
+    let mut view: Option<Vec<u8>> = None;
+    let mut from = 0;
+    while let Some(found) = source[from..].find(WORD) {
+        let at = from + found;
+        let after = at + WORD.len();
+        from = after;
+        let before = source[..at].trim_end();
+        if !(before.is_empty() || before.ends_with([';', '{', '}', ']'])) {
+            continue;
+        }
+        let gap = bytes[after..]
+            .iter()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+        if gap == 0 || bytes.get(after + gap) != Some(&b'!') {
+            continue;
+        }
+        let name = source[after + gap + 1..].trim_start_matches([' ', '\t']);
+        if !name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+            continue;
+        }
+        let view = view.get_or_insert_with(|| bytes.to_vec());
+        view[after] = b'!';
+        view[after + gap] = b' ';
+    }
+    String::from_utf8(view?).ok()
 }
 
 /// Resolve a runtime language string (e.g. notebook kernel metadata) to the

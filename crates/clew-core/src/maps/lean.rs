@@ -183,6 +183,14 @@ impl<'a> File<'a> {
         // The scopes open: (`namespace`, name) or (`section`, name).
         let mut scopes: Vec<(bool, String)> = Vec::new();
         let mut opens: Vec<String> = Vec::new();
+        // How many names were open as each scope opened: its `end` closes
+        // what was opened in it. Left open, a section's `open Foo` reached
+        // every declaration to the end of the file, and a name of theirs
+        // that `Foo` has too was drawn as a use of `Foo`'s.
+        let mut opens_at: Vec<usize> = Vec::new();
+        // An `open Foo in`: how many names were open before it, until the
+        // one declaration it is for has been read.
+        let mut open_in: Option<usize> = None;
         let mut attrs = String::new();
         let mut offset = 0;
         for raw in code.split_inclusive('\n') {
@@ -191,6 +199,33 @@ impl<'a> File<'a> {
             let mut line = raw.trim_end();
             if line.trim().is_empty() {
                 continue;
+            }
+            // `open Foo in theorem t …` on one line: the names opened, for
+            // the declaration the line goes on with.
+            if line.starts_with("open ")
+                && let Some(at) = line.find(" in ")
+            {
+                let before = opens.len();
+                let outer = names_join(
+                    &scopes
+                        .iter()
+                        .filter(|(ns, _)| *ns)
+                        .map(|(_, n)| n.clone())
+                        .collect::<Vec<_>>(),
+                );
+                for n in line["open ".len()..at]
+                    .split_whitespace()
+                    .take_while(|w| !w.starts_with('(') && *w != "hiding" && *w != "renaming")
+                {
+                    opens.push(n.to_string());
+                    if !outer.is_empty() {
+                        opens.push(format!("{outer}.{n}"));
+                    }
+                }
+                open_in.get_or_insert(before);
+                let rest = line[at + " in ".len()..].trim_start();
+                line_start += line.len() - rest.len();
+                line = rest;
             }
             if line.starts_with(char::is_whitespace) {
                 // A `mutual` block's declarations are indented (as Lean's
@@ -212,7 +247,7 @@ impl<'a> File<'a> {
             let opener = {
                 let mut head = line;
                 while let Some(inside) = head.strip_prefix("@[") {
-                    match inside.find(']') {
+                    match crate::lean::closing_bracket(inside) {
                         Some(close) => head = inside[close + 1..].trim_start(),
                         None => break,
                     }
@@ -232,6 +267,7 @@ impl<'a> File<'a> {
                 && let Some(name) = opener
             {
                 scopes.push((false, name));
+                opens_at.push(opens.len());
                 close_decl(&mut decls, line_start);
                 continue;
             }
@@ -248,6 +284,7 @@ impl<'a> File<'a> {
                         // `namespace A.B` opens two.
                         for part in n.split('.') {
                             scopes.push((true, part.to_string()));
+                            opens_at.push(opens.len());
                         }
                     }
                     close_decl(&mut decls, line_start);
@@ -258,6 +295,7 @@ impl<'a> File<'a> {
                         false,
                         line.split_whitespace().nth(1).unwrap_or("").to_string(),
                     ));
+                    opens_at.push(opens.len());
                     close_decl(&mut decls, line_start);
                     continue;
                 }
@@ -266,12 +304,17 @@ impl<'a> File<'a> {
                     let parts = name.split('.').filter(|p| !p.is_empty()).count().max(1);
                     for _ in 0..parts {
                         scopes.pop();
+                        if let Some(before) = opens_at.pop() {
+                            opens.truncate(before);
+                        }
                     }
+                    open_in = None;
                     close_decl(&mut decls, line_start);
                     continue;
                 }
                 "open" => {
                     let full: Vec<String> = namespaces();
+                    let before = opens.len();
                     for n in line.split_whitespace().skip(1).take_while(|w| {
                         !w.starts_with('(') && *w != "in" && *w != "hiding" && *w != "renaming"
                     }) {
@@ -280,6 +323,10 @@ impl<'a> File<'a> {
                         if !full.is_empty() {
                             opens.push(format!("{}.{n}", full.join(".")));
                         }
+                    }
+                    // `open Foo in`, the declaration on the lines under it.
+                    if line.split_whitespace().last() == Some("in") {
+                        open_in.get_or_insert(before);
                     }
                     close_decl(&mut decls, line_start);
                     continue;
@@ -305,7 +352,11 @@ impl<'a> File<'a> {
             let mut rest = line;
             let mut found_attrs = String::new();
             while let Some(r) = rest.trim_start().strip_prefix("@[") {
-                let end = r.find(']').map_or(r.len(), |e| e + 1);
+                // To its own `]`: an attribute's arguments hold brackets
+                // (`@[simp, aesop safe apply (rule_sets := [finsetNonempty])]`),
+                // and cut at the first, the line read as another command
+                // and the theorem under it lost its `simp`.
+                let end = crate::lean::closing_bracket(r).map_or(r.len(), |e| e + 1);
                 found_attrs.push_str(
                     &with_strings[line_start + (line.len() - r.len())..][..end.min(r.len())],
                 );
@@ -347,6 +398,7 @@ impl<'a> File<'a> {
             let name = name.map(|n| n.trim_end_matches(':').to_string());
             let ns = namespaces();
             let at = line_at(&source.text, line_start);
+            let rooted = name.as_deref().is_some_and(|n| n.starts_with("_root_."));
             let (full, shown) = match (keyword, name) {
                 ("example", _) => (
                     format!("example@{}:{at}", source.rel),
@@ -386,18 +438,37 @@ impl<'a> File<'a> {
                 });
             attrs.clear();
             let start = line_start + (line.len() - rest.len()) + after_kw;
+            // A declaration is read in the namespaces of its own name too:
+            // in `theorem Point.add_comm`, `add` is `Point.add`. By the
+            // namespaces around it alone, a dotted declaration used none
+            // of its type's own.
+            // (An `example` and an unnamed instance are kept under their
+            // file and line, with no name of their own; a `_root_` name
+            // is still read in the namespaces around it.)
+            let namespaces = match rooted || full.contains('@') {
+                true => ns,
+                false => {
+                    let mut parts: Vec<String> = full.split('.').map(str::to_string).collect();
+                    parts.pop();
+                    parts
+                }
+            };
             decls.push(Decl {
                 full,
                 keyword,
                 rel: source.rel.clone(),
                 line: at,
-                namespaces: ns,
+                namespaces,
                 opens: opens.clone(),
                 simp,
                 span: (start, code.len()),
                 statement: (start, code.len()),
                 shown,
             });
+            // What an `open … in` opened was for this declaration.
+            if let Some(before) = open_in.take() {
+                opens.truncate(before);
+            }
         }
         // Each statement: to the first `:=` (or `where`, `|`) after it.
         for d in &mut decls {
@@ -520,7 +591,7 @@ fn notation_of(line: &str) -> Option<(String, String, String)> {
     // notation so.
     let mut head = line.trim_start();
     while let Some(inside) = head.strip_prefix("@[") {
-        let close = inside.find(']')?;
+        let close = crate::lean::closing_bracket(inside)?;
         head = inside[close + 1..].trim_start();
     }
     let mut words = head.split_whitespace();
@@ -786,6 +857,74 @@ mod tests {
         assert_eq!(node("Shop.total_append").detail, "@[simp]");
         assert_eq!(node("Shop.total").line, 12);
         assert_eq!(node("uses_root").kind, "theorem");
+    }
+
+    /// A declaration is read in the namespaces of its own name: inside
+    /// `theorem Point.add_comm`, `add` is `Point.add`, with no `namespace
+    /// Point` around it.
+    #[test]
+    fn a_dotted_declaration_uses_its_own_namespaces_names() {
+        let maps = maps(&Corpus::of(&[(
+            "Geo.lean",
+            "structure Point where\n  x : Nat\n\n\
+             def Point.add (a b : Point) : Point := ⟨a.x + b.x⟩\n\n\
+             theorem Point.add_comm (a b : Point) : add a b = add b a := by\n  simp [add, Nat.add_comm]\n\n\
+             def add (n : Nat) : Nat := n\n\n\
+             theorem plain (n : Nat) : add n = n := rfl\n",
+        )]));
+        let deps = maps.iter().find(|m| m.id == "lean.theorems").unwrap();
+        let got = edges(deps);
+        assert!(
+            got.contains(&e("Point.add_comm", "Point.add", "uses")),
+            "{got:?}"
+        );
+        assert!(got.contains(&e("plain", "add", "uses")), "{got:?}");
+        assert!(!got.contains(&e("plain", "Point.add", "uses")), "{got:?}");
+    }
+
+    /// What a section opens is closed at its `end`, and what `open … in`
+    /// opens is for the one declaration after it: a later theorem's `size`
+    /// is not `Shelf.size`.
+    #[test]
+    fn an_open_ends_with_its_section_and_an_open_in_with_its_declaration() {
+        let maps = maps(&Corpus::of(&[(
+            "Shelf.lean",
+            "def Shelf.size : Nat := 3\n\ndef Box.width : Nat := 2\n\n\
+             section\nopen Shelf\ntheorem inside : size = 3 := rfl\nend\n\n\
+             theorem after (size : Nat) : size = size := rfl\n\n\
+             open Box in\n/-- Its doc. -/\ntheorem with_box : width = 2 := rfl\n\n\
+             theorem past_box (width : Nat) : width = width := rfl\n\n\
+             open Shelf in theorem one_line : size = 3 := rfl\n\n\
+             theorem last (size : Nat) : size = size := rfl\n",
+        )]));
+        let deps = maps.iter().find(|m| m.id == "lean.theorems").unwrap();
+        let got = edges(deps);
+        assert_eq!(
+            got,
+            [
+                e("inside", "Shelf.size", "uses"),
+                e("one_line", "Shelf.size", "uses"),
+                e("with_box", "Box.width", "uses"),
+            ]
+        );
+    }
+
+    /// An attribute whose arguments hold brackets of their own is read to
+    /// its end: the theorem under it is simp.
+    #[test]
+    fn an_attribute_holding_brackets_keeps_its_simp() {
+        let maps = maps(&Corpus::of(&[(
+            "Fin.lean",
+            "def card (n : Nat) : Nat := n\n\n\
+             @[simp, aesop safe apply (rule_sets := [finsetNonempty])]\n\
+             theorem card_zero : card 0 = 0 := rfl\n\n\
+             @[aesop safe apply (rule_sets := [finsetNonempty])] theorem card_one : card 1 = 1 := rfl\n",
+        )]));
+        let deps = maps.iter().find(|m| m.id == "lean.theorems").unwrap();
+        let node = |l: &str| deps.nodes.iter().find(|n| n.label == l).unwrap();
+        assert_eq!(node("card_zero").detail, "@[simp]");
+        assert_eq!(node("card_one").detail, "");
+        assert!(edges(deps).contains(&e("card_one", "card", "uses")));
     }
 
     /// A namespace stays open past a `noncomputable section … end` and a

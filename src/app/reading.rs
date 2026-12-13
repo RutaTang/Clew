@@ -1043,6 +1043,14 @@ impl App {
                 let up = self.proj.arch.path.len() - 1;
                 self.update(Message::Arch(ArchMsg::Up(up)))
             }
+            // The same inside a level of the Roadmap.
+            ReadingMsg::GoBack
+                if matches!(ui::pane_cover(self), Some(ui::PaneCover::Roadmap))
+                    && !self.proj.road.path.is_empty() =>
+            {
+                let up = self.proj.road.path.len() - 1;
+                self.update(Message::Road(RoadMsg::Up(up)))
+            }
             // Back from a page over the file being read is to that file —
             // it went to the one read before it, skipping this one.
             ReadingMsg::GoBack if self.active_viewer().is_some() && self.put_away_page() => {

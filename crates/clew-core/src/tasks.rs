@@ -231,7 +231,14 @@ fn lake_project(
         None => crate::lsp::store::find_in_unresolved(search, "lake")
             .ok_or_else(|| "Lean's lake wasn't found here. Install Lean with elan.".to_string())?,
     };
-    let project = crate::lean::lake_root(root, file).unwrap_or_else(|| root.to_path_buf());
+    // `file` is the canonical path [`crate::confine::confine`] gives: its
+    // project is looked for under the root read the same way. Under the
+    // root as it was written — reached through a link, as macOS's temporary
+    // folder is — the file was in no project of it, and a `main` in a Lake
+    // project of a folder of its own was run in the root, where Lake found
+    // no lakefile.
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let project = crate::lean::lake_root(&root, file).unwrap_or(root);
     Ok((lake, project))
 }
 
@@ -404,7 +411,12 @@ fn main_built(
         },
     };
     let features = Features::from_choices(choices.rust.as_ref());
-    let Some(built) = build(&cargo, &target, false, &features, said, cancel)? else {
+    // A test file's program is its test binary, and a bench's is built as
+    // one too: Cargo reports either as a test, whatever its harness. Built
+    // as a program, Cargo's report held none for it — "Cargo built, and
+    // reported no program to run" for every test file and bench.
+    let tests = matches!(target.kind, TargetKind::Test(_) | TargetKind::Bench(_));
+    let Some(built) = build(&cargo, &target, tests, &features, said, cancel)? else {
         return Ok(None);
     };
     // A bench runs as `cargo bench` runs it: told it is benchmarking.
@@ -412,10 +424,16 @@ fn main_built(
         TargetKind::Bench(_) => vec!["--bench".to_string()],
         _ => Vec::new(),
     };
+    // A test binary's tests run as `cargo test` runs them, in their
+    // package's folder; a program as `cargo run` from the project.
+    let cwd = match tests {
+        true => target.package_dir().to_path_buf(),
+        false => root.to_path_buf(),
+    };
     Ok(Some(Built {
         program: built.executable,
         args,
-        cwd: root.to_path_buf(),
+        cwd,
         env: built.env,
     }))
 }
@@ -590,6 +608,55 @@ mod tests {
         assert!(rust.is_err(), "{rust:?}");
     }
 
+    /// A Lean task of a Lake project in a folder of its own runs in that
+    /// folder when the project is reached through a link (macOS's temporary
+    /// folder is one): the task's file is read past the link, and its Lake
+    /// project is looked for under the root read the same way. It ran in
+    /// the root, where Lake found no lakefile.
+    #[cfg(unix)]
+    #[test]
+    fn a_lean_task_runs_in_its_lake_project_under_a_linked_root() {
+        let dir = crate::testutil::TempDir::new("tasks-lean-linked");
+        let real = dir.join("real");
+        let write = |rel: &str, text: &str| {
+            let path = real.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("proofs/lakefile.toml", "name = \"demo\"\n");
+        write("proofs/Main.lean", "def main : IO Unit := pure ()\n");
+        let linked = dir.join("linked");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        // A `lake` that says where it was started.
+        let lake = dir.join("lake");
+        crate::testutil::write_script(&lake, "pwd -P");
+        let mut servers = std::collections::BTreeMap::new();
+        servers.insert(
+            "lean".to_string(),
+            clew_protocol::ServerChoice {
+                command: lake.to_string_lossy().into_owned(),
+                args: None,
+            },
+        );
+        let choices = LanguageChoices {
+            servers: Some(servers),
+            ..Default::default()
+        };
+        let mut lines = Vec::new();
+        let end = run(
+            &linked,
+            &ProjectTask::LeanMain {
+                file: "proofs/Main.lean".into(),
+            },
+            &choices,
+            &mut |line, _| lines.push(line.to_string()),
+            &AtomicBool::new(false),
+        );
+        assert_eq!(end, Ok(RunEnd::Exited(0)), "{lines:?}");
+        let project = std::fs::canonicalize(real.join("proofs")).unwrap();
+        assert_eq!(lines, [project.to_string_lossy()]);
+    }
+
     /// A Rust program, one test and a module's tests run as tasks, through
     /// the real Cargo (`CLEW_TEST_CARGO_TASKS` set).
     #[test]
@@ -614,6 +681,10 @@ mod tests {
             "src/lib.rs",
             "pub fn area(x: u32) -> u32 { x * x }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn squares() {\n        assert_eq!(super::area(3), 9);\n    }\n\n    #[test]\n    fn fails() {\n        assert_eq!(super::area(1), 2);\n    }\n}\n",
         );
+        write(
+            "tests/api.rs",
+            "#[test]\nfn doubles() {\n    assert_eq!(shapes::area(2), 4);\n}\n",
+        );
         let task = |task: ProjectTask| {
             let mut lines = Vec::new();
             let end = run(
@@ -630,6 +701,12 @@ mod tests {
         });
         assert_eq!(end, Ok(RunEnd::Exited(0)), "{lines:?}");
         assert!(lines.iter().any(|l| l == "area 4"), "{lines:?}");
+        // A test file's program is its test binary: all its tests.
+        let (end, lines) = task(ProjectTask::RustMain {
+            file: "tests/api.rs".into(),
+        });
+        assert_eq!(end, Ok(RunEnd::Exited(0)), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("1 passed")), "{lines:?}");
         let (end, lines) = task(ProjectTask::RustTest {
             file: "src/lib.rs".into(),
             line: 6,

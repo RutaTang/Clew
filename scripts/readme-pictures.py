@@ -11,8 +11,8 @@ To make them again:
 Needs Pillow. Writes hero.png (the window at 2x, its corners rounded, on a
 soft shadow over transparency) and one looping GIF per feature, at 1280x800
 (one palette per GIF, no dithering): overview.gif, architecture.gif,
-weak-spots.gif, call-graph.gif, import-graph.gif and fake-run.gif show one
-press, and walkthrough.gif and ask.gif two, the pointer drawn here; jump.gif
+roadmap.gif, weak-spots.gif, call-graph.gif, import-graph.gif and fake-run.gif
+show one press, and walkthrough.gif and ask.gif two, the pointer drawn here; jump.gif
 and speak.gif show the keys typed, drawn here too; the others hold each frame
 2 s. Names after the directory make those pictures alone.
 """
@@ -354,6 +354,7 @@ def main() -> None:
         "hero.png": lambda: hero(frames),
         "overview.gif": lambda: pressed(frames, "overview", (748, 665), 3200),
         "architecture.gif": lambda: pressed(frames, "architecture", (800, 712), 3000),
+        "roadmap.gif": lambda: pressed(frames, "roadmap", (800, 712), 3000),
         "weak-spots.gif": lambda: pressed(frames, "weak-spots", (900, 560), 3000),
         "call-graph.gif": lambda: pressed(frames, "call-graph", (800, 690), 3000),
         "import-graph.gif": lambda: pressed(frames, "import-graph", (800, 690), 3000),

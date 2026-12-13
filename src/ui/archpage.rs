@@ -18,7 +18,10 @@ use super::archview::{bezier, files_said, fit, head_base, kept, role_color, wrap
 use super::*;
 use crate::ArchMsg;
 use crate::architecture::Role;
-use crate::archlevel::{Band, Level, Made, Node, Subject, What};
+use crate::archlevel::{Band, Edge, Level, Made, Node, Subject, What};
+
+mod road;
+pub(crate) use road::{road_home, road_shown_zoom};
 
 /// Round the diagram.
 const MARGIN: f32 = 30.0;
@@ -132,6 +135,9 @@ struct Boxed {
     dots: Vec<Color>,
     /// Its number on the main path.
     step: Option<usize>,
+    /// The level turns on it, as the model wrote: it wears the roadmap's
+    /// label for that.
+    key: bool,
     /// It has a level of its own to go into.
     enters: bool,
 }
@@ -275,11 +281,14 @@ pub(crate) struct Laid {
 }
 
 /// What the page says over the project's words: what each part is for, by
-/// its name, and the main path's parts in order.
+/// its name, the main path's parts in order, and the parts the level
+/// turns on.
 #[derive(Debug, Clone, Default, Hash)]
 pub(crate) struct Said {
     pub abouts: Vec<(String, String)>,
     pub path: Vec<String>,
+    /// The parts the level turns on, by their names.
+    pub key: Vec<String>,
 }
 
 impl Said {
@@ -459,6 +468,15 @@ fn boxed(level: &Level, n: usize, said: &Said, w: f32) -> Boxed {
         .iter()
         .position(|p| *p == node.name)
         .map(|k| k + 1);
+    // What the level turns on, of the parts inside it.
+    let key = node.band == Band::Inside
+        && matches!(node.what, What::Part | What::Group(_))
+        && said.key.contains(&node.name);
+    let key_room = if key {
+        road::chip_width(tr!("Key")) + road::CHIP_GAP
+    } else {
+        0.0
+    };
     let badge = || -> String {
         match (node.kind, node.role()) {
             (Some(k), _) => crate::i18n::lookup(k.label()).to_string(),
@@ -550,13 +568,19 @@ fn boxed(level: &Level, n: usize, said: &Said, w: f32) -> Boxed {
         title: if look == Look::Library {
             fit(&title, LINE, crate::fonts::CODE, inner - 14.0)
         } else {
-            fit(&title, TITLE, crate::fonts::UI_SEMIBOLD, inner - 18.0)
+            fit(
+                &title,
+                TITLE,
+                crate::fonts::UI_SEMIBOLD,
+                inner - 18.0 - key_room,
+            )
         },
         badge,
         lines,
         foot,
         dots: dots_of(node),
         step,
+        key,
         enters: node.enter.is_some(),
     }
 }
@@ -1062,11 +1086,12 @@ fn lay_out(level: &Level, said: &Said, width: f32) -> Laid {
                 foot: String::new(),
                 dots: Vec::new(),
                 step: None,
+                key: false,
                 enters: false,
             })
         })
         .collect();
-    let wires = wires(level, &boxes);
+    let wires = wires(&level.edges, &boxes);
     let mut backbone = backbone(level, &inside, &forward);
     // An arrow down to the band below that runs behind another box of
     // that band waits for its own box to be lit, when it is drawn in the
@@ -1131,10 +1156,10 @@ type Ends = HashMap<(usize, Side), Vec<(usize, bool, f32)>>;
 /// The arrows of the level's edges: each from the side of its box facing
 /// the other, the arrows on a side spread along it in the order of where
 /// they go, so they do not cross where they start.
-fn wires(level: &Level, boxes: &[Boxed]) -> Vec<Wire> {
+fn wires(edges: &[Edge], boxes: &[Boxed]) -> Vec<Wire> {
     let mut ends: Ends = HashMap::new();
     let mut sided: Vec<(Side, Side)> = Vec::new();
-    for (k, e) in level.edges.iter().enumerate() {
+    for (k, e) in edges.iter().enumerate() {
         let (a, b) = (boxes[e.from].rect, boxes[e.to].rect);
         // Across a row past the boxes between: an arc over them.
         let between = |r: &Rectangle| {
@@ -1161,8 +1186,8 @@ fn wires(level: &Level, boxes: &[Boxed]) -> Vec<Wire> {
             .or_default()
             .push((k, false, along(a, to)));
     }
-    let mut start: Vec<Point> = vec![Point::ORIGIN; level.edges.len()];
-    let mut end: Vec<Point> = vec![Point::ORIGIN; level.edges.len()];
+    let mut start: Vec<Point> = vec![Point::ORIGIN; edges.len()];
+    let mut end: Vec<Point> = vec![Point::ORIGIN; edges.len()];
     for ((n, side), mut list) in ends {
         list.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.0.cmp(&b.0)));
         let r = boxes[n].rect;
@@ -1182,9 +1207,9 @@ fn wires(level: &Level, boxes: &[Boxed]) -> Vec<Wire> {
             }
         }
     }
-    let shown: Vec<usize> = (0..level.edges.len())
+    let shown: Vec<usize> = (0..edges.len())
         .filter(|&k| {
-            let e = &level.edges[k];
+            let e = &edges[k];
             boxes[e.from].rect.width > 0.0 && boxes[e.to].rect.width > 0.0
         })
         .collect();
@@ -1228,68 +1253,6 @@ fn wires(level: &Level, boxes: &[Boxed]) -> Vec<Wire> {
     // it came out of that box's other side and read as that box's arrow.
     // Arrows through one gap are spread across it, in the order they come.
     let rows = box_rows(boxes);
-    let mut through: Vec<Vec<(usize, usize)>> = vec![Vec::new(); shown.len()];
-    let mut by_gap: HashMap<(usize, usize), Vec<(f32, usize)>> = HashMap::new();
-    for (w, &k) in shown.iter().enumerate() {
-        let (from, to) = sided[k];
-        if !matches!(
-            (from, to),
-            (Side::Bottom, Side::Top) | (Side::Top, Side::Bottom)
-        ) {
-            continue;
-        }
-        let c = &simple[w];
-        let (high, low) = (c[0].y.min(c[3].y), c[0].y.max(c[3].y));
-        let samples: Vec<Point> = (0..=48).map(|t| bezier(c, t as f32 / 48.0)).collect();
-        let mut passed: Vec<usize> = (0..rows.len())
-            .filter(|&r| rows[r].top >= high - 0.5 && rows[r].bottom <= low + 0.5)
-            .filter(|&r| {
-                let band = &rows[r];
-                samples.iter().any(|p| {
-                    p.y >= band.top
-                        && p.y <= band.bottom
-                        && band
-                            .spans
-                            .iter()
-                            .any(|&(left, right)| p.x >= left - 3.0 && p.x <= right + 3.0)
-                })
-            })
-            .collect();
-        if from == Side::Top {
-            passed.reverse();
-        }
-        for r in passed {
-            let band = &rows[r];
-            let middle = (band.top + band.bottom) / 2.0;
-            let want = samples
-                .iter()
-                .min_by(|a, b| (a.y - middle).abs().total_cmp(&(b.y - middle).abs()))
-                .map_or(c[0].x, |p| p.x);
-            let Some(g) = band
-                .gaps()
-                .iter()
-                .enumerate()
-                .min_by(|a, b| {
-                    (a.1.middle() - want)
-                        .abs()
-                        .total_cmp(&(b.1.middle() - want).abs())
-                })
-                .map(|(g, _)| g)
-            else {
-                continue;
-            };
-            through[w].push((r, g));
-            by_gap.entry((r, g)).or_default().push((want, w));
-        }
-    }
-    let mut gap_x: HashMap<(usize, usize, usize), f32> = HashMap::new();
-    for (&(r, g), list) in by_gap.iter_mut() {
-        list.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let gap = rows[r].gaps()[g];
-        for (i, &(_, w)) in list.iter().enumerate() {
-            gap_x.insert((r, g, w), gap.place(i, list.len()));
-        }
-    }
     // From each end to the next, a curve leaving and coming in upright;
     // through a row, straight.
     let stretch = |p: Point, q: Point| -> [Point; 4] {
@@ -1307,30 +1270,161 @@ fn wires(level: &Level, boxes: &[Boxed]) -> Vec<Wire> {
         }
     };
     const CLEAR: f32 = 6.0;
+    // Whether a curve sampled as `at` runs under a box of `band`.
+    let under = |band: &BoxRow, at: &[Point]| {
+        at.iter().any(|p| {
+            p.y >= band.top
+                && p.y <= band.bottom
+                && band
+                    .spans
+                    .iter()
+                    .any(|&(left, right)| p.x >= left - 3.0 && p.x <= right + 3.0)
+        })
+    };
+    // Where a curve sampled as `at` is, half-way down `band`, and the way
+    // through the row nearest that.
+    let way = |band: &BoxRow, at: &[Point], or: f32| -> Option<(usize, f32)> {
+        let middle = (band.top + band.bottom) / 2.0;
+        let want = at
+            .iter()
+            .min_by(|a, b| (a.y - middle).abs().total_cmp(&(b.y - middle).abs()))
+            .map_or(or, |p| p.x);
+        band.gaps()
+            .iter()
+            .enumerate()
+            .min_by(|a, b| {
+                (a.1.middle() - want)
+                    .abs()
+                    .total_cmp(&(b.1.middle() - want).abs())
+            })
+            .map(|(g, _)| (g, want))
+    };
+    // A curve's points, near enough together that none steps over a row:
+    // a count fixed for every curve, one down a tall level stepped over
+    // the row it ran under.
+    let sampled = |c: &[Point; 4]| -> Vec<Point> {
+        let n = (((c[3].y - c[0].y).abs() / 12.0).ceil() as usize).clamp(24, 400);
+        (0..=n).map(|t| bezier(c, t as f32 / n as f32)).collect()
+    };
+    // The rows each arrow goes through, with the way through each and
+    // where the arrow would have been, in the order it comes to them:
+    // first those the arrow straight from end to end runs under a box of.
+    let upright = |w: usize| {
+        matches!(
+            sided[shown[w]],
+            (Side::Bottom, Side::Top) | (Side::Top, Side::Bottom)
+        )
+    };
+    let down = |w: usize| sided[shown[w]].0 == Side::Bottom;
+    let between = |w: usize, r: usize| {
+        let c = &simple[w];
+        let (high, low) = (c[0].y.min(c[3].y), c[0].y.max(c[3].y));
+        rows[r].top >= high - 0.5 && rows[r].bottom <= low + 0.5
+    };
+    let in_order = |w: usize, picked: &mut Vec<(usize, usize, f32)>| {
+        picked.sort_by(|a, b| rows[a.0].top.total_cmp(&rows[b.0].top));
+        if !down(w) {
+            picked.reverse();
+        }
+    };
+    let mut picked: Vec<Vec<(usize, usize, f32)>> = (0..shown.len())
+        .map(|w| {
+            if !upright(w) {
+                return Vec::new();
+            }
+            let c = &simple[w];
+            let samples = sampled(c);
+            let mut picked: Vec<(usize, usize, f32)> = (0..rows.len())
+                .filter(|&r| between(w, r) && under(&rows[r], &samples))
+                .filter_map(|r| way(&rows[r], &samples, c[0].x).map(|(g, want)| (r, g, want)))
+                .collect();
+            in_order(w, &mut picked);
+            picked
+        })
+        .collect();
+    // Where each arrow goes through each gap: those through one gap spread
+    // across it, in the order they come.
+    let placed = |picked: &[Vec<(usize, usize, f32)>]| -> HashMap<(usize, usize, usize), f32> {
+        let mut by_gap: HashMap<(usize, usize), Vec<(f32, usize)>> = HashMap::new();
+        for (w, list) in picked.iter().enumerate() {
+            for &(r, g, want) in list {
+                by_gap.entry((r, g)).or_default().push((want, w));
+            }
+        }
+        let mut gap_x = HashMap::new();
+        for ((r, g), mut list) in by_gap {
+            list.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let gap = rows[r].gaps()[g];
+            for (i, &(_, w)) in list.iter().enumerate() {
+                gap_x.insert((r, g, w), gap.place(i, list.len()));
+            }
+        }
+        gap_x
+    };
+    // The points an arrow turns at: its ends, and where it goes into and
+    // comes out of each row on its way.
+    let turns = |w: usize,
+                 picked: &[(usize, usize, f32)],
+                 gap_x: &HashMap<(usize, usize, usize), f32>|
+     -> Vec<Point> {
+        let k = shown[w];
+        let mut at = vec![start[k]];
+        for &(r, g, _) in picked {
+            let x = gap_x[&(r, g, w)];
+            let band = &rows[r];
+            let (enter, leave) = if down(w) {
+                (band.top - CLEAR, band.bottom + CLEAR)
+            } else {
+                (band.bottom + CLEAR, band.top - CLEAR)
+            };
+            at.push(Point::new(x, enter));
+            at.push(Point::new(x, leave));
+        }
+        at.push(end[k]);
+        at
+    };
+    // Then those it runs under a box of as it is drawn: turned aside
+    // through one row — or moved out from the middle of its gap by the
+    // arrows it shares the gap with — it comes to the next row somewhere
+    // else, and ran under a box there the straight arrow had missed. Each
+    // is looked at again where it is placed, till none does.
+    let mut gap_x = placed(&picked);
+    for _ in 0..=2 * rows.len() {
+        let mut more = false;
+        for (w, through) in picked.iter_mut().enumerate() {
+            if through.is_empty() {
+                continue;
+            }
+            let at = turns(w, through, &gap_x);
+            let missed = at.windows(2).find_map(|ends| {
+                let points = sampled(&stretch(ends[0], ends[1]));
+                (0..rows.len())
+                    .filter(|&r| between(w, r) && !through.iter().any(|p| p.0 == r))
+                    .find(|&r| under(&rows[r], &points))
+                    .and_then(|r| way(&rows[r], &points, ends[0].x).map(|(g, want)| (r, g, want)))
+            });
+            if let Some(missed) = missed {
+                through.push(missed);
+                in_order(w, through);
+                more = true;
+            }
+        }
+        if !more {
+            break;
+        }
+        gap_x = placed(&picked);
+    }
     shown
         .iter()
         .enumerate()
         .map(|(w, &k)| {
-            if through[w].is_empty() {
+            if picked[w].is_empty() {
                 return Wire {
                     edge: k,
                     path: vec![simple[w]],
                 };
             }
-            let down = sided[k].0 == Side::Bottom;
-            let mut at = vec![start[k]];
-            for &(r, g) in &through[w] {
-                let x = gap_x[&(r, g, w)];
-                let band = &rows[r];
-                let (enter, leave) = if down {
-                    (band.top - CLEAR, band.bottom + CLEAR)
-                } else {
-                    (band.bottom + CLEAR, band.top - CLEAR)
-                };
-                at.push(Point::new(x, enter));
-                at.push(Point::new(x, leave));
-            }
-            at.push(end[k]);
+            let at = turns(w, &picked[w], &gap_x);
             Wire {
                 edge: k,
                 path: at.windows(2).map(|p| stretch(p[0], p[1])).collect(),
@@ -1374,28 +1468,47 @@ pub(crate) struct LevelCanvas<'a> {
     pointed: Option<usize>,
 }
 
-impl LevelCanvas<'_> {
+/// A diagram on a canvas, moved about and pointed at: the architecture's
+/// level, the roadmap's. What it is laid out as, how it is zoomed, and what
+/// its presses say; the moving, the pointing and the click are the same
+/// for each.
+trait Diagram {
+    fn laid(&self) -> &Laid;
+    /// Its revision: another diagram where it changed.
+    fn rev(&self) -> u64;
+    fn zoom(&self) -> f32;
+    /// The point on the frame the last zoom was about.
+    fn about(&self) -> Option<Point>;
+    /// The box the side panel says.
+    fn pointed(&self) -> Option<usize>;
+    /// What a click on box `n` does.
+    fn click(&self, n: usize) -> Option<Message>;
+    /// The pointer is on box `n`, or a click on nothing let it go.
+    fn says_point(&self, n: Option<usize>) -> Message;
+    /// The wheel zooms by `factor`, about the point `about` on the frame.
+    fn says_zoom_by(&self, factor: f32, about: Option<Point>) -> Message;
+
     fn content(&self) -> Size {
-        Size::new(self.laid.width, self.laid.height)
+        Size::new(self.laid().width, self.laid().height)
     }
 
     fn movable(&self, size: Size) -> bool {
         let c = self.content();
-        c.width * self.zoom > size.width + 0.5 || c.height * self.zoom > size.height + 0.5
+        c.width * self.zoom() > size.width + 0.5 || c.height * self.zoom() > size.height + 0.5
     }
 
     /// Where the diagram's corner is drawn in a frame of `size`.
     fn pan(&self, state: &LevelState, size: Size) -> Vector {
-        let zoom = self.zoom;
+        let zoom = self.zoom();
         let content = self.content();
         // A level opens in the middle of its frame, or, wider than it, at
         // its left edge: its bands' names and the first of each row in
         // view, not both its sides cut off.
-        let pan = if !state.ready || state.rev != self.rev {
+        let pan = if !state.ready || state.rev != self.rev() {
             Vector::ZERO
         } else if state.zoom != zoom && state.zoom > 0.0 {
             let middle = |s: Size| Point::new(s.width / 2.0, s.height / 2.0);
-            let (from, to) = match self.about {
+            let (from, to) = match self.about() {
                 Some(at) => (at, at),
                 None => (middle(state.size), middle(size)),
             };
@@ -1410,30 +1523,16 @@ impl LevelCanvas<'_> {
 
     /// The box under `at` on the frame, the diagram's corner at `pan`.
     fn hit(&self, pan: Vector, at: Point) -> Option<usize> {
-        let at = Point::new((at.x - pan.x) / self.zoom, (at.y - pan.y) / self.zoom);
-        self.laid
+        let at = Point::new((at.x - pan.x) / self.zoom(), (at.y - pan.y) / self.zoom());
+        self.laid()
             .boxes
             .iter()
             .position(|b| b.rect.width > 0.0 && b.rect.contains(at))
     }
 
-    /// What a click on box `n` does: go into it, else open its code.
-    fn click(&self, n: usize) -> Option<Message> {
-        let node = self.level.nodes.get(n)?;
-        if node.enter.is_some() {
-            Some(Message::Arch(ArchMsg::Enter(n)))
-        } else if node.open.is_some() {
-            Some(Message::Arch(ArchMsg::Open(n)))
-        } else {
-            None
-        }
-    }
-}
-
-impl canvas::Program<Message> for LevelCanvas<'_> {
-    type State = LevelState;
-
-    fn update(
+    /// What an event on the canvas does: the diagram moved by a drag or
+    /// the wheel, zoomed with Ctrl or ⌘ held, a box pointed at, a click.
+    fn handle(
         &self,
         state: &mut LevelState,
         event: &iced::Event,
@@ -1444,16 +1543,16 @@ impl canvas::Program<Message> for LevelCanvas<'_> {
         use iced::widget::canvas::Action;
         let size = bounds.size();
         let pan = self.pan(state, size);
-        let fresh = state.rev != self.rev;
+        let fresh = state.rev != self.rev();
         if fresh {
-            state.rev = self.rev;
+            state.rev = self.rev();
             state.hover = None;
             state.press = None;
             state.dragging = false;
         }
-        let moved = !state.ready || fresh || state.zoom != self.zoom || pan != state.pan;
+        let moved = !state.ready || fresh || state.zoom != self.zoom() || pan != state.pan;
         state.pan = pan;
-        state.zoom = self.zoom;
+        state.zoom = self.zoom();
         state.size = size;
         state.ready = true;
         // Pointing at a box tells the panel; the box it says stays lit
@@ -1461,7 +1560,7 @@ impl canvas::Program<Message> for LevelCanvas<'_> {
         let point = |state: &mut LevelState, hover: Option<usize>| -> Option<Message> {
             state.hover = hover;
             match hover {
-                Some(n) if self.pointed != Some(n) => Some(Message::Arch(ArchMsg::Point(Some(n)))),
+                Some(n) if self.pointed() != Some(n) => Some(self.says_point(Some(n))),
                 _ => None,
             }
         };
@@ -1479,11 +1578,7 @@ impl canvas::Program<Message> for LevelCanvas<'_> {
                     };
                     let factor = 1.1f32.powf(steps.clamp(-3.0, 3.0));
                     return Some(
-                        Action::publish(Message::Arch(ArchMsg::ZoomBy {
-                            factor,
-                            about: Some(at),
-                        }))
-                        .and_capture(),
+                        Action::publish(self.says_zoom_by(factor, Some(at))).and_capture(),
                     );
                 }
                 let shift = state.modifiers.shift();
@@ -1499,7 +1594,7 @@ impl canvas::Program<Message> for LevelCanvas<'_> {
                     }
                     mouse::ScrollDelta::Pixels { x, y } => Vector::new(x, y),
                 };
-                let next = kept(state.pan + step, self.content(), self.zoom, size);
+                let next = kept(state.pan + step, self.content(), self.zoom(), size);
                 if (next - state.pan).x.abs() < 0.01 && (next - state.pan).y.abs() < 0.01 {
                     return Some(Action::capture());
                 }
@@ -1538,7 +1633,7 @@ impl canvas::Program<Message> for LevelCanvas<'_> {
                     let by = if state.dragging { step } else { now - press.at };
                     state.dragging = true;
                     state.hover = None;
-                    state.pan = kept(state.pan + by, self.content(), self.zoom, size);
+                    state.pan = kept(state.pan + by, self.content(), self.zoom(), size);
                     return Some(Action::request_redraw().and_capture());
                 }
                 let hover = at.and_then(|at| self.hit(state.pan, at));
@@ -1564,8 +1659,8 @@ impl canvas::Program<Message> for LevelCanvas<'_> {
                 let Some(hit) = press.hit else {
                     // A click on nothing lets the box the panel says go.
                     return self
-                        .pointed
-                        .map(|_| Action::publish(Message::Arch(ArchMsg::Point(None))));
+                        .pointed()
+                        .map(|_| Action::publish(self.says_point(None)));
                 };
                 let over = cursor
                     .position_in(bounds)
@@ -1581,6 +1676,81 @@ impl canvas::Program<Message> for LevelCanvas<'_> {
             Some(a) => Some(a),
             None => moved.then(Action::request_redraw),
         }
+    }
+
+    /// The pointer over the canvas: a hand on what a click does
+    /// something on, a grip where the diagram can be moved.
+    fn interaction(
+        &self,
+        state: &LevelState,
+        bounds: Rectangle,
+        cursor: iced::advanced::mouse::Cursor,
+    ) -> iced::advanced::mouse::Interaction {
+        use iced::advanced::mouse::Interaction;
+        if state.dragging {
+            return Interaction::Grabbing;
+        }
+        match state.hover {
+            Some(n) if self.click(n).is_some() => Interaction::Pointer,
+            _ if cursor.is_over(bounds) && self.movable(bounds.size()) => Interaction::Grab,
+            _ => Interaction::default(),
+        }
+    }
+}
+
+impl Diagram for LevelCanvas<'_> {
+    fn laid(&self) -> &Laid {
+        &self.laid
+    }
+
+    fn rev(&self) -> u64 {
+        self.rev
+    }
+
+    fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    fn about(&self) -> Option<Point> {
+        self.about
+    }
+
+    fn pointed(&self) -> Option<usize> {
+        self.pointed
+    }
+
+    fn says_point(&self, n: Option<usize>) -> Message {
+        Message::Arch(ArchMsg::Point(n))
+    }
+
+    fn says_zoom_by(&self, factor: f32, about: Option<Point>) -> Message {
+        Message::Arch(ArchMsg::ZoomBy { factor, about })
+    }
+
+    /// What a click on box `n` does: go into it, else open its code.
+    fn click(&self, n: usize) -> Option<Message> {
+        let node = self.level.nodes.get(n)?;
+        if node.enter.is_some() {
+            Some(Message::Arch(ArchMsg::Enter(n)))
+        } else if node.open.is_some() {
+            Some(Message::Arch(ArchMsg::Open(n)))
+        } else {
+            None
+        }
+    }
+}
+
+impl canvas::Program<Message> for LevelCanvas<'_> {
+    type State = LevelState;
+
+    fn update(
+        &self,
+        state: &mut LevelState,
+        event: &iced::Event,
+        bounds: Rectangle,
+        cursor: iced::advanced::mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        self.handle(state, event, bounds, cursor)
     }
 
     fn draw(
@@ -1659,7 +1829,7 @@ impl canvas::Program<Message> for LevelCanvas<'_> {
             placing(frame);
             draw_heads(frame, self.level, laid, lit);
             if let Some(l) = lit {
-                draw_edge_words(frame, self.level, laid, l);
+                draw_edge_words(frame, &self.level.edges, laid, l);
             }
             for b in &laid.boxes {
                 if let Some(k) = b.step {
@@ -1680,15 +1850,7 @@ impl canvas::Program<Message> for LevelCanvas<'_> {
         bounds: Rectangle,
         cursor: iced::advanced::mouse::Cursor,
     ) -> iced::advanced::mouse::Interaction {
-        use iced::advanced::mouse::Interaction;
-        if state.dragging {
-            return Interaction::Grabbing;
-        }
-        match state.hover {
-            Some(n) if self.click(n).is_some() => Interaction::Pointer,
-            _ if cursor.is_over(bounds) && self.movable(bounds.size()) => Interaction::Grab,
-            _ => Interaction::default(),
-        }
+        self.interaction(state, bounds, cursor)
     }
 }
 
@@ -1780,17 +1942,8 @@ fn wire_colour(level: &Level, edge: usize, lit: Option<usize>) -> (Color, f32) {
     }
 }
 
-/// The arrows' lines, under the boxes, each on a halo of the page's colour
-/// so two that cross stay apart.
+/// The arrows' lines, under the boxes ([`stroke_wire`]).
 fn draw_wires(frame: &mut Frame, level: &Level, laid: &Laid, lit: Option<usize>) {
-    let line = |path: &[[Point; 4]]| {
-        Shape::new(|p| {
-            p.move_to(path[0][0]);
-            for c in path {
-                p.bezier_curve_to(c[1], c[2], c[3]);
-            }
-        })
-    };
     // The lit box's arrows over the rest.
     let mut order: Vec<&Wire> = laid
         .wires
@@ -1802,27 +1955,39 @@ fn draw_wires(frame: &mut Frame, level: &Level, laid: &Laid, lit: Option<usize>)
         lit.is_some_and(|l| e.from == l || e.to == l)
     });
     for w in &order {
-        frame.stroke(
-            &line(&w.path),
-            Stroke::default()
-                .with_width(5.0)
-                .with_line_cap(LineCap::Round)
-                .with_color(theme::with_alpha(theme::bg(), 0.75)),
-        );
         let (colour, width) = wire_colour(level, w.edge, lit);
-        let mut pen = Stroke::default()
-            .with_width(width)
-            .with_line_cap(LineCap::Round)
-            .with_color(colour);
-        if level.edges[w.edge].dev_only {
-            pen.line_dash = LineDash {
-                segments: &[4.0, 4.0],
-                offset: 0,
-            };
-        }
-        frame.stroke(&line(&w.path), pen);
-        frame.fill(&Shape::circle(w.start(), width + 0.6), colour);
+        stroke_wire(frame, w, colour, width, level.edges[w.edge].dev_only);
     }
+}
+
+/// One arrow's line, on a halo of the page's colour so two that cross
+/// stay apart, a dot where it leaves its box; `dashed`, in dashes.
+fn stroke_wire(frame: &mut Frame, w: &Wire, colour: Color, width: f32, dashed: bool) {
+    let line = Shape::new(|p| {
+        p.move_to(w.path[0][0]);
+        for c in &w.path {
+            p.bezier_curve_to(c[1], c[2], c[3]);
+        }
+    });
+    frame.stroke(
+        &line,
+        Stroke::default()
+            .with_width(5.0)
+            .with_line_cap(LineCap::Round)
+            .with_color(theme::with_alpha(theme::bg(), 0.75)),
+    );
+    let mut pen = Stroke::default()
+        .with_width(width)
+        .with_line_cap(LineCap::Round)
+        .with_color(colour);
+    if dashed {
+        pen.line_dash = LineDash {
+            segments: &[4.0, 4.0],
+            offset: 0,
+        };
+    }
+    frame.stroke(&line, pen);
+    frame.fill(&Shape::circle(w.start(), width + 0.6), colour);
 }
 
 /// The arrows' heads, over the boxes they come into.
@@ -1833,30 +1998,35 @@ fn draw_heads(frame: &mut Frame, level: &Level, laid: &Laid, lit: Option<usize>)
         .filter(|w| drawn(level, laid, w.edge, lit))
     {
         let (colour, width) = wire_colour(level, w.edge, lit);
-        let long = 5.0 + width * 1.6;
-        let tip = w.last()[3];
-        let from = head_base(w.last(), long * 1.4);
-        let (dx, dy) = (tip.x - from.x, tip.y - from.y);
-        let len = dx.hypot(dy).max(1e-3);
-        let (ux, uy) = (dx / len, dy / len);
-        let base = Point::new(tip.x - ux * long, tip.y - uy * long);
-        let half = long * 0.5;
-        let head = Shape::new(|p| {
-            p.move_to(tip);
-            p.line_to(Point::new(base.x - uy * half, base.y + ux * half));
-            p.line_to(Point::new(base.x + uy * half, base.y - ux * half));
-            p.close();
-        });
-        frame.fill(&head, colour);
+        fill_head(frame, w, colour, width);
     }
+}
+
+/// One arrow's head, at its end, for a line `width` wide.
+fn fill_head(frame: &mut Frame, w: &Wire, colour: Color, width: f32) {
+    let long = 5.0 + width * 1.6;
+    let tip = w.last()[3];
+    let from = head_base(w.last(), long * 1.4);
+    let (dx, dy) = (tip.x - from.x, tip.y - from.y);
+    let len = dx.hypot(dy).max(1e-3);
+    let (ux, uy) = (dx / len, dy / len);
+    let base = Point::new(tip.x - ux * long, tip.y - uy * long);
+    let half = long * 0.5;
+    let head = Shape::new(|p| {
+        p.move_to(tip);
+        p.line_to(Point::new(base.x - uy * half, base.y + ux * half));
+        p.line_to(Point::new(base.x + uy * half, base.y - ux * half));
+        p.close();
+    });
+    frame.fill(&head, colour);
 }
 
 /// The words on the lit box's arrows: what one calls of the other, else
 /// how many imports.
-fn draw_edge_words(frame: &mut Frame, level: &Level, laid: &Laid, lit: usize) {
+fn draw_edge_words(frame: &mut Frame, edges: &[Edge], laid: &Laid, lit: usize) {
     let mut placed: Vec<Rectangle> = Vec::new();
     for w in &laid.wires {
-        let e = &level.edges[w.edge];
+        let e = &edges[w.edge];
         if e.from != lit && e.to != lit {
             continue;
         }
@@ -2056,12 +2226,20 @@ fn draw_box(frame: &mut Frame, b: &Boxed, lit: bool, dim: bool) {
                 crate::fonts::UI_SEMIBOLD,
                 a(theme::fg()),
             );
+            // What the level turns on wears the roadmap's label for it, at
+            // its name's end; what it is, before that where there is room.
+            let mut right = r.x + r.width - PAD;
+            if b.key {
+                let words = tr!("Key");
+                road::draw_chip(frame, words, crate::roadmap::Weight::Key, right, title_y, a);
+                right -= road::chip_width(words) + road::CHIP_GAP;
+            }
             if !b.badge.is_empty() {
                 let w = super::steady::width_of(&b.badge, NOTE, crate::fonts::UI);
                 let tw = super::steady::width_of(&b.title, TITLE, crate::fonts::UI_SEMIBOLD);
-                if x + tw + 10.0 + w + 12.0 < r.x + r.width - PAD {
+                if x + tw + 10.0 + w + 12.0 < right {
                     let chip = Rectangle::new(
-                        Point::new(r.x + r.width - PAD - w - 12.0, title_y - 9.0),
+                        Point::new(right - w - 12.0, title_y - 9.0),
                         Size::new(w + 12.0, 18.0),
                     );
                     frame.fill(&shape(chip, 9.0), a(theme::with_alpha(theme::fg(), 0.06)));
@@ -2227,6 +2405,7 @@ fn said_of(app: &App) -> Said {
     if let Some(w) = app.proj.arch.written_here() {
         said.abouts.extend(w.abouts.iter().cloned());
         said.path = w.path.iter().map(|(n, _)| n.clone()).collect();
+        said.key = w.key.clone().unwrap_or_default();
     }
     if let Some(o) = app.proj.overview.content.as_ref() {
         said.abouts
@@ -2249,7 +2428,7 @@ pub(crate) fn arch_home(app: &App) -> Element<'_, Message> {
                 .size(ts::HEADING)
                 .color(theme::fg()),
             space().width(14),
-            crumbs(app),
+            crumbs(&app.proj.arch.trail, |k| Message::Arch(ArchMsg::Up(k))),
             space().width(Fill),
         ]
         .push(zoom)
@@ -2325,7 +2504,12 @@ pub(crate) fn arch_home(app: &App) -> Element<'_, Message> {
                 ..Default::default()
             });
         let header = row![
-            title(app, Some(zoom_controls(app, zoom))),
+            title(
+                app,
+                Some(zoom_controls(app, zoom, |zoom| {
+                    Message::Arch(ArchMsg::Zoom { zoom, about: None })
+                })),
+            ),
             container(super::chrome::close_button(close.clone()))
                 .width(PANEL_W)
                 .align_x(iced::alignment::Horizontal::Right),
@@ -2370,8 +2554,7 @@ pub(crate) fn arch_shown_zoom() -> f32 {
 
 /// The way in to the level shown: each level on the way, a click back out
 /// to it, and the one shown.
-fn crumbs(app: &App) -> Element<'_, Message> {
-    let trail = &app.proj.arch.trail;
+fn crumbs<'a>(trail: &'a [String], up: fn(usize) -> Message) -> Element<'a, Message> {
     let mut r = row![].spacing(2).align_y(iced::Center);
     for (k, name) in trail.iter().enumerate() {
         if k > 0 {
@@ -2399,10 +2582,7 @@ fn crumbs(app: &App) -> Element<'_, Message> {
                 )
                 .style(theme::toolbar_button)
                 .padding([3, 6])
-                .on_press(super::heard::row(
-                    move || shown.clone(),
-                    Message::Arch(ArchMsg::Up(k)),
-                )),
+                .on_press(super::heard::row(move || shown.clone(), up(k))),
             );
         }
     }
@@ -2413,13 +2593,7 @@ fn crumbs(app: &App) -> Element<'_, Message> {
 /// the zoom (a click, actual size) and in — the header's actions' size
 /// (`toolbar::icon_action`), as the graphs' map controls are. No fit: a
 /// level opens fitted, and actual size is a click on the zoom.
-fn zoom_controls(app: &App, zoom: f32) -> Element<'_, Message> {
-    let to = |z: f32| {
-        Message::Arch(ArchMsg::Zoom {
-            zoom: z,
-            about: None,
-        })
-    };
+fn zoom_controls(app: &App, zoom: f32, to: fn(f32) -> Message) -> Element<'_, Message> {
     let keys = |action| Some(app.keymap.chord(action).caps());
     let icon = |g: Glyph, tip: &'static str, msg: Option<Message>, chord: Option<String>| {
         let ink = if msg.is_some() {
@@ -2541,11 +2715,29 @@ pub(super) fn panel_head<'a>(
     facts: Vec<Fact>,
     action: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    // The dot beside the title's first line: centred on the whole of a
+    panel_head_marked(
+        dot.map(|c| role_dot(c, PANEL_DOT)),
+        title,
+        code,
+        facts,
+        action,
+    )
+}
+
+/// [`panel_head`], with `mark` where its dot is: what a row of the same
+/// thing is marked with — the roadmap's ring, ticked once it is read.
+pub(super) fn panel_head_marked<'a>(
+    mark: Option<Element<'a, Message>>,
+    title: String,
+    code: bool,
+    facts: Vec<Fact>,
+    action: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    // The mark beside the title's first line: centred on the whole of a
     // title of two lines, it stood between them, beside neither.
     let mut name = row![].spacing(PANEL_DOT_GAP);
-    if let Some(c) = dot {
-        name = name.push(container(role_dot(c, PANEL_DOT)).center_y(ts::SUBTITLE * 1.3));
+    if let Some(mark) = mark {
+        name = name.push(container(mark).center_y(ts::SUBTITLE * 1.3));
     }
     name = name.push(
         text(title)
@@ -2758,6 +2950,12 @@ fn named(level: &Level, m: usize) -> String {
 
 /// A box as a row: its dot, its name, and `right` at the end.
 fn box_row<'a>(level: &Level, m: usize, right: String) -> Element<'a, Message> {
+    marked_box_row(level, m, right, false)
+}
+
+/// A box as a row ([`box_row`]), `key` with the label of what the level
+/// turns on after its name, as its box wears it.
+fn marked_box_row<'a>(level: &Level, m: usize, right: String, key: bool) -> Element<'a, Message> {
     let node = &level.nodes[m];
     let more = matches!(node.what, What::More(_));
     let mut line = row![].spacing(8).align_y(iced::Center);
@@ -2770,6 +2968,9 @@ fn box_row<'a>(level: &Level, m: usize, right: String) -> Element<'a, Message> {
             .color(if more { theme::dim() } else { theme::fg() })
             .wrapping(Wrapping::None),
     );
+    if key {
+        line = line.push(road::weight_label(tr!("Key"), crate::roadmap::Weight::Key));
+    }
     line = line.push(space().width(Fill)).push(
         text(right)
             .size(ts::SMALL)
@@ -2837,7 +3038,13 @@ fn level_panel<'a>(app: &'a App, level: &'a Level, reading: Vec<usize>) -> Eleme
     )]
     .push(how_block(app, level))
     .spacing(22);
-    for part in parts_block(level, reading) {
+    let key = app
+        .proj
+        .arch
+        .written_here()
+        .and_then(|w| w.key.clone())
+        .unwrap_or_default();
+    for part in parts_block(level, reading, &key) {
         col = col.push(part);
     }
     col.into()
@@ -3018,6 +3225,20 @@ fn head_action<'a>(
     )
 }
 
+/// [`head_action`] where it cannot act: its mark stays in its place,
+/// faded, under the name it has when it can.
+fn head_action_faded<'a>(glyph: Glyph, colour: Color, tip: &'static str) -> Element<'a, Message> {
+    let mark = glyph::icon_faded(glyph, colour, HEAD_ICON, super::toolbar::DISABLED_OPACITY);
+    super::toolbar::chrome_tip(
+        container(mark)
+            .center(Fill)
+            .width(HEAD_ROW_H)
+            .height(HEAD_ROW_H),
+        tip,
+        None,
+    )
+}
+
 /// How tall the heading row of how the level works is, and its end's icon
 /// button: the row stays put as Explain turns into what the model wrote.
 const HEAD_ROW_H: f32 = 24.0;
@@ -3059,7 +3280,11 @@ fn how_heading<'a>(folded: Option<bool>, right: Element<'a, Message>) -> Element
 
 /// The level's parts in the order the diagram reads (`reading`), who uses
 /// it and what it is built on: a section each.
-fn parts_block<'a>(level: &'a Level, reading: Vec<usize>) -> Vec<Element<'a, Message>> {
+fn parts_block<'a>(
+    level: &'a Level,
+    reading: Vec<usize>,
+    key: &[String],
+) -> Vec<Element<'a, Message>> {
     let mut out = Vec::new();
     // Each count says what it counts, as its box in the diagram does: a
     // bare "1" under "1 file" read as a number of something else.
@@ -3070,7 +3295,7 @@ fn parts_block<'a>(level: &'a Level, reading: Vec<usize>) -> Vec<Element<'a, Mes
                 0 => String::new(),
                 k => trn!("1 file", "{n} files", k),
             };
-            box_row(level, m, right)
+            marked_box_row(level, m, right, key.contains(&level.nodes[m].name))
         })
         .collect();
     if !parts.is_empty() {
@@ -3135,11 +3360,17 @@ fn node_panel<'a>(app: &'a App, level: &'a Level, n: usize) -> Element<'a, Messa
         What::Part | What::Group(_) => node.role().map(role_color),
         _ => None,
     };
+    let mut facts = node_facts(level, node);
+    // The level turns on it: said with what it is, as the roadmap's panel
+    // says it.
+    if node.band == Band::Inside && said.key.contains(&node.name) {
+        facts.push((tr!("Key").to_string(), None));
+    }
     let head = panel_head(
         dot,
         named(level, n),
         node.what == What::Library,
-        node_facts(level, node),
+        facts,
         None,
     );
     let mut col = column![container(back), head].spacing(18);
@@ -3302,6 +3533,7 @@ mod tests {
         let path = |p: [&str; 2]| Said {
             abouts: Vec::new(),
             path: p.iter().map(|s| s.to_string()).collect(),
+            key: Vec::new(),
         };
         let x = |laid: &Laid, n: usize| laid.boxes[n].rect.x;
 
@@ -3510,10 +3742,21 @@ mod tests {
         let said = Said {
             abouts: vec![("ui".into(), "Draws the window.".into())],
             path: vec!["app".into(), "data".into()],
+            key: vec!["data".into(), "sqlite".into()],
         };
         let laid = lay_out(&level, &said, 900.0);
         assert_eq!(laid.boxes[0].step, Some(1));
         assert_eq!(laid.boxes[2].step, Some(2));
+        // What the level turns on wears its label: a part inside it, not
+        // a library under it, whatever a model named.
+        let keys: Vec<&str> = laid
+            .boxes
+            .iter()
+            .zip(&level.nodes)
+            .filter(|(b, _)| b.key)
+            .map(|(_, n)| n.name.as_str())
+            .collect();
+        assert_eq!(keys, vec!["data"]);
         assert_eq!(laid.boxes[1].step, None);
         assert_eq!(laid.boxes[1].lines, vec!["Draws the window.".to_string()]);
     }

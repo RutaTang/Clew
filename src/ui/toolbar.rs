@@ -842,6 +842,8 @@ pub(crate) enum StripTool {
     Overview,
     /// The architecture page.
     Architecture,
+    /// The roadmap page.
+    Roadmap,
     Stats,
     /// The weak spots page.
     WeakSpots,
@@ -877,16 +879,17 @@ pub(crate) enum StripTool {
 pub(crate) const STRIP_FOOT: [StripTool; 2] = [StripTool::Ask, StripTool::Settings];
 
 /// The strip's tools from the top, in their groups, in the order a project
-/// is come to know: the whole of it (Overview, its architecture, Stats, its
-/// weak spots, its glossary), how its parts connect (its graphs and maps), running it
+/// is come to know: the whole of it (Overview, its architecture, the
+/// roadmap through it, Stats, its weak spots, its glossary), how its parts connect (its graphs and maps), running it
 /// ([`RUN_TOOLS`]) — and More. A rule stands before each group but the
 /// first ([`STRIP_RULE_BEFORE`]). The strip holds what opens over the code
 /// or below it; what opens in the sidebar is the sidebar's to show
 /// ([`super::SIDEBAR_TABS`]). Ask and Settings stand apart, at the strip's
 /// foot ([`STRIP_FOOT`]).
-pub(crate) const STRIP_TOP: [StripTool; 14] = [
+pub(crate) const STRIP_TOP: [StripTool; 15] = [
     StripTool::Overview,
     StripTool::Architecture,
+    StripTool::Roadmap,
     StripTool::Stats,
     StripTool::WeakSpots,
     StripTool::Glossary,
@@ -901,7 +904,7 @@ pub(crate) const STRIP_TOP: [StripTool; 14] = [
     StripTool::More,
 ];
 /// The [`STRIP_TOP`] positions a group rule stands before.
-const STRIP_RULE_BEFORE: [usize; 3] = [5, 9, 13];
+const STRIP_RULE_BEFORE: [usize; 3] = [6, 10, 14];
 /// The four ways to run, each a button of its own: for real or worked out
 /// by the model, each beside its twin. Behind one bug, Fake Run and Fake
 /// Debug were not found. Where the strip is too short for all four, they
@@ -1061,6 +1064,12 @@ pub(crate) fn strip_tool(
             tr!("Architecture"),
             caps(Action::Architecture),
             Message::Arch(crate::ArchMsg::Show),
+        ),
+        StripTool::Roadmap => (
+            Glyph::Roadmap,
+            tr!("Roadmap"),
+            caps(Action::Roadmap),
+            Message::Road(crate::RoadMsg::Show),
         ),
         StripTool::Stats => (
             Glyph::Stats,
@@ -2486,6 +2495,7 @@ pub(crate) fn menu_action_able(app: &App, action: Action) -> bool {
         | Action::Walkthrough
         | Action::Overview
         | Action::Architecture
+        | Action::Roadmap
         | Action::Stats
         | Action::WeakSpots
         | Action::Glossary
@@ -2713,7 +2723,7 @@ mod tests {
         let set_up = strip_slot_center(&app, StripSlot::Row(ToolsRow::SetUp)).unwrap();
         assert!(hole.contains(set_up), "{hole:?} {set_up:?}");
 
-        app.window_height = 652.0;
+        app.window_height = 684.0;
         assert!(!tools_on_strip(&app));
         assert!(
             runs_on_strip(&app),
@@ -2810,7 +2820,7 @@ mod tests {
         let mut app = crate::app::tests::blank_app();
         app.window_width = 1280.0;
         // Short enough for the ⋯ to be on the strip.
-        app.window_height = 652.0;
+        app.window_height = 684.0;
         let y = |app: &App, t| strip_tool_center(app, t).y;
         let pitch = ICON_BTN + STRIP_SPACING;
         let rule = STRIP_RULE_H + STRIP_SPACING;
@@ -2819,7 +2829,11 @@ mod tests {
             pitch
         );
         assert_eq!(
-            y(&app, StripTool::Stats) - y(&app, StripTool::Architecture),
+            y(&app, StripTool::Roadmap) - y(&app, StripTool::Architecture),
+            pitch
+        );
+        assert_eq!(
+            y(&app, StripTool::Stats) - y(&app, StripTool::Roadmap),
             pitch
         );
         assert_eq!(

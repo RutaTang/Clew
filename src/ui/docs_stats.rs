@@ -45,6 +45,8 @@ pub(crate) enum PaneCover<'a> {
     Overview,
     /// The architecture page.
     Architecture,
+    /// The roadmap page.
+    Roadmap,
     /// The code statistics.
     Stats,
     /// The weak spots.
@@ -71,6 +73,7 @@ impl PaneCover<'_> {
             PaneCover::Docs(_) => &[tr_noop!("Docs"), tr_noop!("Page")],
             PaneCover::Overview => &[tr_noop!("Overview"), tr_noop!("Page")],
             PaneCover::Architecture => &[tr_noop!("Architecture"), tr_noop!("Page")],
+            PaneCover::Roadmap => &[tr_noop!("Roadmap"), tr_noop!("Page")],
             PaneCover::Stats => &[
                 tr_noop!("Code Statistics"),
                 "Statistics",
@@ -96,6 +99,8 @@ pub(crate) fn pane_cover(app: &App) -> Option<PaneCover<'_>> {
         PaneCover::Overview
     } else if app.proj.arch.showing {
         PaneCover::Architecture
+    } else if app.proj.road.showing {
+        PaneCover::Roadmap
     } else if app.proj.stats.showing {
         PaneCover::Stats
     } else if app.proj.weak.showing {
@@ -117,6 +122,7 @@ pub(crate) fn pane_area(app: &App) -> Element<'_, Message> {
             PaneCover::Docs(page) => docs_page(app, page),
             PaneCover::Overview => overview_home(app),
             PaneCover::Architecture => super::arch_home(app),
+            PaneCover::Roadmap => super::road_home(app),
             PaneCover::Stats => stats_home(app),
             PaneCover::WeakSpots => super::weakspots::weak_home(app),
             PaneCover::Glossary => glossary_home(app),

@@ -583,7 +583,7 @@ fn first_sentence(s: &str) -> String {
 
 /// Drops inline markdown: `code` ticks, `**` / `_` emphasis, `[text](url)`
 /// links to their text, and a trailing `:` or dash a doc starts a list with.
-fn strip_inline_markup(s: &str) -> String {
+pub(crate) fn strip_inline_markup(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     // Links to their text: `[text](url)`, a reference `[text][ref]`, and a
@@ -656,6 +656,7 @@ impl App {
                 self.proj.stats.showing = false;
                 self.proj.weak.showing = false;
                 self.proj.arch.showing = false;
+                self.proj.road.showing = false;
                 self.proj.docs.page = None;
                 self.proj.plugin_page = None;
                 // The terms come from the docs index, which is only built

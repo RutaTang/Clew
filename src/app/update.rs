@@ -24,6 +24,8 @@ impl App {
         // below).
         let was_searching = self.sidebar == SidebarTab::Search;
         let task = self.dispatch(message);
+        // The roadmap shown is of the project as it is now.
+        self.keep_road_fresh();
         self.drop_stale_tree_menu();
         self.drop_stale_picker();
         // What this window's own model calls spent since: counted where it
@@ -646,6 +648,7 @@ impl App {
             Message::Proof(message) => self.update_proof(message),
             Message::Weak(message) => self.update_weak(message),
             Message::Arch(message) => self.update_arch(message),
+            Message::Road(message) => self.update_road(message),
             Message::Terminal(message) => self.update_terminal(message),
             Message::Picker(message) => self.update_picker(message),
             Message::Tick => self.on_tick(),

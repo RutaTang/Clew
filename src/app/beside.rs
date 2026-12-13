@@ -63,7 +63,7 @@ pub(crate) fn beside(front: Rectangle, screen: Option<Rectangle>, least: Size) -
 mod tests {
     use super::*;
 
-    const LEAST: Size = Size::new(760.0, 552.0);
+    const LEAST: Size = Size::new(760.0, 584.0);
 
     fn screen() -> Rectangle {
         // A 14-inch MacBook's, less its menu bar and Dock.
@@ -114,7 +114,7 @@ mod tests {
         // Every place a window of every size can be: across the screen and
         // off each of its edges.
         for (w, h) in [
-            (760.0, 552.0),
+            (760.0, 584.0),
             (1280.0, 860.0),
             (1512.0, 870.0),
             (1800.0, 1000.0),

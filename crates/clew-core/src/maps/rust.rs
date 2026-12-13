@@ -67,8 +67,15 @@ fn derives(attribute: &str) -> Vec<(String, bool)> {
             .filter(|d| !d.is_empty())
             .collect()
     };
-    if let Some(args) = inner.strip_prefix("derive") {
-        return list(args).into_iter().map(|d| (d, false)).collect();
+    // `derive(…)` itself: `#[derivative(Debug)]` and `#[derive_where(Clone)]`
+    // begin with the word and derive nothing here — read as it, they drew
+    // a trait named `ative(Debug`.
+    let derive = |attr: &'_ str| -> Option<String> {
+        let args = attr.trim().strip_prefix("derive")?.trim_start();
+        args.starts_with('(').then(|| args.to_string())
+    };
+    if let Some(args) = derive(inner) {
+        return list(&args).into_iter().map(|d| (d, false)).collect();
     }
     let Some(args) = inner
         .strip_prefix("cfg_attr")
@@ -95,8 +102,8 @@ fn derives(attribute: &str) -> Vec<(String, bool)> {
     parts
         .into_iter()
         .skip(1)
-        .filter_map(|a| a.trim().strip_prefix("derive"))
-        .flat_map(list)
+        .filter_map(derive)
+        .flat_map(|args| list(&args))
         .map(|d| (d, true))
         .collect()
 }
@@ -490,6 +497,21 @@ mod tests {
         assert_eq!((circle.file.as_str(), circle.line), ("src/lib.rs", 5));
         let area = traits.nodes.iter().find(|n| n.label == "Area").unwrap();
         assert_eq!(area.file, "src/shapes.rs", "the trait where it is defined");
+    }
+
+    /// An attribute that only begins with `derive` (derivative's, or
+    /// derive-where's) derives no trait of its name's rest.
+    #[test]
+    fn an_attribute_named_like_derive_derives_nothing() {
+        assert_eq!(derives("#[derive(Debug, Clone)]").len(), 2);
+        assert_eq!(derives("#[derive (Debug)]").len(), 1);
+        for attribute in [
+            "#[derivative(Debug)]",
+            "#[derive_where(Clone; T)]",
+            "#[cfg_attr(feature = \"x\", derivative(Default))]",
+        ] {
+            assert_eq!(derives(attribute), [], "{attribute}");
+        }
     }
 
     /// A derive under a condition is one, said so; a lifetime is no part

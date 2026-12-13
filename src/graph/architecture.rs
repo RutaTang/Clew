@@ -979,6 +979,12 @@ fn in_around_folder(rel: &str) -> bool {
         .any(|seg| folder_kind(seg, None).is_some_and(|k| k.is_around()))
 }
 
+/// Whether `rel` is around the code rather than of it: a test, by its
+/// name or its folder, an example, a doc.
+pub fn is_around_code(rel: &str) -> bool {
+    is_test_file(rel) || in_around_folder(rel)
+}
+
 /// Read the architecture from `inputs`.
 pub fn read(inputs: &Inputs<'_>) -> Architecture {
     // The source files, each with its language.

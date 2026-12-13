@@ -581,19 +581,21 @@ pub fn rust_file_gated_off(
         let Some((name, candidates)) = declaring_candidates(&rel) else {
             return false;
         };
-        let Some((parent, source)) = candidates
-            .into_iter()
-            .find_map(|c| read(&c).map(|s| (c, s)))
-        else {
-            return false;
-        };
-        let cfg = Cfg {
-            target: &target,
-            features: crate_of(facts, &parent),
-        };
-        match module_declared(&source, &name, &cfg) {
-            Some(false) => return true,
-            Some(true) => rel = parent,
+        // The first of them that declares it: a package with a library
+        // and a program has `src/lib.rs` and `src/main.rs` both, and a
+        // module of the program's alone was looked for in the library's
+        // root, found undeclared, and never left out.
+        let declared = candidates.into_iter().find_map(|parent| {
+            let source = read(&parent)?;
+            let cfg = Cfg {
+                target: &target,
+                features: crate_of(facts, &parent),
+            };
+            module_declared(&source, &name, &cfg).map(|on| (parent, on))
+        });
+        match declared {
+            Some((_, false)) => return true,
+            Some((parent, true)) => rel = parent,
             None => return false,
         }
     }
@@ -2889,6 +2891,24 @@ mod depth_tests {
         assert!(!off("mio/src/lib.rs"));
         assert!(off("a/src/mac.rs"));
         assert!(!off("loose/thing.rs"));
+    }
+
+    /// A module of a package's program, where the package has a library
+    /// too, is found declared in `src/main.rs`: the library's root does
+    /// not declare it, and is not the last place looked.
+    #[test]
+    fn a_programs_module_is_found_past_the_librarys_root() {
+        let files: HashMap<&str, &str> = [
+            ("src/lib.rs", "pub mod shared;\n"),
+            ("src/main.rs", "#[cfg(windows)]\nmod win;\nmod cli;\n"),
+        ]
+        .into();
+        let read = |rel: &str| files.get(rel).map(|s| s.to_string());
+        let off = |rel: &str| rust_file_gated_off(rel, &read, &linux(), &BuildFacts::default());
+        assert!(off("src/win.rs"));
+        assert!(!off("src/cli.rs"));
+        assert!(!off("src/shared.rs"));
+        assert!(!off("src/nowhere.rs"));
     }
 
     fn lines(set: HashSet<usize>) -> Vec<usize> {

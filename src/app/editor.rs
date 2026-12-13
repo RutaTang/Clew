@@ -94,6 +94,7 @@ impl App {
         self.proj.stats.showing = false;
         self.proj.weak.showing = false;
         self.proj.arch.showing = false;
+        self.proj.road.showing = false;
         // The large Ask window steps aside to a card for the code it opens
         // (a citation clicked, a file the agent opened): the code is what
         // the reader goes there to see.

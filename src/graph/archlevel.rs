@@ -264,21 +264,23 @@ pub struct Unit {
 /// its members' names.
 pub type Groups = [(String, Vec<String>)];
 
+/// The component a group's member `name` stands for: of two of one name,
+/// the later — one name, one component, wherever a group's members are
+/// looked up.
+pub fn member(frame: &Frame, name: &str) -> Option<usize> {
+    frame.arch.components.iter().rposition(|c| c.name == name)
+}
+
 /// `frame`'s units, and the unit of each of its components: each group of
 /// `groups` with two members or more, the rest alone.
 pub fn units(frame: &Frame, groups: &Groups) -> (Vec<Unit>, Vec<usize>) {
     let comps = &frame.arch.components;
-    let by_name: HashMap<&str, usize> = comps
-        .iter()
-        .enumerate()
-        .map(|(i, c)| (c.name.as_str(), i))
-        .collect();
     let mut unit_of: Vec<Option<usize>> = vec![None; comps.len()];
     let mut units: Vec<Unit> = Vec::new();
     for (name, members) in groups {
         let mut held: Vec<usize> = members
             .iter()
-            .filter_map(|m| by_name.get(m.as_str()).copied())
+            .filter_map(|m| member(frame, m))
             .filter(|&i| unit_of[i].is_none())
             .collect();
         held.dedup();

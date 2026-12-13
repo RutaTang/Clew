@@ -227,7 +227,7 @@ impl App {
     /// on Show: it reads manifests and doc comments, which a project being
     /// edited need not pay for at every save while nobody looks.
     pub(crate) fn refresh_architecture(&mut self) {
-        if self.proj.overview.showing || self.proj.arch.showing {
+        if self.proj.overview.showing || self.proj.arch.showing || self.proj.road.showing {
             self.set_architecture();
         } else if self.proj.overview.architecture.take().is_some() {
             self.proj.overview.arch_facts = None;
@@ -244,6 +244,9 @@ impl App {
         // The page drawn from it, read again at the level it was at.
         if self.proj.arch.showing {
             self.resolve_arch_level();
+        }
+        if self.proj.road.showing {
+            self.resolve_road();
         }
     }
 
@@ -974,6 +977,7 @@ impl App {
             || self.proj.stats.showing
             || self.proj.weak.showing
             || self.proj.arch.showing
+            || self.proj.road.showing
             || self.proj.glossary.showing
             || self.proj.plugin_page.is_some();
         self.proj.docs.page = None;
@@ -982,6 +986,7 @@ impl App {
         self.proj.stats.showing = false;
         self.proj.weak.showing = false;
         self.proj.arch.showing = false;
+        self.proj.road.showing = false;
         self.proj.glossary.showing = false;
         covered
     }
@@ -1000,6 +1005,7 @@ impl App {
                 self.proj.stats.showing = false;
                 self.proj.weak.showing = false;
                 self.proj.arch.showing = false;
+                self.proj.road.showing = false;
                 self.proj.glossary.showing = false;
                 self.proj.docs.page = None;
                 self.proj.plugin_page = None;
@@ -1010,6 +1016,7 @@ impl App {
                 self.proj.overview.showing = false;
                 self.proj.weak.showing = false;
                 self.proj.arch.showing = false;
+                self.proj.road.showing = false;
                 self.proj.glossary.showing = false;
                 self.proj.docs.page = None;
                 self.proj.plugin_page = None;
