@@ -12,8 +12,8 @@
 //! A verdict never ends listening sooner than it ends without the model.
 //! It did twice. First by itself, the moment the model was more sure than
 //! not, a third of a second into the pause: a breath between two halves of
-//! a sentence ended it, the first half was sent as the question, and —
-//! listening for one thing said — the microphone closed on the rest. Then
+//! a sentence ended it, the first half was sent as the question, and the
+//! rest as another. Then
 //! after a shorter pause, 0.8 s for a turn it was sure had finished: but
 //! the model hears a turn finished at most pauses, mid-sentence too — at
 //! two of three of 192 measured, in sentences a synthesized voice said and

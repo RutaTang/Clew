@@ -18405,7 +18405,7 @@ fn the_wake_phrase_is_offered_in_voice_settings() {
     assert!(app.resume_waiting());
     assert_eq!(super::askfloat::talk_tip(&app), "Talk, or Say “Hey, Clew”");
     assert_eq!(
-        super::askfloat::stop_listening_tip(&app),
+        super::askfloat::stop_listening_tip(),
         "Stop Listening, or Say “Bye, Clew”"
     );
     assert_eq!(
