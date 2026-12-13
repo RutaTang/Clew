@@ -38,6 +38,21 @@ pub struct Whisper {
 
 static QUIET: Once = Once::new();
 
+/// Set once every run is to stop ([`stop_all`]).
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// Stop every run under way, and any begun from now on, as its own cancel
+/// flag stops one: for the end of the process, where a loaded model has to
+/// be let go of and a run holds on to it.
+pub fn stop_all() {
+    STOPPED.store(true, Ordering::Relaxed);
+}
+
+/// Whether [`stop_all`] was called.
+pub fn stopped() -> bool {
+    STOPPED.load(Ordering::Relaxed)
+}
+
 impl Whisper {
     /// Load the model at `path`.
     pub fn load(path: &Path) -> Result<Whisper, String> {
@@ -110,14 +125,15 @@ impl Whisper {
             params.set_abort_callback(Some(abort_requested));
             params.set_abort_callback_user_data(cancel as *const AtomicBool as *mut c_void);
         }
+        let cancelled = || cancel.load(Ordering::Relaxed) || stopped();
         state.full(params, audio).map_err(|e| {
-            if cancel.load(Ordering::Relaxed) {
+            if cancelled() {
                 "cancelled".to_string()
             } else {
                 format!("the speech model failed: {e}")
             }
         })?;
-        if cancel.load(Ordering::Relaxed) {
+        if cancelled() {
             return Err("cancelled".into());
         }
         let text: String = state
@@ -129,11 +145,11 @@ impl Whisper {
 }
 
 /// whisper.cpp's abort callback: whether the flag `user_data` points to
-/// is set.
+/// is set, or every run is to stop ([`stop_all`]).
 unsafe extern "C" fn abort_requested(user_data: *mut c_void) -> bool {
     // SAFETY: set to a live `&AtomicBool` for the length of the run.
     let flag = unsafe { &*(user_data as *const AtomicBool) };
-    flag.load(Ordering::Relaxed)
+    flag.load(Ordering::Relaxed) || stopped()
 }
 
 fn threads(wanted: usize) -> i32 {

@@ -1182,14 +1182,9 @@ pub(crate) fn talk_tip(app: &App) -> &'static str {
 }
 
 /// The microphone's tip while it listens: "Bye, Clew" turns it off too —
-/// or, called by its name, has it wait for it again. Listening for one
-/// thing said, it is only a stop.
-pub(crate) fn stop_listening_tip(app: &App) -> &'static str {
-    if app.voice.once {
-        tr!("Stop Listening")
-    } else {
-        tr!("Stop Listening, or Say “Bye, Clew”")
-    }
+/// or, called by its name, has it wait for it again.
+pub(crate) fn stop_listening_tip() -> &'static str {
+    tr!("Stop Listening, or Say “Bye, Clew”")
 }
 
 /// The voice key's round button, `side` across, lit in the accent while
@@ -1204,7 +1199,7 @@ pub(crate) fn voice_lit(app: &App, side: f32, icon: f32) -> Option<Element<'_, M
             true,
         )
     } else if app.voice.mic_on {
-        (Glyph::Mic, VoiceMsg::Toggle, stop_listening_tip(app), true)
+        (Glyph::Mic, VoiceMsg::Toggle, stop_listening_tip(), true)
     } else {
         return None;
     };

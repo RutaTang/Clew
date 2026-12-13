@@ -188,14 +188,12 @@ fn own_store(app: &mut App, tag: &str) -> clew_voice::models::Store {
     store
 }
 
-/// Turn the microphone on, kept on as "Hey, Clew" keeps it
-/// ([`keep_listening`]), hear a pause after speech, and feed back what was
-/// heard — worked out out of sight, the microphone listening on.
+/// Turn the microphone on, hear a pause after speech, and feed back what
+/// was heard — worked out out of sight, the microphone listening on.
 fn say(app: &mut App, script: &Arc<Mutex<MicScript>>) {
     app.voice.reset_for_test();
     script.lock().unwrap().silence = None;
     let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    keep_listening(app);
     assert!(app.voice.is_listening(), "{}", app.status);
     script.lock().unwrap().silence = Some(END_SILENCE + 0.1);
     let task = app.update(Message::Voice(VoiceMsg::Tick));
@@ -774,7 +772,6 @@ fn a_question_said_is_answered_without_opening_the_card() {
 fn kept_on_the_microphone_listens_until_it_is_turned_off() {
     let (mut app, script, _) = voice_app("voice-mic-on", "open the call graph");
     let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    keep_listening(&mut app);
     assert!(app.voice.mic_on);
     assert!(app.voice.is_listening(), "{}", app.status);
     assert_eq!(
@@ -830,88 +827,107 @@ fn kept_on_the_microphone_listens_until_it_is_turned_off() {
     assert_eq!(app.voice.phase, VoicePhase::Idle, "it stays off");
 }
 
-/// With "Hey, Clew" off, the microphone listens for one thing said: once
-/// it ends — a pause, or Smart Turn — the microphone turns off and what
-/// was said is acted on. Nothing said for long, it turns off. A command
-/// that waits for a yes listens once more, for the yes; a yes or no given
-/// by hand ends that listening too.
+/// What is said does not turn the microphone off, with "Hey, Clew" off as
+/// with it on: turned on, it listens — one thing said after another, a
+/// long quiet too — until its button or the voice key is pressed again, or
+/// "Bye, Clew" is said. (With "Hey, Clew" off it listened for one thing
+/// said: a command run, the microphone was off, and the next one took
+/// another press.)
 #[test]
-fn the_microphone_listens_for_one_thing_said() {
-    let (mut app, script, _) = voice_app("voice-mic-once", "open the call graph");
+fn what_is_said_does_not_turn_the_microphone_off() {
+    let (mut app, script, _) = voice_app("voice-mic-stays", "open the call graph");
     assert!(!app.voice.prefs.wake);
     let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    assert!(app.voice.mic_on);
-    assert!(app.voice.once);
-    assert!(app.voice.is_listening(), "{}", app.status);
-    assert_eq!(app.status, "Listening… say a command or a question");
-    // Nothing said for long: it stops, rather than listen on.
+    assert!(
+        app.voice.mic_on && app.voice.is_listening(),
+        "{}",
+        app.status
+    );
+    assert_eq!(
+        app.status,
+        "Listening… say a command or a question, or “Bye, Clew” to stop"
+    );
+    // Nothing said for long: it listens on.
     if let VoicePhase::Listening { since, .. } = &mut app.voice.phase {
         *since -= std::time::Duration::from_secs_f32(NO_SPEECH_TIMEOUT + 1.0);
     }
-    script.lock().unwrap().stopped = false;
-    let task = app.update(Message::Voice(VoiceMsg::Tick));
-    assert!(!app.voice.mic_on);
-    assert_eq!(app.voice.phase, VoicePhase::Idle);
-    assert!(script.lock().unwrap().stopped, "the microphone is closed");
-    assert_eq!(task.units(), 0, "nothing to work out");
-    assert_eq!(app.status, "Stopped listening");
-    // Said, and a pause ends it: the microphone turns off, and what was
-    // said is acted on.
-    app.voice.forget_last_press();
-    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    assert!(app.voice.is_listening());
+    let _ = app.update(Message::Voice(VoiceMsg::Tick));
+    assert!(app.voice.mic_on && app.voice.is_listening());
+    // A command said, and done: it listens on, for the next.
     script.lock().unwrap().silence = Some(END_SILENCE + 0.1);
     let task = app.update(Message::Voice(VoiceMsg::Tick));
-    assert!(!app.voice.mic_on, "what was said ends it");
-    assert_eq!(app.voice.phase, VoicePhase::Idle);
     assert!(app.voice.transcribing());
+    assert!(app.voice.mic_on && app.voice.is_listening(), "ended by it");
     script.lock().unwrap().silence = None;
     for message in run_task(task) {
         let _ = app.update(message);
     }
     assert_eq!(app.proj.overlay, Some(Overlay::ProjectCalls));
-    assert!(!app.voice.mic_on, "it stays off");
-    assert_eq!(app.voice.phase, VoicePhase::Idle);
-    // Smart Turn hearing a finished turn ends it as the pause does
-    // without it, and no sooner — the pause waited out first: the
-    // microphone closes with it, on whatever the speaker went on to say.
-    let (mut app, script, judge) = judged_app("voice-mic-once-turn", vec![Ok(0.9)], true);
-    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    assert!(app.voice.once);
-    let task = quiet_for(&mut app, &script, crate::app::turn::JUDGE_AFTER + 0.05);
-    assert!(app.voice.mic_on, "listening while it is judged");
-    for message in run_task(task) {
-        let _ = app.update(message);
-    }
-    assert_eq!(judge.asked.lock().unwrap().len(), 1, "Smart Turn was asked");
-    assert!(app.voice.mic_on, "closed at the verdict, mid-sentence");
-    let _ = quiet_for(&mut app, &script, END_SILENCE - 0.3);
-    assert!(app.voice.mic_on, "closed sooner than without the model");
-    let _ = quiet_for(&mut app, &script, END_SILENCE + 0.01);
-    assert!(!app.voice.mic_on, "the turn ended it");
-    assert!(transcribing(&app));
-}
-
-/// Listening for one thing said, a command that waits for a yes listens
-/// once more, for it — the question still on the status line; answered by
-/// hand, the listening for it stops.
-#[test]
-fn listening_for_one_thing_said_a_costly_command_waits_for_its_yes() {
-    let (mut app, script, _) = voice_app("voice-once-costly", "explain all");
-    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
+    assert!(
+        app.voice.mic_on && app.voice.is_listening(),
+        "{}",
+        app.status
+    );
+    assert!(!script.lock().unwrap().stopped, "the microphone was closed");
+    // The next, with no press between.
+    hears(&mut app, "close the call graph");
     script.lock().unwrap().silence = Some(END_SILENCE + 0.1);
     let task = app.update(Message::Voice(VoiceMsg::Tick));
-    assert!(!app.voice.mic_on);
     script.lock().unwrap().silence = None;
     for message in run_task(task) {
         let _ = app.update(message);
     }
+    assert_eq!(app.proj.overlay, None, "{}", app.status);
+    assert!(app.voice.mic_on && app.voice.is_listening());
+    // "Bye, Clew" turns it off, called by its name or not.
+    hears(&mut app, "Bye, Clew.");
+    script.lock().unwrap().silence = Some(END_SILENCE + 0.1);
+    let task = app.update(Message::Voice(VoiceMsg::Tick));
+    script.lock().unwrap().silence = None;
+    for message in run_task(task) {
+        let _ = app.update(message);
+    }
+    assert!(!app.voice.mic_on, "{}", app.status);
+    assert_eq!(app.voice.phase, VoicePhase::Idle);
+    assert!(script.lock().unwrap().stopped, "the microphone is closed");
+
+    // Smart Turn hearing a finished turn ends what is said as the pause
+    // does without it, and no sooner — and the microphone listens on.
+    let (mut app, script, judge) = judged_app("voice-mic-stays-turn", vec![Ok(0.9)], true);
+    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
+    let task = quiet_for(&mut app, &script, crate::app::turn::JUDGE_AFTER + 0.05);
+    for message in run_task(task) {
+        let _ = app.update(message);
+    }
+    assert_eq!(judge.asked.lock().unwrap().len(), 1, "Smart Turn was asked");
+    let _ = quiet_for(&mut app, &script, END_SILENCE - 0.3);
+    assert!(!transcribing(&app), "ended sooner than without the model");
+    let _ = quiet_for(&mut app, &script, END_SILENCE + 0.01);
+    assert!(transcribing(&app), "the turn ended it");
+    assert!(app.voice.mic_on && app.voice.is_listening());
+}
+
+/// A command that waits for a yes waits with the microphone listening on,
+/// the question on the status line; answered by hand — Esc, its Run
+/// button — the microphone is left as it is.
+#[test]
+fn a_costly_command_said_waits_for_its_yes_the_microphone_on() {
+    let (mut app, script, _) = voice_app("voice-costly-stays", "explain all");
+    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
+    let said = |app: &mut App| {
+        script.lock().unwrap().silence = Some(END_SILENCE + 0.1);
+        let task = app.update(Message::Voice(VoiceMsg::Tick));
+        script.lock().unwrap().silence = None;
+        for message in run_task(task) {
+            let _ = app.update(message);
+        }
+    };
+    said(&mut app);
     assert_eq!(
         app.voice.confirm.as_ref().map(|w| w.said()),
         Some("Explain All")
     );
-    assert!(app.voice.is_listening(), "for the yes");
-    assert!(app.voice.once, "for it alone");
+    assert!(app.voice.mic_on && app.voice.is_listening(), "for the yes");
     assert!(app.status.contains("Explain All?"), "{}", app.status);
     assert!(
         matches!(
@@ -921,30 +937,22 @@ fn listening_for_one_thing_said_a_costly_command_waits_for_its_yes() {
         "what was heard is still shown: {:?}",
         app.voice.heard
     );
-    // Esc: no — and nothing is left to listen for.
+    // Esc: no — and it listens on.
     let _ = app.update(key_press(
         keyboard::Key::Named(keyboard::key::Named::Escape),
         keyboard::Modifiers::empty(),
     ));
     assert!(app.voice.confirm.is_none());
     assert_eq!(app.status, "Didn't run Explain All");
-    assert!(!app.voice.mic_on);
-    assert_eq!(app.voice.phase, VoicePhase::Idle);
-    // Again, and its Run button: it runs, and the microphone is off.
-    app.voice.forget_last_press();
-    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    script.lock().unwrap().silence = Some(END_SILENCE + 0.1);
-    let task = app.update(Message::Voice(VoiceMsg::Tick));
-    script.lock().unwrap().silence = None;
-    for message in run_task(task) {
-        let _ = app.update(message);
-    }
-    assert!(app.voice.is_listening(), "for the yes");
+    assert!(app.voice.mic_on && app.voice.is_listening());
+    // Said again, and its Run button: it runs, and the microphone is on.
+    said(&mut app);
+    assert!(app.voice.confirm.is_some(), "{}", app.status);
     let _ = app.update(Message::Voice(VoiceMsg::Confirm));
     assert!(app.voice.confirm.is_none());
     assert!(app.settings.open, "the pass asked for a key");
-    assert!(!app.voice.mic_on);
-    assert_eq!(app.voice.phase, VoicePhase::Idle);
+    assert!(app.voice.mic_on && app.voice.is_listening());
+    assert!(!script.lock().unwrap().stopped, "the microphone was closed");
 }
 
 /// What is said while what was said before is still being worked out
@@ -960,7 +968,6 @@ fn what_is_said_is_worked_out_in_order() {
     )));
     app.voice.transcriber = heard.clone();
     let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    keep_listening(&mut app);
     script.lock().unwrap().silence = Some(END_SILENCE + 0.1);
     let first = app.update(Message::Voice(VoiceMsg::Tick));
     assert!(app.voice.is_listening(), "listening on at once");
@@ -2113,7 +2120,6 @@ fn a_model_picked_while_listening_is_the_next_listens() {
     app.voice.reset_for_test();
     script.lock().unwrap().silence = None;
     let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    keep_listening(&mut app);
     let _ = app.update(Message::Voice(VoiceMsg::PickModel("tiny.en")));
     let mut say = || {
         script.lock().unwrap().silence = Some(END_SILENCE + 0.1);
@@ -2214,7 +2220,6 @@ fn turn_app(
 ) -> (App, Arc<Mutex<MicScript>>, Arc<FakeJudge>) {
     let (mut app, script, judge) = judged_app(tag, answers, model);
     let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    keep_listening(&mut app);
     assert!(app.voice.is_listening(), "{}", app.status);
     (app, script, judge)
 }
@@ -2309,7 +2314,6 @@ fn what_was_said_is_worked_out_while_its_pause_is_waited_out() {
     let listening = |tag: &str| {
         let (mut app, script, hears) = voice_app(tag, "open the call graph");
         let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-        keep_listening(&mut app);
         (app, script, hears)
     };
     let worked_out = |hears: &Hears| hears.hints.lock().unwrap().len();
@@ -2401,28 +2405,6 @@ fn what_was_said_is_worked_out_while_its_pause_is_waited_out() {
     assert_eq!(worked_out(&hears), 0, "stopped before it ran");
     assert_eq!(app.proj.overlay, None);
     assert!(app.voice.heard.is_none() && !transcribing(&app));
-
-    // Listening for one thing said, the microphone stays open until the
-    // pause ends it: closed as what was said began to be worked out, it
-    // closed on the rest of the sentence.
-    let (mut app, script, hears) = voice_app("ahead-once", "open the call graph");
-    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    assert!(app.voice.once);
-    let ahead = quiet_for(&mut app, &script, AHEAD_AFTER + 0.05);
-    feed(&mut app, ahead);
-    assert!(app.voice.mic_on && app.voice.is_listening());
-    assert!(!script.lock().unwrap().stopped, "closed mid-pause");
-    assert_eq!(app.proj.overlay, None);
-    let end = quiet_for(&mut app, &script, END_SILENCE + 0.01);
-    assert!(!app.voice.mic_on && script.lock().unwrap().stopped);
-    assert_eq!(
-        app.proj.overlay,
-        Some(Overlay::ProjectCalls),
-        "{}",
-        app.status
-    );
-    feed(&mut app, end);
-    assert_eq!(worked_out(&hears), 1);
 }
 
 /// A breath between two halves of a sentence, the first of which sounds
@@ -4717,7 +4699,6 @@ fn a_late_bye_clew_lets_go_of_what_followed_it() {
         ["Bye, Clew.", "Open settings."].map(String::from).into(),
     )));
     let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    keep_listening(&mut app);
     script.lock().unwrap().silence = Some(END_SILENCE + 0.1);
     let task = app.update(Message::Voice(VoiceMsg::Tick));
     // Said after it, still being heard as the key turns it off: cut, and
@@ -4729,7 +4710,6 @@ fn a_late_bye_clew_lets_go_of_what_followed_it() {
     script.lock().unwrap().silence = None;
     app.voice.forget_last_press();
     let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    keep_listening(&mut app);
     assert!(app.voice.mic_on);
     settle(&mut app, task);
     settle(&mut app, off);
@@ -4747,7 +4727,6 @@ fn a_late_bye_clew_lets_go_of_what_followed_it() {
 fn a_late_bye_clew_ends_nothing_of_a_new_listening() {
     let (mut app, script, _) = voice_app("voice-bye-late", "Bye, Clew.");
     let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    keep_listening(&mut app);
     script.lock().unwrap().silence = Some(END_SILENCE + 0.1);
     let task = app.update(Message::Voice(VoiceMsg::Tick));
     script.lock().unwrap().silence = None;
@@ -4756,7 +4735,6 @@ fn a_late_bye_clew_ends_nothing_of_a_new_listening() {
     assert!(!app.voice.mic_on);
     app.voice.forget_last_press();
     let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    keep_listening(&mut app);
     assert!(app.voice.mic_on && app.voice.is_listening());
     settle(&mut app, task);
     assert!(
@@ -6931,30 +6909,32 @@ fn a_yes_never_said_does_not_keep_the_microphone_open() {
     assert!(app.voice.confirm.is_none(), "not run for a later yes");
 }
 
-/// The voice key listening for one thing said, and "Hey, Clew" turned on
-/// meanwhile: once what was said ends the listening, the microphone waits
-/// for the name. (It waited only after the microphone was next turned on
-/// and off.)
+/// The voice key listening, and "Hey, Clew" turned on meanwhile: it
+/// listens on, what is said done — and waits for the name once it is
+/// turned off.
 #[test]
-fn one_thing_said_then_it_waits_for_hey_clew_turned_on_meanwhile() {
+fn hey_clew_turned_on_while_listening_waits_once_it_is_turned_off() {
     let _turn = wake_turn();
-    let (mut app, script, _) = voice_app("wake-after-once", "open settings");
+    let (mut app, script, _) = voice_app("wake-after-key", "open settings");
     install_wake(app.voice.store.as_ref().unwrap());
     app.voice.wake.spotters = Some(Arc::new(Spots::default()));
     let _ = app.update(Message::Voice(VoiceMsg::Toggle));
-    assert!(app.voice.once && app.voice.is_listening(), "{}", app.status);
+    assert!(app.voice.is_listening(), "{}", app.status);
     let _ = app.update(Message::Voice(VoiceMsg::SetWake(true)));
     assert!(!app.voice.wake.is_waiting(), "listening: it waits after");
     script.lock().unwrap().silence = Some(END_SILENCE + 0.1);
     let task = app.update(Message::Voice(VoiceMsg::Tick));
     script.lock().unwrap().silence = None;
-    assert!(!app.voice.mic_on, "what was said ends it");
-    assert!(app.voice.wake.is_waiting(), "{}", app.status);
     for message in run_task(task) {
         let _ = app.update(message);
     }
-    assert!(app.settings.open, "and what was said is done");
-    assert!(app.voice.wake.is_waiting());
+    assert!(app.settings.open, "what was said is done");
+    assert!(app.voice.mic_on && app.voice.is_listening(), "ended by it");
+    assert!(!app.voice.wake.is_waiting());
+    app.voice.forget_last_press();
+    let _ = app.update(Message::Voice(VoiceMsg::Toggle));
+    assert!(!app.voice.mic_on);
+    assert!(app.voice.wake.is_waiting(), "{}", app.status);
 }
 
 /// The Architecture page's boxes — drawn on a canvas, where no code of
@@ -7245,4 +7225,47 @@ fn what_is_said_is_asked_apart_from_what_is_being_written() {
     app.proj.ask_input.clear();
     app.return_question("Why?".into(), false);
     assert_eq!(app.proj.ask_input, "Why?");
+}
+
+/// A speech model still loaded as Clew quits does not end it in a crash.
+/// whisper's Metal backend is torn down as the process exits, and aborts
+/// when a model's buffers are still there — and the model is kept loaded
+/// for as long as Clew runs: every quit after something was said was
+/// "Clew quit unexpectedly". Needs a real model, and so is run by hand:
+/// `CLEW_TEST_WHISPER_MODEL=<a ggml model> cargo test -- --ignored
+/// a_model_still_loaded_does_not_abort_the_exit`.
+#[test]
+#[ignore = "needs a whisper model: CLEW_TEST_WHISPER_MODEL=<a ggml model>"]
+fn a_model_still_loaded_does_not_abort_the_exit() {
+    let model = std::env::var_os("CLEW_TEST_WHISPER_MODEL").expect("CLEW_TEST_WHISPER_MODEL");
+    // In a process of its own: it is that process's end that is tested.
+    let ended = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "app::tests::voice::load_a_model_and_leave",
+        ])
+        .env("CLEW_TEST_WHISPER_MODEL", model)
+        .output()
+        .unwrap();
+    assert!(
+        ended.status.success(),
+        "{:?}\n{}",
+        ended.status,
+        String::from_utf8_lossy(&ended.stderr)
+    );
+    let said = String::from_utf8_lossy(&ended.stdout);
+    assert!(said.contains("1 passed"), "{said}");
+}
+
+/// A model loaded, something heard with it, and the process left to end
+/// with it loaded ([`a_model_still_loaded_does_not_abort_the_exit`]).
+#[test]
+#[ignore = "run by a_model_still_loaded_does_not_abort_the_exit"]
+fn load_a_model_and_leave() {
+    let Some(model) = std::env::var_os("CLEW_TEST_WHISPER_MODEL") else {
+        return;
+    };
+    let heard = crate::app::voice::whisper_hears(Path::new(&model), &vec![0.0; 16_000]);
+    assert!(heard.is_ok(), "{heard:?}");
 }
