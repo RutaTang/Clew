@@ -121,6 +121,7 @@ impl App {
     fn on_weak_show(&mut self) -> Task<Message> {
         self.proj.weak.showing = true;
         self.proj.arch.showing = false;
+        self.proj.road.showing = false;
         self.proj.overview.showing = false;
         self.proj.stats.showing = false;
         self.proj.glossary.showing = false;

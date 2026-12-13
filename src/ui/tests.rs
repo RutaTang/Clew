@@ -4993,7 +4993,7 @@ type Sim<'a> = iced_test::Simulator<'a, Message, iced::Theme, iced::Renderer>;
 /// The whole window, at the app's test size.
 /// A window short enough that the ⋯ menu's tools are in its menu, not laid
 /// on the strip ([`super::tools_on_strip`]): there is a ⋯ to open it from.
-const TOOLS_IN_MENU_H: f32 = 552.0;
+const TOOLS_IN_MENU_H: f32 = 584.0;
 
 /// `app`'s ⋯ menu open — in a window short enough to have one.
 fn open_tools_menu(app: &mut App) {
@@ -6419,7 +6419,7 @@ fn in_a_short_window_the_bug_opens_a_menu_of_the_four_runs() {
     // hang from the bug.
     let short = Size {
         width: 1280.0,
-        height: 580.0,
+        height: 612.0,
     };
     let mut app = reader_app();
     // A function in view, for the fake runs to work out.
@@ -36335,13 +36335,14 @@ fn readme_overview_pressed(dir: &std::path::Path) {
 /// of it and its `teashop` package, true of its code.
 fn readme_levels() -> std::collections::BTreeMap<String, crate::archhow::Written> {
     use crate::archlevel::Step;
-    let written = |how: &str, path: &[(&str, &str)]| crate::archhow::Written {
+    let written = |how: &str, path: &[(&str, &str)], key: &[&str]| crate::archhow::Written {
         how: vec![how.into()],
         path: path
             .iter()
             .map(|(part, does)| (part.to_string(), does.to_string()))
             .collect(),
         abouts: Vec::new(),
+        key: Some(key.iter().map(|k| k.to_string()).collect()),
         hash: Default::default(),
         language: None,
     };
@@ -36360,6 +36361,7 @@ fn readme_levels() -> std::collections::BTreeMap<String, crate::archhow::Written
                     ("(root)", "builds the orders"),
                     ("teashop", "checks them out"),
                 ],
+                &["teashop"],
             ),
         ),
         (
@@ -36375,6 +36377,8 @@ fn readme_levels() -> std::collections::BTreeMap<String, crate::archhow::Written
                     ("payments.py", "charges the card"),
                     ("receipts.py", "sends the receipt"),
                 ],
+                // As the roadmap's route has them ([`TEASHOP_ROUTE`]).
+                &["models.py", "checkout.py", "pricing.py"],
             ),
         ),
     ]
@@ -36440,9 +36444,101 @@ fn readme_architecture_entered(dir: &std::path::Path) {
     shoot(&mut app, "architecture-3");
 }
 
+/// The frames of the README's Roadmap, in `dir`: Tea Shop's files as stops
+/// along the route a model might plan across them ([`TEASHOP_ROUTE`]),
+/// the first of them read; the stop to read next pointed at; and the
+/// inside of it a press opens, its own symbols as stops along a route of
+/// their own ([`INVENTORY_ROUTE`]). Where that stop's card is drawn, in
+/// the window's points, is left in `roadmap-press.txt` (where it is
+/// pressed, then its corners).
+fn readme_roadmap_entered(dir: &std::path::Path) {
+    use crate::RoadMsg;
+    let mut app = readme_teashop();
+    assert!(app.llm_config().is_none(), "a model key is configured");
+    app.show_left_sidebar = true;
+    app.sidebar = crate::SidebarTab::Files;
+    let _ = app.update(Message::Road(RoadMsg::Show));
+    road_planned_as(&mut app, &TEASHOP_ROUTE);
+    let shoot = |app: &mut App, name: &str| {
+        app.status.clear();
+        app.proj.link.lsp.clear();
+        readme_frame(app, dir, name, README_WINDOW);
+    };
+    // A way in: the route's first stage and the stop after it read
+    // through, as a reader ticks them.
+    let map = app.proj.road.map.clone().expect("the project's level");
+    let outline = app.project_outline();
+    for &n in map.order.iter().take(4) {
+        for rel in &map.stops[n].files {
+            let Some(file) = outline.files.iter().find(|f| f.rel == *rel) else {
+                continue;
+            };
+            for s in file.symbols.iter().filter(|s| s.read_through) {
+                app.proj.notes.push(crate::notes::Note {
+                    rel: rel.clone(),
+                    symbol: s.key.clone(),
+                    understood: true,
+                    text: String::new(),
+                });
+            }
+        }
+    }
+    shoot(&mut app, "roadmap-1");
+
+    let reading = app.road_reading().expect("a reading of it");
+    let next = reading.next.expect("a stop to read next");
+    assert!(map.stops[next].enter.is_some(), "it is gone into");
+    let spot = readme_pointed_box(
+        &app,
+        |m| matches!(m, Message::Road(RoadMsg::Point(Some(on))) if *on == next),
+    );
+    // Beside its last line, clear of its words.
+    let at = Point::new(spot.center_x() + 22.0, spot.y + 0.8 * spot.height);
+    std::fs::write(
+        dir.join("roadmap-press.txt"),
+        format!(
+            "{} {} {} {} {} {}\n",
+            at.x,
+            at.y,
+            spot.x,
+            spot.y,
+            spot.x + spot.width,
+            spot.y + spot.height
+        ),
+    )
+    .unwrap();
+    let _ = app.update(Message::Road(RoadMsg::Point(Some(next))));
+    shoot(&mut app, "roadmap-2");
+    let mut sim = sim_sized(&app, README_WINDOW);
+    sim.point_at(at);
+    let _ = sim.simulate(iced_test::simulator::click());
+    let sent = sent_by(sim);
+    let enters = |m: &Message| matches!(m, Message::Road(RoadMsg::Enter(n)) if *n == next);
+    assert!(sent.iter().any(enters), "the press goes inside: {sent:?}");
+    for message in sent {
+        let _ = app.update(message);
+    }
+    assert_eq!(app.proj.road.path.len(), 1, "inside the stop");
+    assert_eq!(
+        app.proj.road.trail.last().map(String::as_str),
+        Some("inventory.py")
+    );
+    road_planned_as(&mut app, &INVENTORY_ROUTE);
+    shoot(&mut app, "roadmap-3");
+}
+
 /// Where box `n` of the architecture's level is drawn in the window: where
 /// the pointer, taken over it point by point, is told it is on that box.
 fn readme_arch_box(app: &App, n: usize) -> iced::Rectangle {
+    readme_pointed_box(
+        app,
+        |m| matches!(m, Message::Arch(crate::ArchMsg::Point(Some(on))) if *on == n),
+    )
+}
+
+/// Where a box of a diagram is drawn in the window: where the pointer,
+/// taken over the window point by point, has the page say `says`.
+fn readme_pointed_box(app: &App, says: impl Fn(&Message) -> bool) -> iced::Rectangle {
     let mut renderer = renderer();
     let mut ui = UserInterface::build(
         super::view(app),
@@ -36471,10 +36567,7 @@ fn readme_arch_box(app: &App, n: usize) -> iced::Rectangle {
             &mut clipboard::Null,
             &mut told,
         );
-        if told
-            .iter()
-            .any(|m| matches!(m, Message::Arch(crate::ArchMsg::Point(Some(on))) if *on == n))
-        {
+        if told.iter().any(&says) {
             from = Point::new(from.x.min(at.x), from.y.min(at.y));
             to = Point::new(to.x.max(at.x), to.y.max(at.y));
         }
@@ -37464,6 +37557,7 @@ fn probe_the_readme_pictures() {
 
     readme_overview_pressed(&dir);
     readme_architecture_entered(&dir);
+    readme_roadmap_entered(&dir);
     readme_weak_spot_pressed(&dir);
     readme_call_graph_picked(&dir);
     readme_import_graph_picked(&dir);
@@ -38620,4 +38714,632 @@ async fn the_goals_tab_starts_leans_server_itself() {
     let _ = app.update(Message::Noop);
     assert_eq!(app.proj.inflight.deferred_lsp, ["lean"]);
     assert_eq!(app.proj.lean_started_at, Some((abs, 2, 0)));
+}
+
+/// A stage of a route as the model might plan it: its name, and its
+/// stops by their names, each with its weight and why.
+type RouteStage = (
+    &'static str,
+    &'static [(&'static str, &'static str, &'static str)],
+);
+
+/// The route across Tea Shop a model might plan: its data first, then
+/// an order placed, then the ways in — saying of each file only what its
+/// code does.
+const TEASHOP_ROUTE: [RouteStage; 3] = [
+    (
+        "The Shop's Data",
+        &[
+            (
+                "models.py",
+                "key",
+                "`Tea`, `Customer` and `Order` are what every other file passes around.",
+            ),
+            (
+                "catalog.py",
+                "normal",
+                "Where a tea is found by its SKU before it goes into an order.",
+            ),
+            (
+                "schema.sql",
+                "skim",
+                "The same teas, customers and orders, as tables.",
+            ),
+        ],
+    ),
+    (
+        "Placing an Order",
+        &[
+            (
+                "checkout.py",
+                "key",
+                "The one function the shop turns on: tins set aside, the card charged, a \
+                 receipt sent.",
+            ),
+            (
+                "inventory.py",
+                "normal",
+                "`reserve` and `release` keep two customers from buying the last tin.",
+            ),
+            (
+                "pricing.py",
+                "key",
+                "`total` is the amount charged: discounts first, then tax on what is left.",
+            ),
+            (
+                "discounts.py",
+                "normal",
+                "The rules pricing applies, a class each.",
+            ),
+            (
+                "payments.py",
+                "normal",
+                "`charge` gives the payment's reference, or raises `PaymentDeclined`.",
+            ),
+            (
+                "receipts.py",
+                "skim",
+                "Writes and sends the receipt, the last step of checkout.",
+            ),
+        ],
+    ),
+    (
+        "Ways In",
+        &[
+            (
+                "main.py",
+                "normal",
+                "Two orders placed from start to end, one of them declined.",
+            ),
+            ("api.py", "skim", "The same flow behind three Flask routes."),
+            (
+                "test_pricing.py",
+                "skim",
+                "What the prices must come to, as tests.",
+            ),
+        ],
+    ),
+];
+
+/// The route across Tea Shop's `inventory.py` a model might plan: what is
+/// kept, then an order's tins set aside and put back, then the shelf
+/// filled — saying of each symbol only what its code does.
+const INVENTORY_ROUTE: [RouteStage; 3] = [
+    (
+        "What Is Kept",
+        &[
+            (
+                "Inventory",
+                "key",
+                "Tins on the shelf by SKU; every method reads or changes `_stock`.",
+            ),
+            (
+                "Inventory.__init__",
+                "skim",
+                "Copies the stock the shop opens with.",
+            ),
+            (
+                "left",
+                "normal",
+                "How many tins of a tea are left; `reserve`, `release` and `restock` all ask it.",
+            ),
+        ],
+    ),
+    (
+        "Setting Tins Aside",
+        &[
+            (
+                "reserve",
+                "key",
+                "Checks every line first, then takes the tins: nothing is taken if one is short.",
+            ),
+            (
+                "OutOfStock",
+                "normal",
+                "What `reserve` raises when a tea runs short.",
+            ),
+            (
+                "OutOfStock.__init__",
+                "skim",
+                "Writes the message from what was wanted and what is left.",
+            ),
+            (
+                "release",
+                "normal",
+                "Puts an order's tins back when its payment fails.",
+            ),
+        ],
+    ),
+    (
+        "Filling the Shelf",
+        &[("restock", "skim", "Adds tins of one tea.")],
+    ),
+];
+
+/// The route `stages` across the level shown, landed as the model's
+/// answer is: no model is asked. A stop the level has not is left out; a
+/// stop no stage names is read last, as the page reads an answer that
+/// forgot it.
+fn road_planned_as(app: &mut App, stages: &[RouteStage]) {
+    use crate::RoadMsg;
+    let map = app.proj.road.map.clone().expect("a level");
+    let stages: Vec<serde_json::Value> = stages
+        .iter()
+        .map(|(name, stops)| {
+            let stops: Vec<serde_json::Value> = stops
+                .iter()
+                .filter_map(|(stop, weight, why)| {
+                    let n = map.stops.iter().position(|s| s.name == *stop)?;
+                    Some(serde_json::json!({"stop": n + 1, "weight": weight, "why": why}))
+                })
+                .collect();
+            serde_json::json!({"name": name, "stops": stops})
+        })
+        .collect();
+    let answer = serde_json::json!({ "stages": stages }).to_string();
+    let key = app.proj.road.key();
+    app.proj.road.seq += 1;
+    let seq = app.proj.road.seq;
+    app.proj.road.planning = Some((key.clone(), map));
+    let stamp = app.stamp();
+    let _ = app.update(Message::Road(RoadMsg::Planned {
+        stamp,
+        seq,
+        key,
+        hash: 0,
+        result: Ok(answer),
+    }));
+    assert!(app.proj.road.planned_here(), "the route landed");
+}
+
+/// A route across the level shown of any project, as a model might plan
+/// it, for a picture: the stops in three stages as the code orders them,
+/// every third a key one and the last few to skim, each with a line.
+fn road_planned_by_rote(app: &mut App) {
+    use crate::RoadMsg;
+    let map = app.proj.road.map.clone().expect("a level");
+    let n = map.order.len();
+    let whys = [
+        "Everything after this is built on what is declared here.",
+        "Where a call comes in; follow it down from here.",
+        "A helper of the last stop, and nothing more than it looks.",
+        "The one place the stored form is decided, so read its fields closely.",
+    ];
+    let names = ["The Ground", "The Main Flow", "Around It"];
+    let per = n.div_ceil(3).max(1);
+    let stages: Vec<serde_json::Value> = map
+        .order
+        .chunks(per)
+        .enumerate()
+        .map(|(k, stops)| {
+            let stops: Vec<serde_json::Value> = stops
+                .iter()
+                .enumerate()
+                .map(|(j, &stop)| {
+                    let weight = match (k, j % 3) {
+                        (2, _) => "skim",
+                        (_, 0) => "key",
+                        _ => "normal",
+                    };
+                    serde_json::json!({
+                        "stop": stop + 1,
+                        "weight": weight,
+                        "why": whys[(k + j) % whys.len()],
+                    })
+                })
+                .collect();
+            serde_json::json!({"name": names[k.min(2)], "stops": stops})
+        })
+        .collect();
+    let answer = serde_json::json!({ "stages": stages }).to_string();
+    let key = app.proj.road.key();
+    app.proj.road.seq += 1;
+    let seq = app.proj.road.seq;
+    app.proj.road.planning = Some((key.clone(), map));
+    let stamp = app.stamp();
+    let _ = app.update(Message::Road(RoadMsg::Planned {
+        stamp,
+        seq,
+        key,
+        hash: 0,
+        result: Ok(answer),
+    }));
+}
+
+/// By hand: the Roadmap page drawn to pictures, in both themes — the
+/// whole project nothing read, the same a way in, a stop pointed at, the
+/// inside of one — as `.png`s in the folder `CLEW_TEST_ROADMAP_PICTURES`
+/// names. Of the Tea Shop sample, or of the folder `CLEW_TEST_ROADMAP_ROOT`
+/// names: nothing is written there, what is ticked for the pictures kept
+/// in memory alone — and, with `CLEW_TEST_ROADMAP_SAID`, what an Explain
+/// All might have written; the stop gone into, the one
+/// `CLEW_TEST_ROADMAP_INSIDE` names; with `CLEW_TEST_ROADMAP_PLANNED`, a
+/// route across each level as a model might plan it, no model asked.
+/// What a change to the page's drawing is looked at by:
+/// the window itself cannot be photographed from a test.
+#[test]
+#[ignore = "by hand: writes pictures to CLEW_TEST_ROADMAP_PICTURES"]
+fn by_hand_the_roadmap_page_drawn_to_pictures() {
+    use crate::RoadMsg;
+    let Some(out) = std::env::var_os("CLEW_TEST_ROADMAP_PICTURES").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&out).unwrap();
+    let mut app = match std::env::var_os("CLEW_TEST_ROADMAP_ROOT") {
+        Some(root) => readme_opened(PathBuf::from(root).canonicalize().unwrap()),
+        None => readme_teashop(),
+    };
+    assert!(app.llm_config().is_none(), "a model key is configured");
+    let size = Size::new(1440.0, 900.0);
+    let _ = app.on_window_resized(size);
+    // With `CLEW_TEST_ROADMAP_SAID`, what Explain All might have written
+    // of every file and symbol, in memory alone: how a card and the panel
+    // say a sentence of markdown.
+    if std::env::var_os("CLEW_TEST_ROADMAP_SAID").is_some() {
+        const WRITTEN: [&str; 4] = [
+            "`src/lib.rs` is the entire crate: a lightweight vector database that keeps \
+             every embedding in one matrix and answers `query` with a cosine top-k.",
+            "This is the standalone benchmark binary: it builds a database of random \
+             vectors and times `upsert`, `query` and `save`.",
+            "Builds the **storage** record of one vector, with [its id](https://example.org) \
+             and its `fields`.",
+            "Sorts the scores.",
+        ];
+        let written = |k: usize| clew_core::explain::Cached {
+            calls: Vec::new(),
+            summary: WRITTEN[k % WRITTEN.len()].into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+        };
+        let mut files: Vec<PathBuf> = app.proj.symbol_index_by_file.keys().cloned().collect();
+        files.sort();
+        let mut k = 0;
+        for abs in files {
+            let symbols: Vec<clew_protocol::Symbol> = app.proj.symbol_index_by_file[&abs]
+                .iter()
+                .map(|s| clew_protocol::Symbol {
+                    name: s.name.clone(),
+                    kind: s.kind.clone(),
+                    line: s.line,
+                    end_line: s.end_line.max(s.line),
+                })
+                .collect();
+            let ordinals = clew_core::outline::fn_ordinals(&symbols);
+            let mut types: std::collections::HashMap<String, u32> = Default::default();
+            for (s, ordinal) in symbols.iter().zip(ordinals) {
+                let node = if clew_core::outline::is_callable(&s.kind) {
+                    clew_core::explain::Node::Function {
+                        file: abs.clone(),
+                        name: s.name.clone(),
+                        ordinal,
+                    }
+                } else {
+                    let nth = types.entry(s.name.clone()).or_default();
+                    *nth += 1;
+                    clew_core::explain::Node::Type {
+                        file: abs.clone(),
+                        name: s.name.clone(),
+                        ordinal: *nth - 1,
+                    }
+                };
+                app.proj.explain.cache.insert(node, written(k + 2));
+                k += 1;
+            }
+            app.proj
+                .explain
+                .cache
+                .insert(clew_core::explain::Node::File(abs), written(k));
+            k += 1;
+        }
+    }
+    let _ = app.update(Message::Road(RoadMsg::Show));
+    // With `CLEW_TEST_ROADMAP_PLANNED`, a route across each level as a
+    // model might plan it — Tea Shop's own, by rote of another folder.
+    let planned = std::env::var_os("CLEW_TEST_ROADMAP_PLANNED").is_some();
+    let teashop = std::env::var_os("CLEW_TEST_ROADMAP_ROOT").is_none();
+    let plan = |app: &mut App| {
+        let inventory = app.proj.road.trail.last().map(String::as_str) == Some("inventory.py");
+        if !planned {
+        } else if teashop && app.proj.road.path.is_empty() {
+            road_planned_as(app, &TEASHOP_ROUTE);
+        } else if teashop && inventory {
+            road_planned_as(app, &INVENTORY_ROUTE);
+        } else {
+            road_planned_by_rote(app);
+        }
+    };
+    plan(&mut app);
+    let shoot = |app: &App, name: &str| {
+        for (light, theme) in [(false, "dark"), (true, "light")] {
+            crate::theme::set_light(light);
+            frame_at_2x(app, &out, &format!("{name}-{theme}"), size);
+        }
+        crate::theme::set_light(false);
+    };
+    let map = app.proj.road.map.clone().expect("the project's level");
+    let names: Vec<&str> = map.stops.iter().map(|s| s.name.as_str()).collect();
+    eprintln!(
+        "stops: {names:?}\nrows: {:?}\norder: {:?}",
+        map.rows, map.order
+    );
+    shoot(&app, "1-nothing-read");
+
+    // A way in: the first two stops read, one of the third's ticked — of
+    // two stops, the first read and one of the second's ticked.
+    let outline = app.project_outline();
+    let whole = if map.order.len() > 2 { 2 } else { 1 };
+    for (k, &n) in map.order.iter().take(whole + 1).enumerate() {
+        let mut left = if k < whole { usize::MAX } else { 1 };
+        for rel in &map.stops[n].files {
+            let Some(file) = outline.files.iter().find(|f| f.rel == *rel) else {
+                continue;
+            };
+            for s in file.symbols.iter().filter(|s| s.read_through) {
+                if left == 0 {
+                    break;
+                }
+                left -= 1;
+                app.proj.notes.push(crate::notes::Note {
+                    rel: rel.clone(),
+                    symbol: s.key.clone(),
+                    understood: true,
+                    text: String::new(),
+                });
+            }
+        }
+    }
+    shoot(&app, "2-a-way-in");
+    let reading = app.road_reading().expect("a reading");
+    // The stop `CLEW_TEST_ROADMAP_INSIDE` names, else the one to read
+    // next — or, everything read, the last.
+    let named = std::env::var("CLEW_TEST_ROADMAP_INSIDE")
+        .ok()
+        .and_then(|name| map.stops.iter().position(|s| s.name == name));
+    let next = named
+        .or(reading.next)
+        .or_else(|| map.order.last().copied())
+        .expect("a stop");
+    let _ = app.update(Message::Road(RoadMsg::Point(Some(next))));
+    shoot(&app, "3-a-stop-pointed-at");
+
+    // Inside the next stop, and inside the first of what it holds.
+    let _ = app.update(Message::Road(RoadMsg::Enter(next)));
+    plan(&mut app);
+    shoot(&app, "4-inside-it");
+    let inner = app.proj.road.map.clone().expect("a level inside");
+    if let Some(n) = inner.stops.iter().position(|s| s.enter.is_some()) {
+        let _ = app.update(Message::Road(RoadMsg::Enter(n)));
+        shoot(&app, "5-further-in");
+    }
+    // In the level reached, the stop of the code with most roads pointed
+    // at: every road of it drawn, where the level at rest shows its main
+    // ones.
+    let deepest = app.proj.road.map.clone().expect("the level reached");
+    let busiest = (0..deepest.stops.len())
+        .filter(|&n| !deepest.stops[n].after)
+        .max_by_key(|&n| {
+            deepest
+                .roads
+                .iter()
+                .filter(|e| e.from == n || e.to == n)
+                .count()
+        });
+    if let Some(n) = busiest.filter(|_| !deepest.roads.is_empty()) {
+        let _ = app.update(Message::Road(RoadMsg::Point(Some(n))));
+        shoot(&app, "6-a-stop-pointed-at-inside");
+    }
+    // Tea Shop's architecture as a model might write it, the parts each
+    // level turns on marked: the whole, its package, a part pointed at.
+    if planned && teashop {
+        let _ = app.update(Message::Arch(crate::ArchMsg::Show));
+        app.proj.arch.written = Some(readme_levels());
+        shoot(&app, "7-architecture");
+        let level = app.proj.arch.level.clone().expect("the project's level");
+        let package = level.nodes.iter().position(|n| n.name == "teashop");
+        let package = package.expect("the package is a box of it");
+        let _ = app.update(Message::Arch(crate::ArchMsg::Enter(package)));
+        shoot(&app, "8-architecture-inside");
+        let level = app.proj.arch.level.clone().expect("the package's level");
+        let checkout = level.nodes.iter().position(|n| n.name == "checkout.py");
+        let _ = app.update(Message::Arch(crate::ArchMsg::Point(checkout)));
+        shoot(&app, "9-architecture-a-part");
+    }
+}
+
+/// The Roadmap page, state after state over the one widget tree the window
+/// keeps — a level, a stop pointed at, a file's symbols, one of them
+/// ticked, back out, nothing to read, nothing read yet — each saying what
+/// it is: the next stop and the reading order, what leads to a stop and
+/// what it leads to, and the ways on. A press on a card goes inside it.
+#[test]
+fn the_roadmap_page_draws_every_state_over_itself() {
+    use crate::RoadMsg;
+    let mut app = readme_teashop();
+    assert!(app.llm_config().is_none(), "a model key is configured");
+    let size = Size::new(app.window_width, app.window_height);
+    let _ = app.update(Message::Road(RoadMsg::Show));
+    assert!(matches!(
+        super::pane_cover(&app),
+        Some(super::PaneCover::Roadmap)
+    ));
+    let mut renderer = renderer();
+    let mut cache = Cache::default();
+    // A frame over the widget state the last one left, drawn.
+    let mut frame = |app: &App, cache: &mut Cache| {
+        let mut ui =
+            UserInterface::build(super::view(app), size, std::mem::take(cache), &mut renderer);
+        let _ = ui.update(
+            &redraw(),
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut Vec::new(),
+        );
+        let style = iced::advanced::renderer::Style {
+            text_color: iced::Color::WHITE,
+        };
+        ui.draw(
+            &mut renderer,
+            &app.theme(),
+            &style,
+            mouse::Cursor::Unavailable,
+        );
+        *cache = ui.into_cache();
+    };
+    // What the page says: a section's name in capitals, as it is drawn.
+    let says = |app: &App, words: &[&str], not: &[&str]| {
+        let mut sim = sim_sized(app, size);
+        for w in words {
+            assert!(shows(&mut sim, w), "{w:?} is said");
+        }
+        for w in not {
+            assert!(!shows(&mut sim, w), "{w:?} is not said");
+        }
+    };
+
+    // The project's level: the next stop, the order, the way on.
+    frame(&app, &mut cache);
+    let map = app.proj.road.map.clone().expect("the project's level");
+    let reading = app.road_reading().expect("a reading");
+    let next = reading.next.expect("a stop to read next");
+    says(
+        &app,
+        &["Roadmap", "NEXT", "READING ORDER", "Open Code", "0/43"],
+        &["REACHED FROM", "Go Inside", "Nothing to Read"],
+    );
+
+    // A stop pointed at: what leads to it and what it leads to.
+    let checkout = map.stops.iter().position(|s| s.name == "checkout.py");
+    let checkout = checkout.expect("checkout.py is a stop");
+    let _ = app.update(Message::Road(RoadMsg::Point(Some(checkout))));
+    frame(&app, &mut cache);
+    says(
+        &app,
+        &[
+            "REACHED FROM",
+            "LEADS TO",
+            "Open Code",
+            "Go Inside",
+            "teashop/checkout.py",
+        ],
+        &["READING ORDER", "Mark Understood"],
+    );
+
+    // Inside it: a file's symbols, one pointed at and ticked.
+    let _ = app.update(Message::Road(RoadMsg::Enter(checkout)));
+    frame(&app, &mut cache);
+    says(&app, &["checkout.py", "1 symbol", "NEXT"], &["Go Inside"]);
+    let _ = app.update(Message::Road(RoadMsg::Point(Some(0))));
+    frame(&app, &mut cache);
+    says(&app, &["Mark Understood", "Open Code"], &["READING ORDER"]);
+    let _ = app.update(Message::Road(RoadMsg::Tick(0)));
+    frame(&app, &mut cache);
+    says(&app, &["Mark Not Understood"], &[]);
+
+    // Back out: the stop counts what was ticked in it.
+    let _ = app.update(Message::Road(RoadMsg::Up(0)));
+    frame(&app, &mut cache);
+    says(&app, &["1/43", "READING ORDER"], &["Mark Not Understood"]);
+    let reading = app.road_reading().expect("a reading");
+    assert_ne!(reading.next, Some(checkout), "read, it is not the next");
+    assert_eq!(reading.next, Some(next), "the first unread still is");
+
+    // A route planned: its stages over their stops, how much each matters
+    // and why the next one does — over the list drawn before it.
+    road_planned_as(&mut app, &TEASHOP_ROUTE);
+    frame(&app, &mut cache);
+    says(
+        &app,
+        &[
+            "READING ORDER",
+            "The Shop's Data",
+            "Placing an Order",
+            "Ways In",
+            "Key",
+            "Optional",
+            "Tea, Customer and Order are what every other file passes around.",
+        ],
+        &["WHY IT MATTERS", "Could not plan it: rate limited"],
+    );
+    let models = map.stops.iter().position(|s| s.name == "models.py");
+    let models = models.expect("models.py is a stop");
+    let reading = app.road_reading().expect("a reading");
+    assert_eq!(reading.next, Some(models), "the route's first");
+    let _ = app.update(Message::Road(RoadMsg::Point(Some(models))));
+    frame(&app, &mut cache);
+    says(
+        &app,
+        &["WHY IT MATTERS", "LEADS TO", "Key"],
+        &["READING ORDER", "REACHED FROM"],
+    );
+    let _ = app.update(Message::Road(RoadMsg::Point(None)));
+    // Planning it again failed: said under the heading, the route kept.
+    app.proj.road.failed = Some((app.proj.road.key(), "rate limited".into()));
+    frame(&app, &mut cache);
+    says(
+        &app,
+        &["Could not plan it: rate limited", "The Shop's Data"],
+        &[],
+    );
+    app.proj.road.failed = None;
+    frame(&app, &mut cache);
+
+    // Nothing to read, and nothing read yet: said in the page's middle.
+    let level = app.proj.road.map.take();
+    app.proj.road.map = Some(Arc::new(crate::roadmap::Map::new(
+        "empty".into(),
+        Vec::new(),
+        Vec::new(),
+        &[],
+    )));
+    frame(&app, &mut cache);
+    says(&app, &["Roadmap", "Nothing to Read"], &["READING ORDER"]);
+    app.proj.road.map = None;
+    frame(&app, &mut cache);
+    says(&app, &["Roadmap"], &["Nothing to Read", "READING ORDER"]);
+    app.proj.road.map = level;
+    frame(&app, &mut cache);
+
+    // A press on a card goes inside it: the pointer taken over the map
+    // until a press is one.
+    let mut ui = UserInterface::build(super::view(&app), size, cache, &mut renderer);
+    let mut entered = None;
+    let step = 20.0;
+    'over: for y in (0..(size.height / step) as usize).map(|y| y as f32 * step) {
+        // The map's part of the window: right of the sidebar, left of the
+        // panel beside it.
+        for x in (0..(size.width / step) as usize)
+            .map(|x| x as f32 * step)
+            .filter(|x| (0.3 * size.width..0.6 * size.width).contains(x))
+        {
+            let at = Point::new(x, y);
+            let mut told = Vec::new();
+            for event in [
+                mouse::Event::CursorMoved { position: at },
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+            ] {
+                let _ = ui.update(
+                    &[Event::Mouse(event)],
+                    mouse::Cursor::Available(at),
+                    &mut renderer,
+                    &mut clipboard::Null,
+                    &mut told,
+                );
+            }
+            entered = told.into_iter().find_map(|m| match m {
+                Message::Road(RoadMsg::Enter(n)) => Some(n),
+                _ => None,
+            });
+            if entered.is_some() {
+                break 'over;
+            }
+        }
+    }
+    drop(ui);
+    let entered = entered.expect("a press on a card goes inside it");
+    let _ = app.update(Message::Road(RoadMsg::Enter(entered)));
+    assert_eq!(app.proj.road.path.len(), 1, "inside the stop pressed");
+    assert_eq!(app.proj.road.trail.len(), 2);
 }

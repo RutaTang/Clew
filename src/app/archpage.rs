@@ -102,15 +102,17 @@ impl App {
             .to_string()
     }
 
-    /// The level the page's path leads to, read: each component on the
-    /// way read from its own files, once. A step that leads nowhere now —
-    /// the project changed, or a part is one file — ends the path there.
-    pub(crate) fn resolve_arch_level(&mut self) {
-        let Some(arch) = self.proj.overview.architecture.clone() else {
-            self.proj.arch.level = None;
-            self.proj.arch.level_rev = ui::next_layout_rev();
-            return;
-        };
+    /// The level the architecture's `path` leads to, read: each component
+    /// on the way read from its own files, once. With it, the names of
+    /// the levels on the way, the frame its boxes inside are of, and how
+    /// many steps of `path` led somewhere: a step that leads nowhere now —
+    /// the project changed, or a part is one file — ends the way there.
+    /// `None` with no architecture read.
+    pub(crate) fn arch_level_at(
+        &mut self,
+        path: &[Step],
+    ) -> Option<(Level, Vec<String>, Arc<Frame>, usize)> {
+        let arch = self.proj.overview.architecture.clone()?;
         let facts = self.proj.overview.arch_facts.clone().unwrap_or_default();
         let rev = self.proj.overview.arch_rev;
         if self.proj.arch.root.is_none() || self.proj.arch.root_rev != rev {
@@ -119,13 +121,10 @@ impl App {
             self.proj.arch.root_rev = rev;
             self.proj.arch.frames.clear();
         }
-        let Some(root) = self.proj.arch.root.clone() else {
-            return;
-        };
+        let root = self.proj.arch.root.clone()?;
         let groups = self.arch_groups();
         let name = self.arch_project_name();
         let read = self.architecture_reader();
-        let path = self.proj.arch.path.clone();
         let mut level = archlevel::system(&name, &root, &groups);
         let mut trail = vec![name];
         let mut frame = root.clone();
@@ -163,6 +162,18 @@ impl App {
             trail.push(level.title.clone());
             valid = k + 1;
         }
+        Some((level, trail, frame, valid))
+    }
+
+    /// The level the page's path leads to, read ([`App::arch_level_at`]):
+    /// a step that leads nowhere now ends the path there.
+    pub(crate) fn resolve_arch_level(&mut self) {
+        let path = self.proj.arch.path.clone();
+        let Some((level, trail, _, valid)) = self.arch_level_at(&path) else {
+            self.proj.arch.level = None;
+            self.proj.arch.level_rev = ui::next_layout_rev();
+            return;
+        };
         let page = &mut self.proj.arch;
         page.path.truncate(valid);
         page.trail = trail;
@@ -175,7 +186,7 @@ impl App {
     }
 
     /// Read what the model wrote of the project's levels, once.
-    fn load_arch_written(&mut self) {
+    pub(crate) fn load_arch_written(&mut self) {
         if self.proj.arch.written.is_some() {
             return;
         }
@@ -387,6 +398,7 @@ impl App {
                     return Task::none();
                 }
                 self.proj.arch.showing = true;
+                self.proj.road.showing = false;
                 self.proj.overview.showing = false;
                 self.proj.stats.showing = false;
                 self.proj.weak.showing = false;

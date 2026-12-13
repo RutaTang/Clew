@@ -413,7 +413,9 @@ fn rust(
                 };
                 let name_text = text(name, source);
                 let line = name.start_position().row + 1;
-                let kind = if entries.is_test(line, name_text) {
+                let kind = if entries.is_test(line, name_text)
+                    && crate::outline::rust_harness_test(item, source)
+                {
                     Some(RunnableKind::Test)
                 } else if scopes.is_empty() && name_text == "main" {
                     Some(RunnableKind::Main)
@@ -826,6 +828,43 @@ mod tests {
         assert_eq!(
             runnable_at(&found, 7).map(|r| r.name.as_str()),
             Some("round_trips")
+        );
+    }
+
+    /// A function only compiled for tests (`#[cfg(test)]`) is a helper of
+    /// theirs, and no test to run: the harness lists none of its name. A
+    /// test under a condition of its own is one still.
+    #[test]
+    fn a_test_only_helper_is_no_test_to_run() {
+        let source = "\
+#[cfg(test)]
+fn sample() -> u32 { 2 }
+
+#[cfg(test)]
+mod support {
+    #[cfg(test)]
+    pub fn more() {}
+}
+
+#[cfg(test)]
+// Slow on purpose.
+#[test]
+fn adds() {
+    assert_eq!(sample(), 2);
+}
+
+#[cfg_attr(miri, ignore)]
+#[cfg_attr(not(loom), test)]
+fn conditions() {}
+";
+        let found = runnables("rust", source);
+        assert_eq!(
+            named(&found),
+            [
+                (RunnableKind::Tests, String::new(), 1, vec![]),
+                (RunnableKind::Test, "adds".into(), 13, vec![]),
+                (RunnableKind::Test, "conditions".into(), 19, vec![]),
+            ]
         );
     }
 

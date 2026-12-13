@@ -110,6 +110,9 @@ pub enum Message {
     /// The architecture page. Handled in `app::archpage`
     /// (`App::update_arch`).
     Arch(ArchMsg),
+    /// The roadmap page. Handled in `app::roadpage`
+    /// (`App::update_road`).
+    Road(RoadMsg),
     /// The bottom panel's terminals. Handled in `app::terminal`
     /// (`App::update_terminal`).
     Terminal(TerminalMsg),
@@ -2832,6 +2835,7 @@ impl Message {
             Message::Proof(m) => m.origin(),
             Message::Weak(m) => m.origin(),
             Message::Arch(m) => m.origin(),
+            Message::Road(m) => m.origin(),
             Message::Terminal(m) => m.origin(),
             Message::Picker(_) => None,
             Message::Tick
@@ -3956,6 +3960,72 @@ impl ArchMsg {
             | ArchMsg::ZoomBy { .. }
             | ArchMsg::FoldHow
             | ArchMsg::Write => None,
+        }
+    }
+}
+
+/// The roadmap page: the project's levels as stops to read, and how far
+/// the reader is along them.
+#[derive(Debug, Clone)]
+pub enum RoadMsg {
+    /// Show the page, at the level it was at.
+    Show,
+    /// Put the page away.
+    Close,
+    /// Go back out to the level `0` steps in (0: the whole project).
+    Up(usize),
+    /// Go into stop `0` of the level shown.
+    Enter(usize),
+    /// The pointer is on stop `0` of the level shown: the side panel says
+    /// what it is. `None`: a click on nothing, which lets it go.
+    Point(Option<usize>),
+    /// Open stop `0`'s code, where reading it goes on: the first of it
+    /// not ticked.
+    Open(usize),
+    /// Tick stop `0`, a symbol, as understood, or take its tick off.
+    Tick(usize),
+    /// Zoom the map to `zoom`, keeping the point `about` on its frame
+    /// where it is (`None`: its middle).
+    Zoom {
+        zoom: f32,
+        about: Option<iced::Point>,
+    },
+    /// Zoom the map by `factor` (the wheel, with Ctrl or ⌘ held), about
+    /// the point `about` on its frame.
+    ZoomBy {
+        factor: f32,
+        about: Option<iced::Point>,
+    },
+    /// Have the model plan the route across the level shown — again,
+    /// where it has.
+    Plan,
+    /// The model planned the route across the level `key`, from a prompt
+    /// hashed `hash` — or failed to.
+    Planned {
+        stamp: Stamp,
+        /// The request this answers (`RoadPage::seq`).
+        seq: u64,
+        key: String,
+        hash: incremental::Version,
+        result: Result<String, String>,
+    },
+}
+
+impl RoadMsg {
+    /// Where the message comes from, for `dispatch`'s ownership check.
+    pub fn origin(&self) -> Option<Origin<'_>> {
+        match self {
+            RoadMsg::Planned { stamp, .. } => Some(Origin::Stamped(stamp)),
+            RoadMsg::Show
+            | RoadMsg::Close
+            | RoadMsg::Up(_)
+            | RoadMsg::Enter(_)
+            | RoadMsg::Point(_)
+            | RoadMsg::Open(_)
+            | RoadMsg::Tick(_)
+            | RoadMsg::Zoom { .. }
+            | RoadMsg::ZoomBy { .. }
+            | RoadMsg::Plan => None,
         }
     }
 }

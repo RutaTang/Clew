@@ -2533,6 +2533,7 @@ impl App {
         self.proj.stats.showing = false;
         self.proj.weak.showing = false;
         self.proj.arch.showing = false;
+        self.proj.road.showing = false;
         self.proj.glossary.showing = false;
         self.proj.docs.page = None;
         self.proj.plugin_page = Some(page);

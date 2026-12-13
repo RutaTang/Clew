@@ -55,16 +55,18 @@ pub fn inherited_names(signature: &str, lang: Option<&str>) -> Vec<String> {
     }
     match lang {
         Some("python") => {
-            if let Some(open) = flat.find('(')
-                && let Some(close) = flat[open..].find(')')
-            {
+            if let Some(bases) = python_bases(flat) {
                 // A string is no base: the name a `TypeVar` or `NewType`
                 // is given (`T_after_request = t.TypeVar("T_after_request",
                 // bound=…)`, flask's) read as one, and the type extended
                 // itself in the type graph.
-                for part in flat[open + 1..open + close].split(',') {
+                // Nor is what a base is given in brackets of its own:
+                // `CRUDBase[User, UserCreate]`'s type arguments, parted at
+                // their commas, each read as a base — the class extended
+                // its own schema.
+                for part in top_level_parts(bases) {
                     if !part.trim_start().starts_with(['"', '\'']) {
-                        push(part);
+                        push(part.split(['[', '(']).next().unwrap_or(part));
                     }
                 }
             }
@@ -179,6 +181,38 @@ fn colon_bases(flat: &str) -> Option<&str> {
 }
 
 /// `text` split at its commas outside parentheses.
+/// What stands between the brackets of a Python class's bases (`class
+/// Repo(Base[User], Mixin):`'s `Base[User], Mixin`): the brackets right
+/// after its name — and its type parameters, `class Box[T](Base)` — up to
+/// the one that closes them; a `NewType`'s too (`UserId = NewType('UserId',
+/// int)`). `None` for a class with none; a bracket further on (a
+/// comment's, after the `:`) opens no bases.
+fn python_bases(signature: &str) -> Option<&str> {
+    let mut square = 0usize;
+    let open = signature.char_indices().find_map(|(i, c)| {
+        match c {
+            '[' => square += 1,
+            ']' => square = square.saturating_sub(1),
+            '(' if square == 0 => return Some(Some(i)),
+            ':' | '#' if square == 0 => return Some(None),
+            _ => {}
+        }
+        None
+    })??;
+    let inner = &signature[open + 1..];
+    let mut depth = 0usize;
+    let close = inner.char_indices().find_map(|(i, c)| {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' if depth == 0 => return Some(i),
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        None
+    });
+    Some(&inner[..close.unwrap_or(inner.len())])
+}
+
 fn top_level_parts(text: &str) -> Vec<&str> {
     let mut parts = Vec::new();
     let (mut depth, mut start) = (0i32, 0);
@@ -308,4 +342,42 @@ fn find_word(text: &str, word: &str) -> Option<usize> {
         from = at + word.len();
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Python class's bases are the names between its own brackets: a
+    /// base's type arguments are no bases (`CRUDBase[User, UserCreate]`),
+    /// nor is what it is called with, a keyword, a string, or a bracket
+    /// past the class's `:`.
+    #[test]
+    fn a_python_bases_arguments_are_no_bases() {
+        let of = |signature: &str| inherited_names(signature, Some("python"));
+        assert_eq!(
+            of("class CRUDUser(CRUDBase[User, UserCreate, UserUpdate]):"),
+            ["CRUDBase"]
+        );
+        assert_eq!(
+            of("class Cache(Generic[K, V], Sized):"),
+            ["Generic", "Sized"]
+        );
+        assert_eq!(
+            of("class Things(dict[str, list[int]], metaclass=Meta):"),
+            ["dict"]
+        );
+        assert_eq!(
+            of("class Model(with_meta(Base, Mixin), db.Model):"),
+            ["with_meta", "Model"]
+        );
+        assert_eq!(of("class Box[T: (int, str)](Base[T]):"), ["Base"]);
+        assert_eq!(of("class Plain:  # see (docs)"), [] as [&str; 0]);
+        assert_eq!(of("class Plain[T]:"), [] as [&str; 0]);
+        assert_eq!(of("class Empty():"), [] as [&str; 0]);
+        assert_eq!(of("class Open(Base, Other"), ["Base", "Other"]);
+        // A `NewType`'s supertype is one; a `TypeVar`'s name and bound none.
+        assert_eq!(of("UserId = NewType('UserId', int)"), ["int"]);
+        assert_eq!(of("T = t.TypeVar(\"T\", bound=Base)"), [] as [&str; 0]);
+    }
 }

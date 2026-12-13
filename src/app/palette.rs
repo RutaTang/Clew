@@ -1408,6 +1408,15 @@ impl App {
                 send(Message::Arch(ArchMsg::Up(self.proj.arch.path.len() - 1))),
             );
         }
+        if matches!(ui::pane_cover(self), Some(ui::PaneCover::Roadmap))
+            && !self.proj.road.path.is_empty()
+        {
+            add(
+                tr_noop!("Go Up a Level").into(),
+                None,
+                send(Message::Road(RoadMsg::Up(self.proj.road.path.len() - 1))),
+            );
+        }
         // The function the caret is in through its commits: the margin's
         // History tab offers it, and nothing else did.
         if project

@@ -2688,6 +2688,60 @@ const TEST_ANNOTATIONS: &[&str] = &[
 /// `#[serde(rename = "latest")]` — and matching those filed ordinary
 /// functions under Tests and dropped them from the uncalled-function analysis.
 fn attr_marks_test(rest: &str) -> bool {
+    attr_test(rest, true)
+}
+
+/// Whether one Rust attribute makes its function a test the harness runs:
+/// [`attr_marks_test`], but for `#[cfg(test)]` — a function only compiled
+/// for tests is a helper of theirs, which the harness lists no test for.
+fn attr_runs_test(rest: &str) -> bool {
+    attr_test(rest, false)
+}
+
+/// Whether an inline Rust module is compiled for tests only: `#[cfg(test)]`
+/// among the attributes above the `mod_item` `module`.
+fn rust_test_only(module: Node, source: &str) -> bool {
+    rust_attributes_above(module, source).any(|rest| {
+        let rest = crate::highlight::without_string_literals(rest, &['"']);
+        let path = rest.split(['(', '=', ']', ' ', '\t']).next().unwrap_or("");
+        path.trim() == "cfg" && attr_args(&rest).is_some_and(mentions_cfg_test)
+    })
+}
+
+/// The attributes written above the Rust item `item`, each from after its
+/// `#[`, nearest first: the `attribute_item`s before it, comments between
+/// them passed over.
+fn rust_attributes_above<'a>(item: Node, source: &'a str) -> impl Iterator<Item = &'a str> {
+    std::iter::successors(item.prev_sibling(), |n| n.prev_sibling())
+        .take_while(|n| {
+            matches!(
+                n.kind(),
+                "attribute_item" | "line_comment" | "block_comment"
+            )
+        })
+        .filter(|n| n.kind() == "attribute_item")
+        .filter_map(move |n| source.get(n.byte_range())?.strip_prefix("#["))
+}
+
+/// Whether the Rust function `function` (a `function_item`) is a test its
+/// harness runs: one of the attributes above it says so (`#[test]`,
+/// `#[tokio::test]`, `#[rstest]`). Not `#[cfg(test)]` alone, which
+/// [`EntryPoints::is_test`] takes for test code — it is, and no test: Run
+/// Test on such a helper built the tests and found none of its name.
+pub(crate) fn rust_harness_test(function: Node, source: &str) -> bool {
+    rust_attributes_above(function, source).any(attr_runs_test)
+}
+
+/// Whether `node` is written in an inline Rust module compiled for tests
+/// only (`#[cfg(test)] mod tests { … }`), however deep: test code, whatever
+/// marks it.
+pub(crate) fn rust_in_test_module(node: Node, source: &str) -> bool {
+    std::iter::successors(node.parent(), |n| n.parent())
+        .any(|n| n.kind() == "mod_item" && rust_test_only(n, source))
+}
+
+/// [`attr_marks_test`], `#[cfg(test)]` taken for a mark (`cfg`) or not.
+fn attr_test(rest: &str, cfg: bool) -> bool {
     // Blank the string literals FIRST, so no later step can read inside one.
     // Doing it with a bare-token scan instead was not enough: the tokenizer
     // split on every non-word character, so `feature = "test-utils"` still
@@ -2705,7 +2759,7 @@ fn attr_marks_test(rest: &str) -> bool {
     let seg = path.rsplit("::").next().unwrap_or(path);
     // `#[cfg(test)]` directly on the item — it exists only in a test build.
     if seg == "cfg" {
-        return attr_args(&rest).is_some_and(mentions_cfg_test);
+        return cfg && attr_args(&rest).is_some_and(mentions_cfg_test);
     }
     // `#[cfg_attr(<condition>, <attr>, …)]` applies the attributes when the
     // condition holds, so only the attributes decide. Reading the condition
@@ -2717,7 +2771,7 @@ fn attr_marks_test(rest: &str) -> bool {
         return top_level_parts(args)
             .into_iter()
             .skip(1)
-            .any(attr_marks_test);
+            .any(|part| attr_test(part, cfg));
     }
     // `test`, `test_case`, `wasm_bindgen_test`, `traced_test`, `rstest`;
     // quickcheck's `#[quickcheck]`, which makes the function a test.
@@ -5503,6 +5557,33 @@ mod located_tests {
             .iter()
             .find(|l| l.symbol.name == name)
             .unwrap_or_else(|| panic!("no {name} in {items:?}"))
+    }
+
+    /// A macro written `macro_rules ! name { … }`, as code a tool printed
+    /// has it, is a macro of the outline, on its own lines; a comment's
+    /// words of the same shape are left alone.
+    #[test]
+    fn a_macro_rules_printed_with_spaces_is_a_macro() {
+        let src = [
+            "// macro_rules ! in_a_comment { }",
+            "pub mod user {",
+            "    #[macro_export]",
+            "    macro_rules ! _select_user { ($ x : ident) => { $ x } ; }",
+            "    pub use _select_user as select;",
+            "    macro_rules! plain { () => {}; }",
+            "    pub fn after() {}",
+            "}",
+            "",
+        ]
+        .join("\n");
+        let items = extract_located(&src, "rust");
+        let macros: Vec<(&str, usize)> = items
+            .iter()
+            .filter(|l| l.symbol.kind == "macro")
+            .map(|l| (l.symbol.name.as_str(), l.symbol.line))
+            .collect();
+        assert_eq!(macros, [("_select_user", 4), ("plain", 6)]);
+        assert_eq!(find(&items, "after").symbol.line, 7);
     }
 
     /// The tree, not brace counting, says where a function's body is — and a

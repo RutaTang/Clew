@@ -430,42 +430,69 @@ pub fn module_doc(source: &str, lang_key: &str) -> String {
 /// below the copyright (a plain `/- … -/`), the imports, `set_option`s and
 /// `public section`s, as Mathlib and the standard library write it. Past
 /// the first declaration, a `/-!` block heads a section, not the module.
+///
+/// Lean's comments nest: a doc showing code with a comment of its own
+/// (`/-- Copy of a … -/` in Mathlib's `SetLike`) ends at the `-/` that
+/// closes it, not at that one's — where the page was cut, an example's
+/// code fence left open.
 fn lean_module_doc<'a>(lines: impl Iterator<Item = &'a str>) -> String {
     let mut doc: Vec<&str> = Vec::new();
-    // `Some(is_doc)` inside a block comment.
-    let mut block: Option<bool> = None;
+    // Inside a block comment: whether it is the doc, and how many are open.
+    let mut block: Option<(bool, usize)> = None;
+    // Where the comment `depth` deep in `text` closes, and how deep the
+    // text leaves it open otherwise.
+    let close = |text: &str, mut depth: usize| -> Result<usize, usize> {
+        let b = text.as_bytes();
+        let mut i = 0;
+        while i + 1 < b.len() {
+            match (b[i], b[i + 1]) {
+                (b'/', b'-') => depth += 1,
+                (b'-', b'/') => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Ok(i);
+                    }
+                }
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            }
+            i += 2;
+        }
+        Err(depth)
+    };
     for line in lines {
         let t = line.trim();
-        if let Some(is_doc) = block {
-            let (text, closed) = match t.find("-/") {
-                Some(end) => (&t[..end], true),
-                None => (t, false),
+        if let Some((is_doc, depth)) = block {
+            let (text, left) = match close(t, depth) {
+                Ok(end) => (&t[..end], None),
+                Err(depth) => (t, Some(depth)),
             };
             if is_doc {
                 doc.push(text);
             }
-            if closed {
-                if is_doc {
-                    break;
-                }
-                block = None;
+            match left {
+                Some(depth) => block = Some((is_doc, depth)),
+                None if is_doc => break,
+                None => block = None,
             }
             continue;
         }
         if let Some(rest) = t.strip_prefix("/-!") {
-            match rest.find("-/") {
-                Some(end) => {
+            match close(rest, 1) {
+                Ok(end) => {
                     doc.push(&rest[..end]);
                     break;
                 }
-                None => {
+                Err(depth) => {
                     doc.push(rest);
-                    block = Some(true);
+                    block = Some((true, depth));
                 }
             }
         } else if let Some(rest) = t.strip_prefix("/-") {
-            if !rest.contains("-/") {
-                block = Some(false);
+            if let Err(depth) = close(rest, 1) {
+                block = Some((false, depth));
             }
         } else if crate::lean::declares(t) {
             break;
@@ -2808,6 +2835,15 @@ mod tests {
         let header = "module\n\nprelude\npublic import Init.Core\n\n@[expose] public section\n\
                       set_option autoImplicit false\n\n/-!\n# Hash maps\n-/\n\n@[simp] theorem t : True := trivial\n";
         assert_eq!(module_doc(header, "lean"), "# Hash maps");
+        // Comments nest: the doc ends where its own closes, past a comment
+        // its example shows; so does a copyright holding one.
+        let nested = "/-\nCopyright. /- see LICENSE -/\nAuthors: X\n-/\n\n\
+                      /-!\n# Set-like\n\n```\n/-- Copy of a `MySubobject`. -/\ndef copy := 1\n```\n\n\
+                      More said after it.\n-/\n\ndef x := 1\n";
+        assert_eq!(
+            module_doc(nested, "lean"),
+            "# Set-like\n\n```\n/-- Copy of a `MySubobject`. -/\ndef copy := 1\n```\n\nMore said after it."
+        );
     }
 
     /// A type's `refs`: its declaration's names, its own members' (fields,

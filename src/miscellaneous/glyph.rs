@@ -54,6 +54,8 @@ pub enum Glyph {
     WeakSpots,
     /// A box over two, joined: how the project is put together.
     Architecture,
+    /// A signpost, a board pointing each way: the roadmap.
+    Roadmap,
     /// A step over, and a spark: a run the AI works out, stepped through
     /// (Fake Debug).
     FakeDebug,
@@ -378,6 +380,17 @@ fn body(g: Glyph) -> &'static str {
              <rect x='2.5' y='15.5' width='8' height='6' rx='1.5'/>\
              <rect x='13.5' y='15.5' width='8' height='6' rx='1.5'/>\
              <path d='M12 8.5V12M6.5 15.5V12H17.5V15.5'/></g>"
+        }
+        // A signpost: two boards on a post, one pointing each way — which
+        // way to go next. (Two stops joined by a winding line is the
+        // reading trail's, `Route`, and a folded map the minimap's: the
+        // same mark twice said one feature for two. A road running off
+        // ahead read as three loose strokes.) 17 across and 19 high, its
+        // boards as far apart as they are open inside.
+        Roadmap => {
+            "<path d='M4 2.5H17L20.5 5L17 7.5H4Z'/>\
+             <path d='M20 11.5H7L3.5 14L7 16.5H20Z'/>\
+             <path d='M12 7.5v4M12 16.5v5'/>"
         }
         // A triangle with a mark in it: look here.
         WeakSpots => {

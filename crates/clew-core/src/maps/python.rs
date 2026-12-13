@@ -38,21 +38,57 @@ struct Class {
     bases: Vec<String>,
 }
 
+/// The method resolution orders worked out so far, by class, and the
+/// classes whose order is being worked out (a class met among its own
+/// bases' bases has none).
+#[derive(Default)]
+struct Orders {
+    known: HashMap<String, Option<Vec<String>>>,
+    above: Vec<String>,
+}
+
 /// The C3 linearization of `class`: `None` where Python would refuse one
 /// ("Cannot create a consistent method resolution order").
-fn mro(class: &str, classes: &BTreeMap<String, Class>, depth: usize) -> Option<Vec<String>> {
-    if depth > 64 {
-        return None;
+///
+/// Each class's is worked out once: a base many classes share was worked
+/// out again along every path to it.
+fn mro(class: &str, classes: &BTreeMap<String, Class>, orders: &mut Orders) -> Option<Vec<String>> {
+    if let Some(order) = orders.known.get(class) {
+        return order.clone();
     }
     let bases = match classes.get(class) {
         Some(c) => c.bases.clone(),
         None => return Some(vec![class.to_string()]),
     };
-    let mut seqs: Vec<Vec<String>> = Vec::new();
-    for base in &bases {
-        seqs.push(mro(base, classes, depth + 1)?);
+    if orders.above.len() > 64 || orders.above.iter().any(|a| a == class) {
+        return None;
     }
-    seqs.push(bases.clone());
+    orders.above.push(class.to_string());
+    let order = merged(class, &bases, classes, orders);
+    orders.above.pop();
+    orders.known.insert(class.to_string(), order.clone());
+    order
+}
+
+/// [`mro`]'s merge: `class`, then its bases' orders and the bases
+/// themselves, merged.
+fn merged(
+    class: &str,
+    bases: &[String],
+    classes: &BTreeMap<String, Class>,
+    orders: &mut Orders,
+) -> Option<Vec<String>> {
+    let mut seqs: Vec<Vec<String>> = Vec::new();
+    for base in bases {
+        seqs.push(match base == class {
+            // A base of the class's own name is one it imported (`from lib
+            // import Client`, then `class Client(Client):`): another's,
+            // with no bases known here.
+            true => vec![base.clone()],
+            false => mro(base, classes, orders)?,
+        });
+    }
+    seqs.push(bases.to_vec());
     let mut out = vec![class.to_string()];
     loop {
         seqs.retain(|s| !s.is_empty());
@@ -87,8 +123,30 @@ fn hierarchy(corpus: &Corpus) -> Option<ProjectMap> {
                 .map(|list| {
                     let mut cursor = list.walk();
                     list.named_children(&mut cursor)
-                        .filter(|b| matches!(b.kind(), "identifier" | "attribute"))
-                        .map(|b| super::last_name(text(b, src)))
+                        .filter_map(|b| {
+                            // A base given type arguments is the base:
+                            // `Repository[User]`, `Generic[T]`. Passed
+                            // over, a generic class had no bases at all.
+                            let named = match b.kind() {
+                                "subscript" => b.child_by_field_name("value")?,
+                                _ => b,
+                            };
+                            matches!(named.kind(), "identifier" | "attribute").then_some(named)
+                        })
+                        .map(|b| {
+                            let written = text(b, src);
+                            let last = super::last_name(written);
+                            // A base of the class's own name, by its path,
+                            // is another module's (`class
+                            // JSONEncoder(json.JSONEncoder)`): kept by
+                            // that path. By its name alone the class was
+                            // its own base, and Python "could not create"
+                            // it, nor any class below it.
+                            match last == name && written.contains('.') {
+                                true => written.split_whitespace().collect(),
+                                false => last,
+                            }
+                        })
                         .collect()
                 })
                 .unwrap_or_default();
@@ -107,6 +165,7 @@ fn hierarchy(corpus: &Corpus) -> Option<ProjectMap> {
         "Class Hierarchy (MRO)",
         "each class and the bases it names, in order, with its method resolution order (the order Python looks up methods in) in the detail",
     );
+    let mut orders = Orders::default();
     for (name, class) in &classes {
         let kind = if name.ends_with("Mixin") {
             "mixin"
@@ -115,17 +174,21 @@ fn hierarchy(corpus: &Corpus) -> Option<ProjectMap> {
         };
         let at = map.node(kind, name, name);
         map.place(at, &class.rel, class.line);
-        let detail = match mro(name, &classes, 0) {
+        let detail = match mro(name, &classes, &mut orders) {
             Some(order) => format!("MRO: {} → object", order.join(" → ")),
             None => "no consistent method resolution order, so Python can't create this class"
                 .to_string(),
         };
         map.detail(at, detail);
         for (i, base) in class.bases.iter().enumerate() {
-            let kind = match (classes.contains_key(base), base.ends_with("Mixin")) {
-                (_, true) => "mixin",
+            // (A base of the class's own name is one it imported: not
+            // the class itself.)
+            let project = classes.contains_key(base) && base != name;
+            let kind = match (project, base.ends_with("Mixin")) {
+                (true, true) => "mixin",
                 (true, false) => "class",
-                (false, false) => "external",
+                (false, true) if base != name => "mixin",
+                (false, _) => "external",
             };
             let to = map.node(kind, base, base);
             let label = match class.bases.len() {
@@ -481,6 +544,80 @@ mod tests {
         maps.iter()
             .find(|m| m.id == id)
             .unwrap_or_else(|| panic!("{id}"))
+    }
+
+    /// A class named as the library's class it extends
+    /// (`class JSONEncoder(json.JSONEncoder)`) has that one above it, not
+    /// itself, and so have the classes below it; a base given type
+    /// arguments is the base.
+    #[test]
+    fn a_class_named_as_its_base_and_a_generic_base_have_an_order() {
+        let maps = maps(&Corpus::of(&[(
+            "enc.py",
+            "import json\nfrom lib import Client\n\n\
+             class JSONEncoder(json.JSONEncoder):\n    pass\n\n\
+             class MyEncoder(JSONEncoder):\n    pass\n\n\
+             class Client(Client):\n    pass\n\n\
+             class Repo(BaseRepository[User], Generic[T]):\n    pass\n\n\
+             class Things(list[int]):\n    pass\n",
+        )]));
+        let classes = find(&maps, "python.classes");
+        let detail = |name: &str| {
+            classes
+                .nodes
+                .iter()
+                .find(|n| n.label == name && n.kind != "external")
+                .unwrap()
+                .detail
+                .clone()
+        };
+        assert_eq!(
+            detail("JSONEncoder"),
+            "MRO: JSONEncoder → json.JSONEncoder → object"
+        );
+        assert_eq!(
+            detail("MyEncoder"),
+            "MRO: MyEncoder → JSONEncoder → json.JSONEncoder → object"
+        );
+        assert_eq!(detail("Client"), "MRO: Client → Client → object");
+        assert_eq!(
+            detail("Repo"),
+            "MRO: Repo → BaseRepository → Generic → object"
+        );
+        assert_eq!(detail("Things"), "MRO: Things → list → object");
+        let got = edges(classes);
+        assert!(got.contains(&e("JSONEncoder", "json.JSONEncoder", "inherits")));
+        assert!(got.contains(&e("Repo", "BaseRepository", "base 1")));
+        assert!(got.contains(&e("Repo", "Generic", "base 2")));
+        // No class is drawn above itself.
+        assert!(
+            classes.edges.iter().all(|edge| edge.from != edge.to),
+            "{got:?}"
+        );
+    }
+
+    /// A hierarchy of many shared bases is worked out in time: each
+    /// class's order once, not once along every path to it.
+    #[test]
+    fn a_hierarchy_of_shared_bases_is_worked_out_once() {
+        // 40 layers of two classes, each over both of the layer above.
+        let mut source = String::from("class A0:\n    pass\n\nclass B0:\n    pass\n\n");
+        for i in 1..40 {
+            source.push_str(&format!(
+                "class A{i}(A{p}, B{p}):\n    pass\n\nclass B{i}(A{p}, B{p}):\n    pass\n\n",
+                p = i - 1
+            ));
+        }
+        let started = std::time::Instant::now();
+        let maps = maps(&Corpus::of(&[("deep.py", source.as_str())]));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        let classes = find(&maps, "python.classes");
+        let top = classes.nodes.iter().find(|n| n.label == "A39").unwrap();
+        assert!(
+            top.detail.starts_with("MRO: A39 → A38 → B38 → "),
+            "{}",
+            top.detail
+        );
     }
 
     #[test]

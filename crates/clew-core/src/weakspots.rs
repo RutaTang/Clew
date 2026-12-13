@@ -539,6 +539,13 @@ pub fn scan_file(rel: &str, source: &str, lang_key: &str) -> Vec<Spot> {
         else {
             continue;
         };
+        // What a test module's tests share (`#[cfg(test)] mod tests { fn
+        // parsed(s: &str) -> Ast { parse(s).unwrap() } … }`) is test code
+        // too, with no mark of its own: its `unwrap`s were listed.
+        if lang == Lang::Rust && outline::rust_in_test_module(node, source) {
+            covered.push(item.declaration);
+            continue;
+        }
         covered.push(item.declaration);
         let (first, last) = item.body.unwrap_or((symbol.line, symbol.end_line));
         let measured = measure(node, source, lang);
@@ -1525,6 +1532,26 @@ fn a_test() {
         // A file changed twice is not churn.
         let calm = rank(vec![spot("a.rs", 10)], |_| Some(2), 5);
         assert!(calm[0].reasons.is_empty());
+    }
+
+    /// What a Rust test module's tests share is test code, as they are: a
+    /// helper there that unwraps is no weak spot. The same function outside
+    /// the module is one.
+    #[test]
+    fn a_test_modules_helpers_have_no_weak_spots() {
+        let risky = "    let a = read(s).unwrap();\n    let b = read(s).unwrap();\n    \
+                     let c = read(s).unwrap();\n    let d = read(s).unwrap();\n    \
+                     if a > b { panic!(\"no\") }\n    unsafe { go(c, d) }\n";
+        let source = format!(
+            "pub fn shipped(s: &str) -> u32 {{\n{risky}}}\n\n\
+             #[cfg(test)]\nmod tests {{\n    use super::*;\n\n    \
+             fn parsed(s: &str) -> u32 {{\n{risky}    }}\n\n    \
+             mod deeper {{\n        fn again(s: &str) -> u32 {{\n{risky}        }}\n    }}\n\n    \
+             #[test]\n    fn reads() {{\n        parsed(\"1\");\n    }}\n}}\n"
+        );
+        let spots = scan_file("src/read.rs", &source, "rust");
+        let names: Vec<&str> = spots.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["shipped"], "{spots:?}");
     }
 
     #[test]

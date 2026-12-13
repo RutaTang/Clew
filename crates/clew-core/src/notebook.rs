@@ -353,23 +353,34 @@ const PYTHON_CELL_MAGICS: &[&str] = &["time", "timeit", "capture", "prun", "debu
 /// (`%%bash`) holds none, so each such line is a comment — its first
 /// character a `#`, the line no longer or shorter, so every position the
 /// server answers with is one in the notebook's script.
+///
+/// A magic begins a statement, as IPython reads one: a line that goes on
+/// from the one above — inside brackets, in a string over several lines,
+/// after a `\` — is Python whatever it begins with (`% acc`, `!= b`, as
+/// Black wraps them). Commented out, it took its operand and often a
+/// closing bracket with it, and the server read nothing of the cells
+/// below.
 pub fn script_for_server(projection: &str) -> String {
     let mut out = String::with_capacity(projection.len());
     // In a code cell, and whether its body is commented out.
     let mut in_code = false;
     let mut foreign = false;
     let mut first = false;
+    // Where the cell's Python stands as each line begins.
+    let mut python = Statement::default();
     for line in projection.split_inclusive('\n') {
         let text = line.trim_end_matches(['\n', '\r']);
         if text.starts_with("# %%") {
             in_code = text == "# %%";
             foreign = false;
             first = true;
+            python = Statement::default();
             out.push_str(line);
             continue;
         }
         let trimmed = text.trim_start();
-        let magic = in_code && (trimmed.starts_with('%') || trimmed.starts_with('!'));
+        let magic =
+            in_code && python.begins() && (trimmed.starts_with('%') || trimmed.starts_with('!'));
         if in_code && first && !trimmed.is_empty() {
             first = false;
             if let Some(name) = trimmed.strip_prefix("%%") {
@@ -383,10 +394,78 @@ pub fn script_for_server(projection: &str) -> String {
             out.push('#');
             out.push_str(&line[indent + trimmed.chars().next().map_or(0, char::len_utf8)..]);
         } else {
+            if in_code {
+                python.read(text);
+            }
             out.push_str(line);
         }
     }
     out
+}
+
+/// Where a cell's Python stands between two of its lines: what keeps the
+/// next line from beginning a statement of its own.
+#[derive(Default)]
+struct Statement {
+    /// Brackets open: `(`, `[`, `{`.
+    open: usize,
+    /// The quote of a string over several lines (`"""`, `'''`) still open.
+    quoted: Option<u8>,
+    /// The line above ended in a `\`.
+    continued: bool,
+}
+
+impl Statement {
+    /// Whether the next line begins a statement.
+    fn begins(&self) -> bool {
+        self.open == 0 && self.quoted.is_none() && !self.continued
+    }
+
+    /// Read one line of Python (no line end). Bytes alone are looked at:
+    /// every mark is ASCII, and no other character holds one.
+    fn read(&mut self, line: &str) {
+        let b = line.as_bytes();
+        self.continued = false;
+        let mut i = 0;
+        while i < b.len() {
+            if let Some(quote) = self.quoted {
+                match b[i] {
+                    b'\\' => i += 1,
+                    c if c == quote && b[i..].starts_with(&[quote; 3]) => {
+                        self.quoted = None;
+                        i += 2;
+                    }
+                    _ => {}
+                }
+                i += 1;
+                continue;
+            }
+            match b[i] {
+                b'#' => return,
+                quote @ (b'"' | b'\'') => {
+                    if b[i..].starts_with(&[quote; 3]) {
+                        self.quoted = Some(quote);
+                        i += 3;
+                        continue;
+                    }
+                    // A string of one line: to its closing quote, or the
+                    // line's end.
+                    i += 1;
+                    while i < b.len() && b[i] != quote {
+                        if b[i] == b'\\' {
+                            i += 1;
+                        }
+                        i += 1;
+                    }
+                }
+                b'(' | b'[' | b'{' => self.open += 1,
+                b')' | b']' | b'}' => self.open = self.open.saturating_sub(1),
+                b'\\' if i + 1 == b.len() => self.continued = true,
+                _ => {}
+            }
+            i += 1;
+        }
+    }
 }
 
 impl Notebook {
@@ -815,6 +894,66 @@ mod tests {
         // (nbformat tolerates it), which renders as an empty file.
         let nb = parse("{}").expect("tolerant");
         assert!(nb.cells.is_empty());
+    }
+
+    /// A line that goes on from the one above is Python, whatever it
+    /// begins with: `%` and `!=` as Black wraps them inside brackets, a
+    /// line of a string over several lines, one after a `\`. A magic after
+    /// the statement ends is one again, and so is one in the next cell
+    /// whatever the cell above left open.
+    #[test]
+    fn a_line_that_goes_on_is_no_magic() {
+        let projection = "\
+# %%
+msg = (
+    \"accuracy %.2f (%s)\"
+    % (acc, name)
+)
+if (
+    a
+    != b
+):
+    pass
+%time run()
+query = \"\"\"
+%s rows # not a comment
+!important
+\"\"\"
+total = 1 + \\
+    !x
+!ls
+values = [1, 2  # a bracket ) in a comment
+
+# %%
+%matplotlib inline
+";
+        let script = script_for_server(projection);
+        let expected = "\
+# %%
+msg = (
+    \"accuracy %.2f (%s)\"
+    % (acc, name)
+)
+if (
+    a
+    != b
+):
+    pass
+#time run()
+query = \"\"\"
+%s rows # not a comment
+!important
+\"\"\"
+total = 1 + \\
+    !x
+#ls
+values = [1, 2  # a bracket ) in a comment
+
+# %%
+#matplotlib inline
+";
+        assert_eq!(script, expected);
+        assert_eq!(script.len(), projection.len());
     }
 
     /// The script a language server reads: magics and shell escapes, and a

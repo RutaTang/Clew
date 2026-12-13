@@ -45,6 +45,27 @@ impl CargoTarget {
         self.manifest.parent().unwrap_or(Path::new("."))
     }
 
+    /// Cargo's flags naming this target's package (`-p app`), where its
+    /// manifest alone does not: a workspace's root package whose workspace
+    /// names `default-members`. Given that manifest, Cargo builds for the
+    /// default members — `no bin target named app in default-run packages`
+    /// for the root's own program, where the root is not one of them.
+    /// Nothing for any other package: its manifest selects it.
+    pub fn select_package(&self) -> Vec<String> {
+        let default_members = crate::statefile::read_capped(&self.manifest, MAX_READ_BYTES)
+            .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+            .is_some_and(|manifest| {
+                manifest
+                    .get("workspace")
+                    .and_then(|w| w.get("default-members"))
+                    .is_some()
+            });
+        match default_members {
+            true => vec!["-p".into(), self.package.clone()],
+            false => Vec::new(),
+        }
+    }
+
     /// Cargo's flags selecting this target alone.
     pub fn select(&self) -> Vec<String> {
         match &self.kind {
@@ -690,6 +711,7 @@ pub fn build_args(target: &CargoTarget, test: bool, features: &Features) -> Vec<
         "--color".into(),
         colour_when().into(),
     ]);
+    args.extend(target.select_package());
     args.extend(target.select());
     args.extend(features.args(target));
     args
@@ -1028,6 +1050,7 @@ pub fn doctest_args(target: &CargoTarget, features: &Features, harness: &[&str])
         }
         .into(),
     ];
+    args.extend(target.select_package());
     args.extend(features.args(target));
     args.push("--".into());
     args.extend(harness.iter().map(|a| a.to_string()));
@@ -1035,19 +1058,41 @@ pub fn doctest_args(target: &CargoTarget, features: &Features, harness: &[&str])
 }
 
 /// Of rustdoc's list of a package's doctests (`--list --format terse`:
-/// `src/lib.rs - add (line 22): test`), the one in the file `rel` (from its
-/// package's folder) whose example opens on 1-based `line`.
-pub fn listed_doctest(list: &str, rel: &str, line: usize) -> Option<String> {
+/// `src/lib.rs - add (line 22): test`), the one in the file `file` — `rel`
+/// from its package's folder — whose example opens on 1-based `line`.
+///
+/// rustdoc names a file from the folder Cargo runs it in, the workspace's:
+/// a member's `src/lib.rs` is listed as `crates/foo/src/lib.rs`, the end of
+/// the file's own path and no shorter than `rel`. Looked for by `rel`
+/// alone, no doc example of a workspace's member was found — "rustdoc
+/// lists no doc example there".
+pub fn listed_doctest(list: &str, file: &Path, rel: &str, line: usize) -> Option<String> {
     let rel = rel.replace('\\', "/");
-    let head = format!("{rel} - ");
     let tail = format!(" (line {line})");
-    list.lines()
-        .filter_map(|l| l.strip_suffix(": test"))
-        .find(|name| {
-            let name = name.replace('\\', "/");
-            name.starts_with(&head) && name.ends_with(&tail)
-        })
-        .map(str::to_string)
+    let at = |whole: bool| {
+        let mut found = list
+            .lines()
+            .filter_map(|l| l.strip_suffix(": test"))
+            .filter(|name| {
+                let name = name.replace('\\', "/");
+                name.ends_with(&tail)
+                    && name.split_once(" - ").is_some_and(|(listed, _)| {
+                        let listed = Path::new(listed);
+                        listed.ends_with(&rel) && (!whole || file.ends_with(listed))
+                    })
+            });
+        (found.next(), found.next())
+    };
+    // Else the one file listed that ends as `rel` does, however rustdoc
+    // names the folders above it (a member outside its workspace's folder).
+    let found = match at(true) {
+        (Some(name), _) => Some(name),
+        _ => match at(false) {
+            (Some(name), None) => Some(name),
+            _ => None,
+        },
+    };
+    found.map(str::to_string)
 }
 
 /// What rustdoc's test runner is given to run the one doctest `name` of
@@ -1057,6 +1102,11 @@ pub fn listed_doctest(list: &str, rel: &str, line: usize) -> Option<String> {
 /// or its line's (`22)`); then, for each other doctest that word reaches
 /// too (an item's second example), `--skip` with a word of that one's that
 /// is not in this one's.
+///
+/// The item's path first; its line's word where the path leaves another
+/// doctest no word to be skipped by — the item's other example, on a line
+/// this one's ends in (`add (line 5)` beside `add (line 15)`: `5)` is in
+/// `15)`), which ran along with it.
 pub fn doctest_filter(list: &str, name: &str) -> Vec<String> {
     let names: Vec<&str> = list
         .lines()
@@ -1068,18 +1118,27 @@ pub fn doctest_filter(list: &str, name: &str) -> Vec<String> {
         .map(|(path, _)| path)
         .filter(|p| !p.is_empty() && !p.contains(char::is_whitespace));
     let line = name.rsplit(' ').next().filter(|w| w.ends_with(')'));
-    let Some(filter) = path.or(line) else {
-        return vec![name.to_string()];
-    };
-    let mut args = vec![filter.to_string()];
-    for other in names.iter().filter(|o| **o != name && o.contains(filter)) {
-        // Its own line's word first: `30)` in `… add (line 30)`.
-        let skip = other.split_whitespace().rev().find(|w| !name.contains(w));
-        if let Some(word) = skip {
-            args.extend(["--skip".to_string(), word.to_string()]);
+    // The fewest other doctests left running with it, the first of two
+    // words that leave as many.
+    let mut best: Option<(usize, Vec<String>)> = None;
+    for filter in [path, line].into_iter().flatten() {
+        let mut args = vec![filter.to_string()];
+        let mut left = 0usize;
+        for other in names.iter().filter(|o| **o != name && o.contains(filter)) {
+            // Its own line's word first: `30)` in `… add (line 30)`.
+            match other.split_whitespace().rev().find(|w| !name.contains(w)) {
+                Some(word) => args.extend(["--skip".to_string(), word.to_string()]),
+                None => left += 1,
+            }
+        }
+        if left == 0 {
+            return args;
+        }
+        if best.as_ref().is_none_or(|(fewest, _)| left < *fewest) {
+            best = Some((left, args));
         }
     }
-    args
+    best.map_or_else(|| vec![name.to_string()], |(_, args)| args)
 }
 
 /// How a run of one doctest ended.
@@ -1158,7 +1217,7 @@ pub fn run_doctest_given(
     if listed != RunEnd::Exited(0) {
         return Ok(DoctestEnd::Ran(listed));
     }
-    let Some(name) = listed_doctest(&list, &rel, line) else {
+    let Some(name) = listed_doctest(&list, file, &rel, line) else {
         return Ok(DoctestEnd::NotListed);
     };
     let filter = doctest_filter(&list, &name);
@@ -2339,6 +2398,9 @@ mod tests {
     fn a_doctest_is_found_by_its_file_and_line() {
         let list = "src/lib.rs - (line 3): test\nsrc/lib.rs - Thing::new (line 16): test\n\
                     src/a/b.rs - a::b::G::h (line 4): test\nsrc/lib.rs - add (line 160): test\n";
+        let listed_doctest = |list: &str, rel: &str, line: usize| {
+            super::listed_doctest(list, &Path::new("/ws/crates/foo").join(rel), rel, line)
+        };
         assert_eq!(
             listed_doctest(list, "src/lib.rs", 3).as_deref(),
             Some("src/lib.rs - (line 3)")
@@ -2365,6 +2427,36 @@ mod tests {
         );
         assert_eq!(doctest_filter(two, "src/lib.rs - (line 1)"), ["1)"]);
         assert_eq!(listed_doctest(list, "src/a.rs", 4), None);
+        // An item's other example on a line this one's ends in has no word
+        // to be skipped by: this one is run by its line's word instead,
+        // which does not reach that one.
+        let ends_in = "src/lib.rs - add (line 5): test\nsrc/lib.rs - add (line 15): test\n\
+                       src/lib.rs - sub (line 115): test\n";
+        assert_eq!(
+            doctest_filter(ends_in, "src/lib.rs - add (line 15)"),
+            ["15)", "--skip", "115)"]
+        );
+        assert_eq!(
+            doctest_filter(ends_in, "src/lib.rs - add (line 5)"),
+            ["add", "--skip", "15)"]
+        );
+        // A workspace's member: rustdoc names its files from the
+        // workspace's folder. A file whose name only ends as this one's
+        // does is not it, nor one in a folder of the same name elsewhere.
+        let member = "crates/foo/src/glib.rs - sub (line 3): test\n\
+                      crates/foo/src/lib.rs - add (line 3): test\n\
+                      crates/foo/gen/lib.rs - made (line 3): test\n\
+                      crates/foo/vendor/src/lib.rs - old (line 9): test\n";
+        assert_eq!(
+            listed_doctest(member, "src/lib.rs", 3).as_deref(),
+            Some("crates/foo/src/lib.rs - add (line 3)")
+        );
+        assert_eq!(
+            listed_doctest(member, "src/lib.rs", 9).as_deref(),
+            Some("crates/foo/vendor/src/lib.rs - old (line 9)"),
+            "the one file listed that ends so"
+        );
+        assert_eq!(listed_doctest(member, "lib.rs", 3), None, "two end so");
         assert_eq!(
             listed_doctest(
                 "src\\a\\b.rs - a::b::G::h (line 4): test\n",
@@ -2494,6 +2586,121 @@ mod tests {
             out.contains("1 passed") && !out.contains("says (line 2) ... ok"),
             "{out}"
         );
+    }
+
+    /// With Cargo on this machine: a doc example of a workspace's member
+    /// runs alone — rustdoc lists it by the member's folder too
+    /// (`crates/foo/src/lib.rs - add (line 2)`) — and so does the one of an
+    /// item's two whose line ends in the other's (15 and 5).
+    #[test]
+    fn a_members_doctest_runs_alone() {
+        let Some(cargo) = find_cargo() else {
+            eprintln!("no cargo here: skipped");
+            return;
+        };
+        let dir = TempDir::new("cargorun-doctest-member");
+        let root = dir.path();
+        write(
+            root,
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/foo\"]\nresolver = \"2\"\n",
+        );
+        write(
+            root,
+            "crates/foo/Cargo.toml",
+            "[package]\nname = \"foo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        );
+        // Examples opening on lines 5 and 15 of one item: the second fails.
+        let lib = write(
+            root,
+            "crates/foo/src/lib.rs",
+            "/// Adds.\n///\n/// Once:\n///\n/// ```\n/// assert_eq!(foo::add(1, 2), 3);\n/// ```\n///\n\
+             /// And again,\n/// with\n/// more\n/// said\n/// first:\n///\n/// ```\n/// assert_eq!(foo::add(2, 2), 5);\n/// ```\n\
+             pub fn add(a: i32, b: i32) -> i32 { a + b }\n",
+        );
+        let target = target_of(&lib).expect("a target");
+        let run = |line: usize| {
+            let mut out = String::new();
+            let end = run_doctest(
+                &cargo,
+                &target,
+                &Features::default(),
+                &lib,
+                line,
+                |l, _| {
+                    out.push_str(l);
+                    out.push('\n');
+                },
+                &AtomicBool::new(false),
+            );
+            (end, out)
+        };
+        let (end, out) = run(5);
+        assert_eq!(
+            end,
+            Ok(DoctestEnd::Ran(crate::spawn::RunEnd::Exited(0))),
+            "{out}"
+        );
+        assert!(
+            out.contains("1 passed") && out.contains("add (line 5)"),
+            "{out}"
+        );
+        let (end, out) = run(15);
+        assert_eq!(
+            end,
+            Ok(DoctestEnd::Ran(crate::spawn::RunEnd::Exited(101))),
+            "{out}"
+        );
+        assert!(
+            out.contains("add (line 15)") && !out.contains("add (line 5)"),
+            "{out}"
+        );
+    }
+
+    /// With Cargo on this machine: the program of a workspace's root
+    /// package is built where the workspace's `default-members` leave the
+    /// root out — named to Cargo, which else builds for the default
+    /// members and finds no such program in them.
+    #[test]
+    fn a_root_packages_program_is_built_whatever_the_default_members() {
+        let Some(cargo) = find_cargo() else {
+            eprintln!("no cargo here: skipped");
+            return;
+        };
+        let dir = TempDir::new("cargorun-default-members");
+        let root = dir.path();
+        write(
+            root,
+            "Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [workspace]\nmembers = [\".\", \"crates/core\"]\ndefault-members = [\"crates/core\"]\n",
+        );
+        let main = write(root, "src/main.rs", "fn main() {}\n");
+        write(
+            root,
+            "crates/core/Cargo.toml",
+            "[package]\nname = \"core2\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        );
+        let member = write(
+            root,
+            "crates/core/src/lib.rs",
+            "pub fn one() -> i32 { 1 }\n",
+        );
+        let target = target_of(&main).unwrap();
+        assert_eq!(target.select_package(), ["-p", "app"]);
+        // A member is selected by its own manifest: nothing more is said.
+        assert!(target_of(&member).unwrap().select_package().is_empty());
+        let mut lines = Vec::new();
+        let built = build(
+            &cargo,
+            &target,
+            false,
+            &Features::default(),
+            |l| lines.push(l.to_string()),
+            &AtomicBool::new(false),
+        )
+        .unwrap_or_else(|e| panic!("{e:?}: {lines:?}"));
+        assert!(built.executable.is_file(), "{built:?}");
     }
 
     /// With Cargo on this machine: a crate's tests are built, the test

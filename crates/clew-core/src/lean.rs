@@ -76,6 +76,7 @@ pub(crate) fn commands(source: &str) -> Vec<Range<usize>> {
             && !attributes_above
             && (!runs_on_above || declares(text))
             && starts_command(text)
+            && !comment_within(&source[offset..])
         {
             starts.push(offset);
             open = 0;
@@ -326,11 +327,56 @@ fn starts_command(line: &str) -> bool {
     if first.is_whitespace() || matches!(first, '|' | ')' | ']' | '}' | ',' | '⟩' | '·' | '.') {
         return false;
     }
-    let word = line
+    let mut words = line
         .split(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | '{' | ':'))
-        .next()
-        .unwrap_or_default();
+        .filter(|w| !w.is_empty());
+    let word = words.next().unwrap_or_default();
+    // `deriving instance Repr for Point` is a command of its own; a
+    // declaration's `deriving Repr` goes on with it. Read as that, the
+    // command was the end of the declaration above it.
+    if word == "deriving" && words.next() == Some("instance") {
+        return true;
+    }
     !CONTINUATIONS.contains(&word)
+}
+
+/// Most lines looked at under a comment for the code it stands over.
+const COMMENT_LOOK_AHEAD: usize = 64;
+
+/// Whether the comment `rest` begins with — a line at the first column,
+/// `rest` the source from it — is written inside the command above it: a
+/// comment alone (`--`, or a `/- … -/` that is no doc), with the next line
+/// of code indented, the proof going on under a note:
+///
+/// ```text
+///   · exact subset_adjoin_of_subset_right _ _ Set.subset_union_right
+/// -- Porting note: original proof times out
+///   · rintro x ⟨f, rfl⟩
+/// ```
+///
+/// Taken for a command's start, the note cut the theorem in two: its
+/// outline, its explanation and its steps ended there, and the rest of the
+/// proof was a command declaring nothing. A doc comment begins what it
+/// documents, and a comment over a line at the first column is the
+/// command it was.
+fn comment_within(rest: &str) -> bool {
+    let plain = rest.starts_with("--")
+        || (rest.starts_with("/-") && !rest.starts_with("/--") && !rest.starts_with("/-!"));
+    if !plain {
+        return false;
+    }
+    let mut depth = 0usize;
+    for line in rest.lines().take(COMMENT_LOOK_AHEAD) {
+        let inside = depth > 0;
+        (depth, _, _) = scan_line(line, depth, false);
+        let text = line.trim_start();
+        // A line of a comment, or of nothing: the code is further down.
+        if inside || text.is_empty() || text.starts_with("--") || text.starts_with("/-") {
+            continue;
+        }
+        return text.len() < line.len();
+    }
+    false
 }
 
 /// Whether a line's code ends where no command can — after `extends` or a
@@ -1040,7 +1086,7 @@ fn only_attributes(line: &str) -> bool {
 
 /// The byte index of the `]` closing the bracket `text` follows, brackets in
 /// string and character literals aside.
-fn closing_bracket(text: &str) -> Option<usize> {
+pub(crate) fn closing_bracket(text: &str) -> Option<usize> {
     let b = text.as_bytes();
     let mut depth = 0usize;
     let mut in_string = false;
@@ -1309,8 +1355,24 @@ fn typed_binders(signature: &str) -> std::collections::HashMap<&str, &str> {
 /// The names a Lean declaration binds: its parameters, in its signature
 /// (`(n : Nat)`, `{α : Type}`, `⦃x y : T⦄`, `[inst : Monad m]`), and in its
 /// body what `fun`, `λ`, `∀` and `∃` name up to their `=>`, `↦` or `,`, and
-/// `let`, `have`, `intro`, `obtain`, `rcases`, `rintro` and `cases` to the
-/// end of their line. Not a body's brackets: `(double n)` binds nothing.
+/// what its tactics and `let`s name. Not a body's brackets: `(double n)`
+/// binds nothing.
+///
+/// Only the names, not the terms beside them — one name bound hides every
+/// use of it in the declaration:
+///
+/// - `let`, `have` and `obtain` name what stands before their `:`, `:=` or
+///   `←` (`have h : P x := lemma x` names `h`; `have := lemma x` and
+///   `have : P x := …` name nothing);
+/// - `intro`, `intros` and `rintro` to the end of the tactic (a `;` or
+///   `<;>`, or the line's);
+/// - `rcases`, `cases` and `cases'` what follows their `with` — what
+///   stands before it is the term taken apart, a lemma applied as often as
+///   a hypothesis (`rcases exists_prime x with ⟨p, hp⟩`).
+///
+/// The whole line taken for names, `have := convergesTo_add h₁ …` hid
+/// `convergesTo_add` from all of its theorem, and a proof's lemmas had no
+/// callers.
 fn bound_names<'t>(signature: &'t str, body: &'t str) -> std::collections::HashSet<&'t str> {
     use crate::maps::lean::idents;
     let mut bound = std::collections::HashSet::new();
@@ -1339,17 +1401,53 @@ fn bound_names<'t>(signature: &'t str, body: &'t str) -> std::collections::HashS
                 .min()
                 .unwrap_or(tail.len());
             &tail[..end]
-        } else if matches!(
-            words.get(n.wrapping_sub(1)).map(|w| w.1),
-            Some("let" | "have" | "intro" | "intros" | "obtain" | "rcases" | "rintro" | "cases")
-        ) {
+        } else if let Some(&(keyword_at, keyword)) = n.checked_sub(1).and_then(|k| words.get(k))
+            && matches!(
+                keyword,
+                "let"
+                    | "have"
+                    | "intro"
+                    | "intros"
+                    | "obtain"
+                    | "rcases"
+                    | "rintro"
+                    | "cases"
+                    | "cases'"
+            )
+        {
+            // What stands between the keyword and this word: on its line,
+            // and for a name, before any `:` — `have : P x` names nothing.
+            let between = &body[keyword_at + keyword.len()..at];
+            if between.contains('\n') {
+                continue;
+            }
             let line = &rest[..line_end];
-            let end = [line.find(":="), line.find(':'), line.find(" with ")]
-                .into_iter()
-                .flatten()
-                .min()
-                .unwrap_or(line.len());
-            &line[..end]
+            let first = |marks: &[&str]| marks.iter().filter_map(|m| line.find(m)).min();
+            match keyword {
+                "let" | "have" | "obtain" => {
+                    if between.contains([':', '←']) {
+                        continue;
+                    }
+                    match first(&[":", "←", "<-"]) {
+                        Some(end) => &line[..end],
+                        // Nothing says where its name ends: the one word.
+                        None => &line[..word.len()],
+                    }
+                }
+                "intro" | "intros" | "rintro" => {
+                    &line[..first(&[";", "<;>"]).unwrap_or(line.len())]
+                }
+                _ => {
+                    // The term may be the keyword's first word, with its
+                    // `with` right behind: looked for from the keyword.
+                    let tactic = &body[keyword_at..at + line_end];
+                    let Some(with) = tactic.find(" with ") else {
+                        continue;
+                    };
+                    let names = &tactic[with + " with ".len()..];
+                    &names[..names.find(';').unwrap_or(names.len())]
+                }
+            }
         } else {
             continue;
         };
@@ -1626,6 +1724,103 @@ mod tests {
             assert!(!got.iter().any(|c| c.1 == name), "{name}: {got:?}");
         }
         assert_eq!(got.iter().filter(|c| c.1 == "double").count(), 2, "{got:?}");
+    }
+
+    /// A proof's tactics bind the names they give, not the terms they are
+    /// given: a lemma after an unnamed `have :=`, in a `have`'s statement,
+    /// taken apart by `rcases … with`, or used after an `intro` on its
+    /// line, is used — here and everywhere else in the theorem.
+    #[test]
+    fn a_tactics_terms_are_not_names_it_binds() {
+        let src = [
+            "theorem lemma_add (a b : Nat) : a + b = b + a := Nat.add_comm a b",
+            "",
+            "theorem lemma_mul (a b : Nat) : a * b = b * a := Nat.mul_comm a b",
+            "",
+            "theorem lemma_ex (n : Nat) : ∃ m, n < m := ⟨n + 1, Nat.lt_succ_self n⟩",
+            "",
+            "theorem lemma_le (n : Nat) : n ≤ n := Nat.le_refl n",
+            "",
+            "theorem lemma_do (n : Nat) : n = n := rfl",
+            "",
+            "theorem uses (x y : Nat) : True := by",
+            "  have := lemma_add x y",
+            "  have : lemma_le x = lemma_le x := rfl",
+            "  have hm : x * y = y * x := lemma_mul x y",
+            "  rcases lemma_ex x with ⟨bigger, hbigger⟩",
+            "  intro",
+            "  exact lemma_do x",
+            "  intro given; exact lemma_do given",
+            "  obtain ⟨witness, hw⟩ := lemma_ex y",
+            "  cases hm with",
+            "  | refl => trivial",
+            "",
+        ]
+        .join("\n");
+        let symbols = crate::outline::extract_located(&src, "lean");
+        let calls = calls(&src, &symbols);
+        let used: Vec<&str> = calls
+            .iter()
+            .filter(|c| c.caller.as_deref() == Some("uses") && !c.method)
+            .map(|c| c.callee.as_str())
+            .collect();
+        for lemma in ["lemma_add", "lemma_le", "lemma_mul", "lemma_ex", "lemma_do"] {
+            assert!(used.contains(&lemma), "{lemma}: {used:?}");
+        }
+        // What the tactics name is still bound.
+        for name in ["hm", "bigger", "hbigger", "given", "witness", "hw"] {
+            assert!(!used.contains(&name), "{name}: {used:?}");
+        }
+    }
+
+    /// A comment at the first column inside a proof — a porting note
+    /// between two of its tactics — starts no command: the theorem goes on
+    /// to its last line. One over a declaration at the first column is
+    /// still a command, as the declaration under it is; a doc comment
+    /// begins its own, and a `deriving instance` is a command where a
+    /// `deriving` clause is not.
+    #[test]
+    fn a_comment_inside_a_proof_starts_no_command() {
+        let src = [
+            "theorem adjoin (h : a = b) : b = a := by",
+            "  rw [h]",
+            "  · exact one",
+            "-- Porting note: original proof times out",
+            "  · rintro x",
+            "    exact two",
+            "/- An older proof:",
+            "  simp",
+            "-/",
+            "",
+            "  done",
+            "",
+            "-- A note on the next.",
+            "theorem next : True := trivial",
+            "/-- Its doc. -/",
+            "  theorem indented : True := trivial",
+            "def a := 1",
+            "deriving instance Repr for Point",
+            "structure Point where",
+            "  x : Nat",
+            "deriving Repr",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(
+            heads(&src),
+            [
+                "theorem adjoin (h : a = b) : b = a := by",
+                "-- A note on the next.",
+                "theorem next : True := trivial",
+                "/-- Its doc. -/",
+                "def a := 1",
+                "deriving instance Repr for Point",
+                "structure Point where",
+            ]
+        );
+        let outline = crate::outline::extract(&src, "lean");
+        let adjoin = outline.iter().find(|s| s.name == "adjoin").unwrap();
+        assert_eq!((adjoin.line, adjoin.end_line), (1, 11), "{adjoin:?}");
     }
 
     /// A namespace written indented has its declarations read one by one —

@@ -569,6 +569,13 @@ impl RustCtx {
             .get(file)
             .is_some_and(|f| f.items.contains(&type_namespace_key(name)))
     }
+
+    /// Whether the symbol index lists `name` as a macro `file` defines.
+    fn defines_macro(&self, file: &Path, name: &str) -> bool {
+        self.files
+            .get(file)
+            .is_some_and(|f| f.items.contains(&macro_namespace_key(name)))
+    }
 }
 
 /// A [`RustCtx`] as ONE file's resolution reads it: every file whose facts it
@@ -620,6 +627,11 @@ impl<'a> Consulted<'a> {
         self.ctx.defines_path_head(file, name)
     }
 
+    fn defines_macro(&self, file: &Path, name: &str) -> bool {
+        self.note(file);
+        self.ctx.defines_macro(file, name)
+    }
+
     /// The files read, sorted.
     fn into_read(self) -> Vec<PathBuf> {
         let mut read: Vec<PathBuf> = self.read.into_inner().into_iter().collect();
@@ -646,6 +658,9 @@ pub fn rust_item_keys(path: &Path, symbols: &[crate::index::SymbolEntry]) -> Rus
         if is_rust_type_namespace_item(&s.kind) {
             keys.insert(type_namespace_key(&s.name));
         }
+        if s.kind == "macro" {
+            keys.insert(macro_namespace_key(&s.name));
+        }
     }
     keys
 }
@@ -663,6 +678,12 @@ fn is_rust_type_namespace_item(kind: &str) -> bool {
 /// [`name_key`]: `::` ends no identifier, so the two never meet.
 fn type_namespace_key(name: &str) -> u64 {
     name_key(&format!("{}::", rust_identifier(name)))
+}
+
+/// The key that says a file defines the macro `name`, beside its
+/// [`name_key`]: `!` ends no identifier, so the two never meet.
+fn macro_namespace_key(name: &str) -> u64 {
+    name_key(&format!("{}!", rust_identifier(name)))
 }
 
 /// A process-stable 64-bit key for a name (std's SipHash with fixed keys).
@@ -2656,6 +2677,19 @@ impl Resolver {
                 {
                     return (Target::Internal(from.to_path_buf()), false);
                 }
+                // A macro of this file given a path (`macro_rules! impl_name
+                // { … }`, then `pub(crate) use impl_name;` — how a macro is
+                // exported by path): the one segment names it, and no crate.
+                // Taken for one, salvo's `impl_name`, `pop_feature` and six
+                // more stood among its libraries.
+                if !local
+                    && !extern_only
+                    && rest.is_empty()
+                    && ctx.defines_macro(from, name)
+                    && !self.rust_libs.contains_key(name)
+                {
+                    return (Target::Internal(from.to_path_buf()), false);
+                }
                 // A name an earlier `use` of this file brought in (`use
                 // crate::text;` then `pub use text::{LineHeight, Shaping};`,
                 // iced's shape) is where that `use` points; so is a module
@@ -3131,12 +3165,16 @@ impl Resolver {
             for d in dirs {
                 dir = dir.join(d);
             }
-            let flat = dir.join(format!("{last}.{ext}"));
-            if self.has_file(&flat) {
-                return Some(flat);
-            }
+            // The package before a module of its name, as Python looks:
+            // with `util/__init__.py` beside a `util.py` (a module being
+            // made a package, the old file not yet gone), `import util` is
+            // the package.
             let pkg = dir.join(last).join(format!("__init__.{ext}"));
-            self.has_file(&pkg).then_some(pkg)
+            if self.has_file(&pkg) {
+                return Some(pkg);
+            }
+            let flat = dir.join(format!("{last}.{ext}"));
+            self.has_file(&flat).then_some(flat)
         };
         found("py").or_else(|| found("pyi"))
     }
@@ -7569,6 +7607,44 @@ mod tests {
         );
     }
 
+    /// A package beside a module of its name is the one imported, as
+    /// Python looks: `app/util/__init__.py`, not `app/util.py`; a stub
+    /// still stands behind either.
+    #[test]
+    fn a_python_package_is_found_before_a_module_of_its_name() {
+        let root = Path::new("/proj");
+        let r = resolver(
+            root,
+            &[
+                "main.py",
+                "app/__init__.py",
+                "app/util.py",
+                "app/util/__init__.py",
+                "app/util/strings.py",
+                "app/only.py",
+                "app/typed.pyi",
+                "app/typed/__init__.py",
+            ],
+        );
+        let from = root.join("main.py");
+        assert_eq!(
+            r.resolve(&ri("app.util"), &from, "python"),
+            Target::Internal(root.join("app/util/__init__.py"))
+        );
+        assert_eq!(
+            r.resolve(&ri("app.util.strings"), &from, "python"),
+            Target::Internal(root.join("app/util/strings.py"))
+        );
+        assert_eq!(
+            r.resolve(&ri("app.only"), &from, "python"),
+            Target::Internal(root.join("app/only.py"))
+        );
+        assert_eq!(
+            r.resolve(&ri("app.typed"), &from, "python"),
+            Target::Internal(root.join("app/typed/__init__.py"))
+        );
+    }
+
     /// A `src/` layout's module, imported from a test beside it (pytest's
     /// `pythonpath = src`, Pyright's own default): the project's file, not a
     /// package named `cart`.
@@ -8298,6 +8374,41 @@ mod resolution_tests {
             .filter(|t| matches!(t, Target::External(_)))
             .collect();
         assert!(external.is_empty(), "{external:?}");
+    }
+
+    /// A macro of the file given a path by a `use` of its own name (salvo's
+    /// `feature/macros.rs`: `macro_rules! impl_name { … }`, then
+    /// `pub(crate) use impl_name;`, and a generated `pub use _select_user as
+    /// select;`) names that macro, not a crate — one in an inline module
+    /// and written `macro_rules ! name`, as a tool prints it, too. A crate
+    /// used by its one name is still one, where the file defines no macro
+    /// of that name.
+    #[test]
+    fn a_use_of_a_macro_of_the_file_is_no_library() {
+        let root = Path::new("/salvo");
+        let sources: &[(&str, &str)] = &[
+            ("src/lib.rs", "mod macros;\n"),
+            (
+                "src/macros.rs",
+                "macro_rules! impl_name {\n    () => {};\n}\n\
+                 pub(crate) use impl_name;\n\
+                 macro_rules! _select_user {\n    () => {};\n}\n\
+                 pub use _select_user as select;\n\
+                 pub mod user {\n    macro_rules ! _include_user { () => { } ; }\n    \
+                 pub use _include_user as include;\n}\n\
+                 use anyhow;\n",
+            ),
+        ];
+        let g = graph_from_sources(root, sources);
+        let external: Vec<String> = g
+            .imports(&root.join("src/macros.rs"))
+            .iter()
+            .filter_map(|e| match &e.target {
+                Target::External(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(external, ["anyhow"]);
     }
 
     /// just's integration tests: `Cargo.toml` names one `[[test]]` at

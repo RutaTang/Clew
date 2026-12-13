@@ -714,6 +714,9 @@ impl App {
         // has what it is written from now.
         if downstream {
             tasks.push(self.auto_write_arch_level());
+            // The roadmap too: its route is planned from what the
+            // explanations say its stops are for.
+            tasks.push(self.auto_plan_road());
         }
         // A refresh waiting is not run over a failure either: what it would
         // explain waits in `changed_sources` for the next change or pass.

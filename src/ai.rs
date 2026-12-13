@@ -5,4 +5,5 @@ pub mod fakerun;
 pub mod overview;
 pub mod render;
 pub mod richmd;
+pub mod roadplan;
 pub mod walkthrough;
