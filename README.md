@@ -41,13 +41,13 @@ Overview helps you to know what a project does, why it exists, and how it works.
 
 Architecture helps you to see what a project is made of, how its parts connect, and what is inside each one.
 
-<img src="assets/readme/architecture.gif" alt="Clew's Architecture page for the same tea shop: its parts inside a dashed boundary with the key ones labelled, who uses them above, and how it works beside. Pointed at, the teashop package lights up with its connections; a press goes inside it, to its own files and the path an order takes through them." width="1000" />
+<img src="assets/readme/architecture.gif" alt="Clew's Architecture page for the same tea shop: its parts inside a dashed boundary with the key ones labelled, who uses them above, and how it works beside. Pressed, the teashop package lights up with its connections; a second press goes inside it, to its own files and the path an order takes through them." width="1000" />
 
 ### Roadmap
 
 Roadmap helps you to read a project along a route AI plans for it: what to read first, which stops are key and why, how far you have read, and what to read next.
 
-<img src="assets/readme/roadmap.gif" alt="Clew's Roadmap page for the same tea shop: its files as stops along a planned route in three named stages, those already read ticked, the key ones labelled, and a pin on the one to read next. Pointed at, inventory.py says why it matters and lights up with the roads into and out of it; a press goes inside it, to its own class and methods as stops along a route of their own." width="1000" />
+<img src="assets/readme/roadmap.gif" alt="Clew's Roadmap page for the same tea shop: its files as stops along a planned route in three named stages, those already read ticked, the key ones labelled, and a pin on the one to read next. Pressed, inventory.py says why it matters and lights up with the roads into and out of it; a second press goes inside it, to its own class and methods as stops along a route of their own." width="1000" />
 
 ### Weak Spots
 

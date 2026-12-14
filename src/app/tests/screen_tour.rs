@@ -727,7 +727,7 @@ fn tour_the_app() {
         cam.shoot(
             &app,
             "page-architecture-pointed",
-            "Architecture, a part pointed at (ArchMsg::Point): the side panel on it",
+            "Architecture, a part picked (ArchMsg::Point): the side panel on it",
         );
         send(&mut app, Message::Arch(ArchMsg::Enter(n)));
         cam.shoot(

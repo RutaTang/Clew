@@ -3909,8 +3909,9 @@ pub enum ArchMsg {
     Up(usize),
     /// Go into box `0` of the level shown.
     Enter(usize),
-    /// The pointer is on box `0` of the level shown: the side panel says
-    /// what it is. `None`: a click on nothing, which lets it go.
+    /// Box `0` of the level shown is picked, by a click on it or on a row
+    /// that names it: the side panel says what it is. `None`: a click on
+    /// nothing, which lets it go.
     Point(Option<usize>),
     /// Open box `0`'s code.
     Open(usize),
@@ -3976,8 +3977,9 @@ pub enum RoadMsg {
     Up(usize),
     /// Go into stop `0` of the level shown.
     Enter(usize),
-    /// The pointer is on stop `0` of the level shown: the side panel says
-    /// what it is. `None`: a click on nothing, which lets it go.
+    /// Stop `0` of the level shown is picked, by a click on it or on a row
+    /// that names it: the side panel says what it is. `None`: a click on
+    /// nothing, which lets it go.
     Point(Option<usize>),
     /// Open stop `0`'s code, where reading it goes on: the first of it
     /// not ticked.

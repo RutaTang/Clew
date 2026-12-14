@@ -6938,11 +6938,12 @@ fn hey_clew_turned_on_while_listening_waits_once_it_is_turned_off() {
 }
 
 /// The Architecture page's boxes — drawn on a canvas, where no code of
-/// jump mode's reached — have one each: typed, the part is gone inside, as
-/// a click on its box goes. (With `JUMP_SHOT` set, the page is saved there
-/// with its codes, to look at.)
+/// jump mode's reached — have one each: typed, the box is picked, as a
+/// click on it picks it; and typed again, the box picked, the part is gone
+/// inside, as a second click goes. (With `JUMP_SHOT` set, the page is
+/// saved there with its codes, to look at.)
 #[test]
-fn a_box_of_the_architecture_is_gone_inside_by_its_code() {
+fn a_box_of_the_architecture_is_picked_and_gone_inside_by_its_code() {
     let (mut app, script, _) = voice_app("jump-arch", "");
     with_packages(&mut app);
     app.window_width = 1280.0;
@@ -6951,29 +6952,60 @@ fn a_box_of_the_architecture_is_gone_inside_by_its_code() {
     say_words(&mut app, &script, "Go to architecture.");
     assert!(app.proj.arch.showing, "{}", app.status);
     assert!(app.proj.arch.path.is_empty());
-    let _ = app.update(Message::Editor(EditorMsg::RunAction(
-        crate::keymap::Action::Jump,
-    )));
-    assert!(app.jump.is_some(), "{}", app.status);
-    if let Some(shots) = std::env::var_os("JUMP_SHOT").map(PathBuf::from) {
-        crate::ui::tests::shoot_window(&app, &shots, "j06-the-architecture");
+    // The codes up, as the window deals them.
+    let jump = |app: &mut App, shot: Option<&str>| -> Vec<(String, Message)> {
+        let _ = app.update(Message::Editor(EditorMsg::RunAction(
+            crate::keymap::Action::Jump,
+        )));
+        assert!(app.jump.is_some(), "{}", app.status);
+        if let Some(shots) = std::env::var_os("JUMP_SHOT").map(PathBuf::from)
+            && let Some(name) = shot
+        {
+            crate::ui::tests::shoot_window(app, &shots, name);
+        }
+        crate::ui::tests::draw_window(app);
+        let dealt = crate::ui::jump::dealt(app.main_window);
+        let codes: std::collections::HashSet<&str> =
+            dealt.iter().map(|(c, _)| c.as_str()).collect();
+        assert_eq!(codes.len(), dealt.len(), "each code is another");
+        dealt
+    };
+    let typed = |app: &mut App, code: &str| {
+        for c in code.chars() {
+            let _ = app.handle_key(
+                iced::keyboard::Key::Character(c.to_string().into()),
+                iced::keyboard::Modifiers::empty(),
+            );
+        }
+        assert!(app.jump.is_none(), "{}", app.status);
+    };
+    let level = app.proj.arch.level.clone().expect("the level shown");
+    let part = level.nodes.iter().position(|n| n.enter.is_some());
+    let part = part.expect("a box with a way in");
+    // Every box has a code, which picks it.
+    let dealt = jump(&mut app, Some("j06-the-architecture"));
+    for n in 0..level.nodes.len() {
+        let picks = |m: &Message| matches!(m, Message::Arch(ArchMsg::Point(Some(k))) if *k == n);
+        assert!(dealt.iter().any(|(_, m)| picks(m)), "box {n}: {dealt:?}");
     }
-    crate::ui::tests::draw_window(&app);
-    let dealt = crate::ui::jump::dealt(app.main_window);
-    let codes: std::collections::HashSet<&str> = dealt.iter().map(|(c, _)| c.as_str()).collect();
-    assert_eq!(codes.len(), dealt.len(), "each code is another");
+    let enters = |m: &Message| matches!(m, Message::Arch(ArchMsg::Enter(_)));
+    assert!(!dealt.iter().any(|(_, m)| enters(m)), "{dealt:?}");
     let (code, _) = dealt
         .iter()
-        .find(|(_, m)| matches!(m, Message::Arch(ArchMsg::Enter(_))))
-        .unwrap_or_else(|| panic!("a box to go inside: {dealt:?}"))
+        .find(|(_, m)| matches!(m, Message::Arch(ArchMsg::Point(Some(k))) if *k == part))
+        .expect("the box's code")
         .clone();
-    for c in code.chars() {
-        let _ = app.handle_key(
-            iced::keyboard::Key::Character(c.to_string().into()),
-            iced::keyboard::Modifiers::empty(),
-        );
-    }
-    assert!(app.jump.is_none(), "{}", app.status);
+    typed(&mut app, &code);
+    assert_eq!(app.proj.arch.pointed, Some(part), "{}", app.status);
+    assert!(app.proj.arch.path.is_empty(), "picked, not gone into");
+    // The same code again, the box picked.
+    let dealt = jump(&mut app, None);
+    let again = dealt.iter().find(|(c, _)| *c == code);
+    assert!(
+        matches!(again, Some((_, Message::Arch(ArchMsg::Enter(k)))) if *k == part),
+        "the picked box's code goes inside: {dealt:?}"
+    );
+    typed(&mut app, &code);
     assert_eq!(app.proj.arch.path.len(), 1, "gone inside: {}", app.status);
 }
 

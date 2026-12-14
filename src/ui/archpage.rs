@@ -1,10 +1,13 @@
 //! The architecture page (see `app::archpage`): a level of the project —
 //! the whole of it first — drawn as what it is made of inside a dashed
 //! boundary, who uses it in a row above, and what it is built on in a row
-//! below, arrows from each to what it uses. Pointed at, a box says what
-//! it is in the panel beside; clicked, it is gone into: its own parts, its
-//! own boundary, the same way. The panel says how the level works, as the
-//! model writes it, its main path numbered on the boxes.
+//! below, arrows from each to what it uses. Clicked, a box is picked: lit
+//! with its arrows, and said in the panel beside. Clicked again — a double
+//! click is both — it is gone into: its own parts, its own boundary, the
+//! same way. Under the pointer it is only shown to be there: a diagram that
+//! lit and said whatever the pointer crossed changed all the way to the
+//! panel. The panel says how the level works, as the model writes it, its
+//! main path numbered on the boxes.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -1435,6 +1438,8 @@ fn wires(edges: &[Edge], boxes: &[Boxed]) -> Vec<Wire> {
 
 #[derive(Debug, Default)]
 pub(crate) struct LevelState {
+    /// The box under the pointer: a hand over it, its border a little
+    /// stronger. A click picks a box, not this.
     hover: Option<usize>,
     pointer: Option<Point>,
     rev: u64,
@@ -1446,7 +1451,18 @@ pub(crate) struct LevelState {
     press: Option<Press>,
     dragging: bool,
     modifiers: iced::keyboard::Modifiers,
+    /// The box a click has just picked, till the diagram is built with it
+    /// picked: a second click that comes before then goes in all the same.
+    told: Option<usize>,
+    /// When a click last went into a box. A press close behind it is the
+    /// end of a double click on a box picked already, which its first
+    /// click went into: it picks nothing of the level it lands in.
+    entered: Option<std::time::Instant>,
 }
+
+/// How close behind a click its double's second press comes, at most: what
+/// iced counts a double click by.
+const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// A press on the diagram: where, on what, and how far it has moved since.
 #[derive(Debug, Clone, Copy)]
@@ -1455,6 +1471,9 @@ struct Press {
     hit: Option<usize>,
     last: Point,
     travel: f32,
+    /// The end of a double click whose first click went in already
+    /// ([`LevelState::entered`]): as a click, it does nothing more.
+    tail: bool,
 }
 
 /// The canvas: a level, as [`lay_out`] lays it out, at `zoom`.
@@ -1468,10 +1487,10 @@ pub(crate) struct LevelCanvas<'a> {
     pointed: Option<usize>,
 }
 
-/// A diagram on a canvas, moved about and pointed at: the architecture's
-/// level, the roadmap's. What it is laid out as, how it is zoomed, and what
-/// its presses say; the moving, the pointing and the click are the same
-/// for each.
+/// A diagram on a canvas, moved about and its boxes picked: the
+/// architecture's level, the roadmap's. What it is laid out as, how it is
+/// zoomed, and what its presses say; the moving, the picking and the going
+/// in are the same for each.
 trait Diagram {
     fn laid(&self) -> &Laid;
     /// Its revision: another diagram where it changed.
@@ -1481,10 +1500,20 @@ trait Diagram {
     fn about(&self) -> Option<Point>;
     /// The box the side panel says.
     fn pointed(&self) -> Option<usize>;
-    /// What a click on box `n` does.
-    fn click(&self, n: usize) -> Option<Message>;
-    /// The pointer is on box `n`, or a click on nothing let it go.
+    /// What going into box `n` is, where there is a way in.
+    fn enter(&self, n: usize) -> Option<Message>;
+    /// Box `n` is picked, or a click on nothing let it go.
     fn says_point(&self, n: Option<usize>) -> Message;
+    /// What a press on box `n` does — a click, a code typed in jump mode:
+    /// the first picks it, a second goes into it, as the Call Graph's do.
+    /// A double click is both, with no hurry asked of it.
+    fn press(&self, n: usize) -> Option<Message> {
+        if self.pointed() == Some(n) {
+            self.enter(n)
+        } else {
+            Some(self.says_point(Some(n)))
+        }
+    }
     /// The wheel zooms by `factor`, about the point `about` on the frame.
     fn says_zoom_by(&self, factor: f32, about: Option<Point>) -> Message;
 
@@ -1531,7 +1560,8 @@ trait Diagram {
     }
 
     /// What an event on the canvas does: the diagram moved by a drag or
-    /// the wheel, zoomed with Ctrl or ⌘ held, a box pointed at, a click.
+    /// the wheel, zoomed with Ctrl or ⌘ held, a box picked or gone into by
+    /// a click.
     fn handle(
         &self,
         state: &mut LevelState,
@@ -1549,21 +1579,17 @@ trait Diagram {
             state.hover = None;
             state.press = None;
             state.dragging = false;
+            state.told = None;
+        }
+        // The pick is the diagram's own now: no longer one only told.
+        if state.told.is_some() && state.told == self.pointed() {
+            state.told = None;
         }
         let moved = !state.ready || fresh || state.zoom != self.zoom() || pan != state.pan;
         state.pan = pan;
         state.zoom = self.zoom();
         state.size = size;
         state.ready = true;
-        // Pointing at a box tells the panel; the box it says stays lit
-        // till another is pointed at, or a click lands on nothing.
-        let point = |state: &mut LevelState, hover: Option<usize>| -> Option<Message> {
-            state.hover = hover;
-            match hover {
-                Some(n) if self.pointed() != Some(n) => Some(self.says_point(Some(n))),
-                _ => None,
-            }
-        };
         let action = match event {
             iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m)) => {
                 state.modifiers = *m;
@@ -1599,19 +1625,21 @@ trait Diagram {
                     return Some(Action::capture());
                 }
                 state.pan = next;
-                let hover = self.hit(next, at);
-                match point(state, hover) {
-                    Some(m) => Some(Action::publish(m).and_capture()),
-                    None => Some(Action::request_redraw().and_capture()),
-                }
+                state.hover = self.hit(next, at);
+                Some(Action::request_redraw().and_capture())
             }
             iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let at = cursor.position_in(bounds)?;
+                let tail = state
+                    .entered
+                    .take()
+                    .is_some_and(|then| then.elapsed() <= DOUBLE_CLICK);
                 state.press = Some(Press {
                     at,
                     hit: self.hit(state.pan, at),
                     last: at,
                     travel: 0.0,
+                    tail,
                 });
                 state.dragging = false;
                 Some(Action::capture())
@@ -1638,10 +1666,8 @@ trait Diagram {
                 }
                 let hover = at.and_then(|at| self.hit(state.pan, at));
                 let changed = hover != state.hover;
-                match point(state, hover) {
-                    Some(m) => Some(Action::publish(m)),
-                    None => changed.then(Action::request_redraw),
-                }
+                state.hover = hover;
+                changed.then(Action::request_redraw)
             }
             iced::Event::Mouse(mouse::Event::CursorLeft) => {
                 state.pointer = None;
@@ -1668,7 +1694,20 @@ trait Diagram {
                 if over != Some(hit) {
                     return None;
                 }
-                self.click(hit).map(|m| Action::publish(m).and_capture())
+                if press.tail {
+                    return Some(Action::capture());
+                }
+                // The first click picks the box, a second goes into it.
+                let picked = self.pointed() == Some(hit) || state.told == Some(hit);
+                let message = if picked {
+                    let message = self.enter(hit)?;
+                    state.entered = Some(std::time::Instant::now());
+                    message
+                } else {
+                    state.told = Some(hit);
+                    self.says_point(Some(hit))
+                };
+                Some(Action::publish(message).and_capture())
             }
             _ => None,
         };
@@ -1679,7 +1718,8 @@ trait Diagram {
     }
 
     /// The pointer over the canvas: a hand on what a click does
-    /// something on, a grip where the diagram can be moved.
+    /// something on — a box to pick, a picked one with a way in — a grip
+    /// where the diagram can be moved.
     fn interaction(
         &self,
         state: &LevelState,
@@ -1691,7 +1731,7 @@ trait Diagram {
             return Interaction::Grabbing;
         }
         match state.hover {
-            Some(n) if self.click(n).is_some() => Interaction::Pointer,
+            Some(n) if self.press(n).is_some() => Interaction::Pointer,
             _ if cursor.is_over(bounds) && self.movable(bounds.size()) => Interaction::Grab,
             _ => Interaction::default(),
         }
@@ -1727,8 +1767,8 @@ impl Diagram for LevelCanvas<'_> {
         Message::Arch(ArchMsg::ZoomBy { factor, about })
     }
 
-    /// What a click on box `n` does: go into it, else open its code.
-    fn click(&self, n: usize) -> Option<Message> {
+    /// Going into box `n`: its own level, else its code.
+    fn enter(&self, n: usize) -> Option<Message> {
         let node = self.level.nodes.get(n)?;
         if node.enter.is_some() {
             Some(Message::Arch(ArchMsg::Enter(n)))
@@ -1764,14 +1804,11 @@ impl canvas::Program<Message> for LevelCanvas<'_> {
         let size = bounds.size();
         let pan = self.pan(state, size);
         let laid = &self.laid;
-        // The box lit: the one under the pointer, else the one the panel
-        // says. Its arrows are drawn strong, the boxes they join lit with
-        // it, the rest faded.
-        let lit = if state.dragging {
-            None
-        } else {
-            state.hover.or(self.pointed)
-        };
+        // The box lit: the one picked, which the panel says. Its arrows
+        // are drawn strong, the boxes they join lit with it, the rest
+        // faded. The one under the pointer is shown to be there, no more.
+        let lit = self.pointed;
+        let over = if state.dragging { None } else { state.hover };
         let near: HashSet<usize> = match lit {
             Some(l) => self
                 .level
@@ -1801,11 +1838,11 @@ impl canvas::Program<Message> for LevelCanvas<'_> {
                 if b.rect.width <= 0.0 {
                     continue;
                 }
-                let dim = lit.is_some() && !near.contains(&i);
-                draw_box(frame, b, lit == Some(i), dim);
+                let dim = lit.is_some() && !near.contains(&i) && over != Some(i);
+                draw_box(frame, b, lit == Some(i), dim, over == Some(i));
             }
         });
-        // Jump mode's codes: each box a click does something on, by what
+        // Jump mode's codes: each box a press does something on, by what
         // shows of it in the window.
         if super::jump::spotting() {
             for (i, b) in laid.boxes.iter().enumerate() {
@@ -1818,7 +1855,7 @@ impl canvas::Program<Message> for LevelCanvas<'_> {
                 if let Some(seen) = in_window.intersection(&bounds)
                     && seen.width >= 8.0
                     && seen.height >= 8.0
-                    && let Some(message) = self.click(i)
+                    && let Some(message) = self.press(i)
                 {
                     super::jump::spot(seen, bounds, message);
                 }
@@ -2173,7 +2210,13 @@ fn draw_package(frame: &mut Frame, at: Point, colour: Color) {
     frame.stroke(&cube, Stroke::default().with_width(1.1).with_color(colour));
 }
 
-fn draw_box(frame: &mut Frame, b: &Boxed, lit: bool, dim: bool) {
+/// The border of a box under the pointer: the border's own, a step
+/// stronger — there to be pressed, and nothing said of it yet.
+fn over_border() -> Color {
+    theme::mix(theme::border(), theme::fg(), 0.35)
+}
+
+fn draw_box(frame: &mut Frame, b: &Boxed, lit: bool, dim: bool, over: bool) {
     let fade = if dim { 0.4 } else { 1.0 };
     let a = |c: Color| theme::with_alpha(c, c.a * fade);
     let r = b.rect;
@@ -2182,6 +2225,8 @@ fn draw_box(frame: &mut Frame, b: &Boxed, lit: bool, dim: bool) {
     let shadow = theme::scrim(if theme::is_light() { 0.07 } else { 0.28 });
     let border = if lit {
         theme::accent()
+    } else if over {
+        over_border()
     } else {
         theme::border()
     };
@@ -2235,22 +2280,11 @@ fn draw_box(frame: &mut Frame, b: &Boxed, lit: bool, dim: bool) {
                 right -= road::chip_width(words) + road::CHIP_GAP;
             }
             if !b.badge.is_empty() {
-                let w = super::steady::width_of(&b.badge, NOTE, crate::fonts::UI);
+                // Its kind, a fact's label of the weight's shape and size:
+                // side by side, the two are one row of labels.
                 let tw = super::steady::width_of(&b.title, TITLE, crate::fonts::UI_SEMIBOLD);
-                if x + tw + 10.0 + w + 12.0 < right {
-                    let chip = Rectangle::new(
-                        Point::new(right - w - 12.0, title_y - 9.0),
-                        Size::new(w + 12.0, 18.0),
-                    );
-                    frame.fill(&shape(chip, 9.0), a(theme::with_alpha(theme::fg(), 0.06)));
-                    say(
-                        frame,
-                        b.badge.clone(),
-                        Point::new(chip.x + 6.0, chip.center_y()),
-                        NOTE,
-                        crate::fonts::UI,
-                        a(theme::fg_muted()),
-                    );
+                if x + tw + 10.0 + road::chip_width(&b.badge) < right {
+                    road::draw_label(frame, &b.badge, road::Label::fact(), right, title_y, a);
                 }
             }
             let mut y = title_y + 22.0;
@@ -2335,6 +2369,8 @@ fn draw_box(frame: &mut Frame, b: &Boxed, lit: bool, dim: bool) {
             frame.fill(&body, a(theme::with_alpha(theme::fg(), 0.04)));
             let mut pen = Stroke::default().with_width(width).with_color(a(if lit {
                 theme::accent()
+            } else if over {
+                over_border()
             } else {
                 theme::with_alpha(theme::border(), 1.0)
             }));
@@ -2713,6 +2749,7 @@ pub(super) fn panel_head<'a>(
     title: String,
     code: bool,
     facts: Vec<Fact>,
+    weight: Option<Element<'a, Message>>,
     action: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     panel_head_marked(
@@ -2720,17 +2757,21 @@ pub(super) fn panel_head<'a>(
         title,
         code,
         facts,
+        weight,
         action,
     )
 }
 
 /// [`panel_head`], with `mark` where its dot is: what a row of the same
 /// thing is marked with — the roadmap's ring, ticked once it is read.
+/// `weight`, how much it matters on the route, is its card's own label
+/// ([`road::weight_label`]) after the facts.
 pub(super) fn panel_head_marked<'a>(
     mark: Option<Element<'a, Message>>,
     title: String,
     code: bool,
     facts: Vec<Fact>,
+    weight: Option<Element<'a, Message>>,
     action: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     // The mark beside the title's first line: centred on the whole of a
@@ -2749,7 +2790,7 @@ pub(super) fn panel_head_marked<'a>(
             })
             .color(theme::fg()),
     );
-    let labels = Row::with_children(facts.into_iter().map(fact_label))
+    let labels = Row::with_children(facts.into_iter().map(fact_label).chain(weight))
         .spacing(5)
         .wrap()
         .vertical_spacing(5);
@@ -2980,7 +3021,7 @@ fn marked_box_row<'a>(level: &Level, m: usize, right: String, key: bool) -> Elem
     panel_row(line, Some((m, named(level, m))))
 }
 
-/// The panel beside the diagram: what the box pointed at is, else the
+/// The panel beside the diagram: what the box picked is, else the
 /// level shown.
 /// `reading` is the parts inside in the order the diagram reads.
 fn side_panel<'a>(
@@ -3034,6 +3075,7 @@ fn level_panel<'a>(app: &'a App, level: &'a Level, reading: Vec<usize>) -> Eleme
         level.title.clone(),
         false,
         level_facts(level),
+        None,
         None
     )]
     .push(how_block(app, level))
@@ -3360,17 +3402,17 @@ fn node_panel<'a>(app: &'a App, level: &'a Level, n: usize) -> Element<'a, Messa
         What::Part | What::Group(_) => node.role().map(role_color),
         _ => None,
     };
-    let mut facts = node_facts(level, node);
+    let facts = node_facts(level, node);
     // The level turns on it: said with what it is, as the roadmap's panel
-    // says it.
-    if node.band == Band::Inside && said.key.contains(&node.name) {
-        facts.push((tr!("Key").to_string(), None));
-    }
+    // says it, in its box's own label.
+    let key = (node.band == Band::Inside && said.key.contains(&node.name))
+        .then(|| road::weight_label(tr!("Key"), crate::roadmap::Weight::Key));
     let head = panel_head(
         dot,
         named(level, n),
         node.what == What::Library,
         facts,
+        key,
         None,
     );
     let mut col = column![container(back), head].spacing(18);
@@ -3761,43 +3803,52 @@ mod tests {
         assert_eq!(laid.boxes[1].lines, vec!["Draws the window.".to_string()]);
     }
 
-    /// A click on a box with a level of its own goes in; on one without,
-    /// opens its code.
+    /// A box with a level of its own is gone into; one without, its code
+    /// opened. A press picks a box first, and goes into the one picked —
+    /// where there is a way in: a picked box with none has nothing more
+    /// for a press to do, and no hand is shown over it.
     #[test]
-    fn a_click_goes_in_or_opens_the_code() {
+    fn a_press_picks_a_box_and_goes_into_the_one_picked() {
         let mut level = level();
         level.nodes[1].enter = None;
-        let laid = Rc::new(lay_out(&level, &Said::default(), 900.0));
-        let canvas = LevelCanvas {
-            level: &level,
-            laid,
-            rev: 1,
-            zoom: 1.0,
-            about: None,
-            pointed: None,
-        };
-        assert!(matches!(
-            canvas.click(0),
-            Some(Message::Arch(ArchMsg::Enter(0)))
-        ));
-        assert!(matches!(
-            canvas.click(1),
-            Some(Message::Arch(ArchMsg::Open(1)))
-        ));
-        // The outside opens nothing.
-        let mut level = level.clone();
         level.nodes[3].open = None;
         level.nodes[3].enter = None;
         let laid = Rc::new(lay_out(&level, &Said::default(), 900.0));
-        let canvas = LevelCanvas {
-            level: &level,
-            laid,
-            rev: 1,
-            zoom: 1.0,
-            about: None,
-            pointed: None,
-        };
-        assert!(canvas.click(3).is_none());
+        let c = canvas(&level, &laid, 1.0, None, None);
+        assert!(matches!(c.enter(0), Some(Message::Arch(ArchMsg::Enter(0)))));
+        assert!(matches!(c.enter(1), Some(Message::Arch(ArchMsg::Open(1)))));
+        assert!(c.enter(3).is_none(), "the outside opens nothing");
+        // Nothing picked: a press picks, whatever the box.
+        for n in [0, 1, 3] {
+            assert!(
+                matches!(c.press(n), Some(Message::Arch(ArchMsg::Point(Some(m)))) if m == n),
+                "{n}"
+            );
+        }
+        // Picked: a press goes in.
+        let c = canvas(&level, &laid, 1.0, None, Some(0));
+        assert!(matches!(c.press(0), Some(Message::Arch(ArchMsg::Enter(0)))));
+        assert!(matches!(
+            c.press(1),
+            Some(Message::Arch(ArchMsg::Point(Some(1))))
+        ));
+        let c = canvas(&level, &laid, 1.0, None, Some(1));
+        assert!(matches!(c.press(1), Some(Message::Arch(ArchMsg::Open(1)))));
+        let c = canvas(&level, &laid, 1.0, None, Some(3));
+        assert!(c.press(3).is_none());
+        // The hand is over what a press does something on.
+        use iced::advanced::mouse::{Cursor, Interaction};
+        let bounds = frame(Size::new(laid.width, laid.height));
+        let mut state = LevelState::default();
+        let at = on_box(&state, &laid, 3);
+        send(&c, &mut state, bounds, moved(at), at);
+        let at = on_box(&state, &laid, 3);
+        send(&c, &mut state, bounds, moved(at), at);
+        assert_eq!(state.hover, Some(3));
+        let cursor = Cursor::Available(Point::new(bounds.x + at.x, bounds.y + at.y));
+        assert_ne!(c.interaction(&state, bounds, cursor), Interaction::Pointer);
+        let c = canvas(&level, &laid, 1.0, None, None);
+        assert_eq!(c.interaction(&state, bounds, cursor), Interaction::Pointer);
     }
 
     fn canvas<'a>(
@@ -3974,30 +4025,72 @@ mod tests {
         }
     }
 
-    /// Pointing at a box tells the panel; a click on nothing lets it go.
-    /// Dragged, a diagram larger than its frame follows the pointer, and
-    /// what it was let go on is not entered; a click goes in.
+    /// A click at `at`: the press, and what its release sent.
+    fn click_at(
+        c: &LevelCanvas<'_>,
+        state: &mut LevelState,
+        bounds: Rectangle,
+        at: Point,
+    ) -> (Option<Message>, bool) {
+        send(c, state, bounds, press(), at);
+        send(c, state, bounds, release(), at)
+    }
+
+    /// The pointer over a box tells the panel nothing: the box is only
+    /// shown to be under it. A click picks it, a second goes in — a double
+    /// click's second too, come before the page was built with the box
+    /// picked — and a click on nothing lets it go. Dragged, a diagram
+    /// larger than its frame follows the pointer, and what it was let go
+    /// on is neither picked nor entered.
     #[test]
-    fn a_point_tells_the_panel_a_drag_moves_and_a_click_goes_in() {
+    fn a_click_picks_a_box_a_second_goes_in_and_a_drag_moves() {
         let level = level();
         let laid = Rc::new(lay_out(&level, &Said::default(), 900.0));
         // Twice its size, it is wider than its frame and opens at its left
-        // edge, the box pointed at in view.
+        // edge, the box clicked in view.
         let bounds = frame(Size::new((laid.width * 1.5).round(), laid.height));
         let c = canvas(&level, &laid, 2.0, None, None);
         let mut state = LevelState::default();
         let corner = Point::new(1.0, 1.0);
         send(&c, &mut state, bounds, moved(corner), corner);
         let at = on_box(&state, &laid, 0);
+        assert!(send(&c, &mut state, bounds, moved(at), at).0.is_none());
+        assert_eq!(state.hover, Some(0));
+        // A click picks it.
         assert!(matches!(
-            send(&c, &mut state, bounds, moved(at), at),
-            (Some(Message::Arch(ArchMsg::Point(Some(0)))), _)
+            click_at(&c, &mut state, bounds, at),
+            (Some(Message::Arch(ArchMsg::Point(Some(0)))), true)
         ));
-        // Said already: not again.
+        // A second, the page not built again yet, goes in all the same.
+        assert!(matches!(
+            click_at(&c, &mut state, bounds, at),
+            (Some(Message::Arch(ArchMsg::Enter(0))), true)
+        ));
+        // The end of a double click whose first click went in: nothing
+        // more, in the level it lands in.
+        state.entered = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        let (sent, kept) = click_at(&c, &mut state, bounds, at);
+        assert!(sent.is_none() && kept, "{sent:?}");
+        assert!(state.entered.is_none());
+        // A click long after one that went in is a click as any other.
         let c = canvas(&level, &laid, 2.0, None, Some(0));
-        let to = Point::new(at.x + 1.0, at.y);
-        assert!(send(&c, &mut state, bounds, moved(to), to).0.is_none());
+        state.entered = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(1));
+        assert!(matches!(
+            click_at(&c, &mut state, bounds, at),
+            (Some(Message::Arch(ArchMsg::Enter(0))), true)
+        ));
+        state.entered = None;
+        // Picked by the app's word, the box is no longer one only told:
+        // let go by the panel, a click picks it again.
+        send(&c, &mut state, bounds, moved(at), at);
+        assert!(state.told.is_none());
+        let c = canvas(&level, &laid, 2.0, None, None);
+        assert!(matches!(
+            click_at(&c, &mut state, bounds, at),
+            (Some(Message::Arch(ArchMsg::Point(Some(0)))), true)
+        ));
         // A drag.
+        let c = canvas(&level, &laid, 2.0, None, Some(0));
         let pan = state.pan;
         send(&c, &mut state, bounds, press(), at);
         let to = Point::new(at.x - 120.0, at.y);
@@ -4009,11 +4102,11 @@ mod tests {
         // A click, where the box is now.
         let at = on_box(&state, &laid, 0);
         send(&c, &mut state, bounds, moved(at), at);
-        send(&c, &mut state, bounds, press(), at);
         assert!(matches!(
-            send(&c, &mut state, bounds, release(), at),
+            click_at(&c, &mut state, bounds, at),
             (Some(Message::Arch(ArchMsg::Enter(0))), true)
         ));
+        state.entered = None;
         // A click on nothing.
         let empty = Point::new(bounds.width - 2.0, bounds.height - 2.0);
         assert!(c.hit(state.pan, empty).is_none(), "the corner is empty");

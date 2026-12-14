@@ -7,8 +7,9 @@
 //! Where the model planned a route across the level, the map is drawn
 //! along it: a stage of the route after another, each under its name, the
 //! stops it turns on and those a glance is enough for labelled so.
-//! Pointed at, a stop says what it is in the panel beside; clicked, it is
-//! gone into — its own level, drawn the same way — or its code opened.
+//! Clicked, a stop is picked: lit with its roads, and said in the panel
+//! beside. Clicked again — a double click is both — it is gone into, its
+//! own level drawn the same way, or its code opened.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -79,11 +80,11 @@ fn weight_said(stop: &Stop) -> Option<&'static str> {
     }
 }
 
-/// A weight's label on a card: its words' size, the room round them, and
-/// what stands between it and the name before it.
+/// A label on a card — a stop's weight, a box's kind: its words' size, the
+/// room round them, and what stands between it and the name before it.
 const CHIP: f32 = ts::CAPTION;
-const CHIP_PAD: f32 = 5.0;
-const CHIP_H: f32 = 15.0;
+const CHIP_PAD: f32 = 6.0;
+const CHIP_H: f32 = 17.0;
 pub(super) const CHIP_GAP: f32 = 6.0;
 
 /// How wide a weight's label saying `words` is on a card.
@@ -97,13 +98,43 @@ fn chip_room(stop: &Stop) -> f32 {
     weight_said(stop).map_or(0.0, |words| chip_width(words) + CHIP_GAP)
 }
 
-/// The ink and the wash of a weight's label: what the level turns on in
-/// the words' own ink, what a glance is enough for fainter than the
-/// facts' labels are.
-fn weight_colours(weight: Weight) -> (Color, Color) {
-    match weight {
-        Weight::Key => (theme::fg(), theme::with_alpha(theme::fg(), 0.12)),
-        _ => (theme::dim(), theme::with_alpha(theme::fg(), 0.05)),
+/// How a label is drawn: its words' ink, what it is filled with, and the
+/// line round it.
+#[derive(Clone, Copy)]
+pub(super) struct Label {
+    ink: Color,
+    wash: Option<Color>,
+    line: Option<Color>,
+}
+
+impl Label {
+    /// A fact's: grey on a quiet wash, as every fact's label is.
+    pub(super) fn fact() -> Self {
+        Label {
+            ink: theme::fg_muted(),
+            wash: Some(theme::with_alpha(theme::fg(), 0.06)),
+            line: None,
+        }
+    }
+
+    /// A weight's. What the level turns on is in the accent on a wash of
+    /// it: the one label in a colour, for the one thing on the map that
+    /// asks to be noticed. What a glance is enough for is an outline with
+    /// nothing in it, lighter than a fact's. Grey on grey, the two read as
+    /// one more fact each, and the second as a label switched off.
+    pub(super) fn weight(weight: Weight) -> Self {
+        match weight {
+            Weight::Key => Label {
+                ink: theme::accent(),
+                wash: Some(theme::with_alpha(theme::accent(), 0.14)),
+                line: None,
+            },
+            _ => Label {
+                ink: theme::fg_muted(),
+                wash: None,
+                line: Some(theme::border()),
+            },
+        }
     }
 }
 
@@ -118,21 +149,42 @@ pub(super) fn draw_chip(
     y: f32,
     a: impl Fn(Color) -> Color,
 ) {
-    let (ink, wash) = weight_colours(weight);
+    draw_label(frame, words, Label::weight(weight), right, y, a);
+}
+
+/// A label drawn on a card as `look` has it, its right end at `right` and
+/// its middle at `y`, faded as the card is by `a`: every label of a card
+/// is one shape and one size, whatever it says.
+pub(super) fn draw_label(
+    frame: &mut Frame,
+    words: &str,
+    look: Label,
+    right: f32,
+    y: f32,
+    a: impl Fn(Color) -> Color,
+) {
     let w = chip_width(words);
-    let chip = Shape::rounded_rectangle(
-        Point::new(right - w, y - CHIP_H / 2.0),
-        Size::new(w, CHIP_H),
-        (CHIP_H / 2.0).into(),
-    );
-    frame.fill(&chip, a(wash));
+    let at = Point::new(right - w, y - CHIP_H / 2.0);
+    if let Some(wash) = look.wash {
+        let chip = Shape::rounded_rectangle(at, Size::new(w, CHIP_H), (CHIP_H / 2.0).into());
+        frame.fill(&chip, a(wash));
+    }
+    if let Some(line) = look.line {
+        // Inside its bounds by half its width: a line as sharp as a card's.
+        let chip = Shape::rounded_rectangle(
+            Point::new(at.x + 0.5, at.y + 0.5),
+            Size::new(w - 1.0, CHIP_H - 1.0),
+            ((CHIP_H - 1.0) / 2.0).into(),
+        );
+        frame.stroke(&chip, Stroke::default().with_width(1.0).with_color(a(line)));
+    }
     say(
         frame,
         words.to_string(),
-        Point::new(right - w + CHIP_PAD, y),
+        Point::new(at.x + CHIP_PAD, y),
         CHIP,
         crate::fonts::UI,
-        a(ink),
+        a(look.ink),
     );
 }
 
@@ -569,8 +621,8 @@ impl Diagram for RoadCanvas<'_> {
         Message::Road(RoadMsg::ZoomBy { factor, about })
     }
 
-    /// What a click on stop `n` does: go into it, else open its code.
-    fn click(&self, n: usize) -> Option<Message> {
+    /// Going into stop `n`: its own level, else its code.
+    fn enter(&self, n: usize) -> Option<Message> {
         let stop = self.map.stops.get(n)?;
         if stop.enter.is_some() {
             Some(Message::Road(RoadMsg::Enter(n)))
@@ -751,14 +803,11 @@ impl canvas::Program<Message> for RoadCanvas<'_> {
         let size = bounds.size();
         let pan = self.pan(state, size);
         let laid = &self.laid;
-        // The stop lit: the one under the pointer, else the one the panel
-        // says. Its roads are drawn strong, the stops they join lit with
-        // it, the rest faded.
-        let lit = if state.dragging {
-            None
-        } else {
-            state.hover.or(self.pointed)
-        };
+        // The stop lit: the one picked, which the panel says. Its roads
+        // are drawn strong, the stops they join lit with it, the rest
+        // faded. The one under the pointer is shown to be there, no more.
+        let lit = self.pointed;
+        let over = if state.dragging { None } else { state.hover };
         let near: HashSet<usize> = match lit {
             Some(l) => self
                 .map
@@ -795,7 +844,7 @@ impl canvas::Program<Message> for RoadCanvas<'_> {
         cards.with_save(|frame| {
             placing(frame);
             for (n, b) in laid.boxes.iter().enumerate() {
-                let dim = lit.is_some() && !near.contains(&n);
+                let dim = lit.is_some() && !near.contains(&n) && over != Some(n);
                 draw_stop(
                     frame,
                     b,
@@ -804,10 +853,11 @@ impl canvas::Program<Message> for RoadCanvas<'_> {
                     n,
                     lit == Some(n),
                     dim,
+                    over == Some(n),
                 );
             }
         });
-        // Jump mode's codes: each card a click does something on, by what
+        // Jump mode's codes: each card a press does something on, by what
         // shows of it in the window.
         if super::super::jump::spotting() {
             for (i, b) in laid.boxes.iter().enumerate() {
@@ -820,7 +870,7 @@ impl canvas::Program<Message> for RoadCanvas<'_> {
                 if let Some(seen) = in_window.intersection(&bounds)
                     && seen.width >= 8.0
                     && seen.height >= 8.0
-                    && let Some(message) = self.click(i)
+                    && let Some(message) = self.press(i)
                 {
                     super::super::jump::spot(seen, bounds, message);
                 }
@@ -919,7 +969,9 @@ fn draw_next(frame: &mut Frame, r: Rectangle) {
 /// A stop's card: its mark and its name, what it is for in a line or two, and —
 /// where there is something in it to tick — a bar filled to what is
 /// ticked with the count at its end. `lit`, its border is the accent's;
-/// `dim`, it stands back for the stop that is.
+/// `dim`, it stands back for the stop that is; `over`, the pointer is on
+/// it, and its border is a step stronger.
+#[allow(clippy::too_many_arguments)]
 fn draw_stop(
     frame: &mut Frame,
     b: &Boxed,
@@ -928,6 +980,7 @@ fn draw_stop(
     n: usize,
     lit: bool,
     dim: bool,
+    over: bool,
 ) {
     let state = reading.state.get(n).copied().unwrap_or(State::Ahead);
     let next = reading.next == Some(n);
@@ -944,6 +997,8 @@ fn draw_stop(
     frame.fill(&body, theme::bg_panel());
     let (border, width) = if lit || (next && !dim) {
         (theme::accent(), 1.6)
+    } else if over {
+        (super::over_border(), 1.0)
     } else {
         (theme::border(), 1.0)
     };
@@ -1238,16 +1293,30 @@ fn progress_line<'a>(done: usize, total: usize) -> Element<'a, Message> {
     )
 }
 
-/// A weight's label in the panel: the card's, in a row.
+/// A weight's label in the panel: the card's, in a row and beside a
+/// title's facts.
 pub(super) fn weight_label<'a>(words: &'static str, weight: Weight) -> Element<'a, Message> {
-    let (ink, wash) = weight_colours(weight);
-    container(text(words).size(CHIP).color(ink).wrapping(Wrapping::None))
-        .padding(theme::chip_pad(CHIP_PAD))
-        .style(move |t| iced::widget::container::Style {
-            background: Some(wash.into()),
-            ..theme::chip(t)
-        })
-        .into()
+    let look = Label::weight(weight);
+    container(
+        text(words)
+            .size(CHIP)
+            .color(look.ink)
+            .wrapping(Wrapping::None),
+    )
+    .padding(theme::chip_pad(CHIP_PAD))
+    .style(move |t| {
+        let chip = theme::chip(t);
+        iced::widget::container::Style {
+            background: look.wash.map(Into::into),
+            border: iced::Border {
+                color: look.line.unwrap_or(Color::TRANSPARENT),
+                width: if look.line.is_some() { 1.0 } else { 0.0 },
+                ..chip.border
+            },
+            ..chip
+        }
+    })
+    .into()
 }
 
 /// What to look for in a stop and why it matters where it stands on the
@@ -1424,6 +1493,7 @@ fn level_panel<'a>(
                 false,
                 vec![(stops_said(map), None)],
                 None,
+                None,
             ),
             progress_line(done, total),
         ]
@@ -1475,7 +1545,7 @@ fn level_panel<'a>(
     panel_frame(col, foot, false)
 }
 
-/// The stop pointed at: what it is and how far the reader is through it,
+/// The stop picked: what it is and how far the reader is through it,
 /// what leads to it and what it leads to — by which calls, the roads say
 /// on the map while it is lit. At its foot, the ways on: its code, its
 /// own level, its tick.
@@ -1504,15 +1574,13 @@ fn stop_panel<'a>(
         Message::Road(RoadMsg::Point(None)),
     ));
     let done = reading.done.get(n).copied().unwrap_or(0);
-    let mut facts: Vec<Fact> = match &stop.symbol {
+    let facts: Vec<Fact> = match &stop.symbol {
         Some(symbol) => vec![(symbol.kind.clone(), None)],
         None if stop.kind == Kind::Part => vec![(files_said(stop.sources), None)],
         None => Vec::new(),
     };
-    // Its weight on the route, with what it is.
-    if let Some(words) = weight_said(stop) {
-        facts.push((words.to_string(), None));
-    }
+    // Its weight on the route, with what it is: its card's label.
+    let weight = weight_said(stop).map(|words| weight_label(words, stop.weight));
     // Its mark as its rows and its card have it: the ring, ticked once
     // it is read. A dot filled said nothing of that.
     let head = panel_head_marked(
@@ -1520,6 +1588,7 @@ fn stop_panel<'a>(
         stop.name.clone(),
         stop.kind == Kind::Symbol,
         facts,
+        weight,
         None,
     );
     let mut top = column![head].spacing(12);
@@ -1662,6 +1731,75 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A press on a stop picks it; on the one picked, goes into its own
+    /// level, or opens its code where it has none. The map's canvas is the
+    /// architecture's: a click that picks is told to the roadmap.
+    #[test]
+    fn a_press_picks_a_stop_and_goes_into_the_one_picked() {
+        use iced::widget::canvas::Program;
+        let mut map = map(3, &[(0, 1), (1, 2)]);
+        map.stops[1].enter = Some(Vec::new());
+        let laid = Rc::new(lay_out_road(&map, Size::new(1200.0, 800.0)));
+        let reading = Rc::new(map.reading(Vec::new(), None));
+        let canvas = |pointed| RoadCanvas {
+            map: &map,
+            reading: reading.clone(),
+            laid: laid.clone(),
+            rev: 1,
+            zoom: 1.0,
+            about: None,
+            pointed,
+        };
+        let c = canvas(None);
+        for n in 0..3 {
+            assert!(
+                matches!(c.press(n), Some(Message::Road(RoadMsg::Point(Some(m)))) if m == n),
+                "{n}"
+            );
+        }
+        assert!(matches!(
+            canvas(Some(0)).press(0),
+            Some(Message::Road(RoadMsg::Open(0)))
+        ));
+        assert!(matches!(
+            canvas(Some(1)).press(1),
+            Some(Message::Road(RoadMsg::Enter(1)))
+        ));
+        // A click on the map, by the canvas the two pages share.
+        let bounds = Rectangle::new(Point::new(40.0, 120.0), Size::new(laid.width, laid.height));
+        let mut state = LevelState::default();
+        let mut click = |c: &RoadCanvas<'_>| {
+            let r = laid.boxes[1].rect;
+            let cursor = iced::advanced::mouse::Cursor::Available(Point::new(
+                bounds.x + r.center_x(),
+                bounds.y + r.center_y(),
+            ));
+            let mouse = |e| iced::Event::Mouse(e);
+            let left = iced::mouse::Button::Left;
+            c.update(
+                &mut state,
+                &mouse(iced::mouse::Event::ButtonPressed(left)),
+                bounds,
+                cursor,
+            );
+            c.update(
+                &mut state,
+                &mouse(iced::mouse::Event::ButtonReleased(left)),
+                bounds,
+                cursor,
+            )
+            .and_then(|action| action.into_inner().0)
+        };
+        assert!(matches!(
+            click(&canvas(None)),
+            Some(Message::Road(RoadMsg::Point(Some(1))))
+        ));
+        assert!(matches!(
+            click(&canvas(Some(1))),
+            Some(Message::Road(RoadMsg::Enter(1)))
+        ));
     }
 
     /// A route planned is what the map is drawn along: each stage from a
