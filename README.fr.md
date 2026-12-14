@@ -41,13 +41,13 @@ La Vue d’ensemble vous aide à savoir ce que fait un projet, pourquoi il exist
 
 L’Architecture vous aide à voir de quoi un projet est fait, comment ses parties sont reliées et ce que contient chacune d’elles.
 
-<img src="assets/readme/architecture.gif" alt="La page Architecture de Clew pour la même boutique de thé : ses parties dans un cadre en pointillés, les essentielles étiquetées, ce qui les utilise au-dessus, et son fonctionnement à côté. Sous le pointeur, le paquet teashop s’allume avec ses liens ; un clic y fait entrer, jusqu’à ses propres fichiers et au chemin qu’y suit une commande." width="1000" />
+<img src="assets/readme/architecture.gif" alt="La page Architecture de Clew pour la même boutique de thé : ses parties dans un cadre en pointillés, les essentielles étiquetées, ce qui les utilise au-dessus, et son fonctionnement à côté. Un clic, et le paquet teashop s’allume avec ses liens ; un second y fait entrer, jusqu’à ses propres fichiers et au chemin qu’y suit une commande." width="1000" />
 
 ### Feuille de route
 
 La Feuille de route vous aide à lire un projet en suivant un itinéraire que l’IA lui prépare : ce qu’il faut lire d’abord, quelles étapes sont essentielles et pourquoi, où vous en êtes, et ce qu’il faut lire ensuite.
 
-<img src="assets/readme/roadmap.gif" alt="La page Feuille de route de Clew pour la même boutique de thé : ses fichiers comme étapes le long d’un itinéraire en trois parties nommées, ceux déjà lus cochés, les essentiels étiquetés, et une épingle sur celui à lire ensuite. Sous le pointeur, inventory.py dit pourquoi il compte et s’allume avec les routes qui y mènent et qui en partent ; un clic y fait entrer, jusqu’à sa classe et ses méthodes, étapes d’un itinéraire à elles." width="1000" />
+<img src="assets/readme/roadmap.gif" alt="La page Feuille de route de Clew pour la même boutique de thé : ses fichiers comme étapes le long d’un itinéraire en trois parties nommées, ceux déjà lus cochés, les essentiels étiquetés, et une épingle sur celui à lire ensuite. Un clic, et inventory.py dit pourquoi il compte et s’allume avec les routes qui y mènent et qui en partent ; un second y fait entrer, jusqu’à sa classe et ses méthodes, étapes d’un itinéraire à elles." width="1000" />
 
 ### Points faibles
 

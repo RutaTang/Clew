@@ -49,7 +49,7 @@ pub struct RoadPage {
     pub(crate) map_rev: u64,
     /// The names of the levels on the way to it, the whole project's first.
     pub(crate) trail: Vec<String>,
-    /// The stop the side panel says, pointed at last.
+    /// The stop the side panel says: the one picked last, by a click.
     pub(crate) pointed: Option<usize>,
     /// How far the map is zoomed.
     pub(crate) zoom: ArchZoom,
@@ -803,7 +803,7 @@ impl App {
         self.proj.road.showing && self.proj.road.map.is_some()
     }
 
-    /// Go to the level at `path`: drawn whole, nothing pointed at.
+    /// Go to the level at `path`: drawn whole, nothing picked.
     fn go_to_road_level(&mut self, path: Vec<Step>) {
         self.proj.road.path = path;
         self.proj.road.pointed = None;

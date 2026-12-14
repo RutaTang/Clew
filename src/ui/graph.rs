@@ -1682,6 +1682,7 @@ pub(crate) fn node_panel<'a>(
         title,
         false,
         facts,
+        None,
         Some(steps.into()),
     );
     let mut col = column![head].spacing(18);

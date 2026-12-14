@@ -35987,7 +35987,14 @@ fn frame_of_window(
 /// read, indexed, its imports and structure read, its call graph built. No
 /// language server is started and nothing is written beside it.
 fn readme_teashop() -> App {
-    let tour = crate::app::tests::isolated_data_dir().join("readme-tour");
+    teashop_in("readme-tour")
+}
+
+/// [`readme_teashop`]'s, written into `folder` of the tests' data
+/// directory: a test run beside another that opens Tea Shop has a copy of
+/// its own, as two writing the one folder at once fail.
+fn teashop_in(folder: &str) -> App {
+    let tour = crate::app::tests::isolated_data_dir().join(folder);
     let placed = crate::app::tour_sample::place(&tour).expect("Tea Shop written");
     assert!(placed.history, "git writes its history");
     readme_opened(placed.root.canonicalize().unwrap())
@@ -36386,7 +36393,8 @@ fn readme_levels() -> std::collections::BTreeMap<String, crate::archhow::Written
 }
 
 /// The frames of the README's Architecture, in `dir`: the whole project,
-/// its `teashop` package pointed at, and the inside of it a press opens.
+/// its `teashop` package picked by a press, and the inside of it a second
+/// press opens.
 /// Where the package's box is drawn, in the window's points, is left in
 /// `architecture-press.txt` (where it is pressed, then its corners).
 fn readme_architecture_entered(dir: &std::path::Path) {
@@ -36422,15 +36430,20 @@ fn readme_architecture_entered(dir: &std::path::Path) {
         ),
     )
     .unwrap();
-    let _ = app.update(Message::Arch(crate::ArchMsg::Point(Some(package))));
+    // A press picks it, and a second goes inside.
+    let sent = press_on(&app, README_WINDOW, at);
+    let picks =
+        |m: &Message| matches!(m, Message::Arch(crate::ArchMsg::Point(Some(n))) if *n == package);
+    assert!(sent.iter().any(picks), "the press picks it: {sent:?}");
+    for message in sent {
+        let _ = app.update(message);
+    }
+    assert_eq!(app.proj.arch.path.len(), 0, "not gone into by one press");
     shoot(&mut app, "architecture-2");
-    let mut sim = sim_sized(&app, README_WINDOW);
-    sim.point_at(at);
-    let _ = sim.simulate(iced_test::simulator::click());
-    let sent = sent_by(sim);
+    let sent = press_on(&app, README_WINDOW, at);
     let enters =
         |m: &Message| matches!(m, Message::Arch(crate::ArchMsg::Enter(n)) if *n == package);
-    assert!(sent.iter().any(enters), "the press goes inside: {sent:?}");
+    assert!(sent.iter().any(enters), "a second goes inside: {sent:?}");
     for message in sent {
         let _ = app.update(message);
     }
@@ -36444,11 +36457,20 @@ fn readme_architecture_entered(dir: &std::path::Path) {
     shoot(&mut app, "architecture-3");
 }
 
+/// A press at `at` in the window of `size`, as a window new to the pointer
+/// takes it: what it sends.
+fn press_on(app: &App, size: Size, at: Point) -> Vec<Message> {
+    let mut sim = sim_sized(app, size);
+    sim.point_at(at);
+    let _ = sim.simulate(iced_test::simulator::click());
+    sent_by(sim)
+}
+
 /// The frames of the README's Roadmap, in `dir`: Tea Shop's files as stops
 /// along the route a model might plan across them ([`TEASHOP_ROUTE`]),
-/// the first of them read; the stop to read next pointed at; and the
-/// inside of it a press opens, its own symbols as stops along a route of
-/// their own ([`INVENTORY_ROUTE`]). Where that stop's card is drawn, in
+/// the first of them read; the stop to read next picked by a press; and
+/// the inside of it a second press opens, its own symbols as stops along a
+/// route of their own ([`INVENTORY_ROUTE`]). Where that stop's card is drawn, in
 /// the window's points, is left in `roadmap-press.txt` (where it is
 /// pressed, then its corners).
 fn readme_roadmap_entered(dir: &std::path::Path) {
@@ -36488,7 +36510,7 @@ fn readme_roadmap_entered(dir: &std::path::Path) {
     let reading = app.road_reading().expect("a reading of it");
     let next = reading.next.expect("a stop to read next");
     assert!(map.stops[next].enter.is_some(), "it is gone into");
-    let spot = readme_pointed_box(
+    let spot = readme_picked_box(
         &app,
         |m| matches!(m, Message::Road(RoadMsg::Point(Some(on))) if *on == next),
     );
@@ -36507,14 +36529,18 @@ fn readme_roadmap_entered(dir: &std::path::Path) {
         ),
     )
     .unwrap();
-    let _ = app.update(Message::Road(RoadMsg::Point(Some(next))));
+    // A press picks it, and a second goes inside.
+    let sent = press_on(&app, README_WINDOW, at);
+    let picks = |m: &Message| matches!(m, Message::Road(RoadMsg::Point(Some(n))) if *n == next);
+    assert!(sent.iter().any(picks), "the press picks it: {sent:?}");
+    for message in sent {
+        let _ = app.update(message);
+    }
+    assert_eq!(app.proj.road.path.len(), 0, "not gone into by one press");
     shoot(&mut app, "roadmap-2");
-    let mut sim = sim_sized(&app, README_WINDOW);
-    sim.point_at(at);
-    let _ = sim.simulate(iced_test::simulator::click());
-    let sent = sent_by(sim);
+    let sent = press_on(&app, README_WINDOW, at);
     let enters = |m: &Message| matches!(m, Message::Road(RoadMsg::Enter(n)) if *n == next);
-    assert!(sent.iter().any(enters), "the press goes inside: {sent:?}");
+    assert!(sent.iter().any(enters), "a second goes inside: {sent:?}");
     for message in sent {
         let _ = app.update(message);
     }
@@ -36528,17 +36554,21 @@ fn readme_roadmap_entered(dir: &std::path::Path) {
 }
 
 /// Where box `n` of the architecture's level is drawn in the window: where
-/// the pointer, taken over it point by point, is told it is on that box.
+/// a click picks that box.
 fn readme_arch_box(app: &App, n: usize) -> iced::Rectangle {
-    readme_pointed_box(
+    readme_picked_box(
         app,
         |m| matches!(m, Message::Arch(crate::ArchMsg::Point(Some(on))) if *on == n),
     )
 }
 
-/// Where a box of a diagram is drawn in the window: where the pointer,
-/// taken over the window point by point, has the page say `says`.
-fn readme_pointed_box(app: &App, says: impl Fn(&Message) -> bool) -> iced::Rectangle {
+/// Where a box of a diagram is drawn in the window: a click, taken over
+/// the window point by point, has the page say `says` on it — the box
+/// picked — and a second there does not say it again. From there the box
+/// reaches as far each way as the pointer is a hand, which over a box to
+/// pick it is. The pointer over a box says nothing by itself.
+fn readme_picked_box(app: &App, says: impl Fn(&Message) -> bool) -> iced::Rectangle {
+    use iced_test::runtime::user_interface::State;
     let mut renderer = renderer();
     let mut ui = UserInterface::build(
         super::view(app),
@@ -36546,8 +36576,6 @@ fn readme_pointed_box(app: &App, says: impl Fn(&Message) -> bool) -> iced::Recta
         Cache::default(),
         &mut renderer,
     );
-    let step = 4.0;
-    let (mut from, mut to) = (Point::new(f32::MAX, f32::MAX), Point::ORIGIN);
     let _ = ui.update(
         &redraw(),
         mouse::Cursor::Unavailable,
@@ -36555,22 +36583,60 @@ fn readme_pointed_box(app: &App, says: impl Fn(&Message) -> bool) -> iced::Recta
         &mut clipboard::Null,
         &mut Vec::new(),
     );
-    for at in (0..(README_WINDOW.height / step) as usize)
-        .flat_map(|y| (0..(README_WINDOW.width / step) as usize).map(move |x| (x, y)))
-        .map(|(x, y)| Point::new(x as f32 * step, y as f32 * step))
-    {
+    // What `events` send with the pointer at `at`, and whether it is a
+    // hand there after them.
+    let mut given = |at: Point, events: &[mouse::Event]| -> (Vec<Message>, bool) {
         let mut told = Vec::new();
-        let _ = ui.update(
-            &[Event::Mouse(mouse::Event::CursorMoved { position: at })],
-            mouse::Cursor::Available(at),
-            &mut renderer,
-            &mut clipboard::Null,
-            &mut told,
-        );
-        if told.iter().any(&says) {
-            from = Point::new(from.x.min(at.x), from.y.min(at.y));
-            to = Point::new(to.x.max(at.x), to.y.max(at.y));
+        let mut hand = false;
+        for event in events {
+            let (state, _) = ui.update(
+                &[Event::Mouse(*event)],
+                mouse::Cursor::Available(at),
+                &mut renderer,
+                &mut clipboard::Null,
+                &mut told,
+            );
+            hand = matches!(
+                state,
+                State::Updated {
+                    mouse_interaction: mouse::Interaction::Pointer,
+                    ..
+                }
+            );
         }
+        (told, hand)
+    };
+    let coarse = 16.0;
+    let inside = (0..(README_WINDOW.height / coarse) as usize)
+        .flat_map(|y| (0..(README_WINDOW.width / coarse) as usize).map(move |x| (x, y)))
+        .map(|(x, y)| Point::new(x as f32 * coarse, y as f32 * coarse))
+        .find(|&at| {
+            let click = [
+                mouse::Event::CursorMoved { position: at },
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+            ];
+            // The box on the diagram, not a row of the panel that names
+            // it: pressed again, a row says the same again, and a box is
+            // gone into.
+            given(at, &click).0.iter().any(&says) && !given(at, &click).0.iter().any(&says)
+        })
+        .expect("the box is on screen");
+    let mut hand = |at: Point| given(at, &[mouse::Event::CursorMoved { position: at }]).1;
+    assert!(hand(inside), "a hand over a box to pick");
+    let step = 4.0;
+    let (mut from, mut to) = (inside, inside);
+    while hand(Point::new(from.x - step, inside.y)) {
+        from.x -= step;
+    }
+    while hand(Point::new(to.x + step, inside.y)) {
+        to.x += step;
+    }
+    while hand(Point::new(inside.x, from.y - step)) {
+        from.y -= step;
+    }
+    while hand(Point::new(inside.x, to.y + step)) {
+        to.y += step;
     }
     assert!(to.x > from.x && to.y > from.y, "the box is on screen");
     iced::Rectangle::new(from, Size::new(to.x - from.x, to.y - from.y))
@@ -38947,7 +39013,7 @@ fn road_planned_by_rote(app: &mut App) {
 }
 
 /// By hand: the Roadmap page drawn to pictures, in both themes — the
-/// whole project nothing read, the same a way in, a stop pointed at, the
+/// whole project nothing read, the same a way in, a stop picked, the
 /// inside of one — as `.png`s in the folder `CLEW_TEST_ROADMAP_PICTURES`
 /// names. Of the Tea Shop sample, or of the folder `CLEW_TEST_ROADMAP_ROOT`
 /// names: nothing is written there, what is ticked for the pictures kept
@@ -39101,7 +39167,7 @@ fn by_hand_the_roadmap_page_drawn_to_pictures() {
         .or_else(|| map.order.last().copied())
         .expect("a stop");
     let _ = app.update(Message::Road(RoadMsg::Point(Some(next))));
-    shoot(&app, "3-a-stop-pointed-at");
+    shoot(&app, "3-a-stop-picked");
 
     // Inside the next stop, and inside the first of what it holds.
     let _ = app.update(Message::Road(RoadMsg::Enter(next)));
@@ -39112,8 +39178,8 @@ fn by_hand_the_roadmap_page_drawn_to_pictures() {
         let _ = app.update(Message::Road(RoadMsg::Enter(n)));
         shoot(&app, "5-further-in");
     }
-    // In the level reached, the stop of the code with most roads pointed
-    // at: every road of it drawn, where the level at rest shows its main
+    // In the level reached, the stop of the code with most roads picked:
+    // every road of it drawn, where the level at rest shows its main
     // ones.
     let deepest = app.proj.road.map.clone().expect("the level reached");
     let busiest = (0..deepest.stops.len())
@@ -39127,10 +39193,10 @@ fn by_hand_the_roadmap_page_drawn_to_pictures() {
         });
     if let Some(n) = busiest.filter(|_| !deepest.roads.is_empty()) {
         let _ = app.update(Message::Road(RoadMsg::Point(Some(n))));
-        shoot(&app, "6-a-stop-pointed-at-inside");
+        shoot(&app, "6-a-stop-picked-inside");
     }
     // Tea Shop's architecture as a model might write it, the parts each
-    // level turns on marked: the whole, its package, a part pointed at.
+    // level turns on marked: the whole, its package, a part picked.
     if planned && teashop {
         let _ = app.update(Message::Arch(crate::ArchMsg::Show));
         app.proj.arch.written = Some(readme_levels());
@@ -39147,11 +39213,170 @@ fn by_hand_the_roadmap_page_drawn_to_pictures() {
     }
 }
 
+/// By hand: the Architecture's and the Roadmap's boxes under the pointer,
+/// drawn to pictures in both themes — one with the pointer over it and
+/// nothing picked, the same picked by a press, and the pointer then over a
+/// box that stands back for it — as `.png`s in the folder
+/// `CLEW_TEST_POINTER_PICTURES` names. Of Tea Shop, inside its package.
+/// What a change to how a box answers the pointer is looked at by.
+#[test]
+#[ignore = "by hand: writes pictures to CLEW_TEST_POINTER_PICTURES"]
+fn by_hand_the_boxes_under_the_pointer_drawn_to_pictures() {
+    use crate::{ArchMsg, RoadMsg};
+    let Some(out) = std::env::var_os("CLEW_TEST_POINTER_PICTURES").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&out).unwrap();
+    let mut app = teashop_in("pointer-pictures");
+    assert!(app.llm_config().is_none(), "a model key is configured");
+    // The window with the pointer brought to `at`, drawn.
+    let shoot = |app: &App, name: &str, at: Point| {
+        for (light, theme) in [(false, "dark"), (true, "light")] {
+            crate::theme::set_light(light);
+            let mut renderer = window_renderer();
+            let mut ui = UserInterface::build(
+                super::view(app),
+                README_WINDOW,
+                Cache::default(),
+                &mut renderer,
+            );
+            let cursor = mouse::Cursor::Available(at);
+            let _ = ui.update(
+                &[Event::Mouse(mouse::Event::CursorMoved { position: at })],
+                cursor,
+                &mut renderer,
+                &mut clipboard::Null,
+                &mut Vec::new(),
+            );
+            let cache = ui.into_cache();
+            let to = out.join(format!("{name}-{theme}"));
+            let _ = frame_of_window(app, &to, README_WINDOW, cursor, &mut renderer, cache);
+        }
+        crate::theme::set_light(false);
+    };
+    // The box that stands back when `picked` is: one no arrow joins to it.
+    let apart = |ends: Vec<(usize, usize)>, count: usize, picked: usize| {
+        (0..count).find(|&n| {
+            n != picked
+                && !ends
+                    .iter()
+                    .any(|&(a, b)| (a, b) == (n, picked) || (a, b) == (picked, n))
+        })
+    };
+
+    let _ = app.update(Message::Arch(ArchMsg::Show));
+    app.proj.arch.written = Some(readme_levels());
+    let level = app.proj.arch.level.clone().expect("the project's level");
+    let package = level.nodes.iter().position(|n| n.name == "teashop");
+    let _ = app.update(Message::Arch(ArchMsg::Enter(package.expect("the package"))));
+    let level = app.proj.arch.level.clone().expect("the package's level");
+    let picked = level.nodes.iter().position(|n| n.name == "checkout.py");
+    let picked = picked.expect("checkout.py is a box of it");
+    let at = readme_arch_box(&app, picked).center();
+    let ends = level.edges.iter().map(|e| (e.from, e.to)).collect();
+    let other = apart(ends, level.nodes.len(), picked).map(|n| {
+        eprintln!("architecture: {} stands back", level.nodes[n].name);
+        readme_arch_box(&app, n).center()
+    });
+    std::fs::write(
+        out.join("architecture.txt"),
+        format!("{} {} {:?}\n", at.x, at.y, other),
+    )
+    .unwrap();
+    shoot(&app, "architecture-1-pointer-over", at);
+    let _ = app.update(Message::Arch(ArchMsg::Point(Some(picked))));
+    shoot(&app, "architecture-2-picked", at);
+    if let Some(other) = other {
+        shoot(&app, "architecture-3-pointer-over-another", other);
+    }
+
+    let _ = app.update(Message::Road(RoadMsg::Show));
+    road_planned_as(&mut app, &TEASHOP_ROUTE);
+    let map = app.proj.road.map.clone().expect("the project's level");
+    let picked = map.stops.iter().position(|s| s.name == "checkout.py");
+    let picked = picked.expect("checkout.py is a stop");
+    let on = |n: usize| {
+        readme_picked_box(
+            &app,
+            |m| matches!(m, Message::Road(RoadMsg::Point(Some(on))) if *on == n),
+        )
+        .center()
+    };
+    let at = on(picked);
+    let ends = map.roads.iter().map(|e| (e.from, e.to)).collect();
+    let other = apart(ends, map.stops.len(), picked).map(|n| {
+        eprintln!("roadmap: {} stands back", map.stops[n].name);
+        on(n)
+    });
+    std::fs::write(
+        out.join("roadmap.txt"),
+        format!("{} {} {:?}\n", at.x, at.y, other),
+    )
+    .unwrap();
+    shoot(&app, "roadmap-1-pointer-over", at);
+    let _ = app.update(Message::Road(RoadMsg::Point(Some(picked))));
+    shoot(&app, "roadmap-2-picked", at);
+    if let Some(other) = other {
+        shoot(&app, "roadmap-3-pointer-over-another", other);
+    }
+}
+
+/// On the Architecture page the pointer over a box says nothing: the box
+/// is not picked by being crossed. A press on it picks it — the panel
+/// beside says it, with its ways in — and a second goes inside it.
+#[test]
+fn a_press_on_the_architecture_picks_a_box_and_a_second_goes_inside() {
+    use crate::ArchMsg;
+    let mut app = teashop_in("architecture-press");
+    assert!(app.llm_config().is_none(), "a model key is configured");
+    let _ = app.update(Message::Arch(ArchMsg::Show));
+    let level = app.proj.arch.level.clone().expect("the project's level");
+    let package = level.nodes.iter().position(|n| n.name == "teashop");
+    let package = package.expect("the package is a box of it");
+    let at = readme_arch_box(&app, package).center();
+    // The pointer over it.
+    let mut sim = sim_sized(&app, README_WINDOW);
+    sim.point_at(at);
+    let _ = sim.simulate([Event::Mouse(mouse::Event::CursorMoved { position: at })]);
+    assert!(!shows(&mut sim, "Go Inside"), "nothing is picked");
+    let sent = sent_by(sim);
+    assert!(sent.is_empty(), "the pointer alone said {sent:?}");
+    // A press.
+    let sent = press_on(&app, README_WINDOW, at);
+    assert!(
+        matches!(sent[..], [Message::Arch(ArchMsg::Point(Some(n)))] if n == package),
+        "{sent:?}"
+    );
+    for message in sent {
+        let _ = app.update(message);
+    }
+    assert_eq!(app.proj.arch.pointed, Some(package));
+    assert!(app.proj.arch.path.is_empty(), "not gone into by one press");
+    let mut sim = sim_sized(&app, README_WINDOW);
+    assert!(
+        shows(&mut sim, "Go Inside"),
+        "the panel says the box picked"
+    );
+    drop(sim);
+    // A second.
+    let sent = press_on(&app, README_WINDOW, at);
+    assert!(
+        matches!(sent[..], [Message::Arch(ArchMsg::Enter(n))] if n == package),
+        "{sent:?}"
+    );
+    for message in sent {
+        let _ = app.update(message);
+    }
+    assert_eq!(app.proj.arch.path.len(), 1, "inside the package");
+    assert_eq!(app.proj.arch.pointed, None, "nothing picked in it");
+}
+
 /// The Roadmap page, state after state over the one widget tree the window
-/// keeps — a level, a stop pointed at, a file's symbols, one of them
+/// keeps — a level, a stop picked, a file's symbols, one of them
 /// ticked, back out, nothing to read, nothing read yet — each saying what
 /// it is: the next stop and the reading order, what leads to a stop and
-/// what it leads to, and the ways on. A press on a card goes inside it.
+/// what it leads to, and the ways on. A press on a card picks it, and a
+/// second goes inside it.
 #[test]
 fn the_roadmap_page_draws_every_state_over_itself() {
     use crate::RoadMsg;
@@ -39209,7 +39434,7 @@ fn the_roadmap_page_draws_every_state_over_itself() {
         &["REACHED FROM", "Go Inside", "Nothing to Read"],
     );
 
-    // A stop pointed at: what leads to it and what it leads to.
+    // A stop picked: what leads to it and what it leads to.
     let checkout = map.stops.iter().position(|s| s.name == "checkout.py");
     let checkout = checkout.expect("checkout.py is a stop");
     let _ = app.update(Message::Road(RoadMsg::Point(Some(checkout))));
@@ -39226,7 +39451,7 @@ fn the_roadmap_page_draws_every_state_over_itself() {
         &["READING ORDER", "Mark Understood"],
     );
 
-    // Inside it: a file's symbols, one pointed at and ticked.
+    // Inside it: a file's symbols, one picked and ticked.
     let _ = app.update(Message::Road(RoadMsg::Enter(checkout)));
     frame(&app, &mut cache);
     says(&app, &["checkout.py", "1 symbol", "NEXT"], &["Go Inside"]);
@@ -39301,10 +39526,11 @@ fn the_roadmap_page_draws_every_state_over_itself() {
     app.proj.road.map = level;
     frame(&app, &mut cache);
 
-    // A press on a card goes inside it: the pointer taken over the map
-    // until a press is one.
+    // The pointer over a card says nothing; a press on it picks it, and a
+    // second goes inside: the pointer taken over the map, pressing, until
+    // a press picks a stop.
     let mut ui = UserInterface::build(super::view(&app), size, cache, &mut renderer);
-    let mut entered = None;
+    let mut picked = None;
     let step = 20.0;
     'over: for y in (0..(size.height / step) as usize).map(|y| y as f32 * step) {
         // The map's part of the window: right of the sidebar, left of the
@@ -39315,8 +39541,15 @@ fn the_roadmap_page_draws_every_state_over_itself() {
         {
             let at = Point::new(x, y);
             let mut told = Vec::new();
+            let _ = ui.update(
+                &[Event::Mouse(mouse::Event::CursorMoved { position: at })],
+                mouse::Cursor::Available(at),
+                &mut renderer,
+                &mut clipboard::Null,
+                &mut told,
+            );
+            assert!(told.is_empty(), "the pointer alone said {told:?}");
             for event in [
-                mouse::Event::CursorMoved { position: at },
                 mouse::Event::ButtonPressed(mouse::Button::Left),
                 mouse::Event::ButtonReleased(mouse::Button::Left),
             ] {
@@ -39328,18 +39561,42 @@ fn the_roadmap_page_draws_every_state_over_itself() {
                     &mut told,
                 );
             }
-            entered = told.into_iter().find_map(|m| match m {
-                Message::Road(RoadMsg::Enter(n)) => Some(n),
+            picked = told.into_iter().find_map(|m| match m {
+                Message::Road(RoadMsg::Point(Some(n))) => Some((n, at)),
                 _ => None,
             });
-            if entered.is_some() {
+            if picked.is_some() {
                 break 'over;
             }
         }
     }
+    let cache = ui.into_cache();
+    let (stop, at) = picked.expect("a press on a card picks it");
+    let _ = app.update(Message::Road(RoadMsg::Point(Some(stop))));
+    assert_eq!(app.proj.road.pointed, Some(stop));
+    assert_eq!(app.proj.road.path.len(), 0, "not gone into by one press");
+    // The window built again with the stop picked, as it is after every
+    // message: the second press.
+    let mut ui = UserInterface::build(super::view(&app), size, cache, &mut renderer);
+    let mut told = Vec::new();
+    for event in [
+        mouse::Event::ButtonPressed(mouse::Button::Left),
+        mouse::Event::ButtonReleased(mouse::Button::Left),
+    ] {
+        let _ = ui.update(
+            &[Event::Mouse(event)],
+            mouse::Cursor::Available(at),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut told,
+        );
+    }
     drop(ui);
-    let entered = entered.expect("a press on a card goes inside it");
-    let _ = app.update(Message::Road(RoadMsg::Enter(entered)));
+    assert!(
+        matches!(told[..], [Message::Road(RoadMsg::Enter(n))] if n == stop),
+        "a second press goes inside it: {told:?}"
+    );
+    let _ = app.update(Message::Road(RoadMsg::Enter(stop)));
     assert_eq!(app.proj.road.path.len(), 1, "inside the stop pressed");
     assert_eq!(app.proj.road.trail.len(), 2);
 }

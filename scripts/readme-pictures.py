@@ -10,11 +10,12 @@ To make them again:
 
 Needs Pillow. Writes hero.png (the window at 2x, its corners rounded, on a
 soft shadow over transparency) and one looping GIF per feature, at 1280x800
-(one palette per GIF, no dithering): overview.gif, architecture.gif,
-roadmap.gif, weak-spots.gif, call-graph.gif, import-graph.gif and fake-run.gif
-show one press, and walkthrough.gif and ask.gif two, the pointer drawn here; jump.gif
-and speak.gif show the keys typed, drawn here too; the others hold each frame
-2 s. Names after the directory make those pictures alone.
+(one palette per GIF, no dithering): overview.gif, weak-spots.gif,
+call-graph.gif, import-graph.gif and fake-run.gif show one press, and
+architecture.gif, roadmap.gif, walkthrough.gif and ask.gif two, the pointer
+drawn here; jump.gif and speak.gif show the keys typed, drawn here too; the
+others hold each frame 2 s. Names after the directory make those pictures
+alone.
 """
 
 import sys
@@ -250,13 +251,17 @@ def over(page: Image.Image, lit: Image.Image, corners: list[float]) -> Callable[
     return lambda at: lit if left <= at[0] <= right and top <= at[1] <= bottom else page
 
 
-def pressed(frames: Path, name: str, start: Spot, read: int, again: bool = False) -> None:
+def pressed(
+    frames: Path, name: str, start: Spot, read: int, again: bool = False, picks: bool = False
+) -> None:
     """A page read for `read` milliseconds, what the pointer goes to on it
     from `start` pressed, and what that opens: the frames `name`-1 and the
     last. With one between them, it is the page with the thing pointed at,
     shown from where the pointer is over it; any after that are seen on the
     way to the last — or, with `again`, each is what one more press there
-    opens, read before the next."""
+    opens, read before the next. With `picks`, the pointer over the thing
+    lights nothing: a press picks it — the frame between, read — and a
+    second there opens the last."""
     shots = [shot(frames, each.stem) for each in sorted(frames.glob(f"{name}-[0-9].png"))]
     page, lit, between, opened = shots[0], shots[1:2], shots[2:-1], shots[-1]
     if len(shots) == 2:
@@ -264,6 +269,16 @@ def pressed(frames: Path, name: str, start: Spot, read: int, again: bool = False
     [(at, corners)] = targets(frames, name)
     film = Film()
     film.show(pointed(page, start), read)
+    if picks:
+        [picked] = lit
+        film.glide(start, at, lambda _: page, 450)
+        film.press(page, at)
+        # What the press lit is there to be read too.
+        film.show(pointed(picked, at), 1600)
+        film.press(picked, at)
+        film.show(opened, 4000)
+        save(f"{name}.gif", film.images, film.holds)
+        return
     # What lit under the pointer is there to be read too.
     rest = 1600 if lit and not again else 450
     under = over(page, lit[0], corners) if lit else lambda _: page
@@ -353,8 +368,8 @@ def main() -> None:
     pictures = {
         "hero.png": lambda: hero(frames),
         "overview.gif": lambda: pressed(frames, "overview", (748, 665), 3200),
-        "architecture.gif": lambda: pressed(frames, "architecture", (800, 712), 3000),
-        "roadmap.gif": lambda: pressed(frames, "roadmap", (800, 712), 3000),
+        "architecture.gif": lambda: pressed(frames, "architecture", (800, 712), 3000, picks=True),
+        "roadmap.gif": lambda: pressed(frames, "roadmap", (800, 712), 3000, picks=True),
         "weak-spots.gif": lambda: pressed(frames, "weak-spots", (900, 560), 3000),
         "call-graph.gif": lambda: pressed(frames, "call-graph", (800, 690), 3000),
         "import-graph.gif": lambda: pressed(frames, "import-graph", (800, 690), 3000),

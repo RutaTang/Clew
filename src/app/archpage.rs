@@ -2,7 +2,7 @@
 //! between who uses it and what it is built on — and each of its parts, a
 //! click in, drawn the same way ([`crate::archlevel`]). Beside the
 //! diagram, how the level shown works, as the model writes it
-//! ([`crate::archhow`]), and what the box pointed at is.
+//! ([`crate::archhow`]), and what the box picked is.
 //!
 //! Its messages, [`ArchMsg`], arrive through `App::update_arch`.
 
@@ -39,7 +39,7 @@ pub struct ArchPage {
     pub(crate) level_rev: u64,
     /// The names of the levels on the way to it, the whole project's first.
     pub(crate) trail: Vec<String>,
-    /// The box the side panel says, pointed at last.
+    /// The box the side panel says: the one picked last, by a click.
     pub(crate) pointed: Option<usize>,
     /// How far the diagram is zoomed.
     pub(crate) zoom: ArchZoom,
@@ -228,7 +228,7 @@ impl App {
         self.proj.arch.showing && self.proj.arch.level.is_some()
     }
 
-    /// Go to the level at `path`: drawn whole, nothing pointed at.
+    /// Go to the level at `path`: drawn whole, nothing picked.
     pub(crate) fn go_to_arch_level(&mut self, path: Vec<Step>) {
         self.proj.arch.path = path;
         self.proj.arch.pointed = None;
