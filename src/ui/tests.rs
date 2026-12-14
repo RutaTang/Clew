@@ -5121,17 +5121,23 @@ fn click_nth(mut sim: Sim<'_>, label: &str, nth: usize) -> Vec<Message> {
     sent_by(sim).into_iter().collect()
 }
 
-/// What `sim` sent, leaving out where its questions' answers were laid out
-/// (`ui::placed`): the runtime's own bookkeeping, not a press's message.
+/// What `sim` sent, leaving out the runtime's own bookkeeping
+/// ([`the_windows_own`]), which is not a press's message.
 fn sent_by(sim: Sim<'_>) -> Vec<Message> {
     sim.into_messages()
-        .filter(|m| {
-            !matches!(
-                m,
-                Message::Placed { .. } | Message::Window(WindowMsg::SoftwareRenderer(..))
-            )
-        })
+        .filter(|m| !the_windows_own(m))
         .collect()
+}
+
+/// Whether `m` is what the window's root says of itself (`ui::placed`) and
+/// no control's message: where a question's answers were laid out, and the
+/// renderer the window is drawn with — said once where it is the software
+/// one, as it is on a machine with no GPU.
+fn the_windows_own(m: &Message) -> bool {
+    matches!(
+        m,
+        Message::Placed { .. } | Message::Window(WindowMsg::SoftwareRenderer(..))
+    )
 }
 
 fn click(sim: Sim<'_>, label: &str) -> Vec<Message> {
@@ -39548,6 +39554,7 @@ fn the_roadmap_page_draws_every_state_over_itself() {
                 &mut clipboard::Null,
                 &mut told,
             );
+            told.retain(|m| !the_windows_own(m));
             assert!(told.is_empty(), "the pointer alone said {told:?}");
             for event in [
                 mouse::Event::ButtonPressed(mouse::Button::Left),
@@ -39592,6 +39599,7 @@ fn the_roadmap_page_draws_every_state_over_itself() {
         );
     }
     drop(ui);
+    told.retain(|m| !the_windows_own(m));
     assert!(
         matches!(told[..], [Message::Road(RoadMsg::Enter(n))] if n == stop),
         "a second press goes inside it: {told:?}"
