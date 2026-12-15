@@ -52,6 +52,9 @@ pub(crate) fn tab_glyph(tab: SidebarTab) -> Glyph {
         SidebarTab::Progress => Glyph::ListChecks,
         SidebarTab::Docs => Glyph::Book,
         SidebarTab::History => Glyph::Branch,
+        // A plugin's view wears the icon its plugin names (`shown_face`);
+        // this is the plugins' own mark.
+        SidebarTab::Plugin => Glyph::Plug,
     }
 }
 
@@ -80,7 +83,19 @@ pub(crate) fn tab_name(tab: SidebarTab) -> &'static str {
         SidebarTab::Progress => tr!("Progress"),
         SidebarTab::Docs => tr!("API Docs"),
         SidebarTab::History => tr!("History"),
+        // A plugin's view is named by its plugin (`shown_face`).
+        SidebarTab::Plugin => tr!("Plugins"),
     }
+}
+
+/// A plugin's view, while the sidebar shows one: its icon and its name, as
+/// `plugin.toml` gives them.
+pub(crate) fn plugin_face(app: &App) -> Option<(Glyph, String)> {
+    let (_, view) = app.shown_side()?;
+    Some((
+        super::plugins::plugin_icon(view.icon()),
+        crate::app::plugins::view_title(view),
+    ))
 }
 
 /// What the strip's last button wears, and is named where the pointer
@@ -133,11 +148,13 @@ pub(crate) fn sidebar(app: &App) -> Element<'_, Message> {
                 tooltip::Position::Bottom,
             )
         };
-    // A view not on the strip, opened by what shows it or from the ⋯.
-    let elsewhere = SIDEBAR_TABS
-        .iter()
-        .skip(STRIP_VIEWS)
-        .any(|(_, t)| *t == app.sidebar);
+    // A view not on the strip, opened by what shows it or from the ⋯: one
+    // of Clew's own, or a plugin's.
+    let elsewhere = app.sidebar == SidebarTab::Plugin
+        || SIDEBAR_TABS
+            .iter()
+            .skip(STRIP_VIEWS)
+            .any(|(_, t)| *t == app.sidebar);
     let mut tabs_row = Row::new().spacing(2);
     for (_, this) in SIDEBAR_TABS.iter().take(STRIP_VIEWS) {
         tabs_row = tabs_row.push(segment(
@@ -150,7 +167,10 @@ pub(crate) fn sidebar(app: &App) -> Element<'_, Message> {
     }
     // The views not on the strip, from a menu: raised while one of them
     // shows, or the menu is open.
-    let (more_glyph, more_name) = more_views_face(app.sidebar);
+    let (more_glyph, more_name) = plugin_face(app).unwrap_or_else(|| {
+        let (glyph, name) = more_views_face(app.sidebar);
+        (glyph, name.to_string())
+    });
     let more = tip_at(
         button(
             container(glyph::icon(
@@ -225,10 +245,12 @@ pub(crate) fn sidebar(app: &App) -> Element<'_, Message> {
         SidebarTab::Progress => progress_tab(app),
         SidebarTab::Docs => docs_tab(app),
         SidebarTab::History => super::history::history_tab(app),
+        SidebarTab::Plugin => super::plugins::plugin_side(app),
     };
 
     // Each tab's own widgets: tabs of one shape (a list in a scrollable)
-    // were handed each other's scroll offset as one replaced another.
+    // were handed each other's scroll offset as one replaced another —
+    // and one plugin's view another's, which are one tab.
     container(column![
         container(tabs).padding(Padding {
             top: 2.0,
@@ -237,7 +259,13 @@ pub(crate) fn sidebar(app: &App) -> Element<'_, Message> {
             left: 10.0,
         }),
         filter,
-        crate::ui::fresh::fresh_for(&app.sidebar, content)
+        crate::ui::fresh::fresh_for(
+            &(
+                app.sidebar,
+                (app.sidebar == SidebarTab::Plugin).then_some(&app.side_plugin)
+            ),
+            content
+        )
     ])
     .width(Length::Fixed(app.sidebar_width))
     .height(Fill)

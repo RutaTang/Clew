@@ -9,10 +9,14 @@
 // from its imports (`clew_rules::plugin`), and asks the user for exactly
 // those.
 //
-// Stable within 0.x as far as already-built plugins go: an interface or a
-// function is added in a later version of this package, never changed in
-// place.
-package clew:plugin@0.1.0;
+// An already-built plugin keeps working: nothing here is changed in place.
+// What changes comes as a later version of this package, and Clew goes on
+// providing the earlier ones beside it (../wit-0.1/plugin.wit is 0.1.0).
+//
+// 0.2.0 adds to 0.1.0: an `action` a row may carry (a command of the plugin
+// run again when the row is pressed), and `views`, the sidebar views a
+// plugin adds.
+package clew:plugin@0.2.0;
 
 /// What plugins and Clew say to each other about: places in the project,
 /// what a plugin shows, and what it is asked.
@@ -35,7 +39,28 @@ interface types {
         error,
     }
 
-    /// A row that may open the code it is about.
+    /// What a row does when it is pressed, in place of opening a place: a
+    /// command of this plugin, run again. What the command answers is shown
+    /// where the row was: a view takes the place of the page the row is on
+    /// (pressed in the sidebar, it opens as the page over the code, and the
+    /// sidebar's view is built again), a place is opened, a sentence said.
+    record action {
+        /// The command to run: an id the plugin's `run` knows, whether
+        /// plugin.toml lists it (then it is in the palette too) or not.
+        /// Written as a command's id there is: lowercase letters, digits
+        /// and `-`, starting with a letter, 40 at most. A row whose action
+        /// names anything else is shown without it, and the plugin's log
+        /// says so.
+        command: string,
+        /// What the command is given as `invocation.input`: which row this
+        /// was, in the plugin's own words, 4096 bytes at most. A command
+        /// that asks the user for text is not asked when run from a row.
+        /// Its file, line and selection are the code's as the row was
+        /// pressed, as for a command run from the palette.
+        input: option<string>,
+    }
+
+    /// A row that may open the code it is about, or run an action.
     record item {
         title: string,
         /// A second, quieter line.
@@ -45,6 +70,8 @@ interface types {
         /// A short label at the row's end: a count, a kind, a name.
         tag: option<string>,
         level: option<level>,
+        /// What a press does instead, when the row has one.
+        action: option<action>,
     }
 
     /// A row of a tree: `depth` 0 is the top, each row a child of the
@@ -55,11 +82,15 @@ interface types {
         detail: option<string>,
         at: option<location>,
         tag: option<string>,
+        /// What a press does instead, when the row has one.
+        action: option<action>,
     }
 
     record row {
         cells: list<string>,
         at: option<location>,
+        /// What a press does instead, when the row has one.
+        action: option<action>,
     }
 
     record table {
@@ -274,6 +305,21 @@ interface graphs {
     build: func(graph: string) -> result<graph, string>;
 }
 
+/// The sidebar views a plugin adds, as its plugin.toml lists them.
+interface views {
+    use types.{invocation, view};
+
+    /// Build the view `view` (its `id` in plugin.toml): what the sidebar
+    /// shows under the view's icon, beneath a search field of Clew's that
+    /// narrows its rows. Built when the view is shown, again after the
+    /// project's files change or another file is shown, and again after a
+    /// command of its plugin ran. `context` says the file shown; its
+    /// line, selection and input are none — the view is not built again
+    /// as the caret moves. An error is the view's own words for having
+    /// nothing to show ("No tables in this project").
+    build: func(view: string, context: invocation) -> result<view, string>;
+}
+
 world plugin {
     import host;
     import project;
@@ -281,4 +327,5 @@ world plugin {
 
     export commands;
     export graphs;
+    export views;
 }

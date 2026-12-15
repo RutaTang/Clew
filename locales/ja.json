@@ -4060,5 +4060,15 @@
  "View: Hide Math Notation": "表示: 数式表記を隠す",
  "No Goals": "ゴールはありません",
  "exited": "終了しました",
- "wait, hold on, hang on, one moment, one second, just a moment": "待って, ちょっと待って, 少し待って, ちょっと"
+ "wait, hold on, hang on, one moment, one second, just a moment": "待って, ちょっと待って, 少し待って, ちょっと",
+ "A command, also on the tool strip and in the code's right-click menu: {title}": "コマンド（ツールバーとコードの右クリックメニューにも）: {title}",
+ "A command, also on the tool strip: {title}": "コマンド（ツールバーにも）: {title}",
+ "A sidebar view: {title}": "サイドバーのビュー: {title}",
+ "Add Shortcut": "ショートカットを追加",
+ "Building {view}…": "{view} を作成中…",
+ "No {view}": "{view} はありません",
+ "Search {view}": "{view} を検索",
+ "Sidebar: {view}": "サイドバー: {view}",
+ "{view} Could Not Be Built": "{view} を作成できませんでした",
+ "Views in the sidebar: {list}": "サイドバーのビュー: {list}"
 }

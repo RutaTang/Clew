@@ -143,6 +143,9 @@ impl App {
             show_views_menu: false,
             picker: None,
             file_filter: String::new(),
+            side_plugin: None,
+            side_search: String::new(),
+            side_hint: String::new(),
             tree_focused: false,
             tree_ring: false,
             keymap: keymap::Keymap::load(),
@@ -1208,7 +1211,7 @@ impl App {
                 )))
             }
             WindowMsg::RebindStart(action) => {
-                self.rebinding = Some(action);
+                self.rebinding = Some(keymap::Rebind::Action(action));
                 self.keymap_notice = None;
                 Task::none()
             }
@@ -1219,14 +1222,22 @@ impl App {
             }
             WindowMsg::RebindReset(action) => {
                 self.rebinding = None;
-                if let Err(other) = self.keymap.reset(action) {
+                // A plugin's command was given its default since it moved
+                // away: said as a command of Clew's own holding it is.
+                let taken = self
+                    .plugin_holding(&action.default_chord(), None)
+                    .or_else(|| {
+                        self.keymap
+                            .reset(action)
+                            .err()
+                            .map(|other| crate::i18n::lookup(other.label()).to_string())
+                    });
+                if let Some(other) = taken {
                     // Said in its own row, which then waits for other keys
                     // (or Cancel): the way on from a default that is taken.
-                    self.rebinding = Some(action);
-                    self.keymap_notice = Some(tr!(
-                        "Its default is used by “{action}”",
-                        action = crate::i18n::lookup(other.label())
-                    ));
+                    self.rebinding = Some(keymap::Rebind::Action(action));
+                    self.keymap_notice =
+                        Some(tr!("Its default is used by “{action}”", action = other));
                     return Task::none();
                 }
                 self.keymap_notice = None;

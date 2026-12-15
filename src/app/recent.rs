@@ -199,8 +199,10 @@ mod tests {
             "a folder gone is not offered"
         );
         let text = std::fs::read_to_string(&store).unwrap();
+        // As an entry's end, not anywhere: the temporary folder all of
+        // these are in was once named "…U7WVp6", and the test failed.
         assert!(
-            !text.contains("p6"),
+            !text.contains("p6\""),
             "a folder gone stays in the file: {text}"
         );
         forget_in(&store, &dirs[5]);

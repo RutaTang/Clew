@@ -5480,7 +5480,8 @@ mod tests {
         }
         // What a successful capture does to the acting window's copy; driven
         // through a real message so the shell sees it across an update.
-        clew.windows.get_mut(&acting).unwrap().rebinding = Some(Action::GotoLine);
+        clew.windows.get_mut(&acting).unwrap().rebinding =
+            Some(crate::keymap::Rebind::Action(Action::GotoLine));
         let _ = update(
             &mut clew,
             Shell::Window(

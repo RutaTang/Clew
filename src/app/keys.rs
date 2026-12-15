@@ -382,7 +382,7 @@ impl App {
     }
 
     /// The sidebar's field, while it is on screen.
-    fn sidebar_field(&self) -> Option<iced::widget::Id> {
+    pub(crate) fn sidebar_field(&self) -> Option<iced::widget::Id> {
         if !self.show_left_sidebar || self.proj.project.is_none() {
             return None;
         }
@@ -394,6 +394,14 @@ impl App {
             SidebarTab::History => Some(ui::history_search_id()),
             SidebarTab::Notes => Some(ui::notes_search_id()),
             SidebarTab::Progress => Some(ui::progress_search_id()),
+            // A plugin's view has its search once it built something to
+            // search: being built, failed or with nothing in it, it has
+            // no field, and F6 left the keys on one that was not there.
+            SidebarTab::Plugin => matches!(
+                self.side_status(),
+                Some(crate::app::plugins::SideStatus::Built(page)) if !page.view.blocks.is_empty()
+            )
+            .then(ui::side_search_id),
             _ => None,
         }
     }
@@ -479,8 +487,8 @@ impl App {
         }
 
         // Rebinding capture takes priority: the next chord becomes the binding.
-        if let Some(action) = self.rebinding {
-            return self.capture_rebind(action, &key, modifiers);
+        if let Some(target) = self.rebinding.clone() {
+            return self.capture_rebind(target, &key, modifiers);
         }
         // A terminal has the keyboard: its Escape is its shell's — vim's, a
         // prompt's — though it reaches here too (`shell::forward_key`), and
@@ -522,11 +530,18 @@ impl App {
         // them away.
         if self.jump.is_some() {
             let chord = cmd || modifiers.alt() || modifiers.control();
-            let action = keymap::Chord::from_event(&key, modifiers)
-                .filter(|_| chord)
-                .and_then(|c| self.keymap.action_for(&c).or_else(|| keymap::alias_for(&c)));
+            let pressed = keymap::Chord::from_event(&key, modifiers).filter(|_| chord);
+            let action =
+                pressed.and_then(|c| self.keymap.action_for(&c).or_else(|| keymap::alias_for(&c)));
+            // A plugin's command on its key, as one of Clew's own.
+            let plugin =
+                action.is_none() && pressed.is_some_and(|c| self.plugin_command_for(&c).is_some());
             match action {
                 Some(action) if action != keymap::Action::Jump => {
+                    self.status.clear();
+                    let _ = self.end_jump(true);
+                }
+                None if plugin => {
                     self.status.clear();
                     let _ = self.end_jump(true);
                 }
@@ -716,6 +731,29 @@ impl App {
             // `5`, a command, then `j` went five lines.
             self.clear_pending_keys();
             return task;
+        }
+
+        // A plugin's command, on the key it has (`App::plugin_keys`): none
+        // of Clew's own, so only reached once those were looked up — and
+        // not while a dialog holds the keys, a plugin's consent card among
+        // them. A menu is no dialog: it is put away and the command runs,
+        // where the key its rows showed did nothing while it was up.
+        let menu_up = ui::active_overlay(self).is_some_and(|o| o.is_menu());
+        if (cmd || modifiers.alt() || modifiers.control())
+            && (menu_up || !ui::active_overlay(self).is_some_and(|o| o.holds_keys()))
+            && let Some(chord) = keymap::Chord::from_event(&key, modifiers)
+            && let Some((id, command)) = self.plugin_command_for(&chord)
+        {
+            self.clear_pending_keys();
+            let put_away = match ui::escape_message(self).filter(|_| menu_up) {
+                Some(close) => self.update(close),
+                None => Task::none(),
+            };
+            let run = self.update(Message::Plugin(crate::app::plugins::PluginMsg::Run {
+                id,
+                command,
+            }));
+            return Task::batch([put_away, run]);
         }
 
         // Settings: ⌘, — the menu bar's on macOS, where AppKit takes it before
@@ -1123,7 +1161,7 @@ impl App {
     /// declines in this context (⌘C while the finder holds the text) does
     /// nothing — there is no key event left to fall through to.
     pub(crate) fn on_menu_action(&mut self, action: keymap::Action) -> Task<Message> {
-        if let Some(target) = self.rebinding {
+        if let Some(target) = self.rebinding.clone() {
             let chord = self.keymap.chord(action);
             return self.capture_chord(target, chord);
         }
@@ -1148,13 +1186,13 @@ impl App {
         }
     }
 
-    /// Capture a keypress as the new binding for `action`. Esc cancels; keys
-    /// without a ⌘/⌥/⌃ modifier or that collide with another action are
+    /// Capture a keypress as the new binding for `target`. Esc cancels; keys
+    /// without a ⌘/⌥/⌃ modifier or that collide with another command are
     /// rejected with an inline notice (capture stays active so the user can
     /// try again). A successful bind is persisted immediately.
     pub(crate) fn capture_rebind(
         &mut self,
-        action: keymap::Action,
+        target: keymap::Rebind,
         key: &keyboard::Key,
         modifiers: keyboard::Modifiers,
     ) -> Task<Message> {
@@ -1168,12 +1206,13 @@ impl App {
             self.keymap_notice = Some(tr!("This key can't be used in a shortcut").into());
             return Task::none();
         };
-        self.capture_chord(action, chord)
+        self.capture_chord(target, chord)
     }
 
-    /// Bind `chord` to `action` (the rebind capture), unless it is not a
-    /// command chord or another action holds it.
-    fn capture_chord(&mut self, action: keymap::Action, chord: keymap::Chord) -> Task<Message> {
+    /// Bind `chord` to `target` (the rebind capture), unless it is not a
+    /// command chord or another command holds it — one of Clew's own, or
+    /// a plugin's.
+    fn capture_chord(&mut self, target: keymap::Rebind, chord: keymap::Chord) -> Task<Message> {
         if !chord.is_command() {
             self.keymap_notice = Some(if keymap::MAC_KEYS {
                 tr!("A shortcut must include ⌘, ⌥ or ⌃").into()
@@ -1182,11 +1221,39 @@ impl App {
             });
             return Task::none();
         }
-        if let Some(other) = self.keymap.conflict(&chord, action) {
-            self.keymap_notice = Some(tr!("Already used by “{name}”", name = other.label()));
+        let own = match &target {
+            keymap::Rebind::Action(action) => self.keymap.conflict(&chord, *action),
+            keymap::Rebind::Plugin(_) => self.keymap.holder(&chord),
+        };
+        let its = match &target {
+            keymap::Rebind::Plugin(name) => Some(name.as_str()),
+            keymap::Rebind::Action(_) => None,
+        };
+        let other = own
+            .map(|other| other.label().to_string())
+            .or_else(|| self.plugin_holding(&chord, its));
+        if let Some(other) = other {
+            self.keymap_notice = Some(tr!("Already used by “{name}”", name = other));
             return Task::none();
         }
-        self.keymap.rebind(action, chord);
+        match &target {
+            keymap::Rebind::Action(action) => self.keymap.rebind(*action, chord),
+            keymap::Rebind::Plugin(name) => {
+                // Held by nothing, and still not a plugin's to have: a
+                // key a text field edits with, or one no press is read as.
+                if !self.keymap.free_for_plugin(&chord) {
+                    self.keymap_notice = Some(tr!("This key can't be used in a shortcut").into());
+                    return Task::none();
+                }
+                // The key its plugin asks for is its key put back, not a
+                // change to put back: the row offered a Reset to itself.
+                if self.asks_for(name, &chord) {
+                    self.keymap.reset_plugin(name);
+                } else {
+                    self.keymap.rebind_plugin(name, chord);
+                }
+            }
+        }
         self.rebinding = None;
         self.keymap_notice = None;
         if let Err(e) = self.keymap.save() {

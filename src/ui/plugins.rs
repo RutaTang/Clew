@@ -12,7 +12,7 @@ use super::*;
 // iced's column!/row! from the prelude macros of the same name.
 use iced::widget::{column, row};
 
-use clew_plugin::runtime::{Block, Level, Location, View};
+use clew_plugin::runtime::{Block, Level, Location};
 
 use crate::app::plugins::{Confirm, Installed, PendingInstall, PluginMsg, PluginPage, Prompt};
 use clew_plugin::store::Origin;
@@ -37,17 +37,6 @@ pub(crate) fn plugin_settings_spot_id(
     match spot {
         crate::app::plugins::SettingsSpot::Plugin(id) => plugin_settings_row_id(id),
         crate::app::plugins::SettingsSpot::Rust => iced::widget::Id::new("plugin-settings-rust"),
-    }
-}
-
-/// The place row `row` of block `block` of `view` opens, if it opens one.
-pub(crate) fn plugin_row_place(view: &View, block: usize, row: usize) -> Option<Location> {
-    match view.blocks.get(block)? {
-        Block::Items(items) => items.get(row)?.at.clone(),
-        Block::Tree(rows) => rows.get(row)?.at.clone(),
-        Block::Table(table) => table.rows.get(row)?.at.clone(),
-        Block::Code(code) => code.at.clone(),
-        _ => None,
     }
 }
 
@@ -88,12 +77,190 @@ fn place_words(at: &Location) -> String {
     }
 }
 
-/// A row that opens the code it points at, or just says its words.
+/// Where a plugin's blocks are drawn: on the page its command showed over
+/// the code, or in the sidebar, as its view there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Page,
+    Side,
+}
+
+/// How far a row's band is padded round its words, in the sidebar: its
+/// words then stand that far inside the list's own inset.
+const SIDE_ROW_INSET: f32 = 6.0;
+
+impl Place {
+    /// What pressing row `row` of block `block` sends: the window finds
+    /// what the row does, a command run or a place opened.
+    fn press(self, block: usize, row: usize) -> Message {
+        Message::Plugin(match self {
+            Place::Page => PluginMsg::Open { block, row },
+            Place::Side => PluginMsg::SideOpen { block, row },
+        })
+    }
+
+    /// A row's band's padding round its words.
+    fn inset(self) -> f32 {
+        match self {
+            Place::Page => super::docs_stats::PAGE_ROW_INSET,
+            Place::Side => SIDE_ROW_INSET,
+        }
+    }
+
+    /// How far a tree's row is set in for each level.
+    fn step(self) -> f32 {
+        match self {
+            Place::Page => 18.0,
+            Place::Side => 12.0,
+        }
+    }
+
+    /// What is not a row, set on the edge the rows' words are on.
+    fn edge<'a>(self, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+        match self {
+            Place::Page => on_page_edge(content),
+            Place::Side => container(content)
+                .padding([0.0, SIDE_ROW_INSET])
+                .width(Fill)
+                .into(),
+        }
+    }
+
+    /// Rows, their bands out to the margins.
+    fn rows<'a>(self, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+        match self {
+            Place::Page => page_rows(content),
+            Place::Side => content.into(),
+        }
+    }
+
+    /// A place as a row says it: whole on a page; in the sidebar the
+    /// file's name and line, which is what its width has room for.
+    fn place_words(self, at: &Location) -> String {
+        match self {
+            Place::Page => place_words(at),
+            Place::Side => {
+                let file = at.path.rsplit('/').next().unwrap_or(&at.path);
+                match at.line {
+                    0 => file.to_string(),
+                    line => format!("{file}:{line}"),
+                }
+            }
+        }
+    }
+}
+
+/// Whether every one of `words` (lowercase) is somewhere in `texts`, in
+/// any case.
+fn found_in<'t>(words: &[String], texts: impl IntoIterator<Item = &'t str>) -> bool {
+    let all = texts
+        .into_iter()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join("\n");
+    words.iter().all(|w| all.contains(w.as_str()))
+}
+
+/// The rows of `block` a search for `words` leaves, by their place in it:
+/// all of them with nothing searched for; `None` when the block is left
+/// out. A list keeps its rows that have every word (a tree's, and what
+/// they stand under, so each is still read where it belongs); a paragraph,
+/// a notice or code stays when it has them; a heading stays with what it
+/// heads ([`blocks`]).
+pub(crate) fn narrowed_rows(block: &Block, words: &[String]) -> Option<Vec<usize>> {
+    let all = |n: usize| Some((0..n).collect::<Vec<_>>());
+    let kept = |hits: Vec<usize>| (!hits.is_empty()).then_some(hits);
+    let opt = |o: &'_ Option<String>| o.as_deref().unwrap_or_default().to_string();
+    // The place a row shows — one that opens it, not one that runs a
+    // command — is found as its other words are: "lib.rs" found nothing
+    // in a list of places.
+    let shown_at = |at: &Option<Location>, runs: bool| match at {
+        Some(at) if !runs => place_words(at),
+        _ => String::new(),
+    };
+    match block {
+        Block::Heading(_) => Some(Vec::new()),
+        Block::Items(items) if words.is_empty() => all(items.len()),
+        Block::Tree(rows) if words.is_empty() => all(rows.len()),
+        Block::Table(table) if words.is_empty() => all(table.rows.len()),
+        Block::Facts(facts) if words.is_empty() => all(facts.len()),
+        _ if words.is_empty() => Some(Vec::new()),
+        Block::Text(text) => found_in(words, [text.as_str()]).then(Vec::new),
+        Block::Notice(notice) => found_in(words, [notice.text.as_str()]).then(Vec::new),
+        Block::Code(code) => found_in(words, [code.text.as_str()]).then(Vec::new),
+        Block::Items(items) => kept(
+            items
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| {
+                    let (detail, tag) = (opt(&i.detail), opt(&i.tag));
+                    let at = shown_at(&i.at, i.action.is_some());
+                    found_in(words, [i.title.as_str(), &detail, &tag, &at])
+                })
+                .map(|(at, _)| at)
+                .collect(),
+        ),
+        Block::Tree(rows) => {
+            let hit: Vec<bool> = rows
+                .iter()
+                .map(|r| {
+                    let (detail, tag) = (opt(&r.detail), opt(&r.tag));
+                    let at = shown_at(&r.at, r.action.is_some());
+                    found_in(words, [r.title.as_str(), &detail, &tag, &at])
+                })
+                .collect();
+            // A row found brings what it stands under. Read from the foot:
+            // `under` is the level the next row kept must be above — the
+            // nearest row less deep is what a kept row stands under, and
+            // what that one stands under is wanted after it.
+            let mut keep = vec![false; rows.len()];
+            let mut under: Option<u32> = None;
+            for at in (0..rows.len()).rev() {
+                let depth = rows[at].depth;
+                let over = under.is_some_and(|level| depth < level);
+                if over || hit[at] {
+                    keep[at] = true;
+                    let level = match over {
+                        true => depth,
+                        // Found deeper than what a row below still wants:
+                        // what it stands under is over that row too.
+                        false => depth.max(under.unwrap_or(0)),
+                    };
+                    under = (level > 0).then_some(level);
+                }
+            }
+            kept((0..rows.len()).filter(|at| keep[*at]).collect())
+        }
+        Block::Table(table) => kept(
+            table
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| found_in(words, r.cells.iter().map(String::as_str)))
+                .map(|(at, _)| at)
+                .collect(),
+        ),
+        Block::Facts(facts) => kept(
+            facts
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| found_in(words, [f.name.as_str(), f.value.as_str()]))
+                .map(|(at, _)| at)
+                .collect(),
+        ),
+    }
+}
+
+/// A row of a plugin's list: pressed, it runs a command of its plugin or
+/// opens the code it points at; with neither, it just says its words.
+#[allow(clippy::too_many_arguments)]
 fn page_row<'a>(
+    place: Place,
     title: String,
     detail: Option<String>,
     tag: Option<String>,
     at: Option<&Location>,
+    pressed: bool,
     color: iced::Color,
     indent: f32,
     open: Message,
@@ -117,7 +284,7 @@ fn page_row<'a>(
         .align_y(iced::Center);
     if let Some(at) = at {
         line = line.push(
-            text(place_words(at))
+            text(place.place_words(at))
                 .size(ts::SMALL)
                 .color(theme::dim())
                 .wrapping(Wrapping::None),
@@ -140,13 +307,203 @@ fn page_row<'a>(
     let body = button(line)
         .style(theme::list_row(false))
         .width(Fill)
-        .padding([5.0, super::docs_stats::PAGE_ROW_INSET]);
-    match at {
-        Some(_) => body
+        .padding([5.0, place.inset()]);
+    match pressed {
+        true => body
             .on_press(super::heard::row(move || title.clone(), open))
             .into(),
-        None => body.into(),
+        false => body.into(),
     }
+}
+
+/// A plugin's blocks, drawn for `place`, narrowed to what has `words`
+/// (lowercase; none: all of it). A heading is set with the block it
+/// heads, and left out with it.
+fn blocks<'a>(page: &'a PluginPage, place: Place, words: &[String]) -> Vec<Element<'a, Message>> {
+    let mut blocks: Vec<Element<'_, Message>> = Vec::new();
+    // A heading waiting for the block it heads, to be set with it: as the
+    // Overview's sections are, nearer what it heads than what is above it
+    // (a block like any other, it stood as far from both).
+    let mut heading: Option<Element<'_, Message>> = None;
+    for (b, block) in page.view.blocks.iter().enumerate() {
+        let open = |row: usize| place.press(b, row);
+        let Some(shown_rows) = narrowed_rows(block, words) else {
+            continue;
+        };
+        // What is not a row stands on the page's left edge, where the
+        // rows' words are; the rows' bands hang into its margin.
+        let shown: Element<'_, Message> = match block {
+            Block::Heading(title) => {
+                // Two headings in a row: the first heads nothing — and,
+                // searched, a heading is there for what it heads.
+                if words.is_empty() {
+                    blocks.extend(heading.take());
+                }
+                heading = Some(match place {
+                    Place::Page => on_page_edge(super::archview::page_section(title)),
+                    Place::Side => place.edge(
+                        text(title.clone())
+                            .size(ts::SMALL)
+                            .color(theme::fg_muted())
+                            .font(crate::fonts::UI_SEMIBOLD),
+                    ),
+                });
+                continue;
+            }
+            Block::Text(_) => match page.markdown.get(&b) {
+                Some(items) => place.edge(
+                    iced::widget::markdown::view(items, theme::markdown_settings())
+                        .map(|url| Message::Plugin(PluginMsg::Link(url.to_string()))),
+                ),
+                None => space().height(0).into(),
+            },
+            Block::Notice(notice) => place.edge(
+                container(
+                    text(notice.text.clone())
+                        .size(ts::BASE)
+                        .color(level_color(notice.level)),
+                )
+                .padding([8, 12])
+                .width(Fill)
+                .style(theme::chip),
+            ),
+            Block::Items(items) => place.rows(
+                Column::with_children(shown_rows.iter().filter_map(|&i| {
+                    let item = items.get(i)?;
+                    Some(page_row(
+                        place,
+                        item.title.clone(),
+                        item.detail.clone(),
+                        item.tag.clone(),
+                        item.at.as_ref().filter(|_| item.action.is_none()),
+                        item.action.is_some() || item.at.is_some(),
+                        item.level.map_or(theme::fg(), level_color),
+                        0.0,
+                        open(i),
+                    ))
+                }))
+                .spacing(1),
+            ),
+            Block::Tree(rows) => place.rows(
+                Column::with_children(shown_rows.iter().filter_map(|&i| {
+                    let r = rows.get(i)?;
+                    Some(page_row(
+                        place,
+                        r.title.clone(),
+                        r.detail.clone(),
+                        r.tag.clone(),
+                        r.at.as_ref().filter(|_| r.action.is_none()),
+                        r.action.is_some() || r.at.is_some(),
+                        theme::fg(),
+                        r.depth as f32 * place.step(),
+                        open(i),
+                    ))
+                }))
+                .spacing(1),
+            ),
+            Block::Table(table) => {
+                let head = Row::with_children(table.columns.iter().map(|c| {
+                    text(c.clone())
+                        .size(ts::SMALL)
+                        .color(theme::dim())
+                        .width(Fill)
+                        .into()
+                }))
+                .spacing(12)
+                .padding([0.0, place.inset()]);
+                let rows = shown_rows
+                    .iter()
+                    .filter_map(|&i| Some((i, table.rows.get(i)?)))
+                    .map(|(i, r)| -> Element<'_, Message> {
+                        let cells = Row::with_children(r.cells.iter().map(|c| {
+                            text(c.clone())
+                                .size(ts::BASE)
+                                .color(theme::fg())
+                                .width(Fill)
+                                .into()
+                        }))
+                        .spacing(12);
+                        let body = button(cells)
+                            .style(theme::list_row(false))
+                            .width(Fill)
+                            .padding([5.0, place.inset()]);
+                        match r.action.is_some() || r.at.is_some() {
+                            true => {
+                                let name = r.cells.first().cloned().unwrap_or_default();
+                                body.on_press(super::heard::row(move || name.clone(), open(i)))
+                                    .into()
+                            }
+                            false => body.into(),
+                        }
+                    });
+                place.rows(column![head].extend(rows).spacing(1))
+            }
+            Block::Facts(facts) => place.edge(
+                Column::with_children(shown_rows.iter().filter_map(|&i| {
+                    let f = facts.get(i)?;
+                    // In the sidebar what a fact is fills the row and its
+                    // value ends it: a column 220 wide for the names is
+                    // most of the view.
+                    let name = text(f.name.clone()).size(ts::BASE).color(theme::dim());
+                    let name = match place {
+                        Place::Page => name.width(Length::Fixed(220.0)),
+                        Place::Side => name.width(Fill),
+                    };
+                    Some(
+                        row![
+                            name,
+                            text(f.value.clone()).size(ts::BASE).color(theme::fg()),
+                        ]
+                        .spacing(12)
+                        .into(),
+                    )
+                }))
+                .spacing(4),
+            ),
+            Block::Code(code) => {
+                let lines = page
+                    .code
+                    .get(&b)
+                    .map(|lines| super::explain_view::code_block(lines))
+                    .unwrap_or_else(|| space().height(0).into());
+                let framed = container(scrollable(lines).direction(thin_scroll()))
+                    .padding(8)
+                    .width(Fill)
+                    .style(theme::editor);
+                match &code.at {
+                    Some(at) => column![
+                        button(
+                            text(place.place_words(at))
+                                .size(ts::SMALL)
+                                .color(theme::accent())
+                        )
+                        .style(theme::toolbar_button)
+                        .padding([2.0, place.inset()])
+                        .on_press(super::heard::said(&place.place_words(at), open(0))),
+                        place.edge(framed)
+                    ]
+                    .spacing(4)
+                    .into(),
+                    None => place.edge(framed),
+                }
+            }
+        };
+        blocks.push(match heading.take() {
+            Some(heading) => column![heading, shown]
+                .spacing(match place {
+                    Place::Page => 10,
+                    Place::Side => 6,
+                })
+                .into(),
+            None => shown,
+        });
+    }
+    // A heading that heads nothing ends the page as it stood; searched,
+    // what it headed was left out, and it with it.
+    if words.is_empty() {
+        blocks.extend(heading);
+    }
+    blocks
 }
 
 /// The page a plugin's command showed.
@@ -188,149 +545,7 @@ pub(crate) fn plugin_page<'a>(
     .push(super::chrome::close_button(close))
     .align_y(iced::Center);
 
-    let mut blocks: Vec<Element<'_, Message>> = Vec::new();
-    // A heading waiting for the block it heads, to be set with it: as the
-    // Overview's sections are, nearer what it heads than what is above it
-    // (a block like any other, it stood as far from both).
-    let mut heading: Option<Element<'_, Message>> = None;
-    for (b, block) in page.view.blocks.iter().enumerate() {
-        let open = |row: usize| Message::Plugin(PluginMsg::Open { block: b, row });
-        // What is not a row stands on the page's left edge, where the
-        // rows' words are; the rows' bands hang into its margin.
-        let shown: Element<'_, Message> = match block {
-            Block::Heading(words) => {
-                // Two headings in a row: the first heads nothing.
-                blocks.extend(heading.take());
-                heading = Some(on_page_edge(super::archview::page_section(words)));
-                continue;
-            }
-            Block::Text(_) => match page.markdown.get(&b) {
-                Some(items) => on_page_edge(
-                    iced::widget::markdown::view(items, theme::markdown_settings())
-                        .map(|url| Message::Plugin(PluginMsg::Link(url.to_string()))),
-                ),
-                None => space().height(0).into(),
-            },
-            Block::Notice(notice) => on_page_edge(
-                container(
-                    text(notice.text.clone())
-                        .size(ts::BASE)
-                        .color(level_color(notice.level)),
-                )
-                .padding([8, 12])
-                .width(Fill)
-                .style(theme::chip),
-            ),
-            Block::Items(items) => page_rows(
-                Column::with_children(items.iter().enumerate().map(|(i, item)| {
-                    page_row(
-                        item.title.clone(),
-                        item.detail.clone(),
-                        item.tag.clone(),
-                        item.at.as_ref(),
-                        item.level.map_or(theme::fg(), level_color),
-                        0.0,
-                        open(i),
-                    )
-                }))
-                .spacing(1),
-            ),
-            Block::Tree(rows) => page_rows(
-                Column::with_children(rows.iter().enumerate().map(|(i, r)| {
-                    page_row(
-                        r.title.clone(),
-                        r.detail.clone(),
-                        r.tag.clone(),
-                        r.at.as_ref(),
-                        theme::fg(),
-                        r.depth as f32 * 18.0,
-                        open(i),
-                    )
-                }))
-                .spacing(1),
-            ),
-            Block::Table(table) => {
-                let head = Row::with_children(table.columns.iter().map(|c| {
-                    text(c.clone())
-                        .size(ts::SMALL)
-                        .color(theme::dim())
-                        .width(Fill)
-                        .into()
-                }))
-                .spacing(12)
-                .padding([0.0, super::docs_stats::PAGE_ROW_INSET]);
-                let rows = table
-                    .rows
-                    .iter()
-                    .enumerate()
-                    .map(|(i, r)| -> Element<'_, Message> {
-                        let cells = Row::with_children(r.cells.iter().map(|c| {
-                            text(c.clone())
-                                .size(ts::BASE)
-                                .color(theme::fg())
-                                .width(Fill)
-                                .into()
-                        }))
-                        .spacing(12);
-                        let body = button(cells)
-                            .style(theme::list_row(false))
-                            .width(Fill)
-                            .padding([5.0, super::docs_stats::PAGE_ROW_INSET]);
-                        match &r.at {
-                            Some(_) => {
-                                let name = r.cells.first().cloned().unwrap_or_default();
-                                body.on_press(super::heard::row(move || name.clone(), open(i)))
-                                    .into()
-                            }
-                            None => body.into(),
-                        }
-                    });
-                page_rows(column![head].extend(rows).spacing(1))
-            }
-            Block::Facts(facts) => on_page_edge(
-                Column::with_children(facts.iter().map(|f| {
-                    row![
-                        text(f.name.clone())
-                            .size(ts::BASE)
-                            .color(theme::dim())
-                            .width(Length::Fixed(220.0)),
-                        text(f.value.clone()).size(ts::BASE).color(theme::fg()),
-                    ]
-                    .spacing(12)
-                    .into()
-                }))
-                .spacing(4),
-            ),
-            Block::Code(code) => {
-                let lines = page
-                    .code
-                    .get(&b)
-                    .map(|lines| super::explain_view::code_block(lines))
-                    .unwrap_or_else(|| space().height(0).into());
-                let framed = container(scrollable(lines).direction(thin_scroll()))
-                    .padding(8)
-                    .width(Fill)
-                    .style(theme::editor);
-                match &code.at {
-                    Some(at) => column![
-                        button(text(place_words(at)).size(ts::SMALL).color(theme::accent()))
-                            .style(theme::toolbar_button)
-                            .padding([2.0, super::docs_stats::PAGE_ROW_INSET])
-                            .on_press(super::heard::said(&place_words(at), open(0))),
-                        on_page_edge(framed)
-                    ]
-                    .spacing(4)
-                    .into(),
-                    None => on_page_edge(framed),
-                }
-            }
-        };
-        blocks.push(match heading.take() {
-            Some(heading) => column![heading, shown].spacing(10).into(),
-            None => shown,
-        });
-    }
-    blocks.extend(heading);
+    let blocks = blocks(page, Place::Page, &[]);
     // Nothing on it: said as every page's emptiness is, under its header.
     let body: Element<'_, Message> = if page.view.blocks.is_empty() {
         on_page_edge(super::sidebar::empty_state(
@@ -346,6 +561,106 @@ pub(crate) fn plugin_page<'a>(
     page_frame(column![on_page_edge(header), body].spacing(14))
 }
 
+/// The icon `plugin.toml` names for a view or a tool (one of
+/// `clew_plugin::manifest::ICONS`); the plugins' own mark for a name this
+/// Clew has no drawing of.
+pub(crate) fn plugin_icon(name: &str) -> Glyph {
+    match name {
+        "database" => Glyph::Database,
+        "cloud" => Glyph::Cloud,
+        "server" => Glyph::Server,
+        "bolt" => Glyph::Bolt,
+        "key" => Glyph::Key,
+        "shield" => Glyph::Shield,
+        "bell" => Glyph::Bell,
+        "chart" => Glyph::PieChart,
+        "users" => Glyph::Users,
+        _ => Glyph::Plug,
+    }
+}
+
+/// A plugin's view in the sidebar (`app::plugins::side`): a search of its
+/// rows over what the plugin built, drawn as its pages are. Nothing of it
+/// drawn while its first build is short; nothing to show said in the
+/// plugin's own words, in the view's middle.
+pub(crate) fn plugin_side(app: &App) -> Element<'_, Message> {
+    use crate::app::plugins::{SettingsSpot, SideStatus};
+    super::heard::list();
+    let Some((plugin, decl)) = app.shown_side() else {
+        return space().into();
+    };
+    let icon = plugin_icon(decl.icon());
+    let name = crate::app::plugins::view_title(decl);
+    // No project: nothing of one for it to show.
+    if app.proj.project.is_none() {
+        return super::sidebar::empty_state(icon, tr!("No Folder Open"), "", None);
+    }
+    let page = match app.side_status() {
+        Some(SideStatus::Built(page)) => page,
+        Some(SideStatus::Said(words)) => {
+            return super::sidebar::empty_state(icon, words, "", None);
+        }
+        Some(SideStatus::Failed(why)) => {
+            // Its approved copy gone or changed fails the same way each
+            // time: its row in Settings says what fixes it.
+            let action = match app.plugins.damaged.contains(&plugin.id) {
+                false => (tr!("Try Again"), Message::Plugin(PluginMsg::RebuildSide)),
+                true => (
+                    tr!("See Its Log"),
+                    Message::Plugin(PluginMsg::ShowInSettings(SettingsSpot::Plugin(
+                        plugin.id.clone(),
+                    ))),
+                ),
+            };
+            return super::sidebar::empty_state(
+                icon,
+                &tr!("{view} Could Not Be Built", view = name),
+                why,
+                Some(action),
+            );
+        }
+        Some(SideStatus::Building) | None => {
+            return super::sidebar::loading_state(icon, &tr!("Building {view}…", view = name));
+        }
+    };
+    let head = super::sidebar::search_field(
+        &app.side_hint,
+        &app.side_search,
+        Some(super::side_search_id()),
+        |text| Message::Plugin(PluginMsg::SideSearch(text)),
+        None,
+        Message::Plugin(PluginMsg::SideSearch(String::new())),
+        None,
+    );
+    // Nothing in it: said as a view's emptiness is, with its own icon.
+    if page.view.blocks.is_empty() {
+        return super::sidebar::empty_state(icon, &tr!("No {view}", view = name), "", None);
+    }
+    let words = super::sidebar::search_words(&app.side_search);
+    let shown = blocks(page, Place::Side, &words);
+    if shown.is_empty() {
+        return super::sidebar::record_empty(head, Glyph::Search, tr!("No Matches"));
+    }
+    column![
+        head,
+        scrollable(
+            Column::with_children(shown)
+                .spacing(10)
+                .width(Fill)
+                .padding(Padding {
+                    top: 0.0,
+                    right: super::sidebar::SIDE_PAD,
+                    bottom: 8.0,
+                    left: super::sidebar::SIDE_PAD - SIDE_ROW_INSET,
+                })
+        )
+        .direction(thin_scroll())
+        .style(theme::overlay_scrollbar)
+        .height(Fill)
+    ]
+    .into()
+}
+
 /// Where a plugin waiting to be installed came from, as the card says it.
 fn origin_words(origin: &Origin) -> String {
     match origin {
@@ -359,12 +674,13 @@ fn origin_words(origin: &Origin) -> String {
 
 /// Ask whether to install a plugin: what it is, what it adds, what it may
 /// do — new permissions marked — and where it came from.
-pub(crate) fn plugin_install_modal(
-    pending: &PendingInstall,
+pub(crate) fn plugin_install_modal<'a>(
+    pending: &'a PendingInstall,
     number: u64,
     waiting: usize,
     asked: impl Into<crate::ui::placed::Asked>,
-) -> Element<'_, Message> {
+    keys: &[Option<String>],
+) -> Element<'a, Message> {
     let asked = asked.into();
     let ready = asked.ready;
     let manifest = &pending.inspected.manifest;
@@ -424,26 +740,51 @@ pub(crate) fn plugin_install_modal(
             None => tr!("Install “{plugin}”?", plugin = name.clone()),
         },
     };
-    let mut adds: Vec<String> = manifest
+    // Each thing it adds, and the keys a command would have (`keys`, one
+    // for each command: what it asks for, where that is free here).
+    let mut adds: Vec<(String, Option<String>)> = manifest
         .commands
         .iter()
-        .map(|c| match c.place {
+        .enumerate()
+        .map(|(at, c)| {
+            let title = crate::app::plugins::command_title(c);
             // Where it is found: one of the code's menu was looked for in
-            // the palette only, and its menu entry came as a surprise.
-            clew_plugin::manifest::Place::Code => tr!(
-                "A command, also in the code's right-click menu: {title}",
-                title = crate::app::plugins::command_title(c)
-            ),
-            clew_plugin::manifest::Place::Palette => tr!(
-                "A command: {title}",
-                title = crate::app::plugins::command_title(c)
-            ),
+            // the palette only, and its menu entry came as a surprise —
+            // as a button on the tool strip would.
+            let code = c.place == clew_plugin::manifest::Place::Code;
+            let said = match (c.icon.is_some(), code) {
+                (true, true) => tr!(
+                    "A command, also on the tool strip and in the code's right-click menu: {title}",
+                    title = title
+                ),
+                (true, false) => {
+                    tr!("A command, also on the tool strip: {title}", title = title)
+                }
+                (false, true) => tr!(
+                    "A command, also in the code's right-click menu: {title}",
+                    title = title
+                ),
+                (false, false) => tr!("A command: {title}", title = title),
+            };
+            (said, keys.get(at).cloned().flatten())
         })
         .collect();
+    adds.extend(manifest.views.iter().map(|v| {
+        (
+            tr!(
+                "A sidebar view: {title}",
+                title = crate::app::plugins::view_title(v)
+            ),
+            None,
+        )
+    }));
     adds.extend(manifest.graphs.iter().map(|g| {
-        tr!(
-            "A project graph: {title}",
-            title = g.title_in(lang).to_string()
+        (
+            tr!(
+                "A project graph: {title}",
+                title = g.title_in(lang).to_string()
+            ),
+            None,
         )
     }));
     let new = pending.new_permissions();
@@ -521,11 +862,16 @@ pub(crate) fn plugin_install_modal(
         )
         .push(
             column![section(tr!("What It Adds").to_string())]
-                .extend(adds.into_iter().map(|a| {
-                    text(format!("• {a}"))
-                        .size(ts::BASE)
-                        .color(theme::fg())
-                        .into()
+                .extend(adds.into_iter().map(|(a, keys)| {
+                    let said = text(format!("• {a}")).size(ts::BASE).color(theme::fg());
+                    // Its keys after its name, as caps.
+                    match keys {
+                        Some(keys) => row![said, super::toolbar::row_keycap(keys)]
+                            .spacing(8)
+                            .align_y(iced::Center)
+                            .into(),
+                        None => said.into(),
+                    }
                 }))
                 .spacing(4),
         )
@@ -718,10 +1064,19 @@ fn installed_row<'a>(app: &'a App, plugin: &'a Installed) -> Element<'a, Message
         .map(|g| g.title_in(lang).to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    // What it adds, where each is: the palette's commands, Project
-    // Graphs' graphs. A plugin of graphs only said "Commands:" and nothing.
+    let views = plugin
+        .manifest
+        .views
+        .iter()
+        .map(crate::app::plugins::view_title)
+        .collect::<Vec<_>>()
+        .join(", ");
+    // What it adds, where each is: the palette's commands, the sidebar's
+    // views, Project Graphs' graphs. A plugin of graphs only said
+    // "Commands:" and nothing.
     let adds = [
         (!commands.is_empty()).then(|| tr!("Commands: {list}", list = commands)),
+        (!views.is_empty()).then(|| tr!("Views in the sidebar: {list}", list = views)),
         (!graphs.is_empty()).then(|| tr!("Graphs in Project Graphs: {list}", list = graphs)),
     ];
     let id = plugin.id.clone();

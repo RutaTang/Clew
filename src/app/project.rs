@@ -757,6 +757,9 @@ impl App {
         // A plugin graph being built reads the old project for up to a
         // minute, with its memory, for nobody.
         self.stop_plugin_map_builds(None);
+        // And a plugin's sidebar view: its build read on for up to half a
+        // minute, its result dropped at the end.
+        self.stop_side_builds(None);
         // The agent runs ON THE SERVER against the old root. Its cancel flag
         // lives in the server's map keyed by the stream id, so forgetting the
         // id locally would leave it looping with no way to stop it. (The

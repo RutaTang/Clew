@@ -922,11 +922,13 @@ pub(crate) fn body_top(app: &App) -> f32 {
 }
 
 /// One slot down the strip: a tool, a row of the ⋯ menu laid on the strip,
-/// or a group's rule.
+/// a tool a plugin adds (by its place among `App::plugin_tools`), or a
+/// group's rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StripSlot {
     Tool(StripTool),
     Row(ToolsRow),
+    Plugin(usize),
     Rule,
 }
 
@@ -943,12 +945,24 @@ const STRIP_FOOT_H: f32 =
 /// groups, and the ⋯ is not there: a menu of what the strip had room to
 /// show was a click more for each of them. Shorter, they stay in the menu;
 /// shorter still, the four ways to run fold into the bug's menu too.
+///
+/// The tools plugins add are a group of their own after the ways to run,
+/// before the ⋯ or its rows. A strip too short for all of it keeps them
+/// while the ⋯ takes its own rows; shorter, they go into the ⋯ menu, at
+/// its head; shorter still, the ways to run fold.
 pub(crate) fn strip_slots(app: &App) -> Vec<StripSlot> {
-    let top = |with_more: bool, runs_folded: bool| {
+    let added = app.plugin_tools().len();
+    let top = |with_more: bool, runs_folded: bool, plugins: bool| {
         let mut slots = Vec::new();
         for (i, t) in STRIP_TOP.iter().enumerate() {
-            if *t == StripTool::More && !with_more {
-                continue;
+            if *t == StripTool::More {
+                if plugins && added > 0 {
+                    slots.push(StripSlot::Rule);
+                    slots.extend((0..added).map(StripSlot::Plugin));
+                }
+                if !with_more {
+                    continue;
+                }
             }
             let t = match *t {
                 StripTool::Run if runs_folded => StripTool::RunMenu,
@@ -962,7 +976,7 @@ pub(crate) fn strip_slots(app: &App) -> Vec<StripSlot> {
         }
         slots
     };
-    let mut inline = top(false, false);
+    let mut inline = top(false, false, true);
     for (i, row) in TOOLS_MENU_ROWS.iter().enumerate() {
         if i == 0 || TOOLS_MENU_SEPARATORS.contains(&i) {
             inline.push(StripSlot::Rule);
@@ -989,12 +1003,47 @@ pub(crate) fn strip_slots(app: &App) -> Vec<StripSlot> {
     if height(&inline) <= room {
         return inline;
     }
-    let with_runs = top(true, false);
+    if added > 0 {
+        let with_plugins = top(true, false, true);
+        if height(&with_plugins) <= room {
+            return with_plugins;
+        }
+    }
+    let with_runs = top(true, false, false);
     if height(&with_runs) <= room {
         with_runs
     } else {
-        top(true, true)
+        top(true, true, false)
     }
+}
+
+/// Whether the plugins' tools are in the ⋯ menu: there are some, and the
+/// strip has no room for them (see [`strip_slots`]).
+pub(crate) fn plugin_tools_in_menu(app: &App) -> bool {
+    !app.plugin_tools().is_empty()
+        && !strip_slots(app)
+            .iter()
+            .any(|s| matches!(s, StripSlot::Plugin(_)))
+}
+
+/// A tool a plugin adds, as the strip and the ⋯ menu show it: its icon,
+/// its name, its keys, and what pressing it sends — its command run, with
+/// a project open to run it on.
+pub(crate) fn plugin_tool(
+    app: &App,
+    plugin: &crate::app::plugins::Installed,
+    command: &clew_plugin::manifest::Command,
+) -> (Glyph, String, Option<String>, Option<Message>) {
+    let run = Message::Plugin(crate::app::plugins::PluginMsg::Run {
+        id: plugin.id.clone(),
+        command: command.id.clone(),
+    });
+    (
+        super::plugins::plugin_icon(command.icon.as_deref().unwrap_or_default()),
+        crate::app::plugins::tool_label(plugin, command),
+        app.plugin_chord(&plugin.id, &command.id).map(|c| c.caps()),
+        app.proj.project.is_some().then_some(run),
+    )
 }
 
 /// Whether the four ways to run are buttons on the strip, not the bug's
@@ -1220,10 +1269,26 @@ pub(crate) fn tool_strip(app: &App) -> Element<'_, Message> {
         .width(Fill)
         .spacing(STRIP_SPACING)
         .align_x(iced::Center);
+    let added = app.plugin_tools();
     for slot in strip_slots(app) {
         strip = strip.push(match slot {
             StripSlot::Rule => rule().into(),
             StripSlot::Tool(t) => tool(t),
+            // A plugin's tool: its icon in the chrome's grey, as the tools
+            // of Clew's own that are not the AI's are.
+            StripSlot::Plugin(at) => match added.get(at) {
+                Some((plugin, command)) => {
+                    let (glyph, label, keys, msg) = plugin_tool(app, plugin, command);
+                    tip_at(
+                        strip_button(glyph, theme::fg_muted(), false, msg.is_some())
+                            .on_press_maybe(msg.map(|m| super::heard::said(&label, m))),
+                        label,
+                        keys,
+                        tooltip::Position::Left,
+                    )
+                }
+                None => space().into(),
+            },
             StripSlot::Row(row) => {
                 let (glyph, label, msg) = tools_row(app, row);
                 // A pass under way: Explain All's own icon where it stands
@@ -1411,15 +1476,47 @@ pub(crate) fn tools_menu_w(app: &App) -> f32 {
             crate::fonts::UI,
         )
     };
-    let rows: Vec<(&str, f32)> = TOOLS_MENU_ROWS
+    let mut rows: Vec<(&str, f32)> = TOOLS_MENU_ROWS
         .iter()
         .map(|&r| (tools_row_label(r), chord(r)))
         .collect();
-    let headings: Vec<&str> = TOOLS_MENU_HEADINGS
+    let mut headings: Vec<&str> = TOOLS_MENU_HEADINGS
         .iter()
         .map(|&(_, h)| crate::i18n::lookup(h))
         .collect();
+    // The plugins' tools, while the menu has them.
+    let added: Vec<(String, f32)> = if plugin_tools_in_menu(app) {
+        app.plugin_tools()
+            .into_iter()
+            .map(|(plugin, command)| {
+                let (_, label, keys, _) = plugin_tool(app, plugin, command);
+                let keys = keys.map_or(0.0, |k| {
+                    super::sheet::text_width(&k, ts::SMALL, crate::fonts::UI)
+                });
+                (label, keys)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if !added.is_empty() {
+        headings.push(tr!("Plugins"));
+    }
+    rows.extend(added.iter().map(|(label, keys)| (label.as_str(), *keys)));
     menu_w(TOOLS_MENU_DESIGN_W, &rows, &headings)
+}
+
+/// Height of the plugins' tools in the ⋯ menu, at its head: their heading,
+/// their rows, and the rule after them. Nothing while the strip has them.
+fn plugin_menu_h(app: &App) -> f32 {
+    if !plugin_tools_in_menu(app) {
+        return 0.0;
+    }
+    MENU_HEADING_H
+        + MENU_ROW_SPACING
+        + app.plugin_tools().len() as f32 * (MENU_ROW_H + MENU_ROW_SPACING)
+        + MENU_SEP_H
+        + MENU_ROW_SPACING
 }
 /// Inner padding of a menu panel: the design's 5, inside the panel's 1 px
 /// edge — which CSS lays outside the padding and iced draws inside it.
@@ -1453,8 +1550,9 @@ pub(crate) fn context_menu_h(rows: usize, separators: usize) -> f32 {
 }
 
 /// The ⋯ menu panel's height, every row of it shown.
-pub(crate) fn tools_menu_h() -> f32 {
-    2.0 * MENU_PAD
+pub(crate) fn tools_menu_h(app: &App) -> f32 {
+    plugin_menu_h(app)
+        + 2.0 * MENU_PAD
         + TOOLS_MENU_ROWS.len() as f32 * (MENU_ROW_H + MENU_ROW_SPACING)
         + TOOLS_MENU_SEPARATORS.len() as f32 * (MENU_SEP_H + MENU_ROW_SPACING)
         + TOOLS_MENU_HEADINGS.len() as f32 * (MENU_HEADING_H + MENU_ROW_SPACING)
@@ -1467,7 +1565,7 @@ pub(crate) fn tools_menu_h() -> f32 {
 /// could not be reached.
 pub(crate) fn tools_menu_top(app: &App) -> f32 {
     let at_button = strip_tool_center(app, StripTool::More).y - ICON_BTN / 2.0;
-    let ends_at_foot = app.window_height - MENU_EDGE - tools_menu_h();
+    let ends_at_foot = app.window_height - MENU_EDGE - tools_menu_h(app);
     at_button.min(ends_at_foot).max(TOOLBAR_H + MENU_EDGE)
 }
 
@@ -1498,7 +1596,8 @@ pub(crate) fn tools_menu_rows_rect(app: &App, first: usize, count: usize) -> ice
             height: b.y - a.y + ICON_BTN,
         };
     }
-    let top = tools_menu_top(app);
+    // Under the plugins' tools, where the menu has them at its head.
+    let top = tools_menu_top(app) + plugin_menu_h(app);
     let top_of = |i: usize| {
         let seps = TOOLS_MENU_SEPARATORS.iter().filter(|&&s| s <= i).count() as f32;
         let heads = TOOLS_MENU_HEADINGS.iter().filter(|&&(h, _)| h <= i).count() as f32;
@@ -1611,37 +1710,103 @@ pub(crate) fn views_menu(app: &App) -> Element<'_, Message> {
         SIDEBAR_TABS, STRIP_VIEWS, VIEWS_ROW_H, VIEWS_ROW_RIGHT_PAD, VIEWS_ROW_TOP, tab_glyph,
         tab_name,
     };
-    let items: Vec<Element<'_, Message>> = SIDEBAR_TABS
+    let ticked = |shown: bool| -> Element<'_, Message> {
+        if shown && app.show_left_sidebar {
+            glyph::icon(Glyph::Check, theme::accent(), 14.0)
+        } else {
+            slot()
+        }
+    };
+    let mut items: Vec<Element<'_, Message>> = SIDEBAR_TABS
         .iter()
         .skip(STRIP_VIEWS)
         .map(|(_, tab)| {
-            let trailing: Element<'_, Message> = if app.sidebar == *tab && app.show_left_sidebar {
-                glyph::icon(Glyph::Check, theme::accent(), 14.0)
-            } else {
-                slot()
-            };
             menu_item(
                 Some(tab_glyph(*tab)),
                 tab_name(*tab).to_string(),
-                trailing,
+                ticked(app.sidebar == *tab),
                 Some(Message::Window(WindowMsg::SidebarTabPicked(*tab))),
             )
         })
         .collect();
-    let panel = container(Column::with_children(items).spacing(MENU_ROW_SPACING))
+    // The plugins' views after Clew's own, under a rule: each by its icon
+    // and its name, as the rows above are.
+    let added = app.plugin_views();
+    if !added.is_empty() {
+        items.push(menu_separator());
+    }
+    // Two rows named alike — two plugins' views, or one named as a view
+    // of Clew's own is — are told apart by the plugin's id after the
+    // name, as the palette's rows are.
+    let alike = crate::app::plugins::alike_key;
+    let mut named: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for name in SIDEBAR_TABS
+        .iter()
+        .map(|(_, tab)| alike(tab_name(*tab)))
+        .chain(
+            added
+                .iter()
+                .map(|(_, view)| alike(&crate::app::plugins::view_title(view))),
+        )
+    {
+        *named.entry(name).or_default() += 1;
+    }
+    for (plugin, view) in added {
+        let side = crate::app::plugins::SideRef {
+            plugin: plugin.id.clone(),
+            view: view.id.clone(),
+        };
+        let mut title = crate::app::plugins::view_title(view);
+        if named.get(&alike(&title)).is_some_and(|n| *n > 1) {
+            title = format!("{title} ({})", plugin.id);
+        }
+        items.push(menu_item(
+            Some(super::plugins::plugin_icon(view.icon())),
+            title,
+            ticked(app.sidebar == SidebarTab::Plugin && app.side_plugin.as_ref() == Some(&side)),
+            Some(Message::Plugin(crate::app::plugins::PluginMsg::ShowSide(
+                side,
+            ))),
+        ));
+    }
+    let rows = Column::with_children(items).spacing(MENU_ROW_SPACING);
+    // Hung from the ⋯, its right edge under the row's.
+    let top = body_top(app) + VIEWS_ROW_TOP + VIEWS_ROW_H + 3.0;
+    let left = (app.sidebar_width - VIEWS_ROW_RIGHT_PAD - VIEWS_MENU_W).max(4.0);
+    // Plugins add rows without end: in a window shorter than the menu its
+    // rows scroll in what there is, as the ⋯ menu's do. Its last views
+    // ran past the window's foot, out of reach.
+    let room = (app.window_height - MENU_EDGE - top).max(MENU_ROW_H + 2.0 * MENU_PAD);
+    let rows: Element<'_, Message> = if views_menu_h(app) > room {
+        scrollable(rows.padding(iced::padding::right(APP_MENU_LANE)))
+            .direction(thin_scroll())
+            .style(theme::cue_scrollbar)
+            .height(Length::Fixed(room - 2.0 * MENU_PAD))
+            .into()
+    } else {
+        rows.into()
+    };
+    let panel = container(rows)
         .width(VIEWS_MENU_W)
         .padding(MENU_PAD)
         .style(theme::modal_panel);
-    // Hung from the ⋯, its right edge under the row's.
-    let left = (app.sidebar_width - VIEWS_ROW_RIGHT_PAD - VIEWS_MENU_W).max(4.0);
     modal(
         panel,
-        Placement::TopLeft {
-            top: body_top(app) + VIEWS_ROW_TOP + VIEWS_ROW_H + 3.0,
-            left,
-        },
+        Placement::TopLeft { top, left },
         Backdrop::Clear(Message::Window(WindowMsg::ToggleViewsMenu)),
     )
+}
+
+/// The More Views menu's height, every row of it shown.
+pub(crate) fn views_menu_h(app: &App) -> f32 {
+    use super::sidebar::{SIDEBAR_TABS, STRIP_VIEWS};
+    let added = app.plugin_views().len();
+    let rows = SIDEBAR_TABS.len() - STRIP_VIEWS + added;
+    let rule = match added {
+        0 => 0.0,
+        _ => MENU_SEP_H + MENU_ROW_SPACING,
+    };
+    2.0 * MENU_PAD + rows as f32 * (MENU_ROW_H + MENU_ROW_SPACING) + rule
 }
 
 /// A heading over a group of menu rows, naming it.
@@ -1687,6 +1852,20 @@ fn menu_chord<'a>(app: &App, action: Action) -> Element<'a, Message> {
 /// keys of those that have them.
 pub(crate) fn tools_menu(app: &App) -> Element<'_, Message> {
     let mut items: Vec<Element<'_, Message>> = Vec::new();
+    // The plugins' tools the strip has no room for, where they stand on
+    // it: before the rows of Clew's own.
+    if plugin_tools_in_menu(app) {
+        items.push(menu_heading(tr!("Plugins")));
+        for (plugin, command) in app.plugin_tools() {
+            let (glyph, label, keys, msg) = plugin_tool(app, plugin, command);
+            let keys: Element<'_, Message> = match keys {
+                Some(keys) => text(keys).size(ts::SMALL).color(theme::dim()).into(),
+                None => slot(),
+            };
+            items.push(menu_item(Some(glyph), label, keys, msg));
+        }
+        items.push(menu_separator());
+    }
     for (i, &r) in TOOLS_MENU_ROWS.iter().enumerate() {
         if TOOLS_MENU_SEPARATORS.contains(&i) {
             items.push(menu_separator());
@@ -1701,7 +1880,7 @@ pub(crate) fn tools_menu(app: &App) -> Element<'_, Message> {
     let rows = Column::with_children(items).spacing(MENU_ROW_SPACING);
     let room = tools_menu_room(app);
     // A window shorter than the menu: its rows scroll in what there is.
-    let rows: Element<'_, Message> = if tools_menu_h() > room {
+    let rows: Element<'_, Message> = if tools_menu_h(app) > room {
         // The app's own bar, shown at rest, in its lane right of the rows.
         scrollable(rows.padding(iced::padding::right(APP_MENU_LANE)))
             .direction(thin_scroll())

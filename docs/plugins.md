@@ -31,7 +31,15 @@ The agent reads Clew's plugin guide, writes the plugin and builds it. While it w
 
 Building a plugin needs Rust 1.82 or later; running one needs nothing. If Rust is missing, the agent says so. When the agent is Clew's own Ask, the status bar says so too, with **Settings**; another agent (an ACP agent or an MCP client) passes on what Clew told it. In **Settings → Plugins**, click **Install Rust for Clew** (about 700 MB, in Clew's own folder; nothing else on your computer changes), or **Add the WebAssembly target** if you have Rust from rustup without it. If your Rust is older and came from rustup, run `rustup update` instead; if rustup has no default Rust, run `rustup default stable`. While Rust is set up, the status bar shows **Setting up Rust for plugins…**, a click from its row in Settings, so you can close Settings meanwhile. One Clew window sets Rust up or removes it at a time: another window's Settings says so, and updates by itself when it is done. After setting it up outside Clew, click **Check again**. Then ask the agent to build again.
 
-Once installed, the command is in the command palette. Like any other command, you can run it by voice or the agent can run it for you. Its result opens as a page over the code, drawn by Clew in your theme. Every row opens the line it is about, by mouse, keyboard or "open the third one". **Run again** (↻) at the top of the page runs the same command again, on the file, line and selection it first ran on, even after a row opened another file. If this time it answers in words instead ("No TODOs in this project"), the page says them in place of what it listed. A command that asks for something first ends in "…" in the palette and the right-click menu. A graph a plugin adds is in Project Graphs, beside Clew's own.
+Once installed, the command is in the command palette. Like any other command, you can run it by voice or the agent can run it for you. Its result opens as a page over the code, drawn by Clew in your theme. Every row opens the line it is about, by mouse, keyboard or "open the third one". A row can run another command of its plugin instead, and the page that answers takes this page's place, so a plugin's pages are moved through like a small app's: a list of tables, a table, a row of it. **Run again** (↻) at the top of the page runs the same command again, on the file, line and selection it first ran on, even after a row opened another file. If this time it answers in words instead ("No TODOs in this project"), the page says them in place of what it listed. A command that asks for something first ends in "…" in the palette and the right-click menu. A graph a plugin adds is in Project Graphs, beside Clew's own.
+
+A plugin can also stand in three places of the window:
+
+- **A sidebar view** is a view of the left sidebar like Clew's own. Pick it from the sidebar's **⋯** menu, after Clew's views, or from the palette as **Sidebar: …**. It has a search that narrows its rows, and it keeps itself current: it is built again when the project's files change, when you show another file, and after a command of its plugin ran. If it has nothing to show, it says so in its own words ("No Tables"); if it could not be built, it says why, with **Try Again**.
+- **A tool on the tool strip**, at the window's right edge: a command its plugin gave an icon. The plugins' tools are a group of their own, after the ways to run code and before Explain All. When the window is too short for every tool, they are first in the strip's **⋯** menu, under **Plugins**.
+- **Keys**: a command can ask for a shortcut. The keys are its own when nothing of Clew's, and no plugin installed before it, has them. The palette, the menus and the install card show the keys a command has. **Settings → Keyboard Shortcuts** lists every plugin command under **Plugins**: give one keys of your choice, change them, or put them back.
+
+Plugins stand in the order you first installed them: a plugin installed later puts its views and tools after the ones you have, and takes no key from them. Updating a plugin keeps its place.
 
 To change a plugin, ask for the change. The agent edits it, and Clew asks again before the new version runs. If the new version asks for a permission the last one did not have, the card marks it **Newly asked**. Updating a plugin you turned off turns it on again, and the card says so. Installing an older version than the one you have asks **Replace … with version …?**, not "Update"; a different plugin under the same id asks **Replace “…” with “…”?**, naming both. If the plugin a waiting card would replace is updated, turned off or removed meanwhile (in another window), the card asks again about what is there now. A command run while its plugin was updated in another window does not run, and the status bar offers **Try again**, which runs the new version. One already running when its update was installed finishes as the old version: if it fails, the status bar says the plugin was updated while it ran and offers **Try again** on the new version, and the new version is not marked as failing. A command whose plugin was turned off in another window does not run either, and the status bar offers **Settings**, where you can turn it on.
 
@@ -41,8 +49,9 @@ While a command runs, the status bar shows it first among its chips, with how fa
 
 | | Where it shows | Available |
 |---|---|---|
-| **Commands** | The command palette, voice and the agent's `window_run_command`. A command marked `where = "code"` also appears in the code's right-click menu and is told the file, the line and the selection. | now |
-| **Views** | What a command shows: headings, Markdown, lists that open code, trees, tables, facts, code, notices. Clew draws them, so they follow the theme, the language, the keyboard ring, jump badges and voice. | now |
+| **Commands** | The command palette, voice and the agent's `window_run_command`. A command marked `where = "code"` also appears in the code's right-click menu and is told the file, the line and the selection. A command with an `icon` is also a tool on the tool strip, and one with a `key` has a shortcut, yours to change in Settings → Keyboard Shortcuts. | now |
+| **Views** | What a command shows: headings, Markdown, lists that open code, trees, tables, facts, code, notices. Clew draws them, so they follow the theme, the language, the keyboard ring, jump badges and voice. A row opens the code it is about, or runs another command of the plugin, whose page takes this one's place. | now |
+| **Sidebar views** | Among the sidebar's views: in its ⋯ menu and in the palette. Built when shown, with a search over its rows, and built again when the project's files change, another file is shown, or a command of its plugin ran. | now |
 | **Graphs** | In Project Graphs, beside Clew's own: built when shown, and again after the project changes. Turn its plugin off while its graph is picked and Project Graphs says so where it was, with **Turn on** to bring it back. A graph that answers in its own words instead ("This project has no Kafka topics") shows its words, not an error. | now |
 | **Checks** | Findings in the code (a mark in the gutter, a note in the margin) and in Weak Spots. | later |
 | **Ask tools** | A tool your Ask agent may call. | later |
@@ -81,6 +90,7 @@ This section is for whoever works on Clew. The user-facing behaviour above follo
 ```
  crates/clew-plugin           the plugin system, UI-free
    wit/plugin.wit             the contract (the only source of truth)
+   wit-0.1/plugin.wit         the contract before it, kept as it shipped
    manifest, inspect          plugin.toml; a file's manifest and imports
    runtime  (feature)         wasmtime: engine, compile cache, limits, calls
    store                      approvals (plugins.toml), the approved copies
@@ -89,6 +99,7 @@ This section is for whoever works on Clew. The user-facing behaviour above follo
  crates/clew-plugin-sdk       what a plugin is written against (guest side)
  crates/clew-rules/plugin.rs  which imports need which permission (proved)
  src/app/plugins.rs           the GUI: registry, palette, pages, consent
+ src/app/plugins/             sidebar views (side.rs), shortcuts (keys.rs)
 ```
 
 Plugins run in the `clew` GUI process, where every contribution is shown. The GUI already serves local and remote projects through the same paths. A plugin's `project.read` uses the same paths as the rest of the GUI: a local project is read directly, a remote one through `ReadSources`. The runtime lives behind a cargo feature, so `clew-server` can use the authoring half (build, inspect, requests) without linking wasmtime. A remote host never runs plugins in this version. Running them next to a remote project's files is a later phase, behind a protocol request of its own.
@@ -110,6 +121,13 @@ id = "list"
 title = "TODOs by author"
 where = "palette"              # or "code": the right-click menu too
 # input = "Which tag?"         # ask for text before running
+# key = "cmd+shift+t"          # the keys that run it, while they are free
+# icon = "chart"               # also a tool on the tool strip
+
+[[view]]                       # a view in the sidebar
+id = "todos"
+title = "TODOs"
+icon = "bell"                  # one of ten names; "plug" when left out
 
 [[graph]]                      # a graph in Project Graphs
 id = "topics"
@@ -120,19 +138,21 @@ translations = { zh = "事件总线" }
 regex = "1"
 ```
 
+A plugin lists at most eight views, and gives an icon to at most two commands: the tool strip is for what is opened as often as Clew's own pages. An icon is a name from a fixed set Clew draws itself (`plug`, `database`, `cloud`, `server`, `bolt`, `key`, `shield`, `bell`, `chart`, `users`), so a plugin's mark is in the window's own hand, at its one size. A `key` is written as Clew's own `[keymap]` writes one, and is checked and put in one spelling when the manifest is read.
+
 ### The API
 
 `wit/plugin.wit` is the contract. It has three groups of interfaces:
 
 - **Free:** `host`, with log, progress, and a store of 1 MiB per plugin (saves at once, from calls side by side or other windows, take turns, so together they keep to it).
 - **Gated by a permission:** `project` (read) and `git` (git).
-- **Exported by the plugin:** `commands` (run a command, get an `outcome`: `show(view)`, `open(location)`, `say(text)` or nothing) and `graphs` (build a graph: nodes, edges, and where each node is in the code).
+- **Exported by the plugin:** `commands` (run a command, get an `outcome`: `show(view)`, `open(location)`, `say(text)` or nothing), `graphs` (build a graph: nodes, edges, and where each node is in the code) and `views` (build a sidebar view: a `view`, or the plugin's own words for having nothing to show).
 
-A view is a list of blocks rather than a tree, because WIT has no recursive types and a page reads top to bottom anyway. Tree rows carry a depth.
+A view is a list of blocks rather than a tree, because WIT has no recursive types and a page reads top to bottom anyway. Tree rows carry a depth. A row of a list, a tree or a table may carry an `action`: a command of the same plugin and the input to give it. Pressed, the row runs that command, which need not be listed in `plugin.toml`, and never asks the user for the input. That is all a page needs to be moved through: no callbacks and no state held by Clew between calls.
 
 Plugins are written against `clew-plugin-sdk`. It holds bindings generated from the WIT by `wit-bindgen`, committed with the WIT's digest so a test catches them going stale. It also provides a `Plugin` trait whose methods all have defaults, an `export!` macro (`macro_rules!`, not a proc macro), and builders for views. A plugin that adds only commands implements only `run`. The SDK has no build script, no proc macro and no prebuilt object. It carries the small part of `wit-bindgen`'s runtime it needs, `cabi_realloc` included, as plain Rust. So building a plugin with no dependencies runs no code but the compiler's.
 
-The package is versioned (`clew:plugin@0.1.0`). Later versions only add interfaces and functions, and Clew links every version of its imports it knows, so a plugin built against an older SDK keeps working. Every plugin exports both `commands` and `graphs` (the SDK's `export!` writes both, whatever the plugin adds), as Clew loads it by that world: a file exporting less is refused when it is inspected, before it can be approved.
+The package is versioned (`clew:plugin@0.2.0`). 0.2 added the `views` export and a row's `action`. The contract before it is kept as it shipped (`wit-0.1/`), and Clew runs both: inspection reads which version a file's exports name, and a plugin built for 0.1 is linked and called through bindings of its own (`runtime/v0_1.rs`), by the same permissions, its answers read as today's. So a plugin built against an older SDK keeps working, with nothing asked again. Every plugin exports all the interfaces of its version (the SDK's `export!` writes them, whatever the plugin adds), as Clew loads it by that world: a file exporting less is refused when it is inspected, before it can be approved, and so is one built for 0.1 that lists a view. `plugin.toml` is read strictly: a field, an icon name or a key this Clew does not know is refused, not skipped, so a plugin never installs to do less than it says. New words for it therefore come with a new version of the API, and an installed plugin whose manifest a Clew cannot read is listed by name and not run.
 
 ### Permissions are read from the code
 
@@ -152,7 +172,7 @@ The permissions the user approves are the ones derived from the imports. The man
 - **Compile cache:** compiled code is cached by `(sha256 of the file, Engine::precompile_compatibility_hash)` under `<data>/plugins/compiled/`, written atomically into Clew's private data folder. That folder is the trust boundary, since loading compiled code is code execution. A plugin is compiled the first time it runs, and the cache is shared by every window. A later load is a deserialize: about 0.4 ms for a small plugin.
 - **Each run is checked against the record first:** a plugin turned off, removed or replaced since the window read its list (in another window, or another copy of Clew) is not run, from the copy the window keeps loaded either. Every window reads the list again when one changes it.
 - **Calls are stateless:** each call gets a new `Store` and instance from a cached `InstancePre` (about 12 µs). Nothing leaks between calls, a crashed call takes nothing down with it, and calls run in parallel on blocking threads. State a plugin wants to keep goes through `host.save`.
-- **Limits per call:** memory, counting every memory and table the plugin grows (and at most 64 modules instantiated, 16 memories and 64 tables, where a plugin Clew builds has 3, 1 and 2), and a deadline enforced by a 10 ms epoch ticker; a window whose ticker cannot start runs no plugin. A wait in WASI's clock (`thread::sleep`, a poll) ends at the deadline too, and a call that waited until then has used its time up. A command gets 256 MiB and 30 s, a graph 512 MiB and 60 s. The user can stop a command sooner: the same tick interrupts it, and a wait ends within 50 ms. A trap, a deadline or an exhausted limit becomes a sentence the user can read: "TODOs: By author did not finish: it took longer than 30 s and was stopped". It stands on the status bar with Try again and a way to the plugin's log.
+- **Limits per call:** memory, counting every memory and table the plugin grows (and at most 64 modules instantiated, 16 memories and 64 tables, where a plugin Clew builds has 3, 1 and 2), and a deadline enforced by a 10 ms epoch ticker; a window whose ticker cannot start runs no plugin. A wait in WASI's clock (`thread::sleep`, a poll) ends at the deadline too, and a call that waited until then has used its time up. A command gets 256 MiB and 30 s, and so does a sidebar view; a graph gets 512 MiB and 60 s. The user can stop a command sooner: the same tick interrupts it, and a wait ends within 50 ms. A trap, a deadline or an exhausted limit becomes a sentence the user can read: "TODOs: By author did not finish: it took longer than 30 s and was stopped". It stands on the status bar with Try again and a way to the plugin's log.
 - **What a call answers is capped as it is read:** at most 64 MiB is copied out of the plugin's memory per call (wasmtime's hostcall fuel), so a plugin cannot make Clew allocate more than that by naming the same bytes many times. Past it the call stops, and says so: "its answer was larger than Clew takes from a plugin".
 - **Output is capped and checked before it is drawn:** 500 blocks and 10 000 rows per view, 4 MiB of text per page (what is past it is left out, and the page says so), 4000 graph nodes and 20 000 edges, lines cut at 1 KiB and text blocks at 64 KiB, a run's log kept to 1000 lines, and locations confined to the project (`confine::check_lexical`).
 
@@ -165,7 +185,7 @@ The design follows the language-server approval Clew already has.
 - **Fingerprint:** `sha256(length_prefixed(["clew-plugin/1", sha256(file)]))`, using the proved encoding in `clew_rules::fingerprint`. The file carries the manifest, so the fingerprint covers the code, the name and the declared contributions together.
 - **Record:** `<data>/plugins.toml` holds, per plugin id, its fingerprint, the permissions approved, whether it is on, and a copy of its manifest, so the palette is ready at startup without reading any plugin. It is a file of its own rather than a table in `trust.toml`, because an older Clew rewriting `trust.toml` would drop a table it doesn't know. Writes use the same lock, `load_checked` and `write_atomic` as `Trust::update`.
 - **The approved copy:** on approval, the bytes the user saw are copied to `<data>/plugins/installed/<fingerprint>.wasm` (mode 0400). Clew runs that copy only, and checks its digest each time it loads it. So a rebuild after approval cannot change what runs: a new build is a new fingerprint and a new question.
-- **The question:** asked only by the GUI, through `Questions<T>`, with the 500 ms answer delay and the `may_allow` check the other consent cards use. The card, centred over the window, names the plugin, its description, what it adds, what it may do, that it can never reach the network, other files, programs or keys, who made it (the agent in Ask, an MCP client by the name it gave, or a file you picked) and its version. On an update, a permission the last version did not have is marked "Newly asked". A headless path such as `clew-server mcp` never approves anything. It files a request (below), and the GUI asks.
+- **The question:** asked only by the GUI, through `Questions<T>`, with the 500 ms answer delay and the `may_allow` check the other consent cards use. The card, centred over the window, names the plugin, its description, what it adds (each command with the places it stands in and the keys it would have, each sidebar view, each graph), what it may do, that it can never reach the network, other files, programs or keys, who made it (the agent in Ask, an MCP client by the name it gave, or a file you picked) and its version. On an update, a permission the last version did not have is marked "Newly asked". A headless path such as `clew-server mcp` never approves anything. It files a request (below), and the GUI asks.
 
 ### Building
 
@@ -193,7 +213,7 @@ The same tools serve Clew's Ask agent and every ACP agent:
 | `plugin_read` | Read a file of a plugin's source. |
 | `plugin_write` | Write a file of a plugin's source, confined to its folder (the Ask agent has no other way to write). |
 | `plugin_build` | Build it. Returns compiler messages or what the plugin is. |
-| `plugin_try` | Run one of its commands, or build one of its graphs, of the build of its source as it is now, on the open project, with its declared permissions (read and git only) and nothing approved. The result goes back to the agent, not to the screen. That is safe without asking: the agent can already read the project with its own tools, and a plugin has no network to send anything anywhere. |
+| `plugin_try` | Run one of its commands, or build one of its graphs or sidebar views, of the build of its source as it is now, on the open project, with its declared permissions (read and git only) and nothing approved. The result goes back to the agent, not to the screen. That is safe without asking: the agent can already read the project with its own tools, and a plugin has no network to send anything anywhere. |
 | `plugin_install` | Ask the user, in Clew, to install the build. Waits for the answer. The very build already installed is not asked about again: the agent is told so (and whether the user turned it off). |
 | `plugin_status` | Whether a plugin is installed, at which version, and whether it is on. |
 
@@ -208,17 +228,25 @@ A plugin's `view` becomes a native page over the code, like Weak Spots. Each blo
 - Rows are `ui::button` with `heard::said`, so the keyboard ring, jump badges and voice reach them with no extra work.
 - Markdown goes through Clew's renderer, and code through its highlighter.
 - Plugin text is shown as written: plugins carry their own languages (`title` plus `translations = { zh = "…" }` in `plugin.toml`). Clew's catalogs cover only Clew's own words around the page.
+- A sidebar view is the same blocks in the sidebar's width (`ui::plugin_side`): rows inset as the sidebar's own are, a place shown as the file's name and line, and a search over it that keeps a tree row's parents and finds a row by its place too. A build still running when its project is left is stopped. What it built is kept while it is built again, so it does not blink. Its state is the project's (`ProjState::side_views`): which build is awaited, of which copy of the plugin, for which files and which file shown. A view not shown is not built; one whose plugin is turned off, removed or updated to a build without it gives the sidebar back to Files.
+- A page a row's action opened takes the place of the page shown, keeping where it was scrolled when it is the same page again (a refresh), and starting at the top otherwise. After any command of a plugin ran, its sidebar views are built again: what the command changed is theirs to show.
+
+### Shortcuts and tools
+
+- A plugin's keys live beside Clew's in the keymap (`keymap::Keymap::plugin_chords`). The reader's own choice for a command comes first; then each key a plugin asks for, in the order the plugins were first installed (`Plugins::in_order`; `plugins.toml` keeps when, through updates, as `first_installed`), where it is a command's chord (⌘, ⌥ or ⌃ in it), nothing of Clew's has it (no action, no alias other editors use, no menu command, no key a text field edits with), and no command before it took it. A key that is not free is simply not given: nothing is asked, and the command is still in the palette. A press is offered to Clew's own keymap first, and to the plugins' only where no sheet holds the keys; a menu that is open is put away and the command runs. A key a command has is held like any other: Settings does not move one of Clew's commands onto it, and says whose it is. Putting a command back on the key its plugin asks for says who has that key, if another command took it meanwhile.
+- The reader's choices are saved in `[keymap]` as `plugin:<id>/<command>`, so they outlast an update of the plugin, and its being turned off. Removing the plugin forgets them.
+- The tool strip gives the plugins one group, after the Run tools. When the strip is too short, Explain All and its neighbours fold into the ⋯ menu first, then the plugins' group, which stands at the menu's head, then the Run tools.
 
 ### Testing
 
-- **Component fixtures:** `views` and `git-log`, in `crates/clew-plugin/fixtures/`, built by Clew's own builder and checked in with their sources' digest, so CI needs no wasm target and a test catches a fixture out of date. `views` has a command for each case the runtime must handle: every block of a page, a read of the project, a path that tries to leave it, its own store, a loop that never ends, a sleep, one that allocates without limit, a panic, output without end, and calls in parallel. `git-log` needs the git permission. To build them again (Rust with the `wasm32-wasip2` target): `cargo test -p clew-plugin --test plugins -- --ignored`.
+- **Component fixtures:** `views` and `git-log`, in `crates/clew-plugin/fixtures/`, built by Clew's own builder and checked in with their sources' digest, so CI needs no wasm target and a test catches a fixture out of date. `views` has a command for each case the runtime must handle: every block of a page, a read of the project, a path that tries to leave it, its own store, a loop that never ends, a sleep, one that allocates without limit, a panic, output without end, and calls in parallel. `git-log` needs the git permission. `fixtures/api-0.1/` keeps both as they were built for 0.1, never built again, so a test proves a plugin of that version still loads and runs. `views` also has three sidebar views (one built, one with nothing to show, one that crashes) and rows that run commands. To build them again (Rust with the `wasm32-wasip2` target): `cargo test -p clew-plugin --test plugins -- --ignored`.
 - **Tests:** the manifest and its section; permission derivation; a plugin not linked without a permission it needs, and a manifest that hides one refused; deadlines, stopping and memory limits; output caps and confinement; the store (approve, update, turn off, remove, a tampered copy refused); the build (a fake `cargo` proves the arguments, the environment and the configuration it is not given, and that what the compiler read outside the build is refused with nothing of it kept, a build stopped before the check included; with Rust and the target installed, the ignored tests build the fixtures and a plugin using popular crates, zerocopy among them, and see reads a macro puts together refused by a real compiler); the GUI (the palette lists a plugin's commands, a page draws every block, and the consent card asks, waits and records).
 - **Proofs:** the `may_link` rule in Lean, with the Rust source extracted by Aeneas like the rules in `docs/verification.md`.
 
 ### Status
 
-1. **Shipped:** the runtime, commands and views, graphs in Project Graphs, the store and consent, Settings → Plugins (log, Copy log, Ask to fix it), install from a file, the build and its dependency policy, Rust set up in one click, the authoring tools for Ask, ACP and MCP clients, and the guide.
-2. **Next:** checks, Ask tools, plugin settings, and views a plugin updates in place (an action on a row calls the plugin again).
+1. **Shipped:** the runtime, commands and views, sidebar views, rows that run commands (pages a plugin updates in place), shortcuts and tools on the tool strip, graphs in Project Graphs, the store and consent, Settings → Plugins (log, Copy log, Ask to fix it), install from a file, the build and its dependency policy, Rust set up in one click, the authoring tools for Ask, ACP and MCP clients, and the guide.
+2. **Next:** checks, Ask tools and plugin settings.
 3. **Later:** plugins next to a remote project's files (wasmtime in `clew-server`, behind a request of its own), plugins a project shares in `.clew/plugins/` (still approved by each user), and the network and the AI provider as permissions, each asked for by name and metered like Clew's own use.
 
 ### Costs

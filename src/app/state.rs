@@ -1944,6 +1944,12 @@ pub struct App {
     pub picker: Option<crate::app::pickers::Picker>,
     /// What the Files view is narrowed to; empty shows the whole tree.
     pub file_filter: String,
+    /// Which plugin's view the sidebar shows as [`SidebarTab::Plugin`].
+    pub side_plugin: Option<crate::app::plugins::SideRef>,
+    /// What that view is narrowed to; empty shows all of it.
+    pub side_search: String,
+    /// Its search's placeholder, "Search {view}", in the reader's language.
+    pub side_hint: String,
     /// Whether the Files view's tree has the keyboard (`ui::tree_keys`).
     pub tree_focused: bool,
     /// Whether the row the tree's keys rest on is ringed: once keys moved
@@ -1953,8 +1959,9 @@ pub struct App {
     pub tree_ring: bool,
     /// The customizable command keymap (loaded from the global config).
     pub keymap: keymap::Keymap,
-    /// The action currently awaiting a new chord (capture mode), if any.
-    pub rebinding: Option<keymap::Action>,
+    /// What is awaiting a new chord (capture mode), if anything: a command
+    /// of Clew's own, or a plugin's.
+    pub rebinding: Option<keymap::Rebind>,
     /// Transient message in the shortcuts modal (conflict / invalid key).
     pub keymap_notice: Option<String>,
     /// Show LSP inlay hints (inferred types, parameter names) inline.
@@ -2629,6 +2636,8 @@ pub struct ProjectSession {
     /// What each plugin graph built to, by its map id
     /// (`plugins::map_id`).
     pub plugin_maps: HashMap<String, crate::app::plugins::PluginMap>,
+    /// What each plugin's sidebar view built to (`app::plugins::side`).
+    pub side_views: HashMap<crate::app::plugins::SideRef, crate::app::plugins::SideView>,
     /// The Imports overlay's counts and rankings, computed by the import job
     /// (off the UI thread) whenever the graph's structure changed.
     pub(crate) import_ranks: crate::ui::ImportRanks,
@@ -3371,6 +3380,7 @@ impl Default for ProjectSession {
             maps_selected: None,
             core_maps: Arc::default(),
             plugin_maps: HashMap::new(),
+            side_views: HashMap::new(),
             import_ranks: Default::default(),
             remote_import_meta: Default::default(),
             remote_manifests: Default::default(),

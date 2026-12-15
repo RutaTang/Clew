@@ -82,6 +82,11 @@ pub struct Record {
     pub enabled: bool,
     /// When it was approved, in seconds since 1970.
     pub installed: u64,
+    /// When its id was first approved, kept through every build installed
+    /// over it since: its place among the plugins ([`Record::since`]). 0
+    /// in a record written before this was kept.
+    #[serde(default)]
+    pub first_installed: u64,
     pub origin: Origin,
     /// Its `plugin.toml`, as its file carries it.
     pub manifest: String,
@@ -101,6 +106,18 @@ impl Record {
     /// The permissions granted, as bits.
     pub fn granted(&self) -> u8 {
         permission_bits(&self.permissions)
+    }
+
+    /// Since when this plugin is installed: what the plugins are put in
+    /// order by where two of them want one thing, a key above all. A new
+    /// build installed over it keeps it; removed and installed again, it
+    /// is new. A record from before it was kept gives when it was last
+    /// approved.
+    pub fn since(&self) -> u64 {
+        match self.first_installed {
+            0 => self.installed,
+            at => at,
+        }
     }
 }
 
@@ -209,26 +226,31 @@ pub fn install(
         return Err(FILE_CHANGED.into());
     }
     let fingerprint = fingerprint(&sha256);
-    let record = Record {
+    let installed = now();
+    let mut record = Record {
         fingerprint,
         sha256: hex(&sha256),
         permissions: inspected.permissions(),
         enabled: true,
-        installed: now(),
+        installed,
+        first_installed: installed,
         origin,
         manifest: inspected.manifest.to_toml(),
         later: toml::Table::new(),
     };
     let id = inspected.manifest.plugin.id.clone();
-    let kept = record.clone();
     // The copy, its record and the sweep under one lock: no other install
     // or remove sweeps between the copy written and its record.
     Store::update_and_sweep(data, move |store| {
-        write_copy(data, &kept.fingerprint, bytes)?;
-        store.plugin.insert(id, kept);
-        Ok(())
-    })?;
-    Ok(record)
+        // A new build of a plugin installed: its place among the others
+        // is the one it had.
+        if let Some(before) = store.plugin.get(&id) {
+            record.first_installed = before.since();
+        }
+        write_copy(data, &record.fingerprint, bytes)?;
+        store.plugin.insert(id, record.clone());
+        Ok(record)
+    })
 }
 
 /// Write the approved copy, read-only, unless it is there already with the
@@ -385,6 +407,7 @@ mod tests {
             exports: Vec::new(),
             needs,
             sha256: Sha256::digest(bytes).into(),
+            api: crate::inspect::Api::V0_2,
         }
     }
 
@@ -467,6 +490,51 @@ mod tests {
             std::fs::read_to_string(store_path(&data)).unwrap(),
             "[plugin.x\n"
         );
+    }
+
+    /// A plugin keeps its place among the plugins — since when it is
+    /// installed — through every build installed over it; removed and
+    /// installed again, it is new. A record from before the place was
+    /// kept reads, and gives when it was last approved.
+    #[test]
+    fn a_new_build_keeps_since_when_its_plugin_is_installed() {
+        let data = temp("since");
+        let one = b"build one";
+        let first = install(&data, one, &inspected(one, 0), Origin::Ask).unwrap();
+        assert_eq!(first.first_installed, first.installed);
+        // Long ago, as the record has it.
+        Store::update(&data, |store| {
+            let record = store.plugin.get_mut("sample").unwrap();
+            record.installed = 1_000;
+            record.first_installed = 1_000;
+            Ok(())
+        })
+        .unwrap();
+        let two = b"build two";
+        let second = install(&data, two, &inspected(two, 0), Origin::Ask).unwrap();
+        assert!(second.installed > 1_000, "approved now");
+        assert_eq!(second.since(), 1_000, "in the place it had");
+        assert_eq!(Store::load_checked(&data).unwrap().plugin["sample"], second);
+
+        // Written before the place was kept: no such field.
+        let text = std::fs::read_to_string(store_path(&data)).unwrap();
+        let old: String = text
+            .lines()
+            .filter(|l| !l.starts_with("first_installed"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_ne!(old, text);
+        std::fs::write(store_path(&data), old).unwrap();
+        let read = Store::load_checked(&data).unwrap().plugin["sample"].clone();
+        assert_eq!((read.first_installed, read.since()), (0, read.installed));
+        // A build over it starts from when it was last approved.
+        let three = b"build three";
+        let third = install(&data, three, &inspected(three, 0), Origin::Ask).unwrap();
+        assert_eq!(third.since(), read.installed);
+
+        remove(&data, "sample").unwrap();
+        let again = install(&data, one, &inspected(one, 0), Origin::Ask).unwrap();
+        assert_eq!(again.since(), again.installed, "new once removed");
     }
 
     #[test]

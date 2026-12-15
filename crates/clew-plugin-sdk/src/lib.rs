@@ -51,8 +51,8 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 pub use bindings::clew::plugin::types::{
-    BlameLine, Block, Code, Commit, Fact, Graph, GraphEdge, GraphNode, Hit, Invocation, Item,
-    Level, Location, Notice, Outcome, Query, Row, Symbol, Table, TreeRow, View,
+    Action, BlameLine, Block, Code, Commit, Fact, Graph, GraphEdge, GraphNode, Hit, Invocation,
+    Item, Level, Location, Notice, Outcome, Query, Row, Symbol, Table, TreeRow, View,
 };
 
 /// What every plugin may use: its log, the status bar's progress, and a
@@ -92,8 +92,10 @@ pub mod git {
     pub use crate::bindings::clew::plugin::git::{blame, log};
 }
 
-/// A plugin: what it does when Clew runs one of its commands or builds one
-/// of its graphs. The ids are the ones its `plugin.toml` lists.
+/// A plugin: what it does when Clew runs one of its commands, builds one
+/// of its graphs or builds one of its sidebar views. The ids are the ones
+/// its `plugin.toml` lists, and for a command also the ones its rows'
+/// [`Action`]s name.
 pub trait Plugin {
     /// Run the command `command`. `context` says where it was run from.
     fn run(command: &str, context: Invocation) -> Result<Outcome, String> {
@@ -104,6 +106,16 @@ pub trait Plugin {
     /// Build the graph `graph`.
     fn graph(graph: &str) -> Result<Graph, String> {
         Err(format!("this plugin has no graph \"{graph}\""))
+    }
+
+    /// Build the sidebar view `view`: what the sidebar shows under the
+    /// view's icon. `context` says the file shown, and nothing else: a
+    /// view is built again when another file is shown, not as the caret
+    /// moves. An error is the view's own words for having nothing to show
+    /// ("No tables in this project").
+    fn view(view: &str, context: Invocation) -> Result<View, String> {
+        let _ = context;
+        Err(format!("this plugin has no view \"{view}\""))
     }
 }
 
@@ -131,6 +143,14 @@ macro_rules! export {
                 <$plugin as $crate::Plugin>::graph(&graph)
             }
         }
+        impl $crate::bindings::exports::clew::plugin::views::Guest for __ClewPluginExport {
+            fn build(
+                view: ::std::string::String,
+                context: $crate::Invocation,
+            ) -> ::core::result::Result<$crate::View, ::std::string::String> {
+                <$plugin as $crate::Plugin>::view(&view, context)
+            }
+        }
 
         $crate::bindings::export!(__ClewPluginExport with_types_in $crate::bindings);
     };
@@ -146,6 +166,25 @@ impl Location {
     }
 }
 
+impl Action {
+    /// Run the plugin's command `command` when the row is pressed: an id
+    /// as `plugin.toml` writes one (`a`-`z`, `0`-`9` and `-`, starting
+    /// with a letter, 40 at most), listed there or not.
+    pub fn new(command: impl Into<String>) -> Self {
+        Action {
+            command: command.into(),
+            input: None,
+        }
+    }
+
+    /// What the command is given as its `input`: which row this was, in
+    /// 4096 bytes at most (an id or a path, not the row's data).
+    pub fn input(mut self, input: impl Into<String>) -> Self {
+        self.input = Some(input.into());
+        self
+    }
+}
+
 impl Item {
     /// A row titled `title`.
     pub fn new(title: impl Into<String>) -> Self {
@@ -155,7 +194,15 @@ impl Item {
             at: None,
             tag: None,
             level: None,
+            action: None,
         }
+    }
+
+    /// What a press does in place of opening a place: `action`, a command
+    /// of the plugin run again. What it answers is shown where the row was.
+    pub fn action(mut self, action: Action) -> Self {
+        self.action = Some(action);
+        self
     }
 
     /// A second, quieter line.
@@ -192,7 +239,15 @@ impl TreeRow {
             detail: None,
             at: None,
             tag: None,
+            action: None,
         }
+    }
+
+    /// What a press does in place of opening a place: `action`, a command
+    /// of the plugin run again.
+    pub fn action(mut self, action: Action) -> Self {
+        self.action = Some(action);
+        self
     }
 
     /// A second, quieter line.
@@ -220,7 +275,15 @@ impl Row {
         Row {
             cells: cells.into_iter().map(Into::into).collect(),
             at: None,
+            action: None,
         }
+    }
+
+    /// What a press does in place of opening a place: `action`, a command
+    /// of the plugin run again.
+    pub fn action(mut self, action: Action) -> Self {
+        self.action = Some(action);
+        self
     }
 
     /// The place it opens: line `line` (from 1) of `path`.

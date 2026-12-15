@@ -146,6 +146,12 @@ impl App {
             Some(read) => Task::batch([task, read]),
             None => task,
         };
+        // A plugin's view in the sidebar is of the project's files and
+        // its plugin's copy as they are.
+        let task = match self.sync_side_view() {
+            Some(built) => Task::batch([task, built]),
+            None => task,
+        };
         // A value trace whose code changed is made again.
         let task = match self.sync_flow() {
             Some(trace) => Task::batch([task, trace]),

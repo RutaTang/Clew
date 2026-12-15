@@ -16,11 +16,33 @@ pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 pub const MAX_COMMANDS: usize = 32;
 /// The most graphs one plugin may add.
 pub const MAX_GRAPHS: usize = 16;
+/// The most sidebar views one plugin may add.
+pub const MAX_VIEWS: usize = 8;
 /// The most crates a plugin may depend on.
 pub const MAX_DEPENDENCIES: usize = 32;
 
 /// The permissions a plugin may hold, as `plugin.toml` names them.
 pub const PERMISSIONS: [&str; 2] = ["read", "git"];
+
+/// The icons a plugin's view or command may wear, as `plugin.toml` names
+/// them: Clew's own drawings, kept for plugins — none is, or is drawn like,
+/// the icon of a feature of Clew's (a globe is its remote project's, a
+/// stack of sheets its Project Graphs'). A view that names none wears
+/// [`DEFAULT_VIEW_ICON`]; a command that names none is not on the tool
+/// strip.
+///
+/// A name not here is refused, as a field not known is: a plugin built
+/// for a later Clew that names a new icon is not installed by this one to
+/// wear another. So a name is added here with a new version of the API
+/// (`inspect::Api`), never to a version that shipped.
+pub const ICONS: [&str; 10] = [
+    "plug", "database", "cloud", "server", "bolt", "key", "shield", "bell", "chart", "users",
+];
+/// The icon of a sidebar view that names none.
+pub const DEFAULT_VIEW_ICON: &str = "plug";
+/// The most commands one plugin may put on the tool strip (an `icon` each):
+/// the strip is the window's height, and every plugin's tools share it.
+pub const MAX_STRIP_COMMANDS: usize = 2;
 
 /// `plugin.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +53,8 @@ pub struct Manifest {
     pub commands: Vec<Command>,
     #[serde(default, rename = "graph", skip_serializing_if = "Vec::is_empty")]
     pub graphs: Vec<GraphDecl>,
+    #[serde(default, rename = "view", skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<ViewDecl>,
     /// crates.io crates and their version requirements (`regex = "1"`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, String>,
@@ -85,6 +109,16 @@ pub struct Command {
     /// Ask the user for a line of text before running, with this prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
+    /// The keys that run it unless the user gives it others, as
+    /// `cmd+shift+t` ([`check_key`]): its while no command of Clew's and
+    /// no plugin installed before has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// With an icon, one of [`ICONS`], the command is a tool on the tool
+    /// strip too, among the plugins' tools: pressed, it is run, and what it
+    /// shows opens over the code as Clew's own tools' pages do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     /// The title in other languages, by code.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub translations: BTreeMap<String, String>,
@@ -111,6 +145,35 @@ impl GraphDecl {
             .get(lang)
             .map(String::as_str)
             .unwrap_or(&self.title)
+    }
+}
+
+/// `[[view]]`: a view of the plugin's own in the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ViewDecl {
+    pub id: String,
+    pub title: String,
+    /// The icon it wears among the sidebar's views, one of [`ICONS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// The title in other languages, by code.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub translations: BTreeMap<String, String>,
+}
+
+impl ViewDecl {
+    /// Its title in `lang`, or as written.
+    pub fn title_in(&self, lang: &str) -> &str {
+        self.translations
+            .get(lang)
+            .map(String::as_str)
+            .unwrap_or(&self.title)
+    }
+
+    /// The icon it wears, by its name in [`ICONS`].
+    pub fn icon(&self) -> &str {
+        self.icon.as_deref().unwrap_or(DEFAULT_VIEW_ICON)
     }
 }
 
@@ -162,6 +225,11 @@ impl Manifest {
         self.graphs.iter().find(|g| g.id == id)
     }
 
+    /// The sidebar view `id`, if it adds one.
+    pub fn view(&self, id: &str) -> Option<&ViewDecl> {
+        self.views.iter().find(|v| v.id == id)
+    }
+
     /// Command `command`'s name in the command palette, in English, as an
     /// agent finds it there: "{plugin}: {command}", or the one name when
     /// both are the same.
@@ -210,6 +278,12 @@ impl Manifest {
             said.push_str(&format!(
                 " Its graphs are in Project Graphs as {}.",
                 quoted(self.graphs.iter().map(|g| g.title.clone()).collect())
+            ));
+        }
+        if !self.views.is_empty() {
+            said.push_str(&format!(
+                " Its views are among the sidebar's views as {}.",
+                quoted(self.views.iter().map(|v| v.title.clone()).collect())
             ));
         }
         said
@@ -268,8 +342,11 @@ impl Manifest {
             }
         }
 
-        if self.commands.is_empty() && self.graphs.is_empty() {
-            return Err("plugin.toml adds nothing: give it a [[command]] (or a [[graph]])".into());
+        if self.commands.is_empty() && self.graphs.is_empty() && self.views.is_empty() {
+            return Err(
+                "plugin.toml adds nothing: give it a [[command]] (or a [[graph]] or a [[view]])"
+                    .into(),
+            );
         }
         if self.commands.len() > MAX_COMMANDS {
             return Err(format!(
@@ -278,11 +355,24 @@ impl Manifest {
             ));
         }
         let (mut ids, mut titles) = (BTreeSet::new(), BTreeSet::new());
+        let mut keys: BTreeMap<String, &str> = BTreeMap::new();
         for c in &self.commands {
             check_id("[[command]] id", &c.id, 1)?;
             check_line(&format!("[[command]] \"{}\" title", c.id), &c.title, 60)?;
             if let Some(input) = &c.input {
                 check_line(&format!("[[command]] \"{}\" input", c.id), input, 80)?;
+            }
+            if let Some(icon) = &c.icon {
+                check_icon(&format!("[[command]] \"{}\" icon", c.id), icon)?;
+            }
+            if let Some(key) = &c.key {
+                let keys_of = check_key(&format!("[[command]] \"{}\" key", c.id), key)?;
+                if let Some(other) = keys.insert(keys_of, &c.id) {
+                    return Err(format!(
+                        "the [[command]]s \"{other}\" and \"{}\" have the same key \"{key}\"",
+                        c.id
+                    ));
+                }
             }
             for (lang, title) in &c.translations {
                 check_lang(&format!("[[command]] \"{}\" translations", c.id), lang)?;
@@ -298,6 +388,12 @@ impl Manifest {
             if !titles.insert(c.title.as_str()) {
                 return Err(format!("two [[command]]s have the title \"{}\"", c.title));
             }
+        }
+        let on_strip = self.commands.iter().filter(|c| c.icon.is_some()).count();
+        if on_strip > MAX_STRIP_COMMANDS {
+            return Err(format!(
+                "{on_strip} [[command]]s have an icon; a plugin may put {MAX_STRIP_COMMANDS} on the tool strip at most"
+            ));
         }
         // Two commands listed by names of the same words — in English, or
         // in a language they are translated to — are told apart by neither
@@ -374,6 +470,59 @@ impl Manifest {
             }
         }
 
+        if self.views.len() > MAX_VIEWS {
+            return Err(format!(
+                "plugin.toml adds {} views; a plugin may add {MAX_VIEWS} at most",
+                self.views.len()
+            ));
+        }
+        let mut view_ids = BTreeSet::new();
+        for v in &self.views {
+            check_id("[[view]] id", &v.id, 1)?;
+            check_line(&format!("[[view]] \"{}\" title", v.id), &v.title, 40)?;
+            if let Some(icon) = &v.icon {
+                check_icon(&format!("[[view]] \"{}\" icon", v.id), icon)?;
+            }
+            for (lang, title) in &v.translations {
+                check_lang(&format!("[[view]] \"{}\" translations", v.id), lang)?;
+                check_line(
+                    &format!("[[view]] \"{}\" translations.{lang}", v.id),
+                    title,
+                    40,
+                )?;
+            }
+            if !view_ids.insert(v.id.as_str()) {
+                return Err(format!("two [[view]]s have the id \"{}\"", v.id));
+            }
+        }
+        // Two views of one name — in English, or in a language they are
+        // translated to — are two rows of the sidebar's views no reader,
+        // and no voice, tells apart.
+        let langs: BTreeSet<&str> = std::iter::once("")
+            .chain(
+                self.views
+                    .iter()
+                    .flat_map(|v| v.translations.keys().map(String::as_str)),
+            )
+            .collect();
+        for lang in langs {
+            let mut named: BTreeMap<String, &str> = BTreeMap::new();
+            for v in &self.views {
+                let title = v.translations.get(lang).unwrap_or(&v.title);
+                if let Some(other) = named.insert(words_of(title), &v.id) {
+                    let r#in = match lang {
+                        "" => String::new(),
+                        lang => format!(" in {lang}"),
+                    };
+                    return Err(format!(
+                        "the [[view]]s \"{other}\" and \"{}\" are named{in} by the same words, \"{title}\"; name them apart by a word",
+                        v.id,
+                        r#in = r#in,
+                    ));
+                }
+            }
+        }
+
         if self.dependencies.len() > MAX_DEPENDENCIES {
             return Err(format!(
                 "[dependencies] lists {} crates; a plugin may use {MAX_DEPENDENCIES} at most",
@@ -392,6 +541,79 @@ impl Manifest {
         }
         Ok(())
     }
+}
+
+/// An icon's name, one of [`ICONS`].
+fn check_icon(field: &str, icon: &str) -> Result<(), String> {
+    if ICONS.contains(&icon) {
+        return Ok(());
+    }
+    Err(format!(
+        "{field}: \"{icon}\" is not an icon Clew has for plugins; the icons are {}",
+        quoted(&ICONS)
+    ))
+}
+
+/// The keys `key` names, checked, in one spelling whatever order they were
+/// written in (`shift+cmd+t` and `cmd+shift+t` are the same keys):
+/// modifiers of `cmd` (⌘ on a Mac, Ctrl elsewhere), `ctrl` (the Mac's
+/// Control), `alt` and `shift`, then one key — a letter, a digit, a
+/// punctuation mark, or `left`, `right`, `up`, `down` — joined by `+`. With
+/// `cmd`, `ctrl` or `alt` among them: a key alone, or with Shift, is what
+/// the reader types and reads with. This is how Clew's own `[keymap]`
+/// writes a shortcut.
+pub fn check_key(field: &str, key: &str) -> Result<String, String> {
+    const HOW: &str = "a key is written as modifiers and one key joined by +, in lowercase, as \"cmd+shift+t\" or \"alt+up\" (modifiers: cmd, ctrl, alt, shift; cmd is Ctrl off the Mac)";
+    let refuse = |why: &str| Err(format!("{field}: \"{key}\" {why}; {HOW}"));
+    let mut parts: Vec<&str> = key.split('+').collect();
+    // `cmd++` is ⌘ and the plus key.
+    if key.ends_with("++") {
+        parts.truncate(parts.len() - 2);
+        parts.push("+");
+    }
+    let Some(last) = parts.pop() else {
+        return refuse("names no key");
+    };
+    let named = matches!(last, "left" | "right" | "up" | "down");
+    let mut chars = last.chars();
+    let one = match (chars.next(), chars.next()) {
+        (Some(c), None) => c.is_ascii_graphic() && !c.is_ascii_uppercase(),
+        _ => false,
+    };
+    if !named && !one {
+        return refuse("does not end in one key");
+    }
+    // `+` and `=` are one key, which Clew reads as `=` whichever is typed:
+    // the Shift that types `+` on most keyboards is spent on it.
+    let plus = last == "+";
+    let last = if plus { "=" } else { last };
+    let mut held = [false; 4];
+    for part in parts {
+        let Some(at) = ["cmd", "ctrl", "alt", "shift"]
+            .iter()
+            .position(|m| *m == part)
+        else {
+            return refuse(&format!("has \"{part}\", which is not a modifier"));
+        };
+        if std::mem::replace(&mut held[at], true) {
+            return refuse(&format!("names {part} twice"));
+        }
+    }
+    if !(held[0] || held[1] || held[2]) {
+        return refuse("needs cmd, ctrl or alt");
+    }
+    if plus {
+        held[3] = false;
+    }
+    let mut out = String::new();
+    for (name, held) in ["cmd", "ctrl", "alt", "shift"].iter().zip(held) {
+        if held {
+            out.push_str(name);
+            out.push('+');
+        }
+    }
+    out.push_str(last);
+    Ok(out)
 }
 
 /// `names` (as `plugin.toml` spells permissions) as bits; a name that is not
@@ -770,6 +992,153 @@ regex = "1"
             })
             .contains("language code")
         );
+    }
+
+    /// A plugin's sidebar views, the keys that run a command and the icon
+    /// that puts one on the tool strip read, round-trip, and are refused
+    /// with the field named.
+    #[test]
+    fn views_keys_and_icons_read_and_are_checked() {
+        let text = format!(
+            "{GOOD}\n[[command]]\nid = \"open\"\ntitle = \"Open\"\nkey = \"shift+cmd+t\"\nicon = \"database\"\n\n\
+             [[view]]\nid = \"tables\"\ntitle = \"Tables\"\nicon = \"cloud\"\ntranslations = {{ zh = \"表\" }}\n\n\
+             [[view]]\nid = \"logs\"\ntitle = \"Logs\"\n"
+        )
+        // GOOD ends in [dependencies]: what follows it is a table of its own.
+        .replace("[dependencies]\nregex = \"1\"\n", "")
+            + "\n[dependencies]\nregex = \"1\"\n";
+        let m = Manifest::parse(&text).unwrap();
+        assert_eq!(
+            m.command("open").unwrap().key.as_deref(),
+            Some("shift+cmd+t")
+        );
+        assert_eq!(m.command("open").unwrap().icon.as_deref(), Some("database"));
+        assert_eq!(m.command("list").unwrap().key, None);
+        let tables = m.view("tables").unwrap();
+        assert_eq!(
+            (tables.icon(), tables.title_in("zh"), tables.title_in("fr")),
+            ("cloud", "表", "Tables")
+        );
+        assert_eq!(m.view("logs").unwrap().icon(), DEFAULT_VIEW_ICON);
+        assert!(m.view("none").is_none());
+        assert_eq!(Manifest::parse(&m.to_toml()).unwrap(), m);
+        assert!(
+            m.installed_words()
+                .ends_with("Its views are among the sidebar's views as \"Tables\", \"Logs\"."),
+            "{}",
+            m.installed_words()
+        );
+
+        let refusal = |edit: &dyn Fn(&mut Manifest)| {
+            let mut m = Manifest::parse(&text).unwrap();
+            edit(&mut m);
+            m.check().unwrap_err()
+        };
+        // A plugin of a view and nothing else adds something.
+        let mut only = Manifest::parse(&text).unwrap();
+        only.commands.clear();
+        only.graphs.clear();
+        only.check().unwrap();
+        assert!(refusal(&|m| m.views[0].id = "Tables".into()).contains("[[view]] id"));
+        assert!(refusal(&|m| m.views[0].title = " ".into()).contains("[[view]] \"tables\" title"));
+        assert!(
+            refusal(&|m| m.views[1].id = "tables".into()).contains("two [[view]]s have the id")
+        );
+        assert!(refusal(&|m| m.views[1].title = "tables".into()).contains("same words"));
+        // Named apart in English and alike in a language one of them is
+        // translated to: two rows a reader of that language cannot tell
+        // apart. The other translated to the same, or read there by its
+        // English name.
+        for alike in [
+            (&|m: &mut Manifest| {
+                m.views[1].translations.insert("zh".into(), "表".into());
+            }) as &dyn Fn(&mut Manifest),
+            &|m: &mut Manifest| m.views[1].title = "表".into(),
+        ] {
+            let why = refusal(alike);
+            assert!(
+                why.contains("\"tables\" and \"logs\" are named in zh by the same words"),
+                "{why}"
+            );
+        }
+        let why = refusal(&|m| m.views[0].icon = Some("rocket".into()));
+        assert!(
+            why.contains("[[view]] \"tables\" icon") && why.contains("\"database\""),
+            "{why}"
+        );
+        assert!(
+            refusal(&|m| m.commands[1].icon = Some("Cloud".into()))
+                .contains("[[command]] \"open\" icon")
+        );
+        assert!(
+            refusal(&|m| {
+                let one = m.views[0].clone();
+                for i in 0..MAX_VIEWS {
+                    let mut v = one.clone();
+                    v.id = format!("v{i}");
+                    v.title = format!("View {i}");
+                    m.views.push(v);
+                }
+            })
+            .contains("8 at most")
+        );
+        // More tools than a plugin may put on the strip.
+        assert!(
+            refusal(&|m| {
+                for i in 0..MAX_STRIP_COMMANDS {
+                    let mut c = m.commands[1].clone();
+                    c.id = format!("c{i}");
+                    c.title = format!("Command {i}");
+                    c.key = None;
+                    m.commands.push(c);
+                }
+            })
+            .contains("on the tool strip at most")
+        );
+        // Two commands of one plugin on the same keys, however spelled.
+        assert!(
+            refusal(&|m| m.commands[0].key = Some("cmd+shift+t".into()))
+                .contains("have the same key")
+        );
+        assert!(
+            refusal(&|m| m.commands[1].key = Some("t".into())).contains("[[command]] \"open\" key")
+        );
+    }
+
+    #[test]
+    fn a_key_is_modifiers_and_one_key() {
+        let ok = |key: &str| check_key("key", key).unwrap();
+        assert_eq!(ok("cmd+shift+t"), "cmd+shift+t");
+        assert_eq!(ok("shift+cmd+t"), "cmd+shift+t");
+        assert_eq!(ok("alt+up"), "alt+up");
+        assert_eq!(ok("ctrl+alt+cmd+shift+9"), "cmd+ctrl+alt+shift+9");
+        assert_eq!(ok("cmd+/"), "cmd+/");
+        // `+` is the `=` key, with or without the Shift that types it.
+        assert_eq!(ok("cmd++"), "cmd+=");
+        assert_eq!(ok("cmd+shift++"), "cmd+=");
+        assert_eq!(ok("cmd+="), "cmd+=");
+        for (bad, why) in [
+            ("t", "needs cmd, ctrl or alt"),
+            ("shift+t", "needs cmd, ctrl or alt"),
+            ("cmd+T", "does not end in one key"),
+            ("Cmd+t", "is not a modifier"),
+            ("cmd+tab", "does not end in one key"),
+            ("cmd+", "does not end in one key"),
+            ("", "does not end in one key"),
+            ("cmd+cmd+t", "names cmd twice"),
+            ("super+t", "is not a modifier"),
+            ("cmd + t", "does not end in one key"),
+            ("cmd +t", "is not a modifier"),
+            ("cmd+é", "does not end in one key"),
+            ("cmd+t+k", "is not a modifier"),
+        ] {
+            let said = check_key("key", bad).unwrap_err();
+            assert!(said.contains(why), "{bad:?}: {said}");
+            assert!(
+                said.contains("cmd+shift+t"),
+                "says how one is written: {said}"
+            );
+        }
     }
 
     #[test]

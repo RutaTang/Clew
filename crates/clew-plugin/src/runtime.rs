@@ -46,10 +46,12 @@ mod bindings {
     });
 }
 
+mod v0_1;
+
 pub use bindings::clew::plugin::project::ProjectInfo;
 pub use bindings::clew::plugin::types::{
-    BlameLine, Block, Code, Commit, Fact, Graph, GraphEdge, GraphNode, Hit, Invocation, Item,
-    Level, Location, Notice, Outcome, Query, Row, Symbol, Table, TreeRow, View,
+    Action, BlameLine, Block, Code, Commit, Fact, Graph, GraphEdge, GraphNode, Hit, Invocation,
+    Item, Level, Location, Notice, Outcome, Query, Row, Symbol, Table, TreeRow, View,
 };
 
 /// How often the engine's epoch ticks: the grain of a call's deadline.
@@ -110,6 +112,9 @@ pub const NOT_GRANTED: &str = "the plugin needs a permission it was not granted"
 pub const NOT_COMPILED: &str = "could not compile the plugin";
 pub const NOT_LINKED: &str = "could not link the plugin";
 pub const NO_EXPORTS: &str = "the plugin does not export the interface Clew expects";
+/// A plugin built for `clew:plugin` 0.1 asked for a sidebar view: it has
+/// none (`inspect` refuses one whose manifest lists a view).
+pub const NO_VIEWS: &str = "the plugin was built before plugins had sidebar views";
 
 /// What Clew adds to a plugin's log of its own ([`Host::note`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,7 +326,11 @@ impl Runtime {
         let pre = linker
             .instantiate_pre(&component)
             .map_err(|e| format!("{NOT_LINKED}: {e}"))?;
-        let pre = bindings::PluginPre::new(pre).map_err(|e| format!("{NO_EXPORTS}: {e}"))?;
+        let pre = match inspected.api {
+            crate::inspect::Api::V0_2 => bindings::PluginPre::new(pre).map(Pre::Now),
+            crate::inspect::Api::V0_1 => v0_1::bindings::PluginPre::new(pre).map(Pre::V0_1),
+        }
+        .map_err(|e| format!("{NO_EXPORTS}: {e}"))?;
         let store = match (&self.data, installed) {
             (Some(data), true) => store_dir(data, &inspected.manifest.plugin.id).ok(),
             (Some(data), false) => Some(trial_dir(data)),
@@ -419,7 +428,9 @@ fn start_ticker(engine: &Engine) -> std::io::Result<()> {
 }
 
 /// Add to `linker` what every plugin gets — WASI with nothing behind it,
-/// the types, the host — and the interfaces `granted` covers.
+/// the types, the host — and the interfaces `granted` covers: of today's
+/// `clew:plugin`, and of each earlier version Clew still provides
+/// ([`v0_1`]), by the same permissions.
 fn link(linker: &mut Linker<State>, granted: u8) -> wasmtime::Result<()> {
     wasmtime_wasi::p2::add_to_linker_sync(linker)?;
     // WASI's own clock waits as long as it is asked to, in the host, where
@@ -440,12 +451,40 @@ fn link(linker: &mut Linker<State>, granted: u8) -> wasmtime::Result<()> {
     if granted & clew_rules::plugin::GIT != 0 {
         bindings::clew::plugin::git::add_to_linker::<State, HasSelf<State>>(linker, |s| s)?;
     }
-    Ok(())
+    v0_1::link(linker, granted)
+}
+
+/// A plugin linked, by the version of `clew:plugin` it was built for.
+enum Pre {
+    Now(bindings::PluginPre<State>),
+    V0_1(v0_1::bindings::PluginPre<State>),
+}
+
+/// An instance of a plugin, by the version it was built for.
+enum Instance {
+    Now(bindings::Plugin),
+    V0_1(v0_1::bindings::Plugin),
+}
+
+impl Pre {
+    fn engine(&self) -> &Engine {
+        match self {
+            Pre::Now(pre) => pre.engine(),
+            Pre::V0_1(pre) => pre.engine(),
+        }
+    }
+
+    fn instantiate(&self, store: &mut Store<State>) -> wasmtime::Result<Instance> {
+        Ok(match self {
+            Pre::Now(pre) => Instance::Now(pre.instantiate(store)?),
+            Pre::V0_1(pre) => Instance::V0_1(pre.instantiate(store)?),
+        })
+    }
 }
 
 /// A plugin, linked and ready to run.
 pub struct Loaded {
-    pre: bindings::PluginPre<State>,
+    pre: Pre,
     /// Its own store's folder.
     store: Option<PathBuf>,
     /// Loaded to be tried: its store goes with it.
@@ -520,12 +559,46 @@ impl Loaded {
         invocation: &Invocation,
         limits: Limits,
     ) -> Result<Outcome, Failure> {
-        let outcome = self.call(host, limits, |plugin, store| {
-            plugin
+        let log = host.clone();
+        let outcome = self.call(host, limits, |plugin, store| match plugin {
+            Instance::Now(plugin) => plugin
                 .clew_plugin_commands()
-                .call_run(store, command, invocation)
+                .call_run(store, command, invocation),
+            Instance::V0_1(plugin) => plugin
+                .clew_plugin_commands()
+                .call_run(store, command, &invocation.clone().into())
+                .map(|answer| answer.map(Outcome::from)),
         })?;
+        if let Outcome::Show(view) = &outcome {
+            say_unusable_actions(&*log, view);
+        }
         checked_outcome(outcome)
+    }
+
+    /// Build its sidebar view `view`, told the file shown (`file`) and no
+    /// more. A view is not built again as the caret moves, so it is given
+    /// no line, no selection and no input — whoever asks for it, the
+    /// sidebar or an agent trying it.
+    pub fn view(
+        &self,
+        host: Arc<dyn Host>,
+        view: &str,
+        file: Option<&str>,
+        limits: Limits,
+    ) -> Result<View, Failure> {
+        let context = Invocation {
+            file: file.map(str::to_string),
+            line: None,
+            selection: None,
+            input: None,
+        };
+        let log = host.clone();
+        let built = self.call(host, limits, |plugin, store| match plugin {
+            Instance::Now(plugin) => plugin.clew_plugin_views().call_build(store, view, &context),
+            Instance::V0_1(_) => Ok(Err(NO_VIEWS.into())),
+        })?;
+        say_unusable_actions(&*log, &built);
+        Ok(checked_view(built))
     }
 
     /// Build its graph `graph`.
@@ -535,8 +608,12 @@ impl Loaded {
         graph: &str,
         limits: Limits,
     ) -> Result<Graph, Failure> {
-        let graph = self.call(host, limits, |plugin, store| {
-            plugin.clew_plugin_graphs().call_build(store, graph)
+        let graph = self.call(host, limits, |plugin, store| match plugin {
+            Instance::Now(plugin) => plugin.clew_plugin_graphs().call_build(store, graph),
+            Instance::V0_1(plugin) => plugin
+                .clew_plugin_graphs()
+                .call_build(store, graph)
+                .map(|answer| answer.map(Graph::from)),
         })?;
         Ok(checked_graph(graph))
     }
@@ -547,7 +624,7 @@ impl Loaded {
         &self,
         host: Arc<dyn Host>,
         limits: Limits,
-        f: impl FnOnce(&bindings::Plugin, &mut Store<State>) -> wasmtime::Result<Result<R, String>>,
+        f: impl FnOnce(&Instance, &mut Store<State>) -> wasmtime::Result<Result<R, String>>,
     ) -> Result<R, Failure> {
         host.run_ends(Instant::now() + limits.deadline);
         let stdout = Capture::default();
@@ -1218,6 +1295,64 @@ fn place(at: Option<Location>) -> Option<Location> {
     at.filter(|l| confined(&l.path).is_ok())
 }
 
+/// The most a row's action may give its command as input, in bytes.
+pub const ACTION_INPUT_CAP: usize = 4096;
+
+/// What a row does when pressed, if it is something Clew can run: a
+/// command named by an id, given [`ACTION_INPUT_CAP`] bytes at most. One
+/// that is not is left out — the row then opens its place, or nothing —
+/// rather than run with its input cut to something the plugin did not say.
+fn action(action: Option<Action>) -> Option<Action> {
+    action.filter(action_ok)
+}
+
+/// Whether `action` is one Clew can run: its command an id
+/// (`clew_rules::plugin::id_ok`), its input [`ACTION_INPUT_CAP`] bytes at
+/// most.
+fn action_ok(action: &Action) -> bool {
+    clew_rules::plugin::id_ok(action.command.as_bytes(), 1)
+        && action
+            .input
+            .as_ref()
+            .is_none_or(|i| i.len() <= ACTION_INPUT_CAP)
+}
+
+/// Say in the plugin's log how many of `view`'s rows carry an action Clew
+/// cannot run, and what one must be: such a row is shown without it, and
+/// whoever wrote the plugin would else look for why it does nothing.
+fn say_unusable_actions(host: &dyn Host, view: &View) {
+    let bad = |action: &Option<Action>| action.as_ref().is_some_and(|a| !action_ok(a));
+    let unusable: usize = view
+        .blocks
+        .iter()
+        .take(MAX_BLOCKS)
+        .map(|block| match block {
+            Block::Items(items) => items.iter().filter(|i| bad(&i.action)).count(),
+            Block::Tree(rows) => rows.iter().filter(|r| bad(&r.action)).count(),
+            Block::Table(table) => table.rows.iter().filter(|r| bad(&r.action)).count(),
+            _ => 0,
+        })
+        .sum();
+    let rows = match unusable {
+        0 => return,
+        1 => "a row's action was left out".to_string(),
+        n => format!("{n} rows' actions were left out"),
+    };
+    host.log(
+        Level::Warning,
+        &format!(
+            "{rows}: an action names a command by an id (a-z, 0-9 and -, starting with a letter, 40 at most) and gives it {ACTION_INPUT_CAP} bytes of input at most"
+        ),
+    );
+}
+
+/// The bytes of a page's budget an action takes: what it gives its command.
+fn action_size(action: &Option<Action>) -> usize {
+    action.as_ref().map_or(0, |a| {
+        a.command.len() + a.input.as_ref().map_or(0, String::len)
+    })
+}
+
 /// What a command left, checked: capped, and with its places in the
 /// project. A command that says to open a place outside it is refused.
 pub fn checked_outcome(outcome: Outcome) -> Result<Outcome, Failure> {
@@ -1286,12 +1421,14 @@ pub fn checked_view(view: View) -> View {
                         at: place(i.at),
                         tag: i.tag.as_deref().map(line),
                         level: i.level,
+                        action: action(i.action),
                     })
                     .take_while(|i| {
                         left.row(
                             i.title.len()
                                 + i.detail.as_ref().map_or(0, String::len)
-                                + i.tag.as_ref().map_or(0, String::len),
+                                + i.tag.as_ref().map_or(0, String::len)
+                                + action_size(&i.action),
                         )
                     })
                     .collect();
@@ -1308,12 +1445,14 @@ pub fn checked_view(view: View) -> View {
                         detail: r.detail.as_deref().map(line),
                         at: place(r.at),
                         tag: r.tag.as_deref().map(line),
+                        action: action(r.action),
                     })
                     .take_while(|r| {
                         left.row(
                             r.title.len()
                                 + r.detail.as_ref().map_or(0, String::len)
-                                + r.tag.as_ref().map_or(0, String::len),
+                                + r.tag.as_ref().map_or(0, String::len)
+                                + action_size(&r.action),
                         )
                     })
                     .collect();
@@ -1342,8 +1481,13 @@ pub fn checked_view(view: View) -> View {
                     .map(|r| Row {
                         cells: r.cells.iter().take(width.max(1)).map(|c| line(c)).collect(),
                         at: place(r.at),
+                        action: action(r.action),
                     })
-                    .take_while(|r| left.row(r.cells.iter().map(String::len).sum()))
+                    .take_while(|r| {
+                        left.row(
+                            r.cells.iter().map(String::len).sum::<usize>() + action_size(&r.action),
+                        )
+                    })
                     .collect();
                 cut |= kept.len() < total;
                 Block::Table(Table {
@@ -1671,6 +1815,69 @@ mod tests {
         assert!(matches!(open, Err(Failure::Stopped(why)) if why == OUTSIDE_PLACE));
     }
 
+    /// A row's action is kept when Clew can run it, and left out — the
+    /// row with it — when it names no command or gives more than a command
+    /// may be given; what it gives is counted in the page's text.
+    #[test]
+    fn a_rows_action_is_a_command_and_what_it_is_given() {
+        let act = |command: &str, input: Option<String>| {
+            Some(Action {
+                command: command.into(),
+                input,
+            })
+        };
+        assert!(action(act("open-table", None)).is_some());
+        assert!(action(act("open-table", Some("users".into()))).is_some());
+        assert!(action(act("t", Some("x".repeat(ACTION_INPUT_CAP)))).is_some());
+        for bad in ["", "Open", "open table", "-x", "9lives", &"a".repeat(41)] {
+            assert!(action(act(bad, None)).is_none(), "{bad:?}");
+        }
+        assert!(action(act("t", Some("x".repeat(ACTION_INPUT_CAP + 1)))).is_none());
+        assert!(action(None).is_none());
+
+        let row = |action| Row {
+            cells: vec!["users".into()],
+            at: None,
+            action,
+        };
+        let view = checked_view(View {
+            title: "Tables".into(),
+            blocks: vec![Block::Table(Table {
+                columns: vec!["Table".into()],
+                rows: vec![
+                    row(act("open-table", Some("users".into()))),
+                    row(act("Not An Id", None)),
+                ],
+            })],
+        });
+        let Block::Table(table) = &view.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(
+            table.rows[0].action,
+            act("open-table", Some("users".into()))
+        );
+        assert_eq!(table.rows[1].action, None, "the row stays, without it");
+
+        // What actions give their commands is text of the page: rows of a
+        // few bytes each carrying kilobytes are cut by the same budget.
+        let heavy = (0..MAX_ROWS)
+            .map(|_| row(act("t", Some("x".repeat(ACTION_INPUT_CAP)))))
+            .collect();
+        let view = checked_view(View {
+            title: "t".into(),
+            blocks: vec![Block::Table(Table {
+                columns: vec!["c".into()],
+                rows: heavy,
+            })],
+        });
+        let Block::Table(table) = &view.blocks[0] else {
+            panic!()
+        };
+        assert!(table.rows.len() <= MAX_VIEW_TEXT / ACTION_INPUT_CAP);
+        assert!(matches!(view.blocks.last(), Some(Block::Notice(_))));
+    }
+
     #[test]
     fn a_view_is_capped() {
         let items = (0..MAX_ROWS + 50)
@@ -1683,6 +1890,7 @@ mod tests {
                 }),
                 tag: None,
                 level: None,
+                action: None,
             })
             .collect();
         let more = vec![Item {
@@ -1691,6 +1899,7 @@ mod tests {
             at: None,
             tag: None,
             level: None,
+            action: None,
         }];
         let view = checked_view(View {
             title: "t".repeat(5000),
@@ -1718,6 +1927,7 @@ mod tests {
             .map(|_| Row {
                 cells: vec!["x".repeat(LINE_CAP); MAX_COLUMNS],
                 at: None,
+                action: None,
             })
             .collect();
         let view = checked_view(View {
