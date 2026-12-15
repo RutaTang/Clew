@@ -1,14 +1,14 @@
 # Writing a Clew plugin
 
-A Clew plugin adds something to Clew the user asked for: a command whose result Clew shows as a page, or a graph Clew shows in Project Graphs. It is written in Rust against `clew_plugin_sdk`, built by Clew into a WebAssembly component, and runs inside Clew in a sandbox. It can only do what its code imports: read the open project's files, read its git history, and nothing else. It has no network, no other files, no processes and no environment.
+A Clew plugin adds something to Clew the user asked for: a command whose result Clew shows as a page, a view of its own in the sidebar, or a graph Clew shows in Project Graphs. It is written in Rust against `clew_plugin_sdk`, built by Clew into a WebAssembly component, and runs inside Clew in a sandbox. It can only do what its code imports: read the open project's files, read its git history, and nothing else. It has no network, no other files, no processes and no environment.
 
 ## How to make one
 
 1. `plugin_new` with an `id` (`todo-authors`: a-z, 0-9 and -), a `name` the user will see, and a one-line `description`. It writes `plugin.toml` and `src/lib.rs` from a template that builds as it is.
 2. Write the code with `plugin_write` (`src/lib.rs`, more files under `src/`, and `plugin.toml`). `plugin_read` reads a file back; `plugin_files` lists them. Source files are `.rs` files under `src/`, named with ASCII letters, digits, `_`, `-` and `.`, in folders if you like (`src/views/list.rs`); a name or folder may not start with `.`. Nothing else is written or built.
-3. `plugin_build`. It answers with the compiler's messages, or with what the plugin is: its permissions and commands. Fix and build again until it builds clean, warnings included.
-4. `plugin_try` runs a command of the build on the open project (`command`), or builds one of its graphs (`graph`), and gives you what came of it, so you can check it does what was asked. Nothing is shown to the user. Clew must be open with the project.
-5. `plugin_install` asks the user, in Clew, to install it. They see its name, description, what it adds (its commands and graphs) and its permissions. It answers whether they did, and where what it added now is.
+3. `plugin_build`. It answers with the compiler's messages, or with what the plugin is: its permissions, and its commands, views and graphs. Fix and build again until it builds clean, warnings included.
+4. `plugin_try` runs a command of the build on the open project (`command`), or builds one of its graphs (`graph`) or sidebar views (`view`), and gives you what came of it, so you can check it does what was asked. Nothing is shown to the user. Clew must be open with the project.
+5. `plugin_install` asks the user, in Clew, to install it. They see its name, description, what it adds (its commands, views and graphs) and its permissions. It answers whether they did, and where what it added now is.
 
 `plugin_try` and `plugin_install` take the last build only while the source is as it was built: after you write a file, or after a build that failed, build again first.
 
@@ -29,6 +29,13 @@ id = "list"                        # what `run` is called with
 title = "TODOs by author"          # in the command palette; up to 60 characters
 where = "palette"                  # or "code": also in the code's right-click menu
 # input = "Which tag?"             # Clew asks the user for a line of text first
+# key = "cmd+shift+t"              # the keys that run it, unless they are taken
+# icon = "chart"                   # also a tool on the tool strip, wearing this icon
+
+[[view]]                           # optional: a view of its own in the sidebar
+id = "todos"                       # what `view` is called with
+title = "TODOs"                    # among the sidebar's views; up to 40 characters
+icon = "bell"                      # the icon it wears there
 
 [[graph]]                          # optional: a graph in Project Graphs
 id = "owners"                      # what `graph` is called with
@@ -41,8 +48,10 @@ regex = "1"
 
 In the palette a command is listed as "plugin name: command title" ("TODOs by author" alone when both are the same). A command with `where = "code"` is also in the code's right-click menu, and is told the file, the line clicked and the selection.
 
+- `key`: modifiers and one key joined by `+`, in lowercase: `cmd`, `ctrl`, `alt`, `shift`, then a letter, a digit, a punctuation mark, or `left`, `right`, `up`, `down` (`"cmd+shift+t"`, `"alt+up"`). `cmd` is ⌘ on a Mac and Ctrl elsewhere. It needs `cmd`, `ctrl` or `alt`. It is the command's while nothing of Clew's and no plugin installed earlier has those keys, and the user can change it in Settings → Keyboard Shortcuts; give one only to a command the user will run often. `ctrl` is the Mac's Control key, and a key with it runs nothing on Windows or Linux, so prefer `cmd`. `+` and `=` are one key: `"cmd++"` is `"cmd+="`.
+- `icon`: one of `plug`, `database`, `cloud`, `server`, `bolt`, `key`, `shield`, `bell`, `chart`, `users`. A view with no icon wears `plug`. A command with an icon is a tool on the tool strip, at the window's right edge, among the plugins' tools: at most two commands of a plugin, for what the user opens as often as Clew's own pages.
 - `permissions`: `"read"` if the code calls anything in `project`, `"git"` if it calls anything in `git`. The build checks the code against this list. A permission the code uses but the list leaves out fails the build. One the list has but the code never uses is a warning: take it out, or the user is asked for it for nothing.
-- `translations`: the plugin's name and description, and a command's or a graph's title, in other languages. Write them in the language the user writes to you in, and add English if that is not English:
+- `translations`: the plugin's name and description, and a command's, a view's or a graph's title, in other languages. Write them in the language the user writes to you in, and add English if that is not English:
   ```toml
   [plugin.translations.zh]
   name = "按作者列出 TODO"
@@ -90,7 +99,7 @@ impl Plugin for Todos {
 clew_plugin_sdk::export!(Todos);
 ```
 
-`export!` exports your type. Call it once, in `src/lib.rs`. `Plugin` has two methods, both with defaults: `run(command, context)` for commands, and `graph(id)` for graphs.
+`export!` exports your type. Call it once, in `src/lib.rs`. `Plugin` has three methods, all with defaults: `run(command, context)` for commands, `view(id, context)` for sidebar views, and `graph(id)` for graphs.
 
 `context: Invocation` says where the command was run:
 
@@ -99,7 +108,7 @@ clew_plugin_sdk::export!(Todos);
 | `file: Option<String>` | the file shown, from the project root |
 | `line: Option<u32>` | the caret's line, from 1 |
 | `selection: Option<String>` | the selected text |
-| `input: Option<String>` | what the user typed, for a command with `input` |
+| `input: Option<String>` | what the user typed, for a command with `input`; or what the row that ran it gives it |
 
 ### What a command gives back: `Outcome`
 
@@ -127,6 +136,16 @@ View::new("Title")
     .code(Some("rust"), "fn main() {}")
 ```
 
+A row can run a command of the plugin instead of opening a place: give it an `Action`.
+
+```rust
+TreeRow::new(1, "users").action(Action::new("table").input("users"))
+Row::new(["1", "Ada"]).action(Action::new("row").input("users/1"))
+Item::new("Refresh").action(Action::new("list"))
+```
+
+Pressed, the row runs `run("table", context)` with `context.input` as the action gave it (the user is not asked for it) and the file, line and selection of the code as it is then, and what the command gives back is shown as from any command: a page takes the place of the page the row was on, so rows that run commands make pages the user moves through. The command need not be in `plugin.toml`: list there only the ones the user starts from the palette. Its id is written as one there is (a-z, 0-9 and `-`, starting with a letter, 40 at most), and its input is 4096 bytes at most: an id or a path that says which row, not the row's data. A row whose action is neither is shown without it, and the log says so (`plugin_try` shows the log). A row with both an action and a place runs the action.
+
 A `line` of 0 opens a file at its top. Paths are from the project root, with `/`, as `project::files()` gives them. A row that points at the code shows its place itself (`src/a.rs:12`, at its right), so its title and detail need not repeat it: say what is there. Clew shows 10 000 rows at most across a page, so for big results show the top ones and say how many there are.
 
 ### What a plugin may ask of Clew
@@ -149,6 +168,32 @@ A `line` of 0 opens a file at its top. Paths are from the project root, with `/`
 
 - `git::log(Some(path) or None, limit) -> Result<Vec<Commit>, String>`, newest first. A commit is `Commit { id, author, time, subject }`, with `time` in seconds since 1970.
 - `git::blame(path) -> Result<Vec<BlameLine>, String>`: who last changed each line, as `BlameLine { line, author, time, commit }`.
+
+### Sidebar views
+
+A `[[view]]` in `plugin.toml` and `fn view(id: &str, context: Invocation) -> Result<View, String>` add a view to the sidebar, listed among its views under the name and icon `plugin.toml` gives it. Clew draws it as it draws a page, with a search over it that narrows its rows. Try it with `plugin_try` and `view`.
+
+```rust
+fn view(id: &str, _context: Invocation) -> Result<View, String> {
+    match id {
+        "todos" => {
+            let hits = project::search(&Query::text("TODO"))?;
+            if hits.is_empty() {
+                return Err("No TODOs".into());
+            }
+            Ok(View::new("TODOs").items(
+                hits.iter().map(|h| Item::new(h.text.trim()).at(&h.path, h.line)).collect(),
+            ))
+        }
+        other => Err(format!("no view {other}")),
+    }
+}
+```
+
+- Clew builds the view when the user opens it, again once the project's files have changed or another file is shown, and again after a command of the plugin ran. It has the limits of a command. `context.file` is the file being read; its `line`, `selection` and `input` are empty, as the view is not built again when the caret moves.
+- The sidebar is narrow: use `items` and `tree`, short titles, and a `tag` for a count. A table of more than two columns belongs on a page; open one from a row with an `Action`.
+- `Err("No TODOs")` is how a view says it has nothing to show: Clew shows those words in the middle of the view, so keep them to a few, with no full stop.
+- The view's title is not shown; its name is the `title` in `plugin.toml`.
 
 ### Graphs
 
@@ -175,7 +220,7 @@ fn graph(id: &str) -> Result<Graph, String> {
 
 ## Limits
 
-- A command has 30 seconds and 256 MB of memory. A graph has 60 seconds and 512 MB. Time spent sleeping counts: a sleep ends when the time is up, and the run is stopped.
+- A command has 30 seconds and 256 MB of memory, and so has a sidebar view. A graph has 60 seconds and 512 MB. Time spent sleeping counts: a sleep ends when the time is up, and the run is stopped.
 - A page shows 10 000 rows and 4 MB of text at most; past that it is cut, and says so. A run's log keeps 1000 lines.
 - A crash or a panic stops only that run. The user, and you in `plugin_try`, see the panic message and where it happened.
 - No network, no files outside the project, no processes, no environment variables. `std::fs`, `std::net` and `std::process` fail; use `project` and `git`.

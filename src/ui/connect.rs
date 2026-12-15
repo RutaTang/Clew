@@ -335,7 +335,7 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
             button(text(tr!("Reset All")).size(ts::BODY))
                 .style(theme::toolbar_button)
                 .padding([3, 12])
-                .on_press_maybe(app.keymap.any_overridden().then(|| {
+                .on_press_maybe(app.any_key_changed().then(|| {
                     super::heard::said(tr!("Reset All"), Message::Window(WindowMsg::RebindResetAll))
                 })),
         );
@@ -2910,7 +2910,7 @@ pub(crate) fn remote_browser_view(browser: &crate::RemoteBrowser) -> Element<'_,
 /// The keyboard shortcuts — the ones a click rebinds, and the reading
 /// motions, which are fixed — as their modal and Settings' page show them.
 pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
-    use crate::keymap::Action;
+    use crate::keymap::{Action, Chord, Rebind};
 
     // Some sixty rows: the ones whose name or keys hold what is typed in
     // the search ("fold", "F5"), as every other long list is searched.
@@ -2929,19 +2929,18 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
         Message::Settings(SettingsMsg::ShortcutsFilterEscaped),
         None,
     );
-    // Rebindable command rows.
-    let mut cmds = Vec::new();
-    for action in Action::ALL {
-        let keys = std::iter::once(app.keymap.chord(action))
-            .chain(app.keymap.alias(action))
-            .map(|c| c.caps())
-            .collect::<Vec<_>>()
-            .join(" ");
-        // The one being rebound stays, whatever is typed.
-        if app.rebinding != Some(action) && !wanted(action.label(), &keys) {
-            continue;
-        }
-        let binding: Element<'_, Message> = if app.rebinding == Some(action) {
+    // A command's keys at its row's right, as a pill pressed to take new
+    // ones — a plus where it has none — or, while new keys are taken for
+    // it, what to press and Cancel.
+    let binding = |target: Rebind,
+                   label: String,
+                   chord: Option<Chord>,
+                   alias: Option<Chord>,
+                   overridden: bool,
+                   start: Message,
+                   reset: Message|
+     -> Element<'_, Message> {
+        if app.rebinding.as_ref() == Some(&target) {
             // What was wrong with the keys just pressed, said in the row
             // they were pressed for, where "Press New Keys…" stood: on a
             // line over the list it was far from the row, and a hint stood
@@ -2953,7 +2952,7 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
             // As tall as the keys it stands in for (their caps' 20 and
             // the 2 round them): a point shorter, the rows under it moved up
             // at the press.
-            row![
+            return row![
                 container(text(said).size(ts::BODY).color(color)).padding([3, 8]),
                 button(text(tr!("Cancel")).size(ts::BODY))
                     .style(theme::toolbar_button)
@@ -2966,62 +2965,126 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
             .spacing(4)
             .height(Length::Fixed(24.0))
             .align_y(iced::Center)
-            .into()
-        } else {
-            // Its keys as caps, as the command bar draws them: here, where
-            // shortcuts are learned, they were one pill of words ("Ctrl+L")
-            // and its other keys plain text beside it.
-            // Named where the pointer rests, as every control without
-            // words is: a line over the list said to click one.
-            let pill = super::toolbar::tip_at(
-                button(super::toolbar::row_keycap(app.keymap.chord(action).caps()))
-                    .style(theme::secondary_button)
-                    .padding([2, 4])
-                    .on_press(super::heard::said_to_with(
-                        tr!("Change Shortcut"),
-                        || action.label().to_string(),
-                        Message::Window(WindowMsg::RebindStart(action)),
-                    )),
+            .into();
+        }
+        // Its keys as caps, as the command bar draws them: here, where
+        // shortcuts are learned, they were one pill of words ("Ctrl+L")
+        // and its other keys plain text beside it. A command with no key
+        // (a plugin's that asks for none, or whose key was taken) has a
+        // plus there, as large as a cap.
+        // Named where the pointer rests, as every control without
+        // words is: a line over the list said to click one.
+        let (face, name): (Element<'_, Message>, &str) = match chord {
+            Some(chord) => (
+                super::toolbar::row_keycap(chord.caps()),
                 tr!("Change Shortcut"),
-                None,
-                iced::widget::tooltip::Position::Top,
-            );
-            // The chord other editors use for it, where it reaches it too:
-            // said beside the one a click rebinds.
-            let pill: Element<'_, Message> = match app.keymap.alias(action) {
-                Some(alias) => row![
-                    pill,
-                    text(tr!("or")).size(ts::SMALL).color(theme::dim()),
-                    super::toolbar::row_keycap(alias.caps()),
-                ]
-                .spacing(6)
-                .align_y(iced::Center)
-                .into(),
-                None => pill,
-            };
-            if app.keymap.is_overridden(action) {
-                // Back to as shipped, as Appearance's code text size goes
-                // back: its glyph in a well beside the keys, named by its
-                // tip — a "↺" of text said nothing to the pointer.
-                let reset = super::toolbar::tip_at(
-                    button(glyph::icon(Glyph::Refresh, theme::fg_muted(), 13.0))
-                        .style(theme::secondary_button)
-                        .padding([5, 7])
-                        .on_press(super::heard::said_to_with(
-                            tr!("Reset"),
-                            || action.label().to_string(),
-                            Message::Window(WindowMsg::RebindReset(action)),
-                        )),
-                    tr!("Reset"),
-                    None,
-                    iced::widget::tooltip::Position::Top,
-                );
-                row![reset, pill].spacing(4).align_y(iced::Center).into()
-            } else {
-                pill
-            }
+            ),
+            None => (
+                container(glyph::icon(Glyph::Plus, theme::fg_muted(), 12.0))
+                    .center_x(Length::Fixed(20.0))
+                    .center_y(Length::Fixed(20.0))
+                    .into(),
+                tr!("Add Shortcut"),
+            ),
         };
-        cmds.push(slim(action.label().to_string(), binding));
+        let its = label.clone();
+        let pill = super::toolbar::tip_at(
+            button(face)
+                .style(theme::secondary_button)
+                .padding([2, 4])
+                .on_press(super::heard::said_to_with(name, move || its, start)),
+            name,
+            None,
+            iced::widget::tooltip::Position::Top,
+        );
+        // The chord other editors use for it, where it reaches it too:
+        // said beside the one a click rebinds.
+        let pill: Element<'_, Message> = match alias {
+            Some(alias) => row![
+                pill,
+                text(tr!("or")).size(ts::SMALL).color(theme::dim()),
+                super::toolbar::row_keycap(alias.caps()),
+            ]
+            .spacing(6)
+            .align_y(iced::Center)
+            .into(),
+            None => pill,
+        };
+        if !overridden {
+            return pill;
+        }
+        // Back to as shipped, as Appearance's code text size goes
+        // back: its glyph in a well beside the keys, named by its
+        // tip — a "↺" of text said nothing to the pointer.
+        let reset = super::toolbar::tip_at(
+            button(glyph::icon(Glyph::Refresh, theme::fg_muted(), 13.0))
+                .style(theme::secondary_button)
+                .padding([5, 7])
+                .on_press(super::heard::said_to_with(
+                    tr!("Reset"),
+                    move || label,
+                    reset,
+                )),
+            tr!("Reset"),
+            None,
+            iced::widget::tooltip::Position::Top,
+        );
+        row![reset, pill].spacing(4).align_y(iced::Center).into()
+    };
+    // Rebindable command rows.
+    let mut cmds = Vec::new();
+    for action in Action::ALL {
+        let keys = std::iter::once(app.keymap.chord(action))
+            .chain(app.keymap.alias(action))
+            .map(|c| c.caps())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let target = Rebind::Action(action);
+        // The one being rebound stays, whatever is typed.
+        if app.rebinding.as_ref() != Some(&target) && !wanted(action.label(), &keys) {
+            continue;
+        }
+        cmds.push(slim(
+            action.label().to_string(),
+            binding(
+                target,
+                action.label().to_string(),
+                Some(app.keymap.chord(action)),
+                app.keymap.alias(action),
+                app.keymap.is_overridden(action),
+                Message::Window(WindowMsg::RebindStart(action)),
+                Message::Window(WindowMsg::RebindReset(action)),
+            ),
+        ));
+    }
+    // The plugins' commands under Clew's own, each by the name the palette
+    // gives it: the key its plugin asks for where that is free, another
+    // the reader gives it here, or none.
+    let mut added = Vec::new();
+    for keyed in app.plugin_keys() {
+        use crate::app::plugins::PluginMsg;
+        let label = crate::app::plugins::command_label(keyed.plugin, keyed.command);
+        let keys = keyed.chord.map(|c| c.caps()).unwrap_or_default();
+        let name = keyed.name();
+        let target = Rebind::Plugin(name.clone());
+        if app.rebinding.as_ref() != Some(&target) && !wanted(&label, &keys) {
+            continue;
+        }
+        let of = |make: fn(String, String) -> PluginMsg| {
+            Message::Plugin(make(keyed.plugin.id.clone(), keyed.command.id.clone()))
+        };
+        added.push(slim(
+            label.clone(),
+            binding(
+                target,
+                label,
+                keyed.chord,
+                None,
+                app.keymap.plugin_key(&name).is_some(),
+                of(|id, command| PluginMsg::RebindKey { id, command }),
+                of(|id, command| PluginMsg::ResetKey { id, command }),
+            ),
+        ));
     }
 
     // Read-only reading motions (not part of the customizable keymap).
@@ -3095,12 +3158,15 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
         .collect();
 
     let mut parts = vec![field];
-    if cmds.is_empty() && vim.is_empty() {
+    if cmds.is_empty() && added.is_empty() && vim.is_empty() {
         parts.push(form::no_matches());
     }
     // A group none of whose rows is wanted goes, title and all.
     if !cmds.is_empty() {
         parts.push(form::group(tr!("Commands"), None, None, cmds));
+    }
+    if !added.is_empty() {
+        parts.push(form::group(tr!("Plugins"), None, None, added));
     }
     if !vim.is_empty() {
         parts.push(form::group(

@@ -18,6 +18,11 @@ use clew_plugin::runtime::{
 use clew_plugin::store::{Origin as Source, Record, Store};
 use clew_plugin::{Inspected, Manifest};
 
+mod keys;
+mod side;
+pub(crate) use side::{RowPress, SideStatus, view_title};
+pub use side::{SideRef, SideView, ViewRan};
+
 use crate::app::model::Questions;
 use crate::app::plugin_host::{HostEvent, ProjectHost};
 use crate::app::prelude::*;
@@ -78,6 +83,17 @@ pub(crate) fn command_label(
     } else {
         format!("{name}: {title}")
     }
+}
+
+/// A command's name on a control that runs it — the tool strip, its row of
+/// the ⋯ menu: [`command_label`], with "…" when it asks for something
+/// first, as the palette names it.
+pub(crate) fn tool_label(plugin: &Installed, command: &clew_plugin::manifest::Command) -> String {
+    let mut label = command_label(plugin, command);
+    if command.input.is_some() {
+        label.push('…');
+    }
+    label
 }
 
 /// An enabled plugin's command where Clew offers it: the palette, the
@@ -202,6 +218,9 @@ pub struct Again {
     /// The file, line and selection it was run on, once it ran: run again
     /// on them, not on whatever file a row opened since.
     pub(crate) context: Option<Invocation>,
+    /// Run by a row's action: its command need not be one `plugin.toml`
+    /// lists.
+    pub(crate) row: bool,
 }
 
 /// Where a command run from the code's right-click menu was asked: the
@@ -402,11 +421,12 @@ pub(crate) enum Then {
 }
 
 /// What an agent tries of a build: a command, run as if from where the
-/// user is, or a graph, built.
+/// user is, or a graph or a sidebar view, built.
 pub(crate) struct Trial {
-    /// Empty when a graph is tried.
+    /// Empty when a graph or a view is tried.
     pub(crate) command: String,
     pub(crate) graph: Option<String>,
+    pub(crate) view: Option<String>,
     pub(crate) file: Option<String>,
     pub(crate) line: Option<u32>,
     pub(crate) input: Option<String>,
@@ -712,6 +732,20 @@ impl Plugins {
         self.installed.iter().find(|p| p.id == id)
     }
 
+    /// The plugins in the order they were first installed (two of one
+    /// second, by id): the order their views, their tools and their
+    /// commands stand in, and by which a key two of them ask for is the
+    /// earlier one's. One installed later comes after what was there, and
+    /// a new build keeps its plugin's place, so nothing the reader has
+    /// moves or loses its key for it. The list's own order is by name, as
+    /// Settings shows it: by that, a plugin named "Alpha" took the key of
+    /// one installed long before it.
+    pub(crate) fn in_order(&self) -> Vec<&Installed> {
+        let mut plugins: Vec<&Installed> = self.installed.iter().collect();
+        plugins.sort_by(|a, b| (a.record.since(), &a.id).cmp(&(b.record.since(), &b.id)));
+        plugins
+    }
+
     /// Plugin `id`'s log, a line each, the latest last: empty when it
     /// wrote nothing.
     pub(crate) fn log_text(&self, id: &str) -> String {
@@ -842,10 +876,44 @@ pub enum PluginMsg {
         fingerprint: String,
         ran: Arc<std::sync::Mutex<Option<Ran>>>,
     },
-    /// Open the place of row `row` of block `block` of the page shown.
+    /// Row `row` of block `block` of the page shown was pressed: run the
+    /// command its action names, or open its place.
     Open {
         block: usize,
         row: usize,
+    },
+    /// Show a plugin's view in the sidebar (its row of More Views, the
+    /// palette).
+    ShowSide(SideRef),
+    /// What is typed in the view's search.
+    SideSearch(String),
+    /// Row `row` of block `block` of the sidebar's view was pressed.
+    SideOpen {
+        block: usize,
+        row: usize,
+    },
+    /// A sidebar view's build ended: the view, the files and the copy of
+    /// the plugin it was asked for.
+    SideBuilt {
+        stamp: Stamp,
+        side: SideRef,
+        rev: u64,
+        fingerprint: String,
+        /// Which build it was ([`SideView::serial`]).
+        serial: u64,
+        ran: Arc<std::sync::Mutex<Option<ViewRan>>>,
+    },
+    /// Build the sidebar's view again, whatever came of the last build.
+    RebuildSide,
+    /// Take new keys for a plugin's command (Settings' Shortcuts page).
+    RebindKey {
+        id: String,
+        command: String,
+    },
+    /// A plugin's command back on the key its plugin asks for.
+    ResetKey {
+        id: String,
+        command: String,
     },
     /// Put the page away.
     ClosePage,
@@ -967,9 +1035,9 @@ impl PluginMsg {
     /// Where the message comes from, for `dispatch`'s ownership check.
     pub fn origin(&self) -> Option<Origin<'_>> {
         match self {
-            PluginMsg::Ran { stamp, .. } | PluginMsg::GraphBuilt { stamp, .. } => {
-                Some(Origin::Stamped(stamp))
-            }
+            PluginMsg::Ran { stamp, .. }
+            | PluginMsg::GraphBuilt { stamp, .. }
+            | PluginMsg::SideBuilt { stamp, .. } => Some(Origin::Stamped(stamp)),
             _ => None,
         }
     }
@@ -1346,6 +1414,12 @@ impl App {
                     }
                     for map in self.proj.plugin_maps.values_mut().filter(|m| !m.building) {
                         map.rev = u64::MAX;
+                    }
+                    // And the sidebar view that said the list could not
+                    // be read.
+                    for view in self.proj.side_views.values_mut().filter(|v| !v.building) {
+                        view.rev = u64::MAX;
+                        view.failed = None;
                     }
                 }
             }
@@ -2039,6 +2113,7 @@ impl App {
         input: Option<String>,
         at: Option<Spot>,
         context: Option<Invocation>,
+        row: bool,
     ) -> Task<Message> {
         // Turned off (here, or in another window as a page or a failed run
         // was left to run again): said so, with its row, where it is turned
@@ -2068,13 +2143,23 @@ impl App {
             self.status = tr!("That plugin is not installed").into();
             return Task::none();
         };
-        let Some(cmd) = plugin.manifest.command(command).cloned() else {
+        let cmd = plugin.manifest.command(command).cloned();
+        // A command plugin.toml does not list is one only a row's action
+        // runs (given what the row gives it), or such a run made again.
+        // Asked for any other way — a palette row, or the Run Again of a
+        // page, of a build since replaced by one without it — it is not
+        // a command the plugin has.
+        if cmd.is_none() && !row {
             self.status = tr!("{plugin} has no such command", plugin = plugin.name());
             return Task::none();
-        };
+        }
         // Named with its plugin: two plugins' "List" are told apart on the
-        // status line, the prompt and the page.
-        let title = command_label(&plugin, &cmd);
+        // status line, the prompt and the page. One no list names is its
+        // plugin's, by its name.
+        let title = match &cmd {
+            Some(cmd) => command_label(&plugin, cmd),
+            None => plugin.name(),
+        };
         // What would stop the run, said before the user types for it.
         if let Some(running) = &self.plugins.running {
             self.status = tr!("{command} is still running", command = running.clone());
@@ -2084,7 +2169,7 @@ impl App {
             self.status = tr!("Open a project to run {command}", command = title);
             return Task::none();
         }
-        if let (Some(asks), None) = (&cmd.input, &input) {
+        if let (Some(asks), None) = (cmd.as_ref().and_then(|c| c.input.as_ref()), &input) {
             self.plugins.prompt = Some(Prompt {
                 id: id.to_string(),
                 command: command.to_string(),
@@ -2128,6 +2213,7 @@ impl App {
             input,
             at,
             context: Some(invocation.clone()),
+            row,
         };
         let fingerprint = plugin.record.fingerprint.clone();
         let loaded = self.plugins.loaded.get(&plugin.record.fingerprint).cloned();
@@ -2385,6 +2471,8 @@ impl App {
         } else {
             self.plugins.failed.insert(id.clone());
         }
+        // What it did, its plugin's views in the sidebar show: built again.
+        self.side_views_stale(&id);
         // The page this very run refreshes (its ↻): what it showed is no
         // longer what the command gives once it answers in words. "No TODOs
         // in this project" under the twelve it listed before read as both.
@@ -2395,10 +2483,24 @@ impl App {
             .is_some_and(|page| page.again.as_ref() == Some(&again));
         match ran.outcome {
             Ok(Outcome::Show(view)) => {
+                // The same page again (its ↻, or a row that changed what
+                // it lists) stays where it was read to; another page — a
+                // row's next one — begins at its top.
+                let same = self
+                    .proj
+                    .plugin_page
+                    .as_ref()
+                    .is_some_and(|page| page.id == id && page.view.title == view.title);
                 let mut page = PluginPage::new(id, name, view);
                 page.again = Some(again);
                 self.show_plugin_page(page);
-                Task::none()
+                match same {
+                    true => Task::none(),
+                    false => iced::widget::operation::snap_to(
+                        crate::ui::page_scroll_id(),
+                        iced::widget::scrollable::RelativeOffset::START,
+                    ),
+                }
             }
             Ok(Outcome::Open(at)) => {
                 let Some(root) = self.proj.project.as_ref().map(|p| p.root.clone()) else {
@@ -2486,6 +2588,14 @@ impl App {
         self.plugins.forget_copy(id);
         for (map, entry) in self.proj.plugin_maps.iter_mut() {
             if map_of(map).is_some_and(|(plugin, _)| plugin == id) && !entry.building {
+                entry.rev = u64::MAX;
+                entry.failed = None;
+            }
+        }
+        // Its sidebar views too: one that failed on a damaged copy said
+        // so on, under the same build installed again, until Try Again.
+        for (side, entry) in self.proj.side_views.iter_mut() {
+            if side.plugin == id && !entry.building {
                 entry.rev = u64::MAX;
                 entry.failed = None;
             }
@@ -2658,6 +2768,7 @@ impl App {
         let Trial {
             command,
             graph,
+            view,
             file,
             line,
             input,
@@ -2692,13 +2803,22 @@ impl App {
                     // Tried, not installed: a store of its own, emptied
                     // after, and no compiled copy kept.
                     let loaded = runtime.load_trial(&built.bytes, &built.inspected, granted)?;
-                    // A graph is built as Project Graphs builds it; a
-                    // command runs as the palette runs it.
-                    let outcome = match &graph {
-                        Some(graph) => loaded
+                    // A graph is built as Project Graphs builds it, a view
+                    // as the sidebar builds it; a command runs as the
+                    // palette runs it.
+                    let outcome = match (&graph, &view) {
+                        (Some(graph), _) => loaded
                             .graph(host.clone(), graph, Limits::GRAPH)
                             .map(|g| clew_plugin::tools::describe_graph(&g)),
-                        None => loaded
+                        (None, Some(view)) => loaded
+                            .view(
+                                host.clone(),
+                                view,
+                                invocation.file.as_deref(),
+                                Limits::COMMAND,
+                            )
+                            .map(|v| clew_plugin::tools::describe_view(&v)),
+                        (None, None) => loaded
                             .run(host.clone(), &command, &invocation, Limits::COMMAND)
                             .map(|o| clew_plugin::tools::describe_outcome(&o)),
                     };
@@ -2971,6 +3091,7 @@ impl App {
                 Ask::Try {
                     command,
                     graph,
+                    view,
                     file,
                     line,
                     input,
@@ -2980,6 +3101,7 @@ impl App {
                     Trial {
                         command: command.clone(),
                         graph: graph.clone(),
+                        view: view.clone(),
                         file: file.clone(),
                         line: *line,
                         input: input.clone(),
@@ -3014,7 +3136,9 @@ impl App {
     /// Handle a [`PluginMsg`].
     pub(crate) fn update_plugins(&mut self, message: PluginMsg) -> Task<Message> {
         match message {
-            PluginMsg::Run { id, command } => self.run_plugin(&id, &command, None, None, None),
+            PluginMsg::Run { id, command } => {
+                self.run_plugin(&id, &command, None, None, None, false)
+            }
             PluginMsg::RunFromMenu { id, command } => {
                 let Some(menu) = self.proj.context_menu.take() else {
                     return Task::none();
@@ -3023,7 +3147,7 @@ impl App {
                     pane: menu.pane,
                     line: menu.line,
                 };
-                self.run_plugin(&id, &command, None, Some(at), None)
+                self.run_plugin(&id, &command, None, Some(at), None, false)
             }
             // Its chip reads how far it has come as it is drawn.
             PluginMsg::ProgressTick => Task::none(),
@@ -3065,6 +3189,7 @@ impl App {
                     Some(prompt.text),
                     prompt.at,
                     None,
+                    false,
                 )
             }
             PluginMsg::PromptCancel => {
@@ -3095,13 +3220,112 @@ impl App {
                 again.input,
                 again.at,
                 again.context,
+                again.row,
             ),
+            PluginMsg::ShowSide(side) => self.show_side_view(side),
+            PluginMsg::SideSearch(text) => {
+                self.side_search = text;
+                Task::none()
+            }
+            PluginMsg::SideOpen { block, row } => {
+                let Some(side) = self.side_plugin.clone() else {
+                    return Task::none();
+                };
+                let press = self
+                    .proj
+                    .side_views
+                    .get(&side)
+                    .and_then(|v| v.page.as_ref())
+                    .and_then(|page| App::row_press(&page.view, block, row));
+                match press {
+                    Some(RowPress::Run(action)) => self.run_row_action(&side.plugin, action),
+                    Some(RowPress::Open(at)) => {
+                        let Some(root) = self.proj.project.as_ref().map(|p| p.root.clone()) else {
+                            return Task::none();
+                        };
+                        let line = (at.line > 0).then_some(at.line as usize);
+                        self.open_file(root.join(&at.path), line, true)
+                    }
+                    None => Task::none(),
+                }
+            }
+            PluginMsg::SideBuilt {
+                side,
+                rev,
+                fingerprint,
+                serial,
+                ran,
+                ..
+            } => {
+                let Some(ran) = ran.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+                    return Task::none();
+                };
+                let read = list_read_again(&self.plugins, &ran.outcome);
+                let built = self.on_side_built(side, rev, fingerprint, serial, ran);
+                match read {
+                    true => Task::batch([built, self.reload_plugins()]),
+                    false => built,
+                }
+            }
+            PluginMsg::RebindKey { id, command } => {
+                self.rebinding = Some(crate::keymap::Rebind::Plugin(crate::keymap::plugin_name(
+                    &id, &command,
+                )));
+                self.keymap_notice = None;
+                Task::none()
+            }
+            PluginMsg::ResetKey { id, command } => {
+                let name = crate::keymap::plugin_name(&id, &command);
+                self.rebinding = None;
+                self.keymap_notice = None;
+                // The key its plugin asks for is another command's since:
+                // said in its row, which then waits for other keys (or
+                // Cancel), as a command of Clew's own does. Put back, it
+                // had no key and nothing said why.
+                if let Some(other) = self.asked_key_holder(&id, &command) {
+                    self.rebinding = Some(crate::keymap::Rebind::Plugin(name));
+                    self.keymap_notice =
+                        Some(tr!("Its default is used by “{action}”", action = other));
+                    return Task::none();
+                }
+                self.keymap.reset_plugin(&name);
+                if let Err(e) = self.keymap.save() {
+                    self.status = tr!("Could not save shortcuts: {error}", error = e);
+                }
+                Task::none()
+            }
+            PluginMsg::RebuildSide => {
+                // One being built already (the files changed under
+                // the failure) is the try: what failed goes, and the
+                // build is waited for. The press did nothing to see.
+                if let Some(side) = self.side_plugin.clone()
+                    && let Some(entry) = self.proj.side_views.get_mut(&side)
+                {
+                    entry.failed = None;
+                    if !entry.building {
+                        entry.rev = u64::MAX;
+                    }
+                }
+                self.sync_side_view().unwrap_or_else(Task::none)
+            }
             PluginMsg::Open { block, row } => {
-                let at = self
+                let press = self
                     .proj
                     .plugin_page
                     .as_ref()
-                    .and_then(|page| crate::ui::plugin_row_place(&page.view, block, row));
+                    .and_then(|page| App::row_press(&page.view, block, row));
+                // A row that runs a command: what it shows takes this
+                // page's place, as the row's own next page.
+                if let Some(RowPress::Run(action)) = press {
+                    let Some(id) = self.proj.plugin_page.as_ref().map(|p| p.id.clone()) else {
+                        return Task::none();
+                    };
+                    return self.run_row_action(&id, action);
+                }
+                let at = match press {
+                    Some(RowPress::Open(at)) => Some(at),
+                    _ => None,
+                };
                 let (Some(at), Some(root)) =
                     (at, self.proj.project.as_ref().map(|p| p.root.clone()))
                 else {
@@ -3577,6 +3801,13 @@ impl App {
                     Ok(()) => {
                         store_changed();
                         self.forget_copy_of(&id, true);
+                        // The keys the reader gave its commands go with
+                        // it: no row shows them any more.
+                        if self.keymap.forget_plugin(&id)
+                            && let Err(e) = self.keymap.save()
+                        {
+                            self.status = tr!("Could not save shortcuts: {error}", error = e);
+                        }
                     }
                 }
                 self.reload_plugins()
@@ -3706,6 +3937,7 @@ impl App {
                         built,
                         command,
                         graph,
+                        view,
                         file,
                         line,
                         input,
@@ -3714,6 +3946,7 @@ impl App {
                         Trial {
                             command,
                             graph,
+                            view,
                             file,
                             line,
                             input,

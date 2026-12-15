@@ -4060,5 +4060,15 @@
  "View: Hide Math Notation": "视图：隐藏数学记法",
  "No Goals": "没有目标",
  "exited": "已退出",
- "wait, hold on, hang on, one moment, one second, just a moment": "等等, 等一下, 等一等, 稍等, 慢着"
+ "wait, hold on, hang on, one moment, one second, just a moment": "等等, 等一下, 等一等, 稍等, 慢着",
+ "A command, also on the tool strip and in the code's right-click menu: {title}": "一个命令，也在工具栏和代码的右键菜单中：{title}",
+ "A command, also on the tool strip: {title}": "一个命令，也在工具栏中：{title}",
+ "A sidebar view: {title}": "一个侧边栏视图：{title}",
+ "Add Shortcut": "添加快捷键",
+ "Building {view}…": "正在构建 {view}…",
+ "No {view}": "没有 {view}",
+ "Search {view}": "搜索 {view}",
+ "Sidebar: {view}": "侧边栏：{view}",
+ "{view} Could Not Be Built": "无法构建 {view}",
+ "Views in the sidebar: {list}": "侧边栏中的视图：{list}"
 }

@@ -8,6 +8,8 @@ permissions = ["read"]
 [[command]]
 id = "all-blocks"
 title = "Every block"
+key = "cmd+alt+b"
+icon = "chart"
 
 [[command]]
 id = "open"
@@ -61,3 +63,17 @@ title = "Print a lot"
 [[graph]]
 id = "pair"
 title = "A pair"
+
+[[view]]
+id = "tables"
+title = "Tables"
+icon = "database"
+
+[[view]]
+id = "nothing"
+title = "Nothing"
+
+[[view]]
+id = "broken"
+title = "Broken"
+icon = "bolt"

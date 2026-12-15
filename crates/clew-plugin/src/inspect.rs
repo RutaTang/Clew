@@ -17,13 +17,54 @@ pub const SECTION: &str = "clew:plugin";
 /// The largest plugin file Clew reads.
 pub const MAX_PLUGIN_BYTES: usize = 32 * 1024 * 1024;
 
-/// The version of `clew:plugin` this Clew provides: a plugin importing or
-/// exporting another was built for another Clew.
-pub const API_VERSION: &str = "0.1";
+/// The latest version of `clew:plugin` this Clew provides, which a plugin
+/// built now is built for.
+pub const API_VERSION: &str = "0.2";
+
+/// A version of `clew:plugin` this Clew provides. A plugin is built for
+/// one, imports and exports its interfaces by it, and is loaded and called
+/// by it; one built for any other was built for another Clew.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Api {
+    /// 0.1: commands and graphs (Clew 0.6 to 0.8).
+    V0_1,
+    /// 0.2: sidebar views too, and rows that run an action.
+    V0_2,
+}
+
+impl Api {
+    /// The version `version` of an interface's name (`0.2.0`) is, by its
+    /// first two numbers, if Clew provides it.
+    fn of(version: &str) -> Option<Api> {
+        [Api::V0_1, Api::V0_2].into_iter().find(|api| {
+            version
+                .strip_prefix(api.version())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        })
+    }
+
+    /// Its first two numbers.
+    pub fn version(self) -> &'static str {
+        match self {
+            Api::V0_1 => "0.1",
+            Api::V0_2 => "0.2",
+        }
+    }
+
+    /// The interfaces a plugin built for it exports, all of them, whatever
+    /// its manifest lists (`clew_plugin_sdk::export!` writes them all).
+    fn exports(self) -> &'static [&'static str] {
+        match self {
+            Api::V0_1 => &[COMMANDS_EXPORT, GRAPHS_EXPORT],
+            Api::V0_2 => &[COMMANDS_EXPORT, GRAPHS_EXPORT, VIEWS_EXPORT],
+        }
+    }
+}
 
 /// The interfaces a plugin exports, by what it adds.
 pub const COMMANDS_EXPORT: &str = "clew:plugin/commands";
 pub const GRAPHS_EXPORT: &str = "clew:plugin/graphs";
+pub const VIEWS_EXPORT: &str = "clew:plugin/views";
 
 /// Why a file is not a plugin, in words that are the same every time —
 /// so the app can say them in the reader's language.
@@ -34,10 +75,16 @@ pub const NO_MANIFEST: &str =
 pub const TWO_MANIFESTS: &str = "the plugin's file contains more than one plugin.toml";
 pub const MANIFEST_NOT_TEXT: &str = "the plugin's manifest is not UTF-8 text";
 /// Clew loads every plugin by the world it was built for, which exports
-/// both its commands and its graphs (`clew_plugin_sdk::export!` writes both,
-/// whatever the manifest lists): one exporting less could be approved and
-/// then never load.
+/// its commands, its graphs and (from 0.2) its views
+/// (`clew_plugin_sdk::export!` writes them all, whatever the manifest
+/// lists): one exporting less could be approved and then never load.
 pub const NO_EXPORT: &str = "the plugin's code does not export the interface Clew expects (build it with clew_plugin_sdk::export!)";
+
+/// A plugin is built for one version of `clew:plugin`: importing by one
+/// and exporting by another, it was put together by hand.
+pub const MIXED_API: &str = "the plugin's code mixes two versions of Clew's plugin API (build it with clew_plugin_sdk::export!)";
+/// A sidebar view is built by `clew:plugin/views`, which 0.1 has not.
+pub const VIEWS_NEED_0_2: &str = "the plugin's plugin.toml lists a [[view]], but its code was built for the plugin API 0.1, which has no sidebar views: build it again with this Clew";
 
 /// What a plugin's file says of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +99,8 @@ pub struct Inspected {
     pub needs: u8,
     /// SHA-256 of the file.
     pub sha256: [u8; 32],
+    /// The version of `clew:plugin` it was built for.
+    pub api: Api,
 }
 
 impl Inspected {
@@ -173,7 +222,7 @@ fn split_version(name: &str) -> (&str, &str) {
     name.split_once('@').unwrap_or((name, ""))
 }
 
-/// Whether `version` of `clew:plugin` is later than the one this Clew
+/// Whether `version` of `clew:plugin` is later than the latest this Clew
 /// provides, by its first two numbers.
 fn api_newer(version: &str) -> bool {
     fn numbers(version: &str) -> (u64, u64) {
@@ -181,13 +230,6 @@ fn api_newer(version: &str) -> bool {
         (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
     }
     numbers(version) > numbers(API_VERSION)
-}
-
-/// Whether `version` of `clew:plugin` is one this Clew provides.
-fn api_supported(version: &str) -> bool {
-    version
-        .strip_prefix(API_VERSION)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
 /// Read `bytes` as a plugin: a valid component carrying one manifest, whose
@@ -219,9 +261,15 @@ pub fn inspect(bytes: &[u8]) -> Result<Inspected, String> {
         _ => return Err(TWO_MANIFESTS.into()),
     };
 
-    for name in top.imports.iter().chain(&top.exports) {
+    // The one version of `clew:plugin` it was built for: what it exports
+    // by, and imports by if it imports anything.
+    let mut api = None;
+    for name in top.exports.iter().chain(&top.imports) {
         let (bare, version) = split_version(name);
-        if bare.starts_with("clew:plugin/") && !api_supported(version) {
+        if !bare.starts_with("clew:plugin/") {
+            continue;
+        }
+        let Some(this) = Api::of(version) else {
             // What to do about it differs by which side is behind.
             return Err(if api_newer(version) {
                 format!(
@@ -232,8 +280,14 @@ pub fn inspect(bytes: &[u8]) -> Result<Inspected, String> {
                     "the plugin was made for an older plugin API ({name}; this Clew's is {API_VERSION}): ask whoever made it to build it again with this Clew"
                 )
             });
+        };
+        if *api.get_or_insert(this) != this {
+            return Err(MIXED_API.into());
         }
     }
+    let Some(api) = api else {
+        return Err(NO_EXPORT.into());
+    };
     let unknown: Vec<&str> = top
         .imports
         .iter()
@@ -261,8 +315,12 @@ pub fn inspect(bytes: &[u8]) -> Result<Inspected, String> {
         ));
     }
     let exports = |wanted: &str| top.exports.iter().any(|e| split_version(e).0 == wanted);
-    if !exports(COMMANDS_EXPORT) || !exports(GRAPHS_EXPORT) {
+    if !api.exports().iter().all(|wanted| exports(wanted)) {
         return Err(NO_EXPORT.into());
+    }
+    // What its manifest lists, its code must be able to be asked for.
+    if api < Api::V0_2 && !manifest.views.is_empty() {
+        return Err(VIEWS_NEED_0_2.into());
     }
     Ok(Inspected {
         manifest,
@@ -270,6 +328,7 @@ pub fn inspect(bytes: &[u8]) -> Result<Inspected, String> {
         exports: top.exports,
         needs,
         sha256: Sha256::digest(bytes).into(),
+        api,
     })
 }
 
@@ -311,17 +370,22 @@ mod tests {
     }
 
     #[test]
-    fn only_api_0_1_is_spoken() {
-        assert!(api_supported("0.1.0"));
-        assert!(api_supported("0.1.7"));
-        assert!(api_supported("0.1"));
-        assert!(!api_supported("0.10.0"));
-        assert!(!api_supported("0.2.0"));
-        assert!(!api_supported(""));
+    fn the_apis_spoken_are_0_1_and_0_2() {
+        assert_eq!(Api::of("0.1.0"), Some(Api::V0_1));
+        assert_eq!(Api::of("0.1.7"), Some(Api::V0_1));
+        assert_eq!(Api::of("0.1"), Some(Api::V0_1));
+        assert_eq!(Api::of("0.2.0"), Some(Api::V0_2));
+        assert_eq!(Api::of("0.2"), Some(Api::V0_2));
+        assert_eq!(Api::of("0.10.0"), None);
+        assert_eq!(Api::of("0.20.0"), None);
+        assert_eq!(Api::of("0.3.0"), None);
+        assert_eq!(Api::of(""), None);
+        assert_eq!(Api::of(API_VERSION), Some(Api::V0_2), "the latest");
         // Which side is behind says what to do.
-        assert!(api_newer("0.2.0"));
+        assert!(api_newer("0.3.0"));
         assert!(api_newer("0.10.0"));
         assert!(api_newer("1.0.0"));
+        assert!(!api_newer("0.2.0"));
         assert!(!api_newer("0.0.9"));
         assert!(!api_newer(""));
     }
@@ -337,45 +401,109 @@ mod tests {
         assert!(embed(b"hello", &crate::manifest::tests_support::manifest()).is_err());
     }
 
+    /// The plugin file `bytes` without its manifest: Clew's builder writes
+    /// the manifest's section last.
+    fn without_manifest(bytes: &[u8]) -> Vec<u8> {
+        let name = bytes
+            .windows(SECTION.len())
+            .rposition(|w| w == SECTION.as_bytes())
+            .unwrap();
+        // Before the name its length, before that the section's, and its id.
+        let body = name - 1;
+        let mut size = Vec::new();
+        leb128(&mut size, (bytes.len() - body) as u64);
+        let start = body - size.len() - 1;
+        assert_eq!(bytes[start], 0, "a custom section");
+        assert_eq!(&bytes[start + 1..body], size);
+        bytes[..start].to_vec()
+    }
+
+    fn fixture(name: &str) -> Vec<u8> {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("fixtures/{name}.wasm")),
+        )
+        .unwrap()
+    }
+
+    /// A plugin is built for one version of Clew's plugin API, and says
+    /// which by the names it exports under. What its manifest lists, its
+    /// code must be able to be asked for: a sidebar view needs 0.2.
+    #[test]
+    fn a_plugin_is_of_the_version_it_was_built_for() {
+        let now = inspect(&fixture("views")).unwrap();
+        assert_eq!(now.api, Api::V0_2);
+        assert!(!now.manifest.views.is_empty());
+        let old_bytes = fixture("api-0.1/views");
+        let old = inspect(&old_bytes).unwrap();
+        assert_eq!(old.api, Api::V0_1);
+        assert!(old.exports.iter().all(|e| e.ends_with("@0.1.0")));
+
+        // The 0.1 code under today's manifest, which lists views: refused,
+        // not installed to show a view its code cannot build.
+        let relabelled = embed(&without_manifest(&old_bytes), &now.manifest).unwrap();
+        assert_eq!(inspect(&relabelled).unwrap_err(), VIEWS_NEED_0_2);
+        // Under its own manifest again, it is the plugin it was.
+        let same = embed(&without_manifest(&old_bytes), &old.manifest).unwrap();
+        assert_eq!(inspect(&same).unwrap().manifest, old.manifest);
+    }
+
     /// A component exporting less than the world Clew loads it by is
     /// refused when it is inspected, not after it is approved: each fixture
     /// with either of its exports renamed, whatever its manifest lists.
     #[test]
     fn a_plugin_must_export_all_clew_calls_whatever_it_lists() {
-        for fixture in ["views", "git-log"] {
-            let bytes = std::fs::read(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join(format!("fixtures/{fixture}.wasm")),
-            )
-            .unwrap();
-            assert!(inspect(&bytes).is_ok(), "{fixture}");
-            // Each export is in an export section of its own; the name is
-            // renamed there, and nowhere else.
-            let sections: Vec<_> = wasmparser::Parser::new(0)
-                .parse_all(&bytes)
-                .filter_map(|p| match p.unwrap() {
-                    wasmparser::Payload::ComponentExportSection(section) => Some(section.range()),
-                    _ => None,
-                })
-                .collect();
-            for export in [COMMANDS_EXPORT, GRAPHS_EXPORT] {
+        // Those built for 0.1 too, by the exports 0.1 has: no views.
+        for name in ["views", "git-log", "api-0.1/views", "api-0.1/git-log"] {
+            let bytes = fixture(name);
+            let api = inspect(&bytes).unwrap().api;
+            assert_eq!(api.exports().len(), if api < Api::V0_2 { 2 } else { 3 });
+            for export in api.exports() {
                 let mut less = bytes.clone();
-                let at = sections
-                    .iter()
-                    .find_map(|range| {
-                        bytes[range.clone()]
-                            .windows(export.len())
-                            .position(|w| w == export.as_bytes())
-                            .map(|at| at + range.start)
-                    })
-                    .unwrap();
+                let at = exported_at(&bytes, export);
                 less[at + export.len() - 1] = b'z';
                 assert_eq!(
                     inspect(&less).unwrap_err(),
                     NO_EXPORT,
-                    "{fixture} without {export}"
+                    "{name} without {export}"
                 );
             }
+        }
+    }
+
+    /// Where `name` stands among what `bytes` exports. Each export is in
+    /// an export section of its own; a name is looked for there, and
+    /// nowhere else.
+    fn exported_at(bytes: &[u8], name: &str) -> usize {
+        wasmparser::Parser::new(0)
+            .parse_all(bytes)
+            .filter_map(|p| match p.unwrap() {
+                wasmparser::Payload::ComponentExportSection(section) => Some(section.range()),
+                _ => None,
+            })
+            .find_map(|range| {
+                bytes[range.clone()]
+                    .windows(name.len())
+                    .position(|w| w == name.as_bytes())
+                    .map(|at| at + range.start)
+            })
+            .unwrap()
+    }
+
+    /// A file exporting by two versions of the API is no build of the
+    /// SDK's: refused, saying so, not loaded by one version's world and
+    /// asked for what only the other has. Either way round.
+    #[test]
+    fn a_plugin_of_two_versions_of_the_api_is_refused() {
+        for (name, built, other) in [
+            ("views", "@0.2.0", "@0.1.0"),
+            ("api-0.1/views", "@0.1.0", "@0.2.0"),
+        ] {
+            let bytes = fixture(name);
+            let was = format!("{GRAPHS_EXPORT}{built}");
+            let at = exported_at(&bytes, &was);
+            let mut mixed = bytes.clone();
+            mixed[at..at + was.len()].copy_from_slice(format!("{GRAPHS_EXPORT}{other}").as_bytes());
+            assert_eq!(inspect(&mixed).unwrap_err(), MIXED_API, "{name}");
         }
     }
 }

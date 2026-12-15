@@ -377,9 +377,13 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
                 id: o.plugin.id.clone(),
                 command: o.command.id.clone(),
             }),
-            keys: None,
+            keys: app
+                .plugin_chord(&o.plugin.id, &o.command.id)
+                .map(|chord| chord.caps()),
             able: true,
-            icon: Glyph::Plug,
+            // The icon it has on the tool strip, where it has one: the
+            // same command, the same mark.
+            icon: super::plugins::plugin_icon(o.command.icon.as_deref().unwrap_or_default()),
             spends: false,
         })
         .collect();

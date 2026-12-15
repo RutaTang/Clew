@@ -4060,5 +4060,15 @@
  "View: Hide Math Notation": "보기: 수학 표기 숨기기",
  "No Goals": "목표가 없습니다",
  "exited": "종료됨",
- "wait, hold on, hang on, one moment, one second, just a moment": "잠깐, 잠깐만, 잠시만, 기다려, 기다려 줘"
+ "wait, hold on, hang on, one moment, one second, just a moment": "잠깐, 잠깐만, 잠시만, 기다려, 기다려 줘",
+ "A command, also on the tool strip and in the code's right-click menu: {title}": "명령(도구 모음과 코드의 오른쪽 클릭 메뉴에도 있음): {title}",
+ "A command, also on the tool strip: {title}": "명령(도구 모음에도 있음): {title}",
+ "A sidebar view: {title}": "사이드바 보기: {title}",
+ "Add Shortcut": "단축키 추가",
+ "Building {view}…": "{view} 만드는 중…",
+ "No {view}": "{view} 없음",
+ "Search {view}": "{view} 검색",
+ "Sidebar: {view}": "사이드바: {view}",
+ "{view} Could Not Be Built": "{view}을(를) 만들지 못했습니다",
+ "Views in the sidebar: {list}": "사이드바의 보기: {list}"
 }

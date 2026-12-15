@@ -102,6 +102,26 @@ pub enum Glyph {
     ListChecks,
     /// A git tag on a commit.
     Tag,
+    // What a plugin's view or tool may wear (`ui::plugin_icon`): none of
+    // them the mark of a feature of Clew's own, nor drawn like one.
+    /// A cylinder in two bands: a database.
+    Database,
+    /// A cloud: a service somewhere else.
+    Cloud,
+    /// Two racks, a light on each: a server.
+    Server,
+    /// A bolt of lightning: what is run, or fires.
+    Bolt,
+    /// A key: what is kept secret, or lets one in.
+    Key,
+    /// A shield: what is guarded.
+    Shield,
+    /// A bell: what one is told of.
+    Bell,
+    /// A pie, a slice of it set apart: figures.
+    PieChart,
+    /// Two people: who uses it.
+    Users,
     // Graph-map header
     List,
     Cube,
@@ -754,6 +774,41 @@ fn body(g: Glyph) -> &'static str {
         Hash => {
             "<path d='M9.6 4 8 20'/><path d='M16 4l-1.6 16'/>\
              <path d='M4.6 9h15.4'/><path d='M4 15h15.4'/>"
+        }
+        // The plugins' icons, each within 19 of the grid as the strip's
+        // own are, drawn in its line.
+        Database => {
+            "<ellipse cx='12' cy='6' rx='7.5' ry='3'/>\
+             <path d='M4.5 6v12c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V6'/>\
+             <path d='M4.5 12c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3'/>"
+        }
+        Cloud => {
+            "<path d='M7.2 18.35a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18.1 10.89 3.75 3.75 0 0 1 17.45 18.35Z'/>"
+        }
+        Server => {
+            "<rect x='3' y='3.5' width='18' height='7' rx='2'/>\
+             <rect x='3' y='13.5' width='18' height='7' rx='2'/>\
+             <path d='M7 7h.01'/><path d='M7 17h.01'/>"
+        }
+        Bolt => "<path d='M13.5 2.5 4.5 13.5h7l-1 8 9-11h-7z'/>",
+        Key => {
+            "<circle cx='8' cy='16' r='4.5'/><path d='M11.2 12.8 20.5 3.5'/>\
+             <path d='M16.5 7.5l3 3'/><path d='M13.5 10.5l2 2'/>"
+        }
+        Shield => {
+            "<path d='M12 2.8 19.5 5.5v6c0 4.6-3 7.9-7.5 9.7C7.5 19.4 4.5 16.1 4.5 11.5v-6Z'/>"
+        }
+        Bell => {
+            "<path d='M6 15.5v-6a6 6 0 0 1 12 0v6l1.75 2H4.25Z'/>\
+             <path d='M10 20.2a2.2 2.2 0 0 0 4 0'/>"
+        }
+        PieChart => {
+            "<path d='M11 4.5A8.5 8.5 0 1 0 19.5 13H11Z'/>\
+             <path d='M14.5 2.75a6.75 6.75 0 0 1 6.75 6.75H14.5Z'/>"
+        }
+        Users => {
+            "<circle cx='9' cy='8' r='3.5'/><path d='M2.5 20v-1a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5v1'/>\
+             <path d='M16 4.7a3.5 3.5 0 0 1 0 6.6'/><path d='M18.5 14.3a5 5 0 0 1 3 4.7v1'/>"
         }
         // A neck, a cone, and what is in it.
         Flask => {

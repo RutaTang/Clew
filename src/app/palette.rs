@@ -1104,7 +1104,9 @@ impl App {
             .into_iter()
             .map(|o| PaletteCommand {
                 title: o.title,
-                keys: None,
+                keys: self
+                    .plugin_chord(&o.plugin.id, &o.command.id)
+                    .map(|chord| chord.caps()),
                 action: PaletteAction::Send(Message::Plugin(crate::app::plugins::PluginMsg::Run {
                     id: o.plugin.id.clone(),
                     command: o.command.id.clone(),
@@ -1123,6 +1125,63 @@ impl App {
             })
             .unwrap_or(out.len());
         out.splice(at..at, offered);
+        // The plugins' sidebar views after Clew's own, named as those are
+        // ("Sidebar: Tables"): with its plugin's id where another command
+        // is named so — two plugins' views, or one named as a view of
+        // Clew's own is.
+        let views = self.plugin_views();
+        if self.proj.project.is_some() && !views.is_empty() {
+            let alike = crate::app::plugins::alike_key;
+            let titled =
+                |view: &clew_plugin::manifest::ViewDecl| format!("Sidebar: {}", view.title);
+            let mut named: HashMap<String, usize> = HashMap::new();
+            for title in out
+                .iter()
+                .map(|c| alike(&c.title))
+                .chain(views.iter().map(|(_, v)| alike(&titled(v))))
+            {
+                *named.entry(title).or_default() += 1;
+            }
+            let rows: Vec<PaletteCommand> = views
+                .into_iter()
+                .map(|(plugin, view)| {
+                    let (mut title, mut shown) = (
+                        titled(view),
+                        tr!(
+                            "Sidebar: {view}",
+                            view = crate::app::plugins::view_title(view)
+                        ),
+                    );
+                    if named.get(&alike(&title)).is_some_and(|n| *n > 1) {
+                        title = format!("{title} ({})", plugin.id);
+                        shown = format!("{shown} ({})", plugin.id);
+                    }
+                    PaletteCommand {
+                        title,
+                        keys: None,
+                        action: PaletteAction::Send(Message::Plugin(
+                            crate::app::plugins::PluginMsg::ShowSide(
+                                crate::app::plugins::SideRef {
+                                    plugin: plugin.id.clone(),
+                                    view: view.id.clone(),
+                                },
+                            ),
+                        )),
+                        shown_as: Some(shown),
+                    }
+                })
+                .collect();
+            let at = out
+                .iter()
+                .rposition(|c| {
+                    matches!(
+                        c.action,
+                        PaletteAction::Send(Message::Window(WindowMsg::SidebarTabPicked(_)))
+                    )
+                })
+                .map_or(out.len(), |last| last + 1);
+            out.splice(at..at, rows);
+        }
         out
     }
 
@@ -1818,5 +1877,8 @@ fn sidebar_title(tab: SidebarTab) -> &'static str {
         SidebarTab::Progress => tr_noop!("Sidebar: Progress"),
         SidebarTab::Docs => tr_noop!("Sidebar: API Docs"),
         SidebarTab::History => tr_noop!("Sidebar: History"),
+        // A plugin's view is listed by its own name
+        // (`App::palette_commands`); never by this.
+        SidebarTab::Plugin => "Sidebar: Plugins",
     }
 }

@@ -2,11 +2,20 @@
 //! answer a command can give, and every way a call can fail.
 
 use clew_plugin_sdk::{
-    host, project, Graph, Invocation, Item, Level, Location, Outcome, Plugin, Row, Table,
-    TreeRow, View,
+    host, project, Action, Graph, Invocation, Item, Level, Location, Outcome, Plugin, Row,
+    Table, TreeRow, View,
 };
 
 struct Views;
+
+/// How many times a table was opened, kept in the plugin's store: what the
+/// sidebar's view says of it changes when a row of it is pressed.
+fn opened() -> u32 {
+    host::load("opened")
+        .and_then(|b| String::from_utf8(b).ok())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
+}
 
 impl Plugin for Views {
     fn run(command: &str, context: Invocation) -> Result<Outcome, String> {
@@ -90,7 +99,70 @@ impl Plugin for Views {
                 eprintln!("done printing");
                 Ok(Outcome::Nothing)
             }
+            // Run by a row of the sidebar's view, or of a table's page:
+            // not listed in plugin.toml, and given the table's name.
+            "table" => {
+                let name = context.input.ok_or("no table was named")?;
+                host::save("opened", (opened() + 1).to_string().as_bytes())?;
+                let row = |id: &str, who: &str| {
+                    Row::new([id, who]).action(Action::new("row").input(format!("{name}/{id}")))
+                };
+                Ok(Outcome::Show(
+                    View::new(format!("Table {name}"))
+                        .facts([("Rows", "2")])
+                        .table(
+                            Table::new(["id", "name"])
+                                .row(row("1", "Ada"))
+                                .row(row("2", "Grace")),
+                        ),
+                ))
+            }
+            "row" => {
+                let which = context.input.ok_or("no row was named")?;
+                let table = which.split('/').next().unwrap_or_default().to_string();
+                Ok(Outcome::Show(
+                    View::new(format!("Row {which}"))
+                        .facts([("Row", which.as_str())])
+                        .items(vec![
+                            Item::new(format!("Back to {table}"))
+                                .action(Action::new("table").input(table)),
+                            Item::new("Say it").action(Action::new("say")),
+                            Item::new("Open the code").action(Action::new("open")),
+                            Item::new("Fail").action(Action::new("panic")),
+                        ]),
+                ))
+            }
             other => Err(format!("no command {other}")),
+        }
+    }
+
+    fn view(view: &str, context: Invocation) -> Result<View, String> {
+        match view {
+            "tables" => Ok(View::new("Tables")
+                .facts([("Opened", opened().to_string())])
+                .tree(vec![
+                    TreeRow::new(0, "public"),
+                    TreeRow::new(1, "users")
+                        .tag("2")
+                        .action(Action::new("table").input("users")),
+                    TreeRow::new(1, "orders")
+                        .detail("placed by users")
+                        .action(Action::new("table").input("orders")),
+                    // A row that opens a place, as any page's does.
+                    TreeRow::new(1, "schema").at("src/lib.rs", 3),
+                    // Its action names no command: left out, the row stays.
+                    TreeRow::new(1, "plain").action(Action::new("Not A Command")),
+                ])
+                .items(vec![Item::new(match &context.file {
+                    Some(file) => format!("Reading {file}"),
+                    None => "Reading nothing".into(),
+                })])),
+            "nothing" => Err("No Tables".into()),
+            "broken" => {
+                let words: Vec<&str> = Vec::new();
+                Ok(View::new(words[context.line.unwrap_or(3) as usize]))
+            }
+            other => Err(format!("no view {other}")),
         }
     }
 

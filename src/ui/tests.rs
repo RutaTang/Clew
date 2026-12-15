@@ -7452,14 +7452,26 @@ fn the_same_build_again_is_not_offered_as_an_update() {
     previous.record.fingerprint = pending.inspected.fingerprint();
     pending.previous = Some(previous.clone());
     {
-        let mut sim = sim_elem(super::plugins::plugin_install_modal(&pending, 1, 0, true));
+        let mut sim = sim_elem(super::plugins::plugin_install_modal(
+            &pending,
+            1,
+            0,
+            true,
+            &[],
+        ));
         assert!(shows(&mut sim, "Install “Word count” again?"));
         assert!(shows(&mut sim, "Install Again") && shows(&mut sim, "Don't Install"));
         assert!(!shows(&mut sim, "Update"));
     }
     previous.record.fingerprint = "an older build".into();
     pending.previous = Some(previous);
-    let mut sim = sim_elem(super::plugins::plugin_install_modal(&pending, 1, 0, true));
+    let mut sim = sim_elem(super::plugins::plugin_install_modal(
+        &pending,
+        1,
+        0,
+        true,
+        &[],
+    ));
     assert!(shows(&mut sim, "Update “Word count”?"));
     assert!(shows(&mut sim, "Don't Update") && !shows(&mut sim, "again"));
 }
@@ -20729,7 +20741,7 @@ fn the_tools_menu_fits_a_short_window() {
     // Shorter than the menu: its rows scroll in what there is.
     let mut app = reader_app();
     app.window_height = 200.0;
-    assert!(super::tools_menu_h() > super::tools_menu_room(&app));
+    assert!(super::tools_menu_h(&app) > super::tools_menu_room(&app));
 }
 
 /// The open file's name keeps its room in the sheet's header: where the
@@ -35681,7 +35693,7 @@ fn probe_the_settings_pages() {
     below(&app, "c18-languages-foot", 3000.0);
     // Shortcuts: one being rebound, one refused, nothing found, the motions.
     let mut app = at(P::Shortcuts);
-    app.rebinding = Some(crate::keymap::Action::ALL[1]);
+    app.rebinding = Some(crate::keymap::Rebind::Action(crate::keymap::Action::ALL[1]));
     app.keymap_notice = Some("⌘P is Go to File's.".into());
     shoot(&app, "c19-shortcuts-rebinding");
     // One changed: its reset beside it, and Reset All lit.
@@ -35820,7 +35832,7 @@ fn a_reset_to_a_taken_default_is_said_in_its_row() {
     app.keymap.rebind(moved, crate::keymap::Chord::cmd('j'));
     app.keymap.rebind(taker, default);
     let _ = app.update(Message::Window(crate::WindowMsg::RebindReset(moved)));
-    assert_eq!(app.rebinding, Some(moved));
+    assert_eq!(app.rebinding, Some(crate::keymap::Rebind::Action(moved)));
     let notice = app.keymap_notice.clone().expect("why it did not go back");
     assert!(notice.contains(taker.label()), "{notice}");
     {

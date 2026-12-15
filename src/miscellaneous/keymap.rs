@@ -323,7 +323,7 @@ impl Action {
         }
     }
 
-    fn default_chord(self) -> Chord {
+    pub fn default_chord(self) -> Chord {
         match self {
             Action::OpenFile => Chord::cmd('p'),
             Action::OpenSymbol => Chord::cmd('t'),
@@ -691,8 +691,9 @@ impl Chord {
         self.cmd && matches!(self.key, KeyRef::Char(_)) && !TEXT_EDITING.contains(self)
     }
 
-    /// Parse a `"cmd+shift+f"` string from config; `None` if malformed.
-    fn parse(s: &str) -> Option<Chord> {
+    /// Parse a `"cmd+shift+f"` string — from config, or the key a plugin
+    /// asks for in its `plugin.toml`; `None` if malformed.
+    pub fn parse(s: &str) -> Option<Chord> {
         let mut chord = Chord {
             cmd: false,
             ctrl: false,
@@ -796,6 +797,15 @@ impl Conflict {
     }
 }
 
+/// What new keys are being taken for, on the Shortcuts page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rebind {
+    /// A command of Clew's own.
+    Action(Action),
+    /// A plugin's command, by its [`plugin_name`].
+    Plugin(String),
+}
+
 /// Hands every keymap value a distinct stamp, so a window can tell that its
 /// keymap changed (or was replaced) across an update by comparing two numbers.
 static NEXT_STAMP: AtomicU64 = AtomicU64::new(1);
@@ -808,8 +818,22 @@ fn next_stamp() -> u64 {
 #[derive(Debug, Clone)]
 pub struct Keymap {
     bindings: HashMap<Action, Chord>,
+    /// The reader's own keys for plugins' commands, each by its plugin's id
+    /// and its own ([`plugin_name`]). The key a plugin asks for is in its
+    /// `plugin.toml`, not here ([`Keymap::plugin_chords`]).
+    plugin: std::collections::BTreeMap<String, Chord>,
     /// Changes on every mutation; see [`Keymap::stamp`].
     stamp: u64,
+}
+
+/// How `[keymap]` names an entry that is a plugin command's, before its
+/// [`plugin_name`]: no id of an [`Action`] has a colon.
+const PLUGIN_ENTRY: &str = "plugin:";
+
+/// A plugin's command as the keymap names it: its plugin's id and its own,
+/// neither of which has a `/`.
+pub fn plugin_name(plugin: &str, command: &str) -> String {
+    format!("{plugin}/{command}")
 }
 
 impl Keymap {
@@ -819,6 +843,7 @@ impl Keymap {
                 .into_iter()
                 .map(|a| (a, a.default_chord()))
                 .collect(),
+            plugin: std::collections::BTreeMap::new(),
             stamp: next_stamp(),
         }
     }
@@ -847,6 +872,18 @@ impl Keymap {
     /// refused the second rebind on every load, so the next save erased it.
     fn apply_overrides(&mut self, section: &toml::Table) {
         for (id, val) in section {
+            // A plugin command's: kept whatever plugins are installed now —
+            // whether it holds is judged where the commands are known
+            // ([`Keymap::plugin_chords`]).
+            if let Some(name) = id.strip_prefix(PLUGIN_ENTRY) {
+                match val.as_str().and_then(Chord::parse) {
+                    Some(chord) if chord.is_command() => {
+                        self.plugin.insert(name.to_string(), chord);
+                    }
+                    _ => eprintln!("[clew] keymap: ignoring malformed entry `{id}`"),
+                }
+                continue;
+            }
             let (Some(action), Some(chord)) =
                 (Action::from_id(id), val.as_str().and_then(Chord::parse))
             else {
@@ -956,13 +993,98 @@ impl Keymap {
             .map(|(a, _)| Conflict::Action(*a))
     }
 
+    /// What of Clew's own has `chord`: a command of the menu bar's, the
+    /// action bound to it, or the one other editors use it for.
+    pub fn holder(&self, chord: &Chord) -> Option<Conflict> {
+        if let Some((_, title)) = MENU_RESERVED.iter().find(|(c, _)| c == chord) {
+            return Some(Conflict::Menu(title));
+        }
+        self.action_for(chord)
+            .or_else(|| alias_for(chord))
+            .map(Conflict::Action)
+    }
+
     pub fn is_overridden(&self, action: Action) -> bool {
         self.bindings[&action] != action.default_chord()
     }
 
-    /// Whether any binding differs from its default.
+    /// Whether any binding of Clew's own differs from its default. The
+    /// plugins' are asked of what is installed (`App::any_key_changed`).
     pub fn any_overridden(&self) -> bool {
         Action::ALL.into_iter().any(|a| self.is_overridden(a))
+    }
+
+    /// The key the reader gave plugin command `name` ([`plugin_name`]).
+    pub fn plugin_key(&self, name: &str) -> Option<Chord> {
+        self.plugin.get(name).copied()
+    }
+
+    /// Give plugin command `name` the key `chord`.
+    pub fn rebind_plugin(&mut self, name: &str, chord: Chord) {
+        self.plugin.insert(name.to_string(), chord);
+        self.stamp = next_stamp();
+    }
+
+    /// Plugin command `name` back on the key its plugin asks for.
+    pub fn reset_plugin(&mut self, name: &str) {
+        if self.plugin.remove(name).is_some() {
+            self.stamp = next_stamp();
+        }
+    }
+
+    /// Forget the keys the reader gave the commands of plugin `plugin`,
+    /// removed. Whether there were any.
+    pub fn forget_plugin(&mut self, plugin: &str) -> bool {
+        let before = self.plugin.len();
+        let its = format!("{plugin}/");
+        self.plugin.retain(|name, _| !name.starts_with(&its));
+        let forgot = self.plugin.len() != before;
+        if forgot {
+            self.stamp = next_stamp();
+        }
+        forgot
+    }
+
+    /// Whether a plugin's command may have `chord`: a command's chord
+    /// (⌘, ⌥ or ⌃ in it) that nothing of Clew's has — no action, no chord
+    /// other editors use for one, no command of the menu bar, no key a text
+    /// field edits with. Not one with ⌃ off the Mac, where no key press
+    /// is read as it ([`Chord::from_event`]).
+    pub fn free_for_plugin(&self, chord: &Chord) -> bool {
+        chord.is_command()
+            && (MAC_KEYS || !chord.ctrl)
+            && !TEXT_EDITING.contains(chord)
+            && !MENU_RESERVED.iter().any(|(c, _)| c == chord)
+            && self.action_for(chord).is_none()
+            && alias_for(chord).is_none()
+    }
+
+    /// The key each of the plugins' `commands` has, in their order — each
+    /// its name ([`plugin_name`]) and the key its plugin asks for: the
+    /// reader's own for it, else its plugin's, where it is free
+    /// ([`Keymap::free_for_plugin`]) and no command before it has it. The
+    /// reader's choices are given first, so a plugin installed earlier
+    /// does not take by default what another was given by hand.
+    pub fn plugin_chords(&self, commands: &[(String, Option<Chord>)]) -> Vec<Option<Chord>> {
+        let mut given: Vec<Option<Chord>> = vec![None; commands.len()];
+        let give = |at: usize, chord: Chord, given: &mut Vec<Option<Chord>>| {
+            if self.free_for_plugin(&chord) && !given.contains(&Some(chord)) {
+                given[at] = Some(chord);
+            }
+        };
+        for (at, (name, _)) in commands.iter().enumerate() {
+            if let Some(chord) = self.plugin_key(name) {
+                give(at, chord, &mut given);
+            }
+        }
+        for (at, (name, asked)) in commands.iter().enumerate() {
+            // One the reader chose a key for is not put back on its
+            // plugin's because that key was taken since.
+            if let (None, Some(chord)) = (self.plugin_key(name), asked) {
+                give(at, *chord, &mut given);
+            }
+        }
+        given
     }
 
     pub fn rebind(&mut self, action: Action, chord: Chord) {
@@ -996,6 +1118,9 @@ impl Keymap {
             if self.is_overridden(action) {
                 section.insert(action.id().into(), self.chord(action).to_config().into());
             }
+        }
+        for (name, chord) in &self.plugin {
+            section.insert(format!("{PLUGIN_ENTRY}{name}"), chord.to_config().into());
         }
         // No overrides left: drop the section rather than leaving an empty one.
         clew_core::globalconfig::update_opt("keymap", (!section.is_empty()).then_some(section))

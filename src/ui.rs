@@ -380,6 +380,11 @@ pub fn history_search_id() -> iced::widget::Id {
     iced::widget::Id::new("history-search")
 }
 
+/// The search of a plugin's view in the sidebar.
+pub fn side_search_id() -> iced::widget::Id {
+    iced::widget::Id::new("plugin-side-search")
+}
+
 /// The Reading trail's search.
 pub fn trail_search_id() -> iced::widget::Id {
     iced::widget::Id::new("trail-search")
@@ -642,7 +647,13 @@ pub(crate) fn answers_waiting(app: &App) -> Vec<heard::Target> {
                 }
                 Question::Plugin(_) => {
                     if let Some((number, pending)) = app.plugins.install.on_screen() {
-                        parts.push(plugin_install_modal(pending, number, 0, false));
+                        parts.push(plugin_install_modal(
+                            pending,
+                            number,
+                            0,
+                            false,
+                            &app.install_keys(pending),
+                        ));
                     }
                 }
                 Question::TrustHost(_) | Question::ForgetHostKey(_) => {
@@ -817,6 +828,7 @@ impl<'a> ActiveOverlay<'a> {
                 number,
                 waiting,
                 app.asked(Question::Plugin(number)),
+                &app.install_keys(pending),
             ),
             Self::PluginPrompt(prompt) => plugin_prompt_modal(prompt),
             Self::PluginConfirm(confirm) => plugins::plugin_confirm_modal(confirm),

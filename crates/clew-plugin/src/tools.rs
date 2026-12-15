@@ -36,12 +36,13 @@ pub enum Step {
     /// The tool's answer, for the agent.
     Done(Result<String, String>),
     /// Run the command `command` of `built` on the open project, or build
-    /// its graph `graph`.
+    /// its graph `graph`, or its sidebar view `view`.
     Try {
         built: Box<Built>,
-        /// Empty when a graph is tried.
+        /// Empty when a graph or a view is tried.
         command: String,
         graph: Option<String>,
+        view: Option<String>,
         file: Option<String>,
         line: Option<u32>,
         input: Option<String>,
@@ -125,21 +126,22 @@ pub fn tool_defs(caller: Caller) -> Vec<ToolDef> {
             name: "plugin_try",
             description: match caller {
                 Caller::Ask => {
-                    "Run a command of the plugin's latest build on the open project, or build one of its graphs, and see what it gives back, to check it works. Nothing is shown to the user."
+                    "Run a command of the plugin's latest build on the open project, or build one of its graphs or sidebar views, and see what it gives back, to check it works. Nothing is shown to the user."
                 }
                 Caller::Outside => {
-                    "Run a command of the plugin's latest build on the open project, or build one of its graphs, and see what it gives back, to check it works. Nothing is shown to the user. Needs Clew open with the project."
+                    "Run a command of the plugin's latest build on the open project, or build one of its graphs or sidebar views, and see what it gives back, to check it works. Nothing is shown to the user. Needs Clew open with the project."
                 }
             },
             schema: json!({
                 "type": "object",
                 "properties": {
                     "id": id,
-                    "command": {"type": "string", "description": "The command's id in plugin.toml. Give this or graph."},
+                    "command": {"type": "string", "description": "The command's id: one in plugin.toml, or one only a row's action runs. Give this, graph or view."},
                     "graph": {"type": "string", "description": "A graph's id in plugin.toml, to build it instead of running a command."},
+                    "view": {"type": "string", "description": "A sidebar view's id in plugin.toml, to build it instead of running a command. It is told the file, as in the sidebar; line and input are not for a view."},
                     "file": {"type": "string", "description": "A file to run it on, from the project root, as if it were shown."},
                     "line": {"type": "integer", "description": "The caret's line in that file, from 1."},
-                    "input": {"type": "string", "description": "What the user typed, for a command that asks for input."}
+                    "input": {"type": "string", "description": "What the user typed, for a command that asks for input; or what a row's action gives its command."}
                 },
                 "required": ["id"]
             }),
@@ -214,28 +216,45 @@ pub fn call(data: &Path, tool: &str, args: &Value, cancel: &AtomicBool) -> Step 
                 Ok(id) => id,
                 Err(e) => return done(Err(e)),
             };
-            let (command, graph) = match (optional(args, "command"), optional(args, "graph")) {
-                (Some(command), None) => (command, None),
-                (None, Some(graph)) => (String::new(), Some(graph)),
+            let (command, graph, view) = match (
+                optional(args, "command"),
+                optional(args, "graph"),
+                optional(args, "view"),
+            ) {
+                // One no row's action could name is not one to try:
+                // tried, it would run, and its row would do nothing.
+                (Some(command), None, None)
+                    if !clew_rules::plugin::id_ok(command.as_bytes(), 1) =>
+                {
+                    return done(Err(format!(
+                        "\"{command}\" is not a command's id: an id is 1 to 40 of a-z, 0-9 and -, starting with a letter"
+                    )));
+                }
+                (Some(command), None, None) => (command, None, None),
+                (None, Some(graph), None) => (String::new(), Some(graph), None),
+                (None, None, Some(view)) => (String::new(), None, Some(view)),
                 _ => {
                     return done(Err(
-                        "give the command to run, or the graph to build: one of them".into(),
+                        "give the command to run, or the graph or the view to build: one of them"
+                            .into(),
                     ));
                 }
             };
             match last_build(data, id) {
                 Ok(built) => {
                     let manifest = &built.inspected.manifest;
-                    let known = match &graph {
-                        Some(g) => manifest.graph(g).is_some(),
-                        None => manifest.command(&command).is_some(),
+                    // A graph and a view are shown by what plugin.toml
+                    // lists; a command may be one only a row's action
+                    // runs, which it need not list: tried, the plugin's
+                    // own answer says if it has none.
+                    let unknown = match (&graph, &view) {
+                        (Some(g), _) if manifest.graph(g).is_none() => {
+                            Some(format!("graph \"{g}\""))
+                        }
+                        (_, Some(v)) if manifest.view(v).is_none() => Some(format!("view \"{v}\"")),
+                        _ => None,
                     };
-                    if !known {
-                        let named = graph
-                            .as_deref()
-                            .map_or(format!("command \"{command}\""), |g| {
-                                format!("graph \"{g}\"")
-                            });
+                    if let Some(named) = unknown {
                         return done(Err(format!(
                             "the build of {id} has no {named}; it has {}",
                             commands_list(&built.inspected)
@@ -245,6 +264,7 @@ pub fn call(data: &Path, tool: &str, args: &Value, cancel: &AtomicBool) -> Step 
                         built: Box::new(built),
                         command,
                         graph,
+                        view,
                         file: optional(args, "file"),
                         line: args
                             .get("line")
@@ -377,7 +397,7 @@ pub fn permissions_line(inspected: &Inspected) -> String {
     }
 }
 
-/// A plugin's commands and graphs, as a list for an agent.
+/// A plugin's commands, graphs and sidebar views, as a list for an agent.
 fn commands_list(inspected: &Inspected) -> String {
     let m = &inspected.manifest;
     let mut parts: Vec<String> = m
@@ -385,12 +405,20 @@ fn commands_list(inspected: &Inspected) -> String {
         .iter()
         .map(|c| {
             format!(
-                "command {} (\"{}\"{})",
+                "command {} (\"{}\"{}{}{})",
                 c.id,
                 c.title,
                 match c.place {
                     Place::Code => ", also in the code's menu",
                     Place::Palette => "",
+                },
+                match &c.icon {
+                    Some(icon) => format!(", also on the tool strip as {icon}"),
+                    None => String::new(),
+                },
+                match &c.key {
+                    Some(key) => format!(", on {key} if those keys are free"),
+                    None => String::new(),
                 }
             )
         })
@@ -399,6 +427,11 @@ fn commands_list(inspected: &Inspected) -> String {
         m.graphs
             .iter()
             .map(|g| format!("graph {} (\"{}\")", g.id, g.title)),
+    );
+    parts.extend(
+        m.views
+            .iter()
+            .map(|v| format!("view {} (\"{}\")", v.id, v.title)),
     );
     parts.join(", ")
 }
@@ -498,60 +531,91 @@ pub fn describe_graph(graph: &crate::runtime::Graph) -> String {
 /// What a command's outcome is, as an agent reads it in `plugin_try`.
 #[cfg(feature = "runtime")]
 pub fn describe_outcome(outcome: &crate::runtime::Outcome) -> String {
-    use crate::runtime::{Block, Outcome};
+    use crate::runtime::Outcome;
     match outcome {
         Outcome::Nothing => "It gave back nothing to show.".into(),
         Outcome::Say(text) => format!("It says, in the status bar: {text}"),
         Outcome::Open(at) => format!("It opens {} at line {}.", at.path, at.line),
         Outcome::Show(view) => {
-            let mut out = format!("It shows a page titled \"{}\":\n", view.title);
-            for block in &view.blocks {
-                let line = match block {
-                    Block::Heading(t) => format!("# {t}"),
-                    Block::Text(t) => t.lines().take(5).collect::<Vec<_>>().join("\n"),
-                    Block::Notice(n) => format!("[{:?}] {}", n.level, n.text),
-                    Block::Items(items) => list(
-                        items.iter().map(|i| {
-                            let at =
-                                i.at.as_ref()
-                                    .map(|l| format!(" → {}:{}", l.path, l.line))
-                                    .unwrap_or_default();
-                            format!("- {}{at}", i.title)
-                        }),
-                        items.len(),
-                    ),
-                    Block::Tree(rows) => list(
-                        rows.iter()
-                            .map(|r| format!("{}- {}", "  ".repeat(r.depth as usize), r.title)),
-                        rows.len(),
-                    ),
-                    Block::Table(t) => {
-                        let mut s = format!("| {} |", t.columns.join(" | "));
-                        s.push('\n');
-                        s.push_str(&list(
-                            t.rows
-                                .iter()
-                                .map(|r| format!("| {} |", r.cells.join(" | "))),
-                            t.rows.len(),
-                        ));
-                        s
-                    }
-                    Block::Facts(facts) => facts
-                        .iter()
-                        .map(|f| format!("{}: {}", f.name, f.value))
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                    Block::Code(c) => format!(
-                        "```\n{}\n```",
-                        c.text.lines().take(10).collect::<Vec<_>>().join("\n")
-                    ),
-                };
-                out.push_str(&line);
-                out.push('\n');
-            }
-            out
+            format!(
+                "It shows a page titled \"{}\":\n{}",
+                view.title,
+                blocks_text(view)
+            )
         }
     }
+}
+
+/// What a sidebar view is, as an agent reads it in `plugin_try`.
+#[cfg(feature = "runtime")]
+pub fn describe_view(view: &crate::runtime::View) -> String {
+    format!(
+        "The sidebar shows (after Clew's checks):\n{}",
+        blocks_text(view)
+    )
+}
+
+/// A view's blocks as text: what each row says, where it goes when
+/// pressed — a place in the code (`→`), or a command it runs (`⇒`).
+#[cfg(feature = "runtime")]
+fn blocks_text(view: &crate::runtime::View) -> String {
+    use crate::runtime::{Action, Block, Location};
+    let goes = |at: &Option<Location>, action: &Option<Action>| match (action, at) {
+        (Some(a), _) => match &a.input {
+            Some(input) => format!(" ⇒ runs {} with \"{input}\"", a.command),
+            None => format!(" ⇒ runs {}", a.command),
+        },
+        (None, Some(l)) => format!(" → {}:{}", l.path, l.line),
+        (None, None) => String::new(),
+    };
+    let mut out = String::new();
+    for block in &view.blocks {
+        let line = match block {
+            Block::Heading(t) => format!("# {t}"),
+            Block::Text(t) => t.lines().take(5).collect::<Vec<_>>().join("\n"),
+            Block::Notice(n) => format!("[{:?}] {}", n.level, n.text),
+            Block::Items(items) => list(
+                items
+                    .iter()
+                    .map(|i| format!("- {}{}", i.title, goes(&i.at, &i.action))),
+                items.len(),
+            ),
+            Block::Tree(rows) => list(
+                rows.iter().map(|r| {
+                    format!(
+                        "{}- {}{}",
+                        "  ".repeat(r.depth as usize),
+                        r.title,
+                        goes(&r.at, &r.action)
+                    )
+                }),
+                rows.len(),
+            ),
+            Block::Table(t) => {
+                let mut s = format!("| {} |", t.columns.join(" | "));
+                s.push('\n');
+                s.push_str(&list(
+                    t.rows
+                        .iter()
+                        .map(|r| format!("| {} |{}", r.cells.join(" | "), goes(&r.at, &r.action))),
+                    t.rows.len(),
+                ));
+                s
+            }
+            Block::Facts(facts) => facts
+                .iter()
+                .map(|f| format!("{}: {}", f.name, f.value))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Block::Code(c) => format!(
+                "```\n{}\n```",
+                c.text.lines().take(10).collect::<Vec<_>>().join("\n")
+            ),
+        };
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
 }
 
 /// The first rows of a list, and how many more there are.
@@ -738,14 +802,35 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        let unknown = answer(call(
+        // A command plugin.toml does not list is one only a row's action
+        // runs: tried all the same, with what the row gives it.
+        match call(
             &data,
             "plugin_try",
-            &json!({"id": "views", "command": "nope"}),
+            &json!({"id": "views", "command": "table", "input": "users"}),
+            &cancel,
+        ) {
+            Step::Try { command, input, .. } => {
+                assert_eq!(
+                    (command.as_str(), input.as_deref()),
+                    ("table", Some("users"))
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        // One no row's action could name is not tried: it would run
+        // here, and a row naming it would do nothing.
+        let not_an_id = answer(call(
+            &data,
+            "plugin_try",
+            &json!({"id": "views", "command": "Not A Command"}),
             &cancel,
         ))
         .unwrap_err();
-        assert!(unknown.contains("no command \"nope\""), "{unknown}");
+        assert!(
+            not_an_id.contains("\"Not A Command\" is not a command's id"),
+            "{not_an_id}"
+        );
         // A graph is tried by its id, in place of a command.
         match call(
             &data,
@@ -758,6 +843,47 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+        // And a sidebar view by its.
+        match call(
+            &data,
+            "plugin_try",
+            &json!({"id": "views", "view": "tables", "file": "src/main.rs"}),
+            &cancel,
+        ) {
+            Step::Try {
+                command,
+                graph,
+                view,
+                file,
+                ..
+            } => {
+                assert_eq!(
+                    (command.as_str(), graph, view.as_deref()),
+                    ("", None, Some("tables"))
+                );
+                assert_eq!(file.as_deref(), Some("src/main.rs"));
+            }
+            other => panic!("{other:?}"),
+        }
+        let unknown = answer(call(
+            &data,
+            "plugin_try",
+            &json!({"id": "views", "view": "nope"}),
+            &cancel,
+        ))
+        .unwrap_err();
+        assert!(
+            unknown.contains("no view \"nope\"") && unknown.contains("view tables (\"Tables\")"),
+            "{unknown}"
+        );
+        // What a command asks for besides its row in the palette is said
+        // with it: its tool on the strip, its keys.
+        assert!(
+            unknown.contains(
+                "command all-blocks (\"Every block\", also on the tool strip as chart, on cmd+alt+b if those keys are free)"
+            ),
+            "{unknown}"
+        );
         let unknown = answer(call(
             &data,
             "plugin_try",
@@ -772,6 +898,7 @@ mod tests {
         for both_or_neither in [
             json!({"id": "views"}),
             json!({"id": "views", "command": "say", "graph": "pair"}),
+            json!({"id": "views", "graph": "pair", "view": "tables"}),
         ] {
             let refused = answer(call(&data, "plugin_try", &both_or_neither, &cancel)).unwrap_err();
             assert!(refused.contains("one of them"), "{refused}");

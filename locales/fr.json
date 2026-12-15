@@ -4060,5 +4060,15 @@
  "View: Hide Math Notation": "Affichage : Masquer la notation mathématique",
  "No Goals": "Aucun but",
  "exited": "terminé",
- "wait, hold on, hang on, one moment, one second, just a moment": "attends, attendez, une seconde, un instant, un moment, minute"
+ "wait, hold on, hang on, one moment, one second, just a moment": "attends, attendez, une seconde, un instant, un moment, minute",
+ "A command, also on the tool strip and in the code's right-click menu: {title}": "Une commande, aussi dans la barre d’outils et le menu contextuel du code : {title}",
+ "A command, also on the tool strip: {title}": "Une commande, aussi dans la barre d’outils : {title}",
+ "A sidebar view: {title}": "Une vue de la barre latérale : {title}",
+ "Add Shortcut": "Ajouter un raccourci",
+ "Building {view}…": "Construction de {view}…",
+ "No {view}": "Rien dans {view}",
+ "Search {view}": "Rechercher dans {view}",
+ "Sidebar: {view}": "Barre latérale : {view}",
+ "{view} Could Not Be Built": "Impossible de construire {view}",
+ "Views in the sidebar: {list}": "Vues de la barre latérale : {list}"
 }

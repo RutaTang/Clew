@@ -22,6 +22,7 @@ mod integrations;
 mod navigation_debug;
 mod overview_walks;
 mod palette;
+mod plugin_places;
 mod projectmap;
 mod proof;
 mod readkeys;
@@ -27986,14 +27987,14 @@ fn a_menu_action_respects_the_modal_states_its_chord_does() {
     app.status.clear();
     let explain_all = || Message::Editor(EditorMsg::RunAction(keymap::Action::ExplainAll));
     let target = keymap::Action::GotoLine;
-    app.rebinding = Some(target);
+    app.rebinding = Some(keymap::Rebind::Action(target));
     let before = app.keymap.chord(target);
     let out = run_task(app.update(explain_all()));
     assert!(out.is_empty(), "the capture ran the action: {out:?}");
     assert!(app.status.is_empty(), "{}", app.status);
     assert_eq!(
         app.rebinding,
-        Some(target),
+        Some(keymap::Rebind::Action(target)),
         "a refused chord ends the capture"
     );
     assert!(
@@ -28005,7 +28006,7 @@ fn a_menu_action_respects_the_modal_states_its_chord_does() {
     );
     assert_eq!(app.keymap.chord(target), before);
     // The action being rebound owns the chord: capturing it keeps it.
-    app.rebinding = Some(keymap::Action::ExplainAll);
+    app.rebinding = Some(keymap::Rebind::Action(keymap::Action::ExplainAll));
     assert!(run_task(app.update(explain_all())).is_empty());
     assert_eq!(app.rebinding, None);
     for modal in ["the tutorial", "the shortcuts panel"] {
@@ -42476,6 +42477,7 @@ pub(crate) fn pending_plugin_install(
         bytes: Arc::new(b"not a plugin".to_vec()),
         inspected: clew_plugin::Inspected {
             manifest,
+            api: clew_plugin::inspect::Api::V0_2,
             imports: Vec::new(),
             exports: Vec::new(),
             needs,
@@ -42785,7 +42787,7 @@ fn an_update_says_its_version_and_that_it_turns_the_plugin_on() {
 
     let mut pending = pending_plugin_install("word-count", 0, None);
     let says = |pending: &crate::app::plugins::PendingInstall, words: &str| {
-        iced_test::simulator(crate::ui::plugin_install_modal(pending, 1, 0, true))
+        iced_test::simulator(crate::ui::plugin_install_modal(pending, 1, 0, true, &[]))
             .find(words)
             .is_ok()
     };
@@ -42841,6 +42843,7 @@ fn the_window_takes_the_plugin_requests_meant_for_it() {
         sha256: "00".into(),
         command: "count".into(),
         graph: None,
+        view: None,
         root,
         file: None,
         line: None,
@@ -43248,6 +43251,7 @@ pub(crate) fn installed_plugin(enabled: bool) -> crate::app::plugins::Installed 
             permissions: Vec::new(),
             enabled,
             installed: 0,
+            first_installed: 0,
             origin: clew_plugin::store::Origin::Ask,
             manifest: manifest.to_toml(),
             later: Default::default(),
@@ -44039,6 +44043,7 @@ fn a_runs_follow_ups_are_at_hand() {
         input: None,
         at: None,
         context: None,
+        row: false,
     };
     let ran = |app: &mut App, outcome: Result<Outcome, Failure>| {
         let _ = app.update(Message::Plugin(PluginMsg::Ran {
@@ -44191,6 +44196,7 @@ fn a_failed_plugin_run_stands_with_its_next_steps() {
         input: Some("the".into()),
         at: Some(Spot { pane: 0, line: 4 }),
         context: None,
+        row: false,
     };
     let ran = |app: &mut App, outcome: Result<Outcome, Failure>| {
         let _ = app.update(Message::Plugin(PluginMsg::Ran {
@@ -44416,6 +44422,7 @@ fn a_plugins_own_reason_is_its_answer_and_failures_stay_with_their_plugin() {
                 input: None,
                 at: None,
                 context: None,
+                row: false,
             },
             fingerprint: "fp-word-count".into(),
             ran: Arc::new(std::sync::Mutex::new(Some(Ran {
@@ -44729,6 +44736,7 @@ fn the_largest_plugin_page_is_drawn_in_time() {
             }),
             tag: Some(format!("{i}")),
             level: None,
+            action: None,
         })
         .collect();
     let view = clew_plugin::runtime::checked_view(View {
@@ -44780,6 +44788,7 @@ fn an_agent_tries_a_plugins_graph() {
         Trial {
             command: String::new(),
             graph: Some("pair".into()),
+            view: None,
             file: None,
             line: None,
             input: None,
@@ -44834,6 +44843,7 @@ fn a_plugin_page_draws_every_block_and_its_rows_open_the_code() {
                 at: at(3),
                 tag: Some("3".into()),
                 level: None,
+                action: None,
             }]),
             Block::Tree(vec![
                 TreeRow {
@@ -44842,6 +44852,7 @@ fn a_plugin_page_draws_every_block_and_its_rows_open_the_code() {
                     detail: None,
                     at: None,
                     tag: None,
+                    action: None,
                 },
                 TreeRow {
                     depth: 1,
@@ -44849,6 +44860,7 @@ fn a_plugin_page_draws_every_block_and_its_rows_open_the_code() {
                     detail: None,
                     at: at(1),
                     tag: Some("12".into()),
+                    action: None,
                 },
             ]),
             Block::Table(Table {
@@ -44856,6 +44868,7 @@ fn a_plugin_page_draws_every_block_and_its_rows_open_the_code() {
                 rows: vec![Row {
                     cells: vec!["src/lib.rs".into(), "12".into()],
                     at: at(1),
+                    action: None,
                 }],
             }),
             Block::Facts(vec![Fact {
@@ -45409,6 +45422,7 @@ fn a_plugin_installed_again_or_removed_elsewhere_is_forgotten_here() {
                 input: None,
                 at: None,
                 context: None,
+                row: false,
             },
         ))),
         crate::app::state::FailureOf::PluginRun,
@@ -45500,6 +45514,7 @@ fn a_run_of_a_build_replaced_meanwhile_is_not_the_new_ones() {
         input: None,
         at: None,
         context: None,
+        row: false,
     };
     let ran = |app: &mut App, fingerprint: &str, outcome: Result<Outcome, Failure>| {
         let _ = app.update(Message::Plugin(PluginMsg::Ran {
@@ -45579,6 +45594,7 @@ fn running_a_plugin_turned_off_says_so_with_its_row() {
         input: None,
         at: None,
         context: None,
+        row: false,
     })));
     assert!(
         app.status.ends_with("did not run: it is turned off"),
@@ -45664,6 +45680,7 @@ fn a_page_run_again_that_answers_in_words_says_them_in_place_of_its_rows() {
         input: None,
         at: None,
         context: None,
+        row: false,
     };
     let ran = |app: &mut App, again: Again, outcome: Result<Outcome, Failure>| {
         let _ = app.update(Message::Plugin(PluginMsg::Ran {
@@ -45687,6 +45704,7 @@ fn a_page_run_again_that_answers_in_words_says_them_in_place_of_its_rows() {
             at: None,
             tag: Some("12".into()),
             level: None,
+            action: None,
         }])],
     };
     let shows = |app: &App| {
@@ -45849,6 +45867,7 @@ fn an_unreadable_plugin_list_is_said_and_runs_and_deletes_nothing() {
             input: None,
             at: None,
             context: None,
+            row: false,
         },
         fingerprint: "fp".into(),
         ran: Arc::new(std::sync::Mutex::new(Some(Ran {
@@ -45953,7 +45972,7 @@ fn an_install_card_is_asked_again_when_what_it_replaces_changes() {
         pending.previous.as_ref().map(|p| p.name()),
         Some("Tally".to_string())
     );
-    let card = || iced_test::simulator(crate::ui::plugin_install_modal(pending, 1, 0, true));
+    let card = || iced_test::simulator(crate::ui::plugin_install_modal(pending, 1, 0, true, &[]));
     assert!(card().find("Replace “Tally” with “Word count”?").is_ok());
     assert!(card().find("Replace").is_ok() && card().find("Don't Replace").is_ok());
 
@@ -46010,6 +46029,7 @@ fn a_long_log_says_how_much_of_it_was_let_go() {
             input: None,
             at: None,
             context: None,
+            row: false,
         },
         fingerprint: "fp-word-count".into(),
         ran: Arc::new(std::sync::Mutex::new(Some(Ran {
@@ -46366,7 +46386,8 @@ fn a_plugin_this_clew_cannot_read_is_listed_and_can_be_removed() {
     match crate::ui::active_overlay(&app) {
         Some(crate::ui::ActiveOverlay::PluginInstall(shown, _, _)) => {
             assert_eq!(shown.unreadable.as_deref(), Some(name.as_str()));
-            let mut card = iced_test::simulator(crate::ui::plugin_install_modal(shown, 1, 0, true));
+            let mut card =
+                iced_test::simulator(crate::ui::plugin_install_modal(shown, 1, 0, true, &[]));
             for said in [
                 format!("Replace “{name}” with version 0.1.0?"),
                 "Replace".to_string(),

@@ -255,6 +255,9 @@ pub enum SidebarTab {
     Docs,
     /// The project's commits (`app::history`).
     History,
+    /// A view a plugin adds (`app::plugins::side`): which one, the window
+    /// keeps beside this (`App::side_plugin`).
+    Plugin,
 }
 
 /// What the WALK tab's top input does: search the saved library, or generate a

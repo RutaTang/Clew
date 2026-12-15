@@ -581,3 +581,293 @@ fn a_manifest_that_hides_a_permission_is_refused() {
     let refused = clew_plugin::inspect(&lying).unwrap_err();
     assert!(refused.contains("does not list \"read\""), "{refused}");
 }
+
+// -- clew:plugin 0.2: sidebar views, and rows that run an action ---------------
+
+/// A plugin's sidebar view is built by the id its plugin.toml lists it
+/// under, for the file being read; its rows carry what they run when
+/// pressed, checked as the rest of the view is.
+#[test]
+fn a_sidebar_view_is_built_and_its_rows_say_what_they_run() {
+    use clew_plugin::runtime::Action;
+    let (_, inspected) = fixture("views");
+    assert_eq!(inspected.api, clew_plugin::inspect::Api::V0_2);
+    let listed: Vec<(&str, &str)> = inspected
+        .manifest
+        .views
+        .iter()
+        .map(|v| (v.id.as_str(), v.icon()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("tables", "database"),
+            ("nothing", "plug"),
+            ("broken", "bolt")
+        ]
+    );
+    let keyed = inspected.manifest.command("all-blocks").unwrap();
+    assert_eq!(keyed.key.as_deref(), Some("cmd+alt+b"));
+    assert_eq!(keyed.icon.as_deref(), Some("chart"));
+
+    let data = data("sidebar-view");
+    let runtime = Runtime::new(Some(data.to_path_buf())).unwrap();
+    let (bytes, inspected) = fixture("views");
+    let loaded = runtime.load(&bytes, &inspected, READ).unwrap();
+    let build = |file: Option<&str>| {
+        loaded
+            .view(Arc::new(FakeHost::default()), "tables", file, quick())
+            .unwrap()
+    };
+    let view = build(Some("src/main.rs"));
+    assert_eq!(view.title, "Tables");
+    let Block::Tree(rows) = &view.blocks[1] else {
+        panic!("{:?}", view.blocks)
+    };
+    let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
+    assert_eq!(titles, ["public", "users", "orders", "schema", "plain"]);
+    assert_eq!(rows[0].action, None);
+    assert_eq!(
+        rows[1].action,
+        Some(Action {
+            command: "table".into(),
+            input: Some("users".into())
+        })
+    );
+    assert_eq!(rows[3].at.as_ref().unwrap().path, "src/lib.rs");
+    assert_eq!(
+        rows[4].action, None,
+        "an action naming no command is left out, and its row stays"
+    );
+    // Left out, and said so in the plugin's log, where whoever wrote
+    // it looks for why the row does nothing.
+    let host = Arc::new(FakeHost::default());
+    loaded.view(host.clone(), "tables", None, quick()).unwrap();
+    let said: Vec<String> = host
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(level, _)| matches!(level, Level::Warning))
+        .map(|(_, line)| line.clone())
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with("a row's action was left out: an action names a command by an id"),
+        "{said:?}"
+    );
+    // Told what is being read, as a command is.
+    let Block::Items(reading) = &view.blocks[2] else {
+        panic!()
+    };
+    assert_eq!(reading[0].title, "Reading src/main.rs");
+    let Block::Items(reading) = &build(None).blocks[2] else {
+        panic!()
+    };
+    assert_eq!(reading[0].title, "Reading nothing");
+
+    // A row's action runs its command — one plugin.toml need not list —
+    // with what the row gives it; the page it shows has rows that run on.
+    let run = |command: &str, input: &str| {
+        loaded.run(
+            Arc::new(FakeHost::default()),
+            command,
+            &Invocation {
+                input: Some(input.into()),
+                ..at(None, None)
+            },
+            quick(),
+        )
+    };
+    assert!(inspected.manifest.command("table").is_none());
+    let Outcome::Show(table) = run("table", "users").unwrap() else {
+        panic!()
+    };
+    assert_eq!(table.title, "Table users");
+    let Block::Table(t) = &table.blocks[1] else {
+        panic!()
+    };
+    assert_eq!(
+        t.rows[1].action,
+        Some(Action {
+            command: "row".into(),
+            input: Some("users/2".into())
+        })
+    );
+    let Outcome::Show(row) = run("row", "users/2").unwrap() else {
+        panic!()
+    };
+    assert_eq!(row.title, "Row users/2");
+    // What the command did shows in the view, built again.
+    let Block::Facts(facts) = &build(None).blocks[0] else {
+        panic!()
+    };
+    assert_eq!(
+        (facts[0].name.as_str(), facts[0].value.as_str()),
+        ("Opened", "1")
+    );
+}
+
+/// A view with nothing to show says so in its own words, which is its
+/// answer and not a failure; one that crashes is a failure, as a command's
+/// is; one the plugin does not have is the plugin's to refuse.
+#[test]
+fn a_view_with_nothing_to_show_says_so_and_one_that_crashes_fails() {
+    let runtime = Runtime::new(None).unwrap();
+    let loaded = views(&runtime);
+    let build = |view: &str| loaded.view(Arc::new(FakeHost::default()), view, None, quick());
+    assert_eq!(
+        build("nothing").unwrap_err(),
+        Failure::Plugin("No Tables".into())
+    );
+    assert!(matches!(build("broken").unwrap_err(), Failure::Crashed(_)));
+    assert_eq!(
+        build("no-such").unwrap_err(),
+        Failure::Plugin("no view no-such".into())
+    );
+    // A plugin that writes no `view` has none.
+    let (bytes, inspected) = fixture("git-log");
+    let git = runtime.load(&bytes, &inspected, GIT).unwrap();
+    assert_eq!(
+        git.view(Arc::new(FakeHost::default()), "tables", None, quick())
+            .unwrap_err(),
+        Failure::Plugin("this plugin has no view \"tables\"".into())
+    );
+}
+
+// -- clew:plugin 0.1, as Clew 0.6 to 0.8 built plugins for it -------------------
+
+/// The two test plugins as they were built for `clew:plugin@0.1.0`.
+fn built_for_0_1(name: &str) -> (Vec<u8>, clew_plugin::Inspected) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures/api-0.1")
+        .join(format!("{name}.wasm"));
+    let bytes = std::fs::read(path).unwrap();
+    let inspected = clew_plugin::inspect(&bytes).unwrap();
+    (bytes, inspected)
+}
+
+/// A plugin built for 0.1 is still a plugin: inspected as one, its
+/// permissions read from its code by the same rule, and loaded only with
+/// what it needs.
+#[test]
+fn plugins_built_for_0_1_are_inspected_and_linked_by_their_permissions() {
+    let (bytes, views) = built_for_0_1("views");
+    assert_eq!(views.api, clew_plugin::inspect::Api::V0_1);
+    assert_eq!(views.needs, READ);
+    assert_eq!(views.manifest.commands.len(), 13);
+    assert!(views.manifest.views.is_empty());
+    assert!(
+        views.exports.iter().all(|e| e.ends_with("@0.1.0")),
+        "{:?}",
+        views.exports
+    );
+    let runtime = Runtime::new(None).unwrap();
+    assert!(runtime.load(&bytes, &views, 0).is_err(), "not without read");
+
+    let (bytes, git) = built_for_0_1("git-log");
+    assert_eq!(git.api, clew_plugin::inspect::Api::V0_1);
+    assert_eq!(git.needs, GIT);
+    let refused = runtime.load(&bytes, &git, READ).err().unwrap();
+    assert!(refused.contains("git"), "{refused}");
+    let loaded = runtime.load(&bytes, &git, GIT).unwrap();
+    let said = loaded
+        .run(
+            Arc::new(FakeHost::default()),
+            "latest",
+            &at(None, None),
+            quick(),
+        )
+        .unwrap();
+    assert_eq!(said, Outcome::Say("First by Ada".into()));
+}
+
+/// Run, it answers as it did: every kind of block, a place, words, a
+/// refusal, what it reads of the project, its store, its graph — and stops
+/// where today's are stopped. Its rows run nothing, and it has no sidebar
+/// view.
+#[test]
+fn plugins_built_for_0_1_run_as_they_did() {
+    let data = data("api-0-1");
+    let runtime = Runtime::new(Some(data.to_path_buf())).unwrap();
+    let (bytes, inspected) = built_for_0_1("views");
+    let loaded = runtime.load(&bytes, &inspected, READ).unwrap();
+    let host = Arc::new(FakeHost::default());
+    let run = |command: &str| {
+        loaded.run(
+            host.clone(),
+            command,
+            &at(Some("src/main.rs"), Some(2)),
+            quick(),
+        )
+    };
+
+    let Outcome::Show(view) = run("all-blocks").unwrap() else {
+        panic!("not a view");
+    };
+    assert_eq!(view.title, "Every block");
+    assert_eq!(view.blocks.len(), 8);
+    let Block::Items(items) = &view.blocks[3] else {
+        panic!()
+    };
+    assert_eq!(items[0].detail.as_deref(), Some("its detail"));
+    assert_eq!(items[0].at.as_ref().unwrap().path, "src/lib.rs");
+    assert_eq!(items[0].action, None);
+    assert!(items[1].at.is_none(), "checked as today's are");
+    let Block::Tree(tree) = &view.blocks[4] else {
+        panic!()
+    };
+    assert_eq!((tree[1].depth, tree[1].title.as_str()), (1, "child"));
+    let Block::Table(table) = &view.blocks[5] else {
+        panic!()
+    };
+    assert_eq!(table.columns, ["Name", "Count"]);
+    assert_eq!(table.rows[0].cells, ["a", "1"]);
+    assert_eq!(table.rows[0].action, None);
+    assert!(matches!(&view.blocks[2], Block::Notice(n) if n.level == Level::Warning));
+
+    assert!(
+        matches!(run("open").unwrap(), Outcome::Open(at) if at.path == "src/main.rs" && at.line == 7)
+    );
+    assert_eq!(
+        run("say").unwrap(),
+        Outcome::Say("Said in two lines".into())
+    );
+    assert_eq!(
+        run("refuse").unwrap_err(),
+        Failure::Plugin("I will not".into())
+    );
+    // What it asks of Clew is answered: the project read, and logged.
+    assert_eq!(
+        run("read").unwrap(),
+        Outcome::Say("src/main.rs has 3 lines, 2 files in demo".into())
+    );
+    assert_eq!(*host.reads.lock().unwrap(), ["src/main.rs"]);
+    assert!(
+        host.log
+            .lock()
+            .unwrap()
+            .contains(&(Level::Info, "read src/main.rs".into()))
+    );
+    // And refused as today's is: a path outside the project.
+    assert!(
+        matches!(run("escape").unwrap_err(), Failure::Plugin(why) if why.contains("not a path in the project"))
+    );
+    // Its store keeps what it saves.
+    assert_eq!(run("store").unwrap(), Outcome::Say("run 1".into()));
+    assert_eq!(run("store").unwrap(), Outcome::Say("run 2".into()));
+    // Stopped at its limits.
+    assert!(matches!(run("spin").unwrap_err(), Failure::TimedOut(_)));
+    assert!(matches!(run("panic").unwrap_err(), Failure::Crashed(_)));
+
+    let graph = loaded.graph(host.clone(), "pair", Limits::GRAPH).unwrap();
+    assert_eq!(graph.nodes.len(), 2);
+    assert_eq!(graph.edges.len(), 1, "the dangling edge is dropped");
+    assert_eq!(graph.edges[0].label, "uses");
+
+    // Built before plugins had sidebar views.
+    assert_eq!(
+        loaded.view(host, "tables", None, quick()).unwrap_err(),
+        Failure::Plugin(clew_plugin::runtime::NO_VIEWS.into())
+    );
+}

@@ -6,7 +6,16 @@
 //! sources changed since is out of date. To build them again (Rust 1.95.0
 //! with the wasm32-wasip2 target, as rust-toolchain.toml pins):
 //!
-//!     cargo test -p clew-plugin --test plugins -- --ignored
+//!     cargo test -p clew-plugin --test plugins build_the_fixtures -- --ignored
+//!
+//! Where rustup's 1.95.0 has no wasm32-wasip2 target, the Rust that Clew
+//! installed for itself (Settings → Plugins) builds them: name Clew's data
+//! folder in `CLEW_TEST_PLUGIN_DATA`.
+//!
+//! `fixtures/api-0.1/` holds the two as they were built for
+//! `clew:plugin@0.1.0`, by Clew 0.6: never built again, they are what shows
+//! that a plugin built for an earlier version of the contract still loads
+//! and runs (`runtime::plugins_built_for_0_1_*`).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -89,8 +98,14 @@ fn the_fixtures_are_built_from_their_sources() {
     }
 }
 
-/// The toolchain to build the fixtures with: rustup's 1.95.0.
+/// The toolchain to build the fixtures with: rustup's 1.95.0 — or, with
+/// `CLEW_TEST_PLUGIN_DATA` naming Clew's data folder, the Rust Clew finds
+/// to build plugins with there (its own, where the user's is not ready).
 fn toolchain() -> clew_plugin::build::Toolchain {
+    if let Some(data) = std::env::var_os("CLEW_TEST_PLUGIN_DATA") {
+        return clew_plugin::toolchain::find(Some(Path::new(&data)))
+            .unwrap_or_else(|missing| panic!("{}", missing.why.sentence()));
+    }
     let which = |tool: &str| {
         let out = std::process::Command::new("rustup")
             .args(["which", "--toolchain", "1.95.0", tool])
