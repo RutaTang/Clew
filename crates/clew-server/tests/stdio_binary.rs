@@ -429,7 +429,7 @@ fn plugin_command(args: &[&str]) -> (Option<i32>, String, String) {
     )
 }
 
-/// The plugin registry's checks read a plugin by this command: what its
+/// A plugin's author, or a program, reads a plugin by this command: what its
 /// file says of it, as JSON, for a plugin of each version of the API.
 #[test]
 fn plugin_inspect_prints_what_a_plugin_is() {

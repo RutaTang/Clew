@@ -34,9 +34,9 @@ fn main() {
         println!("{}", clew_protocol::version_line());
         return;
     }
-    // A plugin's file said as JSON, for a program that lists plugins (the
-    // plugin registry's checks): read as Clew reads one before it asks to
-    // install it, with nothing of the plugin run and nothing written.
+    // A plugin's file said as JSON, for its author or a program: read as
+    // Clew reads one before it asks to install it, with nothing of the
+    // plugin run and nothing written.
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("plugin") {
         let file = match args.get(1..) {
