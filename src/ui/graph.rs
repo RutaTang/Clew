@@ -2556,18 +2556,15 @@ pub(crate) fn graph_search_field(app: &App) -> (Element<'_, Message>, f32) {
     let field = container(
         row![
             glyph::icon(Glyph::Search, theme::dim(), 13.0),
-            super::jump::field_named(
-                ts::field_in(
-                    text_input(tr!("Find in the Graph"), &app.graph_search)
-                        .id(super::graph_search_id())
-                        .on_input(|q| Message::Graph(GraphMsg::Search(q)))
-                        .on_submit(Message::Graph(GraphMsg::SearchStep(true)))
-                        .style(theme::bare_input),
-                    GRAPH_FIELD_H - 2.0,
-                    ts::INTER,
-                    ts::BASE,
-                ),
-                tr!("Find in the Graph"),
+            ts::field_in(
+                text_input(tr!("Find in the Graph"), &app.graph_search)
+                    .id(super::graph_search_id())
+                    .on_input(|q| Message::Graph(GraphMsg::Search(q)))
+                    .on_submit(Message::Graph(GraphMsg::SearchStep(true)))
+                    .style(theme::bare_input),
+                GRAPH_FIELD_H - 2.0,
+                ts::INTER,
+                ts::BASE,
             ),
         ]
         .push(steps)

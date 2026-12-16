@@ -934,6 +934,7 @@ fn probe_the_setup_sheet() {
     };
     let sheet =
         |mode: SetupMode, servers: bool, explain: bool, census: Option<Census>| ProjectSetup {
+            language: "English".into(),
             mode,
             root: root.clone(),
             servers,
@@ -1511,7 +1512,7 @@ fn probe_the_search_views() {
                     .into(),
                 prompt_hash: 1,
                 detail: None,
-                basis: None,
+                basis: None, language: None,
             },
         );
     }
@@ -1580,6 +1581,7 @@ fn probe_the_search_views() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     app.proj.semantic_results = found.clone();

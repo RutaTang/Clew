@@ -21,6 +21,24 @@ pub(super) fn names(e: &Expr, into: &mut HashSet<String>) {
     });
 }
 
+/// Every name `e` binds: the variables of its own.
+pub(super) fn bound(e: &Expr, into: &mut HashSet<String>) {
+    walk(e, &mut |e| {
+        let groups = match e {
+            Expr::SetOf { group, .. } => std::slice::from_ref(&**group),
+            Expr::Bind { groups, .. } => groups.as_slice(),
+            Expr::If { name, .. } => {
+                into.extend(name.clone());
+                return;
+            }
+            _ => return,
+        };
+        for name in groups.iter().flat_map(|g| &g.names) {
+            names(name, into);
+        }
+    });
+}
+
 /// `f` on `e` and on every term in it.
 fn walk(e: &Expr, f: &mut impl FnMut(&Expr)) {
     f(e);
@@ -124,9 +142,16 @@ fn walk(e: &Expr, f: &mut impl FnMut(&Expr)) {
     }
 }
 
+/// What a name of a namespace of one letter is marked with
+/// ([`super::pieces_where`]), before it: no name Lean writes holds it.
+pub(super) const DEFINED: char = '\u{1}';
+
 /// A name whose first part is a namespace's, not a variable's: `Nat.succ`,
 /// `Finset.sum`. A variable is one letter, or starts small.
 pub(super) fn namespaced(name: &str) -> bool {
+    if name.starts_with(DEFINED) {
+        return true;
+    }
     let root = name.split('.').next().unwrap_or(name);
     let letters = root.chars().filter(|c| c.is_alphabetic()).count();
     root.starts_with(|c: char| c.is_ascii_uppercase()) && letters >= 2

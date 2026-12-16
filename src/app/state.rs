@@ -666,6 +666,9 @@ pub struct OverviewState {
     /// The menu of what to regenerate: whether it is open, what it has
     /// ticked and the language it writes in.
     pub regen: RegenChoice,
+    /// The language Explain All was last asked for, where it was another than
+    /// the explanations were in: the overview written after it is in it too.
+    pub next_language: Option<String>,
     /// What the generation asked for last writes, and in what language:
     /// what its answer is read for and merged by.
     pub asked: Asked,
@@ -969,6 +972,10 @@ pub struct ExplainState {
     /// it started from and is adopted only if nothing changed since (see
     /// `ExplainMsg::Persisted`).
     pub cache_seq: u64,
+    /// The language chosen for this project's explanations, by its English
+    /// name; `None` until one is (`App::explain_language`). Not kept past
+    /// the session: each explanation records its own.
+    pub language: Option<String>,
     /// True while the explain pass is running.
     pub running: bool,
     /// Explain progress `(done, total)` while a pass runs.
@@ -2096,20 +2103,17 @@ pub struct App {
     /// Jump mode (⌘J): what has been typed of a control's code while the
     /// codes are up (`ui::jump`); `None` while they are not.
     pub jump: Option<String>,
-    /// The keyboard's ring (Tab with no field holding the keys): where it
-    /// is asked to be (`ui::ring`); `None` while it is not up.
+    /// The keyboard's ring, on a row of the menu that is up: where it is
+    /// asked to be (`ui::ring`); `None` while it is not up.
     pub(crate) ring: Option<crate::ui::RingAsk>,
     /// Whether the code held the keys when the ring came up — or was given
-    /// them since, by a control the ring pressed: they go back to it when
-    /// the ring is put away by a key.
+    /// them since, by the row the ring pressed: they go back to it when the
+    /// ring is put away by a key, or once the dialog its row opened is gone.
     pub ring_code: bool,
-    /// What the ring last said in the status bar (the name of the control
-    /// it is on): taken away with the ring, unless something else has been
+    /// What the ring last said in the status bar (the name of the row it
+    /// is on): taken away with the ring, unless something else has been
     /// said there since.
     pub(crate) ring_said: String,
-    /// Whether the ring came up on a menu: it goes with the menu, and Esc
-    /// puts both away, the keys going back where they were.
-    pub(crate) ring_menu: bool,
     /// Whether a menu was up as the last message was handled, and whether
     /// the tree held the keys as it came up: they are the tree's again as
     /// it goes (`App::sync_menu_keys`).

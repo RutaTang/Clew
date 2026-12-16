@@ -625,19 +625,13 @@ impl App {
                 return Some(term.peek_line());
             }
         }
-        // Anywhere on a function's signature line reads as hovering that
-        // function — this replaces the old end-of-line inline summary chip.
-        let sig = v
-            .symbols
-            .iter()
-            .filter(|s| matches!(s.kind.as_str(), "function" | "method"))
-            .find(|s| s.line == line + 1)?;
-        let c = self.proj.explain.cache.get(&explain::Node::Function {
-            file: v.abs.clone(),
-            name: sig.name.clone(),
-            ordinal: outline::fn_ordinal(&v.symbols, sig),
-        })?;
-        usable(c)
+        // Anywhere on a function's signature line, a theorem's or a type's
+        // reads as hovering it — this replaces the old end-of-line inline
+        // summary chip.
+        let (index, explained) = explain::explained_at(&v.abs, &v.symbols, line + 1)
+            .filter(|(index, _)| v.symbols[*index].line == line + 1)?;
+        let node = explained.node(&v.abs, &v.symbols[index].name);
+        usable(self.proj.explain.cache.get(&node)?)
     }
 
     /// The LSP diagnostic covering (`line`, `col`) in `pane`, as a labelled
@@ -812,7 +806,7 @@ impl App {
         }
         // Opened from the keys, on its first row: Enter runs it. With
         // nothing chosen, Enter did nothing until ↓ was pressed.
-        let ring = self.on_tab(true, false);
+        let ring = self.raise_ring(true);
         Task::batch([opened, ring])
     }
 

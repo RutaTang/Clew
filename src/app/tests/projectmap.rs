@@ -450,6 +450,7 @@ fn a_panel_is_of_the_graphs_node_under_its_own_name() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let pick = crate::ui::node_pick(&layout, Overlay::ProjectMaps, route).expect("a pick");
@@ -516,6 +517,7 @@ fn a_panels_row_says_what_its_node_is_where_explain_all_has() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let pick = crate::ui::node_pick(&layout, Overlay::ProjectMaps, hub).expect("a pick");

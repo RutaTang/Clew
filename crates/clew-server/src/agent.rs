@@ -2083,6 +2083,10 @@ fn exec_tool_basic(
             let rel = str_arg("file");
             let cache = ctx.explain_cache.get_or_init(|| ctx.load_explain_cache());
             let mut lines: Vec<String> = Vec::new();
+            // A Lean file's are theorems, examples and instances as much:
+            // each by its name alone.
+            let lean = rel.ends_with(".lean");
+            let (function, of_type) = if lean { ("", "") } else { ("fn ", "type ") };
             for (node, cached) in cache.iter() {
                 let node_rel = clew_core::rel_string(
                     node.path().strip_prefix(&ctx.root).unwrap_or(node.path()),
@@ -2092,12 +2096,18 @@ fn exec_tool_basic(
                 }
                 match node {
                     explain::Node::Function { name, .. } => {
-                        lines.push(format!("fn {name}: {}", first_sentence(&cached.summary)));
+                        lines.push(format!(
+                            "{function}{name}: {}",
+                            first_sentence(&cached.summary)
+                        ));
                     }
                     // A type of the file, by its name: under `_` it read
                     // as the file's own summary.
                     explain::Node::Type { name, .. } => {
-                        lines.push(format!("type {name}: {}", first_sentence(&cached.summary)));
+                        lines.push(format!(
+                            "{of_type}{name}: {}",
+                            first_sentence(&cached.summary)
+                        ));
                     }
                     _ => lines.insert(0, format!("file: {}", cached.summary.clone())),
                 }
@@ -3859,6 +3869,7 @@ mod tests {
             prompt_hash: 0,
             detail: None,
             basis: None,
+            language: None,
         };
         let cache =
             explain::Cache::from([(explain::Node::File(dir.join("src/alias.rs")), recorded)]);

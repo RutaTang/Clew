@@ -2,7 +2,7 @@
 
 **English** · [简体中文](keyboard.zh-CN.md)
 
-Everything Clew does is also a keystroke away (on Linux and Windows, **⌘** is **Ctrl**): **⌘⇧P** opens the command palette, where you can search for any command — the graphs, the sidebar's views and panels, what the right-click menu does at the cursor, the debugger's controls, the theme — and run it with Enter. Typing `>` in the file finder (⌘P) does the same, and **⌘/** lists the shortcuts, with a filter that finds one by its name or its keys. **⌘J** puts a short code of letters on every button and row on screen — the sidebar's files, the strip's tools, a dialog's buttons — and typing a code presses it, as a click would; the command bar also lists what is on screen by name. **F6** moves the keys between the code, the sidebar's field, the file tree and Ask; in the tree, the arrow keys walk it (→ opens a folder, ← closes it, Enter reads a file). With no field holding the keys, **Tab** rings each control on screen in turn, and Enter or Space presses it. Or say it: **⌘⇧S** listens for a command or a question (see [Voice](voice.md)).
+Everything Clew does is also a keystroke away (on Linux and Windows, **⌘** is **Ctrl**): **⌘⇧P** opens the command palette, where you can search for any command — the graphs, the sidebar's views and panels, what the right-click menu does at the cursor, the debugger's controls, the theme — and run it with Enter. Typing `>` in the file finder (⌘P) does the same, and **⌘/** lists the shortcuts, with a filter that finds one by its name or its keys. **⌘J** puts a short code of letters on every button and row on screen — the sidebar's files, the strip's tools, a dialog's buttons — and typing a code presses it, as a click would; the command bar also lists what is on screen by name. **F6** moves the keys between the code, the sidebar's field, the file tree and Ask; in the tree, the arrow keys walk it (→ opens a folder, ← closes it, Enter reads a file). **Tab** goes from one input box to the next, and nowhere else; in the terminal it is the shell's. In a menu, ↑ and ↓ walk the rows and Enter picks one. Or say it: **⌘⇧S** listens for a command or a question (see [Voice](voice.md)).
 
 ## Reading keys
 
@@ -17,6 +17,7 @@ With the keys on the code, Vim's reading keys work as they are — no mode to tu
 | **s** | Puts a letter or two on every word in view; type them to jump there |
 | **/**, **n N**, **\* #** | Find in File: type, Enter, then step through the matches from the code; **\*** finds the word at the cursor |
 | **v**, **V**, **y**, **yy** | Select from the cursor, or whole lines; copy the selection, or the line |
+| **⌘A**, **⌘C** | Select the whole file; copy the selection |
 | **gd gr gi gy gc ge**, **K** | Definition, references, implementation, type, call hierarchy, expansion; what the word is |
 | **za zR zM** | Fold here, open every fold, close every fold |
 

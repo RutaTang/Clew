@@ -214,7 +214,6 @@ impl App {
             ring: None,
             ring_code: false,
             ring_said: String::new(),
-            ring_menu: false,
             menu_up: false,
             menu_tree_keys: false,
             region: crate::app::keys::Region::Code,
@@ -1115,7 +1114,7 @@ impl App {
             }
             WindowMsg::TreeFocused(focused) => {
                 self.tree_focused = focused;
-                // Brought in by the keys (F6, Tab, ↓ from the filter), the
+                // Brought in by the keys (F6, ↓ from the filter), the
                 // row they rest on is ringed; a click says so after this
                 // (`TreePointed`) and takes the ring away.
                 self.tree_ring = focused;
@@ -1135,7 +1134,12 @@ impl App {
                 self.tree_ring = true;
                 self.on_tree_key(key)
             }
-            WindowMsg::TabPressed { forward, field } => self.on_tab(forward, field),
+            WindowMsg::InputTabbed => {
+                let _ = self.end_ring(false);
+                self.code_focused = false;
+                self.clear_pending_keys();
+                Task::none()
+            }
             WindowMsg::RingEnd => {
                 let _ = self.end_ring(false);
                 Task::none()

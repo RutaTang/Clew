@@ -12,7 +12,7 @@ use clew_core::leanproof::{self, Change};
 use super::fakerun::{control, heading, rule};
 use super::mathflow::MathFlow;
 use crate::ProofMsg;
-use crate::app::leanmath::{Lead, MARK_CHANGED, MARK_NEW};
+use crate::app::leanmath::{Lead, MARK_CHANGED, MARK_NEW, Term};
 use crate::app::proof::ProofWalk;
 
 /// One em of a goal's mathematics: a little over the code's size beside
@@ -68,14 +68,14 @@ fn lean_text(lead: &Lead, lean: &str) -> String {
 pub(crate) fn math_row<'a>(
     app: &App,
     lead: &Lead,
-    lean: &str,
+    term: &Term,
     color: iced::Color,
     mark: Option<&'static str>,
     marks: bool,
 ) -> Element<'a, Message> {
     let flow = app
         .show_lean_math
-        .then(|| app.lean_math.flow(lead, lean))
+        .then(|| app.lean_math.flow(lead, term))
         .flatten();
     let drawn_mark = mark.map(|m| {
         app.lean_math.mark(match m {
@@ -98,7 +98,7 @@ pub(crate) fn math_row<'a>(
         (None, true) => "  ".to_string(),
         (None, false) => String::new(),
     };
-    text(format!("{before}{}", lean_text(lead, lean)))
+    text(format!("{before}{}", lean_text(lead, &term.lean)))
         .size(ts::SMALL)
         .font(crate::fonts::CODE)
         .color(color)
@@ -110,11 +110,12 @@ pub(crate) fn math_row<'a>(
 /// claims — of a definition, what it defines and its value.
 pub(crate) fn statement_rows<'a>(
     app: &App,
-    statement: &clew_core::leanmath::Statement,
+    shown: &crate::app::leanmath::ShownStatement,
 ) -> Vec<Element<'a, Message>> {
-    crate::app::leanmath::statement_rows(statement)
+    shown
+        .rows()
         .iter()
-        .map(|(lead, lean)| math_row(app, lead, lean, theme::fg(), None, false))
+        .map(|(lead, term)| math_row(app, lead, term, theme::fg(), None, false))
         .collect()
 }
 
@@ -330,6 +331,7 @@ pub(crate) fn goal_rows<'a>(
             );
         }
         let changes = leanproof::hyp_changes(against, &goal);
+        let defined = clew_core::leanmath::defined_in(&goal);
         for ((names, ty), change) in goal.hyps.iter().zip(changes) {
             let (mark, color) = match change {
                 Change::New => (Some("+"), theme::success()),
@@ -339,7 +341,7 @@ pub(crate) fn goal_rows<'a>(
             rows.push(math_row(
                 app,
                 &Lead::Names(names.clone()),
-                ty,
+                &Term::new(ty, &defined),
                 color,
                 mark,
                 marks,
@@ -354,7 +356,7 @@ pub(crate) fn goal_rows<'a>(
         rows.push(math_row(
             app,
             &Lead::Target,
-            &goal.target,
+            &Term::new(&goal.target, &defined),
             color,
             None,
             marks,

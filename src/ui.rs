@@ -741,7 +741,7 @@ impl<'a> ActiveOverlay<'a> {
 
     /// Which dialog it is, told apart from another in its place — the next
     /// of several questions asked in turn too: the keyboard's ring goes to
-    /// the first stop of one come up in another's place.
+    /// the first row of a menu come up in another's place.
     pub(crate) fn scene(&self) -> String {
         match self {
             Self::LspCommand(_, number, _) => format!("lsp-command#{number}"),
@@ -770,7 +770,7 @@ impl<'a> ActiveOverlay<'a> {
 
     /// Whether Enter presses its main button, as its "yes" by voice does:
     /// a sheet opened from a shortcut — Explain All's cost sheet — took no
-    /// Enter, the ring having nothing on it yet. Explain All's sheet once
+    /// Enter. Explain All's sheet once
     /// its estimate has stood to be read ([`crate::app::setup::SHEET_READ`]),
     /// and a fake run's inputs (whose fields send Run on Enter too). Not a
     /// first open's sheet or Set Up's, whose Open and Apply download
@@ -1013,7 +1013,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     // toolbar and the content, reading as an extension of the toolbar chrome.
     let banner = update_banner(app).unwrap_or_else(slot);
     // The title bar's controls are the keyboard ring's last stops.
-    let bar = jump::scope(toolbar(app), ring::ScopeTag::Chrome);
+    let bar = toolbar(app);
     let base = container(column![bar, banner, main, statusbar(app)])
         .width(Fill)
         .height(Fill)
@@ -1077,9 +1077,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
         (None, Some(ask)) => Some(jump::Up::Ring(ask)),
         (None, None) => None,
     };
-    // The tutorial, a shortcut being typed, jump mode's codes: their keys
-    // are their own, Tab too.
-    let tab = app.tutorial.is_none() && app.rebinding.is_none() && app.jump.is_none();
+    // The tutorial, a shortcut being typed, jump mode's codes, a terminal:
+    // their keys are their own, Tab too — in a terminal it completes what
+    // is typed.
+    let tab = app.tutorial.is_none()
+        && app.rebinding.is_none()
+        && app.jump.is_none()
+        && !app.terminal_has_keys();
     // What is on top, whether or not it has a control of its own: a dialog
     // with none (the finder with no match) still has the window under it.
     let dialog = active_overlay(app).filter(ActiveOverlay::holds_keys);

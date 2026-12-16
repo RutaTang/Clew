@@ -263,6 +263,7 @@ pub(crate) fn kind_badge(kind: &str) -> &str {
         "example" => "ex",
         "instance" => "inst",
         "inductive" => "ind",
+        "constructor" => "ctor",
         "module" | "mod" | "namespace" => "mod",
         "type" | "typealias" | "type_alias" | clew_core::apidoc::ASSOCIATED_TYPE => "type",
         "impl" => "impl",
@@ -800,26 +801,9 @@ fn regen_control(app: &App, generated: bool, generating: bool) -> Element<'_, Me
 /// The regenerate menu: the language the overview is written in, and the
 /// button that writes all of it again — marked as spending an AI call.
 fn regen_menu(app: &App) -> Element<'_, Message> {
-    let chosen = app.regen_language();
-    let languages: Vec<WriteLanguage> = crate::overview::LANGUAGES
-        .iter()
-        .map(|&(own, english)| WriteLanguage { own, english })
-        .collect();
-    let selected = languages.iter().find(|l| l.english == chosen).copied();
-    let language = row![
-        text(tr!("Language"))
-            .size(ts::BASE)
-            .color(theme::fg())
-            .width(Fill),
-        super::picker::picker(languages, selected, |l: WriteLanguage| {
-            Message::Overview(OverviewMsg::RegenLanguage(l.english.to_string()))
-        })
-        .label(tr!("Language"))
-        .text_size(ts::BASE)
-        .padding([4, 8]),
-    ]
-    .spacing(10)
-    .align_y(iced::Center);
+    let language = super::picker::writing_language(&app.regen_language(), |language| {
+        Message::Overview(OverviewMsg::RegenLanguage(language))
+    });
     let label = tr!("Regenerate");
     let go = button(super::toolbar::ai_words_one_line(
         label,
@@ -855,20 +839,6 @@ fn regen_menu(app: &App) -> Element<'_, Message> {
         .padding(5)
         .style(theme::modal_panel_rounded(11.0))
         .into()
-}
-
-/// A language the overview can be written in, as its picker lists it: by
-/// its own name.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct WriteLanguage {
-    own: &'static str,
-    english: &'static str,
-}
-
-impl std::fmt::Display for WriteLanguage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.own)
-    }
 }
 
 /// The overview's sections under its diagram, each under its heading

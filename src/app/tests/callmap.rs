@@ -628,6 +628,7 @@ fn a_panel_says_what_explain_all_wrote_of_the_function() {
         prompt_hash: 1,
         detail: None,
         basis: None,
+        language: None,
     };
     let about = "Adds the price and the tax of the cart.";
     assert!(!says(&app, about), "nothing explained yet");
@@ -697,6 +698,7 @@ fn a_panel_says_why_a_call_is_made() {
                 prompt_hash: 1,
                 detail: None,
                 basis: None,
+                language: None,
             },
         );
     };

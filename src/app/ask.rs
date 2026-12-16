@@ -702,8 +702,12 @@ impl App {
             }
         };
         let mut carried: Vec<explain::Node> = Vec::new();
+        // A type by its file: no source is a type's alone ([`Self::ask_context_items`]).
         if let Some(t) = self.cursor_target() {
-            carried.push(t);
+            carried.push(match t {
+                explain::Node::Type { file, .. } => explain::Node::File(file),
+                t => t,
+            });
         }
         if let Some(prev) = self.proj.ask_turns.last() {
             carried.extend(prev.sources.iter().map(|(n, _)| n.clone()));
@@ -1867,6 +1871,10 @@ impl App {
                 qs.push(tr!("What calls `{name}`?", name = name));
                 qs.push(tr!("What are the edge cases in `{name}`?", name = name));
                 qs.push(tr!("How does `{name}` handle errors?", name = name));
+            }
+            Some(explain::Node::Type { name, .. }) => {
+                qs.push(tr!("What is `{name}` for?", name = name));
+                qs.push(tr!("Where is `{name}` used?", name = name));
             }
             Some(explain::Node::File(p)) => {
                 let f = p

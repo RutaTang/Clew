@@ -219,6 +219,7 @@ fn a_level_is_written_unasked_once_the_project_is_explained() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let _ = app.update(Message::Arch(ArchMsg::Close));
@@ -954,6 +955,7 @@ fn probe_the_project_graphs() {
                             prompt_hash: 1,
                             detail: None,
                             basis: None,
+                            language: None,
                         },
                     );
                 }
@@ -1005,6 +1007,7 @@ fn probe_the_project_graphs() {
                                 prompt_hash: 1,
                                 detail: None,
                                 basis: None,
+                                language: None,
                             });
                     cached.calls.push(why);
                     app.proj.explain.cache.insert(node, cached);
@@ -1219,6 +1222,7 @@ fn probe_the_call_graph() {
                     prompt_hash: 1,
                     detail: None,
                     basis: None,
+                    language: None,
                 },
             );
             shoot(&app, "5-map-about");
@@ -1274,6 +1278,7 @@ fn probe_the_call_graph() {
                     prompt_hash: 1,
                     detail: None,
                     basis: None,
+                    language: None,
                 };
                 let from: Vec<PathBuf> =
                     crate::ui::node_links(&app, Overlay::ProjectImports, &layout, busiest)
@@ -1474,6 +1479,7 @@ fn probe_the_call_graph() {
                             prompt_hash: 1,
                             detail: None,
                             basis: None,
+                            language: None,
                         },
                     );
                 }

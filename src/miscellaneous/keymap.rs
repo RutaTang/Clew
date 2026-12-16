@@ -44,6 +44,7 @@ pub enum Action {
     OpenSymbol,
     ProjectSearch,
     FindInFile,
+    SelectAll,
     CopySelection,
     /// The note at the caret's line, written or changed. (Its chord was
     /// Toggle Bookmark's: a bookmark was a note with nothing written.)
@@ -105,11 +106,12 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 44] = [
+    pub const ALL: [Action; 45] = [
         Action::OpenFile,
         Action::OpenSymbol,
         Action::ProjectSearch,
         Action::FindInFile,
+        Action::SelectAll,
         Action::CopySelection,
         Action::AddNote,
         Action::GotoLine,
@@ -159,6 +161,7 @@ impl Action {
             Action::OpenSymbol => "open_symbol",
             Action::ProjectSearch => "project_search",
             Action::FindInFile => "find_in_file",
+            Action::SelectAll => "select_all",
             Action::CopySelection => "copy_selection",
             Action::AddNote => "add_note",
             Action::GotoLine => "goto_line",
@@ -219,6 +222,7 @@ impl Action {
             Action::OpenSymbol => tr!("Go to Symbol"),
             Action::ProjectSearch => tr!("Search Text"),
             Action::FindInFile => tr!("Find in File"),
+            Action::SelectAll => tr!("Select All"),
             Action::CopySelection => tr!("Copy"),
             Action::AddNote => tr!("Add Note"),
             Action::GotoLine => tr!("Go to Line"),
@@ -270,6 +274,7 @@ impl Action {
     pub fn menu(self) -> MenuPlacement {
         let at = |section, title| MenuPlacement { section, title };
         match self {
+            Action::SelectAll => at(MenuSection::Edit, tr_noop!("Select All")),
             Action::CopySelection => at(MenuSection::Edit, tr_noop!("Copy")),
             Action::FindInFile => at(MenuSection::Edit, tr_noop!("Find…")),
             Action::ProjectSearch => at(MenuSection::Edit, tr_noop!("Search Text…")),
@@ -329,6 +334,7 @@ impl Action {
             Action::OpenSymbol => Chord::cmd('t'),
             Action::ProjectSearch => Chord::cmd_shift('f'),
             Action::FindInFile => Chord::cmd('f'),
+            Action::SelectAll => Chord::cmd('a'),
             Action::CopySelection => Chord::cmd('c'),
             Action::AddNote => Chord::cmd('d'),
             Action::GotoLine => Chord::cmd('l'),

@@ -218,6 +218,8 @@ fn plain_ground(c: Ansi, set: &Colors) -> bool {
 pub(crate) enum KeyDoes {
     /// These bytes go to the shell.
     Send(Vec<u8>),
+    /// All there is to scroll through is selected.
+    SelectAll,
     /// What is selected goes to the clipboard.
     Copy,
     /// The clipboard is typed.
@@ -257,9 +259,11 @@ pub(crate) fn key_does(
             return None;
         }
         // ⌘ is the window's — its shortcuts — but for what a Mac's
-        // terminal does with it: copy, paste, and the line's two ends.
+        // terminal does with it: select all, copy, paste, and the line's
+        // two ends.
         return match key.as_ref() {
             Key::Character(c) if !ctrl && !alt && !shift => match letter(c) {
+                Some('a') => Some(KeyDoes::SelectAll),
                 Some('c') => Some(KeyDoes::Copy),
                 Some('v') => Some(KeyDoes::Paste),
                 _ => None,
@@ -788,6 +792,16 @@ impl Widget<Message, iced::Theme, iced::Renderer> for TerminalView<'_> {
                 let mac = cfg!(target_os = "macos");
                 match key_does(key, *modifiers, text.as_deref(), mode, mac) {
                     Some(KeyDoes::Send(bytes)) => self.typed(shell, bytes),
+                    Some(KeyDoes::SelectAll) => {
+                        let mut screen = self.session.screen.lock();
+                        let first = GridPoint::new(screen.topmost_line(), Column(0));
+                        let last = GridPoint::new(screen.bottommost_line(), screen.last_column());
+                        let mut all = Selection::new(SelectionType::Simple, first, Side::Left);
+                        all.update(last, Side::Right);
+                        screen.selection = Some(all);
+                        shell.capture_event();
+                        shell.request_redraw();
+                    }
                     Some(KeyDoes::Copy) => {
                         let selected = self.session.screen.lock().selection_to_string();
                         if let Some(selected) = selected.filter(|s| !s.is_empty()) {
@@ -1259,6 +1273,7 @@ mod tests {
     fn each_systems_own_keys_are_kept() {
         let plain = TermMode::empty();
         let mac = |k: &Key, m: Modifiers| key_does(k, m, None, plain, true);
+        assert_eq!(mac(&letter("a"), Modifiers::LOGO), Some(KeyDoes::SelectAll));
         assert_eq!(mac(&letter("c"), Modifiers::LOGO), Some(KeyDoes::Copy));
         assert_eq!(mac(&letter("v"), Modifiers::LOGO), Some(KeyDoes::Paste));
         assert_eq!(mac(&letter("p"), Modifiers::LOGO), None, "the window's");

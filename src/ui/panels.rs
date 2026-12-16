@@ -1117,15 +1117,15 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
     // Watch — expressions re-evaluated each stop, with an add box + remove.
     let mut watch_rows: Vec<Element<'_, Message>> =
         vec![super::explain_view::section_label(tr!("WATCH"))];
-    watch_rows.push(super::jump::field_named(
+    watch_rows.push(
         text_input(tr!("Add Watch…"), &app.debug.watch_input)
             .style(theme::input)
             .on_input(|v| Message::Debug(DebugMsg::WatchInput(v)))
             .on_submit(Message::Debug(DebugMsg::WatchAdd))
             .size(ts::SMALL)
-            .padding(3),
-        tr!("Add Watch…"),
-    ));
+            .padding(3)
+            .into(),
+    );
     for expr in &app.debug.watches {
         let val = session
             .watches
@@ -1212,7 +1212,7 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
     let input: Option<Element<'_, Message>> =
         (session.takes_input && session.status != DebugStatus::Terminated).then(|| {
             let said = tr!("Input for the Program");
-            container(super::jump::field_named(
+            container(
                 text_input(said, &app.debug.program_input)
                     .style(theme::input)
                     .on_input(|v| Message::Debug(DebugMsg::ProgramInput(v)))
@@ -1220,8 +1220,7 @@ pub(crate) fn debug_panel(app: &App) -> Element<'_, Message> {
                     .font(crate::fonts::CODE)
                     .size(ts::SMALL)
                     .padding(4),
-                said,
-            ))
+            )
             .padding([2, 6])
             .into()
         });
@@ -2036,8 +2035,8 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
             use iced::widget::text_editor::{Binding, Status};
             // Only while the field holds the keys: the editor is asked of
             // every key the window gets, and took every Enter as a
-            // question asked — the ring's on a control by it too, which
-            // then did nothing.
+            // question asked — a menu's row pressed with it too, which then
+            // did nothing.
             if matches!(press.key.as_ref(), Key::Named(Named::Enter))
                 && !press.modifiers.shift()
                 && matches!(press.status, Status::Focused { .. })
@@ -2060,7 +2059,7 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
         .max_height(line_h * COMPOSER_LINES + 2.0 * pad_y)
         .style(theme::bare_editor)
         .into();
-    let input = super::jump::field_named(input, &placeholder);
+    let input = input;
     // The send button is the composer's primary action, a round button in
     // the accent — and the one way to stop an answer coming in: while one
     // is, with nothing typed, it stops it (any answer — an agent turn, a

@@ -72,7 +72,7 @@ fn dart_fn_detail_extracts_full_body_not_duplicated_header() {
             "/// Parse everything.\ndouble parseAll(int x) {\n  var e = x + 1;\n  return e.toDouble();\n}\n",
         )
         .unwrap();
-    let (sig, body, _) =
+    let (_, sig, body, _) =
         gather_fn_detail_input(&dir, file, "parseAll", 0, &HashMap::new()).expect("detail");
     assert!(sig.contains("parseAll"));
     assert!(
@@ -642,7 +642,8 @@ fn the_outline_follow_counts_no_line_for_a_note() {
     open_synchronously(&mut app, "src/three.rs", None);
     let offset = |app: &App| {
         let v = app.active_viewer().unwrap();
-        app.outline_offset(v, "c", 0).unwrap()
+        app.outline_offset(v, "c", crate::explain::As::Function(0))
+            .unwrap()
     };
     let bare = offset(&app);
     assert_eq!(bare, 2.0 * 28.0);
@@ -2032,6 +2033,7 @@ fn cancelling_a_pass_keeps_what_it_paid_for() {
             prompt_hash: 7,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let done = Message::Explain(ExplainMsg::Done {
@@ -2088,6 +2090,7 @@ fn explain_done_from_a_stale_generation_is_ignored() {
                 prompt_hash: 1,
                 detail: None,
                 basis: None,
+                language: None,
             },
         );
         Message::Explain(ExplainMsg::Done {
@@ -3991,6 +3994,7 @@ fn auto_refresh_throttles_but_manual_does_not() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
 
@@ -4058,6 +4062,7 @@ fn explanations_kept_fresh_only_when_switched_on() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     assert!(app.keep_explanations_fresh, "on by default, as it was");
@@ -4105,6 +4110,7 @@ fn a_queued_refresh_does_not_fire_once_switched_off() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     app.proj.last_auto_refresh = Some(Instant::now());
@@ -9513,6 +9519,7 @@ fn remote_symbol_update_advances_the_registry_and_ages_the_caches() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let _ = app.handle_server_event(clew_protocol::Event::FilesChanged {
@@ -9657,8 +9664,8 @@ fn same_name_methods_get_distinct_explain_nodes() {
 
     // Detail gathering picks the right body for each ordinal.
     let empty = HashMap::new();
-    let (_, body0, _) = gather_fn_detail_input(&dir, file.clone(), "new", 0, &empty).unwrap();
-    let (_, body1, _) = gather_fn_detail_input(&dir, file.clone(), "new", 1, &empty).unwrap();
+    let (_, _, body0, _) = gather_fn_detail_input(&dir, file.clone(), "new", 0, &empty).unwrap();
+    let (_, _, body1, _) = gather_fn_detail_input(&dir, file.clone(), "new", 1, &empty).unwrap();
     assert!(body0.contains("A"), "{body0:?}");
     assert!(body1.contains("B"), "{body1:?}");
     assert_ne!(body0, body1);
@@ -10997,6 +11004,7 @@ fn an_aborted_explain_pass_does_not_prune_the_stored_summaries() {
         prompt_hash: 1,
         detail: None,
         basis: None,
+        language: None,
     };
     let mut stored = explain::Cache::new();
     stored.insert(node("origin"), cached("what origin does"));
@@ -16846,6 +16854,7 @@ fn leaving_a_project_stops_its_index_build_at_the_endpoint() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let build = app.update(Message::Semantic(SemanticMsg::BuildIndex));
@@ -16982,6 +16991,7 @@ fn an_explain_merge_a_newer_change_overtook_does_not_roll_the_cache_back() {
         prompt_hash: 1,
         detail: None,
         basis: None,
+        language: None,
     };
     // A summary this window wrote: in memory, and among what it saves.
     let write = |app: &mut App, name: &str, summary: &str| {
@@ -24453,6 +24463,7 @@ fn the_regenerate_menu_rewrites_all_of_it_in_its_language() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     app.proj.overview.architecture = None;
@@ -24518,6 +24529,7 @@ fn an_overview_asked_for_before_explaining_waits_for_explain_all() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let _ = app.update(Message::Overview(OverviewMsg::Generate));
@@ -25535,6 +25547,7 @@ fn every_llm_flow_reports_a_missing_key_the_same_way() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     app.proj.explain.view = Some(node);
@@ -25621,6 +25634,7 @@ fn connecting_elsewhere_forgets_the_project_and_its_in_flight_work() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     app.proj.bookmarks.push(bookmarks::Bookmark {
@@ -28542,6 +28556,7 @@ fn keeping_what_the_store_lacks_never_overrides_the_store() {
         prompt_hash: 1,
         detail: None,
         basis: None,
+        language: None,
     };
     let a = explain::Node::File("/p/a.rs".into());
     let b = explain::Node::File("/p/b.rs".into());
@@ -28723,6 +28738,7 @@ fn a_refresh_that_paid_for_nothing_leaves_the_index_and_overview_alone() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     app.embed_available = true;
@@ -28781,6 +28797,7 @@ fn an_explain_all_started_writes_the_overview_none_was_written() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     assert!(app.proj.overview.content.is_none());
@@ -28941,6 +28958,7 @@ fn a_second_explain_pass_is_refused_while_one_runs() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     app.proj.explain.view = Some(node.clone());
@@ -30744,6 +30762,7 @@ fn a_short_view_of_a_summary_drops_its_code_marks() {
         prompt_hash: 0,
         detail: None,
         basis: None,
+        language: None,
     };
     let c = cached("`Cart.total` sums the items, then `apply_discount`s them.");
     assert_eq!(
@@ -33962,6 +33981,12 @@ fn z_then_shifted_m_or_r_folds_and_unfolds_everything() {
     use keyboard::key::Named;
     let mut app = scanned_app("fold-all-keys");
     open_synchronously(&mut app, "src/lib.rs", None);
+    // The language server's question answered: the keys are its while it is
+    // up.
+    if let Some(close) = crate::ui::escape_message(&app) {
+        let _ = app.update(close);
+    }
+    assert!(crate::ui::active_overlay(&app).is_none());
     app.code_focused = true;
     assert!(
         !app.active_viewer().unwrap().folds.is_empty(),
@@ -36735,6 +36760,7 @@ fn an_explanation_cache_this_build_cannot_read_is_reported_and_kept() {
                 prompt_hash: 7,
                 detail: None,
                 basis: None,
+                language: None,
             },
         );
     });
@@ -41559,6 +41585,7 @@ fn a_failed_explain_is_not_buried_by_what_follows_it() {
         prompt_hash: 1,
         detail: None,
         basis: None,
+        language: None,
     };
     let mut cache = explain::Cache::new();
     cache.insert(node("other"), cached.clone());
@@ -41654,6 +41681,7 @@ fn a_failure_that_will_recur_does_not_hold_up_what_follows_the_pass() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     app.embed_available = true;
@@ -48843,6 +48871,7 @@ fn the_shown_note_follows_the_cache_and_goes_back_to_the_caret() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let _ = app.update(Message::Window(WindowMsg::ToggleLeftSidebar));
@@ -48879,6 +48908,7 @@ fn an_automatic_pass_waits_for_the_change_to_land() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let begun = |msgs: Vec<Message>| {
@@ -48930,6 +48960,7 @@ fn the_pause_between_automatic_passes_runs_from_the_end_of_one() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     app.set_explain_cache(cache.clone());
@@ -48985,6 +49016,7 @@ fn code_changed_while_closed_is_out_of_date_as_a_change_seen_is() {
                 prompt_hash: 1,
                 detail: None,
                 basis: None,
+                language: None,
             },
         );
         app.set_explain_cache(cache);

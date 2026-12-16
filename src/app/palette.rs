@@ -804,7 +804,10 @@ impl App {
     pub(crate) fn suggestions(&self) -> Vec<Suggestion> {
         let mut out = Vec::new();
         let about = match self.cursor_target() {
-            Some(crate::explain::Node::Function { name, .. }) => Some(name),
+            Some(
+                crate::explain::Node::Function { name, .. }
+                | crate::explain::Node::Type { name, .. },
+            ) => Some(name),
             Some(crate::explain::Node::File(p)) => {
                 p.file_name().and_then(|n| n.to_str()).map(str::to_string)
             }

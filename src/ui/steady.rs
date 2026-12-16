@@ -294,7 +294,11 @@ pub(crate) fn cut_lines(
             .filter(|&(_, c)| c.is_whitespace())
             .map(|(i, _)| i)
             .collect();
-        let with = |n: usize| format!("{}…", content[..ends[n]].trim_end());
+        // A sentence that ends there ends in the ellipsis: not in four dots.
+        let with = |n: usize| {
+            let kept = content[..ends[n]].trim_end();
+            format!("{}…", kept.trim_end_matches(['.', ',', ';', ':', '…']))
+        };
         let (mut lo, mut hi) = (0usize, ends.len());
         // The most words that, with the ellipsis, still fit.
         while lo < hi {

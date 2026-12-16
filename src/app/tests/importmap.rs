@@ -624,6 +624,7 @@ fn an_explained_import_says_what_it_is_for() {
         prompt_hash: 1,
         detail: None,
         basis: None,
+        language: None,
     };
     let why = |file: &Path, why: &str| explain::CallWhy {
         to: explain::call_key(file, "", 0),

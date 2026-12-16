@@ -891,6 +891,7 @@ mod glossary_tests {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         };
         cache.insert(
             explain::Node::File(root.join("src/net/client.rs")),
@@ -1005,6 +1006,7 @@ mod glossary_tests {
                 prompt_hash: 1,
                 detail: None,
                 basis: None,
+                language: None,
             },
         );
         let g = Glossary::build(&files, &cache, Some(&root));

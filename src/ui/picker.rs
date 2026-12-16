@@ -1,11 +1,10 @@
 //! A drop-down the keyboard can work as well as the pointer ([`picker()`]):
 //! a well showing the value chosen, which opens a list under it. Pressed
-//! from the keyboard's ring, by its jump code or with Enter or Space, it
-//! opens, the arrows walk its rows, Enter or Space picks one and Esc puts
-//! it away (`App::picker_key`). iced's own drop-down opened for the pointer
-//! alone: pressed from the keyboard it moved on to the next value — Enter
-//! on Display language switched the whole window to French, then Chinese —
-//! and the ring named it by the value it would switch to.
+//! by its jump code it opens, the arrows walk its rows, Enter or Space
+//! picks one and Esc puts it away (`App::picker_key`). iced's own drop-down
+//! opened for the pointer alone: pressed from the keyboard it moved on to
+//! the next value — Display language switched the whole window to French,
+//! then Chinese.
 //!
 //! What is open is the App's ([`crate::app::pickers::Picker`]), read here
 //! as the window is built ([`set_open`]).
@@ -51,7 +50,7 @@ pub(crate) fn drawn(key: u64, built: u64) -> bool {
 }
 
 /// Whether a drop-down is open as the window is built: the arrows are its
-/// rows', not the ring's.
+/// rows', and Tab puts it away.
 pub(crate) fn is_open() -> bool {
     OPEN.with(Cell::get).is_some()
 }
@@ -96,6 +95,49 @@ where
         bare: false,
         _life: std::marker::PhantomData,
     }
+}
+
+/// A language Clew's AI can write in, as its drop-down lists it: by its
+/// own name.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WriteLanguage {
+    own: &'static str,
+    english: &'static str,
+}
+
+impl std::fmt::Display for WriteLanguage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.own)
+    }
+}
+
+/// The row that chooses what language the AI writes in: the overview's
+/// regenerate menu's and Explain All's sheet's. `chosen` and what `pick` is
+/// told are English names ([`crate::overview::LANGUAGES`]).
+pub(crate) fn writing_language<'a>(
+    chosen: &str,
+    pick: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
+    let languages: Vec<WriteLanguage> = crate::overview::LANGUAGES
+        .iter()
+        .map(|&(own, english)| WriteLanguage { own, english })
+        .collect();
+    let selected = languages.iter().find(|l| l.english == chosen).copied();
+    iced::widget::row![
+        iced::widget::text(tr!("Language"))
+            .size(super::ts::BASE)
+            .color(theme::fg())
+            .width(iced::Fill),
+        picker(languages, selected, move |l: WriteLanguage| {
+            pick(l.english.to_string())
+        })
+        .label(tr!("Language"))
+        .text_size(super::ts::BASE)
+        .padding([4, 8]),
+    ]
+    .spacing(10)
+    .align_y(iced::Center)
+    .into()
 }
 
 /// The drop-down of `options` as it stands open: for one opened unasked,
@@ -149,8 +191,7 @@ pub(crate) struct Pick<'a> {
     /// The row chosen now.
     at: Option<usize>,
     placeholder: Option<String>,
-    /// What the ring calls it, ahead of its value, when no field round it
-    /// names it ([`super::jump::field_named`]).
+    /// What it is opened by voice by, ahead of the value it shows.
     label: Option<String>,
     size: f32,
     padding: Padding,
@@ -171,7 +212,7 @@ impl Pick<'_> {
         self
     }
 
-    /// What the ring calls it, ahead of its value ("Map: Imports").
+    /// What it is opened by voice by ("Map").
     pub(crate) fn label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self
@@ -244,9 +285,8 @@ impl<'a> From<Pick<'a>> for Element<'a, Message> {
             Some(height) => Length::Fixed(height),
             None => Length::Shrink,
         };
-        // Nothing to choose from: shown, dimmed, and not pressed — it was
-        // a stop of the ring, a code and a word that opened nothing and
-        // said nothing.
+        // Nothing to choose from: shown, dimmed, and not pressed — it had
+        // a code and a word that opened nothing and said nothing.
         if picks.is_empty() {
             return container(tall(
                 row![
@@ -336,17 +376,14 @@ impl<'a> From<Pick<'a>> for Element<'a, Message> {
         // value it shows.
         let spoken = label.clone().or_else(|| shown.clone()).unwrap_or_default();
         // iced's own button: the mark round it is this one's
-        // (`mark_field`), named by its row and value — the window's buttons
-        // mark themselves, and the ring stopped on it twice.
+        // — the window's buttons mark themselves, and it had two codes.
         let well = iced::widget::button(well)
             .padding(padding)
             .width(width)
             .height(stands)
             .style(theme::pick_well(open.is_some()))
             .on_press(super::heard::said(&spoken, press.clone()));
-        // Named by its field and the value it shows ("Display language:
-        // English") — not by the value pressing it gave next.
-        let well = super::jump::mark_field(well, press, shown.unwrap_or_default(), label);
+        let well = super::jump::mark(well, press);
         let list = open.map(|(_, row_at)| list(&picks, row_at, at, size, width));
         // A bare well's list ends at the well's right edge.
         let across = match (bare, width) {
@@ -375,9 +412,9 @@ fn list<'a>(
         } else {
             space().width(Length::Fixed(size)).into()
         };
-        // Its rows are the keys' (`App::picker_key`) and the pointer's: no
-        // stops of the ring — and a code each while jump mode's are up, as
-        // every row a pointer presses has.
+        // Its rows are the keys' (`App::picker_key`) and the pointer's, with
+        // a code each while jump mode's are up, as every row a pointer
+        // presses has.
         let pick = Message::Picker(PickerMsg::Pick(i));
         let choice = iced::widget::button(
             row![
@@ -456,8 +493,8 @@ mod tests {
         assert_ne!(key_of(&picks(&["a", "b"])), key_of(&other));
     }
 
-    /// A drop-down with nothing to choose from is no stop of the ring, has
-    /// no code and no word: each opened nothing and said nothing.
+    /// A drop-down with nothing to choose from has no code and no word: each
+    /// opened nothing and said nothing.
     #[test]
     fn a_drop_down_with_nothing_to_choose_from_is_pressed_by_nothing() {
         let build = |rows: Vec<String>| {

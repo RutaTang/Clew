@@ -36,7 +36,7 @@ use iced::advanced::text::paragraph::Plain;
 use iced::advanced::text::{self, Paragraph as _, Span, Text};
 use iced::advanced::widget::{Widget, tree};
 use iced::advanced::{Clipboard, Layout, Shell, layout, mouse, renderer};
-use iced::{Color, Element, Event, Font, Length, Point, Rectangle, Size};
+use iced::{Color, Element, Event, Font, Length, Point, Rectangle, Size, Vector};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::analyze::{MAX_WORD_CHARS, ident_range, line_window, word_range_at};
@@ -778,6 +778,9 @@ pub struct CodeView<'a, Message> {
     collapsed: Option<&'a HashSet<usize>>,
     on_press: Box<dyn Fn(Hit) -> Message + 'a>,
     on_drag: Box<dyn Fn(Hit) -> Message + 'a>,
+    /// A selection dragged past the view's edge: how far the view is to
+    /// scroll after it now, in pixels.
+    on_drag_scroll: Option<Box<dyn Fn(Vector) -> Message + 'a>>,
     /// Right-click: (line, col) hit + window point to place a context menu.
     on_context: Box<dyn Fn(Hit, Point) -> Message + 'a>,
     /// Hover over a new token: (line, col) hit + window point (for the peek).
@@ -858,6 +861,7 @@ impl<'a, Message> CodeView<'a, Message> {
             collapsed: None,
             on_press: Box::new(on_press),
             on_drag: Box::new(on_drag),
+            on_drag_scroll: None,
             on_context: Box::new(on_context),
             on_hover: None,
             on_hover_end: None,
@@ -926,6 +930,13 @@ impl<'a, Message> CodeView<'a, Message> {
 
     pub fn indent_guides(mut self, on: bool) -> Self {
         self.indent_guides = on;
+        self
+    }
+
+    /// The view scrolls after a selection dragged past its edge, by what `f`
+    /// is told each frame the pointer stays there.
+    pub fn on_drag_scroll(mut self, f: impl Fn(Vector) -> Message + 'a) -> Self {
+        self.on_drag_scroll = Some(Box::new(f));
         self
     }
 
@@ -1666,10 +1677,31 @@ impl<P> Default for StickyCache<P> {
     }
 }
 
-/// Per-widget state: measured monospace advance, drag flag, paragraph cache.
+/// The left button held since a press on the code.
+#[derive(Clone, Copy)]
+struct Drag {
+    /// The pointer, from the view's top left corner: not from the code's,
+    /// which moves under it as the view scrolls. Kept, as the pointer out of
+    /// the window is told of only while it moves.
+    at: Vector,
+    /// The view when the selection was last told to reach the pointer.
+    seen: Point,
+    /// The pointer moved or the wheel turned: a press that did neither
+    /// places the caret, however the view then moves.
+    moved: bool,
+    /// The last frame the view was scrolled in, the pointer past its edge.
+    scrolled: Option<std::time::Instant>,
+}
+
+/// How fast the view scrolls after a drag past its edge: as many pixels a
+/// second for each pixel past it, between the two numbers of lines.
+const DRAG_SCROLL_GAIN: f32 = 12.0;
+const DRAG_SCROLL_LINES: (f32, f32) = (6.0, 150.0);
+
+/// Per-widget state: measured monospace advance, drag, paragraph cache.
 struct State<P> {
     char_width: f32,
-    pressed: bool,
+    drag: Option<Drag>,
     /// True while Cmd/Ctrl is held — enables the go-to-definition affordance.
     cmd_held: bool,
     /// The token (line, first column) a hover was last reported for. Hover is
@@ -1709,7 +1741,7 @@ impl<P> Default for State<P> {
     fn default() -> Self {
         Self {
             char_width: 0.0,
-            pressed: false,
+            drag: None,
             cmd_held: false,
             last_hover: None,
             hover_row: None,
@@ -1934,7 +1966,12 @@ where
                         return;
                     }
                 }
-                state.pressed = true;
+                state.drag = cursor.position().map(|at| Drag {
+                    at: at - viewport.position(),
+                    seen: viewport.position(),
+                    moved: false,
+                    scrolled: None,
+                });
                 let hit = self.hit(state, point, Rounding::Under);
                 shell.publish((self.on_press)(hit));
                 shell.capture_event();
@@ -1959,16 +1996,20 @@ where
                         shell.request_redraw();
                     }
                 }
-                if state.pressed {
-                    // Clamp to the widget so a drag past the edges keeps selecting.
-                    if let Some(point) = cursor.position().map(|p| {
-                        Point::new(
-                            (p.x - bounds.x).clamp(0.0, bounds.width),
-                            (p.y - bounds.y).clamp(0.0, bounds.height),
-                        )
-                    }) {
-                        let hit = self.hit(state, point, Rounding::Nearest);
+                if let Some(mut drag) = state.drag {
+                    // Wherever it is: a scrollable gives the pointer that
+                    // left it as one over something else, with no position
+                    // of its own, and a drag past the edge did nothing.
+                    if let Some(at) = cursor.land().position() {
+                        drag.at = at - viewport.position();
+                        drag.seen = viewport.position();
+                        drag.moved = true;
+                        state.drag = Some(drag);
+                        let hit = self.drag_hit(state, drag, bounds, viewport);
                         shell.publish((self.on_drag)(hit));
+                        if self.drag_pull(state, drag, bounds, viewport) != Vector::ZERO {
+                            shell.request_redraw();
+                        }
                     }
                 } else {
                     // Cmd keeps the go-to-definition underline following the cursor.
@@ -2027,7 +2068,58 @@ where
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                state.pressed = false;
+                state.drag = None;
+            }
+            // The wheel turned with the button held: what scrolls in under
+            // the pointer is selected (the next frame, below).
+            Event::Mouse(mouse::Event::WheelScrolled { .. }) => {
+                if let Some(drag) = &mut state.drag {
+                    drag.moved = true;
+                }
+            }
+            Event::Window(iced::window::Event::RedrawRequested(now)) => {
+                let Some(mut drag) = state.drag.filter(|drag| drag.moved) else {
+                    return;
+                };
+                // The view moved since: the pointer, still, is over other
+                // code.
+                if drag.seen != viewport.position() {
+                    drag.seen = viewport.position();
+                    let hit = self.drag_hit(state, drag, bounds, viewport);
+                    shell.publish((self.on_drag)(hit));
+                }
+                let pull = self.drag_pull(state, drag, bounds, viewport);
+                if let Some(on_drag_scroll) = &self.on_drag_scroll
+                    && pull != Vector::ZERO
+                {
+                    // By the time since the last frame, so as fast on every
+                    // screen; a frame long in coming is no leap.
+                    let since = drag
+                        .scrolled
+                        .map_or(1.0 / 60.0, |at| (*now - at).as_secs_f32().min(0.05));
+                    let room = |by: f32, back: f32, on: f32| by.clamp(-back.max(0.0), on.max(0.0));
+                    let (right, _) = self.drag_edges(bounds, viewport);
+                    let by = Vector::new(
+                        room(
+                            pull.x * since,
+                            viewport.x - bounds.x,
+                            bounds.x + self.drag_line_end(state, drag, bounds, viewport) - right,
+                        ),
+                        room(
+                            pull.y * since,
+                            viewport.y - bounds.y,
+                            bounds.y + bounds.height - (viewport.y + viewport.height),
+                        ),
+                    );
+                    drag.scrolled = Some(*now);
+                    if by != Vector::ZERO {
+                        shell.publish(on_drag_scroll(by));
+                    }
+                    shell.request_redraw();
+                } else {
+                    drag.scrolled = None;
+                }
+                state.drag = Some(drag);
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
                 let Some(local) = text_point(cursor, bounds, viewport) else {
@@ -3349,6 +3441,121 @@ impl<Message> CodeView<'_, Message> {
         // The paragraph has inlay chips spliced in; map the visual column back
         // to the source column every Hit consumer expects.
         (line, self.unspliced_col(line, spliced))
+    }
+}
+
+impl<Message> CodeView<'_, Message> {
+    /// Where the code a drag can reach ends, right and top: left of the
+    /// minimap, and under the lines pinned over the code.
+    fn drag_edges(&self, bounds: Rectangle, viewport: &Rectangle) -> (f32, f32) {
+        let right = self
+            .minimap_band(viewport)
+            .map_or(viewport.x + viewport.width, |band| band.x);
+        let top = self
+            .sticky_band_bottom(bounds, *viewport)
+            .unwrap_or(viewport.y);
+        (right, top)
+    }
+
+    /// The line at display `row`, or the last one shown.
+    fn line_at_or_last(&self, row: usize) -> usize {
+        self.line_at_row(row)
+            .or_else(|| self.line_at_row(self.row_count().saturating_sub(1)))
+            .unwrap_or(self.lines.len().saturating_sub(1))
+    }
+
+    /// Where a selection dragged to `drag` ends: at the character nearest
+    /// the pointer. Above the code in view it takes the first line there
+    /// whole, and below it the last one — the file's own last too, the
+    /// pointer in the blank after it.
+    fn drag_hit<P: text::Paragraph<Font = Font> + Glyphs>(
+        &self,
+        state: &State<P>,
+        drag: Drag,
+        bounds: Rectangle,
+        viewport: &Rectangle,
+    ) -> Hit {
+        let at = viewport.position() + drag.at;
+        let (right, top) = self.drag_edges(bounds, viewport);
+        let row = |y: f32| ((y - bounds.y).max(0.0) / self.line_height) as usize;
+        if at.y < top {
+            return (self.line_at_or_last(row(top)), 0);
+        }
+        // The last row with any of it in view.
+        let foot = viewport.y + viewport.height;
+        if at.y >= foot || at.y >= bounds.y + bounds.height {
+            let line = self.line_at_or_last(row(foot - 1.0));
+            let end = self
+                .lines
+                .get(line)
+                .map_or(0, |l| display_cols(l, usize::MAX));
+            return (line, end);
+        }
+        let x = at.x.clamp(viewport.x, right.max(viewport.x));
+        let point = Point::new((x - bounds.x).max(0.0), at.y - bounds.y);
+        self.hit(state, point, Rounding::Nearest)
+    }
+
+    /// Where the line a drag is on ends, from the code's left edge.
+    fn drag_line_end<P: text::Paragraph<Font = Font> + Glyphs>(
+        &self,
+        state: &State<P>,
+        drag: Drag,
+        bounds: Rectangle,
+        viewport: &Rectangle,
+    ) -> f32 {
+        let at = viewport.position() + drag.at;
+        let row = ((at.y - bounds.y).max(0.0) / self.line_height) as usize;
+        let Some(line) = self.line_at_row(row) else {
+            return 0.0;
+        };
+        let end = |shaped: &Shaped<P>| {
+            let chars = shaped.map.chars;
+            shaped.boundary_x(chars, true, state.char_width)
+        };
+        let cache = state.cache.borrow();
+        let width = match cache.get(self.cache_key(), row) {
+            Some(shaped) => end(shaped),
+            None => end(&self.shape::<P>(line)),
+        };
+        // And the caret's room after it.
+        gutter_width(state.char_width, self.font_size) + width + state.char_width
+    }
+
+    /// How fast the view goes after a drag past its edge, in pixels a
+    /// second: not at all with the pointer inside, or nothing more that way.
+    fn drag_pull<P: text::Paragraph<Font = Font> + Glyphs>(
+        &self,
+        state: &State<P>,
+        drag: Drag,
+        bounds: Rectangle,
+        viewport: &Rectangle,
+    ) -> Vector {
+        let at = viewport.position() + drag.at;
+        let (right, top) = self.drag_edges(bounds, viewport);
+        let foot = viewport.y + viewport.height;
+        let speed = |past: f32| {
+            let (least, most) = DRAG_SCROLL_LINES;
+            let pace = past.abs() * DRAG_SCROLL_GAIN;
+            past.signum() * pace.clamp(least * self.line_height, most * self.line_height)
+        };
+        if at.y < top && viewport.y > bounds.y {
+            return Vector::new(0.0, speed(at.y - top));
+        }
+        if at.y >= foot && bounds.y + bounds.height > foot {
+            return Vector::new(0.0, speed(at.y - foot));
+        }
+        // Along the line it is on, while there is more of it.
+        if at.y >= top && at.y < foot {
+            if at.x < viewport.x && viewport.x > bounds.x {
+                return Vector::new(speed(at.x - viewport.x), 0.0);
+            }
+            if at.x > right && bounds.x + self.drag_line_end(state, drag, bounds, viewport) > right
+            {
+                return Vector::new(speed(at.x - right), 0.0);
+            }
+        }
+        Vector::ZERO
     }
 }
 

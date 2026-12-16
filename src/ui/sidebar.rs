@@ -508,7 +508,7 @@ pub(crate) fn walk_header(app: &App) -> Element<'_, Message> {
         // Enter submits the same way the Generate button does ("" = whole codebase).
         input = input.on_submit(Message::Walk(WalkMsg::Generate(app.walk_ui.input.clone())));
     }
-    let mut field = row![side_field(input, &app.walk_ui.input, placeholder)]
+    let mut field = row![side_field(input, &app.walk_ui.input)]
         .spacing(6)
         .align_y(iced::Center);
     if !is_search {
@@ -1361,13 +1361,10 @@ pub(crate) fn files_tab(app: &App) -> Element<'_, Message> {
             at as f32 * (TREE_ROW_H + TREE_ROW_GAP) - scrolled
         })
     };
-    // Named for the ring, as the view it is: the status bar was blank on it.
-    super::jump::field_named(
-        super::tree_keys::TreeKeys::new(tree, super::files_tree_keys_id())
-            .release(app.code_focused || held_above)
-            .cursor_row_y(cursor_row_y),
-        tr!("Files"),
-    )
+    super::tree_keys::TreeKeys::new(tree, super::files_tree_keys_id())
+        .release(app.code_focused || held_above)
+        .cursor_row_y(cursor_row_y)
+        .into()
 }
 
 /// What the working tree changes in the file at `rel`, as git letters it —
@@ -2043,7 +2040,6 @@ pub(crate) fn search_tab(app: &App) -> Element<'_, Message> {
     let input = side_field_marked(
         input,
         &app.proj.search.query,
-        tr!("Search Text"),
         app.proj
             .search
             .running
@@ -2101,15 +2097,11 @@ pub(crate) fn search_tab(app: &App) -> Element<'_, Message> {
     )
     .on_input(|v| Message::Nav(NavMsg::SearchIncludeChanged(v)))
     .on_submit(Message::Nav(NavMsg::SearchSubmitted));
-    let include = side_field(
-        include,
-        &app.proj.search.include,
-        tr!("Files to include (e.g. src/**)"),
-    );
+    let include = side_field(include, &app.proj.search.include);
     let exclude = text_input(tr!("Files to Exclude"), &app.proj.search.exclude)
         .on_input(|v| Message::Nav(NavMsg::SearchExcludeChanged(v)))
         .on_submit(Message::Nav(NavMsg::SearchSubmitted));
-    let exclude = side_field(exclude, &app.proj.search.exclude, tr!("Files to Exclude"));
+    let exclude = side_field(exclude, &app.proj.search.exclude);
 
     // A search that found nothing: said as every view says it has nothing
     // to show, in its middle — "0 matches" in small print under the fields
@@ -2384,7 +2376,7 @@ pub(crate) fn stop_label(app: &App, loc: &crate::history::Loc, label: Option<&st
         let symbols = app.proj.symbol_index_by_file.get(&loc.path)?;
         let starts: Vec<usize> = symbols
             .iter()
-            .filter(|s| s.name == name && matches!(s.kind.as_str(), "function" | "method"))
+            .filter(|s| s.name == name && crate::outline::is_callable(&s.kind))
             .map(|s| s.line)
             .collect();
         (!starts.is_empty()).then_some(starts)
@@ -2393,17 +2385,23 @@ pub(crate) fn stop_label(app: &App, loc: &crate::history::Loc, label: Option<&st
         // Inside the function, not at its head: its line too, as a stop
         // noted by line says it — two stops in give_back() read as the same
         // place twice.
-        (Some(name), Some(starts)) => match loc.line {
-            Some(line) if !starts.contains(&line) => format!("{name}():{line}"),
-            _ => format!("{name}()"),
-        },
+        (Some(name), Some(starts)) => {
+            let said = crate::app::explain::called_said(&loc.path, name);
+            match loc.line {
+                Some(line) if !starts.contains(&line) => format!("{said}:{line}"),
+                _ => said,
+            }
+        }
         // A stop recorded by its line: the function it was in, and the
         // line — "pricing.py:20" did not say it was inside discounts().
         (None, _) => match loc
             .line
             .and_then(|line| Some((app.function_around(&loc.path, line)?, line)))
         {
-            Some((name, line)) => format!("{name}():{line}"),
+            Some((name, line)) => {
+                let said = crate::app::explain::called_said(&loc.path, &name);
+                format!("{said}:{line}")
+            }
             None => loc_label(loc, label),
         },
         _ => loc_label(loc, label),
@@ -3681,7 +3679,6 @@ pub(crate) fn semantic_tab(app: &App) -> Element<'_, Message> {
     let head = side_field_marked(
         input,
         &app.proj.semantic_query,
-        tr!("Semantic Search"),
         searching.then(|| super::meter::spinning(Glyph::Refresh, theme::accent(), 13.0)),
     );
 
@@ -3823,7 +3820,7 @@ fn found_row<'a>(
             let own = rel.rsplit('/').next().unwrap_or(&rel).to_string();
             // A function as the reading trail says one: "total()".
             let said = match node {
-                Node::Function { .. } => format!("{name}()"),
+                Node::Function { .. } => crate::app::explain::called_said(file, name),
                 _ => name.clone(),
             };
             (
@@ -3990,17 +3987,13 @@ pub(crate) fn search_field<'a>(
 fn side_field<'a>(
     input: iced::widget::TextInput<'a, Message>,
     value: &str,
-    name: &str,
 ) -> Element<'a, Message> {
     side_field_holding(
-        super::jump::field_named(
-            ts::field_in(
-                input.style(theme::bare_input),
-                FILTER_H - 2.0,
-                ts::INTER,
-                FIELD_SIZE,
-            ),
-            name,
+        ts::field_in(
+            input.style(theme::bare_input),
+            FILTER_H - 2.0,
+            ts::INTER,
+            FIELD_SIZE,
         ),
         value,
     )
@@ -4014,17 +4007,13 @@ fn side_field<'a>(
 fn side_field_marked<'a>(
     input: iced::widget::TextInput<'a, Message>,
     value: &str,
-    name: &str,
     mark: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let mut inside = row![super::jump::field_named(
-        ts::field_in(
-            input.style(theme::bare_input),
-            FILTER_H - 2.0,
-            ts::INTER,
-            FIELD_SIZE,
-        ),
-        name,
+    let mut inside = row![ts::field_in(
+        input.style(theme::bare_input),
+        FILTER_H - 2.0,
+        ts::INTER,
+        FIELD_SIZE,
     )]
     .spacing(8)
     .height(Fill)
@@ -4076,10 +4065,7 @@ pub(crate) fn search_box<'a>(
     }
     let mut field = row![
         glyph::icon(Glyph::Search, theme::dim(), 13.0),
-        super::jump::field_named(
-            ts::field_in(input, FILTER_H - 2.0, ts::INTER, FIELD_SIZE),
-            placeholder,
-        ),
+        ts::field_in(input, FILTER_H - 2.0, ts::INTER, FIELD_SIZE),
     ]
     .spacing(8)
     .height(Fill)

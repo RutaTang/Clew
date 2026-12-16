@@ -1152,6 +1152,23 @@ fn reached_from_rows<'a>(
     out
 }
 
+/// What kind of function the project's index has the function `node` as: a
+/// theorem is one that is proved.
+fn kind_of(app: &App, node: &crate::explain::Node) -> String {
+    let crate::explain::Node::Function { file, name, .. } = node else {
+        return String::new();
+    };
+    app.proj
+        .symbol_index_by_file
+        .get(file)
+        .and_then(|symbols| {
+            symbols
+                .iter()
+                .find(|s| s.name == *name && crate::outline::is_callable(&s.kind))
+        })
+        .map_or_else(|| "function".to_string(), |s| s.kind.clone())
+}
+
 /// The Explain tab's content: the explanation of the node under the caret (or
 /// the Cmd+clicked file/folder) — its summary or block detail, the action
 /// buttons, and a drill-down into the summaries it contains.
@@ -1169,7 +1186,14 @@ pub(crate) fn explain_content(app: &App) -> Element<'_, Message> {
         Node::Function { file, name, .. } => (
             name.clone(),
             match file.file_name() {
-                Some(f) => tr!("function in {file}", file = f.to_string_lossy()),
+                Some(f) => tr!(
+                    "{kind} in {file}",
+                    kind = super::panes::kind_in_words(
+                        crate::highlight::detect(file),
+                        &kind_of(app, node)
+                    ),
+                    file = f.to_string_lossy()
+                ),
                 None => "fn".to_string(),
             },
             true,
@@ -1239,7 +1263,7 @@ pub(crate) fn explain_content(app: &App) -> Element<'_, Message> {
     let explained = explain.cache.contains_key(node);
     // Code is explained by itself, in one call. A folder's note is written
     // from the notes on what it holds: Explain All writes those first.
-    let alone = explained || matches!(node, Node::Function { .. } | Node::File(_));
+    let alone = explained || !matches!(node, Node::Folder(_));
     let one_call = Some(tr!("Explain This with AI (One AI Call)"));
     let state = if explain.running && explain.pass_target.as_ref() == Some(node) {
         Explains::Busy
@@ -1276,10 +1300,25 @@ pub(crate) fn explain_content(app: &App) -> Element<'_, Message> {
         None,
         true,
         Message::Ask(AskMsg::Suggested(match node {
-            Node::Function { file, name, .. } | Node::Type { file, name, .. } => tr!(
-                "What does `{name}` in {file} do, and why is it written this way?",
-                name = name,
-                file = rel_of(app, file)
+            Node::Function {
+                file,
+                name,
+                ordinal,
+            } => super::panes::ask_about(
+                name,
+                &rel_of(app, file),
+                crate::explain::As::Function(*ordinal),
+                &kind_of(app, node),
+            ),
+            Node::Type {
+                file,
+                name,
+                ordinal,
+            } => super::panes::ask_about(
+                name,
+                &rel_of(app, file),
+                crate::explain::As::Type(*ordinal),
+                "",
             ),
             Node::File(p) | Node::Folder(p) => tr!(
                 "What does {file} do, and why is it written this way?",

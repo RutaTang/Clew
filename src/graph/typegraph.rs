@@ -25,24 +25,7 @@ use std::path::{Path, PathBuf};
 use clew_core::apidoc::{BASE_REF, FACT_REF};
 use clew_protocol::{DocFile, DocItem, StructureIndex};
 
-/// The item kinds that are types.
-pub const TYPE_KINDS: &[&str] = &[
-    "struct",
-    "class",
-    "enum",
-    "interface",
-    "trait",
-    // A Dart mixin: what a class is declared `with`.
-    "mixin",
-    "type",
-    "union",
-    // A SQL table (or view) is a type of the schema, and its foreign keys
-    // (what it selects from) are its references; a Lean inductive type is an
-    // algebraic data type.
-    "table",
-    "view",
-    "inductive",
-];
+pub use clew_core::outline::TYPE_KINDS;
 
 /// Whether an item of `kind` is a function or method (whose body's types are
 /// its own).
