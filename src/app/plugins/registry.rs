@@ -149,6 +149,7 @@ impl Plugins {
                 from: &listing.download,
                 version: &listing.version,
                 needs: listing.needs(),
+                manifest: None,
                 name: &listing.name,
                 name_here: listing.name_in(lang),
                 lang,

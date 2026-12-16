@@ -129,7 +129,7 @@ pub(crate) fn group_with<'a>(
 /// the text over the card, as a tooltip's edge is: the page's hairline,
 /// tuned for the page, was all but the card's own grey on it and the rows
 /// ran together. In light the hairline reads, and stays.
-fn rule<'a>() -> Element<'a, Message> {
+pub(super) fn rule<'a>() -> Element<'a, Message> {
     container(space().width(Fill).height(1))
         .width(Fill)
         .height(1)
@@ -159,7 +159,7 @@ fn label_saying<'a>(label: String, about: Option<String>, wrong: bool) -> Elemen
 }
 
 /// [`label_saying`], what it is for (`info`) behind an ⓘ beside its name.
-fn label_full<'a>(
+pub(crate) fn label_full<'a>(
     label: String,
     info: Option<String>,
     about: Option<String>,

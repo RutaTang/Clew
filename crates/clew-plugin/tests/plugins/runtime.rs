@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use clew_plugin::manifest::SettingValue;
 use clew_plugin::runtime::{
-    BlameLine, Block, Commit, Failure, Hit, Host, Invocation, Level, Limits, Loaded, Outcome,
-    ProjectInfo, Query, Runtime, Symbol,
+    BlameLine, Block, Cell, Commit, Failure, Hit, Host, Invocation, Level, Limits, Loaded, Look,
+    Outcome, ProjectInfo, Query, Runtime, Symbol,
 };
 use clew_rules::plugin::{GIT, READ};
 
@@ -196,14 +196,89 @@ fn a_view_comes_back_checked() {
         panic!("not a view");
     };
     assert_eq!(view.title, "Every block");
-    assert_eq!(view.blocks.len(), 8);
+    assert_eq!(view.blocks.len(), 11);
     let Block::Items(items) = &view.blocks[3] else {
         panic!()
     };
     assert_eq!(items[0].at.as_ref().unwrap().path, "src/lib.rs");
+    assert_eq!(items[0].tag_icon.as_deref(), Some("globe"));
+    assert_eq!(items[0].icon.as_deref(), Some("table"));
+    assert_eq!(
+        (items[1].icon.as_deref(), items[1].level),
+        (None, Some(Level::Warning)),
+        "an icon Clew does not have is none"
+    );
     assert!(
         items[1].at.is_none(),
         "a place outside the project is dropped"
+    );
+    let Block::Table(table) = &view.blocks[5] else {
+        panic!()
+    };
+    assert_eq!(table.rows[0].cells, ["a", "1"].map(Cell::from));
+    let [name, none] = &table.rows[1].cells[..] else {
+        panic!()
+    };
+    assert_eq!((name.look, name.level), (Look::Plain, Some(Level::Error)));
+    assert_eq!(
+        (none.look, none.icon.as_deref()),
+        (Look::Icon, Some("minus"))
+    );
+    let [kind, count] = &table.rows[2].cells[..] else {
+        panic!()
+    };
+    assert_eq!((kind.look, count.look), (Look::Tag, Look::Quiet));
+    assert_eq!(count.icon, None, "an icon Clew does not have is none");
+    let Block::Chart(chart) = &view.blocks[8] else {
+        panic!()
+    };
+    assert_eq!(
+        (chart.title.as_str(), chart.total.as_str()),
+        ("Requests", "3 in all")
+    );
+    let bars = chart.bars.iter().map(|b| (b.label.as_str(), b.value));
+    assert_eq!(bars.collect::<Vec<_>>(), [("13:00", 1.0), ("14:00", 2.0)]);
+    let Block::Diagram(diagram) = &view.blocks[9] else {
+        panic!()
+    };
+    // The card of no group is left out, and the lines follow the others.
+    let cards = diagram.cards.iter();
+    let cards = cards.map(|c| {
+        (
+            c.title.as_str(),
+            c.group,
+            c.at.is_some(),
+            c.action.is_some(),
+        )
+    });
+    assert_eq!(
+        cards.collect::<Vec<_>>(),
+        [
+            ("send", 0, true, false),
+            ("pay", 0, false, false),
+            ("invoices", 1, false, true)
+        ]
+    );
+    let lines = diagram.lines.iter();
+    let lines = lines.map(|l| (l.from, l.to, l.label.as_str()));
+    assert_eq!(
+        lines.collect::<Vec<_>>(),
+        [(0, 2, "Read"), (1, 2, "Insert")]
+    );
+    assert_eq!(diagram.about, Some(2));
+    let Block::Stats(stats) = &view.blocks[10] else {
+        panic!()
+    };
+    let stats = stats.iter().map(|s| {
+        let said = (s.value.as_str(), s.label.as_str());
+        (said, s.icon.as_deref(), s.level, s.action.is_some())
+    });
+    assert_eq!(
+        stats.collect::<Vec<_>>(),
+        [
+            (("12", "Tables"), Some("table"), None, true),
+            (("Down", "Storage"), None, Some(Level::Error), false)
+        ]
     );
 }
 
@@ -598,7 +673,7 @@ fn a_manifest_that_hides_a_permission_is_refused() {
 fn a_sidebar_view_is_built_and_its_rows_say_what_they_run() {
     use clew_plugin::runtime::Action;
     let (_, inspected) = fixture("views");
-    assert_eq!(inspected.api, clew_plugin::inspect::Api::V0_3);
+    assert_eq!(inspected.api, clew_plugin::inspect::Api::V0_4);
     let listed: Vec<(&str, &str)> = inspected
         .manifest
         .views
@@ -792,6 +867,84 @@ fn a_plugin_reads_what_its_settings_are_set_to() {
     );
 }
 
+// -- clew:plugin 0.3, as Clew 0.10 built plugins for it --------------------------
+
+/// A plugin built for 0.3 runs as it did: its permissions by the same rule,
+/// its settings, its views and the actions of its rows; a table's cells,
+/// which were text alone, are drawn plain.
+#[test]
+fn plugins_built_for_0_3_run_as_they_did() {
+    use clew_plugin::runtime::Action;
+    let data = data("api-0-3");
+    let runtime = Runtime::new(Some(data.to_path_buf())).unwrap();
+    let (bytes, inspected) = fixture("api-0.3/views");
+    assert_eq!(inspected.api, clew_plugin::inspect::Api::V0_3);
+    assert!(inspected.exports.iter().all(|e| e.ends_with("@0.3.0")));
+    assert!(
+        runtime.load(&bytes, &inspected, 0).is_err(),
+        "not without read"
+    );
+    let loaded = runtime.load(&bytes, &inspected, READ).unwrap();
+    let host = Arc::new(FakeHost {
+        set: vec![("limit", SettingValue::Number(7))],
+        ..Default::default()
+    });
+    let run = |command: &str| {
+        loaded.run(
+            host.clone(),
+            command,
+            &at(Some("src/main.rs"), Some(2)),
+            quick(),
+        )
+    };
+    assert_eq!(
+        run("read").unwrap(),
+        Outcome::Say("src/main.rs has 3 lines, 2 files in demo".into())
+    );
+    assert_eq!(run("store").unwrap(), Outcome::Say("run 1".into()));
+    assert!(matches!(run("settings").unwrap(), Outcome::Say(said) if said.contains("7 rows")));
+    let Outcome::Show(view) = run("all-blocks").unwrap() else {
+        panic!("not a view");
+    };
+    assert_eq!(view.blocks.len(), 8);
+    let Block::Table(table) = &view.blocks[5] else {
+        panic!()
+    };
+    assert_eq!(table.rows[0].cells, ["a", "1"].map(Cell::from));
+    assert_eq!(table.rows[0].cells[0].look, Look::Plain);
+    let Block::Items(items) = &view.blocks[3] else {
+        panic!()
+    };
+    assert_eq!(
+        (items[0].tag.as_deref(), &items[0].tag_icon),
+        (Some("tag"), &None)
+    );
+    let view = loaded
+        .view(host.clone(), "tables", Some("src/main.rs"), quick())
+        .unwrap();
+    let Block::Tree(rows) = &view.blocks[1] else {
+        panic!("{:?}", view.blocks)
+    };
+    let action = Action {
+        command: "table".into(),
+        input: Some("users".into()),
+    };
+    assert_eq!(rows[1].action, Some(action));
+    let graph = loaded.graph(host.clone(), "pair", Limits::GRAPH).unwrap();
+    assert_eq!((graph.nodes.len(), graph.edges.len()), (2, 1));
+
+    let (bytes, git) = fixture("api-0.3/git-log");
+    assert_eq!(git.needs, GIT);
+    assert!(runtime.load(&bytes, &git, READ).is_err());
+    let loaded = runtime.load(&bytes, &git, GIT).unwrap();
+    assert_eq!(
+        loaded
+            .run(host, "latest", &at(None, None), quick())
+            .unwrap(),
+        Outcome::Say("First by Ada".into())
+    );
+}
+
 // -- clew:plugin 0.2, as Clew 0.9 built plugins for it ---------------------------
 
 /// A plugin built for 0.2 runs as it did: its permissions by the same
@@ -942,7 +1095,7 @@ fn plugins_built_for_0_1_run_as_they_did() {
         panic!()
     };
     assert_eq!(table.columns, ["Name", "Count"]);
-    assert_eq!(table.rows[0].cells, ["a", "1"]);
+    assert_eq!(table.rows[0].cells, ["a", "1"].map(Cell::from));
     assert_eq!(table.rows[0].action, None);
     assert!(matches!(&view.blocks[2], Block::Notice(n) if n.level == Level::Warning));
 

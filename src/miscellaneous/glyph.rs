@@ -122,6 +122,24 @@ pub enum Glyph {
     PieChart,
     /// Two people: who uses it.
     Users,
+    /// One person: theirs.
+    User,
+    /// The globe: anyone anywhere.
+    Globe,
+    /// A mark in an octagon: something is wrong there.
+    Alert,
+    /// A funnel: the ones let through.
+    Filter,
+    /// A question mark, bare: not known.
+    Question,
+    /// The brackets and the slash of a tag: code.
+    Code,
+    /// A grid under its head: a table of a database.
+    Table,
+    /// A pail: where files are kept.
+    Bucket,
+    /// An f, as mathematics writes one: a function.
+    Function,
     // Graph-map header
     List,
     Cube,
@@ -809,6 +827,37 @@ fn body(g: Glyph) -> &'static str {
         Users => {
             "<circle cx='9' cy='8' r='3.5'/><path d='M2.5 20v-1a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5v1'/>\
              <path d='M16 4.7a3.5 3.5 0 0 1 0 6.6'/><path d='M18.5 14.3a5 5 0 0 1 3 4.7v1'/>"
+        }
+        User => {
+            "<circle cx='12' cy='8' r='3.75'/><path d='M5 20.25v-1a5.25 5.25 0 0 1 5.25-5.25h3.5A5.25 5.25 0 0 1 19 19.25v1'/>"
+        }
+        Globe => {
+            "<circle cx='12' cy='12' r='8.75'/><path d='M3.25 12h17.5'/>\
+             <path d='M12 3.25c2.4 2.4 3.6 5.3 3.6 8.75s-1.2 6.35-3.6 8.75c-2.4-2.4-3.6-5.3-3.6-8.75S9.6 5.65 12 3.25Z'/>"
+        }
+        Alert => {
+            "<path d='M8.35 3.25h7.3l5.1 5.1v7.3l-5.1 5.1h-7.3l-5.1-5.1v-7.3Z'/>\
+             <path d='M12 7.9v4.9'/><path d='M12 16h.01'/>"
+        }
+        Filter => "<path d='M4 5h16l-6.25 7.5v6.75l-3.5-2V12.5Z'/>",
+        Question => {
+            "<path d='M8.75 8.75a3.25 3.25 0 1 1 4.9 2.8c-1.05.6-1.65 1.2-1.65 2.45'/><path d='M12 17.75h.01'/>"
+        }
+        Code => {
+            "<path d='M8 7.25 3.25 12 8 16.75'/><path d='M16 7.25 20.75 12 16 16.75'/>\
+             <path d='M13.75 5.25l-3.5 13.5'/>"
+        }
+        Table => {
+            "<rect x='3.5' y='4.25' width='17' height='15.5' rx='2'/><path d='M3.5 9.25h17'/>\
+             <path d='M3.5 14.5h17'/><path d='M9.75 9.25v10.5'/>"
+        }
+        Bucket => {
+            "<ellipse cx='12' cy='6.75' rx='7.75' ry='2.75'/>\
+             <path d='M4.25 6.75 6.2 18.3c.2 1.2 2.7 2.2 5.8 2.2s5.6-1 5.8-2.2L19.75 6.75'/>"
+        }
+        Function => {
+            "<path d='M17.25 4.6c-3-1.1-4.7.3-5.25 3.4l-1.75 8.6c-.6 3-2.1 4-4.75 3'/>\
+             <path d='M7.75 10.5h8'/>"
         }
         // A neck, a cone, and what is in it.
         Flask => {

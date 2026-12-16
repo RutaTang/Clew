@@ -435,8 +435,10 @@ fn plugin_command(args: &[&str]) -> (Option<i32>, String, String) {
 fn plugin_inspect_prints_what_a_plugin_is() {
     let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/../clew-plugin/fixtures");
     for (file, id, api, permission, views) in [
-        ("views.wasm", "views", "0.3", "read", 3),
-        ("git-log.wasm", "git-log", "0.3", "git", 0),
+        ("views.wasm", "views", "0.4", "read", 3),
+        ("git-log.wasm", "git-log", "0.4", "git", 0),
+        ("service.wasm", "service", "0.4", "network", 0),
+        ("api-0.3/views.wasm", "views", "0.3", "read", 3),
         ("api-0.2/views.wasm", "views", "0.2", "read", 3),
         ("api-0.1/git-log.wasm", "git-log", "0.1", "git", 0),
     ] {
@@ -448,6 +450,11 @@ fn plugin_inspect_prints_what_a_plugin_is() {
         assert_eq!(said["version"], "0.1.0", "{file}");
         assert_eq!(said["api"], api, "{file}");
         assert_eq!(said["permissions"], serde_json::json!([permission]));
+        let connects: &[&str] = match id {
+            "service" => &["api.example.com", "*"],
+            _ => &[],
+        };
+        assert_eq!(said["connects"], serde_json::json!(connects), "{file}");
         assert_eq!(said["views"].as_array().unwrap().len(), views, "{file}");
         assert!(!said["commands"].as_array().unwrap().is_empty(), "{file}");
         let bytes = std::fs::read(&path).unwrap();

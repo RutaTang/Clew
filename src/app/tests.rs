@@ -22,6 +22,9 @@ mod integrations;
 mod navigation_debug;
 mod overview_walks;
 mod palette;
+// A service run here in place of a plugin's is for debug builds alone.
+#[cfg(debug_assertions)]
+mod plugin_connect;
 mod plugin_places;
 mod plugin_store;
 mod projectmap;
@@ -44720,12 +44723,14 @@ fn the_largest_plugin_page_is_drawn_in_time() {
     let items = (0..clew_plugin::runtime::MAX_ROWS + 10)
         .map(|i| Item {
             title: format!("TODO number {i} in a long project"),
+            icon: None,
             detail: Some("a line of detail under it".into()),
             at: Some(Location {
                 path: "src/lib.rs".into(),
                 line: (i % 50) as u32,
             }),
             tag: Some(format!("{i}")),
+            tag_icon: None,
             level: None,
             action: None,
         })
@@ -44837,9 +44842,11 @@ fn a_plugin_page_draws_every_block_and_its_rows_open_the_code() {
             }),
             Block::Items(vec![Item {
                 title: "origin".into(),
+                icon: None,
                 detail: Some("three words".into()),
                 at: at(3),
                 tag: Some("3".into()),
+                tag_icon: None,
                 level: None,
                 action: None,
             }]),
@@ -44847,17 +44854,21 @@ fn a_plugin_page_draws_every_block_and_its_rows_open_the_code() {
                 TreeRow {
                     depth: 0,
                     title: "src".into(),
+                    icon: None,
                     detail: None,
                     at: None,
                     tag: None,
+                    tag_icon: None,
                     action: None,
                 },
                 TreeRow {
                     depth: 1,
                     title: "lib.rs".into(),
+                    icon: None,
                     detail: None,
                     at: at(1),
                     tag: Some("12".into()),
+                    tag_icon: None,
                     action: None,
                 },
             ]),
@@ -45692,9 +45703,11 @@ fn a_page_run_again_that_answers_in_words_says_them_in_place_of_its_rows() {
         title: "Words".into(),
         blocks: vec![Block::Items(vec![Item {
             title: "lorem".into(),
+            icon: None,
             detail: None,
             at: None,
             tag: Some("12".into()),
+            tag_icon: None,
             level: None,
             action: None,
         }])],

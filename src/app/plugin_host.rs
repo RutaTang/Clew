@@ -12,8 +12,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clew_core::fs_scan::FileEntry;
-use clew_plugin::manifest::SettingValue;
-use clew_plugin::runtime::{BlameLine, Commit, Hit, Host, Level, ProjectInfo, Query, Symbol};
+use clew_plugin::manifest::{Connection, SettingValue};
+use clew_plugin::runtime::{
+    BlameLine, Commit, Hit, Host, Level, NetFailure, ProjectInfo, Query, Request, Response, Symbol,
+};
 
 use crate::app::rpc::AiClient;
 
@@ -47,6 +49,9 @@ pub(crate) struct ProjectHost {
     /// What the user set the plugin's settings to, as the run began: one
     /// changed meanwhile is the next run's.
     settings: std::collections::BTreeMap<String, SettingValue>,
+    /// Where the tokens the user gave are kept, and the plugin run, whose
+    /// they are; `None` for one only tried, which connects to nothing.
+    tokens: Option<(PathBuf, String)>,
 }
 
 /// `done` of `total`, packed as [`ProjectHost`] keeps it.
@@ -58,6 +63,9 @@ pub(crate) fn unpack_progress(packed: u64) -> (u32, u32) {
 #[derive(Debug, Clone)]
 pub(crate) enum HostEvent {
     Log(Level, String),
+    /// It asks for the user to be shown where this connection of its is
+    /// connected.
+    Connect(String),
 }
 
 impl ProjectHost {
@@ -79,6 +87,7 @@ impl ProjectHost {
             ends: Default::default(),
             index: Default::default(),
             settings: Default::default(),
+            tokens: None,
         }
     }
 
@@ -102,6 +111,7 @@ impl ProjectHost {
             ends: Default::default(),
             index: Default::default(),
             settings: Default::default(),
+            tokens: None,
         }
     }
 
@@ -117,6 +127,13 @@ impl ProjectHost {
         settings: std::collections::BTreeMap<String, SettingValue>,
     ) -> Self {
         self.settings = settings;
+        self
+    }
+
+    /// The plugin run is `id`, installed in `data`: what it connects to is
+    /// sent the tokens the user gave it there.
+    pub(crate) fn with_tokens(mut self, data: PathBuf, id: String) -> Self {
+        self.tokens = Some((data, id));
         self
     }
 
@@ -356,6 +373,33 @@ impl Host for ProjectHost {
                 commit: b.commit,
             })
             .collect())
+    }
+
+    fn send(&self, connection: &Connection, request: &Request) -> Result<Response, NetFailure> {
+        use clew_plugin::connect::{REQUEST_DEADLINE, send};
+        let Some((data, id)) = &self.tokens else {
+            return Err(NetFailure::NotConnected);
+        };
+        let ends = *self.ends.lock().unwrap_or_else(|e| e.into_inner());
+        let within = ends.map_or(REQUEST_DEADLINE, |ends| {
+            ends.saturating_duration_since(std::time::Instant::now())
+        });
+        send(data, id, connection, request, within, &|| self.stop_asked())
+    }
+
+    fn connected(&self, connection: &Connection) -> bool {
+        let tokens = self.tokens.as_ref();
+        tokens.is_some_and(|(data, id)| clew_plugin::tokens::connected(data, id, connection))
+    }
+
+    fn address(&self, connection: &Connection) -> Option<String> {
+        let (data, id) = self.tokens.as_ref()?;
+        clew_plugin::tokens::address(data, id, connection)
+    }
+
+    fn connect(&self, connection: &Connection) {
+        let mut events = self.events.lock().unwrap_or_else(|e| e.into_inner());
+        events.push(HostEvent::Connect(connection.id.clone()));
     }
 
     fn progress(&self, done: u32, total: u32) {

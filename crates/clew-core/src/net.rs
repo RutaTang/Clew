@@ -222,6 +222,66 @@ pub fn is_loopback_http(url: &str) -> bool {
     })
 }
 
+/// Whether `host` is on the user's own network by its name alone: this
+/// computer, an address no one on the internet has, or a name no one there
+/// can register. Not a link-local address, where a cloud's own machines
+/// find the keys they were given.
+fn is_home_host(host: &str) -> bool {
+    use std::net::IpAddr;
+    const HOME: [&str; 5] = [".local", ".lan", ".internal", ".home.arpa", ".localhost"];
+    match host.parse::<IpAddr>() {
+        // 100.64.0.0/10 is what a carrier, or a private network laid over
+        // the internet, gives.
+        Ok(IpAddr::V4(ip)) => {
+            let [a, b, ..] = ip.octets();
+            ip.is_loopback() || ip.is_private() || a == 100 && b & 0xc0 == 64
+        }
+        Ok(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local(),
+        Err(_) => !host.contains('.') || HOME.iter().any(|end| host.ends_with(end)),
+    }
+}
+
+/// Why what was typed is not where a service of the user's own is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotOwn {
+    /// It is no address.
+    NotOne,
+    /// Plain http out on the internet, where anyone on the way reads what
+    /// is sent.
+    Open,
+}
+
+/// The address of a service the user runs, as they may type or paste it:
+/// `localhost:8000`, or any page of it. Only where it is is kept
+/// (`http://localhost:8000`). With no `https://` or `http://` before it, it
+/// is taken for http on their own network and for https elsewhere.
+pub fn own_address(typed: &str) -> Result<String, NotOwn> {
+    let typed = typed.trim();
+    let (named, rest) = match typed.split_once("://") {
+        Some((scheme, rest)) => (Some(scheme.to_ascii_lowercase()), rest),
+        None => (None, typed),
+    };
+    if rest.is_empty() || !typed.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(NotOwn::NotOne);
+    }
+    let read = |scheme: &str| {
+        let url = url::Url::parse(&format!("{scheme}://{rest}")).ok()?;
+        let named = !url.username().is_empty() || url.password().is_some();
+        let host = url_scheme_host(url.as_str())?.1;
+        (!named && !host.is_empty()).then(|| (url.origin().ascii_serialization(), host))
+    };
+    let (https, host) = read("https").ok_or(NotOwn::NotOne)?;
+    let home = is_home_host(&host);
+    match named.as_deref() {
+        Some("https") => Ok(https),
+        None if !home => Ok(https),
+        // Read again for its port: https's own is no port of http's.
+        Some("http") | None if home => read("http").map(|(at, _)| at).ok_or(NotOwn::NotOne),
+        Some("http") => Err(NotOwn::Open),
+        _ => Err(NotOwn::NotOne),
+    }
+}
+
 fn is_loopback_host(host: &str) -> bool {
     host == "localhost"
         || host.ends_with(".localhost")
@@ -4461,7 +4521,20 @@ fn hop_agent(
     if !https && !is_loopback_http(url) {
         return Err(format!("only HTTPS URLs are allowed: {url}"));
     }
-    let via = via(url, proxies);
+    agent_to(url, proxies, wire)
+}
+
+/// [`hop_agent`], its caller having seen to it that `url` is one it may
+/// send to ([`ask`]'s may be plain http on the user's own network). That
+/// goes there straight, past any proxy: one out on the internet would read
+/// the token sent with it.
+fn agent_to(
+    url: &str,
+    proxies: &ProxySources<'_>,
+    wire: &Wire,
+) -> Result<(ureq::Agent, Option<Via>), String> {
+    let https = url_scheme_host(url).is_some_and(|(scheme, _)| scheme == "https");
+    let via = https.then(|| via(url, proxies)).flatten();
     let route = route(via.as_ref().map(|via| via.spec.as_str()))?;
     // Redirects are followed by `transfer_with`, one agent per hop — never
     // inside ureq (`agent`), whose one route would cover every hop, and which
@@ -4587,6 +4660,163 @@ pub fn download(
     mut on_progress: impl FnMut(u64, Option<u64>),
 ) -> Result<u64, String> {
     transfer(url, headers, limits, cancel, sink, &mut on_progress)
+}
+
+/// What a service answered to [`ask`], whatever its status says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+/// The address of `path` on `address` (`https://api.example.com`), each of
+/// `query`'s pairs after it. Every part of the path is written as that part
+/// and nothing else: a `?`, a `#`, a `/` or a `%` in one is escaped.
+pub fn address_of(address: &str, path: &str, query: &[(String, String)]) -> Result<String, String> {
+    let bad = || format!("{address} is not the address of a service");
+    let mut url = url::Url::parse(address).map_err(|_| bad())?;
+    let origin = url.origin();
+    url.path_segments_mut()
+        .map_err(|()| bad())?
+        .clear()
+        .extend(path.trim_start_matches('/').split('/'));
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
+    }
+    match url.origin() == origin {
+        true => Ok(url.to_string()),
+        false => Err(bad()),
+    }
+}
+
+/// Ask the service at `url` once: a GET, or with `json` a POST of it. Its
+/// answer is given whatever its status, a redirect's included, which is not
+/// followed: what `headers` carry goes nowhere but there. HTTPS, or plain
+/// http on the user's own network ([`own_address`]). Given up the moment
+/// `cancelled` says so, its connection closed. A failure does not name the
+/// address, whose query may hold what is the user's own.
+pub fn ask(
+    url: &str,
+    headers: &[(&str, &str)],
+    json: Option<&str>,
+    limits: Limits,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Reply, String> {
+    const CANCELLED: &str = "it was cancelled";
+    const LATE: &str = "it took too long to answer";
+    let safe = url_scheme_host(url)
+        .is_some_and(|(scheme, host)| scheme == "https" || scheme == "http" && is_home_host(&host));
+    if !safe {
+        return Err("only HTTPS addresses are asked".into());
+    }
+    let wire = Arc::new(Wire::new(limits.max_bytes));
+    let deadline = Instant::now() + limits.deadline;
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let job = {
+        let (url, stop, wire) = (url.to_string(), stop.clone(), wire.clone());
+        let json = json.map(str::to_string);
+        let headers: Vec<(String, String)> = headers
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        move || {
+            let _tether = Line::tether(wire.line.clone());
+            let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ask_with(
+                    &url,
+                    &headers,
+                    json,
+                    limits.max_bytes,
+                    deadline,
+                    &stop,
+                    &wire,
+                )
+            }));
+            let _ = tx.send(asked.unwrap_or_else(|_| Err(CLIENT_FAILED.to_string())));
+        }
+    };
+    if cancelled() {
+        return Err(CANCELLED.into());
+    }
+    std::thread::Builder::new()
+        .name("clew-ask".into())
+        .spawn(job)
+        .map_err(|e| format!("it could not be asked: {e}"))?;
+    let _abandon = Abandon { stop, wire };
+    loop {
+        let now = Instant::now();
+        if cancelled() {
+            return Err(CANCELLED.into());
+        }
+        if now >= deadline {
+            return Err(LATE.into());
+        }
+        match rx.recv_timeout(POLL.min(deadline - now)) {
+            Ok(answer) => return answer,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Err(CLIENT_FAILED.into()),
+        }
+    }
+}
+
+/// [`ask`], on the calling thread.
+fn ask_with(
+    url: &str,
+    headers: &[(String, String)],
+    json: Option<String>,
+    max_bytes: u64,
+    deadline: Instant,
+    cancel: &AtomicBool,
+    wire: &Wire,
+) -> Result<Reply, String> {
+    let said = |why: String| without_url(&why);
+    let (agent, via) = agent_to(url, &ProxySources::LIVE, wire).map_err(said)?;
+    let uri = request_uri(url).map_err(said)?;
+    let sent = match json {
+        None => {
+            let mut request = agent.get(uri);
+            for (name, value) in headers {
+                request = request.header(name, value);
+            }
+            guarded(move || request.call())
+        }
+        Some(json) => {
+            let mut request = agent.post(uri).header("content-type", "application/json");
+            for (name, value) in headers {
+                request = request.header(name, value);
+            }
+            guarded(move || request.send(json))
+        }
+    };
+    let response = sent.map_err(|e| match &via {
+        Some(via) => {
+            let (proxy, why) = (redact_userinfo(&via.spec), failure(&e, Some(via)));
+            format!("through the proxy {proxy}: {why}")
+        }
+        None => describe(&e),
+    })?;
+    let status = response.status().as_u16();
+    if status == 407
+        && let Some(via) = &via
+    {
+        return Err(via.answered_407(response.headers()));
+    }
+    let mut body = Vec::new();
+    copy_capped(
+        url,
+        &mut response.into_body().into_reader(),
+        &mut body,
+        Bounds {
+            max_bytes,
+            deadline,
+            cancel,
+        },
+        None,
+        &mut |_, _| {},
+    )
+    .map_err(said)?;
+    Ok(Reply { status, body })
 }
 
 /// How many attempts in a row [`download_resuming`] makes that get no
@@ -5272,6 +5502,51 @@ mod tests {
         assert!(!is_loopback_http("http://127.0.0.1@evil.com/x"));
     }
 
+    /// A server of the user's own is found by what they paste: the address
+    /// of any of its pages, or a name and a port.
+    #[test]
+    fn the_address_of_ones_own_server_is_read_from_what_is_pasted() {
+        for (typed, at) in [
+            ("http://localhost:8000", "http://localhost:8000"),
+            (" localhost:8000/project/default\n", "http://localhost:8000"),
+            ("127.0.0.1:54321", "http://127.0.0.1:54321"),
+            ("http://[::1]:8000/", "http://[::1]:8000"),
+            ("192.168.1.20:8000", "http://192.168.1.20:8000"),
+            ("100.101.1.2:8000", "http://100.101.1.2:8000"),
+            ("nas:8000", "http://nas:8000"),
+            ("HTTP://Nas.Local/", "http://nas.local"),
+            ("https://nas.local", "https://nas.local"),
+            ("supabase.example.com", "https://supabase.example.com"),
+            (
+                "https://supabase.example.com:8443/a?b=c#d",
+                "https://supabase.example.com:8443",
+            ),
+        ] {
+            assert_eq!(own_address(typed).as_deref(), Ok(at), "{typed}");
+        }
+        for open in [
+            "http://supabase.example.com",
+            "http://8.8.8.8:8000",
+            "http://172.32.0.1",
+        ] {
+            assert_eq!(own_address(open), Err(NotOwn::Open), "{open}");
+        }
+        for not in [
+            "",
+            "   ",
+            "https://",
+            "two words",
+            "ftp://nas.local",
+            "file:///etc/passwd",
+            "http://user:secret@nas.local",
+            "https://me@supabase.example.com",
+        ] {
+            assert_eq!(own_address(not), Err(NotOwn::NotOne), "{not}");
+        }
+        // Where a cloud's machines are handed their keys.
+        assert_eq!(own_address("http://169.254.169.254"), Err(NotOwn::Open));
+    }
+
     /// The URL is judged the way it is sent. The WHATWG parser ends a special
     /// URL's authority at a backslash, so this one CONNECTS to `evil.com`
     /// (ureq is handed that parser's serialization of it, `request_uri`);
@@ -5877,6 +6152,135 @@ mod tests {
             }
         });
         format!("http://{addr}/asset")
+    }
+
+    const ASKED: Limits = Limits {
+        max_bytes: 1000,
+        deadline: Duration::from_secs(20),
+    };
+
+    /// A token sent in the clear on the user's own network goes straight to
+    /// its server, not through a proxy, which could read it. One sent over
+    /// HTTPS takes the proxy as every request does: it reads nothing of it.
+    #[test]
+    fn plain_http_at_home_goes_past_the_proxy() {
+        let env = |name: &str| {
+            let names = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "ALL_PROXY"];
+            names
+                .contains(&name)
+                .then(|| "http://proxy.corp:3128".into())
+        };
+        let through = |url: &str| {
+            let wire = Wire::new(1024);
+            let (_, via) = agent_to(url, &env_only(&env), &wire).unwrap();
+            via.map(|via| via.spec)
+        };
+        for home in ["http://192.168.1.20:8000/x", "http://nas.local:8000/x"] {
+            assert_eq!(through(home), None, "{home}");
+        }
+        for safe in ["https://192.168.1.20/x", "https://supabase.example.com/x"] {
+            assert_eq!(
+                through(safe).as_deref(),
+                Some("http://proxy.corp:3128"),
+                "{safe}"
+            );
+        }
+    }
+
+    /// A service is asked once, and its answer is given whatever it says: a
+    /// refusal and a redirect too, which is not followed — where it points is
+    /// never asked, with the caller's token or without.
+    #[test]
+    fn a_service_is_asked_once_and_its_redirect_not_followed() {
+        let elsewhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let there = elsewhere.local_addr().unwrap();
+        elsewhere.set_nonblocking(true).unwrap();
+        let moved = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://{there}/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let (url, asked) = serve_each(vec![
+            reply("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n[42]"),
+            reply("HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno"),
+            Box::new(move |_| moved.clone().into_bytes()),
+        ]);
+        let token = [("authorization", "Bearer abc")];
+        let ask = |json| super::ask(&url, &token, json, ASKED, &|| false);
+        let answer = ask(None).unwrap();
+        assert_eq!((answer.status, &answer.body[..]), (200, &b"[42]"[..]));
+        let head = asked.recv().unwrap().to_lowercase();
+        assert!(head.starts_with("get /model "), "{head}");
+        assert!(head.contains("authorization: bearer abc"), "{head}");
+
+        let answer = ask(Some("{\"query\":1}")).unwrap();
+        assert_eq!((answer.status, &answer.body[..]), (401, &b"no"[..]));
+        let head = asked.recv().unwrap().to_lowercase();
+        assert!(head.starts_with("post /model "), "{head}");
+        assert!(head.contains("content-type: application/json"), "{head}");
+
+        assert_eq!(ask(None).unwrap().status, 302);
+        assert!(elsewhere.accept().is_err(), "where it points is not asked");
+    }
+
+    /// What is not a whole answer is none: too much of it, a service that
+    /// does not answer in time, one given up on. None names the address.
+    #[test]
+    fn what_stops_an_answer_is_said_without_the_address() {
+        let long = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: 2000\r\nConnection: close\r\n\r\n{}",
+            "x".repeat(2000)
+        );
+        let url = serve_once(long.into_bytes());
+        let why = super::ask(&url, &[], None, ASKED, &|| false).unwrap_err();
+        assert!(
+            why.contains("1000 byte limit") && !why.contains("http"),
+            "{why}"
+        );
+
+        // Takes the request and says nothing.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/?q=secret", silent.local_addr().unwrap());
+        let short = Limits {
+            deadline: Duration::from_millis(300),
+            ..ASKED
+        };
+        let began = Instant::now();
+        let why = super::ask(&url, &[], None, short, &|| false).unwrap_err();
+        assert_eq!(why, "it took too long to answer");
+        let why = super::ask(&url, &[], None, ASKED, &|| true).unwrap_err();
+        assert_eq!(why, "it was cancelled");
+        assert!(began.elapsed() < Duration::from_secs(10));
+        let why = super::ask("http://example.com/?q=secret", &[], None, ASKED, &|| false);
+        let why = why.unwrap_err();
+        assert!(why.contains("HTTPS") && !why.contains("example"), "{why}");
+    }
+
+    /// A path and a query are written into an address as what they are: no
+    /// part of one leaves its place, or the service.
+    #[test]
+    fn an_address_is_made_of_its_parts() {
+        let of = |path: &str, query: &[(&str, &str)]| {
+            let query: Vec<(String, String)> = query
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            address_of("https://api.example.com", path, &query).unwrap()
+        };
+        assert_eq!(
+            of("/v1/projects", &[]),
+            "https://api.example.com/v1/projects"
+        );
+        assert_eq!(
+            of("/v1/a b?c#d%2e/x", &[("sql", "select '&' = 'ü'")]),
+            "https://api.example.com/v1/a%20b%3Fc%23d%252e/x?sql=select+%27%26%27+%3D+%27%C3%BC%27"
+        );
+        for path in ["/..//evil.com", "//evil.com/x", "/@evil.com", "/\\evil.com"] {
+            assert!(
+                of(path, &[]).starts_with("https://api.example.com/"),
+                "{path}"
+            );
+        }
+        assert!(address_of("mailto:a@b", "/x", &[]).is_err());
+        assert!(address_of("nothing", "/x", &[]).is_err());
     }
 
     /// A panic inside the send is an error of the request, and a result

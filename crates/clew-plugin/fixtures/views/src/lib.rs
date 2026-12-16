@@ -2,8 +2,8 @@
 //! answer a command can give, and every way a call can fail.
 
 use clew_plugin_sdk::{
-    host, project, settings, Action, Graph, Invocation, Item, Level, Location, Outcome, Plugin, Row,
-    Table, TreeRow, View,
+    host, project, settings, Action, Cell, Chart, Diagram, DiagramCard, Graph, Invocation, Item,
+    Level, Location, Outcome, Plugin, Row, Stat, Table, TreeRow, View,
 };
 
 struct Views;
@@ -17,6 +17,26 @@ fn opened() -> u32 {
         .unwrap_or(0)
 }
 
+/// Two functions and the table both use, with a line and a card that
+/// cannot be drawn.
+fn diagram() -> Diagram {
+    let mut diagram = Diagram::new();
+    let functions = diagram.group("Functions", "cloud", 0);
+    let tables = diagram.group("Tables", "table", 3);
+    let send = diagram.card(DiagramCard::new(functions, "send").at("send.ts", 2));
+    diagram.card(DiagramCard::new(7, "of no group"));
+    let pay = diagram.card(DiagramCard::new(functions, "pay").at("../pay.ts", 1));
+    let open = Action::new("say").input("invoices");
+    let invoices = DiagramCard::new(tables, "invoices").tag("Anyone", "globe").action(open);
+    let invoices = diagram.card(invoices);
+    diagram.line(send, invoices, "Read");
+    diagram.line(pay, invoices, "Insert");
+    diagram.line(pay, invoices, "said twice");
+    diagram.line(pay, 9, "to nothing");
+    diagram.about(invoices);
+    diagram
+}
+
 impl Plugin for Views {
     fn run(command: &str, context: Invocation) -> Result<Outcome, String> {
         match command {
@@ -26,13 +46,31 @@ impl Plugin for Views {
                     .text("Some *Markdown*.")
                     .notice(Level::Warning, "A notice")
                     .items(vec![
-                        Item::new("An item").detail("its detail").at("src/lib.rs", 3).tag("tag"),
-                        Item::new("Outside").at("../secret", 1),
+                        Item::new("An item").icon("table").detail("its detail").at("src/lib.rs", 3).tag("tag").tag_icon("globe"),
+                        Item::new("Outside").icon("no-such").level(Level::Warning).at("../secret", 1),
                     ])
                     .tree(vec![TreeRow::new(0, "root"), TreeRow::new(1, "child").at("a.rs", 2)])
-                    .table(Table::new(["Name", "Count"]).row(Row::new(["a", "1"]).at("b.rs", 1)))
+                    .table(
+                        Table::new(["Name", "Count"])
+                            .row(Row::new(["a", "1"]).at("b.rs", 1))
+                            .row(Row::new([
+                                Cell::new("b").level(Level::Error),
+                                Cell::new("None").icon_only("minus"),
+                            ]))
+                            .row(Row::new([
+                                Cell::new("c").tag(),
+                                // No icon of Clew's: its words are shown.
+                                Cell::new("2").quiet().icon("no-such"),
+                            ])),
+                    )
                     .facts([("Files", "3")])
-                    .code(Some("rust"), "fn main() {}"),
+                    .code(Some("rust"), "fn main() {}")
+                    .chart(Chart::new("Requests", "3 in all").bar("13:00", 1.0).bar("14:00", 2.0))
+                    .diagram(diagram())
+                    .stats([
+                        Stat::new("12", "Tables").icon("table").action(Action::new("say").input("12")),
+                        Stat::new("Down", "Storage").icon("no-such").level(Level::Error),
+                    ]),
             )),
             "open" => Ok(Outcome::Open(Location::new("src/main.rs", 7))),
             "say" => Ok(Outcome::Say("Said\nin two lines".into())),

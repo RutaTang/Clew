@@ -39,8 +39,8 @@ mod editor;
 pub(crate) use editor::{analyze, codeview, find, flow, highlight, viewer};
 mod graph;
 pub(crate) use graph::{
-    architecture, archlevel, callgraph, graphlayout, imports, index, projectcalls, roadmap,
-    schemalayout, structure, typegraph,
+    architecture, archlevel, callgraph, columnlayout, graphlayout, imports, index, projectcalls,
+    roadmap, schemalayout, structure, typegraph,
 };
 mod ai;
 pub(crate) use ai::{archhow, fakerun, overview, render, richmd, roadplan, walkthrough};

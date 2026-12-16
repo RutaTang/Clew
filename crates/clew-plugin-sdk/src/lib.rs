@@ -2,9 +2,10 @@
 //!
 //! A plugin implements [`Plugin`] for a type of its own and hands it to
 //! [`export!`]; every method has a default, so it writes only what it adds.
-//! What it may ask of Clew is in [`host`], [`settings`], [`project`] and
-//! [`git`]: calling one of [`project`]'s or [`git`]'s functions is what makes the plugin need
-//! that permission, which the user is asked for when it is installed.
+//! What it may ask of Clew is in [`host`], [`settings`], [`project`],
+//! [`git`] and [`net`]: calling one of the last three's functions is what
+//! makes the plugin need that permission, which the user is asked for when
+//! it is installed.
 //!
 //! ```ignore
 //! use clew_plugin_sdk::{project, Invocation, Item, Outcome, Plugin, View};
@@ -51,8 +52,9 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 pub use bindings::clew::plugin::types::{
-    Action, BlameLine, Block, Code, Commit, Fact, Graph, GraphEdge, GraphNode, Hit, Invocation,
-    Item, Level, Location, Notice, Outcome, Query, Row, Symbol, Table, TreeRow, View,
+    Action, Bar, BlameLine, Block, Cell, Chart, Code, Commit, Diagram, DiagramCard, DiagramGroup,
+    DiagramLine, Fact, Graph, GraphEdge, GraphNode, Hit, Invocation, Item, Level, Location, Look,
+    Notice, Outcome, Query, Row, Stat, Symbol, Table, TreeRow, View,
 };
 
 /// What every plugin may use: its log, the status bar's progress, and a
@@ -134,6 +136,70 @@ pub mod project {
 /// read the project's history.
 pub mod git {
     pub use crate::bindings::clew::plugin::git::{blame, log};
+}
+
+/// The services on the internet the plugin connects to, each a
+/// `[[connection]]` of its `plugin.toml`. Using any of these asks for the
+/// permission to connect to them. Clew sends the requests, with the token
+/// the user gave it: the plugin never has the token.
+pub mod net {
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    pub use crate::bindings::clew::plugin::net::{
+        address, connect, connected, Failure, Request, Response,
+    };
+
+    /// Send `request` and wait for its answer.
+    pub fn send(request: Request) -> Result<Response, Failure> {
+        let unanswered = || Err(Failure::Unreachable("it was not answered".into()));
+        send_all(vec![request]).pop().unwrap_or_else(unanswered)
+    }
+
+    /// Send `requests`, six at a time, and wait for every answer: each is
+    /// in its request's place.
+    pub fn send_all(requests: Vec<Request>) -> Vec<Result<Response, Failure>> {
+        crate::bindings::clew::plugin::net::send(&requests)
+    }
+}
+
+impl net::Request {
+    /// A GET of `path`, one the `[[connection]]` `connection` lists under
+    /// `get`.
+    pub fn get(connection: impl Into<String>, path: impl Into<String>) -> Self {
+        Self {
+            connection: connection.into(),
+            path: path.into(),
+            query: Vec::new(),
+            body: None,
+        }
+    }
+
+    /// A POST of `json` to `path`, one the `[[connection]]` `connection`
+    /// lists under `post`.
+    pub fn post(
+        connection: impl Into<String>,
+        path: impl Into<String>,
+        json: impl Into<String>,
+    ) -> Self {
+        let mut request = Self::get(connection, path);
+        request.body = Some(json.into());
+        request
+    }
+
+    /// With `name=value` after its `?`. Neither is escaped yet.
+    #[must_use]
+    pub fn query(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.query.push((name.into(), value.into()));
+        self
+    }
+}
+
+impl net::Response {
+    /// Whether the service did what it was asked: a status of 200 to 299.
+    pub fn ok(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
 }
 
 /// A plugin: what it does when Clew runs one of its commands, builds one
@@ -234,9 +300,11 @@ impl Item {
     pub fn new(title: impl Into<String>) -> Self {
         Item {
             title: title.into(),
+            icon: None,
             detail: None,
             at: None,
             tag: None,
+            tag_icon: None,
             level: None,
             action: None,
         }
@@ -249,6 +317,13 @@ impl Item {
         self
     }
 
+    /// The icon of what the row is, before its words: "table", one of those
+    /// `plugin.toml` may name.
+    pub fn icon(mut self, icon: impl Into<String>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
     /// A second, quieter line.
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
@@ -267,9 +342,47 @@ impl Item {
         self
     }
 
-    /// How much it matters.
+    /// Draw its label as `icon` ("globe", one of those `plugin.toml` may
+    /// name), and say the label under the pointer.
+    pub fn tag_icon(mut self, icon: impl Into<String>) -> Self {
+        self.tag_icon = Some(icon.into());
+        self
+    }
+
+    /// How much it matters: the colour of its label's icon, else of its own.
     pub fn level(mut self, level: Level) -> Self {
         self.level = Some(level);
+        self
+    }
+}
+
+impl Stat {
+    /// `value`, and the `label` of what it counts or is the state of.
+    pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+        Stat {
+            value: value.into(),
+            label: label.into(),
+            icon: None,
+            level: None,
+            action: None,
+        }
+    }
+
+    /// The icon of what it is of: "table".
+    pub fn icon(mut self, icon: impl Into<String>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    /// The colour of its icon, where it matters.
+    pub fn level(mut self, level: Level) -> Self {
+        self.level = Some(level);
+        self
+    }
+
+    /// What a press does: `action`, a command of the plugin run again.
+    pub fn action(mut self, action: Action) -> Self {
+        self.action = Some(action);
         self
     }
 }
@@ -280,9 +393,11 @@ impl TreeRow {
         TreeRow {
             depth,
             title: title.into(),
+            icon: None,
             detail: None,
             at: None,
             tag: None,
+            tag_icon: None,
             action: None,
         }
     }
@@ -294,6 +409,13 @@ impl TreeRow {
         self
     }
 
+    /// The icon of what the row is, before its words: "table", one of those
+    /// `plugin.toml` may name.
+    pub fn icon(mut self, icon: impl Into<String>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
     /// A second, quieter line.
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
@@ -311,11 +433,193 @@ impl TreeRow {
         self.tag = Some(tag.into());
         self
     }
+
+    /// Draw its label as `icon` ("globe", one of those `plugin.toml` may
+    /// name), and say the label under the pointer.
+    pub fn tag_icon(mut self, icon: impl Into<String>) -> Self {
+        self.tag_icon = Some(icon.into());
+        self
+    }
+}
+
+impl Cell {
+    /// A cell that says `text`.
+    pub fn new(text: impl Into<String>) -> Self {
+        Cell {
+            text: text.into(),
+            look: Look::Plain,
+            icon: None,
+            level: None,
+        }
+    }
+
+    /// Draw it quieter: what is there to be skipped, as "None" or a date.
+    pub fn quiet(mut self) -> Self {
+        self.look = Look::Quiet;
+        self
+    }
+
+    /// Draw it as a grey chip, as a row's tag is: a kind, a state.
+    pub fn tag(mut self) -> Self {
+        self.look = Look::Tag;
+        self
+    }
+
+    /// Draw `icon` ("globe", one of those `plugin.toml` may name) before
+    /// its words.
+    pub fn icon(mut self, icon: impl Into<String>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    /// Draw `icon` in place of its words, which are then said under the
+    /// pointer: for the few things a column says over and over.
+    pub fn icon_only(mut self, icon: impl Into<String>) -> Self {
+        self.icon = Some(icon.into());
+        self.look = Look::Icon;
+        self
+    }
+
+    /// Colour it by how much it matters: for the few that do.
+    pub fn level(mut self, level: Level) -> Self {
+        self.level = Some(level);
+        self
+    }
+}
+
+impl<T: Into<String>> From<T> for Cell {
+    fn from(text: T) -> Cell {
+        Cell::new(text)
+    }
+}
+
+impl Chart {
+    /// How one number went, as bars: `title` says which ("Database"),
+    /// `total` what it comes to ("12,480 requests").
+    pub fn new(title: impl Into<String>, total: impl Into<String>) -> Self {
+        Chart {
+            title: title.into(),
+            total: total.into(),
+            bars: Vec::new(),
+            level: None,
+        }
+    }
+
+    /// Add a bar of height `value`, which stands for `label` ("14:00").
+    pub fn bar(mut self, label: impl Into<String>, value: f64) -> Self {
+        self.bars.push(Bar {
+            label: label.into(),
+            value,
+        });
+        self
+    }
+
+    /// Colour its bars by how much they matter.
+    pub fn level(mut self, level: Level) -> Self {
+        self.level = Some(level);
+        self
+    }
+}
+
+impl Default for Diagram {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Diagram {
+    /// What uses what: cards in columns, and the lines between them.
+    pub fn new() -> Self {
+        Diagram {
+            groups: Vec::new(),
+            cards: Vec::new(),
+            lines: Vec::new(),
+            about: None,
+        }
+    }
+
+    /// Add a group, `title` over its cards, in the column `column` from 0
+    /// at the left; returns its place, for [`DiagramCard::new`].
+    pub fn group(&mut self, title: impl Into<String>, icon: &str, column: u32) -> u32 {
+        self.groups.push(DiagramGroup {
+            title: title.into(),
+            icon: Some(icon.into()),
+            column,
+        });
+        self.groups.len() as u32 - 1
+    }
+
+    /// Add `card`; returns its place, for [`Diagram::line`].
+    pub fn card(&mut self, card: DiagramCard) -> u32 {
+        self.cards.push(card);
+        self.cards.len() as u32 - 1
+    }
+
+    /// Pick the card `card` to begin with: the one the page is about.
+    pub fn about(&mut self, card: u32) {
+        self.about = Some(card);
+    }
+
+    /// Say that the card `from` uses the card `to`: what it does with it in
+    /// `label`, which may be empty.
+    pub fn line(&mut self, from: u32, to: u32, label: impl Into<String>) {
+        self.lines.push(DiagramLine {
+            from,
+            to,
+            label: label.into(),
+        });
+    }
+}
+
+impl DiagramCard {
+    /// A card that says `title`, of the group `group`.
+    pub fn new(group: u32, title: impl Into<String>) -> Self {
+        DiagramCard {
+            title: title.into(),
+            group,
+            at: None,
+            tag: None,
+            tag_icon: None,
+            level: None,
+            action: None,
+        }
+    }
+
+    /// Where a click on it picked goes.
+    #[must_use]
+    pub fn at(mut self, path: impl Into<String>, line: u32) -> Self {
+        self.at = Some(Location::new(path, line));
+        self
+    }
+
+    /// What a click on it picked does, in place of opening a place.
+    #[must_use]
+    pub fn action(mut self, action: Action) -> Self {
+        self.action = Some(action);
+        self
+    }
+
+    /// The icon at its end, one of those `plugin.toml` may name, and what
+    /// it is for, said under the pointer.
+    #[must_use]
+    pub fn tag(mut self, words: impl Into<String>, icon: impl Into<String>) -> Self {
+        self.tag = Some(words.into());
+        self.tag_icon = Some(icon.into());
+        self
+    }
+
+    /// Colour it by how much it matters.
+    #[must_use]
+    pub fn level(mut self, level: Level) -> Self {
+        self.level = Some(level);
+        self
+    }
 }
 
 impl Row {
-    /// A table row of `cells`, one per column.
-    pub fn new<S: Into<String>>(cells: impl IntoIterator<Item = S>) -> Self {
+    /// A table row of `cells`, one per column: words, or a [`Cell`] where
+    /// one is to be drawn another way.
+    pub fn new<S: Into<Cell>>(cells: impl IntoIterator<Item = S>) -> Self {
         Row {
             cells: cells.into_iter().map(Into::into).collect(),
             at: None,
@@ -399,6 +703,21 @@ impl View {
     /// Add a table.
     pub fn table(self, table: Table) -> Self {
         self.block(Block::Table(table))
+    }
+
+    /// Add the few numbers that sum the page up, side by side.
+    pub fn stats(self, stats: impl IntoIterator<Item = Stat>) -> Self {
+        self.block(Block::Stats(stats.into_iter().collect()))
+    }
+
+    /// Add a diagram.
+    pub fn diagram(self, diagram: Diagram) -> Self {
+        self.block(Block::Diagram(diagram))
+    }
+
+    /// Add a chart.
+    pub fn chart(self, chart: Chart) -> Self {
+        self.block(Block::Chart(chart))
     }
 
     /// Add names and their values, as "Files: 120".

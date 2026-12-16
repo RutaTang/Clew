@@ -12,10 +12,11 @@ use super::*;
 // iced's column!/row! from the prelude macros of the same name.
 use iced::widget::{column, row};
 
-use clew_plugin::runtime::{Block, Level, Location};
+use clew_plugin::runtime::{Block, Cell, Chart, Item, Level, Location, Look, Notice, Stat, Table};
 
 use crate::app::plugins::{
-    Confirm, Installed, Offer, Page, PendingInstall, PluginMsg, PluginPage, Prompt, typed_value,
+    Again, Confirm, Installed, Offer, Page, PendingInstall, PluginMsg, PluginPage, Prompt,
+    typed_value,
 };
 use clew_plugin::manifest::{Setting, SettingKind, SettingValue};
 use clew_plugin::registry::Listing;
@@ -34,6 +35,17 @@ pub(crate) fn plugin_settings_row_id(id: &str) -> iced::widget::Id {
     iced::widget::Id::from(format!("plugin-settings-row:{id}"))
 }
 
+/// The field for the token of the connection `id` of the plugin whose page
+/// Settings shows: where the keyboard is put as a command asks for it.
+pub(crate) fn plugin_token_id(id: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("plugin-token:{id}"))
+}
+
+/// Likewise of the field for where a server of the user's own is.
+pub(crate) fn plugin_address_id(id: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("plugin-address:{id}"))
+}
+
 /// Where in Settings → Plugins `spot` is: what is scrolled to.
 pub(crate) fn plugin_settings_spot_id(
     spot: &crate::app::plugins::SettingsSpot,
@@ -50,15 +62,38 @@ const LOG_LINES: usize = 5;
 /// The permissions `bits` as a plugin's row in Settings labels them, one
 /// label each: none for a plugin that asked for none. The card that asks
 /// says them in sentences; here they are to be seen at a glance, down a
-/// list.
-pub(crate) fn permission_labels(bits: u8) -> Vec<&'static str> {
-    [
+/// list. The network is said by the hosts it may reach there.
+pub(crate) fn permission_labels<'a>(
+    bits: u8,
+    hosts: impl IntoIterator<Item = &'a str>,
+) -> Vec<String> {
+    let mut labels: Vec<String> = [
         (clew_rules::plugin::READ, tr!("Reads Files")),
         (clew_rules::plugin::GIT, tr!("Reads Git History")),
     ]
     .into_iter()
-    .filter_map(|(bit, label)| (bits & bit != 0).then_some(label))
-    .collect()
+    .filter(|(bit, _)| bits & bit != 0)
+    .map(|(_, label)| label.to_string())
+    .collect();
+    if bits & clew_rules::plugin::NET != 0 {
+        let hosts = hosts.into_iter();
+        let reached = hosts.map(|host| match host {
+            clew_plugin::manifest::OWN_SERVER => tr!("Connects to Your Own Server").to_string(),
+            host => tr!("Connects to {host}", host = host),
+        });
+        let before = labels.len();
+        labels.extend(reached);
+        // One listed by a registry that says no more.
+        if labels.len() == before {
+            labels.push(tr!("Connects to the Internet").into());
+        }
+    }
+    labels
+}
+
+/// The hosts `manifest` connects to.
+fn hosts(manifest: &clew_plugin::manifest::Manifest) -> impl Iterator<Item = &str> {
+    manifest.connections.iter().map(|c| c.host())
 }
 
 /// A fact of a plugin in a word or two, as a grey chip.
@@ -87,12 +122,28 @@ fn warning_chip<'a>(words: &str) -> Element<'a, Message> {
     .into()
 }
 
+/// The side of an icon among a row's words.
+const ROW_ICON: f32 = 15.0;
+
+/// The icon a plugin names `icon`, in place of `words`, which its tooltip
+/// says; in the colour of its `level`.
+fn icon_for<'a>(icon: &str, words: &str, level: Option<Level>) -> Element<'a, Message> {
+    let color = match level {
+        Some(level) => level_ink(level),
+        // A dash is for what is not there: no more than that is said.
+        None if icon == "minus" => theme::dim(),
+        None => theme::fg_muted(),
+    };
+    let mark = glyph::icon(plugin_icon(icon), color, ROW_ICON);
+    super::toolbar::tip_at(mark, words.to_string(), None, tooltip::Position::Top)
+}
+
 /// `labels` in a line under what a plugin's row says; nothing for none.
-fn label_line<'a>(labels: Vec<&'static str>) -> Option<Element<'a, Message>> {
+fn label_line<'a>(labels: Vec<String>) -> Option<Element<'a, Message>> {
     if labels.is_empty() {
         return None;
     }
-    let chips = labels.into_iter().map(|label| chip(label.to_string()));
+    let chips = labels.into_iter().map(chip);
     Some(
         container(row(chips).spacing(6).wrap().vertical_spacing(4))
             // Apart from the lines over it, as a part of its own.
@@ -102,11 +153,20 @@ fn label_line<'a>(labels: Vec<&'static str>) -> Option<Element<'a, Message>> {
 }
 
 /// A notice's colour.
-fn level_color(level: Level) -> iced::Color {
+pub(super) fn level_color(level: Level) -> iced::Color {
     match level {
         Level::Info => theme::info(),
         Level::Warning => theme::warning(),
         Level::Error => theme::danger(),
+    }
+}
+
+/// The colour of an icon that says how much a thing matters: a mark's, for
+/// the amber of words is a brown on a page of marks.
+pub(super) fn level_ink(level: Level) -> iced::Color {
+    match level {
+        Level::Warning => theme::mark(theme::Mark::Amber),
+        _ => level_color(level),
     }
 }
 
@@ -131,6 +191,9 @@ enum Place {
 /// words then stand that far inside the list's own inset.
 const SIDE_ROW_INSET: f32 = 6.0;
 
+/// How far the words of a page's rows are from the sides of their card.
+const CARD_INSET: f32 = 14.0;
+
 impl Place {
     /// What pressing row `row` of block `block` sends: the window finds
     /// what the row does, a command run or a place opened.
@@ -149,11 +212,47 @@ impl Place {
         }
     }
 
+    /// A row's band round `line`: in a page's card, from side to side of it
+    /// (`corners`: whether it is the card's first and last); in the sidebar
+    /// one of its own.
+    fn band<'a>(
+        self,
+        line: impl Into<Element<'a, Message>>,
+        here: bool,
+        corners: [bool; 2],
+    ) -> super::press::Press<'a> {
+        let band = button(line).width(Fill);
+        match self {
+            Place::Page => band
+                .style(theme::card_row(here, corners))
+                .padding([9.0, CARD_INSET]),
+            Place::Side => band
+                .style(theme::list_row(here))
+                .padding([5.0, SIDE_ROW_INSET]),
+        }
+    }
+
     /// How far a tree's row is set in for each level.
     fn step(self) -> f32 {
         match self {
             Place::Page => 18.0,
             Place::Side => 12.0,
+        }
+    }
+
+    /// `count` rows, drawn by `row` ([`card_rows`]): in a card on a page,
+    /// one under another in the sidebar.
+    fn list<'a>(
+        self,
+        count: usize,
+        row: impl Fn(usize, [bool; 2]) -> Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        match self {
+            Place::Page => self.edge(card_rows(None, count, row)),
+            Place::Side => {
+                let rows = (0..count).map(|n| row(n, [false; 2]));
+                self.rows(Column::with_children(rows).spacing(1))
+            }
         }
     }
 
@@ -176,19 +275,52 @@ impl Place {
         }
     }
 
-    /// A place as a row says it: whole on a page; in the sidebar the
-    /// file's name and line, which is what its width has room for.
+    /// A place as a row says it: on a page the file, its line, and as many
+    /// of its folders as [`PAGE_PLACE`] holds; in the sidebar the file's
+    /// name and line, which is what its width has room for.
     fn place_words(self, at: &Location) -> String {
         match self {
-            Place::Page => place_words(at),
+            Place::Page => nearest(place_words(at), PAGE_PLACE),
             Place::Side => {
                 let file = at.path.rsplit('/').next().unwrap_or(&at.path);
-                match at.line {
+                let words = match at.line {
                     0 => file.to_string(),
                     line => format!("{file}:{line}"),
-                }
+                };
+                cut_to_end(words, SIDE_PLACE)
             }
         }
+    }
+}
+
+/// The most of a place a row of a page shows, in characters: whole ones
+/// (`supabase/migrations/20240405150000_audit.sql:1`) were half the words on
+/// it.
+const PAGE_PLACE: usize = 32;
+
+/// The end of the path `place`, from a folder's name on, in `longest`
+/// characters; its file whole, however long.
+fn nearest(place: String, longest: usize) -> String {
+    let fits = |from: &usize| place[*from..].chars().count() <= longest;
+    let mut starts = std::iter::once(0).chain(place.match_indices('/').map(|(i, _)| i + 1));
+    let file = place.rfind('/').map_or(0, |i| i + 1);
+    let from = starts.find(fits).unwrap_or(file);
+    place[from..].to_string()
+}
+
+/// The most of a place a row of the sidebar shows, in characters: a longer
+/// one (a migration's `20240405150000_audit.sql:1`) left the row's own words
+/// a column a few letters wide.
+const SIDE_PLACE: usize = 18;
+
+/// `words` cut to the end of them, which is what tells two files apart.
+fn cut_to_end(words: String, longest: usize) -> String {
+    let long = words.chars().count();
+    match long > longest {
+        true => std::iter::once('…')
+            .chain(words.chars().skip(long + 1 - longest))
+            .collect(),
+        false => words,
     }
 }
 
@@ -210,7 +342,6 @@ fn found_in<'t>(words: &[String], texts: impl IntoIterator<Item = &'t str>) -> b
 /// a notice or code stays when it has them; a heading stays with what it
 /// heads ([`blocks`]).
 pub(crate) fn narrowed_rows(block: &Block, words: &[String]) -> Option<Vec<usize>> {
-    let all = |n: usize| Some((0..n).collect::<Vec<_>>());
     let kept = |hits: Vec<usize>| (!hits.is_empty()).then_some(hits);
     let opt = |o: &'_ Option<String>| o.as_deref().unwrap_or_default().to_string();
     // The place a row shows — one that opens it, not one that runs a
@@ -222,14 +353,26 @@ pub(crate) fn narrowed_rows(block: &Block, words: &[String]) -> Option<Vec<usize
     };
     match block {
         Block::Heading(_) => Some(Vec::new()),
-        Block::Items(items) if words.is_empty() => all(items.len()),
-        Block::Tree(rows) if words.is_empty() => all(rows.len()),
-        Block::Table(table) if words.is_empty() => all(table.rows.len()),
-        Block::Facts(facts) if words.is_empty() => all(facts.len()),
+        // A list of nothing is no block: drawn, it was a gap, or the line
+        // of an empty card.
+        Block::Items(items) if words.is_empty() => kept((0..items.len()).collect()),
+        Block::Tree(rows) if words.is_empty() => kept((0..rows.len()).collect()),
+        Block::Facts(facts) if words.is_empty() => kept((0..facts.len()).collect()),
+        Block::Stats(stats) if words.is_empty() => kept((0..stats.len()).collect()),
+        // A table of nothing still says what it would be of.
+        Block::Table(table) if words.is_empty() => Some((0..table.rows.len()).collect()),
         _ if words.is_empty() => Some(Vec::new()),
         Block::Text(text) => found_in(words, [text.as_str()]).then(Vec::new),
         Block::Notice(notice) => found_in(words, [notice.text.as_str()]).then(Vec::new),
         Block::Code(code) => found_in(words, [code.text.as_str()]).then(Vec::new),
+        Block::Chart(chart) => found_in(words, [chart.title.as_str(), &chart.total]).then(Vec::new),
+        // Whole, where a card of it has them: what a card is joined to is
+        // what the rest is there for.
+        Block::Diagram(diagram) => diagram
+            .cards
+            .iter()
+            .any(|card| found_in(words, [card.title.as_str()]))
+            .then(Vec::new),
         Block::Items(items) => kept(
             items
                 .iter()
@@ -278,7 +421,15 @@ pub(crate) fn narrowed_rows(block: &Block, words: &[String]) -> Option<Vec<usize
                 .rows
                 .iter()
                 .enumerate()
-                .filter(|(_, r)| found_in(words, r.cells.iter().map(String::as_str)))
+                .filter(|(_, r)| found_in(words, r.cells.iter().map(|c| c.text.as_str())))
+                .map(|(at, _)| at)
+                .collect(),
+        ),
+        Block::Stats(stats) => kept(
+            stats
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| found_in(words, [s.label.as_str(), s.value.as_str()]))
                 .map(|(at, _)| at)
                 .collect(),
         ),
@@ -293,38 +444,105 @@ pub(crate) fn narrowed_rows(block: &Block, words: &[String]) -> Option<Vec<usize
     }
 }
 
+/// The colour of the icon a plugin names `icon` where it says what a thing
+/// is: each its own, the same on every page and in the sidebar, as the
+/// Files view's are. Those that say how a thing stands have none.
+pub(super) fn icon_ink(icon: &str) -> iced::Color {
+    use theme::Mark;
+    theme::mark(match icon {
+        "code" | "server" | "user" | "users" => Mark::Indigo,
+        "cloud" | "database" => Mark::Green,
+        "function" | "bolt" | "key" => Mark::Amber,
+        "table" | "globe" | "chart" => Mark::Blue,
+        "bucket" | "bell" => Mark::Pink,
+        "shield" | "lock" => Mark::Teal,
+        _ => return theme::fg_muted(),
+    })
+}
+
+/// The side of the tinted square a page's icons are set in: a row's, and a
+/// stat's.
+const ROW_TILE: f32 = 28.0;
+const STAT_TILE: f32 = 36.0;
+
+/// `icon` in `ink` on a square of its tint, `side` long.
+fn icon_tile<'a>(icon: &str, ink: iced::Color, side: f32) -> Element<'a, Message> {
+    container(glyph::icon(plugin_icon(icon), ink, (side * 0.54).round()))
+        .center(side)
+        .style(theme::icon_tile(ink))
+        .into()
+}
+
+/// What a row of a plugin's list says, and what a press of it does.
+struct Said<'a> {
+    title: &'a str,
+    icon: Option<&'a str>,
+    detail: Option<&'a str>,
+    /// Its label, and the icon that is drawn as.
+    tag: Option<(&'a str, Option<&'a str>)>,
+    at: Option<&'a Location>,
+    level: Option<Level>,
+    /// How far in it is set, in a tree.
+    indent: f32,
+    open: Option<Message>,
+    /// It is the one whose page is open.
+    here: bool,
+    /// Others of its list have an icon: with none, its words are still in
+    /// line with theirs.
+    marked: bool,
+}
+
+impl Said<'_> {
+    /// The icon before its words, and in what colour: how much it matters
+    /// is said by its label's icon where it has one. A row that matters and
+    /// names none has the mark of a warning.
+    fn mark(&self) -> Option<(&str, iced::Color)> {
+        let labelled = matches!(self.tag, Some((_, Some(_))));
+        let level = self.level.filter(|_| !labelled).map(level_ink);
+        match (self.icon, level) {
+            (Some(icon), ink) => Some((icon, ink.unwrap_or_else(|| icon_ink(icon)))),
+            (None, Some(ink)) => Some(("warning", ink)),
+            (None, None) => None,
+        }
+    }
+}
+
 /// A row of a plugin's list: pressed, it runs a command of its plugin or
 /// opens the code it points at; with neither, it just says its words.
-#[allow(clippy::too_many_arguments)]
-fn page_row<'a>(
-    place: Place,
-    title: String,
-    detail: Option<String>,
-    tag: Option<String>,
-    at: Option<&Location>,
-    pressed: bool,
-    color: iced::Color,
-    indent: f32,
-    open: Message,
-) -> Element<'a, Message> {
+/// `corners`: in a page's card, whether it is the first there and the last.
+fn page_row<'a>(place: Place, said: Said<'_>, corners: [bool; 2]) -> Element<'a, Message> {
     let mut words = column![
-        text(title.clone())
+        text(said.title.to_string())
             .size(ts::BASE)
-            .color(color)
+            .color(theme::fg())
             .wrapping(Wrapping::WordOrGlyph)
     ]
     .spacing(2);
-    if let Some(detail) = detail {
-        words = words.push(text(detail).size(ts::SMALL).color(theme::dim()));
+    if let Some(detail) = said.detail {
+        words = words.push(text(detail.to_string()).size(ts::SMALL).color(theme::dim()));
     }
+    let side = match place {
+        Place::Page => ROW_TILE,
+        Place::Side => ROW_ICON,
+    };
+    let mark = match (said.mark(), place) {
+        (Some((icon, ink)), Place::Page) => Some(icon_tile(icon, ink, side)),
+        (Some((icon, ink)), Place::Side) => Some(glyph::icon(plugin_icon(icon), ink, side)),
+        (None, _) => said.marked.then(|| space().width(side).into()),
+    };
     // Its indent as the line's own margin: a part of the line, it took the
     // line's gap after it once it had a width — a first level 28 in, the
     // rest 18 each.
-    let mut line = row![words.width(Fill)]
-        .spacing(10)
-        .padding(iced::padding::left(indent))
+    let mut line = Row::new()
+        .extend(mark)
+        .push(words.width(Fill))
+        .spacing(match place {
+            Place::Page => 12,
+            Place::Side => 8,
+        })
+        .padding(iced::padding::left(said.indent))
         .align_y(iced::Center);
-    if let Some(at) = at {
+    if let Some(at) = said.at {
         line = line.push(
             text(place.place_words(at))
                 .size(ts::SMALL)
@@ -332,33 +550,308 @@ fn page_row<'a>(
                 .wrapping(Wrapping::None),
         );
     }
-    if let Some(tag) = tag {
-        line = line.push(chip(tag));
+    match said.tag {
+        Some((words, Some(icon))) => line = line.push(icon_for(icon, words, said.level)),
+        Some((words, None)) => line = line.push(chip(words.to_string())),
+        None => {}
     }
-    // Its band out in the page's margin, its words on the page's edge, as
-    // every page's rows are (`docs_stats::PAGE_ROW_INSET`).
-    let body = button(line)
-        .style(theme::list_row(false))
-        .width(Fill)
-        .padding([5.0, place.inset()]);
-    match pressed {
-        true => body
-            .on_press(super::heard::row(move || title.clone(), open))
-            .into(),
-        false => body.into(),
+    let title = said.title.to_string();
+    let open = said
+        .open
+        .map(|open| super::heard::row(move || title.clone(), open));
+    place
+        .band(line, said.here, corners)
+        .on_press_maybe(open)
+        .into()
+}
+
+/// Rows of a page in a card, a hairline between each two: `row` draws the
+/// one at a place there, told whether it is the first and the last.
+fn card_rows<'a>(
+    head: Option<Element<'a, Message>>,
+    rows: usize,
+    row: impl Fn(usize, [bool; 2]) -> Element<'a, Message>,
+) -> Element<'a, Message> {
+    let headed = head.is_some();
+    let mut card = Column::new().extend(head).width(Fill);
+    for n in 0..rows {
+        if n > 0 || headed {
+            card = card.push(super::form::rule());
+        }
+        card = card.push(row(n, [n == 0 && !headed, n + 1 == rows]));
     }
+    container(card).width(Fill).style(theme::form_card).into()
+}
+
+/// The most stats side by side: more go on under them.
+const STATS_ACROSS: usize = 4;
+
+/// A page's few numbers, side by side in a card each.
+fn stats<'a>(stats: Vec<(&'a Stat, Message)>) -> Element<'a, Message> {
+    // As many on each line as fill it: six are three and three.
+    let lines = stats.len().div_ceil(STATS_ACROSS).max(1);
+    let across = stats.len().div_ceil(lines);
+    let one = |(stat, open): (&'a Stat, Message)| {
+        let ink = match (stat.level, &stat.icon) {
+            (Some(level), _) => level_ink(level),
+            (None, Some(icon)) => icon_ink(icon),
+            (None, None) => theme::fg_muted(),
+        };
+        let words = column![
+            text(stat.value.clone())
+                .size(ts::TITLE)
+                .font(crate::fonts::UI_SEMIBOLD)
+                .color(theme::fg())
+                .wrapping(Wrapping::WordOrGlyph),
+            text(stat.label.clone())
+                .size(ts::SMALL)
+                .color(theme::fg_muted())
+                .wrapping(Wrapping::WordOrGlyph),
+        ]
+        .spacing(1);
+        let mark = stat
+            .icon
+            .as_deref()
+            .map(|icon| icon_tile(icon, ink, STAT_TILE));
+        let line = Row::new()
+            .extend(mark)
+            .push(words.width(Fill))
+            .spacing(12)
+            .align_y(iced::Center);
+        let label = stat.label.clone();
+        let open = stat
+            .action
+            .is_some()
+            .then(|| super::heard::row(move || label.clone(), open));
+        button(line)
+            .style(theme::stat_card)
+            .width(Fill)
+            .padding([11, 13])
+            .on_press_maybe(open)
+            .into()
+    };
+    let mut left = stats
+        .into_iter()
+        .map(one)
+        .collect::<Vec<Element<'a, Message>>>();
+    let mut all = Column::new().spacing(12).width(Fill);
+    while !left.is_empty() {
+        let mut line = Row::new().spacing(12).height(Length::Shrink);
+        let taken = left.len().min(across);
+        for stat in left.drain(..taken) {
+            line = line.push(stat);
+        }
+        // A last line not filled keeps the others' widths.
+        for _ in taken..across {
+            line = line.push(space().width(Fill));
+        }
+        all = all.push(line);
+    }
+    all.into()
+}
+
+/// Charts one after another: on a page two side by side, each in a card of
+/// its own, for several of them down the page were a wall of bars.
+fn charts<'a>(charts: Vec<&'a Chart>, place: Place) -> Element<'a, Message> {
+    let one = |chart: &'a Chart| -> Element<'a, Message> {
+        let color = chart
+            .level
+            .map_or_else(|| theme::mark(theme::Mark::Blue), level_ink);
+        let head = row![
+            text(chart.title.clone())
+                .size(ts::BASE)
+                .color(theme::fg())
+                .width(Fill),
+            text(chart.total.clone()).size(ts::BASE).color(theme::dim()),
+        ]
+        .spacing(12);
+        let drawn = column![head, super::bars::bars(&chart.bars, color)].spacing(2);
+        match place {
+            Place::Page => container(drawn)
+                .padding([11.0, CARD_INSET])
+                .width(Fill)
+                .style(theme::form_card)
+                .into(),
+            Place::Side => drawn.into(),
+        }
+    };
+    let across = match place {
+        Place::Page => charts.len().min(2),
+        Place::Side => 1,
+    };
+    let mut all = Column::new().spacing(12).width(Fill);
+    for few in charts.chunks(across.max(1)) {
+        let mut line = Row::new().spacing(12);
+        for chart in few {
+            line = line.push(one(chart));
+        }
+        // The last of an odd number is as wide as the others.
+        for _ in few.len()..across {
+            line = line.push(space().width(Fill));
+        }
+        all = all.push(line);
+    }
+    all.into()
+}
+
+/// How a table's column is laid out, by what is in it.
+struct Cells {
+    /// The part of the line it takes.
+    part: u16,
+    /// Where its words are set: one of numbers at its right, as numbers are
+    /// read, and one of icons alone under the middle of its heading.
+    side: iced::alignment::Horizontal,
+    /// Some of its words are chips: the rest are set in to stand under
+    /// theirs, at their size.
+    chips: bool,
+}
+
+/// The room inside a chip, at either side of its words.
+const CHIP_INSET: f32 = 6.0;
+
+/// The columns of `table`, each as wide as the longest of its words for its
+/// part: a short yes or no has not the room of a long name, which was
+/// broken over two lines beside columns all but empty.
+fn columns(table: &Table, shown: &[usize]) -> Vec<Cells> {
+    // Counted no longer than this, a sentence leaves the others theirs;
+    // and no shorter, the shortest has air round it.
+    const LONGEST: usize = 36;
+    const SHORTEST: usize = 6;
+    let rows = || shown.iter().filter_map(|&i| table.rows.get(i));
+    let of = |n: usize| rows().filter_map(move |r| r.cells.get(n));
+    let column = |(n, head): (usize, &String)| {
+        let said = of(n).map(|c| {
+            let icon = if c.icon.is_some() { 3 } else { 0 };
+            match c.look {
+                Look::Icon if c.icon.is_some() => icon,
+                Look::Tag => c.text.chars().count() + icon + 2,
+                _ => c.text.chars().count() + icon,
+            }
+        });
+        let longest = said.chain([head.chars().count()]).max().unwrap_or(0);
+        let mut said = of(n).filter(|c| !c.text.is_empty()).peekable();
+        let number = |c: &Cell| {
+            let text = c.text.trim_start_matches(['-', '+', '$', '€']);
+            matches!(c.look, Look::Plain | Look::Quiet)
+                && text.starts_with(|c: char| c.is_ascii_digit())
+        };
+        let alone = |c: &Cell| c.look == Look::Icon && c.icon.is_some();
+        // The first names the row, whatever it is.
+        let side = match said.peek().is_some() && n > 0 {
+            true if said.clone().all(alone) => iced::alignment::Horizontal::Center,
+            true if said.all(number) => iced::alignment::Horizontal::Right,
+            _ => iced::alignment::Horizontal::Left,
+        };
+        let chips = of(n).any(|c| c.look == Look::Tag);
+        Cells {
+            part: longest.clamp(SHORTEST, LONGEST) as u16 + 2,
+            side,
+            chips,
+        }
+    };
+    let mut all: Vec<Cells> = table.columns.iter().enumerate().map(column).collect();
+    fit(&mut all);
+    all
+}
+
+/// Take what is too much for a page's width from the widest of `columns`:
+/// a number beside many long names was broken in its middle to leave them
+/// room that did not keep them whole either.
+fn fit(columns: &mut [Cells]) {
+    // So many letters a page has side by side in a window of usual width;
+    // and fewer than this are a word to a line.
+    const ROOM: u16 = 108;
+    const FEWEST: u16 = 14;
+    let room = |cap: u16| columns.iter().map(|c| c.part.min(cap)).sum::<u16>() <= ROOM;
+    let most = columns.iter().map(|c| c.part).max().unwrap_or(0);
+    let cap = (FEWEST..=most).rev().find(|cap| room(*cap));
+    let cap = cap.unwrap_or(FEWEST);
+    for column in columns {
+        column.part = column.part.min(cap);
+    }
+}
+
+/// One cell of `column`: its words, or a chip of them.
+fn cell<'a>(column: &Cells, content: Element<'a, Message>, plain: bool) -> Element<'a, Message> {
+    let inset = if plain && column.chips {
+        CHIP_INSET
+    } else {
+        0.0
+    };
+    container(content)
+        .width(Length::FillPortion(column.part))
+        .align_x(column.side)
+        .padding(iced::padding::left(inset))
+        .into()
+}
+
+/// What `said` is, as it asks to be drawn in `column`.
+fn cell_words<'a>(column: &Cells, said: &Cell) -> Element<'a, Message> {
+    let color = match (said.level, said.look) {
+        (Some(level), _) => level_color(level),
+        (None, Look::Plain) => theme::fg(),
+        (None, Look::Quiet) => theme::dim(),
+        (None, Look::Tag | Look::Icon) => theme::fg_muted(),
+    };
+    if let (Look::Icon, Some(icon)) = (said.look, &said.icon) {
+        return icon_for(icon, &said.text, said.level);
+    }
+    if let Some(icon) = &said.icon {
+        let words = Cell {
+            icon: None,
+            ..said.clone()
+        };
+        let tint = match (said.level, said.look) {
+            (None, Look::Quiet) => theme::dim(),
+            (level, _) => level.map_or(theme::fg_muted(), level_color),
+        };
+        let mark = glyph::icon(plugin_icon(icon), tint, ROW_ICON);
+        return row![mark, cell_words(column, &words)]
+            .spacing(6)
+            .align_y(iced::Center)
+            .into();
+    }
+    if said.look == Look::Tag {
+        return container(text(said.text.clone()).size(ts::CAPTION).color(color))
+            .padding(theme::chip_pad(CHIP_INSET))
+            .style(theme::chip)
+            .into();
+    }
+    // A long name with no space in it (a table's, a file's) is broken:
+    // whole, it ran on over the next cell.
+    text(said.text.clone())
+        .size(if column.chips { ts::CAPTION } else { ts::BASE })
+        .color(color)
+        .wrapping(Wrapping::WordOrGlyph)
+        .into()
 }
 
 /// A plugin's blocks, drawn for `place`, narrowed to what has `words`
 /// (lowercase; none: all of it). A heading is set with the block it
-/// heads, and left out with it.
-fn blocks<'a>(page: &'a PluginPage, place: Place, words: &[String]) -> Vec<Element<'a, Message>> {
+/// heads, and left out with it. `here` is the run whose page is open beside
+/// them, if one of theirs is.
+fn blocks<'a>(
+    page: &'a PluginPage,
+    place: Place,
+    words: &[String],
+    here: Option<&Again>,
+) -> Vec<Element<'a, Message>> {
+    let is_here = |action: &Option<clew_plugin::runtime::Action>| {
+        here.zip(action.as_ref())
+            .is_some_and(|(run, row)| run.command == row.command && run.input == row.input)
+    };
     let mut blocks: Vec<Element<'_, Message>> = Vec::new();
     // A heading waiting for the block it heads, to be set with it: as the
     // Overview's sections are, nearer what it heads than what is above it
     // (a block like any other, it stood as far from both).
     let mut heading: Option<Element<'_, Message>> = None;
+    // The blocks before this one are drawn: charts one after another are
+    // drawn together.
+    let mut done = 0;
     for (b, block) in page.view.blocks.iter().enumerate() {
+        if b < done {
+            continue;
+        }
         let open = |row: usize| place.press(b, row);
         let Some(shown_rows) = narrowed_rows(block, words) else {
             continue;
@@ -390,109 +883,199 @@ fn blocks<'a>(page: &'a PluginPage, place: Place, words: &[String]) -> Vec<Eleme
                 ),
                 None => space().height(0).into(),
             },
-            Block::Notice(notice) => place.edge(
-                container(
-                    text(notice.text.clone())
-                        .size(ts::BASE)
-                        .color(level_color(notice.level)),
-                )
-                .padding([8, 12])
-                .width(Fill)
-                .style(theme::chip),
-            ),
-            Block::Items(items) => place.rows(
-                Column::with_children(shown_rows.iter().filter_map(|&i| {
-                    let item = items.get(i)?;
-                    Some(page_row(
-                        place,
-                        item.title.clone(),
-                        item.detail.clone(),
-                        item.tag.clone(),
-                        item.at.as_ref().filter(|_| item.action.is_none()),
-                        item.action.is_some() || item.at.is_some(),
-                        item.level.map_or(theme::fg(), level_color),
-                        0.0,
-                        open(i),
-                    ))
-                }))
-                .spacing(1),
-            ),
-            Block::Tree(rows) => place.rows(
-                Column::with_children(shown_rows.iter().filter_map(|&i| {
-                    let r = rows.get(i)?;
-                    Some(page_row(
-                        place,
-                        r.title.clone(),
-                        r.detail.clone(),
-                        r.tag.clone(),
-                        r.at.as_ref().filter(|_| r.action.is_none()),
-                        r.action.is_some() || r.at.is_some(),
-                        theme::fg(),
-                        r.depth as f32 * place.step(),
-                        open(i),
-                    ))
-                }))
-                .spacing(1),
-            ),
-            Block::Table(table) => {
-                let head = Row::with_children(table.columns.iter().map(|c| {
-                    text(c.clone())
-                        .size(ts::SMALL)
-                        .color(theme::dim())
-                        .width(Fill)
-                        .into()
-                }))
-                .spacing(12)
-                .padding([0.0, place.inset()]);
-                let rows = shown_rows
-                    .iter()
-                    .filter_map(|&i| Some((i, table.rows.get(i)?)))
-                    .map(|(i, r)| -> Element<'_, Message> {
-                        let cells = Row::with_children(r.cells.iter().map(|c| {
-                            text(c.clone())
-                                .size(ts::BASE)
-                                .color(theme::fg())
-                                .width(Fill)
-                                .into()
-                        }))
-                        .spacing(12);
-                        let body = button(cells)
-                            .style(theme::list_row(false))
-                            .width(Fill)
-                            .padding([5.0, place.inset()]);
-                        match r.action.is_some() || r.at.is_some() {
-                            true => {
-                                let name = r.cells.first().cloned().unwrap_or_default();
-                                body.on_press(super::heard::row(move || name.clone(), open(i)))
-                                    .into()
-                            }
-                            false => body.into(),
-                        }
-                    });
-                place.rows(column![head].extend(rows).spacing(1))
+            // Rows as a list's are, those one after another in one card:
+            // each a grey bar of coloured words, they were a pile of
+            // banners over the page.
+            Block::Notice(_) => {
+                let rest = page.view.blocks[b..].iter();
+                let run = rest.map_while(|block| match block {
+                    Block::Notice(notice) => Some((notice, narrowed_rows(block, words).is_some())),
+                    _ => None,
+                });
+                let run: Vec<(&Notice, bool)> = run.collect();
+                done = b + run.len();
+                let found = run.into_iter().filter(|(_, found)| *found);
+                let found: Vec<&Notice> = found.map(|(notice, _)| notice).collect();
+                place.list(found.len(), |n, corners| {
+                    let said = Said {
+                        title: &found[n].text,
+                        icon: Some(match found[n].level {
+                            Level::Info => "info",
+                            Level::Warning | Level::Error => "warning",
+                        }),
+                        detail: None,
+                        tag: None,
+                        at: None,
+                        level: Some(found[n].level),
+                        indent: 0.0,
+                        open: None,
+                        here: false,
+                        marked: true,
+                    };
+                    page_row(place, said, corners)
+                })
             }
-            Block::Facts(facts) => place.edge(
-                Column::with_children(shown_rows.iter().filter_map(|&i| {
-                    let f = facts.get(i)?;
-                    // In the sidebar what a fact is fills the row and its
-                    // value ends it: a column 220 wide for the names is
-                    // most of the view.
+            Block::Items(items) => {
+                let tag = |i: &'a Item| Some((i.tag.as_deref()?, i.tag_icon.as_deref()));
+                let marked = items.iter().any(|i| i.icon.is_some());
+                place.list(shown_rows.len(), |n, corners| {
+                    let i = shown_rows[n];
+                    let item = &items[i];
+                    let said = Said {
+                        title: &item.title,
+                        icon: item.icon.as_deref(),
+                        detail: item.detail.as_deref(),
+                        tag: tag(item),
+                        at: item.at.as_ref().filter(|_| item.action.is_none()),
+                        level: item.level,
+                        indent: 0.0,
+                        open: (item.action.is_some() || item.at.is_some()).then(|| open(i)),
+                        here: is_here(&item.action),
+                        marked,
+                    };
+                    page_row(place, said, corners)
+                })
+            }
+            Block::Tree(rows) => {
+                let marked = rows.iter().any(|r| r.icon.is_some());
+                place.list(shown_rows.len(), |n, corners| {
+                    let i = shown_rows[n];
+                    let r = &rows[i];
+                    let said = Said {
+                        title: &r.title,
+                        icon: r.icon.as_deref(),
+                        detail: r.detail.as_deref(),
+                        tag: r.tag.as_deref().map(|tag| (tag, r.tag_icon.as_deref())),
+                        at: r.at.as_ref().filter(|_| r.action.is_none()),
+                        level: None,
+                        indent: r.depth as f32 * place.step(),
+                        open: (r.action.is_some() || r.at.is_some()).then(|| open(i)),
+                        here: is_here(&r.action),
+                        marked,
+                    };
+                    page_row(place, said, corners)
+                })
+            }
+            Block::Stats(all) => {
+                let shown = shown_rows
+                    .iter()
+                    .filter_map(|&i| Some((all.get(i)?, open(i))));
+                match place {
+                    Place::Page => place.edge(stats(shown.collect())),
+                    // No room for them side by side: each a line.
+                    Place::Side => place.list(shown_rows.len(), |n, corners| {
+                        let i = shown_rows[n];
+                        let s = &all[i];
+                        let said = Said {
+                            title: &s.label,
+                            icon: s.icon.as_deref(),
+                            detail: None,
+                            tag: Some((&s.value, None)),
+                            at: None,
+                            level: s.level,
+                            indent: 0.0,
+                            open: s.action.is_some().then(|| open(i)),
+                            here: is_here(&s.action),
+                            marked: all.iter().any(|s| s.icon.is_some()),
+                        };
+                        page_row(place, said, corners)
+                    }),
+                }
+            }
+            Block::Table(table) => {
+                const GAP: f32 = 16.0;
+                let columns = columns(table, &shown_rows);
+                let head = table.columns.iter().zip(&columns).map(|(words, column)| {
+                    let words = text(words.clone()).size(ts::SMALL).color(theme::dim());
+                    cell(column, words.into(), true)
+                });
+                let inset = match place {
+                    Place::Page => CARD_INSET,
+                    Place::Side => SIDE_ROW_INSET,
+                };
+                let head = Row::with_children(head).spacing(GAP).padding(match place {
+                    Place::Page => iced::padding::vertical(8).horizontal(inset),
+                    Place::Side => iced::padding::horizontal(inset).bottom(4),
+                });
+                let line = |n: usize, corners: [bool; 2]| -> Element<'a, Message> {
+                    let i = shown_rows[n];
+                    let r = &table.rows[i];
+                    // Every column has its place, for a row that ends early
+                    // too.
+                    let cells =
+                        columns
+                            .iter()
+                            .enumerate()
+                            .map(|(n, column)| match r.cells.get(n) {
+                                Some(c) => cell(column, cell_words(column, c), c.look != Look::Tag),
+                                None => cell(column, space().into(), true),
+                            });
+                    let line = Row::with_children(cells).spacing(GAP).align_y(iced::Center);
+                    let name = r.cells.first().map(|c| c.text.clone()).unwrap_or_default();
+                    let pressed = r.action.is_some() || r.at.is_some();
+                    let press = pressed.then(|| super::heard::row(move || name.clone(), open(i)));
+                    place
+                        .band(line, is_here(&r.action), corners)
+                        .on_press_maybe(press)
+                        .into()
+                };
+                match place {
+                    Place::Page => place.edge(card_rows(Some(head.into()), shown_rows.len(), line)),
+                    Place::Side => {
+                        let rows = (0..shown_rows.len()).map(|n| line(n, [false; 2]));
+                        place.rows(column![head].extend(rows).spacing(1))
+                    }
+                }
+            }
+            Block::Diagram(diagram) => match page.diagrams.get(&b) {
+                Some(arranged) => {
+                    place.edge(super::diagram::diagram(diagram, arranged, move |n| {
+                        place.press(b, n)
+                    }))
+                }
+                None => space().height(0).into(),
+            },
+            Block::Chart(_) => {
+                let rest = page.view.blocks[b..].iter();
+                let run = rest.map_while(|block| match block {
+                    Block::Chart(chart) => Some((chart, narrowed_rows(block, words).is_some())),
+                    _ => None,
+                });
+                let run: Vec<(&Chart, bool)> = run.collect();
+                done = b + run.len();
+                let found = run.into_iter().filter(|(_, found)| *found);
+                place.edge(charts(found.map(|(chart, _)| chart).collect(), place))
+            }
+            Block::Facts(facts) => {
+                // In the sidebar what a fact is fills the row and its value
+                // ends it: a column 200 wide for the names is most of the
+                // view.
+                let fact = |n: usize| {
+                    let f = &facts[shown_rows[n]];
                     let name = text(f.name.clone()).size(ts::BASE).color(theme::dim());
                     let name = match place {
-                        Place::Page => name.width(Length::Fixed(220.0)),
+                        Place::Page => name.width(Length::Fixed(200.0)),
                         Place::Side => name.width(Fill),
                     };
-                    Some(
-                        row![
-                            name,
-                            text(f.value.clone()).size(ts::BASE).color(theme::fg()),
-                        ]
-                        .spacing(12)
-                        .into(),
-                    )
-                }))
-                .spacing(4),
-            ),
+                    let value = text(f.value.clone())
+                        .size(ts::BASE)
+                        .color(theme::fg())
+                        .wrapping(Wrapping::WordOrGlyph);
+                    row![name, value].spacing(12)
+                };
+                match place {
+                    Place::Page => place.list(shown_rows.len(), |n, _| {
+                        container(fact(n))
+                            .padding([9.0, CARD_INSET])
+                            .width(Fill)
+                            .into()
+                    }),
+                    Place::Side => {
+                        let facts = (0..shown_rows.len()).map(|n| fact(n).into());
+                        place.edge(Column::with_children(facts).spacing(4))
+                    }
+                }
+            }
             Block::Code(code) => {
                 let lines = page
                     .code
@@ -561,24 +1144,23 @@ pub(crate) fn plugin_page<'a>(
             its_own,
         )
     });
-    let header = row![
-        column![
-            text(page.view.title.clone())
-                .size(ts::HEADING)
-                .color(theme::fg()),
-            text(page.plugin.clone())
-                .size(ts::SMALL)
-                .color(theme::dim()),
-        ]
-        .spacing(2)
-        .width(Fill),
-    ]
-    .extend(again)
-    .push(space().width(8))
-    .push(super::chrome::close_button(close))
-    .align_y(iced::Center);
+    let title = text(page.view.title.clone())
+        .size(ts::HEADING)
+        .color(theme::fg());
+    // The plugin it is of, said once: a plugin's own page goes by its name.
+    let of = (page.view.title != page.plugin).then(|| {
+        text(page.plugin.clone())
+            .size(ts::SMALL)
+            .color(theme::dim())
+            .into()
+    });
+    let header = row![column![title].extend(of).spacing(2).width(Fill)]
+        .extend(again)
+        .push(space().width(8))
+        .push(super::chrome::close_button(close))
+        .align_y(iced::Center);
 
-    let blocks = blocks(page, Place::Page, &[]);
+    let blocks = blocks(page, Place::Page, &[], None);
     // Nothing on it: said as every page's emptiness is, under its header.
     let body: Element<'_, Message> = if page.view.blocks.is_empty() {
         on_page_edge(super::sidebar::empty_state(
@@ -594,7 +1176,7 @@ pub(crate) fn plugin_page<'a>(
     page_frame(column![on_page_edge(header), body].spacing(14))
 }
 
-/// The icon `plugin.toml` names for a view or a tool (one of
+/// The icon a plugin names for a view, a tool or a label (one of
 /// `clew_plugin::manifest::ICONS`); the plugins' own mark for a name this
 /// Clew has no drawing of.
 pub(crate) fn plugin_icon(name: &str) -> Glyph {
@@ -608,6 +1190,23 @@ pub(crate) fn plugin_icon(name: &str) -> Glyph {
         "bell" => Glyph::Bell,
         "chart" => Glyph::PieChart,
         "users" => Glyph::Users,
+        "user" => Glyph::User,
+        "globe" => Glyph::Globe,
+        "lock" => Glyph::Lock,
+        "filter" => Glyph::Filter,
+        "eye" => Glyph::Eye,
+        "pencil" => Glyph::Edit,
+        "check" => Glyph::Check,
+        "minus" => Glyph::Minus,
+        "question" => Glyph::Question,
+        "code" => Glyph::Code,
+        "table" => Glyph::Table,
+        "bucket" => Glyph::Bucket,
+        "function" => Glyph::Function,
+        "warning" => Glyph::Alert,
+        // Clew's own, for a notice that is neither a warning nor an error.
+        "info" => Glyph::Info,
+        "cross" => Glyph::Close,
         _ => Glyph::Plug,
     }
 }
@@ -670,7 +1269,11 @@ pub(crate) fn plugin_side(app: &App) -> Element<'_, Message> {
         return super::sidebar::empty_state(icon, &tr!("No {view}", view = name), "", None);
     }
     let words = super::sidebar::search_words(&app.side_search);
-    let shown = blocks(page, Place::Side, &words);
+    let open = app.proj.plugin_page.as_ref();
+    let here = open
+        .and_then(|p| p.again.as_ref())
+        .filter(|a| a.id == plugin.id);
+    let shown = blocks(page, Place::Side, &words, here);
     if shown.is_empty() {
         return super::sidebar::record_empty(head, Glyph::Search, tr!("No Matches"));
     }
@@ -848,8 +1451,11 @@ fn adds_facts<'a>(
 /// What no plugin may do, and what one that asks for nothing is told:
 /// behind the ⓘ beside its permissions.
 fn limits(needs: u8) -> String {
-    let never = tr!("It can never reach the network, other files, programs or your keys.");
-    match permission_labels(needs).is_empty() {
+    let never = match needs & clew_rules::plugin::NET != 0 {
+        true => tr!("It can never reach another address, other files, programs or your keys."),
+        false => tr!("It can never reach the network, other files, programs or your keys."),
+    };
+    match needs == 0 {
         true => crate::i18n::sentences(
             tr!("Only the file, line and selected text it's run on"),
             never,
@@ -927,7 +1533,7 @@ pub(crate) fn plugin_install_modal<'a>(
     let mut facts: Vec<Element<'_, Message>> = Vec::new();
     // And, where Clew will, that it keeps it up to date.
     let mut limits = limits(pending.inspected.needs);
-    let may = permission_labels(pending.inspected.needs);
+    let may = permission_labels(pending.inspected.needs, hosts(manifest));
     if pending.kept_up_to_date() {
         limits = crate::i18n::sentences(
             &limits,
@@ -936,7 +1542,7 @@ pub(crate) fn plugin_install_modal<'a>(
     }
     // Those the version installed had not are marked, each on a line.
     let newly = match pending.previous {
-        Some(_) => permission_labels(pending.new_permissions()),
+        Some(_) => permission_labels(pending.new_permissions(), hosts(manifest)),
         None => Vec::new(),
     };
     let may: Element<'_, Message> = if may.is_empty() {
@@ -945,13 +1551,10 @@ pub(crate) fn plugin_install_modal<'a>(
         fact_words(may.join(", "))
     } else {
         let lines = may.into_iter().map(|label| {
+            let new = newly.contains(&label);
             // Its own words: "New" is the catalogs' "create new".
             row![fact_words(label)]
-                .extend(
-                    newly
-                        .contains(&label)
-                        .then(|| warning_chip(tr!("Newly requested"))),
-                )
+                .extend(new.then(|| warning_chip(tr!("Newly requested"))))
                 .spacing(8)
                 .align_y(iced::Center)
                 .into()
@@ -1167,7 +1770,10 @@ fn installed_row<'a>(app: &'a App, plugin: &'a Installed) -> Element<'a, Message
                     .size(ts::BODY)
                     .color(theme::fg_muted()),
             ]
-            .extend(label_line(permission_labels(plugin.record.granted())))
+            .extend(label_line(permission_labels(
+                plugin.record.granted(),
+                hosts(&plugin.manifest),
+            )))
             .spacing(3)
             .width(Fill),
         ]
@@ -1419,8 +2025,111 @@ fn setting_row<'a>(
     }
 }
 
-/// Settings → Plugins, one plugin's own page: what its `plugin.toml` lets
-/// the user set, for one from the registry whether Clew keeps it up to
+/// A service the page's plugin connects to: the field for its token, under
+/// the one for where it is where that is a server of the user's own, and
+/// the button that connects it; connected, the one that forgets the token.
+fn connection_row<'a>(
+    page: &'a Page,
+    connection: &'a clew_plugin::manifest::Connection,
+) -> Element<'a, Message> {
+    let lang = crate::i18n::current().code();
+    let id = &connection.id;
+    let services = &page.services;
+    let own = connection.is_own();
+    let keeps = match own {
+        true => tr!(
+            "Clew keeps the key on this computer and sends it only to the address you give. The plugin never sees it."
+        )
+        .to_string(),
+        false => tr!(
+            "Clew keeps the token on this computer and sends it only to {host}. The plugin never sees it.",
+            host = connection.host()
+        ),
+    };
+    let info = match connection.description_in(lang) {
+        "" => keeps,
+        said => crate::i18n::sentences(said, &keeps),
+    };
+    let title = connection.title_in(lang);
+    let asks = services.asks_for(id);
+    let failed = services.failed.get(id);
+    // Connected, which server it is.
+    let there = services.connected.get(id).filter(|_| own && !asks);
+    let under = failed.map(|failed| failed.why.clone()).or(there.cloned());
+    let mut says = column![form::label_full(
+        title.to_string(),
+        Some(info),
+        under,
+        failed.is_some()
+    )]
+    .spacing(3)
+    .width(Fill);
+    if !asks {
+        let forget = Message::Plugin(PluginMsg::Disconnect(id.clone()));
+        let forget = form::action_to(tr!("Disconnect"), title, Some(forget));
+        return form::plain(row![says, forget].spacing(16).align_y(iced::Center));
+    }
+    if !connection.token.is_empty() {
+        says = says.push(source_link(
+            tr!("Create a Token"),
+            connection.token.clone(),
+            ts::SMALL,
+        ));
+    }
+    let style = |wrong: bool| match wrong {
+        true => theme::input_marked,
+        false => theme::input,
+    };
+    let typed = services.typed.get(id).map_or("", |typed| typed.0.as_str());
+    let asking = services.asking.as_ref().is_some_and(|(of, _)| of == id);
+    let address = services.address(id);
+    let given = !typed.trim().is_empty() && (!own || !address.trim().is_empty());
+    let connect = Message::Plugin(PluginMsg::Connect(id.clone()));
+    let connect = (given && services.asking.is_none()).then_some(connect);
+    let mut fields = Column::new().spacing(6);
+    if own {
+        let of = id.clone();
+        let field = form::input(tr!("Paste Its Address"), address)
+            .id(plugin_address_id(id))
+            .on_input(move |typed| Message::Plugin(PluginMsg::EditAddress(of.clone(), typed)))
+            .on_submit_maybe(connect.clone())
+            .style(style(failed.is_some_and(|failed| failed.address)))
+            .width(form::PICK_W);
+        fields = fields.push(super::jump::field_named(field, tr!("Address")));
+    }
+    let of = id.clone();
+    let hint = if own {
+        tr!("Paste Its Key")
+    } else {
+        tr!("Paste Your Token")
+    };
+    let field = form::input(hint, typed)
+        .id(plugin_token_id(id))
+        .secure(true)
+        .on_input(move |typed| {
+            let typed = crate::app::plugins::connecting::Secret(typed);
+            Message::Plugin(PluginMsg::EditToken(of.clone(), typed))
+        })
+        .on_submit_maybe(connect.clone())
+        .style(style(failed.is_some_and(|failed| !failed.address)))
+        .width(form::PICK_W);
+    fields = fields.push(super::jump::field_named(field, title));
+    let mark: Element<'a, Message> = match asking {
+        true => super::late::working(id),
+        false => space().into(),
+    };
+    let control = row![
+        fields,
+        container(mark).center_x(GET_MARK_W),
+        form::action_to(tr!("Connect"), title, connect),
+    ]
+    .spacing(6)
+    .align_y(iced::Center);
+    form::plain(row![says, control].spacing(16).align_y(iced::Center))
+}
+
+/// Settings → Plugins, one plugin's own page: the services it connects to,
+/// what its `plugin.toml` lets the user set, for one from the registry whether Clew keeps it up to
 /// date, then what its install card said of it. The list named every
 /// command of every plugin on its row, a wall of grey words.
 pub(crate) fn plugin_page_settings<'a>(
@@ -1429,6 +2138,11 @@ pub(crate) fn plugin_page_settings<'a>(
     page: &'a Page,
 ) -> Element<'a, Message> {
     let mut groups: Vec<Element<'_, Message>> = Vec::new();
+    if !plugin.manifest.connections.is_empty() {
+        let connections = plugin.manifest.connections.iter();
+        let rows = connections.map(|c| connection_row(page, c)).collect();
+        groups.push(form::group("", None, None, rows));
+    }
     if !plugin.manifest.settings.is_empty() {
         let rows = plugin
             .manifest
@@ -1464,7 +2178,7 @@ pub(crate) fn plugin_page_settings<'a>(
         .map(|c| app.plugin_chord(&plugin.id, &c.id).map(|c| c.caps()))
         .collect();
     let granted = plugin.record.granted();
-    let may = permission_labels(granted);
+    let may = permission_labels(granted, hosts(manifest));
     let may = match may.is_empty() {
         true => text(tr!("None")).size(ts::BASE).color(theme::dim()).into(),
         false => fact_words(may.join(", ")),
@@ -1527,10 +2241,11 @@ fn refused_line<'a>(app: &App, id: &str, offer: Offer) -> Option<Element<'a, Mes
 fn listed_row<'a>(app: &'a App, listing: &'a Listing) -> Element<'a, Message> {
     let lang = crate::i18n::current().code();
     let offer = app.plugins.offer_of(listing);
-    let mut labels = permission_labels(listing.needs());
+    let reached = listing.connects.iter().map(String::as_str);
+    let mut labels = permission_labels(listing.needs(), reached);
     match offer {
-        Offer::NeedsNewerClew => labels.push(tr!("Needs a Newer Clew")),
-        Offer::Taken => labels.push(tr!("ID in Use")),
+        Offer::NeedsNewerClew => labels.push(tr!("Needs a Newer Clew").into()),
+        Offer::Taken => labels.push(tr!("ID in Use").into()),
         _ => {}
     }
     let item = column![
@@ -1960,4 +2675,33 @@ pub(crate) fn plugins_settings(app: &App) -> Element<'_, Message> {
         groups.push(form::no_matches());
     }
     form::page(groups)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parts(wanted: &[u16]) -> Vec<u16> {
+        let mut columns: Vec<Cells> = wanted
+            .iter()
+            .map(|part| Cells {
+                part: *part,
+                side: iced::alignment::Horizontal::Left,
+                chips: false,
+            })
+            .collect();
+        fit(&mut columns);
+        columns.iter().map(|c| c.part).collect()
+    }
+
+    /// Too many columns for a page's width take it from the widest: a short
+    /// one, such as a number, keeps its own.
+    #[test]
+    fn a_wide_table_narrows_its_widest_columns() {
+        assert_eq!(parts(&[38, 8, 12]), [38, 8, 12], "there is room");
+        assert_eq!(parts(&[38, 38, 38, 8, 8]), [30, 30, 30, 8, 8]);
+        let many = parts(&[38; 12]);
+        assert!(many.iter().all(|part| *part == 14), "{many:?}");
+        assert_eq!(parts(&[]), [0u16; 0]);
+    }
 }

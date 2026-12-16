@@ -60,6 +60,10 @@ pub struct Listing {
     /// What it may do, by name.
     #[serde(default)]
     pub permissions: Vec<String>,
+    /// The hosts it connects to, for one that may (`api.supabase.com`), and
+    /// [`crate::manifest::OWN_SERVER`] for a server of the user's own.
+    #[serde(default)]
+    pub connects: Vec<String>,
     /// The version of the plugin API it was built for (`0.2`).
     pub api: String,
     /// SHA-256 of its file, hex.
@@ -176,6 +180,10 @@ impl Listing {
                     line(&one.title, 60) && one.translations.values().all(|t| line(t, 60))
                 })
             })
+            && self
+                .connects
+                .iter()
+                .all(|host| host == crate::manifest::OWN_SERVER || crate::manifest::is_host(host))
             && self.sha256.len() == 64
             && self
                 .sha256
@@ -395,6 +403,18 @@ mod tests {
         }
     }
 
+    /// What a plugin connects to is listed as its file says it: hosts, and
+    /// `*` for a server of the user's own.
+    #[test]
+    fn what_a_plugin_connects_to_is_listed() {
+        let one = listed(&fixture("service"));
+        let said = one["connects"].clone();
+        let plugins = parse(&index(&[one])).unwrap();
+        assert!(plugins[0].connects.iter().any(|host| host == "*"));
+        assert_eq!(json!(plugins[0].connects), said);
+        assert!(views().connects.is_empty());
+    }
+
     /// An entry the registry would not have taken is left out alone.
     #[test]
     fn an_entry_out_of_form_is_left_out() {
@@ -407,6 +427,8 @@ mod tests {
             ("version", json!(1)),
             ("sha256", json!("ABC")),
             ("repo", json!("https://example.com/ada/views")),
+            ("connects", json!(["api.example.com/v1"])),
+            ("connects", json!(["**"])),
             ("repo", json!("http://github.com/ada/views")),
             ("download", json!("https://github.com/eve/views/x.wasm")),
             ("download", json!("file:///etc/passwd")),

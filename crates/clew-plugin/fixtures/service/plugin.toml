@@ -1,0 +1,35 @@
+[plugin]
+id = "service"
+name = "Service"
+version = "0.1.0"
+description = "Clew's test plugin that connects to a service."
+permissions = ["network"]
+
+[[command]]
+id = "ask"
+title = "Ask"
+input = "Requests, a line each"
+
+[[command]]
+id = "connect"
+title = "Connect"
+
+[[connection]]
+id = "api"
+title = "Example"
+address = "https://api.example.com"
+get = ["/v1/projects", "/v1/projects/*/health"]
+post = ["/v1/projects/*/query"]
+token = "https://example.com/account/tokens"
+description = "Give the token one project, and only reading."
+
+[[command]]
+id = "where"
+title = "Where"
+
+[[connection]]
+id = "own"
+title = "Own Example"
+description = "Its address, and the key in its settings."
+header = "x-key"
+get = ["/v1/projects"]

@@ -1835,6 +1835,36 @@ pub fn series_distinct() -> Vec<Color> {
     out
 }
 
+/// The colours of marks that are drawn, not read: the icons of what things
+/// are, and the lines between them. The syntax's inks are dark enough in a
+/// light theme to read words in, and a page of icons in them was brown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Indigo,
+    Green,
+    Amber,
+    Blue,
+    Pink,
+    Teal,
+}
+
+pub fn mark(mark: Mark) -> Color {
+    let [light, dark] = match mark {
+        Mark::Indigo => [0x6366f1, 0x8f8cf8],
+        Mark::Green => [0x0ea371, 0x3ecf8e],
+        Mark::Amber => [0xd97706, 0xfbbf24],
+        Mark::Blue => [0x3b82f6, 0x60a5fa],
+        Mark::Pink => [0xdb2777, 0xf472b6],
+        Mark::Teal => [0x0d9488, 0x2dd4bf],
+    };
+    rgb(if is_light() { light } else { dark })
+}
+
+/// The ground an icon in `color` is set on: a tint of it.
+pub fn tint(color: Color) -> Color {
+    with_alpha(color, if is_light() { 0.12 } else { 0.17 })
+}
+
 /// [`series_color`] for a given syntax palette.
 fn series_ink(t: &TokenColors, i: usize) -> u32 {
     let series: [u32; SERIES_COLORS] = [
@@ -2708,6 +2738,56 @@ pub fn form_card(_theme: &Theme) -> container::Style {
             radius: 10.0.into(),
         },
         text_color: Some(fg()),
+        ..container::Style::default()
+    }
+}
+
+/// A row of a plugin page's card, from side to side of it: lit under the
+/// pointer within the card's corners where it is its first or its last
+/// (`corners`).
+pub fn card_row(
+    selected: bool,
+    corners: [bool; 2],
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let mut style = list_row(selected)(theme, status);
+        let [top, foot] = corners.map(|there| if there { 9.0 } else { 0.0 });
+        style.border.radius = iced::border::Radius {
+            top_left: top,
+            top_right: top,
+            bottom_right: foot,
+            bottom_left: foot,
+        };
+        style
+    }
+}
+
+/// A number of a plugin page's, in a card of its own; washed under the
+/// pointer where it can be pressed.
+pub fn stat_card(theme: &Theme, status: button::Status) -> button::Style {
+    let card = form_card(theme);
+    button::Style {
+        background: match status {
+            button::Status::Hovered | button::Status::Pressed => Some(wash(0.05).into()),
+            _ => card.background,
+        },
+        text_color: fg(),
+        border: Border {
+            radius: 12.0.into(),
+            ..card.border
+        },
+        ..button::Style::default()
+    }
+}
+
+/// The square an icon in `ink` is set on: a tint of it.
+pub fn icon_tile(ink: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(tint(ink).into()),
+        border: Border {
+            radius: 8.0.into(),
+            ..Border::default()
+        },
         ..container::Style::default()
     }
 }

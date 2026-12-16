@@ -3,6 +3,7 @@
 pub mod architecture;
 pub mod archlevel;
 pub mod callgraph;
+pub mod columnlayout;
 pub mod graphlayout;
 pub mod imports;
 pub mod index;

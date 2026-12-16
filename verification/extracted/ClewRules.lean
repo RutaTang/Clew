@@ -2320,13 +2320,18 @@ def oauth.answers
     Visibility: public -/
 @[global_simps, irreducible] def plugin.GIT : Std.U8 := 2#u8
 
+/-- [clew_rules::plugin::NET]
+    Source: 'crates/clew-rules/src/plugin.rs', lines 39:0-39:22
+    Visibility: public -/
+@[global_simps, irreducible] def plugin.NET : Std.U8 := 4#u8
+
 /-- [clew_rules::plugin::UNKNOWN]
-    Source: 'crates/clew-rules/src/plugin.rs', lines 39:0-39:29
+    Source: 'crates/clew-rules/src/plugin.rs', lines 41:0-41:29
     Visibility: public -/
 @[global_simps, irreducible] def plugin.UNKNOWN : Std.U8 := 128#u8
 
 /-- [clew_rules::plugin::unversioned_len]: loop body 0:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 45:4-52:1 -/
+    Source: 'crates/clew-rules/src/plugin.rs', lines 47:4-54:1 -/
 @[rust_loop_body]
 def plugin.unversioned_len_loop.body
   («import» : Slice Std.U8) (i : Std.Usize) :
@@ -2344,7 +2349,7 @@ def plugin.unversioned_len_loop.body
        ok (done i2)
 
 /-- [clew_rules::plugin::unversioned_len]: loop 0:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 45:4-52:1 -/
+    Source: 'crates/clew-rules/src/plugin.rs', lines 47:4-54:1 -/
 @[rust_loop]
 def plugin.unversioned_len_loop
   («import» : Slice Std.U8) (i : Std.Usize) : Result Std.Usize := do
@@ -2353,13 +2358,13 @@ def plugin.unversioned_len_loop
     i
 
 /-- [clew_rules::plugin::unversioned_len]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 43:0-52:1 -/
+    Source: 'crates/clew-rules/src/plugin.rs', lines 45:0-54:1 -/
 @[reducible]
 def plugin.unversioned_len («import» : Slice Std.U8) : Result Std.Usize := do
   plugin.unversioned_len_loop «import» 0#usize
 
 /-- [clew_rules::plugin::in_package]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 56:0-58:1 -/
+    Source: 'crates/clew-rules/src/plugin.rs', lines 58:0-60:1 -/
 def plugin.in_package
   («name» : Slice Std.U8) («prefix» : Slice Std.U8) : Result Bool := do
   let b ← text.starts_with «name» «prefix»
@@ -2377,7 +2382,7 @@ def plugin.in_package
   else ok false
 
 /-- [clew_rules::plugin::wasi_linked]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 64:0-71:1 -/
+    Source: 'crates/clew-rules/src/plugin.rs', lines 66:0-73:1 -/
 def plugin.wasi_linked («name» : Slice Std.U8) : Result Bool := do
   let s ←
     lift (Array.to_slice
@@ -2436,7 +2441,7 @@ def plugin.wasi_linked («name» : Slice Std.U8) : Result Bool := do
             plugin.in_package «name» s5
 
 /-- [clew_rules::plugin::need_of]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 76:0-91:1
+    Source: 'crates/clew-rules/src/plugin.rs', lines 78:0-95:1
     Visibility: public -/
 def plugin.need_of («import» : Slice Std.U8) : Result Std.U8 := do
   let len ← plugin.unversioned_len «import»
@@ -2466,32 +2471,42 @@ def plugin.need_of («import» : Slice Std.U8) : Result Std.U8 := do
     else
       let s2 ←
         lift (Array.to_slice
-          (Array.make 16#usize [
+          (Array.make 15#usize [
             99#u8, 108#u8, 101#u8, 119#u8, 58#u8, 112#u8, 108#u8, 117#u8,
-            103#u8, 105#u8, 110#u8, 47#u8, 104#u8, 111#u8, 115#u8, 116#u8
+            103#u8, 105#u8, 110#u8, 47#u8, 110#u8, 101#u8, 116#u8
             ]))
       let b2 ← text.same_bytes «name» s2
       if b2
-      then ok 0#u8
+      then ok plugin.NET
       else
         let s3 ←
           lift (Array.to_slice
-            (Array.make 17#usize [
+            (Array.make 16#usize [
               99#u8, 108#u8, 101#u8, 119#u8, 58#u8, 112#u8, 108#u8, 117#u8,
-              103#u8, 105#u8, 110#u8, 47#u8, 116#u8, 121#u8, 112#u8, 101#u8,
-              115#u8
+              103#u8, 105#u8, 110#u8, 47#u8, 104#u8, 111#u8, 115#u8, 116#u8
               ]))
         let b3 ← text.same_bytes «name» s3
         if b3
         then ok 0#u8
         else
-          let b4 ← plugin.wasi_linked «name»
+          let s4 ←
+            lift (Array.to_slice
+              (Array.make 17#usize [
+                99#u8, 108#u8, 101#u8, 119#u8, 58#u8, 112#u8, 108#u8, 117#u8,
+                103#u8, 105#u8, 110#u8, 47#u8, 116#u8, 121#u8, 112#u8, 101#u8,
+                115#u8
+                ]))
+          let b4 ← text.same_bytes «name» s4
           if b4
           then ok 0#u8
-          else ok plugin.UNKNOWN
+          else
+            let b5 ← plugin.wasi_linked «name»
+            if b5
+            then ok 0#u8
+            else ok plugin.UNKNOWN
 
 /-- [clew_rules::plugin::with_need]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 95:0-97:1
+    Source: 'crates/clew-rules/src/plugin.rs', lines 99:0-101:1
     Visibility: public -/
 def plugin.with_need
   (all : Std.U8) («import» : Slice Std.U8) : Result Std.U8 := do
@@ -2499,7 +2514,7 @@ def plugin.with_need
   ok (all ||| i)
 
 /-- [clew_rules::plugin::may_link]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 109:0-111:1
+    Source: 'crates/clew-rules/src/plugin.rs', lines 113:0-115:1
     Visibility: public -/
 def plugin.may_link (needed : Std.U8) (granted : Std.U8) : Result Bool := do
   let i ← lift (needed &&& plugin.UNKNOWN)
@@ -2511,26 +2526,26 @@ def plugin.may_link (needed : Std.U8) (granted : Std.U8) : Result Bool := do
   else ok false
 
 /-- [clew_rules::plugin::ID_MAX]
-    Source: 'crates/clew-rules/src/plugin.rs', lines 114:0-114:29
+    Source: 'crates/clew-rules/src/plugin.rs', lines 118:0-118:29
     Visibility: public -/
 @[global_simps, irreducible] def plugin.ID_MAX : Std.Usize := 40#usize
 
 /-- [clew_rules::plugin::is_lower]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 117:0-119:1 -/
+    Source: 'crates/clew-rules/src/plugin.rs', lines 121:0-123:1 -/
 def plugin.is_lower (b : Std.U8) : Result Bool := do
   if b >= 97#u8
   then ok (b <= 122#u8)
   else ok false
 
 /-- [clew_rules::plugin::is_digit]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 122:0-124:1 -/
+    Source: 'crates/clew-rules/src/plugin.rs', lines 126:0-128:1 -/
 def plugin.is_digit (b : Std.U8) : Result Bool := do
   if b >= 48#u8
   then ok (b <= 57#u8)
   else ok false
 
 /-- [clew_rules::plugin::is_id_byte]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 127:0-129:1 -/
+    Source: 'crates/clew-rules/src/plugin.rs', lines 131:0-133:1 -/
 def plugin.is_id_byte (b : Std.U8) : Result Bool := do
   let b1 ← plugin.is_lower b
   if b1
@@ -2541,7 +2556,7 @@ def plugin.is_id_byte (b : Std.U8) : Result Bool := do
        else ok (b = 45#u8)
 
 /-- [clew_rules::plugin::id_fine_at]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 147:0-158:1 -/
+    Source: 'crates/clew-rules/src/plugin.rs', lines 151:0-162:1 -/
 def plugin.id_fine_at (id : Slice Std.U8) (i : Std.Usize) : Result Bool := do
   let i1 ← Slice.index_usize id i
   let b ← plugin.is_id_byte i1
@@ -2559,7 +2574,7 @@ def plugin.id_fine_at (id : Slice Std.U8) (i : Std.Usize) : Result Bool := do
   else ok false
 
 /-- [clew_rules::plugin::id_bytes_ok]: loop body 0:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 163:4-170:1 -/
+    Source: 'crates/clew-rules/src/plugin.rs', lines 167:4-174:1 -/
 @[rust_loop_body]
 def plugin.id_bytes_ok_loop.body
   (id : Slice Std.U8) (i : Std.Usize) :
@@ -2576,7 +2591,7 @@ def plugin.id_bytes_ok_loop.body
   else ok (done true)
 
 /-- [clew_rules::plugin::id_bytes_ok]: loop 0:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 163:4-170:1 -/
+    Source: 'crates/clew-rules/src/plugin.rs', lines 167:4-174:1 -/
 @[rust_loop]
 def plugin.id_bytes_ok_loop
   (id : Slice Std.U8) (i : Std.Usize) : Result Bool := do
@@ -2585,13 +2600,13 @@ def plugin.id_bytes_ok_loop
     i
 
 /-- [clew_rules::plugin::id_bytes_ok]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 161:0-170:1 -/
+    Source: 'crates/clew-rules/src/plugin.rs', lines 165:0-174:1 -/
 @[reducible]
 def plugin.id_bytes_ok (id : Slice Std.U8) : Result Bool := do
   plugin.id_bytes_ok_loop id 0#usize
 
 /-- [clew_rules::plugin::id_ok]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 135:0-143:1
+    Source: 'crates/clew-rules/src/plugin.rs', lines 139:0-147:1
     Visibility: public -/
 def plugin.id_ok (id : Slice Std.U8) (min : Std.Usize) : Result Bool := do
   let b ← core.slice.Slice.is_empty id
@@ -2613,12 +2628,12 @@ def plugin.id_ok (id : Slice Std.U8) (min : Std.Usize) : Result Bool := do
         else ok false
 
 /-- [clew_rules::plugin::NONCE_LEN]
-    Source: 'crates/clew-rules/src/plugin.rs', lines 173:0-173:32
+    Source: 'crates/clew-rules/src/plugin.rs', lines 177:0-177:32
     Visibility: public -/
 @[global_simps, irreducible] def plugin.NONCE_LEN : Std.Usize := 24#usize
 
 /-- [clew_rules::plugin::is_lower_hex]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 176:0-178:1 -/
+    Source: 'crates/clew-rules/src/plugin.rs', lines 180:0-182:1 -/
 def plugin.is_lower_hex (b : Std.U8) : Result Bool := do
   let b1 ← plugin.is_digit b
   if b1
@@ -2628,7 +2643,7 @@ def plugin.is_lower_hex (b : Std.U8) : Result Bool := do
        else ok false
 
 /-- [clew_rules::plugin::nonce_ok]: loop body 0:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 188:4-195:1
+    Source: 'crates/clew-rules/src/plugin.rs', lines 192:4-199:1
     Visibility: public -/
 @[rust_loop_body]
 def plugin.nonce_ok_loop.body
@@ -2647,7 +2662,7 @@ def plugin.nonce_ok_loop.body
   else ok (done true)
 
 /-- [clew_rules::plugin::nonce_ok]: loop 0:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 188:4-195:1
+    Source: 'crates/clew-rules/src/plugin.rs', lines 192:4-199:1
     Visibility: public -/
 @[rust_loop]
 def plugin.nonce_ok_loop
@@ -2657,7 +2672,7 @@ def plugin.nonce_ok_loop
     i
 
 /-- [clew_rules::plugin::nonce_ok]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 183:0-195:1
+    Source: 'crates/clew-rules/src/plugin.rs', lines 187:0-199:1
     Visibility: public -/
 def plugin.nonce_ok («name» : Slice Std.U8) : Result Bool := do
   let i := Slice.len «name»
@@ -2666,22 +2681,22 @@ def plugin.nonce_ok («name» : Slice Std.U8) : Result Bool := do
   else plugin.nonce_ok_loop «name» 0#usize
 
 /-- [clew_rules::plugin::SOURCE_REFUSED]
-    Source: 'crates/clew-rules/src/plugin.rs', lines 198:0-198:33
+    Source: 'crates/clew-rules/src/plugin.rs', lines 202:0-202:33
     Visibility: public -/
 @[global_simps, irreducible] def plugin.SOURCE_REFUSED : Std.U8 := 0#u8
 
 /-- [clew_rules::plugin::SOURCE_MANIFEST]
-    Source: 'crates/clew-rules/src/plugin.rs', lines 200:0-200:34
+    Source: 'crates/clew-rules/src/plugin.rs', lines 204:0-204:34
     Visibility: public -/
 @[global_simps, irreducible] def plugin.SOURCE_MANIFEST : Std.U8 := 1#u8
 
 /-- [clew_rules::plugin::SOURCE_RUST]
-    Source: 'crates/clew-rules/src/plugin.rs', lines 202:0-202:30
+    Source: 'crates/clew-rules/src/plugin.rs', lines 206:0-206:30
     Visibility: public -/
 @[global_simps, irreducible] def plugin.SOURCE_RUST : Std.U8 := 2#u8
 
 /-- [clew_rules::plugin::is_path_byte]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 206:0-214:1 -/
+    Source: 'crates/clew-rules/src/plugin.rs', lines 210:0-218:1 -/
 def plugin.is_path_byte (b : Std.U8) : Result Bool := do
   let b1 ← plugin.is_lower b
   if b1
@@ -2715,7 +2730,7 @@ def plugin.is_path_byte (b : Std.U8) : Result Bool := do
                else ok (b = 47#u8)
 
 /-- [clew_rules::plugin::fine_at]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 244:0-255:1 -/
+    Source: 'crates/clew-rules/src/plugin.rs', lines 248:0-259:1 -/
 def plugin.fine_at (rel : Slice Std.U8) (i : Std.Usize) : Result Bool := do
   let i1 ← Slice.index_usize rel i
   let b ← plugin.is_path_byte i1
@@ -2737,7 +2752,7 @@ def plugin.fine_at (rel : Slice Std.U8) (i : Std.Usize) : Result Bool := do
   else ok false
 
 /-- [clew_rules::plugin::path_ok]: loop body 0:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 260:4-267:1 -/
+    Source: 'crates/clew-rules/src/plugin.rs', lines 264:4-271:1 -/
 @[rust_loop_body]
 def plugin.path_ok_loop.body
   (rel : Slice Std.U8) (i : Std.Usize) :
@@ -2754,7 +2769,7 @@ def plugin.path_ok_loop.body
   else ok (done true)
 
 /-- [clew_rules::plugin::path_ok]: loop 0:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 260:4-267:1 -/
+    Source: 'crates/clew-rules/src/plugin.rs', lines 264:4-271:1 -/
 @[rust_loop]
 def plugin.path_ok_loop
   (rel : Slice Std.U8) (i : Std.Usize) : Result Bool := do
@@ -2763,13 +2778,13 @@ def plugin.path_ok_loop
     i
 
 /-- [clew_rules::plugin::path_ok]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 258:0-267:1 -/
+    Source: 'crates/clew-rules/src/plugin.rs', lines 262:0-271:1 -/
 @[reducible]
 def plugin.path_ok (rel : Slice Std.U8) : Result Bool := do
   plugin.path_ok_loop rel 0#usize
 
 /-- [clew_rules::plugin::source_kind]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 223:0-239:1
+    Source: 'crates/clew-rules/src/plugin.rs', lines 227:0-243:1
     Visibility: public -/
 def plugin.source_kind (rel : Slice Std.U8) : Result Std.U8 := do
   let s ←
@@ -2814,12 +2829,12 @@ def plugin.source_kind (rel : Slice Std.U8) : Result Std.U8 := do
       else ok plugin.SOURCE_REFUSED
 
 /-- [clew_rules::plugin::KEY_MAX]
-    Source: 'crates/clew-rules/src/plugin.rs', lines 270:0-270:31
+    Source: 'crates/clew-rules/src/plugin.rs', lines 274:0-274:31
     Visibility: public -/
 @[global_simps, irreducible] def plugin.KEY_MAX : Std.Usize := 128#usize
 
 /-- [clew_rules::plugin::hex_digit]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 273:0-275:1 -/
+    Source: 'crates/clew-rules/src/plugin.rs', lines 277:0-279:1 -/
 def plugin.hex_digit (n : Std.U8) : Result Std.U8 := do
   if n < 10#u8
   then 48#u8 + n
@@ -2827,7 +2842,7 @@ def plugin.hex_digit (n : Std.U8) : Result Std.U8 := do
        97#u8 + i
 
 /-- [clew_rules::plugin::key_name]: loop body 0:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 287:4-291:5
+    Source: 'crates/clew-rules/src/plugin.rs', lines 291:4-295:5
     Visibility: public -/
 @[rust_loop_body]
 def plugin.key_name_loop.body
@@ -2850,7 +2865,7 @@ def plugin.key_name_loop.body
   else ok (done out)
 
 /-- [clew_rules::plugin::key_name]: loop 0:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 287:4-291:5
+    Source: 'crates/clew-rules/src/plugin.rs', lines 291:4-295:5
     Visibility: public -/
 @[rust_loop]
 def plugin.key_name_loop
@@ -2862,7 +2877,7 @@ def plugin.key_name_loop
     (out, i)
 
 /-- [clew_rules::plugin::key_name]:
-    Source: 'crates/clew-rules/src/plugin.rs', lines 281:0-297:1
+    Source: 'crates/clew-rules/src/plugin.rs', lines 285:0-301:1
     Visibility: public -/
 def plugin.key_name (key : Slice Std.U8) : Result (alloc.vec.Vec Std.U8) := do
   let b ← core.slice.Slice.is_empty key

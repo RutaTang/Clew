@@ -45,7 +45,9 @@ pub(crate) use chrome::*;
 mod ops;
 pub(crate) use ops::*;
 pub(crate) use ring::RingAsk;
+mod diagram;
 mod dialogs;
+pub(crate) use diagram::arranged as arranged_diagram;
 pub(crate) use dialogs::*;
 mod fakerun;
 pub(crate) mod jump;
@@ -103,6 +105,7 @@ pub(crate) use connect::*;
 mod graph;
 pub(crate) use graph::*;
 mod archview;
+mod bars;
 // The architecture page: a level of the project at a time.
 mod archpage;
 pub(crate) use archpage::{arch_home, arch_shown_zoom, road_home, road_shown_zoom};

@@ -268,7 +268,8 @@ impl App {
                         };
                     }
                     let host = host(handle).with_stop(stop);
-                    let host = Arc::new(host.with_settings(record.settings.clone()));
+                    let host = host.with_settings(record.settings.clone());
+                    let host = Arc::new(host.with_tokens(data.clone(), record_id));
                     let (loaded, fresh) = match loaded {
                         Some(loaded) => (loaded, false),
                         None => match load(&runtime, &data, &record) {
@@ -350,9 +351,7 @@ impl App {
             .get(&side.plugin)
             .is_some_and(|p| p.record.fingerprint == fingerprint);
         if current {
-            for HostEvent::Log(level, line) in ran.log {
-                self.plugins.note(&side.plugin, level, line);
-            }
+            self.plugins.hear(&side.plugin, ran.log);
             if let Some((fp, loaded)) = ran.loaded {
                 self.plugins.loaded.insert(fp, loaded);
             }
@@ -449,6 +448,11 @@ impl App {
             Block::Table(table) => {
                 let r = table.rows.get(row)?;
                 (r.action.clone(), r.at.clone())
+            }
+            Block::Stats(stats) => (stats.get(row)?.action.clone(), None),
+            Block::Diagram(diagram) => {
+                let card = diagram.cards.get(row)?;
+                (card.action.clone(), card.at.clone())
             }
             Block::Code(code) => (None, code.at.clone()),
             _ => (None, None),
