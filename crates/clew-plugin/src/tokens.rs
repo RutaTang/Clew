@@ -158,6 +158,8 @@ pub(crate) fn keep_only(
 }
 
 /// Keep `given` for `plugin`'s `connection`, in place of any before it.
+/// Only what asks a service does, which is left out with the runtime.
+#[cfg(any(feature = "runtime", test))]
 pub(crate) fn keep(
     data: &Path,
     plugin: &str,
