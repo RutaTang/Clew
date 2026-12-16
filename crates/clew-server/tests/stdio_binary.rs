@@ -405,3 +405,74 @@ fn version_prints_the_bootstrap_probe_line() {
         format!("clew-server protocol {PROTOCOL_VERSION} fingerprint {SCHEMA_FINGERPRINT}")
     );
 }
+
+/// `clew-server plugin <args>`: its exit code, what it printed and what it
+/// said went wrong.
+fn plugin_command(args: &[&str]) -> (Option<i32>, String, String) {
+    let data = TempDir::new("data");
+    let out = Command::new(env!("CARGO_BIN_EXE_clew-server"))
+        .arg("plugin")
+        .args(args)
+        .env("CLEW_DATA_DIR", data.path())
+        .stdin(Stdio::null())
+        .output()
+        .expect("the clew-server binary runs");
+    assert_eq!(
+        std::fs::read_dir(data.path()).unwrap().count(),
+        0,
+        "nothing is written"
+    );
+    (
+        out.status.code(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+/// The plugin registry's checks read a plugin by this command: what its
+/// file says of it, as JSON, for a plugin of each version of the API.
+#[test]
+fn plugin_inspect_prints_what_a_plugin_is() {
+    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/../clew-plugin/fixtures");
+    for (file, id, api, permission, views) in [
+        ("views.wasm", "views", "0.3", "read", 3),
+        ("git-log.wasm", "git-log", "0.3", "git", 0),
+        ("api-0.2/views.wasm", "views", "0.2", "read", 3),
+        ("api-0.1/git-log.wasm", "git-log", "0.1", "git", 0),
+    ] {
+        let path = format!("{fixtures}/{file}");
+        let (code, stdout, stderr) = plugin_command(&["inspect", &path]);
+        assert_eq!((code, stderr.as_str()), (Some(0), ""), "{file}");
+        let said: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(said["id"], id, "{file}");
+        assert_eq!(said["version"], "0.1.0", "{file}");
+        assert_eq!(said["api"], api, "{file}");
+        assert_eq!(said["permissions"], serde_json::json!([permission]));
+        assert_eq!(said["views"].as_array().unwrap().len(), views, "{file}");
+        assert!(!said["commands"].as_array().unwrap().is_empty(), "{file}");
+        let bytes = std::fs::read(&path).unwrap();
+        let digest = clew_plugin::inspect(&bytes).unwrap().sha256;
+        assert_eq!(said["sha256"], clew_plugin::inspect::hex(&digest));
+    }
+}
+
+/// What is no plugin is refused with Clew's reason and nothing printed.
+#[test]
+fn plugin_inspect_refuses_what_is_not_a_plugin() {
+    let (code, stdout, stderr) = plugin_command(&[
+        "inspect",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"),
+    ]);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert_eq!(stderr.trim_end(), clew_plugin::inspect::NOT_A_COMPONENT);
+
+    let (code, stdout, stderr) = plugin_command(&["inspect", "/no/such/plugin.wasm"]);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert!(stderr.contains("/no/such/plugin.wasm"), "{stderr}");
+
+    for args in [&[][..], &["inspect"], &["inspect", "a", "b"], &["list"]] {
+        let (code, stdout, stderr) = plugin_command(args);
+        assert_eq!((code, stdout.as_str()), (Some(2), ""), "{args:?}");
+        assert!(stderr.contains("usage:"), "{stderr}");
+    }
+}

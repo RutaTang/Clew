@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use clew_plugin::manifest::SettingValue;
 use clew_plugin::runtime::{
     BlameLine, Block, Commit, Failure, Hit, Host, Invocation, Level, Limits, Loaded, Outcome,
     ProjectInfo, Query, Runtime, Symbol,
@@ -17,6 +18,8 @@ struct FakeHost {
     reads: Mutex<Vec<String>>,
     /// The user asks the run to stop this long after it starts.
     stop_after: Option<(Instant, Duration)>,
+    /// What the user set the plugin's settings to.
+    set: Vec<(&'static str, SettingValue)>,
 }
 
 impl Host for FakeHost {
@@ -54,6 +57,10 @@ impl Host for FakeHost {
     }
     fn git_blame(&self, _path: &str) -> Result<Vec<BlameLine>, String> {
         Ok(Vec::new())
+    }
+    fn setting(&self, id: &str) -> Option<SettingValue> {
+        let set = self.set.iter().find(|(at, _)| *at == id)?;
+        Some(set.1.clone())
     }
     fn log(&self, level: Level, message: &str) {
         self.log.lock().unwrap().push((level, message.to_string()));
@@ -591,7 +598,7 @@ fn a_manifest_that_hides_a_permission_is_refused() {
 fn a_sidebar_view_is_built_and_its_rows_say_what_they_run() {
     use clew_plugin::runtime::Action;
     let (_, inspected) = fixture("views");
-    assert_eq!(inspected.api, clew_plugin::inspect::Api::V0_2);
+    assert_eq!(inspected.api, clew_plugin::inspect::Api::V0_3);
     let listed: Vec<(&str, &str)> = inspected
         .manifest
         .views
@@ -732,6 +739,119 @@ fn a_view_with_nothing_to_show_says_so_and_one_that_crashes_fails() {
         git.view(Arc::new(FakeHost::default()), "tables", None, quick())
             .unwrap_err(),
         Failure::Plugin("this plugin has no view \"tables\"".into())
+    );
+}
+
+// -- clew:plugin 0.3: settings of the plugin's own ------------------------------
+
+/// A plugin is told what its settings are set to: their defaults until the
+/// user changes them, and again where what was set is nothing this version
+/// takes. One it does not list is said in its log.
+#[test]
+fn a_plugin_reads_what_its_settings_are_set_to() {
+    let runtime = Runtime::new(None).unwrap();
+    let loaded = views(&runtime);
+    let said = |set: Vec<(&'static str, SettingValue)>| {
+        let host = Arc::new(FakeHost {
+            set,
+            ..Default::default()
+        });
+        let outcome = loaded.run(host.clone(), "settings", &at(None, None), quick());
+        let warned: Vec<String> = host
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|l| l.1.clone())
+            .collect();
+        assert_eq!(
+            warned,
+            ["plugin.toml lists no text or choice [[setting]] \"no-such\""]
+        );
+        match outcome.unwrap() {
+            Outcome::Say(words) => words,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(said(Vec::new()), "hello, 20 rows of \"\" by size");
+    assert_eq!(
+        said(vec![
+            ("greet", SettingValue::Switch(false)),
+            ("limit", SettingValue::Number(7)),
+            ("owner", SettingValue::Text("Ada".into())),
+            ("order", SettingValue::Text("name".into())),
+        ]),
+        "7 rows of \"Ada\" by name"
+    );
+    assert_eq!(
+        said(vec![
+            ("limit", SettingValue::Number(1000)),
+            ("order", SettingValue::Text("age".into())),
+        ]),
+        "hello, 20 rows of \"\" by size"
+    );
+}
+
+// -- clew:plugin 0.2, as Clew 0.9 built plugins for it ---------------------------
+
+/// A plugin built for 0.2 runs as it did: its permissions by the same
+/// rule, its views and the actions of its rows, and what it asks of Clew.
+#[test]
+fn plugins_built_for_0_2_run_as_they_did() {
+    use clew_plugin::runtime::Action;
+    let data = data("api-0-2");
+    let runtime = Runtime::new(Some(data.to_path_buf())).unwrap();
+    let (bytes, inspected) = fixture("api-0.2/views");
+    assert_eq!(inspected.api, clew_plugin::inspect::Api::V0_2);
+    assert!(inspected.exports.iter().all(|e| e.ends_with("@0.2.0")));
+    assert!(inspected.manifest.settings.is_empty());
+    assert!(
+        runtime.load(&bytes, &inspected, 0).is_err(),
+        "not without read"
+    );
+    let loaded = runtime.load(&bytes, &inspected, READ).unwrap();
+    let host = Arc::new(FakeHost::default());
+    let run = |command: &str| {
+        loaded.run(
+            host.clone(),
+            command,
+            &at(Some("src/main.rs"), Some(2)),
+            quick(),
+        )
+    };
+    assert_eq!(
+        run("read").unwrap(),
+        Outcome::Say("src/main.rs has 3 lines, 2 files in demo".into())
+    );
+    assert_eq!(run("store").unwrap(), Outcome::Say("run 1".into()));
+    assert_eq!(run("store").unwrap(), Outcome::Say("run 2".into()));
+    assert!(matches!(run("all-blocks").unwrap(), Outcome::Show(v) if v.blocks.len() == 8));
+    assert!(matches!(run("panic").unwrap_err(), Failure::Crashed(_)));
+    let view = loaded
+        .view(host.clone(), "tables", Some("src/main.rs"), quick())
+        .unwrap();
+    let Block::Tree(rows) = &view.blocks[1] else {
+        panic!("{:?}", view.blocks)
+    };
+    assert_eq!(
+        rows[1].action,
+        Some(Action {
+            command: "table".into(),
+            input: Some("users".into())
+        })
+    );
+    let graph = loaded.graph(host.clone(), "pair", Limits::GRAPH).unwrap();
+    assert_eq!((graph.nodes.len(), graph.edges.len()), (2, 1));
+
+    let (bytes, git) = fixture("api-0.2/git-log");
+    assert_eq!(git.needs, GIT);
+    assert!(runtime.load(&bytes, &git, READ).is_err());
+    let loaded = runtime.load(&bytes, &git, GIT).unwrap();
+    assert_eq!(
+        loaded
+            .run(host, "latest", &at(None, None), quick())
+            .unwrap(),
+        Outcome::Say("First by Ada".into())
     );
 }
 

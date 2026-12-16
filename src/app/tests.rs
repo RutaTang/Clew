@@ -23,6 +23,7 @@ mod navigation_debug;
 mod overview_walks;
 mod palette;
 mod plugin_places;
+mod plugin_store;
 mod projectmap;
 mod proof;
 mod readkeys;
@@ -42749,7 +42750,6 @@ fn an_update_says_its_version_and_that_it_turns_the_plugin_on() {
         id: "views".into(),
         reply: Reply::None,
         update: Some("0.0.9".into()),
-        replaced: false,
         result: Ok(record.fingerprint.clone()),
     }));
     assert_eq!(app.status, "Views is updated to version 0.1.0");
@@ -42758,24 +42758,21 @@ fn an_update_says_its_version_and_that_it_turns_the_plugin_on() {
         id: "views".into(),
         reply: Reply::None,
         update: Some("0.1.0".into()),
-        replaced: false,
         result: Ok(record.fingerprint.clone()),
     }));
     assert_eq!(app.status, "Views is updated");
-    // An older version in its place is no update.
+    // An older version is no update.
     let _ = app.update(Message::Plugin(PluginMsg::Installed {
         id: "views".into(),
         reply: Reply::None,
         update: Some("0.2.0".into()),
-        replaced: false,
         result: Ok(record.fingerprint.clone()),
     }));
-    assert_eq!(app.status, "Views is replaced with version 0.1.0");
+    assert_eq!(app.status, "Views is now version 0.1.0");
     let _ = app.update(Message::Plugin(PluginMsg::Installed {
         id: "views".into(),
         reply: Reply::None,
         update: None,
-        replaced: false,
         result: Ok(record.fingerprint),
     }));
     assert!(
@@ -42787,35 +42784,33 @@ fn an_update_says_its_version_and_that_it_turns_the_plugin_on() {
 
     let mut pending = pending_plugin_install("word-count", 0, None);
     let says = |pending: &crate::app::plugins::PendingInstall, words: &str| {
-        iced_test::simulator(crate::ui::plugin_install_modal(pending, 1, 0, true, &[]))
-            .find(words)
-            .is_ok()
+        iced_test::simulator(crate::ui::plugin_install_modal(
+            pending,
+            1,
+            0,
+            true,
+            &[],
+            1100.0,
+        ))
+        .find(words)
+        .is_ok()
     };
-    assert!(!says(
-        &pending,
-        "It's turned off now. This turns it back on."
-    ));
+    assert!(!says(&pending, "Off → On"));
     pending.previous = Some(installed_plugin(false));
-    assert!(says(
-        &pending,
-        "It's turned off now. This turns it back on."
-    ));
+    assert!(says(&pending, "Off → On"));
     pending.previous = Some(installed_plugin(true));
-    assert!(!says(
-        &pending,
-        "It's turned off now. This turns it back on."
-    ));
+    assert!(!says(&pending, "Off → On"));
 
-    // Its card's title and answers: an update, or a replacement by an older
-    // version — not "Update to version 0.1.0" over a 0.2.0.
+    // Its card's title and answers: an update, or an older version
+    // installed — not "Update to version 0.1.0" over a 0.2.0.
     let version = pending.inspected.manifest.plugin.version.clone();
     let mut newer = installed_plugin(true);
     newer.record.fingerprint = "another build".into();
     newer.manifest.plugin.version = "9.0.0".into();
     pending.previous = Some(newer);
-    let replace = format!("Replace “Word count” with version {version}?");
-    assert!(says(&pending, &replace), "{replace}");
-    assert!(says(&pending, "Replace") && says(&pending, "Don't Replace"));
+    assert!(says(&pending, "Install “Word count”?"));
+    assert!(says(&pending, "Install") && says(&pending, "Don't Install"));
+    assert!(says(&pending, &format!("9.0.0 → {version}")));
     let mut older = installed_plugin(true);
     older.record.fingerprint = "another build".into();
     older.manifest.plugin.version = "0.0.1".into();
@@ -42848,6 +42843,7 @@ fn the_window_takes_the_plugin_requests_meant_for_it() {
         file: None,
         line: None,
         input: None,
+        settings: Default::default(),
     };
     let file = |ask| requests::file(data.path(), ask, "Claude Code").unwrap();
     let elsewhere = file(try_on(
@@ -42999,7 +42995,6 @@ fn an_agents_install_is_answered_as_the_user_decides() {
         id: "word-count".into(),
         reply: Reply::Request(allowed.clone()),
         update: None,
-        replaced: false,
         result: Ok("fp-word-count".into()),
     }));
     assert_eq!(
@@ -43166,9 +43161,7 @@ fn installing_from_a_file_says_what_is_wrong_with_it() {
     std::fs::write(&text, "hello").unwrap();
     assert_eq!(
         picked(&mut app, text).as_deref(),
-        Some(
-            "That file is not a plugin. Plugins are WebAssembly components built for wasm32-wasip2."
-        )
+        Some("That file is not a plugin")
     );
     assert_eq!(app.plugins.install.len(), 0);
     let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/clew-plugin/fixtures/views.wasm");
@@ -43254,6 +43247,8 @@ pub(crate) fn installed_plugin(enabled: bool) -> crate::app::plugins::Installed 
             first_installed: 0,
             origin: clew_plugin::store::Origin::Ask,
             manifest: manifest.to_toml(),
+            auto_update: true,
+            settings: Default::default(),
             later: Default::default(),
         },
         manifest,
@@ -44334,7 +44329,6 @@ fn a_failed_plugin_run_stands_with_its_next_steps() {
         id: "word-count".into(),
         reply: Reply::None,
         update: None,
-        replaced: false,
         result: Err("the disk is full".into()),
     }));
     let notice = app.failure_shown().expect("said where the user is");
@@ -44375,7 +44369,6 @@ fn a_failed_plugin_run_stands_with_its_next_steps() {
         id: "another".into(),
         reply: Reply::None,
         update: None,
-        replaced: false,
         result: Ok("its build".into()),
     }));
     assert_eq!(
@@ -44388,7 +44381,6 @@ fn a_failed_plugin_run_stands_with_its_next_steps() {
         id: "word-count".into(),
         reply: Reply::None,
         update: None,
-        replaced: false,
         result: Ok("a newer build".into()),
     }));
     assert!(app.plugins.log_text("word-count").is_empty());
@@ -44654,7 +44646,6 @@ fn a_plugin_withdrawn_elsewhere_is_not_run_here() {
         id: "views".into(),
         reply: crate::app::plugins::Reply::None,
         update: None,
-        replaced: false,
         result: Ok(record.fingerprint.clone()),
     }));
     assert!(app.failure_shown().is_none(), "it stood after the install");
@@ -44765,7 +44756,8 @@ fn the_largest_plugin_page_is_drawn_in_time() {
 }
 
 /// An agent tries a build's graph as Project Graphs would build it, and
-/// reads what it built: how big, its nodes with their places, its arrows.
+/// reads what it built: how big, its nodes with their places, its arrows;
+/// and a command of it, its settings as the user might have them.
 #[test]
 fn an_agent_tries_a_plugins_graph() {
     use crate::app::plugins::{PluginMsg, Reply, Trial};
@@ -44783,26 +44775,32 @@ fn an_agent_tries_a_plugins_graph() {
         artifact: data.path().join("views.wasm"),
         warnings: Vec::new(),
     };
-    let tried = app.try_for_agent(
-        built,
+    let mut answer = |trial: Trial| {
+        let tried = app.try_for_agent(built.clone(), trial, Reply::None);
+        run_task(tried)
+            .into_iter()
+            .find_map(|m| match m {
+                Message::Plugin(PluginMsg::Tried { answer, .. }) => Some(answer),
+                _ => None,
+            })
+            .expect("the try answers")
+            .unwrap()
+    };
+    let trial = |command: &str, graph: Option<&str>, set: &[&str]| {
+        let set: Vec<String> = set.iter().map(|s| s.to_string()).collect();
         Trial {
-            command: String::new(),
-            graph: Some("pair".into()),
+            command: command.into(),
+            graph: graph.map(Into::into),
             view: None,
             file: None,
             line: None,
             input: None,
-        },
-        Reply::None,
-    );
-    let answer = run_task(tried)
-        .into_iter()
-        .find_map(|m| match m {
-            Message::Plugin(PluginMsg::Tried { answer, .. }) => Some(answer),
-            _ => None,
-        })
-        .expect("the try answers");
-    let said = answer.unwrap();
+            settings: built.inspected.manifest.read_settings(&set).unwrap(),
+        }
+    };
+    let said = answer(trial("settings", None, &["limit=7", "greet=false"]));
+    assert!(said.contains("7 rows of \"\" by size"), "{said}");
+    let said = answer(trial("", Some("pair"), &[]));
     assert!(
         said.starts_with("It built a graph of 2 nodes and 1 arrows"),
         "{said}"
@@ -45534,10 +45532,7 @@ fn a_run_of_a_build_replaced_meanwhile_is_not_the_new_ones() {
         }));
     };
     ran(&mut app, "fp-old", Err(Failure::Crashed("boom".into())));
-    assert_eq!(
-        app.status,
-        "Count words was updated while it ran. Run it again to use the new version."
-    );
+    assert_eq!(app.status, "Count words was updated while it ran");
     let notice = app.failure_shown().expect("said where the user is");
     assert!(matches!(
         &notice.retry,
@@ -45556,10 +45551,7 @@ fn a_run_of_a_build_replaced_meanwhile_is_not_the_new_ones() {
         "fp-old",
         Err(Failure::Stopped(clew_plugin::store::CHANGED.into())),
     );
-    assert_eq!(
-        app.status,
-        "Count words was updated while it ran. Run it again to use the new version."
-    );
+    assert_eq!(app.status, "Count words was updated while it ran");
     assert!(
         !app.plugins.damaged.contains("word-count"),
         "the new copy is not damaged"
@@ -45753,7 +45745,7 @@ fn a_page_run_again_that_answers_in_words_says_them_in_place_of_its_rows() {
 
     ran(&mut app, again("count"), Ok(Outcome::Show(listed())));
     ran(&mut app, again("count"), Ok(Outcome::Nothing));
-    assert_eq!(shows(&app).1, said("It has nothing to show now."));
+    assert_eq!(shows(&app).1, said("Nothing to Show"));
 }
 
 /// A list of plugins that cannot be read is not taken for no plugins: the
@@ -45785,7 +45777,7 @@ fn an_unreadable_plugin_list_is_said_and_runs_and_deletes_nothing() {
         app.plugins.get("views").is_some(),
         "the list read last stands"
     );
-    let said = format!("Couldn't read the plugin list, so no plugin runs: {why}");
+    let said = format!("Couldn't read the plugin list: {why}");
     assert!(
         iced_test::simulator(crate::ui::plugins_settings(&app))
             .find(said.as_str())
@@ -45800,7 +45792,7 @@ fn an_unreadable_plugin_list_is_said_and_runs_and_deletes_nothing() {
     // Having read nothing, it shows nothing it read last.
     assert!(
         iced_test::simulator(crate::ui::plugins_settings(&opened))
-            .find(format!("Couldn't read the plugin list, so no plugin runs: {why}").as_str())
+            .find(format!("Couldn't read the plugin list: {why}").as_str())
             .is_ok()
     );
     assert!(
@@ -45972,9 +45964,19 @@ fn an_install_card_is_asked_again_when_what_it_replaces_changes() {
         pending.previous.as_ref().map(|p| p.name()),
         Some("Tally".to_string())
     );
-    let card = || iced_test::simulator(crate::ui::plugin_install_modal(pending, 1, 0, true, &[]));
-    assert!(card().find("Replace “Tally” with “Word count”?").is_ok());
-    assert!(card().find("Replace").is_ok() && card().find("Don't Replace").is_ok());
+    let card = || {
+        iced_test::simulator(crate::ui::plugin_install_modal(
+            pending,
+            1,
+            0,
+            true,
+            &[],
+            1100.0,
+        ))
+    };
+    for said in ["Update “Tally”?", "Update", "Name", "Tally → Word count"] {
+        assert!(card().find(said).is_ok(), "{said}");
+    }
 
     // Read again with nothing changed: the same question.
     let _ = app.reload_plugins();
@@ -46064,7 +46066,6 @@ fn a_long_log_says_how_much_of_it_was_let_go() {
         id: "word-count".into(),
         reply: Reply::None,
         update: None,
-        replaced: false,
         result: Ok("fp-word-count".into()),
     }));
     assert!(app.plugins.get("word-count").is_some());
@@ -46370,8 +46371,8 @@ fn a_plugin_this_clew_cannot_read_is_listed_and_can_be_removed() {
         app.plugins.unreadable,
         [("from-later".to_string(), name.clone())]
     );
-    // A newer build of the same id offered meanwhile replaces it, and says
-    // so — not an install as if new.
+    // A build of it offered meanwhile is said to be installed again — not
+    // an install as if new.
     let mut pending = pending_plugin_install("from-later", 0, None);
     pending.inspected.manifest.plugin.name = name.clone();
     app.offer_install(
@@ -46386,12 +46387,18 @@ fn a_plugin_this_clew_cannot_read_is_listed_and_can_be_removed() {
     match crate::ui::active_overlay(&app) {
         Some(crate::ui::ActiveOverlay::PluginInstall(shown, _, _)) => {
             assert_eq!(shown.unreadable.as_deref(), Some(name.as_str()));
-            let mut card =
-                iced_test::simulator(crate::ui::plugin_install_modal(shown, 1, 0, true, &[]));
+            let mut card = iced_test::simulator(crate::ui::plugin_install_modal(
+                shown,
+                1,
+                0,
+                true,
+                &[],
+                1100.0,
+            ));
             for said in [
-                format!("Replace “{name}” with version 0.1.0?"),
-                "Replace".to_string(),
-                "Don't Replace".to_string(),
+                format!("Install “{name}” again?"),
+                "Install Again".to_string(),
+                "Don't Install".to_string(),
             ] {
                 assert!(card.find(said.as_str()).is_ok(), "{said}");
             }
@@ -46400,7 +46407,7 @@ fn a_plugin_this_clew_cannot_read_is_listed_and_can_be_removed() {
         _ => panic!("the install is asked"),
     }
     app.plugins.install = Default::default();
-    let said = "Clew can't read this plugin. Update Clew, or remove it.";
+    let said = "Can't be read by this version of Clew";
     // Named as its manifest names it, with its id: an installed plugin may
     // have its name.
     let mut page = iced_test::simulator(crate::ui::plugins_settings(&app));
@@ -46415,29 +46422,13 @@ fn a_plugin_this_clew_cannot_read_is_listed_and_can_be_removed() {
     }
     assert_eq!(
         app.plugins.confirm.as_ref().map(|c| c.title.as_str()),
-        Some(format!("Remove “{name}”?").as_str())
+        Some(format!("Remove “{name}” and its saved data?").as_str())
     );
     let removed = app.update(Message::Plugin(PluginMsg::Confirmed));
     settle(&mut app, removed);
     assert!(app.plugins.unreadable.is_empty());
     let store = clew_plugin::store::Store::load_checked(data.path()).unwrap();
     assert!(!store.plugin.contains_key("from-later"));
-    // A build installed in place of one it could not read is said to
-    // replace it, as its card asked.
-    let readable = installed_plugin(true).record;
-    clew_plugin::store::Store::update(data.path(), |store| {
-        store.plugin.insert("from-later".into(), readable.clone());
-        Ok(())
-    })
-    .unwrap();
-    let _ = app.update(Message::Plugin(PluginMsg::Installed {
-        id: "from-later".into(),
-        reply: crate::app::plugins::Reply::None,
-        update: None,
-        replaced: true,
-        result: Ok(readable.fingerprint.clone()),
-    }));
-    assert_eq!(app.status, "Word count is replaced with version 0.1.0");
 }
 
 /// Rust is set up or removed by one Clew window at a time, all of them
@@ -46455,7 +46446,7 @@ fn rust_changed_in_another_window_is_waited_for() {
             .find(words)
             .is_ok()
     };
-    let elsewhere = "Another Clew window is setting up or removing Rust.";
+    let elsewhere = "Busy in Another Window";
     let own = clew_plugin::toolchain::managed_dir(data.path());
     std::fs::create_dir_all(own.join("bin")).unwrap();
     app.plugins.own_rust = true;
@@ -46566,12 +46557,18 @@ fn settings_check_again_after_rust_is_set_up_outside_clew() {
     let _ = app.update(Message::Settings(SettingsMsg::OpenAt(
         crate::SettingsPage::Plugins,
     )));
+    let missing = Missing {
+        why: Why::NoDefault("no default toolchain".into()),
+        setup: None,
+        rustup: false,
+    };
+    // Nothing Clew can do: what the reader can, behind the row's ⓘ.
+    assert_eq!(
+        crate::ui::setup_offer(&missing),
+        (None, "Install Rust from rustup.rs, then check again.", "")
+    );
     let _ = app.update(Message::Plugin(PluginMsg::ToolchainChecked(Checked {
-        found: Err(Missing {
-            why: Why::NoDefault("no default toolchain".into()),
-            setup: None,
-            rustup: false,
-        }),
+        found: Err(missing),
         own_installed: false,
         removal_failed: None,
         elsewhere: false,
@@ -46579,10 +46576,7 @@ fn settings_check_again_after_rust_is_set_up_outside_clew() {
     })));
     {
         let mut page = iced_test::simulator(crate::ui::plugins_settings(&app));
-        assert!(
-            page.find("Install Rust from rustup.rs, then check again.")
-                .is_ok()
-        );
+        assert!(page.find("No Default Version").is_ok());
     }
     // Check again is the refresh icon beside it, named by its tip.
     let (targets, _) = crate::ui::heard::gather_all_of(|| crate::ui::plugins_settings(&app));
@@ -46645,7 +46639,7 @@ fn settings_say_whether_plugins_can_be_built_and_offer_the_fix() {
         }),
         false,
     );
-    assert!(says(&app, "Rust is not installed on this computer."));
+    assert!(says(&app, "Not Installed") && says(&app, "700 MB"));
     assert!(says(&app, "Install Rust for Clew"));
     // Check again beside it: what Clew offers, the user may do outside it.
     assert!(offers_check(&app));
@@ -46661,49 +46655,32 @@ fn settings_say_whether_plugins_can_be_built_and_offer_the_fix() {
         }),
         false,
     );
-    assert!(says(&app, "Add the WebAssembly Target"));
+    assert!(says(&app, "Add the WebAssembly Target") && says(&app, "100 MB"));
+    assert!(says(&app, "1.95.0, without the WebAssembly target"));
     assert!(offers_check(&app));
 
-    // Too old: which version is needed, and the lighter way first.
-    checked(
-        &mut app,
-        Err(Missing {
+    // Too old: which version is needed, and behind the ⓘ the lighter way
+    // first — not for a package manager's Rust, which has no rustup.
+    for (rustup, offered) in [
+        (
+            true,
+            "Run “rustup update”, or install a separate Rust for Clew (about 700 MB).",
+        ),
+        (
+            false,
+            "Downloads Rust from rust-lang.org into Clew's own folder (about 700 MB).",
+        ),
+    ] {
+        let missing = Missing {
             why: Why::TooOld("1.70.0".into()),
             setup: Some(Setup::Install),
-            rustup: true,
-        }),
-        false,
-    );
-    assert!(says(
-        &app,
-        "Rust 1.70.0 is installed, but building plugins needs Rust 1.82 or later."
-    ));
-    assert!(says(
-        &app,
-        "Run “rustup update”, or install a separate Rust for Clew (about 700 MB)."
-    ));
-    // A package manager's Rust has no rustup: no `rustup update` said.
-    checked(
-        &mut app,
-        Err(Missing {
-            why: Why::TooOld("1.70.0".into()),
-            setup: Some(Setup::Install),
-            rustup: false,
-        }),
-        false,
-    );
-    assert!(says(
-        &app,
-        "Rust 1.70.0 is installed, but building plugins needs Rust 1.82 or later."
-    ));
-    assert!(!says(
-        &app,
-        "Run “rustup update”, or install a separate Rust for Clew (about 700 MB)."
-    ));
-    assert!(says(
-        &app,
-        "Downloads Rust from rust-lang.org into Clew's own folder (about 700 MB)."
-    ));
+            rustup,
+        };
+        assert_eq!(crate::ui::setup_offer(&missing).1, offered);
+        checked(&mut app, Err(missing), false);
+        assert!(says(&app, "1.70.0, needs 1.82 or later"));
+        assert!(!says(&app, offered), "asked for, not said to everyone");
+    }
 
     // Clew's own Rust that could not be removed says why, where it is.
     let _ = app.update(Message::Plugin(PluginMsg::ToolchainChecked(Checked {
@@ -46764,7 +46741,7 @@ fn settings_say_whether_plugins_can_be_built_and_offer_the_fix() {
     let _ = app.update(Message::Plugin(PluginMsg::ToolchainStage(
         Stage::Installing,
     )));
-    assert!(says(&app, "Installing Rust… This takes a few minutes."));
+    assert!(says(&app, "Installing Rust…"));
     assert!(says(&app, "Cancel"));
     let _ = app.update(Message::Plugin(PluginMsg::CancelToolchainSetup));
     assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
@@ -46846,14 +46823,14 @@ fn settings_say_whether_plugins_can_be_built_and_offer_the_fix() {
         "1.95.0".into()
     ))));
     assert!(
-        app.status.contains("ask it to build again"),
+        app.status.contains("Plugins can be built now"),
         "{}",
         app.status
     );
 
     // Ready with Clew's own: said so, and it can be removed.
     checked(&mut app, Ok(("1.95.0".into(), true)), true);
-    assert!(says(&app, "Clew's own Rust 1.95.0 is ready"));
+    assert!(says(&app, "1.95.0") && says(&app, "700 MB"));
     assert!(says(&app, "Clew's Own Rust"));
     assert!(
         !says(
@@ -46863,7 +46840,7 @@ fn settings_say_whether_plugins_can_be_built_and_offer_the_fix() {
         "a failure is forgotten once ready"
     );
     checked(&mut app, Ok(("1.95.0".into(), false)), false);
-    assert!(says(&app, "Rust 1.95.0 is ready"));
+    assert!(says(&app, "1.95.0"));
     assert!(!says(&app, "Clew's Own Rust"));
 }
 

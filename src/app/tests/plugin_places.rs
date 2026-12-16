@@ -749,20 +749,72 @@ fn the_install_card_says_the_views_tools_and_keys_a_plugin_adds() {
     assert_eq!(keys.len(), pending.inspected.manifest.commands.len());
     assert_eq!(keys[0], Some(asked_key().caps()));
     assert!(keys[1..].iter().all(Option::is_none));
-    let card =
-        || iced_test::simulator(crate::ui::plugin_install_modal(&pending, 1, 0, true, &keys));
+    let card = || {
+        iced_test::simulator(crate::ui::plugin_install_modal(
+            &pending, 1, 0, true, &keys, 1100.0,
+        ))
+    };
     for words in [
-        "• A command, also on the tool strip: Every block",
-        "• A command, also in the code's right-click menu: Read the file",
-        "• A command: Say something",
-        "• A sidebar view: Tables",
-        "• A project graph: A pair",
+        "Commands",
+        "Tool Strip",
+        "Right-Click Menu",
+        "Read the file",
+        "Sidebar Views",
+        "Tables, Nothing, Broken",
+        "Project Graphs",
+        "A pair",
+        "Shortcuts",
+        "Permissions",
+        "Reads Files",
     ] {
         assert!(card().find(words).is_ok(), "{words}");
     }
     // Its keys after it, each a cap of its own.
     for cap in crate::ui::split_caps(&asked_key().caps()) {
         assert!(card().find(cap.as_str()).is_ok(), "{cap}");
+    }
+}
+
+/// However much a plugin adds, in the smallest window there is, the card's
+/// answers are there to press, and so is what is approved to read: what it
+/// adds scrolls. A card taller than the window ended under its edge, with
+/// nothing to answer it by but Escape.
+#[test]
+fn the_install_card_fits_the_window_whatever_a_plugin_adds() {
+    let data = clew_core::testutil::TempDir::new("plugin-card-tall");
+    let _env = data_dir_override(data.path());
+    let app = scanned_app("plugin-card-tall");
+    let mut pending = pending_plugin_install("views", clew_rules::plugin::READ, None);
+    let manifest = &mut pending.inspected.manifest;
+    let long = |words: &str, most: usize| words.repeat(most).chars().take(most).collect::<String>();
+    manifest.plugin.name = long("Wide name ", 60);
+    manifest.plugin.description = long("What it does, at length. ", 300);
+    let one = manifest.commands[0].clone();
+    manifest.commands = (0..clew_plugin::manifest::MAX_COMMANDS)
+        .map(|n| clew_plugin::manifest::Command {
+            id: format!("c{n}"),
+            title: long("Some command ", 60),
+            ..one.clone()
+        })
+        .collect();
+    let keys = app.install_keys(&pending);
+    let least = crate::window_settings().min_size.unwrap();
+    let mut card = iced_test::Simulator::with_size(
+        iced::Settings {
+            default_font: crate::fonts::UI,
+            ..Default::default()
+        },
+        least,
+        crate::ui::plugin_install_modal(&pending, 1, 0, true, &keys, least.height),
+    );
+    let window = iced::Rectangle::with_size(least);
+    for words in ["Install", "Don't Install", "Permissions", "Reads Files"] {
+        let at = card.find(words).expect(words);
+        let shown = at.visible_bounds().expect(words);
+        assert!(
+            shown.is_within(&window) && shown.height > 8.0,
+            "{words}: {shown:?}"
+        );
     }
 }
 
@@ -1002,7 +1054,7 @@ fn probe_plugin_icons() {
             ..Default::default()
         },
         iced::Size::new(900.0, 1100.0),
-        crate::ui::plugin_install_modal(&pending, 1, 0, true, &keys),
+        crate::ui::plugin_install_modal(&pending, 1, 0, true, &keys, 1100.0),
     );
     let shot = sim.snapshot(&theme).expect("a snapshot");
     for old in std::fs::read_dir(&shots).unwrap().flatten() {

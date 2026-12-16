@@ -14,7 +14,11 @@ use iced::widget::{column, row};
 
 use clew_plugin::runtime::{Block, Level, Location};
 
-use crate::app::plugins::{Confirm, Installed, PendingInstall, PluginMsg, PluginPage, Prompt};
+use crate::app::plugins::{
+    Confirm, Installed, Offer, Page, PendingInstall, PluginMsg, PluginPage, Prompt, typed_value,
+};
+use clew_plugin::manifest::{Setting, SettingKind, SettingValue};
+use clew_plugin::registry::Listing;
 use clew_plugin::store::Origin;
 
 use super::docs_stats::{on_page_edge, page_frame, page_rows, page_scroll};
@@ -43,20 +47,58 @@ pub(crate) fn plugin_settings_spot_id(
 /// The lines of a plugin's log Settings shows until asked for all.
 const LOG_LINES: usize = 5;
 
-/// What the permissions `bits` let a plugin do, in one line of the
-/// reader's words (Settings → Plugins).
-pub(crate) fn permission_line(bits: u8) -> String {
-    let read = bits & clew_rules::plugin::READ != 0;
-    let git = bits & clew_rules::plugin::GIT != 0;
-    match (read, git) {
-        (true, true) => tr!("Reads the open project's files and history"),
-        (true, false) => tr!("Reads the open project's files"),
-        (false, true) => tr!("Reads the open project's history"),
-        // What every command is given, said as the card says it: "Reads
-        // none of your files" left out the file and text it is run on.
-        (false, false) => tr!("Only the file, line and selected text it's run on"),
+/// The permissions `bits` as a plugin's row in Settings labels them, one
+/// label each: none for a plugin that asked for none. The card that asks
+/// says them in sentences; here they are to be seen at a glance, down a
+/// list.
+pub(crate) fn permission_labels(bits: u8) -> Vec<&'static str> {
+    [
+        (clew_rules::plugin::READ, tr!("Reads Files")),
+        (clew_rules::plugin::GIT, tr!("Reads Git History")),
+    ]
+    .into_iter()
+    .filter_map(|(bit, label)| (bits & bit != 0).then_some(label))
+    .collect()
+}
+
+/// A fact of a plugin in a word or two, as a grey chip.
+fn chip<'a>(words: String) -> Element<'a, Message> {
+    container(
+        text(words)
+            .size(ts::CAPTION)
+            .color(theme::fg_muted())
+            .wrapping(Wrapping::None),
+    )
+    .padding(theme::chip_pad(6.0))
+    .style(theme::chip)
+    .into()
+}
+
+/// [`chip`], of what the user should look at before allowing it.
+fn warning_chip<'a>(words: &str) -> Element<'a, Message> {
+    container(
+        text(words.to_string())
+            .size(ts::CAPTION)
+            .color(theme::warning())
+            .wrapping(Wrapping::None),
+    )
+    .padding(theme::chip_pad(6.0))
+    .style(theme::chip)
+    .into()
+}
+
+/// `labels` in a line under what a plugin's row says; nothing for none.
+fn label_line<'a>(labels: Vec<&'static str>) -> Option<Element<'a, Message>> {
+    if labels.is_empty() {
+        return None;
     }
-    .to_string()
+    let chips = labels.into_iter().map(|label| chip(label.to_string()));
+    Some(
+        container(row(chips).spacing(6).wrap().vertical_spacing(4))
+            // Apart from the lines over it, as a part of its own.
+            .padding(iced::padding::top(3))
+            .into(),
+    )
 }
 
 /// A notice's colour.
@@ -291,16 +333,7 @@ fn page_row<'a>(
         );
     }
     if let Some(tag) = tag {
-        line = line.push(
-            container(
-                text(tag)
-                    .size(ts::CAPTION)
-                    .color(theme::fg_muted())
-                    .wrapping(Wrapping::None),
-            )
-            .padding(theme::chip_pad(6.0))
-            .style(theme::chip),
-        );
+        line = line.push(chip(tag));
     }
     // Its band out in the page's margin, its words on the page's edge, as
     // every page's rows are (`docs_stats::PAGE_ROW_INSET`).
@@ -661,25 +694,185 @@ pub(crate) fn plugin_side(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// Where a plugin waiting to be installed came from, as the card says it.
-fn origin_words(origin: &Origin) -> String {
-    match origin {
-        Origin::Ask => tr!("Made by the agent in Ask").to_string(),
-        // An agent that gave no name, said in the reader's words.
-        Origin::Agent(name) if name.trim().is_empty() => tr!("Made by an agent").to_string(),
-        Origin::Agent(name) => tr!("Made by {agent}", agent = name.clone()),
-        Origin::File(path) => tr!("From the file {path}", path = path.clone()),
+/// The column the card's labels take.
+const FACT_LABEL_W: f32 = 132.0;
+
+/// A row of what the install card says of a plugin: `label`, what it is
+/// about behind an ⓘ (`info`), and `value` in a column of its own.
+fn fact<'a>(
+    label: &str,
+    info: Option<String>,
+    value: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    fact_at(label, info, value, iced::alignment::Vertical::Top)
+}
+
+/// [`fact`], its label level with the value's first line, or (`Center`)
+/// with the middle of one taller than words are.
+fn fact_at<'a>(
+    label: &str,
+    info: Option<String>,
+    value: impl Into<Element<'a, Message>>,
+    level: iced::alignment::Vertical,
+) -> Element<'a, Message> {
+    let label = text(label.to_string()).size(ts::BASE).color(theme::dim());
+    container(
+        row![
+            row![label]
+                .extend(info.map(super::toolbar::info_tip))
+                .spacing(4)
+                .align_y(iced::Center)
+                .width(FACT_LABEL_W),
+            container(value).width(Fill),
+        ]
+        .spacing(12)
+        .align_y(level),
+    )
+    .padding([8, 14])
+    .width(Fill)
+    .into()
+}
+
+/// [`fact`]'s value in words.
+fn fact_words<'a>(words: impl Into<String>) -> Element<'a, Message> {
+    text(words.into())
+        .size(ts::BASE)
+        .color(theme::fg())
+        .wrapping(Wrapping::WordOrGlyph)
+        .into()
+}
+
+/// Where a plugin came from, as its card says it: the repository of one
+/// from the registry, pressed to open it, as on its row in the list; the
+/// path of a file; who made any other.
+fn origin_fact<'a>(origin: &Origin) -> Element<'a, Message> {
+    let (label, value) = match origin {
+        // The agents that make plugins by the names the app has for them.
+        Origin::Ask => (tr!("Made By"), fact_words(tr!("Ask"))),
+        Origin::Agent(name) if name.trim().is_empty() => (tr!("Made By"), fact_words(tr!("Agent"))),
+        Origin::Agent(name) => (tr!("Made By"), fact_words(name.clone())),
+        Origin::File(path) => (tr!("File"), fact_words(path.clone())),
+        Origin::Registry(address) => {
+            let source = clew_plugin::registry::source_of(address);
+            let repo = match source.contains("://") {
+                true => source.to_string(),
+                false => format!("https://{source}"),
+            };
+            (tr!("Repository"), source_link(source, repo, ts::BASE))
+        }
+    };
+    fact(label, None, value)
+}
+
+/// A plugin's repository `repo`, shown as `source`, pressed to open it.
+fn source_link<'a>(source: &str, repo: String, size: f32) -> Element<'a, Message> {
+    button(
+        text(source.to_string())
+            .size(size)
+            .wrapping(Wrapping::WordOrGlyph),
+    )
+    .style(theme::link_button)
+    .padding(0)
+    .on_press(super::heard::said(
+        source,
+        Message::Content(ContentMsg::OpenLink(repo)),
+    ))
+    .into()
+}
+
+/// What a plugin adds, as rows of facts: by where each is found, and with
+/// `keys`, one for each of its commands.
+fn adds_facts<'a>(
+    manifest: &clew_plugin::manifest::Manifest,
+    keys: &[Option<String>],
+) -> Vec<Element<'a, Message>> {
+    let lang = crate::i18n::current().code();
+    // What it adds, by where each is found: one of the code's menu was
+    // looked for in the palette only, and its menu entry came as a
+    // surprise — as a button on the tool strip would. Only the places it
+    // adds to.
+    let titles = |which: &dyn Fn(&clew_plugin::manifest::Command) -> bool| {
+        let titles = manifest.commands.iter().filter(|c| which(c));
+        let titles: Vec<String> = titles.map(crate::app::plugins::command_title).collect();
+        titles.join(", ")
+    };
+    let views: Vec<String> = manifest
+        .views
+        .iter()
+        .map(crate::app::plugins::view_title)
+        .collect();
+    let graphs: Vec<&str> = manifest.graphs.iter().map(|g| g.title_in(lang)).collect();
+    let mut facts: Vec<Element<'a, Message>> = [
+        (tr!("Commands"), titles(&|_| true)),
+        (tr!("Tool Strip"), titles(&|c| c.icon.is_some())),
+        (
+            tr!("Right-Click Menu"),
+            titles(&|c| c.place == clew_plugin::manifest::Place::Code),
+        ),
+        (tr!("Sidebar Views"), views.join(", ")),
+        (tr!("Project Graphs"), graphs.join(", ")),
+    ]
+    .into_iter()
+    .filter(|(_, what)| !what.is_empty())
+    .map(|(place, what)| fact(place, None, fact_words(what)))
+    .collect();
+    // The keys a command would have (`keys`, one for each command: what it
+    // asks for, where that is free here), as caps after its name.
+    let keyed: Vec<Element<'a, Message>> = manifest
+        .commands
+        .iter()
+        .zip(keys)
+        .filter_map(|(c, keys)| {
+            Some(
+                row![
+                    fact_words(crate::app::plugins::command_title(c)),
+                    super::toolbar::row_keycap(keys.clone()?),
+                ]
+                .spacing(8)
+                .align_y(iced::Center)
+                .into(),
+            )
+        })
+        .collect();
+    if !keyed.is_empty() {
+        let level = match keyed.len() {
+            1 => iced::Center.into(),
+            _ => iced::alignment::Vertical::Top,
+        };
+        let keyed = Column::with_children(keyed).spacing(4);
+        facts.push(fact_at(tr!("Shortcuts"), None, keyed, level));
+    }
+    facts
+}
+
+/// What no plugin may do, and what one that asks for nothing is told:
+/// behind the ⓘ beside its permissions.
+fn limits(needs: u8) -> String {
+    let never = tr!("It can never reach the network, other files, programs or your keys.");
+    match permission_labels(needs).is_empty() {
+        true => crate::i18n::sentences(
+            tr!("Only the file, line and selected text it's run on"),
+            never,
+        ),
+        false => never.to_string(),
     }
 }
 
-/// Ask whether to install a plugin: what it is, what it adds, what it may
-/// do — new permissions marked — and where it came from.
+/// The height the install card's question, its answers and the margins
+/// round the card take, at the most a name and a description hold.
+const INSTALL_CARD_REST_H: f32 = 330.0;
+
+/// Ask whether to install a plugin: what it is, what it may do — new
+/// permissions marked — and where it came from, then what it adds. In a
+/// window `window_h` high the answers are always there to press: what it
+/// adds, which is as much as its author wrote, scrolls under the rest.
 pub(crate) fn plugin_install_modal<'a>(
     pending: &'a PendingInstall,
     number: u64,
     waiting: usize,
     asked: impl Into<crate::ui::placed::Asked>,
     keys: &[Option<String>],
+    window_h: f32,
 ) -> Element<'a, Message> {
     let asked = asked.into();
     let ready = asked.ready;
@@ -692,216 +885,123 @@ pub(crate) fn plugin_install_modal<'a>(
         .previous
         .as_ref()
         .is_some_and(|p| p.record.fingerprint == pending.inspected.fingerprint());
-    // An older version in place of the one installed is no update.
+    // An older version than the one installed is no update of it.
     let older = pending.previous.as_ref().is_some_and(|p| {
         clew_plugin::manifest::version_order(&manifest.plugin.version, &p.manifest.plugin.version)
             == std::cmp::Ordering::Less
     });
-    // Another plugin under the same id: said as what it replaces, by name,
-    // not as an update of a plugin it does not name.
-    // Its name only translated anew is the same plugin, updated.
-    let renamed = pending
-        .previous
-        .as_ref()
-        .filter(|p| p.manifest.plugin.name != manifest.plugin.name)
-        .map(|p| p.manifest.name_in(lang).to_string())
-        .filter(|old| *old != name);
+    // It is asked about by the name the user knows it by, with its new one
+    // among the facts. A name only translated anew is the same name.
+    let renamed = match (&pending.previous, &pending.unreadable) {
+        (Some(p), _) if p.manifest.plugin.name != manifest.plugin.name => {
+            Some(p.manifest.name_in(lang).to_string())
+        }
+        (None, Some(old)) if *old != manifest.plugin.name => Some(old.clone()),
+        _ => None,
+    }
+    .filter(|old| *old != name);
+    let known = renamed.clone().unwrap_or_else(|| name.clone());
+    // One installed that this Clew cannot read is installed again: it is
+    // there, and which of them is later is not known.
+    let again = again || (pending.previous.is_none() && pending.unreadable.is_some());
     let title = match &pending.previous {
-        Some(_) if again => tr!("Install “{plugin}” again?", plugin = name.clone()),
-        Some(_) if renamed.is_some() => tr!(
-            "Replace “{old}” with “{plugin}”?",
-            old = renamed.clone().unwrap_or_default(),
-            plugin = name.clone()
-        ),
-        Some(_) if older => tr!(
-            "Replace “{plugin}” with version {version}?",
-            plugin = name.clone(),
-            version = manifest.plugin.version.clone()
-        ),
+        _ if again => tr!("Install “{plugin}” again?", plugin = known),
+        Some(_) if older => tr!("Install “{plugin}”?", plugin = name.clone()),
         Some(previous) if previous.manifest.plugin.version != manifest.plugin.version => tr!(
             "Update “{plugin}” to version {version}?",
-            plugin = name.clone(),
+            plugin = known,
             version = manifest.plugin.version.clone()
         ),
-        Some(_) => tr!("Update “{plugin}”?", plugin = name.clone()),
-        // In place of one this Clew cannot read: replaced, as an older
-        // version replaces a newer one — not installed as if new.
-        None => match &pending.unreadable {
-            Some(old) if *old != name && *old != manifest.plugin.name => tr!(
-                "Replace “{old}” with “{plugin}”?",
-                old = old.clone(),
-                plugin = name.clone()
-            ),
-            Some(_) => tr!(
-                "Replace “{plugin}” with version {version}?",
-                plugin = name.clone(),
-                version = manifest.plugin.version.clone()
-            ),
-            None => tr!("Install “{plugin}”?", plugin = name.clone()),
-        },
+        Some(_) => tr!("Update “{plugin}”?", plugin = known),
+        None => tr!("Install “{plugin}”?", plugin = known),
     };
-    // Each thing it adds, and the keys a command would have (`keys`, one
-    // for each command: what it asks for, where that is free here).
-    let mut adds: Vec<(String, Option<String>)> = manifest
-        .commands
-        .iter()
-        .enumerate()
-        .map(|(at, c)| {
-            let title = crate::app::plugins::command_title(c);
-            // Where it is found: one of the code's menu was looked for in
-            // the palette only, and its menu entry came as a surprise —
-            // as a button on the tool strip would.
-            let code = c.place == clew_plugin::manifest::Place::Code;
-            let said = match (c.icon.is_some(), code) {
-                (true, true) => tr!(
-                    "A command, also on the tool strip and in the code's right-click menu: {title}",
-                    title = title
-                ),
-                (true, false) => {
-                    tr!("A command, also on the tool strip: {title}", title = title)
-                }
-                (false, true) => tr!(
-                    "A command, also in the code's right-click menu: {title}",
-                    title = title
-                ),
-                (false, false) => tr!("A command: {title}", title = title),
-            };
-            (said, keys.get(at).cloned().flatten())
-        })
-        .collect();
-    adds.extend(manifest.views.iter().map(|v| {
-        (
-            tr!(
-                "A sidebar view: {title}",
-                title = crate::app::plugins::view_title(v)
-            ),
-            None,
-        )
-    }));
-    adds.extend(manifest.graphs.iter().map(|g| {
-        (
-            tr!(
-                "A project graph: {title}",
-                title = g.title_in(lang).to_string()
-            ),
-            None,
-        )
-    }));
-    let new = pending.new_permissions();
-    let mut can: Vec<Element<'_, Message>> = Vec::new();
-    for (bit, words) in [
-        (
-            clew_rules::plugin::READ,
-            tr!("Read the open project's files"),
-        ),
-        (
-            clew_rules::plugin::GIT,
-            tr!("Read the open project's history"),
-        ),
-    ] {
-        if pending.inspected.needs & bit == 0 {
-            continue;
-        }
-        let mut line = row![text(format!("• {words}")).size(ts::BASE).color(theme::fg())]
-            .spacing(8)
-            .align_y(iced::Center);
-        if pending.previous.is_some() && new & bit != 0 {
-            line = line.push(
-                // Its own words: "New" is the catalogs' "create new".
-                container(
-                    text(tr!("Newly requested"))
-                        .size(ts::CAPTION)
-                        .color(theme::warning()),
-                )
-                .padding(theme::chip_pad(6.0))
-                .style(theme::chip),
-            );
-        }
-        can.push(line.into());
-    }
-    if can.is_empty() {
-        can.push(
-            text(format!(
-                "• {}",
-                tr!("Only the file, line and selected text it's run on")
-            ))
+    // What it changes of the one installed, from what to what.
+    let turns = |from: &str, to: &str| {
+        text(format!("{from} → {to}"))
             .size(ts::BASE)
-            .color(theme::fg())
-            .into(),
+            .color(theme::warning())
+            .wrapping(Wrapping::WordOrGlyph)
+    };
+    // What is approved comes first, so that nothing it adds puts that out
+    // of sight.
+    let mut facts: Vec<Element<'_, Message>> = Vec::new();
+    // And, where Clew will, that it keeps it up to date.
+    let mut limits = limits(pending.inspected.needs);
+    let may = permission_labels(pending.inspected.needs);
+    if pending.kept_up_to_date() {
+        limits = crate::i18n::sentences(
+            &limits,
+            tr!("Clew keeps it up to date, and asks you first if a new version wants to do more."),
         );
     }
-    let section = |heading: String| text(heading).size(ts::SMALL).color(theme::dim());
+    // Those the version installed had not are marked, each on a line.
+    let newly = match pending.previous {
+        Some(_) => permission_labels(pending.new_permissions()),
+        None => Vec::new(),
+    };
+    let may: Element<'_, Message> = if may.is_empty() {
+        text(tr!("None")).size(ts::BASE).color(theme::dim()).into()
+    } else if newly.is_empty() {
+        fact_words(may.join(", "))
+    } else {
+        let lines = may.into_iter().map(|label| {
+            // Its own words: "New" is the catalogs' "create new".
+            row![fact_words(label)]
+                .extend(
+                    newly
+                        .contains(&label)
+                        .then(|| warning_chip(tr!("Newly requested"))),
+                )
+                .spacing(8)
+                .align_y(iced::Center)
+                .into()
+        });
+        Column::with_children(lines).spacing(4).into()
+    };
+    facts.push(fact(tr!("Permissions"), Some(limits), may));
+    // Turned off, it is turned on by this: said, not found out later in
+    // the palette.
+    if pending.previous.as_ref().is_some_and(|p| !p.record.enabled) {
+        facts.push(fact(tr!("Status"), None, turns(tr!("Off"), tr!("On"))));
+    }
+    if let Some(old) = &renamed {
+        facts.push(fact(tr!("Name"), None, turns(old, &name)));
+    }
+    facts.push(origin_fact(&pending.origin));
+    let version = &manifest.plugin.version;
+    match &pending.previous {
+        Some(p) if older => {
+            let turns = turns(&p.manifest.plugin.version, version);
+            facts.push(fact(tr!("Version"), None, turns));
+        }
+        // Not twice: a title that says it has said it.
+        _ if title.contains(version) => {}
+        _ => facts.push(fact(tr!("Version"), None, fact_words(version.clone()))),
+    }
+    facts.extend(adds_facts(manifest, keys));
     // An update's answers say so, as its title does.
     let (decline, accept) = match pending.previous {
-        Some(_) if again => (tr!("Don't Install"), tr!("Install Again")),
-        Some(_) if older || renamed.is_some() => (tr!("Don't Replace"), tr!("Replace")),
-        Some(_) => (tr!("Don't Update"), tr!("Update")),
-        None if pending.unreadable.is_some() => (tr!("Don't Replace"), tr!("Replace")),
-        None => (tr!("Don't Install"), tr!("Install")),
+        _ if again => (tr!("Don't Install"), tr!("Install Again")),
+        Some(_) if !older => (tr!("Don't Update"), tr!("Update")),
+        _ => (tr!("Don't Install"), tr!("Install")),
     };
     let panel = container(
         column![
-            text(title).size(ts::TITLE).color(theme::fg()),
-            text(manifest.description_in(lang).to_string())
-                .size(ts::BASE)
-                .color(theme::fg()),
-        ]
-        // Turned off, it is turned on by this: said, not found out later
-        // in the palette.
-        .extend(
-            pending
-                .previous
-                .as_ref()
-                .filter(|p| !p.record.enabled)
-                .map(|_| {
-                    text(tr!("It's turned off now. This turns it back on."))
-                        .size(ts::BODY)
-                        .color(theme::warning())
-                        .into()
-                }),
-        )
-        .push(
-            column![section(tr!("What It Adds").to_string())]
-                .extend(adds.into_iter().map(|(a, keys)| {
-                    let said = text(format!("• {a}")).size(ts::BASE).color(theme::fg());
-                    // Its keys after its name, as caps.
-                    match keys {
-                        Some(keys) => row![said, super::toolbar::row_keycap(keys)]
-                            .spacing(8)
-                            .align_y(iced::Center)
-                            .into(),
-                        None => said.into(),
-                    }
-                }))
-                .spacing(4),
-        )
-        .push(
-            column![section(tr!("What It May Do").to_string())]
-                .extend(can)
-                .spacing(4),
-        )
-        .push(
-            text(tr!(
-                "It can never reach the network, other files, programs or your keys."
-            ))
-            .size(ts::BODY)
-            .color(theme::dim()),
-        )
-        // Who made it, and which version: apart, as "Made by Claude
-        // Code, version 0.1.0" read as Claude Code's version.
-        .push(
-            row![
-                text(origin_words(&pending.origin))
-                    .size(ts::SMALL)
-                    .color(theme::dim()),
-                text(tr!(
-                    "Version {version}",
-                    version = manifest.plugin.version.clone()
-                ))
-                .size(ts::SMALL)
-                .color(theme::dim()),
+            column![
+                text(title).size(ts::TITLE).color(theme::fg()),
+                text(manifest.description_in(lang).to_string())
+                    .size(ts::BASE)
+                    .color(theme::fg_muted()),
             ]
-            .spacing(16),
+            .spacing(6),
+        ]
+        .push(
+            container(
+                scrollable(form::group("", None, None, facts))
+                    .direction(thin_scroll())
+                    .style(theme::overlay_scrollbar),
+            )
+            .max_height((window_h - INSTALL_CARD_REST_H).max(120.0)),
         )
         .push(
             row![
@@ -938,7 +1038,7 @@ pub(crate) fn plugin_install_modal<'a>(
             .spacing(10)
             .align_y(iced::Center),
         )
-        .spacing(14),
+        .spacing(16),
     )
     .width(DIALOG_W)
     .padding(CONFIRM_PAD)
@@ -953,38 +1053,41 @@ pub(crate) fn plugin_install_modal<'a>(
 pub(crate) fn plugin_confirm_modal(confirm: &Confirm) -> Element<'_, Message> {
     let no = tr!("Cancel");
     let yes = confirm.yes.as_str();
-    let detail = text(confirm.detail.clone()).size(ts::BODY);
-    let detail: Element<'_, Message> =
-        if matches!(confirm.then, crate::app::plugins::Then::OpenLink(_)) {
-            // Why it is asked, then the address: a long one breaks
-            // anywhere, so all of it is seen.
-            column![
-            text(tr!(
-                "A plugin wrote this link. Opening it sends anything in the address to that site."
-            ))
-            .size(ts::BODY)
-            .color(theme::dim()),
-            container(
-                detail
-                    .font(crate::fonts::CODE)
-                    .color(theme::fg())
-                    .wrapping(Wrapping::WordOrGlyph),
-            )
-            .padding([8, 10])
-            .width(Fill)
-            .style(theme::trough),
-        ]
-            .spacing(8)
-            .into()
-        } else {
-            detail.color(theme::dim()).into()
-        };
+    // An address is shown whole, a long one breaking anywhere; any other
+    // detail is behind an ⓘ beside the question, with why this one is asked.
+    let (shown, info) = match confirm.then {
+        crate::app::plugins::Then::OpenLink(_) => (
+            Some(
+                container(
+                    text(confirm.detail.clone())
+                        .size(ts::BODY)
+                        .font(crate::fonts::CODE)
+                        .color(theme::fg())
+                        .wrapping(Wrapping::WordOrGlyph),
+                )
+                .padding([8, 10])
+                .width(Fill)
+                .style(theme::trough)
+                .into(),
+            ),
+            tr!("A plugin wrote this link. Opening it sends anything in the address to that site.")
+                .to_string(),
+        ),
+        _ => (None, confirm.detail.clone()),
+    };
     let panel = container(
         column![
-            text(confirm.title.clone())
-                .size(ts::EMPHASIS)
-                .color(theme::fg()),
-            detail,
+            row![
+                text(confirm.title.clone())
+                    .size(ts::EMPHASIS)
+                    .color(theme::fg())
+            ]
+            .extend((!info.is_empty()).then(|| super::toolbar::info_tip(info)))
+            .spacing(4)
+            .align_y(iced::Center),
+        ]
+        .extend(shown)
+        .push(
             row![
                 space().width(Fill),
                 button(text(no).size(ts::BASE))
@@ -1014,7 +1117,7 @@ pub(crate) fn plugin_confirm_modal(confirm: &Confirm) -> Element<'_, Message> {
             ]
             .spacing(10)
             .align_y(iced::Center),
-        ]
+        )
         .spacing(14),
     )
     .width(DIALOG_W)
@@ -1048,37 +1151,6 @@ pub(crate) fn plugin_prompt_modal(prompt: &Prompt) -> Element<'_, Message> {
 /// do, a switch, and Remove; its log's last lines under it.
 fn installed_row<'a>(app: &'a App, plugin: &'a Installed) -> Element<'a, Message> {
     let readable = app.plugins.list_error.is_none();
-    let can = permission_line(plugin.record.granted());
-    let lang = crate::i18n::current().code();
-    let commands = plugin
-        .manifest
-        .commands
-        .iter()
-        .map(crate::app::plugins::command_title)
-        .collect::<Vec<_>>()
-        .join(", ");
-    let graphs = plugin
-        .manifest
-        .graphs
-        .iter()
-        .map(|g| g.title_in(lang).to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let views = plugin
-        .manifest
-        .views
-        .iter()
-        .map(crate::app::plugins::view_title)
-        .collect::<Vec<_>>()
-        .join(", ");
-    // What it adds, where each is: the palette's commands, the sidebar's
-    // views, Project Graphs' graphs. A plugin of graphs only said
-    // "Commands:" and nothing.
-    let adds = [
-        (!commands.is_empty()).then(|| tr!("Commands: {list}", list = commands)),
-        (!views.is_empty()).then(|| tr!("Views in the sidebar: {list}", list = views)),
-        (!graphs.is_empty()).then(|| tr!("Graphs in Project Graphs: {list}", list = graphs)),
-    ];
     let id = plugin.id.clone();
     let name = plugin.name();
     let mut item = column![
@@ -1095,14 +1167,22 @@ fn installed_row<'a>(app: &'a App, plugin: &'a Installed) -> Element<'a, Message
                     .size(ts::BODY)
                     .color(theme::fg_muted()),
             ]
-            .extend(
-                adds.into_iter()
-                    .flatten()
-                    .map(|line| text(line).size(ts::SMALL).color(theme::dim()).into()),
-            )
-            .push(text(can).size(ts::SMALL).color(theme::dim()))
+            .extend(label_line(permission_labels(plugin.record.granted())))
             .spacing(3)
             .width(Fill),
+        ]
+        // The registry lists a later version of it.
+        .extend(app.plugins.update_of(plugin).map(|listing| get_button(
+            app,
+            listing,
+            Offer::Update
+        )),)
+        .extend([
+            // What may be set of it and what it adds, on a page of its own.
+            settings_button(
+                &name,
+                readable.then(|| Message::Plugin(PluginMsg::OpenPage(id.clone()))),
+            ),
             {
                 // Heard by its plugin's name: "turn off TODO count". Not
                 // while the list cannot be read: changing it fails the same
@@ -1119,17 +1199,22 @@ fn installed_row<'a>(app: &'a App, plugin: &'a Installed) -> Element<'a, Message
                 .on_press_maybe(readable.then(|| {
                     Message::Plugin(PluginMsg::SetEnabled(id.clone(), !plugin.record.enabled))
                 }))
+                .into()
             },
             form::action_to(
                 tr!("Remove"),
                 &name,
                 readable.then(|| Message::Plugin(PluginMsg::AskRemove(id.clone())))
-            ),
-        ]
+            )
+            .into(),
+        ])
         .spacing(12)
         .align_y(iced::Center),
     ]
     .spacing(6);
+    if app.plugins.update_of(plugin).is_some() {
+        item = item.extend(refused_line(app, &plugin.id, Offer::Update));
+    }
     if let Some(log) = app.plugins.log.get(&plugin.id).filter(|l| !l.is_empty()) {
         // Its last lines, or all it kept on asking: five lines of up to two
         // hundred were all that could be read here.
@@ -1178,16 +1263,7 @@ fn installed_row<'a>(app: &'a App, plugin: &'a Installed) -> Element<'a, Message
         // (a plugin is made by an agent): its log, copied for one, or put
         // to Clew's own in Ask with a request to fix it.
         let failing = app.plugins.failing(&plugin.id);
-        let said = match (failing, plugin.has_source) {
-            // With no source here, no agent of Clew's can change it: its
-            // log goes to whoever made it.
-            (true, true) => tr!("It is not working. An agent can fix it from its log."),
-            (true, false) => tr!("It is not working. Send its log to whoever made it."),
-            (false, _) => "",
-        };
-        let mut actions = row![text(said).size(ts::SMALL).color(theme::dim()).width(Fill)]
-            .spacing(8)
-            .align_y(iced::Center);
+        let mut actions = row![space().width(Fill)].spacing(8).align_y(iced::Center);
         if log.len() > LOG_LINES {
             let toggle = match open {
                 true => tr!("Show Less"),
@@ -1218,12 +1294,316 @@ fn installed_row<'a>(app: &'a App, plugin: &'a Installed) -> Element<'a, Message
     // Its copy changed on disk: what does it, and nothing that would not.
     if app.plugins.damaged.contains(&plugin.id) {
         item = item.push(
-            text(crate::i18n::lookup(clew_plugin::store::CHANGED).to_string())
-                .size(ts::SMALL)
-                .color(theme::warning()),
+            row![
+                text(tr!("Missing or Changed on Disk"))
+                    .size(ts::SMALL)
+                    .color(theme::warning()),
+                super::toolbar::info_tip(crate::i18n::lookup(clew_plugin::store::CHANGED)),
+            ]
+            .spacing(4)
+            .align_y(iced::Center),
         );
     }
     form::row_of(item)
+}
+
+/// The button that opens plugin `name`'s own page: its icon, named by its
+/// tip.
+fn settings_button<'a>(name: &str, open: Option<Message>) -> Element<'a, Message> {
+    let label = tr!("Settings");
+    let icon = match open {
+        Some(_) => glyph::icon(Glyph::Settings, theme::fg_muted(), 15.0),
+        None => glyph::icon_faded(
+            Glyph::Settings,
+            theme::fg_muted(),
+            15.0,
+            super::toolbar::DISABLED_OPACITY,
+        ),
+    };
+    let button = button(container(icon).center(Fill))
+        .style(theme::icon_button(false))
+        .padding(0)
+        .width(24)
+        .height(24)
+        .on_press_maybe(open.map(|open| super::heard::said_to(label, name, open)));
+    super::toolbar::chrome_tip(button, label, None)
+}
+
+/// A choice a setting offers, as its picker lists it.
+#[derive(Debug, Clone, PartialEq)]
+struct Offered {
+    id: String,
+    title: String,
+}
+
+impl std::fmt::Display for Offered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.title)
+    }
+}
+
+/// What a number `setting` takes, said where what is typed is not it.
+fn number_words(setting: &Setting) -> String {
+    match (setting.min, setting.max) {
+        (Some(min), Some(max)) => tr!("{min} to {max}", min = min, max = max),
+        (Some(min), None) => tr!("{min} or more", min = min),
+        (None, Some(max)) => tr!("{max} or less", max = max),
+        (None, None) => tr!("A whole number").to_string(),
+    }
+}
+
+/// One setting of `plugin`, with the control its kind has: each as its
+/// author named it, set at the row's right as Clew's own are.
+fn setting_row<'a>(
+    plugin: &'a Installed,
+    page: &'a Page,
+    setting: &'a Setting,
+) -> Element<'a, Message> {
+    let lang = crate::i18n::current().code();
+    let title = setting.title_in(lang);
+    let info = Some(setting.description_in(lang))
+        .filter(|d| !d.is_empty())
+        .map(str::to_string);
+    let id = setting.id.clone();
+    let set = move |value| Message::Plugin(PluginMsg::SetSetting(id.clone(), value));
+    match plugin.set_to(setting) {
+        SettingValue::Switch(on) => {
+            let flip = set(SettingValue::Switch(!on));
+            super::heard::switch(title, on, move |on| set(SettingValue::Switch(on)));
+            form::item_full(title, info, None, false, form::switch(on, flip))
+        }
+        SettingValue::Text(chosen) if setting.kind == SettingKind::Choice => {
+            let offered: Vec<Offered> = setting
+                .choices
+                .iter()
+                .map(|c| Offered {
+                    id: c.id.clone(),
+                    title: c.title_in(lang).to_string(),
+                })
+                .collect();
+            let chosen = offered.iter().find(|o| o.id == chosen).cloned();
+            let pick = form::pick(title, offered, chosen, move |o: Offered| {
+                set(SettingValue::Text(o.id))
+            });
+            form::item_full(title, info, None, false, pick)
+        }
+        kept => {
+            let words = |value: SettingValue| match value {
+                SettingValue::Number(n) => n.to_string(),
+                SettingValue::Text(words) => words,
+                SettingValue::Switch(_) => String::new(),
+            };
+            let typed = page.typed.get(&setting.id).cloned();
+            let wrong = typed
+                .as_deref()
+                .filter(|typed| typed_value(setting, typed).is_none())
+                .map(|_| match setting.kind {
+                    SettingKind::Number => number_words(setting),
+                    _ => tr!(
+                        "{n} characters at most",
+                        n = clew_plugin::manifest::MAX_SETTING_TEXT
+                    ),
+                });
+            let id = setting.id.clone();
+            // Emptied, it is the default again, which its hint then shows.
+            let field = form::input(&words(setting.initial()), &typed.unwrap_or(words(kept)))
+                .on_input(move |v| Message::Plugin(PluginMsg::EditField(id.clone(), v)))
+                .on_submit(Message::Plugin(PluginMsg::KeepFields))
+                .style(match wrong {
+                    Some(_) => theme::input_marked,
+                    None => theme::input,
+                })
+                .width(form::PICK_W);
+            form::item_full(title, info, wrong.clone(), wrong.is_some(), field)
+        }
+    }
+}
+
+/// Settings → Plugins, one plugin's own page: what its `plugin.toml` lets
+/// the user set, for one from the registry whether Clew keeps it up to
+/// date, then what its install card said of it. The list named every
+/// command of every plugin on its row, a wall of grey words.
+pub(crate) fn plugin_page_settings<'a>(
+    app: &'a App,
+    plugin: &'a Installed,
+    page: &'a Page,
+) -> Element<'a, Message> {
+    let mut groups: Vec<Element<'_, Message>> = Vec::new();
+    if !plugin.manifest.settings.is_empty() {
+        let rows = plugin
+            .manifest
+            .settings
+            .iter()
+            .map(|s| setting_row(plugin, page, s))
+            .collect();
+        groups.push(form::group("", None, None, rows));
+    }
+    if plugin.listed() {
+        let name = tr!("Update Automatically");
+        let on = plugin.record.auto_update;
+        let id = plugin.id.clone();
+        let set = move |on| Message::Plugin(PluginMsg::SetAutoUpdate(id.clone(), on));
+        let flip = set(!on);
+        super::heard::switch(name, on, set);
+        groups.push(form::group(
+            "",
+            None,
+            None,
+            vec![form::item_info(
+                name,
+                tr!("Clew asks you first if a new version wants to do more than this one."),
+                None,
+                form::switch(on, flip),
+            )],
+        ));
+    }
+    let manifest = &plugin.manifest;
+    let keys: Vec<Option<String>> = manifest
+        .commands
+        .iter()
+        .map(|c| app.plugin_chord(&plugin.id, &c.id).map(|c| c.caps()))
+        .collect();
+    let granted = plugin.record.granted();
+    let may = permission_labels(granted);
+    let may = match may.is_empty() {
+        true => text(tr!("None")).size(ts::BASE).color(theme::dim()).into(),
+        false => fact_words(may.join(", ")),
+    };
+    let mut facts = vec![fact(tr!("Permissions"), Some(limits(granted)), may)];
+    facts.push(origin_fact(&plugin.record.origin));
+    let version = fact_words(manifest.plugin.version.clone());
+    facts.push(fact(tr!("Version"), None, version));
+    facts.extend(adds_facts(manifest, &keys));
+    groups.push(form::group("", None, None, facts));
+    if let Some(why) = &app.plugins.failure {
+        groups.push(form::note(why.clone()).color(theme::danger()).into());
+    }
+    form::page(groups)
+}
+
+/// The room for the mark beside an Install or Update button.
+const GET_MARK_W: f32 = 20.0;
+
+/// The button that installs or updates `listing`, and while its file is
+/// on its way the app's busy mark before it, once that has lasted.
+fn get_button<'a>(app: &App, listing: &Listing, offer: Offer) -> Element<'a, Message> {
+    let name = listing.name_in(crate::i18n::current().code());
+    let label = match offer {
+        Offer::Install | Offer::Taken | Offer::NeedsNewerClew => tr!("Install"),
+        Offer::Update => tr!("Update"),
+        Offer::Installed => tr!("Installed"),
+    };
+    let live = matches!(offer, Offer::Install | Offer::Update) && app.plugins.list_error.is_none();
+    let button = form::action_to(
+        label,
+        name,
+        live.then(|| Message::Plugin(PluginMsg::GetListed(listing.id.clone()))),
+    );
+    let mark: Element<'a, Message> = match app.plugins.registry.getting.contains(&listing.id) {
+        true => super::late::working(&listing.id),
+        false => space().into(),
+    };
+    // Its room is kept while there is no mark: the words beside it would
+    // wrap anew at the press.
+    row![container(mark).center_x(GET_MARK_W), button]
+        .spacing(6)
+        .align_y(iced::Center)
+        .into()
+}
+
+/// Why the listed plugin `id` was not installed or updated (`offer`), if it
+/// was asked for and its file not taken.
+fn refused_line<'a>(app: &App, id: &str, offer: Offer) -> Option<Element<'a, Message>> {
+    let why = app.plugins.registry.refused.get(id)?;
+    let said = match offer {
+        Offer::Update => tr!("It could not be updated: {reason}", reason = why.clone()),
+        _ => tr!("It could not be installed: {reason}", reason = why.clone()),
+    };
+    Some(form::note(said).color(theme::danger()).into())
+}
+
+/// A plugin the registry lists: what it is, what it may do, where its
+/// source is, and the button that installs it.
+fn listed_row<'a>(app: &'a App, listing: &'a Listing) -> Element<'a, Message> {
+    let lang = crate::i18n::current().code();
+    let offer = app.plugins.offer_of(listing);
+    let mut labels = permission_labels(listing.needs());
+    match offer {
+        Offer::NeedsNewerClew => labels.push(tr!("Needs a Newer Clew")),
+        Offer::Taken => labels.push(tr!("ID in Use")),
+        _ => {}
+    }
+    let item = column![
+        row![
+            column![
+                text(format!("{} {}", listing.name_in(lang), listing.version))
+                    .size(ts::BASE)
+                    .color(theme::fg()),
+                text(listing.description_in(lang).to_string())
+                    .size(ts::BODY)
+                    .color(theme::fg_muted()),
+                source_link(listing.source(), listing.repo.clone(), ts::SMALL),
+            ]
+            .extend(label_line(labels))
+            .spacing(3)
+            .width(Fill),
+            get_button(app, listing, offer),
+        ]
+        .spacing(12)
+        .align_y(iced::Center),
+    ]
+    .spacing(6)
+    .extend(refused_line(app, &listing.id, offer));
+    form::row_of(item)
+}
+
+/// Settings → Plugins: the plugins the registry lists, those with `words`.
+/// `None` where a search found none of them.
+fn registry_group<'a>(app: &'a App, words: &[String]) -> Option<Element<'a, Message>> {
+    let registry = &app.plugins.registry;
+    let lang = crate::i18n::current().code();
+    let rows = match (&registry.listed, &registry.failed) {
+        (Some(listed), _) => {
+            let rows: Vec<Element<'_, Message>> = listed
+                .iter()
+                .filter(|l| l.has_words(words, lang))
+                .map(|l| listed_row(app, l))
+                .collect();
+            if rows.is_empty() && !words.is_empty() {
+                return None;
+            }
+            form::or_none(rows)
+        }
+        // Searched too: what is looked for may be in the list that is not
+        // there, and "No Matches" would say it is not.
+        (None, Some(why)) if !registry.reading => vec![form::plain(
+            row![
+                container(
+                    form::note(tr!("Couldn't be read: {reason}", reason = why.clone()))
+                        .color(theme::danger())
+                )
+                .width(Fill),
+                form::action(
+                    tr!("Try Again"),
+                    Some(Message::Plugin(PluginMsg::ReadRegistry)),
+                ),
+            ]
+            .spacing(16)
+            .align_y(iced::Center),
+        )],
+        (None, _) => vec![form::plain(
+            container(super::late::working("plugin registry")).center_x(Fill),
+        )],
+    };
+    Some(form::group(
+        tr!("Plugin Registry"),
+        Some(
+            tr!("Plugins other people made and shared. Clew shows what each one may do before you install it.")
+                .into(),
+        ),
+        None,
+        rows,
+    ))
 }
 
 /// Why plugins cannot be built here, in the reader's words.
@@ -1250,11 +1630,78 @@ pub(crate) fn missing_words(why: &clew_plugin::toolchain::Why) -> String {
     }
 }
 
+/// [`missing_words`] on the row named Rust, as a fact of it.
+fn missing_label(why: &clew_plugin::toolchain::Why) -> String {
+    use clew_plugin::toolchain::Why;
+    match why {
+        Why::NoRust => tr!("Not Installed").into(),
+        Why::NoDefault(_) => tr!("No Default Version").into(),
+        Why::NoTarget(version) => tr!(
+            "{version}, without the WebAssembly target",
+            version = version.clone()
+        ),
+        Why::TooOld(version) => tr!(
+            "{version}, needs {needed} or later",
+            version = version.clone(),
+            needed = format!(
+                "{}.{}",
+                clew_plugin::build::MIN_RUST.0,
+                clew_plugin::build::MIN_RUST.1
+            )
+        ),
+        Why::OwnBroken(_) => tr!("Not Working").into(),
+        Why::Other(why) => tr!("Couldn't be checked: {reason}", reason = why.clone()),
+    }
+}
+
+/// What Clew offers to do where plugins cannot be built: the button that
+/// does it, if it can, what that runs or downloads (behind the row's ⓘ),
+/// and how much it downloads.
+pub(crate) fn setup_offer(
+    missing: &clew_plugin::toolchain::Missing,
+) -> (Option<&'static str>, &'static str, &'static str) {
+    use clew_plugin::toolchain::Setup;
+    // Too old, and rustup's: updating it is the lighter way. A
+    // package manager's Rust has no `rustup update` to suggest.
+    let too_old = missing.rustup && matches!(missing.why, clew_plugin::toolchain::Why::TooOld(_));
+    // rustup with no default Rust: one command chooses one.
+    let no_default =
+        missing.rustup && matches!(missing.why, clew_plugin::toolchain::Why::NoDefault(_));
+    match &missing.setup {
+        Some(Setup::AddTarget { .. }) => (
+            Some(tr!("Add the WebAssembly Target")),
+            tr!("Runs “rustup target add wasm32-wasip2” (about 100 MB)."),
+            tr!("100 MB"),
+        ),
+        // Their own Rust, updated, is the lighter way: said first.
+        Some(Setup::Install) if too_old => (
+            Some(tr!("Install Rust for Clew")),
+            tr!("Run “rustup update”, or install a separate Rust for Clew (about 700 MB)."),
+            tr!("700 MB"),
+        ),
+        Some(Setup::Install) if no_default => (
+            Some(tr!("Install Rust for Clew")),
+            tr!("Run “rustup default stable”, or install a separate Rust for Clew (about 700 MB)."),
+            tr!("700 MB"),
+        ),
+        Some(Setup::Install) => (
+            Some(tr!("Install Rust for Clew")),
+            tr!("Downloads Rust from rust-lang.org into Clew's own folder (about 700 MB)."),
+            tr!("700 MB"),
+        ),
+        None => (
+            None,
+            tr!("Install Rust from rustup.rs, then check again."),
+            "",
+        ),
+    }
+}
+
 /// Settings → Plugins: whether plugins can be built here, and the one
 /// step that makes it so.
 fn building_group(app: &App) -> Element<'_, Message> {
     use crate::app::plugins::Building;
-    use clew_plugin::toolchain::{Setup, Stage};
+    use clew_plugin::toolchain::Stage;
     let none = || -> Element<'_, Message> { space().width(0).into() };
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
     match &app.plugins.building {
@@ -1274,50 +1721,15 @@ fn building_group(app: &App) -> Element<'_, Message> {
         Building::Elsewhere => {
             rows.push(form::item(
                 tr!("Rust"),
-                Some(tr!("Another Clew window is setting up or removing Rust.").into()),
+                Some(tr!("Busy in Another Window").into()),
                 none(),
             ));
         }
-        Building::Ready { version, own } => {
-            let said = match own {
-                true => tr!(
-                    "Clew's own Rust {version} is ready",
-                    version = version.clone()
-                ),
-                false => tr!("Rust {version} is ready", version = version.clone()),
-            };
-            rows.push(form::item(tr!("Rust"), Some(said), none()));
+        Building::Ready { version, .. } => {
+            rows.push(form::item(tr!("Rust"), Some(version.clone()), none()));
         }
         Building::Missing(missing) => {
-            // Too old, and rustup's: updating it is the lighter way. A
-            // package manager's Rust has no `rustup update` to suggest.
-            let too_old =
-                missing.rustup && matches!(missing.why, clew_plugin::toolchain::Why::TooOld(_));
-            // rustup with no default Rust: one command chooses one.
-            let no_default =
-                missing.rustup && matches!(missing.why, clew_plugin::toolchain::Why::NoDefault(_));
-            let (action, about) = match &missing.setup {
-                Some(Setup::AddTarget { .. }) => (
-                    Some(tr!("Add the WebAssembly Target")),
-                    tr!("Runs “rustup target add wasm32-wasip2” (about 100 MB)."),
-                ),
-                // Their own Rust, updated, is the lighter way: said first.
-                Some(Setup::Install) if too_old => (
-                    Some(tr!("Install Rust for Clew")),
-                    tr!("Run “rustup update”, or install a separate Rust for Clew (about 700 MB)."),
-                ),
-                Some(Setup::Install) if no_default => (
-                    Some(tr!("Install Rust for Clew")),
-                    tr!(
-                        "Run “rustup default stable”, or install a separate Rust for Clew (about 700 MB)."
-                    ),
-                ),
-                Some(Setup::Install) => (
-                    Some(tr!("Install Rust for Clew")),
-                    tr!("Downloads Rust from rust-lang.org into Clew's own folder (about 700 MB)."),
-                ),
-                None => (None, tr!("Install Rust from rustup.rs, then check again.")),
-            };
+            let (action, about, size) = setup_offer(missing);
             // Check again always: what Clew offers to do, the user may do
             // outside it (`rustup target add`, as the agent says), and
             // only leaving the page and coming back looked again. Its icon,
@@ -1329,7 +1741,9 @@ fn building_group(app: &App) -> Element<'_, Message> {
                 Some(Message::Plugin(PluginMsg::CheckToolchain)),
             );
             let control: Element<'_, Message> = match action {
+                // What a press would download, before it.
                 Some(action) => row![
+                    chip(size.to_string()),
                     check,
                     form::primary(action, Some(Message::Plugin(PluginMsg::SetUpToolchain))),
                 ]
@@ -1345,20 +1759,18 @@ fn building_group(app: &App) -> Element<'_, Message> {
                 missing.why,
                 clew_plugin::toolchain::Why::OwnBroken(_) | clew_plugin::toolchain::Why::Other(_)
             );
-            rows.push(form::item_saying(
+            rows.push(form::item_full(
                 tr!("Rust"),
-                Some(missing_words(&missing.why)),
+                Some(about.into()),
+                Some(missing_label(&missing.why)),
                 fault,
                 control,
             ));
-            rows.push(form::row_of(form::note(about)));
         }
         Building::SettingUp { stage, .. } => {
             let said = match stage {
                 Stage::Downloading => tr!("Downloading Rust's installer…"),
-                Stage::Installing => {
-                    tr!("Installing Rust… This takes a few minutes.")
-                }
+                Stage::Installing => tr!("Installing Rust…"),
                 Stage::AddingTarget => tr!("Adding the WebAssembly target…"),
             };
             // Adding the target runs to its end (`CancelToolchainSetup`).
@@ -1403,11 +1815,9 @@ fn building_group(app: &App) -> Element<'_, Message> {
         )
     {
         let said = match &app.plugins.building {
-            Building::Ready { own: true, .. } => {
-                tr!("About 700 MB. Installed plugins run without it.")
-            }
-            Building::Ready { own: false, .. } => tr!("Not in use. About 700 MB."),
-            _ => tr!("It doesn't work. About 700 MB."),
+            Building::Ready { own: true, .. } => tr!("700 MB"),
+            Building::Ready { own: false, .. } => tr!("700 MB, not in use"),
+            _ => tr!("700 MB, not working"),
         };
         rows.push(form::item(
             tr!("Clew's Own Rust"),
@@ -1438,13 +1848,26 @@ pub(crate) fn plugins_settings(app: &App) -> Element<'_, Message> {
             .is_none()
             .then_some(Message::Plugin(PluginMsg::InstallFromFile)),
     );
-    let mut groups: Vec<Element<'_, Message>> = Vec::new();
+    // One search of them all, installed or listed, over both lists.
+    let query = &app.plugins.registry.query;
+    super::heard::field(query, |v| Message::Plugin(PluginMsg::Search(v)));
+    let words = super::sidebar::search_words(query);
+    let search = super::sidebar::search_box(
+        tr!("Search Plugins"),
+        query,
+        None,
+        |v| Message::Plugin(PluginMsg::Search(v)),
+        None,
+        Message::Plugin(PluginMsg::SearchEscaped),
+        None,
+    );
+    let mut groups: Vec<Element<'_, Message>> = vec![search];
     // Its list unreadable: said, with where — not shown as no plugins, and
     // not offered as a first one to make.
     if let Some(why) = &app.plugins.list_error {
         // Nothing read before it (as the window opened): nothing to show.
         let said = tr!(
-            "Couldn't read the plugin list, so no plugin runs: {reason}",
+            "Couldn't read the plugin list: {reason}",
             reason = why.clone()
         );
         groups.push(form::note(said).color(theme::danger()).into());
@@ -1456,11 +1879,13 @@ pub(crate) fn plugins_settings(app: &App) -> Element<'_, Message> {
     let about = tr!(
         "Ask your agent to make one. A plugin does only what you allow when you install it, and can't reach the network or your keys."
     );
+    let found_installed;
     {
         let rows: Vec<Element<'_, Message>> = app
             .plugins
             .installed
             .iter()
+            .filter(|p| p.has_words(&words))
             .map(|p| {
                 container(installed_row(app, p))
                     .id(plugin_settings_row_id(&p.id))
@@ -1471,50 +1896,68 @@ pub(crate) fn plugins_settings(app: &App) -> Element<'_, Message> {
             // Named as much as its manifest reads; what is wrong with it
             // is in the log, as the reader can do nothing with a
             // parser's words.
-            .chain(app.plugins.unreadable.iter().map(|(id, name)| {
-                // With its id: an installed plugin may have its name.
-                let name = match name == id {
-                    true => id.clone(),
-                    false => format!("{name} ({id})"),
-                };
-                form::item_saying(
-                    name.clone(),
-                    Some(
-                        tr!("Clew can't read this plugin. Update Clew, or remove it.").to_string(),
-                    ),
-                    true,
-                    form::action_to(
-                        tr!("Remove"),
-                        &name,
-                        app.plugins
-                            .list_error
-                            .is_none()
-                            .then(|| Message::Plugin(PluginMsg::AskRemove(id.clone()))),
-                    ),
-                )
-            }))
+            .chain(
+                app.plugins
+                    .unreadable
+                    .iter()
+                    .filter(|(id, name)| {
+                        let said = format!("{id}\n{name}").to_lowercase();
+                        words.iter().all(|word| said.contains(word.as_str()))
+                    })
+                    .map(|(id, name)| {
+                        // With its id: an installed plugin may have its name.
+                        let name = match name == id {
+                            true => id.clone(),
+                            false => format!("{name} ({id})"),
+                        };
+                        form::item_saying(
+                            name.clone(),
+                            Some(tr!("Can't be read by this version of Clew").to_string()),
+                            true,
+                            form::action_to(
+                                tr!("Remove"),
+                                &name,
+                                app.plugins
+                                    .list_error
+                                    .is_none()
+                                    .then(|| Message::Plugin(PluginMsg::AskRemove(id.clone()))),
+                            ),
+                        )
+                    }),
+            )
             .collect();
-        groups.push(form::group(
-            tr!("Installed"),
-            Some(about.to_string()),
-            Some(install.into()),
-            // Unread, its list is not said to be empty.
-            if app.plugins.list_error.is_some() {
-                rows
-            } else {
-                form::or_none(rows)
-            },
-        ));
+        found_installed = !rows.is_empty();
+        // Searched, a list with none of what was searched for goes.
+        if words.is_empty() || found_installed {
+            groups.push(form::group(
+                tr!("Installed"),
+                Some(about.to_string()),
+                Some(install.into()),
+                // Unread, its list is not said to be empty.
+                if app.plugins.list_error.is_some() {
+                    rows
+                } else {
+                    form::or_none(rows)
+                },
+            ));
+        }
     }
     if let Some(why) = &app.plugins.failure {
         groups.push(form::note(why.clone()).color(theme::danger()).into());
     }
-    groups.push(
-        container(building_group(app))
-            .id(plugin_settings_spot_id(
-                &crate::app::plugins::SettingsSpot::Rust,
-            ))
-            .into(),
-    );
+    let before = groups.len();
+    groups.extend(registry_group(app, &words));
+    // Building plugins is not of the plugins searched.
+    if words.is_empty() {
+        groups.push(
+            container(building_group(app))
+                .id(plugin_settings_spot_id(
+                    &crate::app::plugins::SettingsSpot::Rust,
+                ))
+                .into(),
+        );
+    } else if groups.len() == before && !found_installed {
+        groups.push(form::no_matches());
+    }
     form::page(groups)
 }

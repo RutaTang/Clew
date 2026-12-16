@@ -653,6 +653,7 @@ pub(crate) fn answers_waiting(app: &App) -> Vec<heard::Target> {
                             0,
                             false,
                             &app.install_keys(pending),
+                            app.window_height,
                         ));
                     }
                 }
@@ -829,6 +830,7 @@ impl<'a> ActiveOverlay<'a> {
                 waiting,
                 app.asked(Question::Plugin(number)),
                 &app.install_keys(pending),
+                app.window_height,
             ),
             Self::PluginPrompt(prompt) => plugin_prompt_modal(prompt),
             Self::PluginConfirm(confirm) => plugins::plugin_confirm_modal(confirm),
@@ -945,6 +947,12 @@ pub(crate) fn escape_message(app: &App) -> Option<Message> {
         // The picked node's panel is put away before the map is.
         Some(ActiveOverlay::Graph(_)) if app.proj.graph_pick.is_some() && node_panel_fits(app) => {
             Some(Message::Graph(GraphMsg::Picked(None)))
+        }
+        // One plugin's page is left for the list it was opened from.
+        Some(ActiveOverlay::Settings)
+            if app.settings.page == crate::SettingsPage::Plugins && app.plugins.page.is_some() =>
+        {
+            Some(Message::Plugin(crate::app::plugins::PluginMsg::LeavePage))
         }
         overlay => overlay.map(|o| o.dismiss_message()),
     }

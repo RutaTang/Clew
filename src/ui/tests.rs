@@ -7458,6 +7458,7 @@ fn the_same_build_again_is_not_offered_as_an_update() {
             0,
             true,
             &[],
+            1100.0,
         ));
         assert!(shows(&mut sim, "Install “Word count” again?"));
         assert!(shows(&mut sim, "Install Again") && shows(&mut sim, "Don't Install"));
@@ -7471,6 +7472,7 @@ fn the_same_build_again_is_not_offered_as_an_update() {
         0,
         true,
         &[],
+        1100.0,
     ));
     assert!(shows(&mut sim, "Update “Word count”?"));
     assert!(shows(&mut sim, "Don't Update") && !shows(&mut sim, "again"));
@@ -26355,6 +26357,27 @@ pub(crate) fn shoot_window(app: &App, shots: &std::path::Path, name: &str) {
             let _ = std::fs::remove_file(old.path());
         }
     }
+    assert!(shot.matches_image(shots.join(name)).expect("saved"));
+}
+
+/// [`shoot_window`], once what it waits for has taken long enough to be
+/// said ([`super::late`]).
+pub(crate) fn shoot_window_waited(app: &App, shots: &std::path::Path, name: &str) {
+    crate::fonts::load();
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let theme = app.theme();
+    let mut sim = iced_test::Simulator::with_size(
+        iced::Settings {
+            default_font: crate::fonts::UI,
+            ..Default::default()
+        },
+        WINDOW,
+        super::view(app),
+    );
+    let before = std::time::Instant::now() - 2 * super::late::UNSAID;
+    let _ = sim.simulate([super::late::frame(before)]);
+    let shot = sim.snapshot(&theme).expect("a snapshot");
+    let _ = std::fs::remove_file(shots.join(format!("{name}-wgpu.png")));
     assert!(shot.matches_image(shots.join(name)).expect("saved"));
 }
 

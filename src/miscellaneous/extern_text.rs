@@ -323,10 +323,12 @@ pub(crate) const NOTICES: &[&str] = &[
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const PLUGIN_STOPS: &[&str] = &[
     tr_noop!(
-        "Clew's copy of the plugin is missing or has changed since you approved it. Install the plugin again from its file, or ask the agent that made it to install it again."
+        "Clew's copy of the plugin is missing or has changed since you approved it. Install the plugin again from the registry or its file, or ask the agent that made it to install it again."
     ),
     // Why a plugin was not installed (`clew_plugin::store::FILE_CHANGED`).
     tr_noop!("the plugin's file changed after it was read"),
+    // Another plugin has its id (`clew_plugin::store::TAKEN`).
+    tr_noop!("another plugin with its ID is installed"),
     // Why a file picked to install is not a plugin
     // (`clew_plugin::inspect::NOT_A_COMPONENT` and the rest).
     tr_noop!("this is not a plugin (a plugin is a WebAssembly component built for wasm32-wasip2)"),
@@ -336,6 +338,11 @@ pub(crate) const PLUGIN_STOPS: &[&str] = &[
     tr_noop!(
         "the plugin's code does not export the interface Clew expects (build it with clew_plugin_sdk::export!)"
     ),
+    // Why the plugin registry's list, or a listed plugin's file, was not
+    // taken (`clew_plugin::registry::NEWER_FORMAT` and the rest).
+    tr_noop!("its list needs a newer Clew"),
+    tr_noop!("its list could not be understood"),
+    tr_noop!("its file is not the one the registry lists"),
     // Why Clew stopped a run whose answer was too large
     // (`clew_plugin::runtime::ANSWER_TOO_LARGE`).
     tr_noop!("its answer was larger than Clew accepts from a plugin"),

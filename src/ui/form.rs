@@ -215,10 +215,24 @@ pub(crate) fn item_info<'a>(
     about: Option<String>,
     control: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
+    item_full(name, Some(info.into()), about, false, control)
+}
+
+/// [`item`] with all a row may say: what its name is for behind an ⓘ
+/// (`info`), and under it how it stands or, `wrong`, what is wrong.
+pub(crate) fn item_full<'a>(
+    name: impl Into<String>,
+    info: Option<String>,
+    about: Option<String>,
+    wrong: bool,
+    control: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    // A field in the row is named by it, for the ring: its placeholder is
+    // an example, not what it is.
     let name = name.into();
     let control = super::jump::field_named(control, &name);
     row![
-        container(label_full(name, Some(info.into()), about, false)).width(Fill),
+        container(label_full(name, info, about, wrong)).width(Fill),
         control,
     ]
     .spacing(16)
@@ -236,18 +250,7 @@ pub(crate) fn item_saying<'a>(
     wrong: bool,
     control: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    // A field in the row is named by it, for the ring: its placeholder is
-    // an example, not what it is.
-    let name = name.into();
-    let control = super::jump::field_named(control, &name);
-    row![
-        container(label_saying(name, about, wrong)).width(Fill),
-        control,
-    ]
-    .spacing(16)
-    .align_y(iced::Center)
-    .padding([ROW_PAD_Y, ROW_PAD_X])
-    .into()
+    item_full(name, None, about, wrong, control)
 }
 
 /// A row whose control wants the width (a typed field, a list of chips):

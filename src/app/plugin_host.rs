@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clew_core::fs_scan::FileEntry;
+use clew_plugin::manifest::SettingValue;
 use clew_plugin::runtime::{BlameLine, Commit, Hit, Host, Level, ProjectInfo, Query, Symbol};
 
 use crate::app::rpc::AiClient;
@@ -43,6 +44,9 @@ pub(crate) struct ProjectHost {
     /// Each file's place in `files`, by its path, made at the first read:
     /// a plugin reading every file looked each up across all of them.
     index: std::sync::OnceLock<std::collections::HashMap<String, usize>>,
+    /// What the user set the plugin's settings to, as the run began: one
+    /// changed meanwhile is the next run's.
+    settings: std::collections::BTreeMap<String, SettingValue>,
 }
 
 /// `done` of `total`, packed as [`ProjectHost`] keeps it.
@@ -74,6 +78,7 @@ impl ProjectHost {
             stop: Default::default(),
             ends: Default::default(),
             index: Default::default(),
+            settings: Default::default(),
         }
     }
 
@@ -96,12 +101,22 @@ impl ProjectHost {
             stop: Default::default(),
             ends: Default::default(),
             index: Default::default(),
+            settings: Default::default(),
         }
     }
 
     /// What the window sets when the user stops the run.
     pub(crate) fn with_stop(mut self, stop: Arc<std::sync::atomic::AtomicBool>) -> Self {
         self.stop = stop;
+        self
+    }
+
+    /// What the user set the settings of the plugin run to.
+    pub(crate) fn with_settings(
+        mut self,
+        settings: std::collections::BTreeMap<String, SettingValue>,
+    ) -> Self {
+        self.settings = settings;
         self
     }
 
@@ -159,6 +174,10 @@ impl ProjectHost {
 }
 
 impl Host for ProjectHost {
+    fn setting(&self, id: &str) -> Option<SettingValue> {
+        self.settings.get(id).cloned()
+    }
+
     fn info(&self) -> ProjectInfo {
         ProjectInfo {
             name: self.name.clone(),

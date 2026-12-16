@@ -967,10 +967,13 @@ impl App {
             crate::SettingsPage::Usage => self.usage_opened(),
             // Whether plugins can be built here, looked at as their page
             // opens: Rust may have been set up meanwhile. And the list,
-            // read again: one that could not be read may be fixed now.
-            crate::SettingsPage::Plugins => {
-                Task::batch([self.reload_plugins(), self.check_toolchain()])
-            }
+            // read again: one that could not be read may be fixed now. And
+            // the registry's, which is asked of only here.
+            crate::SettingsPage::Plugins => Task::batch([
+                self.reload_plugins(),
+                self.check_toolchain(),
+                self.open_registry(),
+            ]),
             _ => Task::none(),
         }
     }

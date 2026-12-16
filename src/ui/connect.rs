@@ -309,7 +309,10 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
         }
         SettingsPage::Voice => voice_section(app),
         SettingsPage::Integrations => integrations_section(app),
-        SettingsPage::Plugins => super::plugins::plugins_settings(app),
+        SettingsPage::Plugins => match app.plugins.shown_page() {
+            Some((plugin, page)) => super::plugins::plugin_page_settings(app, plugin, page),
+            None => super::plugins::plugins_settings(app),
+        },
         SettingsPage::Languages if app.proj.project.is_none() => form::page(vec![
             form::note(tr!("Open a project to set up its languages.")).into(),
             installed_servers(app),
@@ -319,14 +322,30 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
         SettingsPage::Usage => super::usage::usage_page(app),
     };
 
-    let mut header = row![
-        text(crate::i18n::lookup(page.title()))
+    // One plugin's page is headed by its name, after the way back to the
+    // list it was opened from.
+    let plugin = (page == SettingsPage::Plugins)
+        .then(|| app.plugins.shown_page())
+        .flatten();
+    let mut header = row![]
+        .extend(plugin.map(|_| {
+            super::toolbar::icon_action(
+                Glyph::ArrowLeft,
+                tr!("Back"),
+                Some(Message::Plugin(crate::app::plugins::PluginMsg::LeavePage)),
+            )
+        }))
+        .push(
+            text(match plugin {
+                Some((plugin, _)) => plugin.name(),
+                None => crate::i18n::lookup(page.title()).to_string(),
+            })
             .size(ts::TITLE)
             .color(theme::fg()),
-        space().width(Fill),
-    ]
-    .spacing(6)
-    .align_y(iced::Center);
+        )
+        .push(space().width(Fill))
+        .spacing(6)
+        .align_y(iced::Center);
     // There whether or not a shortcut was changed, faded while none was:
     // coming in with the first change, it moved nothing but was one more
     // control to find.
@@ -400,7 +419,9 @@ pub(crate) fn settings_modal(app: &App) -> Element<'_, Message> {
             top: 14.0,
             right: 14.0,
             bottom: 12.0,
-            left: 24.0,
+            // The way back drawn on the edge the titles are on: its button
+            // is wider than its arrow.
+            left: if plugin.is_some() { 17.0 } else { 24.0 },
         }),
         hairline(),
         scrollable(container(body).width(Fill).padding(Padding {

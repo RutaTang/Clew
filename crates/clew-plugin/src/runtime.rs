@@ -35,7 +35,7 @@ use wasmtime_wasi::p2::{DynPollable, Pollable};
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 use crate::inspect::{Inspected, hex};
-use crate::manifest::permission_names;
+use crate::manifest::{Setting, SettingValue, permission_names};
 
 #[allow(missing_docs, clippy::all)]
 mod bindings {
@@ -47,6 +47,7 @@ mod bindings {
 }
 
 mod v0_1;
+mod v0_2;
 
 pub use bindings::clew::plugin::project::ProjectInfo;
 pub use bindings::clew::plugin::types::{
@@ -82,6 +83,12 @@ pub trait Host: Send + Sync {
     fn search(&self, query: &Query) -> Result<Vec<Hit>, String>;
     fn git_log(&self, path: Option<&str>, limit: u32) -> Result<Vec<Commit>, String>;
     fn git_blame(&self, path: &str) -> Result<Vec<BlameLine>, String>;
+    /// What the user set the plugin's setting `id` to, if anything: its
+    /// default is what the plugin is told otherwise, and where this is not
+    /// what the setting takes ([`Setting::value`]).
+    fn setting(&self, _id: &str) -> Option<SettingValue> {
+        None
+    }
     /// How far a long task has come.
     fn progress(&self, _done: u32, _total: u32) {}
     /// A line of the plugin's log.
@@ -327,7 +334,8 @@ impl Runtime {
             .instantiate_pre(&component)
             .map_err(|e| format!("{NOT_LINKED}: {e}"))?;
         let pre = match inspected.api {
-            crate::inspect::Api::V0_2 => bindings::PluginPre::new(pre).map(Pre::Now),
+            crate::inspect::Api::V0_3 => bindings::PluginPre::new(pre).map(Pre::Now),
+            crate::inspect::Api::V0_2 => v0_2::bindings::PluginPre::new(pre).map(Pre::V0_2),
             crate::inspect::Api::V0_1 => v0_1::bindings::PluginPre::new(pre).map(Pre::V0_1),
         }
         .map_err(|e| format!("{NO_EXPORTS}: {e}"))?;
@@ -340,6 +348,7 @@ impl Runtime {
             pre,
             store,
             trial: !installed,
+            settings: inspected.manifest.settings.clone().into(),
         })
     }
 
@@ -430,7 +439,7 @@ fn start_ticker(engine: &Engine) -> std::io::Result<()> {
 /// Add to `linker` what every plugin gets — WASI with nothing behind it,
 /// the types, the host — and the interfaces `granted` covers: of today's
 /// `clew:plugin`, and of each earlier version Clew still provides
-/// ([`v0_1`]), by the same permissions.
+/// ([`v0_1`], [`v0_2`]), by the same permissions.
 fn link(linker: &mut Linker<State>, granted: u8) -> wasmtime::Result<()> {
     wasmtime_wasi::p2::add_to_linker_sync(linker)?;
     // WASI's own clock waits as long as it is asked to, in the host, where
@@ -451,18 +460,21 @@ fn link(linker: &mut Linker<State>, granted: u8) -> wasmtime::Result<()> {
     if granted & clew_rules::plugin::GIT != 0 {
         bindings::clew::plugin::git::add_to_linker::<State, HasSelf<State>>(linker, |s| s)?;
     }
+    v0_2::link(linker, granted)?;
     v0_1::link(linker, granted)
 }
 
 /// A plugin linked, by the version of `clew:plugin` it was built for.
 enum Pre {
     Now(bindings::PluginPre<State>),
+    V0_2(v0_2::bindings::PluginPre<State>),
     V0_1(v0_1::bindings::PluginPre<State>),
 }
 
 /// An instance of a plugin, by the version it was built for.
 enum Instance {
     Now(bindings::Plugin),
+    V0_2(v0_2::bindings::Plugin),
     V0_1(v0_1::bindings::Plugin),
 }
 
@@ -470,6 +482,7 @@ impl Pre {
     fn engine(&self) -> &Engine {
         match self {
             Pre::Now(pre) => pre.engine(),
+            Pre::V0_2(pre) => pre.engine(),
             Pre::V0_1(pre) => pre.engine(),
         }
     }
@@ -477,6 +490,7 @@ impl Pre {
     fn instantiate(&self, store: &mut Store<State>) -> wasmtime::Result<Instance> {
         Ok(match self {
             Pre::Now(pre) => Instance::Now(pre.instantiate(store)?),
+            Pre::V0_2(pre) => Instance::V0_2(pre.instantiate(store)?),
             Pre::V0_1(pre) => Instance::V0_1(pre.instantiate(store)?),
         })
     }
@@ -489,6 +503,8 @@ pub struct Loaded {
     store: Option<PathBuf>,
     /// Loaded to be tried: its store goes with it.
     trial: bool,
+    /// The settings its manifest lists.
+    settings: Arc<[Setting]>,
 }
 
 impl Drop for Loaded {
@@ -564,6 +580,9 @@ impl Loaded {
             Instance::Now(plugin) => plugin
                 .clew_plugin_commands()
                 .call_run(store, command, invocation),
+            Instance::V0_2(plugin) => plugin
+                .clew_plugin_commands()
+                .call_run(store, command, invocation),
             Instance::V0_1(plugin) => plugin
                 .clew_plugin_commands()
                 .call_run(store, command, &invocation.clone().into())
@@ -595,6 +614,7 @@ impl Loaded {
         let log = host.clone();
         let built = self.call(host, limits, |plugin, store| match plugin {
             Instance::Now(plugin) => plugin.clew_plugin_views().call_build(store, view, &context),
+            Instance::V0_2(plugin) => plugin.clew_plugin_views().call_build(store, view, &context),
             Instance::V0_1(_) => Ok(Err(NO_VIEWS.into())),
         })?;
         say_unusable_actions(&*log, &built);
@@ -610,6 +630,7 @@ impl Loaded {
     ) -> Result<Graph, Failure> {
         let graph = self.call(host, limits, |plugin, store| match plugin {
             Instance::Now(plugin) => plugin.clew_plugin_graphs().call_build(store, graph),
+            Instance::V0_2(plugin) => plugin.clew_plugin_graphs().call_build(store, graph),
             Instance::V0_1(plugin) => plugin
                 .clew_plugin_graphs()
                 .call_build(store, graph)
@@ -647,6 +668,7 @@ impl Loaded {
             },
             host: host.clone(),
             store: self.store.clone(),
+            settings: self.settings.clone(),
             clock: RunClock::until(limits.deadline).asked_by(host.clone()),
             read: 0,
             logged: 0,
@@ -930,6 +952,8 @@ struct State {
     host: Arc<dyn Host>,
     /// The plugin's own store's folder.
     store: Option<PathBuf>,
+    /// The settings its manifest lists.
+    settings: Arc<[Setting]>,
     /// The run's clock: its waits end at the deadline.
     clock: RunClock,
     /// The bytes of the project read so far.
@@ -1050,6 +1074,16 @@ impl bindings::clew::plugin::host::Host for State {
 
     fn progress(&mut self, done: u32, total: u32) {
         self.host.progress(done.min(total), total);
+    }
+
+    fn setting(&mut self, id: String) -> Option<bindings::clew::plugin::types::SettingValue> {
+        use bindings::clew::plugin::types::SettingValue as Said;
+        let setting = self.settings.iter().find(|s| s.id == id)?;
+        Some(match setting.value(self.host.setting(&id).as_ref()) {
+            SettingValue::Switch(on) => Said::Switch(on),
+            SettingValue::Number(n) => Said::Number(n),
+            SettingValue::Text(words) => Said::Text(words),
+        })
     }
 
     fn load(&mut self, key: String) -> Option<Vec<u8>> {
@@ -1261,8 +1295,7 @@ pub const MAX_ROWS: usize = 10_000;
 pub const MAX_VIEW_TEXT: usize = 4 * 1024 * 1024;
 /// The notice ending a page cut short (the window says it in the reader's
 /// language).
-pub const CUT_NOTICE: &str =
-    "The plugin returned more than Clew can show on one page, so the rest is left out.";
+pub const CUT_NOTICE: &str = "Too much for one page: the rest is left out";
 const MAX_COLUMNS: usize = 32;
 /// The most nodes and edges a graph may have.
 pub const MAX_NODES: usize = 4000;
@@ -1632,6 +1665,7 @@ mod tests {
             },
             host: counting.clone(),
             store: None,
+            settings: Vec::new().into(),
             clock: RunClock::until(Duration::from_secs(1)),
             read: 0,
             logged: 0,
@@ -1708,6 +1742,7 @@ mod tests {
                         },
                         host: Arc::new(Counting::default()),
                         store: Some(store),
+                        settings: Vec::new().into(),
                         clock: RunClock::until(Duration::from_secs(5)),
                         read: 0,
                         logged: 0,

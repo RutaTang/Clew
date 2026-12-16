@@ -8,6 +8,8 @@
 //!   reads nothing of the computer's but its own sources (`reads`).
 //! - [`mod@inspect`] reads a plugin's file without running it: its manifest,
 //!   imports, exports and the permissions they need.
+//! - [`registry`] reads the plugin registry's list, and downloads a listed
+//!   plugin's file.
 //! - [`store`] keeps what the user approved, and the copies Clew runs.
 //! - [`authoring`], [`tools`] and [`requests`] are what agents make plugins
 //!   with.
@@ -18,6 +20,7 @@ pub mod build;
 pub mod inspect;
 pub mod manifest;
 mod reads;
+pub mod registry;
 pub mod requests;
 #[cfg(feature = "runtime")]
 pub mod runtime;

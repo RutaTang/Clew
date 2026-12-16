@@ -3251,6 +3251,21 @@ pub fn toolbar_button(_theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// A web address among a row's lines of words, pressed to open it: the
+/// accent of every place that can be gone to, brightened under the
+/// pointer, with no well or wash — its words stand on the edge the lines
+/// over it do.
+pub fn link_button(_theme: &Theme, status: button::Status) -> button::Style {
+    button::Style {
+        text_color: match status {
+            button::Status::Disabled => dim(),
+            button::Status::Hovered | button::Status::Pressed => fg_bright(),
+            button::Status::Active => accent(),
+        },
+        ..button::Style::default()
+    }
+}
+
 /// Secondary action button — the non-primary choice next to a
 /// `primary_button` (e.g. "Open Remote…"), or a field's own button ("Use",
 /// "Browse…"): the rounded well of a field ([`input`]), a shade deeper so

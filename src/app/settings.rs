@@ -468,6 +468,8 @@ impl App {
         self.settings.open = false;
         self.settings.key_asked = false;
         self.settings.shortcuts_filter.clear();
+        self.plugins.registry.leave();
+        let kept = self.put_plugin_page_away();
         self.forget_model_list();
         self.rebinding = None;
         self.keymap_notice = None;
@@ -482,7 +484,7 @@ impl App {
         // Back to reading, as the finder's close does: the motions the
         // form took from the code are the code's again.
         self.code_focused = true;
-        self.sync_server_listing()
+        Task::batch([kept, self.sync_server_listing()])
     }
 
     /// Apply a new appearance preference: switch the palette, re-color any cached
@@ -693,6 +695,8 @@ impl App {
             }
             SettingsMsg::OpenAt(page) => {
                 self.settings.page = page;
+                // At the list, whichever plugin's page was open.
+                let kept = self.put_plugin_page_away();
                 let opened = self.on_open_settings();
                 let usage = self.on_usage_page();
                 // "Add an API Key…": the keyboard in the field it is added
@@ -714,7 +718,7 @@ impl App {
                     }
                     _ => settings_to_top(),
                 };
-                Task::batch([opened, self.sync_server_listing(), place, key, usage])
+                Task::batch([kept, opened, self.sync_server_listing(), place, key, usage])
             }
             SettingsMsg::Fix(field) => {
                 use crate::app::state::LlmField;
@@ -746,8 +750,15 @@ impl App {
                     operation::focus(ui::settings_key_id()),
                 ])
             }
+            // Plugins, while one plugin's page is shown: back to the list.
+            SettingsMsg::Page(SettingsPage::Plugins)
+                if self.settings.page == SettingsPage::Plugins && self.plugins.page.is_some() =>
+            {
+                self.update(Message::Plugin(crate::app::plugins::PluginMsg::LeavePage))
+            }
             SettingsMsg::Page(page) => {
                 let other = self.settings.page != page;
+                let kept = self.put_plugin_page_away();
                 self.settings.page = page;
                 // A shortcut half rebound stays with the page it was on;
                 // so does what its list was narrowed to.
@@ -755,6 +766,7 @@ impl App {
                 self.keymap_notice = None;
                 if other {
                     self.settings.shortcuts_filter.clear();
+                    self.plugins.registry.leave();
                     // A list still on its way opens on no other page.
                     self.settings.models_open = false;
                 }
@@ -771,7 +783,7 @@ impl App {
                 } else {
                     Task::none()
                 };
-                Task::batch([self.sync_server_listing(), top, usage])
+                Task::batch([kept, self.sync_server_listing(), top, usage])
             }
             SettingsMsg::ShortcutsFilter(filter) => {
                 self.settings.shortcuts_filter = filter;
@@ -1041,7 +1053,7 @@ fn host_of(base_url: &str) -> &str {
 }
 
 /// The Settings page's scroll back at its top.
-fn settings_to_top() -> Task<Message> {
+pub(crate) fn settings_to_top() -> Task<Message> {
     iced::widget::operation::scroll_to(
         crate::ui::settings_scroll_id(),
         iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },

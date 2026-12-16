@@ -1457,6 +1457,7 @@ mod tests {
         written.push(clew_voice::wake::MODEL.name.into());
         written.push(clew_plugin::store::CHANGED.into());
         written.push(clew_plugin::store::FILE_CHANGED.into());
+        written.push(clew_plugin::store::TAKEN.into());
         {
             use clew_plugin::inspect::*;
             written.extend(
@@ -1469,6 +1470,10 @@ mod tests {
                 ]
                 .map(String::from),
             );
+        }
+        {
+            use clew_plugin::registry::*;
+            written.extend([NEWER_FORMAT, NOT_AN_INDEX, NOT_THE_FILE].map(String::from));
         }
         written.push(clew_plugin::runtime::ANSWER_TOO_LARGE.into());
         written.push(clew_plugin::runtime::OUTSIDE_PLACE.into());

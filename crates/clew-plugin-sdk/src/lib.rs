@@ -2,8 +2,8 @@
 //!
 //! A plugin implements [`Plugin`] for a type of its own and hands it to
 //! [`export!`]; every method has a default, so it writes only what it adds.
-//! What it may ask of Clew is in [`host`], [`project`] and [`git`]: calling
-//! one of [`project`]'s or [`git`]'s functions is what makes the plugin need
+//! What it may ask of Clew is in [`host`], [`settings`], [`project`] and
+//! [`git`]: calling one of [`project`]'s or [`git`]'s functions is what makes the plugin need
 //! that permission, which the user is asked for when it is installed.
 //!
 //! ```ignore
@@ -75,6 +75,50 @@ pub mod host {
     /// Write `message` to the plugin's log as an error.
     pub fn error(message: &str) {
         log(Level::Error, message);
+    }
+}
+
+/// What the user set the plugin's own settings to: the `[[setting]]`s of
+/// its `plugin.toml`, each by its id, or its default until they change it.
+/// None of it needs a permission. Ask each time: the plugin is told of no
+/// change.
+pub mod settings {
+    use alloc::format;
+    use alloc::string::String;
+
+    use crate::bindings::clew::plugin::host::setting;
+    use crate::bindings::clew::plugin::types::SettingValue;
+
+    /// Whether the `switch` setting `id` is on.
+    pub fn on(id: &str) -> bool {
+        match setting(id) {
+            Some(SettingValue::Switch(on)) => on,
+            _ => none(id, "switch"),
+        }
+    }
+
+    /// What the `number` setting `id` is.
+    pub fn number(id: &str) -> i64 {
+        match setting(id) {
+            Some(SettingValue::Number(n)) => n,
+            _ => none(id, "number"),
+        }
+    }
+
+    /// What the `text` setting `id` says, or the id of the choice chosen of
+    /// the `choice` setting `id`.
+    pub fn text(id: &str) -> String {
+        match setting(id) {
+            Some(SettingValue::Text(words)) => words,
+            _ => none(id, "text or choice"),
+        }
+    }
+
+    /// No such setting: said in the plugin's log, and answered as one not
+    /// set to anything.
+    fn none<T: Default>(id: &str, kind: &str) -> T {
+        crate::host::warn(&format!("plugin.toml lists no {kind} [[setting]] \"{id}\""));
+        T::default()
     }
 }
 
