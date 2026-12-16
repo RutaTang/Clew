@@ -123,7 +123,7 @@ Plugins run in the `clew` GUI process, where every contribution is shown. The GU
 
 ### The plugin file
 
-A plugin is a single WebAssembly component (`.wasm`) that carries its manifest in a custom section named `clew:plugin`. The section is the validated `plugin.toml` that the build embeds. One file means one thing to approve, share and hash. Clew reads the manifest and the imports with `wasmparser`, without instantiating anything, so it can describe a plugin before anything runs. `clew-server plugin inspect <file.wasm>` prints the same as JSON (the id, name, version, permissions, the hosts it connects to, API version, SHA-256, and what the plugin adds), or the reason the file is refused. The plugin registry's checks use it.
+A plugin is a single WebAssembly component (`.wasm`) that carries its manifest in a custom section named `clew:plugin`. The section is the validated `plugin.toml` that the build embeds. One file means one thing to approve, share and hash. Clew reads the manifest and the imports with `wasmparser`, without instantiating anything, so it can describe a plugin before anything runs. `clew-server plugin inspect <file.wasm>` prints the same as JSON (the id, name, version, permissions, the hosts it connects to, API version, SHA-256, and what the plugin adds), or the reason the file is refused. It shows a plugin's author what Clew reads in their file.
 
 ```toml
 [plugin]
@@ -223,7 +223,7 @@ Measured on the prototype (wasmtime 48, a 47 KB plugin): 28 ms to compile, 0.4 m
 
 ### The registry
 
-`clew_plugin::registry` reads one file, `index.json`, from the registry's `index` branch. The registry's own workflow makes it from the entries, running `clew-server plugin inspect` on each plugin's file.
+`clew_plugin::registry` reads one file, `index.json`, from the registry's `index` branch. The registry's own workflow makes it from the entries, reading each plugin's `plugin.toml` from its file. It needs no Clew for that, so a plugin made for a later Clew is listed all the same. It does not check that the file loads, or that its code keeps to the permissions listed: Clew does, before it installs one.
 
 - **The index** has a format number; an index of a later format is refused with words that say to update Clew. An entry out of form is left out and the others stand: an id `plugin.toml` would not take, a line too long or with control characters, a repository not on GitHub, a file not under that repository, or a digest that is not one. Reading it takes at most 8 MiB and 30 seconds. The last one read is kept in `<data>/plugins/registry.json`.
 - **A listed file** is taken only if its SHA-256 is the one listed, and its manifest's id and version are too. It then goes the way of a file the user picked: `inspect`, the card, the store. So the index decides what is listed and what its row says, never what is approved.
