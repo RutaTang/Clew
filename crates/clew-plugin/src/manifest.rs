@@ -18,6 +18,12 @@ pub const MAX_COMMANDS: usize = 32;
 pub const MAX_GRAPHS: usize = 16;
 /// The most sidebar views one plugin may add.
 pub const MAX_VIEWS: usize = 8;
+/// The most settings one plugin may have: they share one page.
+pub const MAX_SETTINGS: usize = 24;
+/// The most choices one setting may offer.
+pub const MAX_CHOICES: usize = 24;
+/// The longest text a setting may hold, in characters.
+pub const MAX_SETTING_TEXT: usize = 500;
 /// The most crates a plugin may depend on.
 pub const MAX_DEPENDENCIES: usize = 32;
 
@@ -55,6 +61,8 @@ pub struct Manifest {
     pub graphs: Vec<GraphDecl>,
     #[serde(default, rename = "view", skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<ViewDecl>,
+    #[serde(default, rename = "setting", skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<Setting>,
     /// crates.io crates and their version requirements (`regex = "1"`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, String>,
@@ -177,6 +185,240 @@ impl ViewDecl {
     }
 }
 
+/// What a setting is, and so how Clew draws it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SettingKind {
+    /// On or off.
+    Switch,
+    /// A whole number, within `min` and `max` where they are given.
+    Number,
+    /// A line of text.
+    Text,
+    /// One of the `[[setting.choice]]`s.
+    Choice,
+}
+
+/// What a setting is set to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    untagged,
+    expecting = "a setting's default is true or false, a whole number, or text"
+)]
+pub enum SettingValue {
+    Switch(bool),
+    Number(i64),
+    /// A text setting's text, or the id of the choice chosen.
+    Text(String),
+}
+
+/// `[[setting]]`: something of the plugin's the user may change, drawn by
+/// Clew on the plugin's page in Settings and read by the plugin
+/// (`clew_plugin_sdk::settings`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Setting {
+    pub id: String,
+    pub title: String,
+    #[serde(rename = "type")]
+    pub kind: SettingKind,
+    /// One line on what it does.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// What it is until the user changes it: off, 0 (or the nearest number
+    /// in its bounds), no text or the first choice where none is given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<SettingValue>,
+    /// The least and the most a number may be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<i64>,
+    #[serde(default, rename = "choice", skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<Choice>,
+    /// The title and description in other languages, by code.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub translations: BTreeMap<String, SettingWords>,
+}
+
+/// `[[setting.choice]]`: one of the choices a setting offers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Choice {
+    /// What the plugin is told when it is chosen.
+    pub id: String,
+    pub title: String,
+    /// The title in other languages, by code.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub translations: BTreeMap<String, String>,
+}
+
+impl Choice {
+    /// Its title in `lang`, or as written.
+    pub fn title_in(&self, lang: &str) -> &str {
+        self.translations
+            .get(lang)
+            .map(String::as_str)
+            .unwrap_or(&self.title)
+    }
+}
+
+/// `[setting.translations.<lang>]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingWords {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl Setting {
+    /// Its title in `lang`, or as written.
+    pub fn title_in(&self, lang: &str) -> &str {
+        self.translations
+            .get(lang)
+            .and_then(|t| t.title.as_deref())
+            .unwrap_or(&self.title)
+    }
+
+    /// Its description in `lang`, or as written.
+    pub fn description_in(&self, lang: &str) -> &str {
+        self.translations
+            .get(lang)
+            .and_then(|t| t.description.as_deref())
+            .unwrap_or(&self.description)
+    }
+
+    /// Whether `value` is one it may be set to.
+    pub fn takes(&self, value: &SettingValue) -> bool {
+        match (self.kind, value) {
+            (SettingKind::Switch, SettingValue::Switch(_)) => true,
+            (SettingKind::Number, SettingValue::Number(n)) => {
+                self.min.is_none_or(|min| *n >= min) && self.max.is_none_or(|max| *n <= max)
+            }
+            (SettingKind::Text, SettingValue::Text(words)) => {
+                words.chars().count() <= MAX_SETTING_TEXT && !words.chars().any(char::is_control)
+            }
+            (SettingKind::Choice, SettingValue::Text(id)) => {
+                self.choices.iter().any(|c| c.id == *id)
+            }
+            _ => false,
+        }
+    }
+
+    /// The value `words` write, if it takes one so written: `true` or
+    /// `false`, a whole number, a text as it is, a choice by its id.
+    pub fn read(&self, words: &str) -> Option<SettingValue> {
+        Some(match self.kind {
+            SettingKind::Switch => SettingValue::Switch(words.trim().parse().ok()?),
+            SettingKind::Number => SettingValue::Number(words.trim().parse().ok()?),
+            SettingKind::Text | SettingKind::Choice => SettingValue::Text(words.to_string()),
+        })
+        .filter(|value| self.takes(value))
+    }
+
+    /// What a value it takes is, for whoever writes one.
+    fn taken(&self) -> String {
+        match self.kind {
+            SettingKind::Switch => "a switch is true or false".into(),
+            SettingKind::Number => "a number is a whole one, within min and max".into(),
+            SettingKind::Text => {
+                format!("a text is one line, {MAX_SETTING_TEXT} characters at most")
+            }
+            SettingKind::Choice => format!(
+                "a choice is the id of one: {}",
+                self.choices
+                    .iter()
+                    .map(|c| format!("\"{}\"", c.id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+
+    /// What it is until the user changes it.
+    pub fn initial(&self) -> SettingValue {
+        self.default.clone().unwrap_or_else(|| match self.kind {
+            SettingKind::Switch => SettingValue::Switch(false),
+            SettingKind::Number => SettingValue::Number(
+                0.max(self.min.unwrap_or(i64::MIN))
+                    .min(self.max.unwrap_or(i64::MAX)),
+            ),
+            SettingKind::Text => SettingValue::Text(String::new()),
+            SettingKind::Choice => SettingValue::Text(
+                self.choices
+                    .first()
+                    .map(|c| c.id.clone())
+                    .unwrap_or_default(),
+            ),
+        })
+    }
+
+    /// What it is, the user having set it to `set`: that, or its default
+    /// where they set nothing — or what they set is no value of this
+    /// version of it (a choice since taken away, a number now out of
+    /// bounds).
+    pub fn value(&self, set: Option<&SettingValue>) -> SettingValue {
+        set.filter(|v| self.takes(v))
+            .cloned()
+            .unwrap_or_else(|| self.initial())
+    }
+
+    /// Its own rules, beside its words'.
+    fn check(&self) -> Result<(), String> {
+        let this = format!("[[setting]] \"{}\"", self.id);
+        if self.kind != SettingKind::Number && (self.min.is_some() || self.max.is_some()) {
+            return Err(format!("{this}: min and max are for type = \"number\""));
+        }
+        if let (Some(min), Some(max)) = (self.min, self.max)
+            && min > max
+        {
+            return Err(format!("{this}: min ({min}) is more than max ({max})"));
+        }
+        if self.kind == SettingKind::Choice {
+            if !(2..=MAX_CHOICES).contains(&self.choices.len()) {
+                return Err(format!(
+                    "{this} offers {} choices; type = \"choice\" takes 2 to {MAX_CHOICES} [[setting.choice]]s",
+                    self.choices.len()
+                ));
+            }
+        } else if !self.choices.is_empty() {
+            return Err(format!(
+                "{this}: [[setting.choice]]s are for type = \"choice\""
+            ));
+        }
+        let (mut ids, mut titles) = (BTreeSet::new(), BTreeSet::new());
+        for c in &self.choices {
+            check_id(&format!("{this} choice id"), &c.id, 1)?;
+            check_line(&format!("{this} choice \"{}\" title", c.id), &c.title, 60)?;
+            for (lang, title) in &c.translations {
+                let field = format!("{this} choice \"{}\" translations", c.id);
+                check_lang(&field, lang)?;
+                check_line(&format!("{field}.{lang}"), title, 60)?;
+            }
+            if !ids.insert(c.id.as_str()) {
+                return Err(format!("{this}: two choices have the id \"{}\"", c.id));
+            }
+            if !titles.insert(c.title.as_str()) {
+                return Err(format!(
+                    "{this}: two choices have the title \"{}\"",
+                    c.title
+                ));
+            }
+        }
+        if let Some(default) = &self.default
+            && !self.takes(default)
+        {
+            return Err(format!(
+                "{this}: its default is not one it takes; {}",
+                self.taken()
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Manifest {
     /// The name `plugin.toml`'s text gives its plugin, read as loosely as it
     /// can be: from a manifest [`Manifest::parse`] refuses (a later Clew's,
@@ -286,6 +528,9 @@ impl Manifest {
                 quoted(self.views.iter().map(|v| v.title.clone()).collect())
             ));
         }
+        if !self.settings.is_empty() {
+            said.push_str(" Its settings are behind its settings button in Settings → Plugins.");
+        }
         said
     }
 
@@ -305,6 +550,30 @@ impl Manifest {
             .get(lang)
             .and_then(|t| t.description.as_deref())
             .unwrap_or(&self.plugin.description)
+    }
+
+    /// The setting `id`, if it has one.
+    pub fn setting(&self, id: &str) -> Option<&Setting> {
+        self.settings.iter().find(|s| s.id == id)
+    }
+
+    /// What `set` sets of its settings, each as `id=value`: how an agent
+    /// trying it says what the user would have chosen.
+    pub fn read_settings(&self, set: &[String]) -> Result<BTreeMap<String, SettingValue>, String> {
+        set.iter()
+            .map(|one| {
+                let (id, words) = one
+                    .split_once('=')
+                    .ok_or_else(|| format!("\"{one}\" is not a setting as id=value"))?;
+                let setting = self
+                    .setting(id.trim())
+                    .ok_or_else(|| format!("plugin.toml has no [[setting]] \"{}\"", id.trim()))?;
+                let value = setting
+                    .read(words)
+                    .ok_or_else(|| format!("\"{one}\" is not one it takes; {}", setting.taken()))?;
+                Ok((setting.id.clone(), value))
+            })
+            .collect()
     }
 
     /// Every rule a manifest must keep.
@@ -523,6 +792,42 @@ impl Manifest {
             }
         }
 
+        if self.settings.len() > MAX_SETTINGS {
+            return Err(format!(
+                "plugin.toml lists {} settings; a plugin may have {MAX_SETTINGS} at most",
+                self.settings.len()
+            ));
+        }
+        let (mut ids, mut titles) = (BTreeSet::new(), BTreeSet::new());
+        for s in &self.settings {
+            check_id("[[setting]] id", &s.id, 1)?;
+            let this = format!("[[setting]] \"{}\"", s.id);
+            check_line(&format!("{this} title"), &s.title, 60)?;
+            if !s.description.is_empty() {
+                check_line(&format!("{this} description"), &s.description, 200)?;
+            }
+            for (lang, words) in &s.translations {
+                check_lang(&format!("{this} translations"), lang)?;
+                if let Some(title) = &words.title {
+                    check_line(&format!("{this} translations.{lang} title"), title, 60)?;
+                }
+                if let Some(description) = &words.description {
+                    check_line(
+                        &format!("{this} translations.{lang} description"),
+                        description,
+                        200,
+                    )?;
+                }
+            }
+            s.check()?;
+            if !ids.insert(s.id.as_str()) {
+                return Err(format!("two [[setting]]s have the id \"{}\"", s.id));
+            }
+            if !titles.insert(s.title.as_str()) {
+                return Err(format!("two [[setting]]s have the title \"{}\"", s.title));
+            }
+        }
+
         if self.dependencies.len() > MAX_DEPENDENCIES {
             return Err(format!(
                 "[dependencies] lists {} crates; a plugin may use {MAX_DEPENDENCIES} at most",
@@ -713,8 +1018,9 @@ fn check_version(version: &str) -> Result<(), String> {
 
 /// How plugin version `a` stands to `b`, as Cargo orders versions: by
 /// their three numbers, then a pre-release (`1.0.0-beta`) before its
-/// release; what follows a `+` is not compared. Both as a manifest's
-/// version is checked to be (`check_version`).
+/// release, two of them part by part, a number by its value (`beta.9`
+/// before `beta.10`) and before a word; what follows a `+` is not compared.
+/// Both as a manifest's version is checked to be (`check_version`).
 pub fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
     fn parts(version: &str) -> ([u64; 3], Option<&str>) {
         let version = version.split_once('+').map_or(version, |(v, _)| v);
@@ -728,6 +1034,15 @@ pub fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
         }
         (numbers, pre)
     }
+    // A number of any length, by how many digits it has, then by them.
+    fn part(one: &str) -> (bool, usize, &str) {
+        let word = one.is_empty() || !one.bytes().all(|b| b.is_ascii_digit());
+        let said = match word {
+            true => one,
+            false => one.trim_start_matches('0'),
+        };
+        (word, if word { 0 } else { said.len() }, said)
+    }
     let (a_numbers, a_pre) = parts(a);
     let (b_numbers, b_pre) = parts(b);
     a_numbers
@@ -736,7 +1051,7 @@ pub fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
             (None, None) => std::cmp::Ordering::Equal,
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
-            (Some(a), Some(b)) => a.cmp(b),
+            (Some(a), Some(b)) => a.split('.').map(part).cmp(b.split('.').map(part)),
         })
 }
 
@@ -820,6 +1135,10 @@ regex = "1"
         assert_eq!(version_order("1.0.0-beta", "1.0.0"), Less);
         assert_eq!(version_order("1.0.0", "1.0.0-rc.1"), Greater);
         assert_eq!(version_order("1.0.0-alpha", "1.0.0-beta"), Less);
+        assert_eq!(version_order("1.0.0-beta.9", "1.0.0-beta.10"), Less);
+        assert_eq!(version_order("1.0.0-beta", "1.0.0-beta.1"), Less);
+        assert_eq!(version_order("1.0.0-9", "1.0.0-beta"), Less);
+        assert_eq!(version_order("1.0.0-beta.01", "1.0.0-beta.1"), Equal);
         assert_eq!(version_order("1.2.3+build.5", "1.2.3"), Equal);
     }
 
@@ -997,6 +1316,140 @@ regex = "1"
     /// A plugin's sidebar views, the keys that run a command and the icon
     /// that puts one on the tool strip read, round-trip, and are refused
     /// with the field named.
+    /// A plugin with the `[[setting]]`s `settings`.
+    fn with_settings(settings: &str) -> Result<Manifest, String> {
+        Manifest::parse(&format!(
+            "[plugin]\nid = \"todo\"\nname = \"TODOs\"\nversion = \"0.1.0\"\ndescription = \"d\"\n\n\
+             [[command]]\nid = \"list\"\ntitle = \"List\"\n\n{settings}"
+        ))
+    }
+
+    #[test]
+    fn settings_read_and_say_what_they_are_set_to() {
+        use SettingValue::{Number, Switch, Text};
+        let m = with_settings(
+            "[[setting]]\nid = \"all\"\ntitle = \"All Files\"\ntype = \"switch\"\n\
+             translations = { zh = { title = \"所有文件\" } }\n\n\
+             [[setting]]\nid = \"most\"\ntitle = \"Most Rows\"\ntype = \"number\"\nmin = 5\nmax = 50\n\n\
+             [[setting]]\nid = \"tag\"\ntitle = \"Tag\"\ntype = \"text\"\ndefault = \"TODO\"\n\n\
+             [[setting]]\nid = \"by\"\ntitle = \"Order\"\ntype = \"choice\"\n\
+             [[setting.choice]]\nid = \"name\"\ntitle = \"By Name\"\n\
+             [[setting.choice]]\nid = \"size\"\ntitle = \"By Size\"\ntranslations = { zh = \"按大小\" }\n",
+        )
+        .unwrap();
+        // Written and read again, it is the same: the manifest a plugin's
+        // file carries is this text.
+        assert_eq!(Manifest::parse(&m.to_toml()).unwrap(), m);
+        let initial: Vec<SettingValue> = m.settings.iter().map(Setting::initial).collect();
+        assert_eq!(
+            initial,
+            [
+                Switch(false),
+                Number(5),
+                Text("TODO".into()),
+                Text("name".into())
+            ],
+            "off, the nearest number in its bounds, what it says, the first choice"
+        );
+        let all = m.setting("all").unwrap();
+        assert_eq!(
+            (all.title_in("zh"), all.title_in("fr")),
+            ("所有文件", "All Files")
+        );
+        assert_eq!(m.setting("by").unwrap().choices[1].title_in("zh"), "按大小");
+
+        // What the user set stands while the setting takes it.
+        let of = |id: &str, set: SettingValue| m.setting(id).unwrap().value(Some(&set));
+        assert_eq!(of("all", Switch(true)), Switch(true));
+        assert_eq!(of("most", Number(50)), Number(50));
+        assert_eq!(of("most", Number(51)), Number(5), "past its bounds now");
+        assert_eq!(of("most", Text("50".into())), Number(5), "another kind now");
+        assert_eq!(of("by", Text("size".into())), Text("size".into()));
+        assert_eq!(
+            of("by", Text("age".into())),
+            Text("name".into()),
+            "a choice gone"
+        );
+        assert_eq!(of("tag", Text("two\nlines".into())), Text("TODO".into()));
+        assert_eq!(
+            of("tag", Text("é".repeat(MAX_SETTING_TEXT))),
+            Text("é".repeat(MAX_SETTING_TEXT))
+        );
+        assert!(m.installed_words().ends_with("in Settings → Plugins."));
+    }
+
+    #[test]
+    fn a_setting_out_of_form_is_refused_and_says_why() {
+        let head = "[[setting]]\nid = \"a\"\ntitle = \"A\"\n";
+        let choice = |id: &str, title: &str| {
+            format!("[[setting.choice]]\nid = \"{id}\"\ntitle = \"{title}\"\n")
+        };
+        let two = choice("x", "X") + &choice("y", "Y");
+        for (settings, why) in [
+            (format!("{head}type = \"colour\"\n"), "unknown variant"),
+            (head.to_string(), "missing field `type`"),
+            (
+                format!("{head}type = \"switch\"\ndefault = 1\n"),
+                "true or false",
+            ),
+            (
+                format!("{head}type = \"number\"\ndefault = 1.5\n"),
+                "a whole number, or text",
+            ),
+            (
+                format!("{head}type = \"number\"\nmin = 3\ndefault = 1\n"),
+                "within min and max",
+            ),
+            (
+                format!("{head}type = \"number\"\nmin = 3\nmax = 1\n"),
+                "is more than max",
+            ),
+            (
+                format!("{head}type = \"text\"\nmax = 1\n"),
+                "min and max are for",
+            ),
+            (
+                format!("{head}type = \"text\"\n{two}"),
+                "are for type = \"choice\"",
+            ),
+            (
+                format!("{head}type = \"choice\"\n{}", choice("x", "X")),
+                "offers 1 choices",
+            ),
+            (
+                format!("{head}type = \"choice\"\ndefault = \"z\"\n{two}"),
+                "\"x\", \"y\"",
+            ),
+            (
+                format!("{head}type = \"choice\"\n{two}{}", choice("x", "Z")),
+                "two choices have the id",
+            ),
+            (
+                format!("{head}type = \"choice\"\n{two}{}", choice("z", "Y")),
+                "two choices have the title",
+            ),
+            (
+                format!("{head}type = \"switch\"\n{head}type = \"switch\"\n"),
+                "two [[setting]]s have the id",
+            ),
+            (
+                format!("{}type = \"switch\"\n", head.replace("\"a\"", "\"A b\"")),
+                "[[setting]] id",
+            ),
+            (
+                format!("{head}type = \"switch\"\nsecret = true\n"),
+                "unknown field",
+            ),
+        ] {
+            let said = with_settings(&settings).unwrap_err();
+            assert!(said.contains(why), "{settings}\n→ {said}");
+        }
+        let many: String = (0..=MAX_SETTINGS)
+            .map(|n| format!("[[setting]]\nid = \"s{n}\"\ntitle = \"S{n}\"\ntype = \"switch\"\n"))
+            .collect();
+        assert!(with_settings(&many).unwrap_err().contains("at most"));
+    }
+
     #[test]
     fn views_keys_and_icons_read_and_are_checked() {
         let text = format!(

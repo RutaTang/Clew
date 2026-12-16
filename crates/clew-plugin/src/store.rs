@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::inspect::{Inspected, MAX_PLUGIN_BYTES, fingerprint, hex};
-use crate::manifest::{Manifest, permission_bits};
+use crate::manifest::{Manifest, SettingValue, permission_bits, version_order};
 
 /// `<data>/plugins.toml`.
 pub fn store_path(data: &Path) -> PathBuf {
@@ -60,7 +60,7 @@ pub(crate) fn installed_path(data: &Path, fingerprint: &str) -> PathBuf {
 
 /// Where a plugin came from, as the user is told.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(from = "KeptOrigin", into = "KeptOrigin")]
 pub enum Origin {
     /// Made by Clew's Ask agent.
     Ask,
@@ -68,6 +68,78 @@ pub enum Origin {
     Agent(String),
     /// A file the user picked, by its path.
     File(String),
+    /// The plugin registry ([`crate::registry`]), by the address its file
+    /// was downloaded from.
+    Registry(String),
+}
+
+impl Origin {
+    /// Whether a plugin of one id from `other` is another build of the one
+    /// from here: both the user's own, or both listed by the registry from
+    /// one repository (GitHub's names are the same in any case). Else it is
+    /// another plugin that has its id.
+    pub fn same_source(&self, other: &Origin) -> bool {
+        use crate::registry::source_of;
+        match (self, other) {
+            (Origin::Registry(a), Origin::Registry(b)) => {
+                source_of(a).eq_ignore_ascii_case(source_of(b))
+            }
+            (Origin::Registry(_), _) | (_, Origin::Registry(_)) => false,
+            _ => true,
+        }
+    }
+}
+
+/// A version of a plugin the registry lists, as its listing or its file
+/// says it: what [`Record::may_update`] is asked about.
+#[derive(Debug, Clone, Copy)]
+pub struct Offered<'a> {
+    /// Where its file is.
+    pub from: &'a str,
+    pub version: &'a str,
+    /// The permissions it needs.
+    pub needs: u8,
+    /// Its name as its author wrote it, and in `lang`, the reader's
+    /// language.
+    pub name: &'a str,
+    pub name_here: &'a str,
+    pub lang: &'a str,
+}
+
+/// [`Origin`] as `plugins.toml` keeps it. One from the registry is kept as a
+/// file of its address, which no file picked has: an origin a Clew from
+/// before the registry does not know would be a list it cannot read, and
+/// none of its plugins would run.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum KeptOrigin {
+    Ask,
+    Agent(String),
+    File(String),
+}
+
+impl From<KeptOrigin> for Origin {
+    fn from(kept: KeptOrigin) -> Origin {
+        match kept {
+            KeptOrigin::Ask => Origin::Ask,
+            KeptOrigin::Agent(name) => Origin::Agent(name),
+            // `http` too: a registry served on this machine, to try one.
+            KeptOrigin::File(at) if at.starts_with("https://") || at.starts_with("http://") => {
+                Origin::Registry(at)
+            }
+            KeptOrigin::File(path) => Origin::File(path),
+        }
+    }
+}
+
+impl From<Origin> for KeptOrigin {
+    fn from(origin: Origin) -> KeptOrigin {
+        match origin {
+            Origin::Ask => KeptOrigin::Ask,
+            Origin::Agent(name) => KeptOrigin::Agent(name),
+            Origin::File(at) | Origin::Registry(at) => KeptOrigin::File(at),
+        }
+    }
 }
 
 /// What the user approved of one plugin.
@@ -80,7 +152,8 @@ pub struct Record {
     /// The permissions granted, by name.
     pub permissions: Vec<String>,
     pub enabled: bool,
-    /// When it was approved, in seconds since 1970.
+    /// When this copy of it was installed, in seconds since 1970: when it
+    /// was approved, or updated since ([`update`]).
     pub installed: u64,
     /// When its id was first approved, kept through every build installed
     /// over it since: its place among the plugins ([`Record::since`]). 0
@@ -90,13 +163,58 @@ pub struct Record {
     pub origin: Origin,
     /// Its `plugin.toml`, as its file carries it.
     pub manifest: String,
+    /// Whether a later version of it the registry lists is installed with
+    /// nobody asked, while it asks for nothing new ([`Record::may_update`]).
+    /// On until the user turns it off. Of one not from the registry, it
+    /// says nothing.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub auto_update: bool,
+    /// What the user set its settings to, by their ids: those not at their
+    /// default ([`crate::manifest::Setting::value`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, SettingValue>,
     /// Fields a later Clew wrote, kept as they are when this one rewrites
     /// the record.
     #[serde(flatten)]
     pub later: toml::Table,
 }
 
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(on: &bool) -> bool {
+    *on
+}
+
 impl Record {
+    /// Whether `offered` may be installed over it with nobody asked. The
+    /// user left it to be kept up to date; it came from the registry, and
+    /// this does from the same repository; and all they approved stays as
+    /// it was: its name, as they read it too, and no permission it did not
+    /// have. Anything else is for them to say.
+    pub fn may_update(&self, offered: Offered<'_>) -> bool {
+        self.auto_update
+            && matches!(self.origin, Origin::Registry(_))
+            && self
+                .origin
+                .same_source(&Origin::Registry(offered.from.to_string()))
+            && clew_rules::plugin::may_link(offered.needs, self.granted())
+            && self.manifest().is_some_and(|m| {
+                m.plugin.name == offered.name
+                    && m.name_in(offered.lang) == offered.name_here
+                    && version_order(offered.version, &m.plugin.version)
+                        == std::cmp::Ordering::Greater
+            })
+    }
+
+    /// Whether the file of SHA-256 `sha256` from `origin`, which has its id,
+    /// is another plugin: from elsewhere, and not the very same file. It is
+    /// not installed over this one ([`TAKEN`]).
+    pub fn is_another(&self, sha256: &str, origin: &Origin) -> bool {
+        self.sha256 != sha256 && !self.origin.same_source(origin)
+    }
+
     /// Its manifest, read. `None` for one this Clew cannot read (written by
     /// a later one): the plugin is left alone, not run.
     pub fn manifest(&self) -> Option<Manifest> {
@@ -212,9 +330,14 @@ fn now() -> u64 {
         .unwrap_or(0)
 }
 
+/// Why [`install`] installed nothing: an id names one plugin, and the one
+/// installed under it is the user's until they remove it.
+pub const TAKEN: &str = "another plugin with its ID is installed";
+
 /// Install `bytes` — the file the user just approved, as [`crate::inspect()`]
 /// read it — granting what its code needs: copy it where Clew runs it from,
-/// and record the approval. Replaces an earlier version of the same id.
+/// and record the approval. Takes the place of another version of the same
+/// plugin, never of another plugin of its id ([`Record::is_another`]).
 pub fn install(
     data: &Path,
     bytes: &[u8],
@@ -236,6 +359,8 @@ pub fn install(
         first_installed: installed,
         origin,
         manifest: inspected.manifest.to_toml(),
+        auto_update: true,
+        settings: BTreeMap::new(),
         later: toml::Table::new(),
     };
     let id = inspected.manifest.plugin.id.clone();
@@ -245,10 +370,66 @@ pub fn install(
         // A new build of a plugin installed: its place among the others
         // is the one it had.
         if let Some(before) = store.plugin.get(&id) {
+            if before.is_another(&record.sha256, &record.origin) {
+                return Err(TAKEN.into());
+            }
             record.first_installed = before.since();
+            // And how the user set it up.
+            record.auto_update = before.auto_update;
+            record.settings = before.settings.clone();
         }
         write_copy(data, &record.fingerprint, bytes)?;
         store.plugin.insert(id, record.clone());
+        Ok(record)
+    })
+}
+
+/// Why [`update`] installed nothing: what it was asked to install is for the
+/// user to say, or is there already.
+pub const NOT_AN_UPDATE: &str = "it is for the user to say whether to install it";
+
+/// Install `bytes`, a later version the registry lists at `from` of a plugin
+/// installed, with nobody asked: only where [`Record::may_update`] says so
+/// of the record as it is now, under the store's lock; `lang` is the
+/// reader's language. All that is the user's stays — on or off, its
+/// settings, its place.
+pub fn update(
+    data: &Path,
+    bytes: &[u8],
+    inspected: &Inspected,
+    from: &str,
+    lang: &str,
+) -> Result<Record, String> {
+    let sha256: [u8; 32] = Sha256::digest(bytes).into();
+    if sha256 != inspected.sha256 {
+        return Err(FILE_CHANGED.into());
+    }
+    let plugin = &inspected.manifest.plugin;
+    let offered = Offered {
+        from,
+        version: &plugin.version,
+        needs: inspected.needs,
+        name: &plugin.name,
+        name_here: inspected.manifest.name_in(lang),
+        lang,
+    };
+    Store::update_and_sweep(data, |store| {
+        let before = store
+            .plugin
+            .get(&plugin.id)
+            .filter(|r| r.may_update(offered))
+            .ok_or(NOT_AN_UPDATE)?;
+        let record = Record {
+            fingerprint: fingerprint(&sha256),
+            sha256: hex(&sha256),
+            permissions: inspected.permissions(),
+            installed: now(),
+            origin: Origin::Registry(from.to_string()),
+            manifest: inspected.manifest.to_toml(),
+            ..before.clone()
+        };
+        write_copy(data, &record.fingerprint, bytes)?;
+        store.plugin.insert(plugin.id.clone(), record.clone());
         Ok(record)
     })
 }
@@ -300,7 +481,7 @@ pub(crate) fn make_writable(path: &Path) {
 
 /// `path`'s bytes: a plain file (no symlink, no FIFO), [`MAX_PLUGIN_BYTES`]
 /// at most.
-fn read_capped(path: &Path) -> Result<Vec<u8>, String> {
+pub fn read_capped(path: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let file = clew_core::statefile::open_plain_checked(path)
         .map_err(|e| e.to_string())?
@@ -316,10 +497,11 @@ fn read_capped(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// Why a plugin's approved copy is not run: it is gone, unreadable, or not
-/// the file approved (changed on disk since) — each fixed the same way. Said to the user, who can do what it says:
-/// installed again, the copy is written anew. Removed first, as this said
-/// to, the plugin's saved data went with it, for nothing.
-pub const CHANGED: &str = "Clew's copy of the plugin is missing or has changed since you approved it. Install the plugin again from its file, or ask the agent that made it to install it again.";
+/// the file approved (changed on disk since) — each fixed the same way. Said
+/// to the user, who can do what it says: installed again, the copy is
+/// written anew. Removed first, as this said to, the plugin's saved data
+/// went with it, for nothing.
+pub const CHANGED: &str = "Clew's copy of the plugin is missing or has changed since you approved it. Install the plugin again from the registry or its file, or ask the agent that made it to install it again.";
 
 /// Why a plugin was not installed: its file changed between being read and
 /// approved, or could not be written (followed by ": " and why).
@@ -347,6 +529,51 @@ pub fn set_enabled(data: &Path, id: &str, on: bool) -> Result<(), String> {
             .get_mut(id)
             .ok_or_else(|| format!("no plugin \"{id}\" is installed"))?;
         record.enabled = on;
+        Ok(())
+    })
+}
+
+/// Keep the plugin `id` up to date with nobody asked, or not
+/// ([`Record::auto_update`]).
+pub fn set_auto_update(data: &Path, id: &str, on: bool) -> Result<(), String> {
+    Store::update(data, |store| {
+        let record = store
+            .plugin
+            .get_mut(id)
+            .ok_or_else(|| format!("no plugin \"{id}\" is installed"))?;
+        record.auto_update = on;
+        Ok(())
+    })
+}
+
+/// Set the setting `setting` of the plugin `id` to `value`: refused where
+/// the version installed has no such setting, or it takes no such value.
+pub fn set_setting(
+    data: &Path,
+    id: &str,
+    setting: &str,
+    value: SettingValue,
+) -> Result<(), String> {
+    Store::update(data, |store| {
+        let record = store
+            .plugin
+            .get_mut(id)
+            .ok_or_else(|| format!("no plugin \"{id}\" is installed"))?;
+        let manifest = record.manifest();
+        let declared = manifest
+            .as_ref()
+            .and_then(|m| m.setting(setting))
+            .filter(|s| s.takes(&value))
+            .ok_or_else(|| {
+                format!("the plugin \"{id}\" has no setting \"{setting}\" that takes this")
+            })?;
+        // Kept only where it is not the default: one put back follows the
+        // default of the versions to come.
+        if value == declared.initial() {
+            record.settings.remove(setting);
+        } else {
+            record.settings.insert(setting.to_string(), value);
+        }
         Ok(())
     })
 }
@@ -407,7 +634,7 @@ mod tests {
             exports: Vec::new(),
             needs,
             sha256: Sha256::digest(bytes).into(),
-            api: crate::inspect::Api::V0_2,
+            api: crate::inspect::Api::V0_3,
         }
     }
 
@@ -490,6 +717,244 @@ mod tests {
             std::fs::read_to_string(store_path(&data)).unwrap(),
             "[plugin.x\n"
         );
+    }
+
+    const LISTED: &str = "https://github.com/ada/sample/releases/download/v1/sample.wasm";
+
+    /// `bytes` as the version `version` of the sample plugin, needing
+    /// `needs`.
+    fn version(bytes: &[u8], version: &str, needs: u8) -> Inspected {
+        let mut one = inspected(bytes, needs);
+        one.manifest.plugin.version = version.into();
+        one
+    }
+
+    /// [`super::update`], for a reader of Chinese.
+    fn update(
+        data: &Path,
+        bytes: &[u8],
+        inspected: &Inspected,
+        from: &str,
+    ) -> Result<Record, String> {
+        super::update(data, bytes, inspected, from, "zh")
+    }
+
+    /// A later version of a plugin from the registry is installed with
+    /// nobody asked while nothing they approved changes, and what they set
+    /// stays; anything else is theirs to say, and the plugin stays as it is.
+    #[test]
+    fn only_what_changes_nothing_approved_updates_unasked() {
+        use clew_rules::plugin::{GIT, READ};
+        let data = temp("update");
+        let next = "https://github.com/ada/sample/releases/download/v2/sample.wasm";
+        let from = Origin::Registry(LISTED.into());
+        install(&data, b"one", &version(b"one", "1.0.0", READ), from).unwrap();
+        set_enabled(&data, "sample", false).unwrap();
+        let before = Store::load_checked(&data).unwrap().plugin["sample"].clone();
+
+        let refused = |bytes: &[u8], inspected: &Inspected, at: &str| {
+            assert_eq!(
+                update(&data, bytes, inspected, at).unwrap_err(),
+                NOT_AN_UPDATE
+            );
+            let now = Store::load_checked(&data).unwrap();
+            assert_eq!(now.plugin["sample"], before, "as it was");
+            assert!(read_approved(&data, &before).is_ok(), "its copy too");
+        };
+        // A permission it did not have.
+        refused(b"two", &version(b"two", "2.0.0", READ | GIT), next);
+        // From somewhere else.
+        refused(
+            b"two",
+            &version(b"two", "2.0.0", READ),
+            "https://github.com/eve/sample/releases/download/v2/sample.wasm",
+        );
+        // No later, or the same.
+        refused(b"two", &version(b"two", "1.0.0", READ), next);
+        refused(b"two", &version(b"two", "0.9.0", READ), next);
+        // Another name under its id.
+        let mut renamed = version(b"two", "2.0.0", READ);
+        renamed.manifest.plugin.name = "Clew Helper".into();
+        refused(b"two", &renamed, next);
+        // Or another one in the reader's language alone.
+        let named_in = |lang: &str| {
+            let mut one = version(b"two", "2.0.0", READ);
+            let name = crate::manifest::Translation {
+                name: Some("Clew 助手".into()),
+                description: None,
+            };
+            one.manifest.plugin.translations.insert(lang.into(), name);
+            one
+        };
+        refused(b"two", &named_in("zh"), next);
+        assert!(before.may_update(Offered {
+            from: "https://github.com/Ada/Sample/releases/download/v2/sample.wasm",
+            version: "2.0.0",
+            needs: READ,
+            name: &before.manifest().unwrap().plugin.name,
+            name_here: named_in("ja").manifest.name_in("zh"),
+            lang: "zh",
+        }));
+        // A file that is not the one read.
+        assert_eq!(
+            update(&data, b"other", &version(b"two", "2.0.0", READ), next).unwrap_err(),
+            FILE_CHANGED
+        );
+
+        // The same permissions, or fewer: updated, and still off.
+        let after = update(&data, b"two", &version(b"two", "2.0.0", READ), next).unwrap();
+        assert!(!after.enabled);
+        assert_eq!(after.first_installed, before.first_installed);
+        assert_eq!(after.origin, Origin::Registry(next.into()));
+        assert_eq!(read_approved(&data, &after).unwrap(), b"two");
+        assert!(
+            read_approved(&data, &before).is_err(),
+            "the old copy is gone"
+        );
+        let after = update(&data, b"three", &version(b"three", "3.0.0", 0), next).unwrap();
+        assert_eq!(after.granted(), 0, "what it gave up is asked for again");
+        assert_eq!(
+            update(&data, b"four", &version(b"four", "4.0.0", READ), next).unwrap_err(),
+            NOT_AN_UPDATE
+        );
+
+        // Told not to: never.
+        set_auto_update(&data, "sample", false).unwrap();
+        let four = version(b"four", "4.0.0", 0);
+        assert_eq!(
+            update(&data, b"four", &four, next).unwrap_err(),
+            NOT_AN_UPDATE
+        );
+        // Installed by the user's word, it is still told not to.
+        let record = install(&data, b"four", &four, Origin::Registry(next.into())).unwrap();
+        assert!(!record.auto_update);
+        set_auto_update(&data, "sample", true).unwrap();
+        // One not from the registry, or not installed, is never updated.
+        let five = version(b"five", "5.0.0", 0);
+        install(&data, b"four", &four, Origin::File("/tmp/s.wasm".into())).unwrap();
+        assert_eq!(
+            update(&data, b"five", &five, next).unwrap_err(),
+            NOT_AN_UPDATE
+        );
+        remove(&data, "sample").unwrap();
+        assert_eq!(
+            update(&data, b"five", &five, next).unwrap_err(),
+            NOT_AN_UPDATE
+        );
+    }
+
+    /// What the user set a plugin's settings to is kept through its new
+    /// versions, and not given to another plugin that takes its id; only a
+    /// value the setting takes is kept, and one put back to its default is
+    /// not.
+    #[test]
+    fn what_the_user_set_is_kept() {
+        use SettingValue::{Number, Switch, Text};
+        let data = temp("settings");
+        let mut one = inspected(b"one", 0);
+        one.manifest = Manifest::parse(&format!(
+            "{}\n[[setting]]\nid = \"all\"\ntitle = \"All\"\ntype = \"switch\"\n\n\
+             [[setting]]\nid = \"most\"\ntitle = \"Most\"\ntype = \"number\"\nmax = 9\n",
+            one.manifest.to_toml()
+        ))
+        .unwrap();
+        install(&data, b"one", &one, Origin::Ask).unwrap();
+        let settings = |data: &Path| {
+            Store::load_checked(data).unwrap().plugin["sample"]
+                .settings
+                .clone()
+        };
+        set_setting(&data, "sample", "all", Switch(true)).unwrap();
+        set_setting(&data, "sample", "most", Number(7)).unwrap();
+        for (id, setting, value) in [
+            ("sample", "most", Number(10)),
+            ("sample", "most", Text("7".into())),
+            ("sample", "none", Switch(true)),
+            ("other", "all", Switch(true)),
+        ] {
+            assert!(set_setting(&data, id, setting, value).is_err(), "{setting}");
+        }
+        assert_eq!(
+            settings(&data),
+            BTreeMap::from([("all".into(), Switch(true)), ("most".into(), Number(7))])
+        );
+        set_setting(&data, "sample", "all", Switch(false)).unwrap();
+        assert_eq!(
+            settings(&data),
+            BTreeMap::from([("most".into(), Number(7))])
+        );
+
+        // A new build of it, and a version with nothing to set.
+        let mut two = one.clone();
+        two.sha256 = Sha256::digest(b"two").into();
+        install(&data, b"two", &two, Origin::Ask).unwrap();
+        assert_eq!(settings(&data).len(), 1);
+        // Another plugin of its id is not put in its place: the registry's
+        // over one's own, nor one of another repository over the registry's.
+        // The very same file is the same plugin, wherever it is from.
+        let mut three = one.clone();
+        three.sha256 = Sha256::digest(b"three").into();
+        let refused = |from: &str| {
+            let before = Store::load_checked(&data).unwrap();
+            let origin = Origin::Registry(from.into());
+            assert_eq!(install(&data, b"three", &three, origin), Err(TAKEN.into()));
+            assert_eq!(Store::load_checked(&data).unwrap(), before);
+        };
+        refused(LISTED);
+        install(&data, b"two", &two, Origin::Registry(LISTED.into())).unwrap();
+        assert_eq!(settings(&data).len(), 1);
+        refused(&LISTED.replace("/ada/", "/eve/"));
+        install(&data, b"three", &three, Origin::Registry(LISTED.into())).unwrap();
+        assert_eq!(settings(&data).len(), 1);
+    }
+
+    /// A list written before plugins had settings reads: kept up to date,
+    /// and nothing set. What says no more than that is not written.
+    #[test]
+    fn a_list_from_before_settings_reads() {
+        let data = temp("before-settings");
+        install(&data, b"one", &inspected(b"one", 0), Origin::Ask).unwrap();
+        let text = std::fs::read_to_string(store_path(&data)).unwrap();
+        assert!(
+            !text.contains("auto_update") && !text.contains("settings"),
+            "{text}"
+        );
+        let store = Store::load_checked(&data).unwrap();
+        assert!(store.plugin["sample"].auto_update);
+        set_auto_update(&data, "sample", false).unwrap();
+        assert!(!Store::load_checked(&data).unwrap().plugin["sample"].auto_update);
+    }
+
+    /// One from the registry is known again as such, and is kept as a
+    /// Clew from before the registry reads it.
+    #[test]
+    fn where_a_plugin_came_from_is_kept() {
+        #[derive(Serialize, Deserialize)]
+        struct Of {
+            origin: Origin,
+        }
+        let address = "https://github.com/ada/todo-map/releases/download/v1/todo-map.wasm";
+        for (origin, kept) in [
+            (Origin::Ask, "origin = \"ask\"\n".to_string()),
+            (
+                Origin::Agent("Claude Code".into()),
+                "[origin]\nagent = \"Claude Code\"\n".into(),
+            ),
+            (
+                Origin::File("/tmp/a.wasm".into()),
+                "[origin]\nfile = \"/tmp/a.wasm\"\n".into(),
+            ),
+            (
+                Origin::Registry(address.into()),
+                format!("[origin]\nfile = \"{address}\"\n"),
+            ),
+        ] {
+            let of = Of {
+                origin: origin.clone(),
+            };
+            assert_eq!(toml::to_string(&of).unwrap(), kept);
+            assert_eq!(toml::from_str::<Of>(&kept).unwrap().origin, origin);
+        }
     }
 
     /// A plugin keeps its place among the plugins — since when it is

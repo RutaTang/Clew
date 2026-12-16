@@ -180,6 +180,7 @@ impl CodeTools {
                 file,
                 line,
                 input,
+                settings,
             } => (
                 Ask::Try {
                     plugin: built.inspected.manifest.plugin.id.clone(),
@@ -191,6 +192,7 @@ impl CodeTools {
                     file,
                     line,
                     input,
+                    settings,
                 },
                 TRY_WAIT,
             ),

@@ -45,12 +45,17 @@ impl App {
         };
         // Silently check for a newer release in the background (once per process).
         let check = app.startup_update_check();
+        // And the plugins kept up to date for theirs.
+        let plugins = app.startup_plugin_updates();
         // What the AI key has spent so far, and on which model: estimates
         // draw on both.
         app.refresh_usage_model();
         let ledger = app.read_ledger();
         let recent = app.read_recent_folders();
-        (app, Task::batch([open_task, check, ledger, recent]))
+        (
+            app,
+            Task::batch([open_task, check, plugins, ledger, recent]),
+        )
     }
 
     /// The transport this window starts on. `CLEW_SSH` selects a remote host

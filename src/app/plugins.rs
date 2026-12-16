@@ -19,7 +19,11 @@ use clew_plugin::store::{Origin as Source, Record, Store};
 use clew_plugin::{Inspected, Manifest};
 
 mod keys;
+mod registry;
+mod settings;
 mod side;
+pub(crate) use registry::{Offer, Registry};
+pub(crate) use settings::{Page, typed_value};
 pub(crate) use side::{RowPress, SideStatus, view_title};
 pub use side::{SideRef, SideView, ViewRan};
 
@@ -249,11 +253,11 @@ pub struct PendingInstall {
     pub(crate) bytes: Arc<Vec<u8>>,
     pub(crate) inspected: Inspected,
     pub(crate) origin: Source,
-    /// The version installed now, if this replaces one.
+    /// The version of it installed now, if one is.
     pub(crate) previous: Option<Installed>,
-    /// The name of the plugin this replaces that this Clew cannot read (a
-    /// later Clew installed it), if it replaces one: the card said
-    /// "Install", and the later build went with no word.
+    /// The name of the one installed now where this Clew cannot read it (a
+    /// later Clew installed it): the card said "Install", as of one not
+    /// installed, and the later build went with no word.
     pub(crate) unreadable: Option<String>,
     pub(crate) reply: Reply,
 }
@@ -264,6 +268,14 @@ impl PendingInstall {
     pub(crate) fn new_permissions(&self) -> u8 {
         let before = self.previous.as_ref().map_or(0, |p| p.record.granted());
         self.inspected.needs & !before
+    }
+
+    /// Whether Clew will keep it up to date once it is installed: one of
+    /// the registry's, unless the user turned that off for the version of
+    /// it installed (`clew_plugin::store::install` keeps that).
+    pub(crate) fn kept_up_to_date(&self) -> bool {
+        matches!(self.origin, Source::Registry(_))
+            && self.previous.as_ref().is_none_or(|p| p.record.auto_update)
     }
 }
 
@@ -290,6 +302,18 @@ pub struct PluginMap {
     /// this graph's. One stopped as it ended gave a result too, after the
     /// next had started, and ended that one in its place.
     pub(crate) serial: u64,
+}
+
+impl PluginMap {
+    /// Its build under way, if one is, stops; it is built again when next
+    /// shown.
+    fn stop_building(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.building = false;
+        self.rev = u64::MAX;
+    }
 }
 
 /// A number no other plugin graph build of this process has.
@@ -395,12 +419,12 @@ pub struct Prompt {
     pub(crate) at: Option<Spot>,
 }
 
-/// Something asked before it is done: what it is, said whole, and what
-/// doing it does.
+/// Something asked before it is done, in one question.
 #[derive(Debug, Clone)]
 pub struct Confirm {
     pub(crate) title: String,
-    /// What it is about, in full: the address a link goes to.
+    /// The address a link goes to, shown in full; of any other, what doing
+    /// it changes, behind an ⓘ, or empty where the title says it.
     pub(crate) detail: String,
     /// The button that does it.
     pub(crate) yes: String,
@@ -430,6 +454,8 @@ pub(crate) struct Trial {
     pub(crate) file: Option<String>,
     pub(crate) line: Option<u32>,
     pub(crate) input: Option<String>,
+    /// What the plugin's settings are set to for it, by their ids.
+    pub(crate) settings: std::collections::BTreeMap<String, clew_plugin::manifest::SettingValue>,
 }
 
 /// A page a plugin's command showed, over the code.
@@ -459,9 +485,7 @@ impl PluginPage {
             if let Block::Notice(n) = block
                 && n.text == clew_plugin::runtime::CUT_NOTICE
             {
-                n.text =
-                    tr!("The plugin returned more than Clew can show on one page, so the rest is left out.")
-                        .to_string();
+                n.text = tr!("Too much for one page: the rest is left out").to_string();
             }
         }
         let mut markdown = HashMap::new();
@@ -560,6 +584,10 @@ pub struct Plugins {
     pub(crate) say_missing_rust: bool,
     /// Settings opens about this: scrolled to it.
     pub(crate) reveal_in_settings: Option<SettingsSpot>,
+    /// The plugin registry's list, and the page's search.
+    pub(crate) registry: Registry,
+    /// The plugin whose own page Settings shows, if one's is.
+    pub(crate) page: Option<Page>,
 }
 
 /// Whether plugins can be built on this computer.
@@ -772,7 +800,7 @@ impl Plugins {
     }
 
     /// Note `line` in plugin `id`'s log.
-    fn note(&mut self, id: &str, level: Level, line: String) {
+    pub(crate) fn note(&mut self, id: &str, level: Level, line: String) {
         let log = self.log.entry(id.to_string()).or_default();
         // A line each: what a plugin printed came as one block, and its
         // "last five lines" were one entry of up to 64 KiB.
@@ -936,6 +964,24 @@ pub enum PluginMsg {
     },
     InstallAllowed(u64),
     InstallDismissed(u64),
+    /// Settings: what is typed in the search of the plugins.
+    Search(String),
+    SearchEscaped,
+    /// The copy kept of the plugin registry's list.
+    RegistryKept(Option<Arc<Vec<clew_plugin::registry::Listing>>>),
+    /// The plugin registry's list read, or why not.
+    RegistryRead(Arc<Result<Vec<clew_plugin::registry::Listing>, String>>),
+    /// Settings: read the registry's list again.
+    ReadRegistry,
+    /// Settings: install or update the plugin the registry lists by this
+    /// id.
+    GetListed(String),
+    /// Its file, downloaded from `address` and read, or why not.
+    GotListed {
+        id: String,
+        address: String,
+        got: Arc<Result<Prepared, String>>,
+    },
     /// A link on a plugin's page: a place in the project opens; a web
     /// address is shown whole and asked about first.
     Link(String),
@@ -961,16 +1007,29 @@ pub enum PluginMsg {
     Installed {
         id: String,
         reply: Reply,
-        /// It replaced another build of it, of this version: an update,
-        /// said so.
+        /// It took the place of another build of it, of this version: an
+        /// update, said so.
         update: Option<String>,
-        /// It replaced a plugin of its id this Clew could not read: said
-        /// so, as the card that asked said Replace.
-        replaced: bool,
         result: Result<String, String>,
     },
     SetEnabled(String, bool),
     Remove(String),
+    /// Settings: show plugin `id`'s own page, with what may be set of it.
+    OpenPage(String),
+    /// Back to the list of plugins.
+    LeavePage,
+    /// Keep plugin `id` up to date with nobody asked, or not.
+    SetAutoUpdate(String, bool),
+    /// A switch or a choice of the page's plugin was set.
+    SetSetting(String, clew_plugin::manifest::SettingValue),
+    /// What is typed in a field of the page's plugin: kept once the typing
+    /// rests ([`PluginMsg::FieldsRested`]), on Enter, and as the page goes.
+    EditField(String, String),
+    /// No key came since the edit of this number.
+    FieldsRested(u64),
+    KeepFields,
+    /// The later versions installed with nobody asked, or why not.
+    Updated(Arc<Vec<registry::Updated>>),
     /// Another window changed what is installed or turned on: read the
     /// list again (`STORE_REVISION`).
     StoreChanged,
@@ -1304,10 +1363,7 @@ pub(crate) fn log_note_words(note: clew_plugin::runtime::LogNote) -> String {
 fn not_installable(why: &str) -> String {
     if why == clew_plugin::inspect::NOT_A_COMPONENT {
         // Its own words already say "not a plugin".
-        return tr!(
-            "That file is not a plugin. Plugins are WebAssembly components built for wasm32-wasip2."
-        )
-        .into();
+        return tr!("That file is not a plugin").into();
     }
     tr!(
         "That file is not a plugin Clew can install: {reason}",
@@ -1402,7 +1458,22 @@ impl App {
                 for (id, removed) in &gone {
                     self.forget_copy_of(id, *removed);
                 }
+                // Set otherwise, here or in another window: what it made
+                // by its settings as they were is made again.
+                let reset: Vec<String> = installed
+                    .iter()
+                    .filter(|p| {
+                        self.plugins
+                            .get(&p.id)
+                            .is_some_and(|was| was.record.settings != p.record.settings)
+                    })
+                    .map(|p| p.id.clone())
+                    .collect();
+                for id in &reset {
+                    self.made_by_old_settings(id);
+                }
                 self.plugins.installed = installed;
+                self.plugins.drop_lost_page();
                 // Readable again: what was said of it goes, and graphs it
                 // kept from building are built.
                 if self.plugins.list_error.take().is_some() {
@@ -1434,7 +1505,13 @@ impl App {
         let unreadable = self.plugins.unreadable.clone();
         self.plugins.install.renew(|pending| {
             let id = &pending.inspected.manifest.plugin.id;
-            let now = installed.iter().find(|p| p.id == *id).cloned();
+            // Not another plugin that took its id meanwhile: allowed, this
+            // is refused (`clew_plugin::store::TAKEN`).
+            let sha256 = pending.inspected.sha256_hex();
+            let now = installed
+                .iter()
+                .find(|p| p.id == *id && !p.record.is_another(&sha256, &pending.origin))
+                .cloned();
             let unreadable = unreadable
                 .iter()
                 .find(|(at, _)| at == id)
@@ -1819,7 +1896,8 @@ impl App {
                             log: Vec::new(),
                         };
                     }
-                    let host = Arc::new(host(handle).with_stop(stop));
+                    let host = host(handle).with_stop(stop);
+                    let host = Arc::new(host.with_settings(record.settings.clone()));
                     let (loaded, fresh) = match loaded {
                         Some(loaded) => (loaded, false),
                         None => match load(&runtime, &data, &record) {
@@ -2047,14 +2125,9 @@ impl App {
     /// Each is asked for again when next shown.
     pub(crate) fn stop_plugin_map_builds(&mut self, keep: Option<&str>) {
         for (id, map) in self.proj.plugin_maps.iter_mut() {
-            if !map.building || keep == Some(id.as_str()) {
-                continue;
+            if map.building && keep != Some(id.as_str()) {
+                map.stop_building();
             }
-            if let Some(stop) = map.stop.take() {
-                stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-            map.building = false;
-            map.rev = u64::MAX;
         }
     }
 
@@ -2246,7 +2319,8 @@ impl App {
                             log: Vec::new(),
                         };
                     }
-                    let host = Arc::new(host(handle).with_progress(progress).with_stop(stop));
+                    let host = host(handle).with_progress(progress).with_stop(stop);
+                    let host = Arc::new(host.with_settings(record.settings.clone()));
                     let (loaded, fresh) = match loaded {
                         Some(loaded) => (loaded, false),
                         None => match load(&runtime, &data, &record) {
@@ -2447,7 +2521,7 @@ impl App {
             self.say_failure_again(
                 move || {
                     tr!(
-                        "{command} was updated while it ran. Run it again to use the new version.",
+                        "{command} was updated while it ran",
                         command = title.clone()
                     )
                 },
@@ -2518,7 +2592,7 @@ impl App {
             }
             Ok(Outcome::Nothing) => {
                 if its_page {
-                    self.page_says(tr!("It has nothing to show now.").to_string());
+                    self.page_says(tr!("Nothing to Show").to_string());
                 }
                 self.status = tr!("{command} is done", command = title);
                 Task::none()
@@ -2650,9 +2724,41 @@ impl App {
         self.proj.last_plugin_page = None;
     }
 
-    /// Ask the user whether to install `prepared`.
+    /// Ask the user whether to install `prepared`. Where another plugin has
+    /// its id there is nothing to ask: whoever asked is told, and the one
+    /// installed stays until the user removes it.
     pub(crate) fn offer_install(&mut self, prepared: Prepared, origin: Source, reply: Reply) {
+        use clew_plugin::store::TAKEN;
         let id = &prepared.inspected.manifest.plugin.id;
+        let taken = data().is_ok_and(|data| {
+            let sha256 = prepared.inspected.sha256_hex();
+            let store = Store::load(&data);
+            let there = store.plugin.get(id);
+            there.is_some_and(|r| r.is_another(&sha256, &origin))
+        });
+        if taken {
+            match (&reply, &origin) {
+                (Reply::None, Source::Registry(_)) => {
+                    let why = reason_words(TAKEN);
+                    self.plugins.registry.refused.insert(id.clone(), why);
+                }
+                (Reply::None, _) => {
+                    let lang = crate::i18n::current().code();
+                    self.plugins.failure = Some(tr!(
+                        "{plugin} could not be installed: {reason}",
+                        plugin = prepared.inspected.manifest.name_in(lang),
+                        reason = reason_words(TAKEN)
+                    ));
+                }
+                _ => {
+                    let why = format!(
+                        "{TAKEN}: \"{id}\". Give this one another id in plugin.toml, or ask the user to remove the other in Settings → Plugins first."
+                    );
+                    self.answer_install(&reply, Err(why), false);
+                }
+            }
+            return;
+        }
         let previous = self.plugins.get(id).cloned();
         let unreadable = self
             .plugins
@@ -2772,6 +2878,7 @@ impl App {
             file,
             line,
             input,
+            settings,
         } = trial;
         let Some(host) = self.project_host() else {
             return Task::done(Message::Plugin(PluginMsg::Tried {
@@ -2799,7 +2906,7 @@ impl App {
             async move {
                 let handle = tokio::runtime::Handle::current();
                 tokio::task::spawn_blocking(move || {
-                    let host = Arc::new(host(handle));
+                    let host = Arc::new(host(handle).with_settings(settings));
                     // Tried, not installed: a store of its own, emptied
                     // after, and no compiled copy kept.
                     let loaded = runtime.load_trial(&built.bytes, &built.inspected, granted)?;
@@ -3095,6 +3202,7 @@ impl App {
                     file,
                     line,
                     input,
+                    settings,
                     ..
                 } => self.try_for_agent(
                     built,
@@ -3105,6 +3213,7 @@ impl App {
                         file: file.clone(),
                         line: *line,
                         input: input.clone(),
+                        settings: settings.clone(),
                     },
                     reply,
                 ),
@@ -3447,7 +3556,6 @@ impl App {
                     .as_ref()
                     .filter(|p| p.record.fingerprint != pending.inspected.fingerprint())
                     .map(|p| p.manifest.plugin.version.clone());
-                let replaced = pending.previous.is_none() && pending.unreadable.is_some();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -3467,12 +3575,29 @@ impl App {
                             id: id.clone(),
                             reply: reply.clone(),
                             update,
-                            replaced,
                             result,
                         })
                     },
                 )
             }
+            PluginMsg::Search(query) => {
+                self.plugins.registry.query = query;
+                Task::none()
+            }
+            // The Escape that empties the search does only that, as the
+            // Shortcuts search's does.
+            PluginMsg::SearchEscaped => {
+                if !self.plugins.registry.query.is_empty() {
+                    self.plugins.registry.query.clear();
+                    self.escape_taken = true;
+                }
+                Task::none()
+            }
+            PluginMsg::RegistryKept(kept) => self.on_registry_kept(kept),
+            PluginMsg::RegistryRead(read) => self.on_registry_read(&read),
+            PluginMsg::ReadRegistry => self.read_registry(),
+            PluginMsg::GetListed(id) => self.get_listed(&id),
+            PluginMsg::GotListed { id, address, got } => self.on_got_listed(id, address, &got),
             PluginMsg::InstallDismissed(number) => {
                 if let Some(pending) = self.plugins.install.answer(number) {
                     self.answer_install(&pending.reply, Err(String::new()), true);
@@ -3483,7 +3608,6 @@ impl App {
                 id,
                 reply,
                 update,
-                replaced,
                 result,
             } => {
                 if result.is_ok() {
@@ -3527,14 +3651,13 @@ impl App {
                             _ if update.as_ref().is_some_and(|was| *was == version) => {
                                 tr!("{plugin} is updated", plugin = name.clone())
                             }
-                            _ if replaced
-                                || update.as_ref().is_some_and(|was| {
-                                    clew_plugin::manifest::version_order(&version, was)
-                                        == std::cmp::Ordering::Less
-                                }) =>
+                            _ if update.as_ref().is_some_and(|was| {
+                                clew_plugin::manifest::version_order(&version, was)
+                                    == std::cmp::Ordering::Less
+                            }) =>
                             {
                                 tr!(
-                                    "{plugin} is replaced with version {version}",
+                                    "{plugin} is now version {version}",
                                     plugin = name.clone(),
                                     version = version.clone()
                                 )
@@ -3644,6 +3767,14 @@ impl App {
                 self.reload_plugins()
             }
             PluginMsg::StoreChanged => self.reload_plugins(),
+            PluginMsg::OpenPage(id) => self.open_plugin_page(id),
+            PluginMsg::LeavePage => self.leave_plugin_page(),
+            PluginMsg::SetAutoUpdate(id, on) => self.set_auto_update(&id, on),
+            PluginMsg::SetSetting(setting, value) => self.set_settings(vec![(setting, value)]),
+            PluginMsg::EditField(setting, typed) => self.edit_field(setting, typed),
+            PluginMsg::FieldsRested(edit) => self.on_fields_rested(edit),
+            PluginMsg::KeepFields => self.keep_fields(),
+            PluginMsg::Updated(done) => self.on_updated(&done),
             // Looked at again where it was looked at: a window that never
             // showed the row has nothing stale to show.
             PluginMsg::ToolchainChanged => match self.plugins.building {
@@ -3688,11 +3819,8 @@ impl App {
                     })
                     .unwrap_or_else(|| id.clone());
                 self.plugins.confirm = Some(Confirm {
-                    title: tr!("Remove “{plugin}”?", plugin = name),
-                    detail: tr!(
-                        "Its commands and graphs will be removed, along with anything it saved between runs. If you install it again, Clew will ask you again."
-                    )
-                    .to_string(),
+                    title: tr!("Remove “{plugin}” and its saved data?", plugin = name),
+                    detail: String::new(),
                     yes: tr!("Remove").to_string(),
                     destructive: true,
                     then: Then::Remove(id),
@@ -3941,6 +4069,7 @@ impl App {
                         file,
                         line,
                         input,
+                        settings,
                     } => self.try_for_agent(
                         *built,
                         Trial {
@@ -3950,6 +4079,7 @@ impl App {
                             file,
                             line,
                             input,
+                            settings,
                         },
                         reply,
                     ),
@@ -4113,7 +4243,7 @@ impl App {
                     Ok(version) => {
                         self.plugins.setup_failure = None;
                         self.status = tr!(
-                            "Plugins can be built now, with Rust {version}. If an agent was building one, ask it to build again.",
+                            "Plugins can be built now, with Rust {version}",
                             version = version
                         );
                     }

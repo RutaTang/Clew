@@ -13,9 +13,10 @@
 //! folder in `CLEW_TEST_PLUGIN_DATA`.
 //!
 //! `fixtures/api-0.1/` holds the two as they were built for
-//! `clew:plugin@0.1.0`, by Clew 0.6: never built again, they are what shows
-//! that a plugin built for an earlier version of the contract still loads
-//! and runs (`runtime::plugins_built_for_0_1_*`).
+//! `clew:plugin@0.1.0`, by Clew 0.6, and `fixtures/api-0.2/` for 0.2.0, by
+//! Clew 0.9: never built again, they are what shows that a plugin built for
+//! an earlier version of the contract still loads and runs
+//! (`runtime::plugins_built_for_0_1_*`, `_0_2_*`).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;

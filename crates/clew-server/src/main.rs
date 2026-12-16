@@ -34,6 +34,30 @@ fn main() {
         println!("{}", clew_protocol::version_line());
         return;
     }
+    // A plugin's file said as JSON, for a program that lists plugins (the
+    // plugin registry's checks): read as Clew reads one before it asks to
+    // install it, with nothing of the plugin run and nothing written.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("plugin") {
+        let file = match args.get(1..) {
+            Some([what, file]) if what == "inspect" => std::path::PathBuf::from(file),
+            _ => {
+                eprintln!("[clew-server] usage: clew-server plugin inspect <file.wasm>");
+                std::process::exit(2);
+            }
+        };
+        match clew_plugin::store::read_capped(&file)
+            .map_err(|e| format!("cannot read {}: {e}", file.display()))
+            .and_then(|bytes| clew_plugin::inspect(&bytes))
+        {
+            Ok(inspected) => println!("{:#}", inspected.to_json()),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -57,7 +81,6 @@ fn main() {
     std::thread::spawn(|| {
         let _ = clew_core::linerpc::spawn_path();
     });
-    let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("mcp") {
         let root = match clew_server::mcp::root_from_args(&args) {
             Ok(root) => root,

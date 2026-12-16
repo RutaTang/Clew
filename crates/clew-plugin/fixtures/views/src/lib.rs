@@ -2,7 +2,7 @@
 //! answer a command can give, and every way a call can fail.
 
 use clew_plugin_sdk::{
-    host, project, Action, Graph, Invocation, Item, Level, Location, Outcome, Plugin, Row,
+    host, project, settings, Action, Graph, Invocation, Item, Level, Location, Outcome, Plugin, Row,
     Table, TreeRow, View,
 };
 
@@ -36,6 +36,15 @@ impl Plugin for Views {
             )),
             "open" => Ok(Outcome::Open(Location::new("src/main.rs", 7))),
             "say" => Ok(Outcome::Say("Said\nin two lines".into())),
+            // Not listed: what its settings are set to, and one it has not.
+            "settings" => Ok(Outcome::Say(format!(
+                "{}{} rows of {:?} by {}{}",
+                if settings::on("greet") { "hello, " } else { "" },
+                settings::number("limit"),
+                settings::text("owner"),
+                settings::text("order"),
+                settings::text("no-such"),
+            ))),
             "refuse" => Err("I will not".into()),
             "read" => {
                 let path = context.file.ok_or("no file is open")?;
@@ -139,7 +148,10 @@ impl Plugin for Views {
     fn view(view: &str, context: Invocation) -> Result<View, String> {
         match view {
             "tables" => Ok(View::new("Tables")
-                .facts([("Opened", opened().to_string())])
+                .facts([
+                    ("Opened", opened().to_string()),
+                    ("Most", settings::number("limit").to_string()),
+                ])
                 .tree(vec![
                     TreeRow::new(0, "public"),
                     TreeRow::new(1, "users")

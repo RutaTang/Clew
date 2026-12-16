@@ -49,6 +49,9 @@ pub enum Ask {
         line: Option<u32>,
         #[serde(default)]
         input: Option<String>,
+        /// What its settings are set to, by their ids.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        settings: std::collections::BTreeMap<String, crate::manifest::SettingValue>,
     },
     /// Ask the user to install that build.
     Install { plugin: String, sha256: String },

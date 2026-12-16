@@ -6,6 +6,9 @@
 //! ([`embed`]), so the one file is the one thing a user approves, shares and
 //! Clew hashes.
 
+use std::collections::BTreeMap;
+
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use wasmparser::{Parser, Payload, Validator, WasmFeatures};
 
@@ -19,7 +22,7 @@ pub const MAX_PLUGIN_BYTES: usize = 32 * 1024 * 1024;
 
 /// The latest version of `clew:plugin` this Clew provides, which a plugin
 /// built now is built for.
-pub const API_VERSION: &str = "0.2";
+pub const API_VERSION: &str = "0.3";
 
 /// A version of `clew:plugin` this Clew provides. A plugin is built for
 /// one, imports and exports its interfaces by it, and is loaded and called
@@ -28,15 +31,17 @@ pub const API_VERSION: &str = "0.2";
 pub enum Api {
     /// 0.1: commands and graphs (Clew 0.6 to 0.8).
     V0_1,
-    /// 0.2: sidebar views too, and rows that run an action.
+    /// 0.2: sidebar views too, and rows that run an action (Clew 0.9).
     V0_2,
+    /// 0.3: settings of the plugin's own too.
+    V0_3,
 }
 
 impl Api {
     /// The version `version` of an interface's name (`0.2.0`) is, by its
     /// first two numbers, if Clew provides it.
-    fn of(version: &str) -> Option<Api> {
-        [Api::V0_1, Api::V0_2].into_iter().find(|api| {
+    pub(crate) fn of(version: &str) -> Option<Api> {
+        [Api::V0_1, Api::V0_2, Api::V0_3].into_iter().find(|api| {
             version
                 .strip_prefix(api.version())
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
@@ -48,6 +53,7 @@ impl Api {
         match self {
             Api::V0_1 => "0.1",
             Api::V0_2 => "0.2",
+            Api::V0_3 => "0.3",
         }
     }
 
@@ -56,7 +62,7 @@ impl Api {
     fn exports(self) -> &'static [&'static str] {
         match self {
             Api::V0_1 => &[COMMANDS_EXPORT, GRAPHS_EXPORT],
-            Api::V0_2 => &[COMMANDS_EXPORT, GRAPHS_EXPORT, VIEWS_EXPORT],
+            Api::V0_2 | Api::V0_3 => &[COMMANDS_EXPORT, GRAPHS_EXPORT, VIEWS_EXPORT],
         }
     }
 }
@@ -85,6 +91,8 @@ pub const NO_EXPORT: &str = "the plugin's code does not export the interface Cle
 pub const MIXED_API: &str = "the plugin's code mixes two versions of Clew's plugin API (build it with clew_plugin_sdk::export!)";
 /// A sidebar view is built by `clew:plugin/views`, which 0.1 has not.
 pub const VIEWS_NEED_0_2: &str = "the plugin's plugin.toml lists a [[view]], but its code was built for the plugin API 0.1, which has no sidebar views: build it again with this Clew";
+/// A setting is read by `host.setting`, which 0.3 brought.
+pub const SETTINGS_NEED_0_3: &str = "the plugin's plugin.toml lists a [[setting]], but its code was built for a plugin API before 0.3, which has no settings: build it again with this Clew";
 
 /// What a plugin's file says of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,9 +117,42 @@ impl Inspected {
         fingerprint(&self.sha256)
     }
 
+    /// The file's SHA-256, hex, as a record and the registry give it.
+    pub fn sha256_hex(&self) -> String {
+        hex(&self.sha256)
+    }
+
     /// The permissions it needs, by name.
     pub fn permissions(&self) -> Vec<String> {
         permission_names(self.needs)
+    }
+
+    /// What the file says of it as JSON, for a program that lists plugins
+    /// (`clew-server plugin inspect`): what it is, what it may do and what
+    /// it adds, each title with its translations. A field once here keeps
+    /// its name and meaning; new ones may come.
+    pub fn to_json(&self) -> serde_json::Value {
+        let plugin = &self.manifest.plugin;
+        let titled = |id: &str, title: &str, translations: &BTreeMap<String, String>| json!({ "id": id, "title": title, "translations": translations });
+        json!({
+            "id": plugin.id,
+            "name": plugin.name,
+            "version": plugin.version,
+            "description": plugin.description,
+            "translations": plugin.translations,
+            "permissions": self.permissions(),
+            "api": self.api.version(),
+            "sha256": hex(&self.sha256),
+            "commands": self.manifest.commands.iter()
+                .map(|c| titled(&c.id, &c.title, &c.translations))
+                .collect::<Vec<_>>(),
+            "graphs": self.manifest.graphs.iter()
+                .map(|g| titled(&g.id, &g.title, &g.translations))
+                .collect::<Vec<_>>(),
+            "views": self.manifest.views.iter()
+                .map(|v| titled(&v.id, &v.title, &v.translations))
+                .collect::<Vec<_>>(),
+        })
     }
 }
 
@@ -322,6 +363,9 @@ pub fn inspect(bytes: &[u8]) -> Result<Inspected, String> {
     if api < Api::V0_2 && !manifest.views.is_empty() {
         return Err(VIEWS_NEED_0_2.into());
     }
+    if api < Api::V0_3 && !manifest.settings.is_empty() {
+        return Err(SETTINGS_NEED_0_3.into());
+    }
     Ok(Inspected {
         manifest,
         imports: top.imports,
@@ -370,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn the_apis_spoken_are_0_1_and_0_2() {
+    fn the_apis_spoken_are_0_1_to_0_3() {
         assert_eq!(Api::of("0.1.0"), Some(Api::V0_1));
         assert_eq!(Api::of("0.1.7"), Some(Api::V0_1));
         assert_eq!(Api::of("0.1"), Some(Api::V0_1));
@@ -378,14 +422,15 @@ mod tests {
         assert_eq!(Api::of("0.2"), Some(Api::V0_2));
         assert_eq!(Api::of("0.10.0"), None);
         assert_eq!(Api::of("0.20.0"), None);
-        assert_eq!(Api::of("0.3.0"), None);
+        assert_eq!(Api::of("0.3.0"), Some(Api::V0_3));
+        assert_eq!(Api::of("0.4.0"), None);
         assert_eq!(Api::of(""), None);
-        assert_eq!(Api::of(API_VERSION), Some(Api::V0_2), "the latest");
+        assert_eq!(Api::of(API_VERSION), Some(Api::V0_3), "the latest");
         // Which side is behind says what to do.
-        assert!(api_newer("0.3.0"));
+        assert!(api_newer("0.4.0"));
         assert!(api_newer("0.10.0"));
         assert!(api_newer("1.0.0"));
-        assert!(!api_newer("0.2.0"));
+        assert!(!api_newer("0.3.0"));
         assert!(!api_newer("0.0.9"));
         assert!(!api_newer(""));
     }
@@ -431,7 +476,7 @@ mod tests {
     #[test]
     fn a_plugin_is_of_the_version_it_was_built_for() {
         let now = inspect(&fixture("views")).unwrap();
-        assert_eq!(now.api, Api::V0_2);
+        assert_eq!(now.api, Api::V0_3);
         assert!(!now.manifest.views.is_empty());
         let old_bytes = fixture("api-0.1/views");
         let old = inspect(&old_bytes).unwrap();
@@ -447,13 +492,37 @@ mod tests {
         assert_eq!(inspect(&same).unwrap().manifest, old.manifest);
     }
 
+    /// A setting is read by a function 0.2 had not: the 0.2 code under
+    /// today's manifest, which lists settings, is refused, not installed to
+    /// offer what its code never asks for.
+    #[test]
+    fn settings_need_the_api_that_brought_them() {
+        let now = inspect(&fixture("views")).unwrap();
+        assert_eq!(now.api, Api::V0_3);
+        assert!(!now.manifest.settings.is_empty());
+        let old_bytes = fixture("api-0.2/views");
+        let old = inspect(&old_bytes).unwrap();
+        assert_eq!(old.api, Api::V0_2);
+        let relabelled = embed(&without_manifest(&old_bytes), &now.manifest).unwrap();
+        assert_eq!(inspect(&relabelled).unwrap_err(), SETTINGS_NEED_0_3);
+        let same = embed(&without_manifest(&old_bytes), &old.manifest).unwrap();
+        assert_eq!(inspect(&same).unwrap().manifest, old.manifest);
+    }
+
     /// A component exporting less than the world Clew loads it by is
     /// refused when it is inspected, not after it is approved: each fixture
     /// with either of its exports renamed, whatever its manifest lists.
     #[test]
     fn a_plugin_must_export_all_clew_calls_whatever_it_lists() {
         // Those built for 0.1 too, by the exports 0.1 has: no views.
-        for name in ["views", "git-log", "api-0.1/views", "api-0.1/git-log"] {
+        for name in [
+            "views",
+            "git-log",
+            "api-0.2/views",
+            "api-0.2/git-log",
+            "api-0.1/views",
+            "api-0.1/git-log",
+        ] {
             let bytes = fixture(name);
             let api = inspect(&bytes).unwrap().api;
             assert_eq!(api.exports().len(), if api < Api::V0_2 { 2 } else { 3 });
@@ -495,7 +564,8 @@ mod tests {
     #[test]
     fn a_plugin_of_two_versions_of_the_api_is_refused() {
         for (name, built, other) in [
-            ("views", "@0.2.0", "@0.1.0"),
+            ("views", "@0.3.0", "@0.2.0"),
+            ("api-0.2/views", "@0.2.0", "@0.1.0"),
             ("api-0.1/views", "@0.1.0", "@0.2.0"),
         ] {
             let bytes = fixture(name);

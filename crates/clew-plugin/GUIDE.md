@@ -7,7 +7,7 @@ A Clew plugin adds something to Clew the user asked for: a command whose result 
 1. `plugin_new` with an `id` (`todo-authors`: a-z, 0-9 and -), a `name` the user will see, and a one-line `description`. It writes `plugin.toml` and `src/lib.rs` from a template that builds as it is.
 2. Write the code with `plugin_write` (`src/lib.rs`, more files under `src/`, and `plugin.toml`). `plugin_read` reads a file back; `plugin_files` lists them. Source files are `.rs` files under `src/`, named with ASCII letters, digits, `_`, `-` and `.`, in folders if you like (`src/views/list.rs`); a name or folder may not start with `.`. Nothing else is written or built.
 3. `plugin_build`. It answers with the compiler's messages, or with what the plugin is: its permissions, and its commands, views and graphs. Fix and build again until it builds clean, warnings included.
-4. `plugin_try` runs a command of the build on the open project (`command`), or builds one of its graphs (`graph`) or sidebar views (`view`), and gives you what came of it, so you can check it does what was asked. Nothing is shown to the user. Clew must be open with the project.
+4. `plugin_try` runs a command of the build on the open project (`command`), or builds one of its graphs (`graph`) or sidebar views (`view`), and gives you what came of it, so you can check it does what was asked. Its settings are at their defaults unless you give `settings` (`["tag=FIXME"]`). Nothing is shown to the user. Clew must be open with the project.
 5. `plugin_install` asks the user, in Clew, to install it. They see its name, description, what it adds (its commands, views and graphs) and its permissions. It answers whether they did, and where what it added now is.
 
 `plugin_try` and `plugin_install` take the last build only while the source is as it was built: after you write a file, or after a build that failed, build again first.
@@ -42,6 +42,13 @@ id = "owners"                      # what `graph` is called with
 title = "TODO owners"              # in Project Graphs' list; up to 60 characters
 description = "Who owns the files with TODOs."   # one line on how to read it
 
+[[setting]]                        # optional: something the user may set
+id = "tag"                         # what `settings::text` is called with
+title = "Tag"                      # on the plugin's page in Settings; up to 60 characters
+type = "text"                      # or "switch", "number" or "choice"
+default = "TODO"                   # what it is until the user changes it
+description = "What to look for in comments."   # optional: one line, behind an ⓘ
+
 [dependencies]                     # crates.io only, by version
 regex = "1"
 ```
@@ -51,7 +58,7 @@ In the palette a command is listed as "plugin name: command title" ("TODOs by au
 - `key`: modifiers and one key joined by `+`, in lowercase: `cmd`, `ctrl`, `alt`, `shift`, then a letter, a digit, a punctuation mark, or `left`, `right`, `up`, `down` (`"cmd+shift+t"`, `"alt+up"`). `cmd` is ⌘ on a Mac and Ctrl elsewhere. It needs `cmd`, `ctrl` or `alt`. It is the command's while nothing of Clew's and no plugin installed earlier has those keys, and the user can change it in Settings → Keyboard Shortcuts; give one only to a command the user will run often. `ctrl` is the Mac's Control key, and a key with it runs nothing on Windows or Linux, so prefer `cmd`. `+` and `=` are one key: `"cmd++"` is `"cmd+="`.
 - `icon`: one of `plug`, `database`, `cloud`, `server`, `bolt`, `key`, `shield`, `bell`, `chart`, `users`. A view with no icon wears `plug`. A command with an icon is a tool on the tool strip, at the window's right edge, among the plugins' tools: at most two commands of a plugin, for what the user opens as often as Clew's own pages.
 - `permissions`: `"read"` if the code calls anything in `project`, `"git"` if it calls anything in `git`. The build checks the code against this list. A permission the code uses but the list leaves out fails the build. One the list has but the code never uses is a warning: take it out, or the user is asked for it for nothing.
-- `translations`: the plugin's name and description, and a command's, a view's or a graph's title, in other languages. Write them in the language the user writes to you in, and add English if that is not English:
+- `translations`: the plugin's name and description, a command's, a view's, a graph's or a choice's title, and a setting's title and description, in other languages. Write them in the language the user writes to you in, and add English if that is not English:
   ```toml
   [plugin.translations.zh]
   name = "按作者列出 TODO"
@@ -66,6 +73,12 @@ In the palette a command is listed as "plugin name: command title" ("TODOs by au
   id = "owners"
   title = "TODO owners"
   translations = { zh = "TODO 的负责人" }
+
+  [[setting]]
+  id = "tag"
+  title = "Tag"
+  type = "text"
+  translations = { zh = { title = "标记", description = "在注释中查找什么。" } }
   ```
 - Do not add `clew-plugin-sdk` to `[dependencies]`; Clew adds it. There is no `Cargo.toml` to write. Clew writes it from this file.
 
@@ -154,6 +167,7 @@ A `line` of 0 opens a file at its top. Paths are from the project root, with `/`
 
 - `host::info(msg)`, `host::warn(msg)`, `host::error(msg)`: the plugin's log, which the user can read in Settings → Plugins. `println!` and `eprintln!` go there too.
 - `host::progress(done, total)`: how far a command has come, shown as a percentage in the status bar while it runs.
+- `settings::on(id) -> bool`, `settings::number(id) -> i64`, `settings::text(id) -> String`: what the user set the plugin's settings to (see Settings below).
 - `host::load(key) -> Option<Vec<u8>>`, `host::save(key, &bytes) -> Result<(), String>`: a store of the plugin's own, 1 MB in all, kept between runs.
 
 `project` needs `"read"`:
@@ -218,6 +232,51 @@ fn graph(id: &str) -> Result<Graph, String> {
 - `edge(from, to, label)` adds an arrow between two nodes by their numbers.
 - A graph shows 4 000 nodes and 20 000 arrows at most; an arrow to a node that is not there is left out.
 
+### Settings
+
+A `[[setting]]` in `plugin.toml` is something the user may change about the plugin. Clew draws it on the plugin's own page, behind its settings button in Settings → Plugins, and keeps what they choose through its new versions. The plugin reads it; it cannot set it.
+
+```toml
+[[setting]]
+id = "tests"
+title = "Include Tests"
+type = "switch"            # settings::on("tests")
+
+[[setting]]
+id = "most"
+title = "Most Rows"
+type = "number"            # settings::number("most"): a whole number
+default = 100
+min = 1                    # either bound may be left out
+max = 1000
+
+[[setting]]
+id = "order"
+title = "Order"
+type = "choice"            # settings::text("order"): the id of the one chosen
+default = "author"
+
+[[setting.choice]]
+id = "author"
+title = "By Author"
+
+[[setting.choice]]
+id = "file"
+title = "By File"
+```
+
+```rust
+let tag = settings::text("tag");
+let hits = project::search(&Query::text(&tag))?;
+```
+
+- With no `default`, a switch is off, a number is 0 (or the nearest in its bounds), a text is empty and a choice is its first. Give defaults the plugin works well with: most users never open the page. A text or number the user empties is at its default again.
+- Read a setting each time it is wanted. The plugin is told of no change; after one, Clew builds its sidebar views and graphs again.
+- A plugin may have 24 settings, a choice 2 to 24 choices, and a text 500 characters on one line. Do not add a setting nobody asked for.
+- Never ask for a password, a token or a key: settings are kept as plain text, and a plugin has no network to use one on.
+- Keep an `id` as it is from version to version: what the user set is kept by it. For what the plugin itself remembers, use `host::save`.
+- An `id` names one plugin. Clew never installs a plugin over another one with its id, such as one you build over one from the plugin registry: give yours another id, or the user removes the other first.
+
 ## Limits
 
 - A command has 30 seconds and 256 MB of memory, and so has a sidebar view. A graph has 60 seconds and 512 MB. Time spent sleeping counts: a sleep ends when the time is up, and the run is stopped.
@@ -230,6 +289,7 @@ fn graph(id: &str) -> Result<Graph, String> {
 ## Writing a good plugin
 
 - Do what was asked and no more. The user reads every permission on the install card.
+- A plugin listed in Clew's plugin registry is updated on its users' computers by itself when the registry lists a later version, as long as it keeps its name (in each language), comes from the same repository and asks for no new permission; a user may turn that off. Any other waits for each user to allow it.
 - Give the user something to act on. Rows should point at the code (`.at(path, line)`), titles should say what each row is, and the page should open with a line saying what it found ("12 TODOs in 7 files").
 - An empty result is a result: say "No TODOs in this project", not nothing.
 - Errors are sentences for the user ("The project has no git history"), not debug dumps.

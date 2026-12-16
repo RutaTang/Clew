@@ -11,12 +11,14 @@
 //
 // An already-built plugin keeps working: nothing here is changed in place.
 // What changes comes as a later version of this package, and Clew goes on
-// providing the earlier ones beside it (../wit-0.1/plugin.wit is 0.1.0).
+// providing the earlier ones beside it (../wit-0.1/plugin.wit is 0.1.0,
+// ../wit-0.2/plugin.wit 0.2.0).
 //
 // 0.2.0 adds to 0.1.0: an `action` a row may carry (a command of the plugin
 // run again when the row is pressed), and `views`, the sidebar views a
-// plugin adds.
-package clew:plugin@0.2.0;
+// plugin adds. 0.3.0 adds to 0.2.0: `host.setting`, what a setting the
+// plugin's plugin.toml lists is set to.
+package clew:plugin@0.3.0;
 
 /// What plugins and Clew say to each other about: places in the project,
 /// what a plugin shows, and what it is asked.
@@ -226,11 +228,21 @@ interface types {
         time: s64,
         commit: string,
     }
+
+    /// What a setting of the plugin is set to.
+    variant setting-value {
+        /// A `switch`: on or off.
+        switch(bool),
+        /// A `number`: a whole one, within the bounds plugin.toml sets.
+        number(s64),
+        /// A `text` as typed, or the `id` of the `choice` chosen.
+        text(string),
+    }
 }
 
 /// What every plugin may use: it touches nothing of the user's.
 interface host {
-    use types.{level};
+    use types.{level, setting-value};
 
     /// A line in the plugin's log (Settings → Plugins shows it).
     log: func(level: level, message: string);
@@ -242,6 +254,13 @@ interface host {
     /// all), kept between runs.
     load: func(key: string) -> option<list<u8>>;
     save: func(key: string, value: list<u8>) -> result<_, string>;
+
+    /// What the setting `id` (a `[[setting]]` of plugin.toml) is set to:
+    /// what the user chose on the plugin's page in Settings, else its
+    /// default. None for an id plugin.toml does not list. Asked each time
+    /// it is wanted: the plugin is told of no change, and its views and
+    /// graphs are built again after one.
+    setting: func(id: string) -> option<setting-value>;
 }
 
 /// The open project's files and what Clew knows of them. Permission: read

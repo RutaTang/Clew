@@ -77,3 +77,40 @@ title = "Nothing"
 id = "broken"
 title = "Broken"
 icon = "bolt"
+
+[[setting]]
+id = "greet"
+title = "Greet"
+type = "switch"
+default = true
+description = "Whether it says hello before its settings."
+
+[[setting]]
+id = "limit"
+title = "Most Rows"
+type = "number"
+default = 20
+min = 1
+max = 100
+
+[[setting]]
+id = "owner"
+title = "Owner"
+type = "text"
+description = "Whose tables to list."
+translations = { zh = { title = "所有者", description = "列出谁的表。" } }
+
+[[setting]]
+id = "order"
+title = "Order"
+type = "choice"
+default = "size"
+
+[[setting.choice]]
+id = "name"
+title = "By Name"
+translations = { zh = "按名称" }
+
+[[setting.choice]]
+id = "size"
+title = "By Size"

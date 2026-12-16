@@ -46,6 +46,9 @@ pub enum Step {
         file: Option<String>,
         line: Option<u32>,
         input: Option<String>,
+        /// What its settings are set to, by their ids: the others are at
+        /// their defaults.
+        settings: std::collections::BTreeMap<String, crate::manifest::SettingValue>,
     },
     /// Ask the user to install `built`.
     Install { built: Box<Built> },
@@ -141,7 +144,8 @@ pub fn tool_defs(caller: Caller) -> Vec<ToolDef> {
                     "view": {"type": "string", "description": "A sidebar view's id in plugin.toml, to build it instead of running a command. It is told the file, as in the sidebar; line and input are not for a view."},
                     "file": {"type": "string", "description": "A file to run it on, from the project root, as if it were shown."},
                     "line": {"type": "integer", "description": "The caret's line in that file, from 1."},
-                    "input": {"type": "string", "description": "What the user typed, for a command that asks for input; or what a row's action gives its command."}
+                    "input": {"type": "string", "description": "What the user typed, for a command that asks for input; or what a row's action gives its command."},
+                    "settings": {"type": "array", "items": {"type": "string"}, "description": "What settings of plugin.toml are set to for this run, each as \"id=value\" (\"limit=7\", \"greet=false\", a choice by its id). The others are at their defaults."}
                 },
                 "required": ["id"]
             }),
@@ -260,8 +264,27 @@ pub fn call(data: &Path, tool: &str, args: &Value, cancel: &AtomicBool) -> Step 
                             commands_list(&built.inspected)
                         )));
                     }
+                    // In another shape they were passed over, and the try ran
+                    // at the defaults as if it had been told them.
+                    let set: Vec<String> = match args.get("settings") {
+                        None | Some(Value::Null) => Vec::new(),
+                        Some(Value::Array(set)) => set
+                            .iter()
+                            .map(|s| s.as_str().map_or_else(|| s.to_string(), str::to_string))
+                            .collect(),
+                        Some(_) => {
+                            return done(Err(
+                                "settings is a list, each as \"id=value\": [\"limit=7\"]".into(),
+                            ));
+                        }
+                    };
+                    let settings = match manifest.read_settings(&set) {
+                        Ok(settings) => settings,
+                        Err(why) => return done(Err(why)),
+                    };
                     Step::Try {
                         built: Box::new(built),
+                        settings,
                         command,
                         graph,
                         view,
@@ -831,6 +854,42 @@ mod tests {
             not_an_id.contains("\"Not A Command\" is not a command's id"),
             "{not_an_id}"
         );
+        // With its settings as the user might have them; one it has not, or
+        // that does not take what is said, is said and not tried.
+        let with = |settings: Value| {
+            call(
+                &data,
+                "plugin_try",
+                &json!({"id": "views", "command": "settings", "settings": settings}),
+                &cancel,
+            )
+        };
+        match with(json!(["limit=7", "greet=false", "owner=a=b", "order=name"])) {
+            Step::Try { settings, .. } => {
+                use crate::manifest::SettingValue::{Number, Switch, Text};
+                let said: Vec<_> = settings.into_iter().collect();
+                assert_eq!(
+                    said,
+                    [
+                        ("greet".to_string(), Switch(false)),
+                        ("limit".to_string(), Number(7)),
+                        ("order".to_string(), Text("name".into())),
+                        ("owner".to_string(), Text("a=b".into())),
+                    ]
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        for (set, why) in [
+            ("limit=700", "within min and max"),
+            ("order=age", "\"name\", \"size\""),
+            ("greet=yes", "true or false"),
+            ("most=7", "no [[setting]] \"most\""),
+            ("limit", "id=value"),
+        ] {
+            let said = answer(with(json!([set]))).unwrap_err();
+            assert!(said.contains(why), "{set}: {said}");
+        }
         // A graph is tried by its id, in place of a command.
         match call(
             &data,

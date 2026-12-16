@@ -267,7 +267,8 @@ impl App {
                             log: Vec::new(),
                         };
                     }
-                    let host = Arc::new(host(handle).with_stop(stop));
+                    let host = host(handle).with_stop(stop);
+                    let host = Arc::new(host.with_settings(record.settings.clone()));
                     let (loaded, fresh) = match loaded {
                         Some(loaded) => (loaded, false),
                         None => match load(&runtime, &data, &record) {
