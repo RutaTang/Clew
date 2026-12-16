@@ -88,6 +88,7 @@ the kernel did not check.
 #print axioms Clew.Plugin.link_iff
 #print axioms Clew.Plugin.project_needs_read
 #print axioms Clew.Plugin.git_needs_git
+#print axioms Clew.Plugin.net_needs_net
 #print axioms Clew.Plugin.unknown_never_links
 #print axioms Clew.Plugin.known_iff
 #print axioms Clew.Plugin.plain_is_one_down

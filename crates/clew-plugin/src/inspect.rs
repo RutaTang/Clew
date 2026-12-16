@@ -22,7 +22,7 @@ pub const MAX_PLUGIN_BYTES: usize = 32 * 1024 * 1024;
 
 /// The latest version of `clew:plugin` this Clew provides, which a plugin
 /// built now is built for.
-pub const API_VERSION: &str = "0.3";
+pub const API_VERSION: &str = "0.4";
 
 /// A version of `clew:plugin` this Clew provides. A plugin is built for
 /// one, imports and exports its interfaces by it, and is loaded and called
@@ -33,15 +33,18 @@ pub enum Api {
     V0_1,
     /// 0.2: sidebar views too, and rows that run an action (Clew 0.9).
     V0_2,
-    /// 0.3: settings of the plugin's own too.
+    /// 0.3: settings of the plugin's own too (Clew 0.10).
     V0_3,
+    /// 0.4: cells that say how they are drawn, icons for labels, and charts.
+    V0_4,
 }
 
 impl Api {
     /// The version `version` of an interface's name (`0.2.0`) is, by its
     /// first two numbers, if Clew provides it.
     pub(crate) fn of(version: &str) -> Option<Api> {
-        [Api::V0_1, Api::V0_2, Api::V0_3].into_iter().find(|api| {
+        let all = [Api::V0_1, Api::V0_2, Api::V0_3, Api::V0_4];
+        all.into_iter().find(|api| {
             version
                 .strip_prefix(api.version())
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
@@ -54,6 +57,7 @@ impl Api {
             Api::V0_1 => "0.1",
             Api::V0_2 => "0.2",
             Api::V0_3 => "0.3",
+            Api::V0_4 => "0.4",
         }
     }
 
@@ -62,7 +66,7 @@ impl Api {
     fn exports(self) -> &'static [&'static str] {
         match self {
             Api::V0_1 => &[COMMANDS_EXPORT, GRAPHS_EXPORT],
-            Api::V0_2 | Api::V0_3 => &[COMMANDS_EXPORT, GRAPHS_EXPORT, VIEWS_EXPORT],
+            Api::V0_2 | Api::V0_3 | Api::V0_4 => &[COMMANDS_EXPORT, GRAPHS_EXPORT, VIEWS_EXPORT],
         }
     }
 }
@@ -128,11 +132,18 @@ impl Inspected {
     }
 
     /// What the file says of it as JSON, for a program that lists plugins
-    /// (`clew-server plugin inspect`): what it is, what it may do and what
-    /// it adds, each title with its translations. A field once here keeps
+    /// (`clew-server plugin inspect`): what it is, what it may do, what
+    /// it connects to (`*` for a server of the user's own) and what it
+    /// adds, each title with its translations. A field once here keeps
     /// its name and meaning; new ones may come.
     pub fn to_json(&self) -> serde_json::Value {
         let plugin = &self.manifest.plugin;
+        let mut connects: Vec<&str> = Vec::new();
+        for connection in &self.manifest.connections {
+            if !connects.contains(&connection.host()) {
+                connects.push(connection.host());
+            }
+        }
         let titled = |id: &str, title: &str, translations: &BTreeMap<String, String>| json!({ "id": id, "title": title, "translations": translations });
         json!({
             "id": plugin.id,
@@ -141,6 +152,7 @@ impl Inspected {
             "description": plugin.description,
             "translations": plugin.translations,
             "permissions": self.permissions(),
+            "connects": connects,
             "api": self.api.version(),
             "sha256": hex(&self.sha256),
             "commands": self.manifest.commands.iter()
@@ -385,6 +397,9 @@ fn describe(bits: u8) -> String {
     if bits & clew_rules::plugin::GIT != 0 {
         what.push("the project's history (clew_plugin_sdk::git)");
     }
+    if bits & clew_rules::plugin::NET != 0 {
+        what.push("the network (clew_plugin_sdk::net)");
+    }
     what.join(" and ")
 }
 
@@ -414,7 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn the_apis_spoken_are_0_1_to_0_3() {
+    fn the_apis_spoken_are_0_1_to_0_4() {
         assert_eq!(Api::of("0.1.0"), Some(Api::V0_1));
         assert_eq!(Api::of("0.1.7"), Some(Api::V0_1));
         assert_eq!(Api::of("0.1"), Some(Api::V0_1));
@@ -423,13 +438,15 @@ mod tests {
         assert_eq!(Api::of("0.10.0"), None);
         assert_eq!(Api::of("0.20.0"), None);
         assert_eq!(Api::of("0.3.0"), Some(Api::V0_3));
-        assert_eq!(Api::of("0.4.0"), None);
+        assert_eq!(Api::of("0.4.0"), Some(Api::V0_4));
+        assert_eq!(Api::of("0.5.0"), None);
         assert_eq!(Api::of(""), None);
-        assert_eq!(Api::of(API_VERSION), Some(Api::V0_3), "the latest");
+        assert_eq!(Api::of(API_VERSION), Some(Api::V0_4), "the latest");
         // Which side is behind says what to do.
-        assert!(api_newer("0.4.0"));
+        assert!(api_newer("0.5.0"));
         assert!(api_newer("0.10.0"));
         assert!(api_newer("1.0.0"));
+        assert!(!api_newer("0.4.0"));
         assert!(!api_newer("0.3.0"));
         assert!(!api_newer("0.0.9"));
         assert!(!api_newer(""));
@@ -476,7 +493,7 @@ mod tests {
     #[test]
     fn a_plugin_is_of_the_version_it_was_built_for() {
         let now = inspect(&fixture("views")).unwrap();
-        assert_eq!(now.api, Api::V0_3);
+        assert_eq!(now.api, Api::V0_4);
         assert!(!now.manifest.views.is_empty());
         let old_bytes = fixture("api-0.1/views");
         let old = inspect(&old_bytes).unwrap();
@@ -498,7 +515,7 @@ mod tests {
     #[test]
     fn settings_need_the_api_that_brought_them() {
         let now = inspect(&fixture("views")).unwrap();
-        assert_eq!(now.api, Api::V0_3);
+        assert_eq!(now.api, Api::V0_4);
         assert!(!now.manifest.settings.is_empty());
         let old_bytes = fixture("api-0.2/views");
         let old = inspect(&old_bytes).unwrap();
@@ -518,6 +535,8 @@ mod tests {
         for name in [
             "views",
             "git-log",
+            "api-0.3/views",
+            "api-0.3/git-log",
             "api-0.2/views",
             "api-0.2/git-log",
             "api-0.1/views",
@@ -564,7 +583,8 @@ mod tests {
     #[test]
     fn a_plugin_of_two_versions_of_the_api_is_refused() {
         for (name, built, other) in [
-            ("views", "@0.3.0", "@0.2.0"),
+            ("views", "@0.4.0", "@0.3.0"),
+            ("api-0.3/views", "@0.3.0", "@0.4.0"),
             ("api-0.2/views", "@0.2.0", "@0.1.0"),
             ("api-0.1/views", "@0.1.0", "@0.2.0"),
         ] {

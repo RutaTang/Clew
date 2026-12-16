@@ -1,6 +1,6 @@
 # Writing a Clew plugin
 
-A Clew plugin adds something to Clew the user asked for: a command whose result Clew shows as a page, a view of its own in the sidebar, or a graph Clew shows in Project Graphs. It is written in Rust against `clew_plugin_sdk`, built by Clew into a WebAssembly component, and runs inside Clew in a sandbox. It can only do what its code imports: read the open project's files, read its git history, and nothing else. It has no network, no other files, no processes and no environment.
+A Clew plugin adds something to Clew the user asked for: a command whose result Clew shows as a page, a view of its own in the sidebar, or a graph Clew shows in Project Graphs. It is written in Rust against `clew_plugin_sdk`, built by Clew into a WebAssembly component, and runs inside Clew in a sandbox. It can only do what its code imports: read the open project's files, read its git history, send requests to the services it lists, and nothing else. It has no other network, no other files, no processes and no environment.
 
 ## How to make one
 
@@ -49,6 +49,13 @@ type = "text"                      # or "switch", "number" or "choice"
 default = "TODO"                   # what it is until the user changes it
 description = "What to look for in comments."   # optional: one line, behind an ⓘ
 
+[[connection]]                     # optional: a service it asks (see Connections below)
+id = "tracker"                     # what `net::Request::get` is given
+title = "Tracker"                  # on the plugin's page in Settings; up to 40 characters
+address = "https://api.example.com"
+get = ["/v1/projects", "/v1/projects/*/issues"]
+token = "https://example.com/account/tokens"   # the page where the user makes a token
+
 [dependencies]                     # crates.io only, by version
 regex = "1"
 ```
@@ -56,9 +63,9 @@ regex = "1"
 In the palette a command is listed as "plugin name: command title" ("TODOs by author" alone when both are the same). A command with `where = "code"` is also in the code's right-click menu, and is told the file, the line clicked and the selection.
 
 - `key`: modifiers and one key joined by `+`, in lowercase: `cmd`, `ctrl`, `alt`, `shift`, then a letter, a digit, a punctuation mark, or `left`, `right`, `up`, `down` (`"cmd+shift+t"`, `"alt+up"`). `cmd` is ⌘ on a Mac and Ctrl elsewhere. It needs `cmd`, `ctrl` or `alt`. It is the command's while nothing of Clew's and no plugin installed earlier has those keys, and the user can change it in Settings → Keyboard Shortcuts; give one only to a command the user will run often. `ctrl` is the Mac's Control key, and a key with it runs nothing on Windows or Linux, so prefer `cmd`. `+` and `=` are one key: `"cmd++"` is `"cmd+="`.
-- `icon`: one of `plug`, `database`, `cloud`, `server`, `bolt`, `key`, `shield`, `bell`, `chart`, `users`. A view with no icon wears `plug`. A command with an icon is a tool on the tool strip, at the window's right edge, among the plugins' tools: at most two commands of a plugin, for what the user opens as often as Clew's own pages.
-- `permissions`: `"read"` if the code calls anything in `project`, `"git"` if it calls anything in `git`. The build checks the code against this list. A permission the code uses but the list leaves out fails the build. One the list has but the code never uses is a warning: take it out, or the user is asked for it for nothing.
-- `translations`: the plugin's name and description, a command's, a view's, a graph's or a choice's title, and a setting's title and description, in other languages. Write them in the language the user writes to you in, and add English if that is not English:
+- `icon`: one of `plug`, `database`, `cloud`, `server`, `bolt`, `key`, `shield`, `bell`, `chart`, `users`, `user`, `globe`, `lock`, `filter`, `eye`, `pencil`, `check`, `minus`, `question`, `code`, `table`, `bucket`, `function`, `warning`, `cross`. A view with no icon wears `plug`. A command with an icon is a tool on the tool strip, at the window's right edge, among the plugins' tools: at most two commands of a plugin, for what the user opens as often as Clew's own pages.
+- `permissions`: `"read"` if the code calls anything in `project`, `"git"` if it calls anything in `git`, `"network"` if it calls anything in `net`. The build checks the code against this list. A permission the code uses but the list leaves out fails the build. One the list has but the code never uses is a warning: take it out, or the user is asked for it for nothing.
+- `translations`: the plugin's name and description, a command's, a view's, a graph's or a choice's title, and a setting's or a connection's title and description, in other languages. Write them in the language the user writes to you in, and add English if that is not English:
   ```toml
   [plugin.translations.zh]
   name = "按作者列出 TODO"
@@ -142,12 +149,43 @@ View::new("Title")
     .heading("A heading")
     .text("A paragraph of **Markdown**.")
     .notice(Level::Warning, "Something to notice")
-    .items(vec![Item::new("Title").detail("second line").at("src/a.rs", 12).tag("3").level(Level::Error)])
+    .stats([Stat::new("48", "Commits").icon("code"), Stat::new("3", "Errors").icon("warning").level(Level::Error)])
+    .items(vec![Item::new("Title").icon("table").detail("second line").at("src/a.rs", 12).tag("3").level(Level::Error)])
     .tree(vec![TreeRow::new(0, "parent"), TreeRow::new(1, "child").at("src/b.rs", 4)])
     .table(Table::new(["File", "Lines"]).row(Row::new(["src/a.rs", "120"]).at("src/a.rs", 0)))
     .facts([("Files", "120"), ("Lines", "9 000")])
     .code(Some("rust"), "fn main() {}")
+    .chart(Chart::new("Commits", "48 in all").bar("Monday", 12.0).bar("Tuesday", 36.0))
 ```
+
+Keep a page easy to look over. Begin with the few numbers that matter (`stats`, 8 at most, four to a line), and show a notice only for what the user should act on. Where a column, or the labels down a list, say the same few things again and again, draw each as an icon: the words are then shown when the user points at it. The icons are those `plugin.toml` may name.
+
+```rust
+Item::new("invoices").tag("Public").tag_icon("globe")
+Row::new([
+    Cell::new("invoices").level(Level::Error), // in red: for the few that matter
+    Cell::new("Public").icon_only("globe"),    // the icon alone
+    Cell::new("Own rows").icon("user"),        // the icon, then the words
+    Cell::new("Draft").tag(),                  // a grey chip
+    Cell::new("None").quiet(),                 // there to be skipped
+])
+```
+
+A cell that is only words can be given as it is, as `Row::new(["src/a.rs", "120"])` does. A column is as wide as its words need; one of numbers is set at its right, and one of icons alone in its middle. A chart has 400 bars at most; pointing at one shows its label and value, and charts one after another stand two to a line.
+
+What uses what is easier to see than to read: a `Diagram` is cards in columns, from left to right, with lines between them. A click picks a card and lights what it is joined to; a second click opens it.
+
+```rust
+let mut map = Diagram::new();
+let code = map.group("Code", "code", 0);          // title, icon, column
+let tables = map.group("Tables", "table", 1);
+let page = map.card(DiagramCard::new(code, "page.tsx").at("app/page.tsx", 1));
+let users = map.card(DiagramCard::new(tables, "users").tag("Public", "globe").level(Level::Error));
+map.line(page, users, "Read");                   // from, to, what it does
+view.diagram(map)
+```
+
+A diagram has 300 cards, 1500 lines and 16 groups at most. Past a few dozen cards it is no longer read: show the part the page is about.
 
 A row can run a command of the plugin instead of opening a place: give it an `Action`.
 
@@ -232,6 +270,38 @@ fn graph(id: &str) -> Result<Graph, String> {
 - `edge(from, to, label)` adds an arrow between two nodes by their numbers.
 - A graph shows 4 000 nodes and 20 000 arrows at most; an arrow to a node that is not there is left out.
 
+### Connections
+
+A plugin may ask services on the internet. List each as a `[[connection]]` in `plugin.toml`, add `"network"` to `permissions`, and send requests with `net`:
+
+```rust
+use clew_plugin_sdk::net::{self, Failure, Request};
+
+if !net::connected("tracker") {
+    net::connect("tracker");       // shows the user where to connect it
+    return Ok(Outcome::Nothing);   // and runs this command again once they did
+}
+let answers = net::send_all(vec![
+    Request::get("tracker", "/v1/projects").query("limit", "50"),
+    Request::get("tracker", format!("/v1/projects/{id}/issues")),
+]);
+match &answers[0] {
+    Ok(answer) if answer.ok() => { /* answer.body is its text */ }
+    Ok(answer) if answer.status == 401 => { /* the token is no longer taken */ }
+    Ok(_) | Err(Failure::Unreachable(_)) => { /* say why */ }
+    Err(_) => {}
+}
+```
+
+- Clew asks the user for the token, on the plugin's page in Settings, keeps it, and sends it as `Authorization: Bearer`. The plugin never has it. Say in `description`, in a sentence, which rights the token needs, the fewest that will do: the user reads it behind the ⓘ. `header = "x-api-key"` sends the token in that header as well.
+- `address` is `https://` and a host, with nothing after it. `get` and `post` list the paths that may be asked, 32 of each at most; `*` stands for one part of a path. Anything else is refused before it is sent. List only what you use: the install card says which hosts the plugin connects to.
+- Clew tries a new token on the first path in `get` that has no `*`, so put one there that any token that will do is let read.
+- A service that each user runs their own of has no `address`: leave it out, and `token` with it, and Clew asks for the address too. `net::address("tracker")` says where it is. On the user's own network it may be plain `http://`. A key that the first path answers with 403 is refused, so list first one that only the right key is let read.
+- `net::connect` shows Settings once the command is done. When the user connects any of the plugin's services, the command runs again: return `Outcome::Nothing` after it and show the page from that run.
+- `Request::post(connection, path, json)` sends JSON to a path in `post`. Prefer services' read-only requests, and never change anything on a service unless the user pressed something that says so.
+- Send what does not wait for another answer together with `net::send_all`: six go at a time. A run may send 100 requests of 30 seconds each, within its own time, and an answer may be 4 MB. A redirect is an answer, not followed.
+- In `plugin_try` nothing is connected: `net::connected` is false and every request fails with `NotConnected`. Check that the plugin asks to be connected, and test what reads the answers on text in the code.
+
 ### Settings
 
 A `[[setting]]` in `plugin.toml` is something the user may change about the plugin. Clew draws it on the plugin's own page, behind its settings button in Settings → Plugins, and keeps what they choose through its new versions. The plugin reads it; it cannot set it.
@@ -273,7 +343,7 @@ let hits = project::search(&Query::text(&tag))?;
 - With no `default`, a switch is off, a number is 0 (or the nearest in its bounds), a text is empty and a choice is its first. Give defaults the plugin works well with: most users never open the page. A text or number the user empties is at its default again.
 - Read a setting each time it is wanted. The plugin is told of no change; after one, Clew builds its sidebar views and graphs again.
 - A plugin may have 24 settings, a choice 2 to 24 choices, and a text 500 characters on one line. Do not add a setting nobody asked for.
-- Never ask for a password, a token or a key: settings are kept as plain text, and a plugin has no network to use one on.
+- Never ask for a password, a token or a key: settings are kept as plain text. A service's token is asked for by its `[[connection]]`.
 - Keep an `id` as it is from version to version: what the user set is kept by it. For what the plugin itself remembers, use `host::save`.
 - An `id` names one plugin. Clew never installs a plugin over another one with its id, such as one you build over one from the plugin registry: give yours another id, or the user removes the other first.
 
@@ -282,14 +352,14 @@ let hits = project::search(&Query::text(&tag))?;
 - A command has 30 seconds and 256 MB of memory, and so has a sidebar view. A graph has 60 seconds and 512 MB. Time spent sleeping counts: a sleep ends when the time is up, and the run is stopped.
 - A page shows 10 000 rows and 4 MB of text at most; past that it is cut, and says so. A run's log keeps 1000 lines.
 - A crash or a panic stops only that run. The user, and you in `plugin_try`, see the panic message and where it happened.
-- No network, no files outside the project, no processes, no environment variables. `std::fs`, `std::net` and `std::process` fail; use `project` and `git`.
+- No network but the services in `plugin.toml`, no files outside the project, no processes, no environment variables. `std::fs`, `std::net` and `std::process` fail; use `project`, `git` and `net`.
 - Nothing is read from the computer while building either: `include_str!`, `include_bytes!`, `include!`, `env!`, `option_env!` and `#[path]` are refused in the plugin's code. Put text the plugin needs in the code itself, and read the project with `project`.
 - Dependencies come from crates.io, by version. A crate that runs its own code while building (a build script or a proc macro) is refused, apart from serde, serde_json, thiserror, anyhow, memchr, libm, num-traits, libc, and the few others serde, serde_json and url need, which the build names. Pure-Rust crates such as `regex`, `url`, `chrono` and `toml` are fine. `paste` is not.
 
 ## Writing a good plugin
 
 - Do what was asked and no more. The user reads every permission on the install card.
-- A plugin listed in Clew's plugin registry is updated on its users' computers by itself when the registry lists a later version, as long as it keeps its name (in each language), comes from the same repository and asks for no new permission; a user may turn that off. Any other waits for each user to allow it.
+- A plugin listed in Clew's plugin registry is updated on its users' computers by itself when the registry lists a later version, as long as it keeps its name (in each language), comes from the same repository, asks for no new permission and connects to nothing new; a user may turn that off. Any other waits for each user to allow it.
 - Give the user something to act on. Rows should point at the code (`.at(path, line)`), titles should say what each row is, and the page should open with a line saying what it found ("12 TODOs in 7 files").
 - An empty result is a result: say "No TODOs in this project", not nothing.
 - Errors are sentences for the user ("The project has no git history"), not debug dumps.

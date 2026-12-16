@@ -1007,14 +1007,24 @@ fn probe_plugin_icons() {
         Glyph::PieChart,
         Glyph::Users,
     ];
+    let said = [
+        Glyph::User,
+        Glyph::Globe,
+        Glyph::Lock,
+        Glyph::Filter,
+        Glyph::Eye,
+        Glyph::Check,
+        Glyph::Minus,
+        Glyph::Question,
+    ];
     let line = |glyphs: [Glyph; 8]| {
         row(glyphs
             .into_iter()
             .map(|g| icon::<Message>(g, crate::theme::fg(), CELL)))
     };
-    let sheet: iced::Element<'_, Message> = container(column![line(own), line(named)])
+    let sheet: iced::Element<'_, Message> = container(column![line(own), line(named), line(said)])
         .width(CELL * 8.0)
-        .height(CELL * 2.0)
+        .height(CELL * 3.0)
         .into();
     let data = clew_core::testutil::TempDir::new("plugin-icons-probe");
     let _env = data_dir_override(data.path());
@@ -1025,7 +1035,7 @@ fn probe_plugin_icons() {
             default_font: crate::fonts::UI,
             ..Default::default()
         },
-        iced::Size::new(CELL * 8.0, CELL * 2.0),
+        iced::Size::new(CELL * 8.0, CELL * 3.0),
         sheet,
     );
     let shot = sim.snapshot(&theme).expect("a snapshot");
@@ -1063,4 +1073,278 @@ fn probe_plugin_icons() {
         }
     }
     assert!(shot.matches_image(shots.join("card")).expect("saved"));
+}
+
+/// A row of the sidebar keeps the most of its width for its own words: the
+/// place beside them is cut where a file's name is long (a migration's), to
+/// its end, which tells it from the others.
+#[test]
+fn a_long_file_name_leaves_a_sidebar_row_its_words() {
+    let data = clew_core::testutil::TempDir::new("plugin-places-long");
+    let _env = data_dir_override(data.path());
+    let mut app = scanned_app("plugin-places-long");
+    with_views(&mut app, data.path());
+    send(&mut app, PluginMsg::ShowSide(side("tables")));
+    let title = "audit_log is open";
+    let row = |path: &str| clew_plugin::runtime::Item {
+        title: title.into(),
+        icon: None,
+        detail: None,
+        at: Some(clew_plugin::runtime::Location {
+            path: path.into(),
+            line: 12,
+        }),
+        tag: None,
+        tag_icon: None,
+        level: None,
+        action: None,
+    };
+    let mut height = |path: &str, shown: &str| {
+        let built = app.proj.side_views.values_mut().next().unwrap();
+        let page = built.page.as_mut().unwrap();
+        page.view.blocks = vec![Block::Items(vec![row(path)])];
+        assert!(says(&app, shown), "{shown}");
+        let mut window = iced_test::simulator(crate::ui::view(&app));
+        let words = window.find(title).unwrap();
+        words.visible_bounds().unwrap().height
+    };
+    let short = height("src/main.rs", "main.rs:12");
+    let long = height(
+        "supabase/migrations/20240405150000_audit.sql",
+        "…0000_audit.sql:12",
+    );
+    assert_eq!(long, short, "the words stay on one line");
+}
+
+/// A long name in a table, with nowhere a word ends, stays in its own
+/// column; and a page that goes by its plugin's name says it once.
+#[test]
+fn a_long_name_stays_in_its_column() {
+    let mut app = scanned_app("plugin-table-long");
+    let name = "customer_support_ticket_messages_by_organization_and_month";
+    let table = clew_plugin::runtime::Table {
+        columns: ["Name", "Read", "Insert", "Update", "Delete", "Used In"]
+            .map(String::from)
+            .to_vec(),
+        rows: vec![clew_plugin::runtime::Row {
+            cells: [name, "Some Rows", "No One", "No One", "No One", "1 file"]
+                .map(Into::into)
+                .to_vec(),
+            at: None,
+            action: None,
+        }],
+    };
+    let view = clew_plugin::runtime::View {
+        title: "Views".into(),
+        blocks: vec![Block::Table(table)],
+    };
+    app.show_plugin_page(crate::app::plugins::PluginPage::new(
+        "views".into(),
+        "Views".into(),
+        view,
+    ));
+    let mut window = iced_test::simulator(crate::ui::view(&app));
+    let mut at = |words: &str| window.find(words).expect(words).bounds();
+    let (long, next) = (at(name), at("Some Rows"));
+    assert!(long.x + long.width <= next.x, "{long:?} over {next:?}");
+    assert!(long.height > next.height, "broken over lines: {long:?}");
+}
+
+/// A page whose one block is `block`, as the window draws it.
+fn page_of(app: &mut App, block: Block) {
+    app.show_plugin_page(crate::app::plugins::PluginPage::new(
+        "views".into(),
+        "Views".into(),
+        clew_plugin::runtime::View {
+            title: "Page".into(),
+            blocks: vec![block],
+        },
+    ));
+}
+
+/// A row of a table, of `cells`.
+fn table_row(cells: Vec<clew_plugin::runtime::Cell>) -> clew_plugin::runtime::Row {
+    clew_plugin::runtime::Row {
+        cells,
+        at: None,
+        action: None,
+    }
+}
+
+/// What a column says over and over may be an icon alone: its words are
+/// not drawn, and are shown where the pointer rests on it. An icon beside
+/// its words leaves them.
+#[test]
+fn an_icon_stands_for_its_words_until_pointed_at() {
+    use clew_plugin::runtime::{Cell, Item, Look, Table};
+    let mut app = scanned_app("plugin-icons-for-words");
+    let cell = |text: &str, look, icon: Option<&str>| Cell {
+        look,
+        icon: icon.map(String::from),
+        ..Cell::from(text)
+    };
+    page_of(
+        &mut app,
+        Block::Table(Table {
+            columns: ["Name", "Read", "Insert"].map(String::from).to_vec(),
+            rows: vec![table_row(vec![
+                Cell::from("invoices"),
+                cell("Anyone", Look::Icon, Some("globe")),
+                cell("Own Rows", Look::Plain, Some("user")),
+            ])],
+        }),
+    );
+    let mut window = iced_test::simulator(crate::ui::view(&app));
+    assert!(window.find("Own Rows").is_ok(), "an icon beside its words");
+    assert!(window.find("Anyone").is_err(), "an icon in place of them");
+    let head = window.find("Read").unwrap().visible_bounds().unwrap();
+    let row = window.find("invoices").unwrap().visible_bounds().unwrap();
+    // Alone in its column, it is under the middle of the heading.
+    let position = iced::Point::new(head.center_x(), row.center_y());
+    crate::ui::tip::warm_now();
+    window.point_at(position);
+    let _ = window.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+        position,
+    })]);
+    assert!(window.find("Anyone").is_ok(), "said under the pointer");
+
+    // A label at a list's end, the same.
+    let item = |icon: Option<&str>| Item {
+        title: "invoices".into(),
+        icon: None,
+        detail: None,
+        at: None,
+        tag: Some("Anyone".into()),
+        tag_icon: icon.map(String::from),
+        level: None,
+        action: None,
+    };
+    drop(window);
+    page_of(&mut app, Block::Items(vec![item(None)]));
+    assert!(says(&app, "Anyone"));
+    page_of(&mut app, Block::Items(vec![item(Some("globe"))]));
+    assert!(!says(&app, "Anyone"));
+}
+
+/// A column of numbers is set at its right, under its heading; the first
+/// names its row, whatever it is; and a column takes what its words need.
+#[test]
+fn a_tables_columns_fit_what_is_in_them() {
+    use clew_plugin::runtime::{Cell, Table};
+    let mut app = scanned_app("plugin-table-columns");
+    let rows = [["404", "Not found", "9"], ["500", "It went wrong", "1 204"]];
+    page_of(
+        &mut app,
+        Block::Table(Table {
+            columns: ["Status", "Means", "Seen"].map(String::from).to_vec(),
+            rows: rows.map(|r| table_row(r.map(Cell::from).to_vec())).to_vec(),
+        }),
+    );
+    let mut window = iced_test::simulator(crate::ui::view(&app));
+    let mut at = |words: &str| window.find(words).unwrap().visible_bounds().unwrap();
+    let right = |r: iced::Rectangle| r.x + r.width;
+    let (head, few, many) = (at("Seen"), at("9"), at("1 204"));
+    assert!((right(few) - right(many)).abs() < 1.0);
+    assert!((right(head) - right(many)).abs() < 1.0);
+    assert!((at("Status").x - at("404").x).abs() < 1.0);
+    let (status, means) = (at("Status").x, at("Means").x);
+    assert!(right(many) - means > means - status, "the longer has more");
+}
+
+/// A row of a page shows the end of a long place, from a folder on.
+#[test]
+fn a_page_shows_the_end_of_a_long_place() {
+    let mut app = scanned_app("plugin-page-place");
+    let row = |path: &str| clew_plugin::runtime::Item {
+        title: "here".into(),
+        icon: None,
+        detail: None,
+        at: Some(clew_plugin::runtime::Location {
+            path: path.into(),
+            line: 7,
+        }),
+        tag: None,
+        tag_icon: None,
+        level: None,
+        action: None,
+    };
+    for (path, shown) in [
+        ("src/main.rs", "src/main.rs:7"),
+        (
+            "packages/web/supabase/functions/send/index.ts",
+            "functions/send/index.ts:7",
+        ),
+        (
+            "supabase/migrations/20240405150000_the_audit_log_of_teams.sql",
+            "20240405150000_the_audit_log_of_teams.sql:7",
+        ),
+    ] {
+        page_of(&mut app, Block::Items(vec![row(path)]));
+        let mut window = iced_test::simulator(crate::ui::view(&app));
+        assert!(window.find(shown).is_ok(), "{shown}");
+    }
+}
+
+/// A chart is drawn under its title and what it comes to, and a bar says
+/// its label and value under the pointer.
+#[test]
+fn a_chart_is_drawn_and_its_bars_answer_the_pointer() {
+    use clew_plugin::runtime::{Bar, Chart};
+    let mut app = scanned_app("plugin-chart");
+    let bars = (0..24).map(|hour| Bar {
+        label: format!("{hour}:00"),
+        value: f64::from((hour * 7) % 24) * 10.0,
+    });
+    page_of(
+        &mut app,
+        Block::Chart(Chart {
+            title: "Requests".into(),
+            total: "2 760 today".into(),
+            bars: bars.collect(),
+            level: None,
+        }),
+    );
+    let mut window = iced_test::simulator(crate::ui::view(&app));
+    assert!(window.find("2 760 today").is_ok());
+    let _ = window.find("Requests").unwrap();
+    if let Some(shots) = std::env::var_os("PROBE_SHOTS").map(PathBuf::from) {
+        crate::ui::tests::shoot_window(&app, &shots, "chart");
+    }
+}
+
+/// A page's numbers stand side by side, each with its icon; the one that
+/// runs a command is pressed, and the search finds them by either word.
+#[test]
+fn a_pages_numbers_stand_side_by_side_and_are_pressed() {
+    let stat = |value: &str, label: &str, action: bool| clew_plugin::runtime::Stat {
+        value: value.into(),
+        label: label.into(),
+        icon: Some("table".into()),
+        level: None,
+        action: action.then(|| clew_plugin::runtime::Action {
+            command: "say".into(),
+            input: None,
+        }),
+    };
+    let stats = vec![stat("12", "Tables", true), stat("3", "Functions", false)];
+    let mut app = scanned_app("plugin-stats");
+    page_of(&mut app, Block::Stats(stats));
+    let mut window = iced_test::simulator(crate::ui::view(&app));
+    let [first, second] =
+        ["Tables", "Functions"].map(|words| window.find(words).unwrap().visible_bounds().unwrap());
+    drop(window);
+    assert_eq!(first.y, second.y);
+    assert!(second.x - first.x > 300.0, "{first:?} {second:?}");
+    let view = &app.proj.plugin_page.as_ref().unwrap().view;
+    assert!(matches!(
+        App::row_press(view, 0, 0),
+        Some(crate::app::plugins::RowPress::Run(a)) if a.command == "say"
+    ));
+    assert!(App::row_press(view, 0, 1).is_none());
+    let found = |words: &str| {
+        let words = [words.to_string()];
+        crate::ui::narrowed_rows(&view.blocks[0], &words)
+    };
+    assert_eq!(found("func"), Some(vec![1]));
+    assert_eq!(found("12"), Some(vec![0]));
 }

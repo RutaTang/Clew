@@ -35,7 +35,7 @@ use wasmtime_wasi::p2::{DynPollable, Pollable};
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 use crate::inspect::{Inspected, hex};
-use crate::manifest::{Setting, SettingValue, permission_names};
+use crate::manifest::{Connection, Setting, SettingValue, permission_names};
 
 #[allow(missing_docs, clippy::all)]
 mod bindings {
@@ -46,14 +46,30 @@ mod bindings {
     });
 }
 
+mod older;
 mod v0_1;
 mod v0_2;
+mod v0_3;
 
+pub use bindings::clew::plugin::net::{Failure as NetFailure, Request, Response};
 pub use bindings::clew::plugin::project::ProjectInfo;
 pub use bindings::clew::plugin::types::{
-    Action, BlameLine, Block, Code, Commit, Fact, Graph, GraphEdge, GraphNode, Hit, Invocation,
-    Item, Level, Location, Notice, Outcome, Query, Row, Symbol, Table, TreeRow, View,
+    Action, Bar, BlameLine, Block, Cell, Chart, Code, Commit, Diagram, DiagramCard, DiagramGroup,
+    DiagramLine, Fact, Graph, GraphEdge, GraphNode, Hit, Invocation, Item, Level, Location, Look,
+    Notice, Outcome, Query, Row, Stat, Symbol, Table, TreeRow, View,
 };
+
+impl<T: Into<String>> From<T> for Cell {
+    /// `text` in a cell, drawn plain.
+    fn from(text: T) -> Cell {
+        Cell {
+            text: text.into(),
+            look: Look::Plain,
+            icon: None,
+            level: None,
+        }
+    }
+}
 
 /// How often the engine's epoch ticks: the grain of a call's deadline.
 const TICK: Duration = Duration::from_millis(10);
@@ -64,6 +80,20 @@ const OUTPUT_CAP: usize = 64 * 1024;
 
 /// How much of the project's text one call may read, in all.
 const READ_BUDGET: u64 = 1024 * 1024 * 1024;
+
+/// How many requests one call may send, how many are under way at once,
+/// and the most of each: its path, its query and its body, in bytes.
+const MAX_REQUESTS: usize = 100;
+const REQUESTS_AT_ONCE: usize = 6;
+const MAX_PATH_BYTES: usize = 2000;
+const MAX_QUERY_BYTES: usize = 32 * 1024;
+const MAX_BODY_BYTES: usize = 1024 * 1024;
+
+/// The most an answer to one request may be, for the host to hold to
+/// ([`Host::send`]), and the most one call may be sent in all: the answers
+/// to its requests are held here until the last has come.
+pub const MAX_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
+const RECEIVE_BUDGET: usize = 64 * 1024 * 1024;
 
 /// The most a plugin may keep in its own store, and the longest key.
 const STORE_CAP: u64 = 1024 * 1024;
@@ -89,6 +119,25 @@ pub trait Host: Send + Sync {
     fn setting(&self, _id: &str) -> Option<SettingValue> {
         None
     }
+    /// Send `request` to `connection`, a service the plugin's manifest
+    /// lists, for a path it lists there ([`Connection::allows`]), with the
+    /// token the user gave for it: an answer of [`MAX_RESPONSE_BYTES`] at
+    /// most, whatever its status. Asked from several threads at once. A
+    /// host that keeps no tokens is connected to nothing.
+    fn send(&self, _connection: &Connection, _request: &Request) -> Result<Response, NetFailure> {
+        Err(NetFailure::NotConnected)
+    }
+    /// Whether the user gave a token for `connection`.
+    fn connected(&self, _connection: &Connection) -> bool {
+        false
+    }
+    /// Where `connection` goes, for one the user gave a token for.
+    fn address(&self, _connection: &Connection) -> Option<String> {
+        None
+    }
+    /// The plugin asks for the user to be shown where `connection` is
+    /// connected.
+    fn connect(&self, _connection: &Connection) {}
     /// How far a long task has come.
     fn progress(&self, _done: u32, _total: u32) {}
     /// A line of the plugin's log.
@@ -334,7 +383,8 @@ impl Runtime {
             .instantiate_pre(&component)
             .map_err(|e| format!("{NOT_LINKED}: {e}"))?;
         let pre = match inspected.api {
-            crate::inspect::Api::V0_3 => bindings::PluginPre::new(pre).map(Pre::Now),
+            crate::inspect::Api::V0_4 => bindings::PluginPre::new(pre).map(Pre::Now),
+            crate::inspect::Api::V0_3 => v0_3::bindings::PluginPre::new(pre).map(Pre::V0_3),
             crate::inspect::Api::V0_2 => v0_2::bindings::PluginPre::new(pre).map(Pre::V0_2),
             crate::inspect::Api::V0_1 => v0_1::bindings::PluginPre::new(pre).map(Pre::V0_1),
         }
@@ -349,6 +399,7 @@ impl Runtime {
             store,
             trial: !installed,
             settings: inspected.manifest.settings.clone().into(),
+            connections: inspected.manifest.connections.clone().into(),
         })
     }
 
@@ -439,7 +490,7 @@ fn start_ticker(engine: &Engine) -> std::io::Result<()> {
 /// Add to `linker` what every plugin gets — WASI with nothing behind it,
 /// the types, the host — and the interfaces `granted` covers: of today's
 /// `clew:plugin`, and of each earlier version Clew still provides
-/// ([`v0_1`], [`v0_2`]), by the same permissions.
+/// ([`v0_1`], [`v0_2`], [`v0_3`]), by the same permissions.
 fn link(linker: &mut Linker<State>, granted: u8) -> wasmtime::Result<()> {
     wasmtime_wasi::p2::add_to_linker_sync(linker)?;
     // WASI's own clock waits as long as it is asked to, in the host, where
@@ -460,6 +511,10 @@ fn link(linker: &mut Linker<State>, granted: u8) -> wasmtime::Result<()> {
     if granted & clew_rules::plugin::GIT != 0 {
         bindings::clew::plugin::git::add_to_linker::<State, HasSelf<State>>(linker, |s| s)?;
     }
+    if granted & clew_rules::plugin::NET != 0 {
+        bindings::clew::plugin::net::add_to_linker::<State, HasSelf<State>>(linker, |s| s)?;
+    }
+    v0_3::link(linker, granted)?;
     v0_2::link(linker, granted)?;
     v0_1::link(linker, granted)
 }
@@ -467,6 +522,7 @@ fn link(linker: &mut Linker<State>, granted: u8) -> wasmtime::Result<()> {
 /// A plugin linked, by the version of `clew:plugin` it was built for.
 enum Pre {
     Now(bindings::PluginPre<State>),
+    V0_3(v0_3::bindings::PluginPre<State>),
     V0_2(v0_2::bindings::PluginPre<State>),
     V0_1(v0_1::bindings::PluginPre<State>),
 }
@@ -474,6 +530,7 @@ enum Pre {
 /// An instance of a plugin, by the version it was built for.
 enum Instance {
     Now(bindings::Plugin),
+    V0_3(v0_3::bindings::Plugin),
     V0_2(v0_2::bindings::Plugin),
     V0_1(v0_1::bindings::Plugin),
 }
@@ -482,6 +539,7 @@ impl Pre {
     fn engine(&self) -> &Engine {
         match self {
             Pre::Now(pre) => pre.engine(),
+            Pre::V0_3(pre) => pre.engine(),
             Pre::V0_2(pre) => pre.engine(),
             Pre::V0_1(pre) => pre.engine(),
         }
@@ -490,6 +548,7 @@ impl Pre {
     fn instantiate(&self, store: &mut Store<State>) -> wasmtime::Result<Instance> {
         Ok(match self {
             Pre::Now(pre) => Instance::Now(pre.instantiate(store)?),
+            Pre::V0_3(pre) => Instance::V0_3(pre.instantiate(store)?),
             Pre::V0_2(pre) => Instance::V0_2(pre.instantiate(store)?),
             Pre::V0_1(pre) => Instance::V0_1(pre.instantiate(store)?),
         })
@@ -505,6 +564,8 @@ pub struct Loaded {
     trial: bool,
     /// The settings its manifest lists.
     settings: Arc<[Setting]>,
+    /// The services its manifest lists.
+    connections: Arc<[Connection]>,
 }
 
 impl Drop for Loaded {
@@ -580,9 +641,14 @@ impl Loaded {
             Instance::Now(plugin) => plugin
                 .clew_plugin_commands()
                 .call_run(store, command, invocation),
+            Instance::V0_3(plugin) => plugin
+                .clew_plugin_commands()
+                .call_run(store, command, &invocation.clone().into())
+                .map(|answer| answer.map(Outcome::from)),
             Instance::V0_2(plugin) => plugin
                 .clew_plugin_commands()
-                .call_run(store, command, invocation),
+                .call_run(store, command, &invocation.clone().into())
+                .map(|answer| answer.map(Outcome::from)),
             Instance::V0_1(plugin) => plugin
                 .clew_plugin_commands()
                 .call_run(store, command, &invocation.clone().into())
@@ -614,7 +680,14 @@ impl Loaded {
         let log = host.clone();
         let built = self.call(host, limits, |plugin, store| match plugin {
             Instance::Now(plugin) => plugin.clew_plugin_views().call_build(store, view, &context),
-            Instance::V0_2(plugin) => plugin.clew_plugin_views().call_build(store, view, &context),
+            Instance::V0_3(plugin) => plugin
+                .clew_plugin_views()
+                .call_build(store, view, &context.into())
+                .map(|answer| answer.map(View::from)),
+            Instance::V0_2(plugin) => plugin
+                .clew_plugin_views()
+                .call_build(store, view, &context.into())
+                .map(|answer| answer.map(View::from)),
             Instance::V0_1(_) => Ok(Err(NO_VIEWS.into())),
         })?;
         say_unusable_actions(&*log, &built);
@@ -630,7 +703,14 @@ impl Loaded {
     ) -> Result<Graph, Failure> {
         let graph = self.call(host, limits, |plugin, store| match plugin {
             Instance::Now(plugin) => plugin.clew_plugin_graphs().call_build(store, graph),
-            Instance::V0_2(plugin) => plugin.clew_plugin_graphs().call_build(store, graph),
+            Instance::V0_3(plugin) => plugin
+                .clew_plugin_graphs()
+                .call_build(store, graph)
+                .map(|answer| answer.map(Graph::from)),
+            Instance::V0_2(plugin) => plugin
+                .clew_plugin_graphs()
+                .call_build(store, graph)
+                .map(|answer| answer.map(Graph::from)),
             Instance::V0_1(plugin) => plugin
                 .clew_plugin_graphs()
                 .call_build(store, graph)
@@ -669,6 +749,10 @@ impl Loaded {
             host: host.clone(),
             store: self.store.clone(),
             settings: self.settings.clone(),
+            connections: self.connections.clone(),
+            trial: self.trial,
+            sent: 0,
+            received: 0,
             clock: RunClock::until(limits.deadline).asked_by(host.clone()),
             read: 0,
             logged: 0,
@@ -954,6 +1038,14 @@ struct State {
     store: Option<PathBuf>,
     /// The settings its manifest lists.
     settings: Arc<[Setting]>,
+    /// The services its manifest lists.
+    connections: Arc<[Connection]>,
+    /// It is only being tried: nothing is sent for it, for the user has
+    /// not said it may.
+    trial: bool,
+    /// The requests sent so far, and the bytes answered.
+    sent: usize,
+    received: usize,
     /// The run's clock: its waits end at the deadline.
     clock: RunClock,
     /// The bytes of the project read so far.
@@ -1192,6 +1284,124 @@ impl bindings::clew::plugin::git::Host for State {
     }
 }
 
+impl State {
+    /// The service `request` is for, where it may be sent there.
+    fn may_send(&self, request: &Request) -> Result<Connection, NetFailure> {
+        let refuse = |why: String| Err(NetFailure::NotAllowed(why));
+        let Some(connection) = self.connections.iter().find(|c| c.id == request.connection) else {
+            return refuse(format!(
+                "plugin.toml has no [[connection]] \"{}\"",
+                capped(&request.connection, 80)
+            ));
+        };
+        let query = request.query.iter().map(|(k, v)| k.len() + v.len());
+        let body = request.body.as_ref().map_or(0, String::len);
+        for (what, is, most) in [
+            ("path", request.path.len(), MAX_PATH_BYTES),
+            ("query", query.sum(), MAX_QUERY_BYTES),
+            ("body", body, MAX_BODY_BYTES),
+        ] {
+            if is > most {
+                return refuse(format!(
+                    "the request's {what} is {is} bytes; it may be {most} at most"
+                ));
+            }
+        }
+        connection
+            .allows(&request.path, request.body.is_some())
+            .map_err(NetFailure::NotAllowed)?;
+        match self.trial {
+            true => Err(NetFailure::NotConnected),
+            false => Ok(connection.clone()),
+        }
+    }
+}
+
+impl bindings::clew::plugin::net::Host for State {
+    fn send(&mut self, requests: Vec<Request>) -> Vec<Result<Response, NetFailure>> {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let room = MAX_REQUESTS.saturating_sub(self.sent);
+        self.sent = self.sent.saturating_add(requests.len());
+        let services: Vec<Result<Connection, NetFailure>> = requests
+            .iter()
+            .enumerate()
+            .map(|(at, request)| match at < room {
+                true => self.may_send(request),
+                false => Err(NetFailure::NotAllowed(format!(
+                    "a run may send {MAX_REQUESTS} requests at most"
+                ))),
+            })
+            .collect();
+        let host = self.host.as_ref();
+        let received = AtomicUsize::new(self.received);
+        let ask = |at: usize, request: &Request| {
+            let connection = services[at].as_ref().map_err(NetFailure::clone)?;
+            if received.load(Relaxed) > RECEIVE_BUDGET {
+                return Err(NetFailure::NotAllowed(format!(
+                    "a run may be sent {} MB at most",
+                    RECEIVE_BUDGET / (1024 * 1024)
+                )));
+            }
+            if host.stop_asked() {
+                return Err(NetFailure::Unreachable(STOPPED_BY_USER.into()));
+            }
+            let answer = host.send(connection, request)?;
+            received.fetch_add(answer.body.len(), Relaxed);
+            Ok(answer)
+        };
+        let answers: Vec<std::sync::OnceLock<_>> =
+            requests.iter().map(|_| Default::default()).collect();
+        let next = AtomicUsize::new(0);
+        let work = || {
+            loop {
+                let at = next.fetch_add(1, Relaxed);
+                let Some(request) = requests.get(at) else {
+                    return;
+                };
+                let _ = answers[at].set(ask(at, request));
+            }
+        };
+        // This thread asks too: with one request, it is the only one, and
+        // where none can be started, all are still asked.
+        std::thread::scope(|scope| {
+            for _ in 1..REQUESTS_AT_ONCE.min(requests.len()) {
+                let _ = std::thread::Builder::new()
+                    .name("clew-plugin-ask".into())
+                    .spawn_scoped(scope, work);
+            }
+            work();
+        });
+        let answers = answers
+            .into_iter()
+            .map(|answer| {
+                let unasked = || Err(NetFailure::Unreachable("it was not asked".into()));
+                answer.into_inner().unwrap_or_else(unasked)
+            })
+            .collect();
+        self.received = received.into_inner();
+        answers
+    }
+
+    fn connected(&mut self, connection: String) -> bool {
+        let connection = self.connections.iter().find(|c| c.id == connection);
+        !self.trial && connection.is_some_and(|c| self.host.connected(c))
+    }
+
+    fn address(&mut self, connection: String) -> Option<String> {
+        let connection = self.connections.iter().find(|c| c.id == connection);
+        connection
+            .filter(|_| !self.trial)
+            .and_then(|c| self.host.address(c))
+    }
+
+    fn connect(&mut self, connection: String) {
+        let connection = self.connections.iter().find(|c| c.id == connection);
+        if let Some(connection) = connection.filter(|_| !self.trial) {
+            self.host.connect(connection);
+        }
+    }
+}
+
 /// Standard output or error, kept up to [`OUTPUT_CAP`] bytes; what comes
 /// after is accepted, dropped, and counted.
 #[derive(Clone, Default)]
@@ -1297,6 +1507,19 @@ pub const MAX_VIEW_TEXT: usize = 4 * 1024 * 1024;
 /// language).
 pub const CUT_NOTICE: &str = "Too much for one page: the rest is left out";
 const MAX_COLUMNS: usize = 32;
+/// The most bars of a chart, and the longest what one stands for may be:
+/// more are thinner than a page has points for.
+pub const MAX_BARS: usize = 400;
+/// The most stats of one block: more are no summing up.
+const MAX_STATS: usize = 8;
+const BAR_LABEL_CAP: usize = 80;
+/// The most groups, columns, cards and lines of a diagram: more is not read
+/// as one, and its lines are drawn each time the page is.
+pub const MAX_GROUPS: usize = 16;
+pub const MAX_GROUP_COLUMNS: u32 = 8;
+pub const MAX_CARDS: usize = 300;
+pub const MAX_LINES: usize = 1500;
+const LINE_LABEL_CAP: usize = 80;
 /// The most nodes and edges a graph may have.
 pub const MAX_NODES: usize = 4000;
 pub const MAX_EDGES: usize = 20_000;
@@ -1339,6 +1562,12 @@ fn action(action: Option<Action>) -> Option<Action> {
     action.filter(action_ok)
 }
 
+/// An icon Clew has: by any other name it is none, and what it stood for
+/// is said in its words.
+fn icon(name: Option<String>) -> Option<String> {
+    name.filter(|name| crate::manifest::ICONS.contains(&name.as_str()))
+}
+
 /// Whether `action` is one Clew can run: its command an id
 /// (`clew_rules::plugin::id_ok`), its input [`ACTION_INPUT_CAP`] bytes at
 /// most.
@@ -1363,6 +1592,7 @@ fn say_unusable_actions(host: &dyn Host, view: &View) {
             Block::Items(items) => items.iter().filter(|i| bad(&i.action)).count(),
             Block::Tree(rows) => rows.iter().filter(|r| bad(&r.action)).count(),
             Block::Table(table) => table.rows.iter().filter(|r| bad(&r.action)).count(),
+            Block::Diagram(diagram) => diagram.cards.iter().filter(|c| bad(&c.action)).count(),
             _ => 0,
         })
         .sum();
@@ -1450,9 +1680,11 @@ pub fn checked_view(view: View) -> View {
                     .into_iter()
                     .map(|i| Item {
                         title: line(&i.title),
+                        icon: icon(i.icon),
                         detail: i.detail.as_deref().map(line),
                         at: place(i.at),
                         tag: i.tag.as_deref().map(line),
+                        tag_icon: icon(i.tag_icon),
                         level: i.level,
                         action: action(i.action),
                     })
@@ -1475,9 +1707,11 @@ pub fn checked_view(view: View) -> View {
                     .map(|r| TreeRow {
                         depth: r.depth.min(32),
                         title: line(&r.title),
+                        icon: icon(r.icon),
                         detail: r.detail.as_deref().map(line),
                         at: place(r.at),
                         tag: r.tag.as_deref().map(line),
+                        tag_icon: icon(r.tag_icon),
                         action: action(r.action),
                     })
                     .take_while(|r| {
@@ -1512,13 +1746,23 @@ pub fn checked_view(view: View) -> View {
                     .rows
                     .into_iter()
                     .map(|r| Row {
-                        cells: r.cells.iter().take(width.max(1)).map(|c| line(c)).collect(),
+                        cells: r
+                            .cells
+                            .into_iter()
+                            .take(width.max(1))
+                            .map(|c| Cell {
+                                text: line(&c.text),
+                                icon: icon(c.icon),
+                                ..c
+                            })
+                            .collect(),
                         at: place(r.at),
                         action: action(r.action),
                     })
                     .take_while(|r| {
                         left.row(
-                            r.cells.iter().map(String::len).sum::<usize>() + action_size(&r.action),
+                            r.cells.iter().map(|c| c.text.len()).sum::<usize>()
+                                + action_size(&r.action),
                         )
                     })
                     .collect();
@@ -1541,6 +1785,106 @@ pub fn checked_view(view: View) -> View {
                 cut |= kept.len() < total;
                 Block::Facts(kept)
             }
+            Block::Stats(stats) => {
+                let total = stats.len();
+                let kept: Vec<Stat> = stats
+                    .into_iter()
+                    .take(MAX_STATS)
+                    .map(|s| Stat {
+                        value: line(&s.value),
+                        label: line(&s.label),
+                        icon: icon(s.icon),
+                        level: s.level,
+                        action: action(s.action),
+                    })
+                    .take_while(|s| {
+                        left.row(s.value.len() + s.label.len() + action_size(&s.action))
+                    })
+                    .collect();
+                cut |= kept.len() < total;
+                Block::Stats(kept)
+            }
+            Block::Chart(c) => {
+                let total = c.bars.len();
+                let bars = c.bars.into_iter().take(MAX_BARS);
+                let kept: Vec<Bar> = bars
+                    .map(|b| Bar {
+                        label: capped(&line(&b.label), BAR_LABEL_CAP),
+                        // A bar of no number, or of less than none, has no
+                        // height to draw.
+                        value: if b.value.is_finite() {
+                            b.value.max(0.0)
+                        } else {
+                            0.0
+                        },
+                    })
+                    .take_while(|b| left.text(b.label.len()))
+                    .collect();
+                cut |= kept.len() < total;
+                Block::Chart(Chart {
+                    title: line(&c.title),
+                    total: line(&c.total),
+                    bars: kept,
+                    level: c.level,
+                })
+            }
+            Block::Diagram(d) => {
+                let groups: Vec<DiagramGroup> = d
+                    .groups
+                    .into_iter()
+                    .take(MAX_GROUPS)
+                    .map(|g| DiagramGroup {
+                        title: line(&g.title),
+                        icon: icon(g.icon),
+                        column: g.column.min(MAX_GROUP_COLUMNS - 1),
+                    })
+                    .collect();
+                cut |= d.cards.len() > MAX_CARDS || d.lines.len() > MAX_LINES;
+                // A card of no group there is stands nowhere: kept out, and
+                // the lines by their places among the rest.
+                let mut places: Vec<Option<u32>> = Vec::new();
+                let mut cards: Vec<DiagramCard> = Vec::new();
+                for c in d.cards.into_iter().take(MAX_CARDS) {
+                    let card = DiagramCard {
+                        title: line(&c.title),
+                        at: place(c.at),
+                        tag: c.tag.as_deref().map(line),
+                        tag_icon: icon(c.tag_icon),
+                        action: action(c.action),
+                        ..c
+                    };
+                    let size = card.title.len()
+                        + card.tag.as_ref().map_or(0, String::len)
+                        + action_size(&card.action);
+                    let grouped = (card.group as usize) < groups.len();
+                    let stands = grouped && left.row(size);
+                    cut |= grouped && !stands;
+                    places.push(stands.then_some(cards.len() as u32));
+                    cards.extend(stands.then_some(card));
+                }
+                let mut seen = std::collections::BTreeSet::new();
+                let lines: Vec<DiagramLine> = d
+                    .lines
+                    .into_iter()
+                    .take(MAX_LINES)
+                    .filter_map(|l| {
+                        let of = |at: u32| places.get(at as usize).copied().flatten();
+                        let (from, to) = (of(l.from)?, of(l.to)?);
+                        (from != to && seen.insert((from, to))).then(|| DiagramLine {
+                            from,
+                            to,
+                            label: capped(&line(&l.label), LINE_LABEL_CAP),
+                        })
+                    })
+                    .collect();
+                let about = d.about.and_then(|at| places.get(at as usize).copied()?);
+                Block::Diagram(Diagram {
+                    groups,
+                    cards,
+                    lines,
+                    about,
+                })
+            }
             Block::Code(c) => Block::Code(Code {
                 language: c.language.as_deref().map(|l| capped(l, 32)),
                 text: capped(&c.text, TEXT_CAP),
@@ -1552,6 +1896,12 @@ pub fn checked_view(view: View) -> View {
             Block::Heading(t) | Block::Text(t) => t.len(),
             Block::Notice(n) => n.text.len(),
             Block::Code(c) => c.text.len(),
+            Block::Chart(c) => c.title.len() + c.total.len(),
+            Block::Diagram(d) => {
+                let heads = d.groups.iter().map(|g| g.title.len());
+                let labels = d.lines.iter().map(|l| l.label.len());
+                heads.chain(labels).sum()
+            }
             _ => 0,
         };
         if !left.text(size) {
@@ -1666,6 +2016,10 @@ mod tests {
             host: counting.clone(),
             store: None,
             settings: Vec::new().into(),
+            connections: Vec::new().into(),
+            trial: false,
+            sent: 0,
+            received: 0,
             clock: RunClock::until(Duration::from_secs(1)),
             read: 0,
             logged: 0,
@@ -1743,6 +2097,10 @@ mod tests {
                         host: Arc::new(Counting::default()),
                         store: Some(store),
                         settings: Vec::new().into(),
+                        connections: Vec::new().into(),
+                        trial: false,
+                        sent: 0,
+                        received: 0,
                         clock: RunClock::until(Duration::from_secs(5)),
                         read: 0,
                         logged: 0,
@@ -1850,6 +2208,44 @@ mod tests {
         assert!(matches!(open, Err(Failure::Stopped(why)) if why == OUTSIDE_PLACE));
     }
 
+    /// A chart is held to what a page has room for, and a bar to a height
+    /// there is: one of no number, or of less than none, is nothing.
+    #[test]
+    fn a_chart_is_held_to_what_can_be_drawn() {
+        let bar = |label: &str, value| Bar {
+            label: label.into(),
+            value,
+        };
+        let mut bars = vec![
+            bar("a", f64::NAN),
+            bar("b", f64::INFINITY),
+            bar("c", -3.0),
+            bar(&"d".repeat(BAR_LABEL_CAP + 1), 2.5),
+        ];
+        bars.resize(MAX_BARS + 5, bar("e", 1.0));
+        let view = checked_view(View {
+            title: "t".into(),
+            blocks: vec![Block::Chart(Chart {
+                title: "Requests\nby hour".into(),
+                total: "12".into(),
+                bars,
+                level: None,
+            })],
+        });
+        let Block::Chart(chart) = &view.blocks[0] else {
+            panic!("{:?}", view.blocks)
+        };
+        assert_eq!(chart.title, "Requests by hour");
+        assert_eq!(chart.bars.len(), MAX_BARS);
+        let first: Vec<f64> = chart.bars[..4].iter().map(|b| b.value).collect();
+        assert_eq!(first, [0.0, 0.0, 0.0, 2.5]);
+        assert!(chart.bars[3].label.len() <= BAR_LABEL_CAP + '…'.len_utf8());
+        assert!(
+            matches!(view.blocks.last(), Some(Block::Notice(n)) if n.text == CUT_NOTICE),
+            "said to be cut short"
+        );
+    }
+
     /// A row's action is kept when Clew can run it, and left out — the
     /// row with it — when it names no command or gives more than a command
     /// may be given; what it gives is counted in the page's text.
@@ -1918,21 +2314,25 @@ mod tests {
         let items = (0..MAX_ROWS + 50)
             .map(|i| Item {
                 title: format!("row {i}\nsecond line"),
+                icon: None,
                 detail: None,
                 at: Some(Location {
                     path: "../out".into(),
                     line: 1,
                 }),
                 tag: None,
+                tag_icon: None,
                 level: None,
                 action: None,
             })
             .collect();
         let more = vec![Item {
             title: "never shown".into(),
+            icon: None,
             detail: None,
             at: None,
             tag: None,
+            tag_icon: None,
             level: None,
             action: None,
         }];
@@ -1960,7 +2360,7 @@ mod tests {
         // Fewer rows, but long ones: the page's text runs out first.
         let wide = (0..2000)
             .map(|_| Row {
-                cells: vec!["x".repeat(LINE_CAP); MAX_COLUMNS],
+                cells: vec!["x".repeat(LINE_CAP).into(); MAX_COLUMNS],
                 at: None,
                 action: None,
             })
@@ -1987,7 +2387,7 @@ mod tests {
             .rows
             .iter()
             .flat_map(|r| &r.cells)
-            .map(String::len)
+            .map(|c| c.text.len())
             .sum();
         assert!(text <= MAX_VIEW_TEXT);
         assert!(matches!(view.blocks.last(), Some(Block::Notice(_))));

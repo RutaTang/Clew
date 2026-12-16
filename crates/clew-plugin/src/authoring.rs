@@ -88,6 +88,7 @@ fn template_manifest(id: &str, name: &str, description: &str) -> Manifest {
         graphs: Vec::new(),
         views: Vec::new(),
         settings: Vec::new(),
+        connections: Vec::new(),
         dependencies: Default::default(),
     })
 }

@@ -8,8 +8,8 @@
 //! there is nothing to call. An import Clew does not know refuses the
 //! plugin outright, rather than being let through as harmless.
 //!
-//! Permissions are bits of a `u8`: [`READ`] and [`GIT`]. [`UNKNOWN`] is
-//! never granted.
+//! Permissions are bits of a `u8`: [`READ`], [`GIT`] and [`NET`].
+//! [`UNKNOWN`] is never granted.
 //!
 //! The names a plugin's things go by on disk are decided here too, as
 //! bytes: a plugin's or command's id ([`id_ok`]), a request's nonce
@@ -35,6 +35,8 @@ use crate::text::{same_bytes, starts_with};
 pub const READ: u8 = 1;
 /// Read the project's git history (`clew:plugin/git`).
 pub const GIT: u8 = 2;
+/// Send requests to the services its manifest lists (`clew:plugin/net`).
+pub const NET: u8 = 4;
 /// An import Clew does not provide.
 pub const UNKNOWN: u8 = 0x80;
 
@@ -71,8 +73,8 @@ fn wasi_linked(name: &[u8]) -> bool {
 }
 
 /// The permission the interface `import` (as a component names it,
-/// `clew:plugin/git@0.1.0`) needs: 0 for none, [`READ`], [`GIT`], or
-/// [`UNKNOWN`] for one Clew does not provide.
+/// `clew:plugin/git@0.1.0`) needs: 0 for none, [`READ`], [`GIT`], [`NET`],
+/// or [`UNKNOWN`] for one Clew does not provide.
 pub fn need_of(import: &[u8]) -> u8 {
     let len = unversioned_len(import);
     let name = &import[..len];
@@ -80,6 +82,8 @@ pub fn need_of(import: &[u8]) -> u8 {
         READ
     } else if same_bytes(name, b"clew:plugin/git") {
         GIT
+    } else if same_bytes(name, b"clew:plugin/net") {
+        NET
     } else if same_bytes(name, b"clew:plugin/host")
         || same_bytes(name, b"clew:plugin/types")
         || wasi_linked(name)
@@ -299,7 +303,7 @@ pub fn key_name(key: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::{
-        GIT, READ, SOURCE_MANIFEST, SOURCE_REFUSED, SOURCE_RUST, UNKNOWN, id_ok, key_name,
+        GIT, NET, READ, SOURCE_MANIFEST, SOURCE_REFUSED, SOURCE_RUST, UNKNOWN, id_ok, key_name,
         may_link, need_of, needs, nonce_ok, source_kind,
     };
 
@@ -380,6 +384,7 @@ mod tests {
         assert_eq!(need_of(b"clew:plugin/host@0.1.0"), 0);
         assert_eq!(need_of(b"clew:plugin/types@0.1.0"), 0);
         assert_eq!(need_of(b"clew:plugin/git"), GIT);
+        assert_eq!(need_of(b"clew:plugin/net@0.4.0"), NET);
         for wasi in [
             "wasi:io/streams@0.2.6",
             "wasi:cli/environment@0.2.6",
@@ -427,6 +432,11 @@ mod tests {
         assert_eq!(needs(&both), READ | GIT);
         assert!(!may_link(needs(&both), READ));
         assert!(may_link(needs(&both), READ | GIT));
+
+        let asks: [&[u8]; 2] = [b"clew:plugin/net@0.4.0", b"clew:plugin/host@0.4.0"];
+        assert_eq!(needs(&asks), NET);
+        assert!(!may_link(needs(&asks), READ | GIT));
+        assert!(may_link(needs(&asks), NET));
 
         let none: [&[u8]; 1] = [b"clew:plugin/host@0.1.0"];
         assert!(may_link(needs(&none), 0));

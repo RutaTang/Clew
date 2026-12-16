@@ -30,6 +30,8 @@ pub struct Page {
     kept: HashMap<String, String>,
     /// Counts the edits, to know when typing rests.
     edits: u64,
+    /// The services it connects to.
+    pub(crate) services: super::connecting::Connecting,
 }
 
 /// What `typed` sets `setting` to; `None` where it says no value the
@@ -83,6 +85,7 @@ impl App {
             id,
             ..Default::default()
         });
+        self.read_connections();
         crate::app::settings::settings_to_top()
     }
 

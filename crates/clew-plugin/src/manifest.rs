@@ -27,8 +27,13 @@ pub const MAX_SETTING_TEXT: usize = 500;
 /// The most crates a plugin may depend on.
 pub const MAX_DEPENDENCIES: usize = 32;
 
+/// The most services one plugin may connect to, and the most paths one may
+/// list of each kind.
+pub const MAX_CONNECTIONS: usize = 4;
+pub const MAX_PATHS: usize = 32;
+
 /// The permissions a plugin may hold, as `plugin.toml` names them.
-pub const PERMISSIONS: [&str; 2] = ["read", "git"];
+pub const PERMISSIONS: [&str; 3] = ["read", "git", "network"];
 
 /// The icons a plugin's view or command may wear, as `plugin.toml` names
 /// them: Clew's own drawings, kept for plugins — none is, or is drawn like,
@@ -41,8 +46,10 @@ pub const PERMISSIONS: [&str; 2] = ["read", "git"];
 /// for a later Clew that names a new icon is not installed by this one to
 /// wear another. So a name is added here with a new version of the API
 /// (`inspect::Api`), never to a version that shipped.
-pub const ICONS: [&str; 10] = [
+pub const ICONS: [&str; 25] = [
     "plug", "database", "cloud", "server", "bolt", "key", "shield", "bell", "chart", "users",
+    "user", "globe", "lock", "filter", "eye", "pencil", "check", "minus", "question", "code",
+    "table", "bucket", "function", "warning", "cross",
 ];
 /// The icon of a sidebar view that names none.
 pub const DEFAULT_VIEW_ICON: &str = "plug";
@@ -63,6 +70,8 @@ pub struct Manifest {
     pub views: Vec<ViewDecl>,
     #[serde(default, rename = "setting", skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<Setting>,
+    #[serde(default, rename = "connection", skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<Connection>,
     /// crates.io crates and their version requirements (`regex = "1"`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, String>,
@@ -76,7 +85,7 @@ pub struct Info {
     pub name: String,
     pub version: String,
     pub description: String,
-    /// `read`, `git`: what the code uses, which the build checks.
+    /// `read`, `git`, `network`: what the code uses, which the build checks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<String>,
     /// The name and description in other languages, by code (`zh`, `fr`).
@@ -273,6 +282,257 @@ pub struct SettingWords {
     pub description: Option<String>,
 }
 
+/// `[[connection]]`: a service on the internet the plugin may send requests
+/// to (`clew_plugin_sdk::net`), and what of it. Clew sends them, with the
+/// token the user gives it on the plugin's page in Settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Connection {
+    pub id: String,
+    /// The service's name, as it calls itself.
+    pub title: String,
+    /// `https://` and its host, and nothing after: `https://api.supabase.com`.
+    /// Left out, the service is one its users each run their own of, and
+    /// Clew asks for the address along with the token.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub address: String,
+    /// The paths a GET may ask for: `/v1/projects`, `/v1/projects/*/health`.
+    /// `*` is any one part of a path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub get: Vec<String>,
+    /// The paths a POST may be sent to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub post: Vec<String>,
+    /// The page of the service where the user makes a token. It may be left
+    /// out with the address: such a service has no page at one place.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub token: String,
+    /// A header the token goes in too, beside `Authorization: Bearer`, for a
+    /// service that looks for it there: `apikey`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub header: String,
+    /// What to give the token, for the user to read as they make it: "Only
+    /// this project, and only to read".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// The title and description in other languages, by code.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub translations: BTreeMap<String, SettingWords>,
+}
+
+impl Connection {
+    /// Its title in `lang`, or as written.
+    pub fn title_in(&self, lang: &str) -> &str {
+        let words = self.translations.get(lang);
+        words
+            .and_then(|t| t.title.as_deref())
+            .unwrap_or(&self.title)
+    }
+
+    /// Its description in `lang`, or as written.
+    pub fn description_in(&self, lang: &str) -> &str {
+        let words = self.translations.get(lang);
+        words
+            .and_then(|t| t.description.as_deref())
+            .unwrap_or(&self.description)
+    }
+
+    /// The host it connects to (`api.supabase.com`), or [`OWN_SERVER`].
+    pub fn host(&self) -> &str {
+        match self.is_own() {
+            true => OWN_SERVER,
+            false => self.address.strip_prefix(HTTPS).unwrap_or(&self.address),
+        }
+    }
+
+    /// Whether it is to a service each user runs their own of, where they
+    /// say.
+    pub fn is_own(&self) -> bool {
+        self.address.is_empty()
+    }
+
+    /// Whether a request for `path` may be sent: one with something to send
+    /// (`post`) or not. Why not, where it may not.
+    pub fn allows(&self, path: &str, post: bool) -> Result<(), String> {
+        let (listed, kind) = match post {
+            true => (&self.post, "post"),
+            false => (&self.get, "get"),
+        };
+        match listed.iter().any(|pattern| fits(pattern, path)) {
+            true => Ok(()),
+            false => Err(format!(
+                "\"{}\" is not a path that `{kind}` of the [[connection]] \"{}\" lists in plugin.toml",
+                path.chars().take(200).collect::<String>(),
+                self.id
+            )),
+        }
+    }
+
+    /// Whether it reaches no more than `other` does: the same service, and
+    /// no path it does not list.
+    pub fn within(&self, other: &Connection) -> bool {
+        self.id == other.id
+            && self.address == other.address
+            && self.get.iter().all(|path| other.get.contains(path))
+            && self.post.iter().all(|path| other.post.contains(path))
+    }
+
+    /// The path that shows whether a token is taken: the first a GET may
+    /// ask for that has nothing to fill in.
+    pub fn probe(&self) -> Option<&str> {
+        let plain = |path: &&String| !path.contains('*');
+        self.get.iter().find(plain).map(String::as_str)
+    }
+
+    /// Whether it is one Clew connects to: named, at one host of the
+    /// internet, with the paths asked for there.
+    fn check(&self) -> Result<(), String> {
+        let this = format!("[[connection]] \"{}\"", self.id);
+        check_line(&format!("{this} title"), &self.title, 40)?;
+        if !self.description.is_empty() {
+            check_line(&format!("{this} description"), &self.description, 300)?;
+        }
+        for (lang, words) in &self.translations {
+            if let Some(title) = &words.title {
+                check_line(&format!("{this} translations.{lang} title"), title, 40)?;
+            }
+            if let Some(d) = &words.description {
+                check_line(&format!("{this} translations.{lang} description"), d, 300)?;
+            }
+        }
+        if !self.is_own() && !self.address.strip_prefix(HTTPS).is_some_and(is_host) {
+            return Err(format!(
+                "{this}: address \"{}\" is not https:// and the name of a host, with nothing after it (\"https://api.example.com\"); leave it out for a service each user runs their own of",
+                self.address.chars().take(200).collect::<String>()
+            ));
+        }
+        if self.get.is_empty() && self.post.is_empty() {
+            return Err(format!(
+                "{this} asks for nothing: list the paths it may ask for as get = [\"/v1/projects\"]"
+            ));
+        }
+        for (kind, paths) in [("get", &self.get), ("post", &self.post)] {
+            if paths.len() > MAX_PATHS {
+                return Err(format!(
+                    "{this}: {kind} lists {} paths; it may list {MAX_PATHS} at most",
+                    paths.len()
+                ));
+            }
+            for path in paths {
+                if !is_path_pattern(path) {
+                    return Err(format!(
+                        "{this}: {kind} \"{}\" is not a path: it starts with /, and each part is a name (letters, digits and -._~) or * for any one name (\"/v1/projects/*/health\")",
+                        path.chars().take(200).collect::<String>()
+                    ));
+                }
+            }
+        }
+        if !self.header.is_empty() && !is_token_header(&self.header) {
+            return Err(format!(
+                "{this}: header \"{}\" is not one a token goes in: small letters, digits and dashes (\"apikey\"), and none that says something else of a request",
+                self.header.chars().take(80).collect::<String>()
+            ));
+        }
+        if self.is_own() && self.token.is_empty() {
+            return Ok(());
+        }
+        check_line(&format!("{this} token"), &self.token, 300)?;
+        let page = self.token.strip_prefix(HTTPS).unwrap_or_default();
+        let (host, _) = page.split_once('/').unwrap_or((page, ""));
+        if !is_host(host) || !self.token.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(format!(
+                "{this}: token \"{}\" is not the https:// address of the page where a token is made",
+                self.token
+            ));
+        }
+        Ok(())
+    }
+}
+
+const HTTPS: &str = "https://";
+
+/// What is said in place of a host where it is the user's own server.
+pub const OWN_SERVER: &str = "*";
+
+/// Whether `name` is a header made up for a token: `apikey`, `x-api-key`.
+fn is_token_header(name: &str) -> bool {
+    const OTHERS: [&str; 9] = [
+        "accept",
+        "authorization",
+        "connection",
+        "cookie",
+        "expect",
+        "host",
+        "te",
+        "upgrade",
+        "via",
+    ];
+    let not = ["content-", "proxy-", "sec-", "transfer-", "x-forwarded-"];
+    name.len() <= 40
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !OTHERS.contains(&name)
+        && !not.iter().any(|start| name.starts_with(start))
+}
+
+/// Whether `host` is the name of a host on the internet, in small letters:
+/// `api.example.com`. Not an address in numbers, not this computer, and no
+/// port or name before an `@`.
+pub(crate) fn is_host(host: &str) -> bool {
+    let label = |l: &str| {
+        (1..=63).contains(&l.len())
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    let last = host.rsplit('.').next().unwrap_or_default();
+    host.len() <= 253
+        && host.contains('.')
+        && host.split('.').all(label)
+        && last.bytes().any(|b| b.is_ascii_lowercase())
+        && !["localhost", "local", "internal"].contains(&last)
+}
+
+/// Whether `path` is one a connection may list: its parts plain names, or
+/// `*` for one.
+fn is_path_pattern(path: &str) -> bool {
+    let part = |p: &str| {
+        p == "*"
+            || !["", ".", ".."].contains(&p)
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+    };
+    path.len() <= 200
+        && path
+            .strip_prefix('/')
+            .is_some_and(|p| p.split('/').all(part))
+}
+
+/// Whether `path` is one `pattern` stands for: part by part, `*` being any
+/// one. A part that is empty, `.` or `..` is none: a server may read it as
+/// another path than the one written.
+fn fits(pattern: &str, path: &str) -> bool {
+    let (Some(pattern), Some(path)) = (pattern.strip_prefix('/'), path.strip_prefix('/')) else {
+        return false;
+    };
+    let (mut wanted, mut parts) = (pattern.split('/'), path.split('/'));
+    loop {
+        match (wanted.next(), parts.next()) {
+            (None, None) => return true,
+            (Some(want), Some(part)) => {
+                let real = !["", ".", ".."].contains(&part) && !part.chars().any(char::is_control);
+                if !real || want != "*" && want != part {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
 impl Setting {
     /// Its title in `lang`, or as written.
     pub fn title_in(&self, lang: &str) -> &str {
@@ -465,6 +725,19 @@ impl Manifest {
     /// The graph `id`, if it adds one.
     pub fn graph(&self, id: &str) -> Option<&GraphDecl> {
         self.graphs.iter().find(|g| g.id == id)
+    }
+
+    /// The service `id`, if it connects to one.
+    pub fn connection(&self, id: &str) -> Option<&Connection> {
+        self.connections.iter().find(|c| c.id == id)
+    }
+
+    /// Whether it connects to nothing that `other` does not list too, and
+    /// asks nothing more of it ([`Connection::within`]).
+    pub fn connects_within(&self, other: &Manifest) -> bool {
+        self.connections
+            .iter()
+            .all(|c| other.connections.iter().any(|o| c.within(o)))
     }
 
     /// The sidebar view `id`, if it adds one.
@@ -828,6 +1101,37 @@ impl Manifest {
             }
         }
 
+        if self.connections.len() > MAX_CONNECTIONS {
+            return Err(format!(
+                "plugin.toml lists {} connections; a plugin may have {MAX_CONNECTIONS} at most",
+                self.connections.len()
+            ));
+        }
+        let mut ids = BTreeSet::new();
+        for c in &self.connections {
+            check_id("[[connection]] id", &c.id, 1)?;
+            c.check()?;
+            if !ids.insert(c.id.as_str()) {
+                return Err(format!("two [[connection]]s have the id \"{}\"", c.id));
+            }
+        }
+        let network = p.permissions.iter().any(|name| name == "network");
+        match (network, self.connections.is_empty()) {
+            (true, true) => {
+                return Err(
+                    "[plugin] permissions lists \"network\": list the service it connects to as a [[connection]], for a plugin reaches no other"
+                        .into(),
+                );
+            }
+            (false, false) => {
+                return Err(
+                    "plugin.toml has a [[connection]]: add \"network\" to [plugin] permissions"
+                        .into(),
+                );
+            }
+            _ => {}
+        }
+
         if self.dependencies.len() > MAX_DEPENDENCIES {
             return Err(format!(
                 "[dependencies] lists {} crates; a plugin may use {MAX_DEPENDENCIES} at most",
@@ -928,6 +1232,7 @@ pub fn permission_bits<S: AsRef<str>>(names: &[S]) -> u8 {
         bits | match name.as_ref() {
             "read" => clew_rules::plugin::READ,
             "git" => clew_rules::plugin::GIT,
+            "network" => clew_rules::plugin::NET,
             _ => 0,
         }
     })
@@ -941,6 +1246,9 @@ pub fn permission_names(bits: u8) -> Vec<String> {
     }
     if bits & clew_rules::plugin::GIT != 0 {
         names.push("git".to_string());
+    }
+    if bits & clew_rules::plugin::NET != 0 {
+        names.push("network".to_string());
     }
     names
 }
@@ -1615,10 +1923,210 @@ regex = "1"
             ["read", "git"]
         );
         assert_eq!(permission_names(0), Vec::<String>::new());
+        assert_eq!(permission_bits(&PERMISSIONS), 7);
+        assert_eq!(permission_names(7), PERMISSIONS);
     }
 }
 
 /// A manifest for tests elsewhere in the crate.
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+
+    /// A plugin that connects to `lines`' service.
+    fn with(lines: &str) -> Result<Manifest, String> {
+        Manifest::parse(&format!(
+            "[plugin]\nid = \"live\"\nname = \"Live\"\nversion = \"0.1.0\"\ndescription = \"d\"\npermissions = [\"network\"]\n\n[[command]]\nid = \"a\"\ntitle = \"A\"\n\n{lines}"
+        ))
+    }
+
+    const PROJECTS: &str = "[[connection]]\nid = \"api\"\ntitle = \"Service\"\naddress = \"https://api.example.com\"\nget = [\"/v1/projects\", \"/v1/projects/*/health\"]\npost = [\"/v1/projects/*/query/read-only\"]\ntoken = \"https://example.com/account/tokens?new=1\"\n";
+
+    #[test]
+    fn a_connection_is_read_and_written() {
+        let m = with(PROJECTS).unwrap();
+        let c = m.connection("api").unwrap();
+        assert_eq!(c.host(), "api.example.com");
+        assert_eq!(c.probe(), Some("/v1/projects"));
+        assert!(m.connection("other").is_none());
+        assert_eq!(Manifest::parse(&m.to_toml()).unwrap(), m);
+    }
+
+    /// The network goes with the services listed, and with no other.
+    #[test]
+    fn the_permission_and_the_services_go_together() {
+        let why = with("").unwrap_err();
+        assert!(why.contains("[[connection]]"), "{why}");
+        let quiet = with(PROJECTS).unwrap().to_toml();
+        let quiet = quiet.replace("permissions = [\"network\"]", "permissions = []");
+        let why = Manifest::parse(&quiet).unwrap_err();
+        assert!(why.contains("\"network\""), "{why}");
+    }
+
+    #[test]
+    fn only_a_host_of_the_internet_is_connected_to() {
+        for bad in [
+            "http://api.example.com",
+            "https://api.example.com/",
+            "https://api.example.com/v1",
+            "https://api.example.com:8443",
+            "https://me@api.example.com",
+            "https://API.example.com",
+            "https://example",
+            "https://localhost",
+            "https://app.localhost",
+            "https://printer.local",
+            "https://metadata.google.internal",
+            "https://127.0.0.1",
+            "https://[::1]",
+            "https://api..example.com",
+            "https://-a.example.com",
+            "https://",
+        ] {
+            let why = with(&PROJECTS.replace("https://api.example.com", bad)).unwrap_err();
+            assert!(why.contains("[[connection]] \"api\""), "{bad}: {why}");
+        }
+        for bad in [
+            "http://example.com/t",
+            "example.com",
+            "https://me@x.com/",
+            "javascript:1",
+        ] {
+            let lines = PROJECTS.replace("https://example.com/account/tokens?new=1", bad);
+            let why = with(&lines).unwrap_err();
+            assert!(why.contains("where a token is made"), "{bad}: {why}");
+        }
+    }
+
+    const OWN: &str = "[[connection]]\nid = \"own\"\ntitle = \"Own Service\"\nheader = \"apikey\"\nget = [\"/admin/tables\", \"/rows/*\"]\n";
+
+    /// A service each user runs their own of has no address in
+    /// `plugin.toml`, and no page where a token is made: they give both.
+    #[test]
+    fn a_server_of_the_users_own_has_no_address() {
+        let m = with(OWN).unwrap();
+        let c = m.connection("own").unwrap();
+        assert!(c.is_own());
+        assert_eq!(c.host(), OWN_SERVER);
+        assert_eq!(c.probe(), Some("/admin/tables"));
+        assert_eq!(c.allows("/rows/users", false), Ok(()));
+        assert!(c.allows("/rows/users", true).is_err());
+        assert_eq!(Manifest::parse(&m.to_toml()).unwrap(), m);
+        // One at an address still says where its token is made.
+        let at = OWN.replace("header", "address = \"https://a.example.com\"\nheader");
+        assert!(with(&at).is_err());
+        assert!(!with(PROJECTS).unwrap().connections[0].is_own());
+        // From one host to a server of their own is further.
+        let fixed = with(PROJECTS).unwrap();
+        let open = PROJECTS.replace("address = \"https://api.example.com\"\n", "");
+        let open = with(&open).unwrap();
+        assert!(!open.connects_within(&fixed));
+        assert!(!fixed.connects_within(&open));
+    }
+
+    /// A token goes in a header made for one, never in one that tells the
+    /// server something else.
+    #[test]
+    fn a_token_goes_in_a_header_made_for_one() {
+        for good in ["apikey", "x-api-key"] {
+            assert!(with(&OWN.replace("apikey", good)).is_ok(), "{good}");
+        }
+        for bad in [
+            "Apikey",
+            "api key",
+            "api_key",
+            "host",
+            "cookie",
+            "authorization",
+            "content-length",
+            "transfer-encoding",
+            "proxy-authorization",
+            "sec-fetch-site",
+            "x-forwarded-for",
+            "a\\r\\nb",
+        ] {
+            let why = with(&OWN.replace("apikey", bad)).unwrap_err();
+            assert!(why.contains("header"), "{bad}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_path_listed_is_one_of_plain_names() {
+        for bad in [
+            "v1", "/", "/v1/", "/v1//x", "/v1/../x", "/v1/./x", "/v1/a*", "/v1?x=1", "/v1#a",
+            "/a b", "/%2e%2e", "/a\\\\b", "/é",
+        ] {
+            let why = with(&PROJECTS.replace("/v1/projects/*/health", bad)).unwrap_err();
+            assert!(why.contains("is not a path"), "{bad}: {why}");
+        }
+        let none = "[[connection]]\nid = \"api\"\ntitle = \"S\"\naddress = \"https://a.example.com\"\ntoken = \"https://example.com\"\n";
+        let why = with(none).unwrap_err();
+        assert!(why.contains("asks for nothing"), "{why}");
+        let many: Vec<String> = (0..=MAX_PATHS).map(|n| format!("\"/p{n}\"")).collect();
+        let why = with(&format!("{none}get = [{}]\n", many.join(", "))).unwrap_err();
+        assert!(why.contains("33 paths"), "{why}");
+        let why = with(&format!("{PROJECTS}\n{PROJECTS}")).unwrap_err();
+        assert!(why.contains("the id \"api\""), "{why}");
+    }
+
+    /// A request goes where its connection says and nowhere else: not to a
+    /// path like one listed, longer, shorter or written to be read as
+    /// another, and not as the other kind of request.
+    #[test]
+    fn a_request_goes_only_to_a_path_listed() {
+        let m = with(PROJECTS).unwrap();
+        let c = m.connection("api").unwrap();
+        for (path, post) in [
+            ("/v1/projects", false),
+            ("/v1/projects/abc/health", false),
+            ("/v1/projects/a b?c/health", false),
+            ("/v1/projects/abc/query/read-only", true),
+        ] {
+            assert_eq!(c.allows(path, post), Ok(()), "{path}");
+        }
+        for (path, post) in [
+            ("/v1/projects", true),
+            ("/v1/projects/abc/query/read-only", false),
+            ("/v1/projects/abc/query", true),
+            ("/v1/projects/abc", false),
+            ("/v1/projects/", false),
+            ("/v1/projects//health", false),
+            ("/v1/projects/../health", false),
+            ("/v1/projects/./health", false),
+            ("/v1/projects/a/b/health", false),
+            ("/v1/projects/a\n/health", false),
+            ("v1/projects", false),
+            ("", false),
+            ("/", false),
+        ] {
+            assert!(c.allows(path, post).is_err(), "{path:?}");
+        }
+    }
+
+    /// A build that connects to what the one before did, or to less of it,
+    /// asks for nothing new. Another host, another path or another service
+    /// is new.
+    #[test]
+    fn what_reaches_further_is_new() {
+        let before = with(PROJECTS).unwrap();
+        let less = with(&PROJECTS.replace(", \"/v1/projects/*/health\"", "")).unwrap();
+        assert!(before.connects_within(&before));
+        assert!(less.connects_within(&before));
+        assert!(!before.connects_within(&less));
+        for changed in [
+            PROJECTS.replace("//api.example.com", "//api.example.org"),
+            PROJECTS.replace("*/health", "*/api-keys"),
+            PROJECTS.replace("query/read-only", "query"),
+            PROJECTS.replace("id = \"api\"", "id = \"two\""),
+        ] {
+            assert!(
+                !with(&changed).unwrap().connects_within(&before),
+                "{changed}"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests_support {
     use super::Manifest;

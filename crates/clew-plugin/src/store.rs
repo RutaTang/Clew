@@ -99,6 +99,8 @@ pub struct Offered<'a> {
     pub version: &'a str,
     /// The permissions it needs.
     pub needs: u8,
+    /// Its `plugin.toml`, once its file is read: what it connects to.
+    pub manifest: Option<&'a Manifest>,
     /// Its name as its author wrote it, and in `lang`, the reader's
     /// language.
     pub name: &'a str,
@@ -191,8 +193,9 @@ impl Record {
     /// Whether `offered` may be installed over it with nobody asked. The
     /// user left it to be kept up to date; it came from the registry, and
     /// this does from the same repository; and all they approved stays as
-    /// it was: its name, as they read it too, and no permission it did not
-    /// have. Anything else is for them to say.
+    /// it was: its name, as they read it too, no permission it did not
+    /// have, and no service asked for what it did not ask. Anything else is
+    /// for them to say.
     pub fn may_update(&self, offered: Offered<'_>) -> bool {
         self.auto_update
             && matches!(self.origin, Origin::Registry(_))
@@ -202,6 +205,7 @@ impl Record {
             && clew_rules::plugin::may_link(offered.needs, self.granted())
             && self.manifest().is_some_and(|m| {
                 m.plugin.name == offered.name
+                    && offered.manifest.is_none_or(|new| new.connects_within(&m))
                     && m.name_in(offered.lang) == offered.name_here
                     && version_order(offered.version, &m.plugin.version)
                         == std::cmp::Ordering::Greater
@@ -364,6 +368,7 @@ pub fn install(
         later: toml::Table::new(),
     };
     let id = inspected.manifest.plugin.id.clone();
+    let named = id.clone();
     // The copy, its record and the sweep under one lock: no other install
     // or remove sweeps between the copy written and its record.
     Store::update_and_sweep(data, move |store| {
@@ -382,6 +387,16 @@ pub fn install(
         store.plugin.insert(id, record.clone());
         Ok(record)
     })
+    .inspect(|_| forget_tokens(data, &named, Some(&inspected.manifest)))
+}
+
+/// The tokens of the plugin `id` that nothing of `manifest` asks for any
+/// more go, and with none — it was removed — all of them. One that cannot
+/// be taken out is said in the log: the plugin itself is as asked.
+fn forget_tokens(data: &Path, id: &str, manifest: Option<&Manifest>) {
+    if let Err(why) = crate::tokens::keep_only(data, id, manifest) {
+        eprintln!("[clew] the tokens of the plugin {id} were not taken out: {why}");
+    }
 }
 
 /// Why [`update`] installed nothing: what it was asked to install is for the
@@ -409,6 +424,7 @@ pub fn update(
         from,
         version: &plugin.version,
         needs: inspected.needs,
+        manifest: Some(&inspected.manifest),
         name: &plugin.name,
         name_here: inspected.manifest.name_in(lang),
         lang,
@@ -432,6 +448,7 @@ pub fn update(
         store.plugin.insert(plugin.id.clone(), record.clone());
         Ok(record)
     })
+    .inspect(|_| forget_tokens(data, &plugin.id, Some(&inspected.manifest)))
 }
 
 /// Write the approved copy, read-only, unless it is there already with the
@@ -578,7 +595,7 @@ pub fn set_setting(
     })
 }
 
-/// Remove the plugin `id`, and its file.
+/// Remove the plugin `id`, its file, and the tokens it was given.
 pub fn remove(data: &Path, id: &str) -> Result<(), String> {
     Store::update_and_sweep(data, |store| {
         store
@@ -586,7 +603,9 @@ pub fn remove(data: &Path, id: &str) -> Result<(), String> {
             .remove(id)
             .map(drop)
             .ok_or_else(|| format!("no plugin \"{id}\" is installed"))
-    })
+    })?;
+    forget_tokens(data, id, None);
+    Ok(())
 }
 
 /// Remove the copies no record names any more. Best effort: a copy left
@@ -634,7 +653,7 @@ mod tests {
             exports: Vec::new(),
             needs,
             sha256: Sha256::digest(bytes).into(),
-            api: crate::inspect::Api::V0_3,
+            api: crate::inspect::Api::V0_4,
         }
     }
 
@@ -791,6 +810,7 @@ mod tests {
             from: "https://github.com/Ada/Sample/releases/download/v2/sample.wasm",
             version: "2.0.0",
             needs: READ,
+            manifest: None,
             name: &before.manifest().unwrap().plugin.name,
             name_here: named_in("ja").manifest.name_in("zh"),
             lang: "zh",
@@ -841,6 +861,63 @@ mod tests {
             update(&data, b"five", &five, next).unwrap_err(),
             NOT_AN_UPDATE
         );
+    }
+
+    /// A later version that asks more of the service it connects to, or
+    /// another, is the user's to say; the token given for it stays with
+    /// what still asks for it, and goes with the plugin.
+    #[test]
+    fn a_wider_connection_is_not_an_update() {
+        use clew_rules::plugin::NET;
+        let data = temp("connects");
+        let next = "https://github.com/ada/sample/releases/download/v2/sample.wasm";
+        let connects = |bytes: &[u8], number: &str, host: &str, paths: &[&str]| {
+            let mut one = version(bytes, number, NET);
+            one.manifest.plugin.permissions = vec!["network".into()];
+            one.manifest.connections = vec![crate::manifest::Connection {
+                id: "api".into(),
+                title: "Service".into(),
+                address: format!("https://{host}"),
+                get: paths.iter().map(|p| p.to_string()).collect(),
+                post: Vec::new(),
+                token: "https://example.com".into(),
+                header: String::new(),
+                description: String::new(),
+                translations: BTreeMap::new(),
+            }];
+            one
+        };
+        let one = connects(b"one", "1.0.0", "a.example.com", &["/x"]);
+        let from = Origin::Registry(LISTED.into());
+        install(&data, b"one", &one, from).unwrap();
+        let service = one.manifest.connections[0].clone();
+        let given = crate::tokens::Given {
+            address: service.address.clone(),
+            token: "abc".into(),
+        };
+        crate::tokens::keep(&data, "sample", &service, given).unwrap();
+        for wider in [
+            connects(b"two", "2.0.0", "a.example.com", &["/x", "/y"]),
+            connects(b"two", "2.0.0", "b.example.com", &["/x"]),
+        ] {
+            let why = update(&data, b"two", &wider, next).unwrap_err();
+            assert_eq!(why, NOT_AN_UPDATE);
+        }
+        let same = connects(b"two", "2.0.0", "a.example.com", &["/x"]);
+        update(&data, b"two", &same, next).unwrap();
+        assert!(crate::tokens::connected(&data, "sample", &service));
+        // Approved by the user, it connects elsewhere from now on.
+        let moved = connects(b"three", "3.0.0", "b.example.com", &["/x"]);
+        let record = install(&data, b"three", &moved, Origin::Registry(next.into())).unwrap();
+        assert!(!crate::tokens::connected(&data, "sample", &service));
+        let service = record.manifest().unwrap().connections[0].clone();
+        let given = crate::tokens::Given {
+            address: service.address.clone(),
+            token: "abc".into(),
+        };
+        crate::tokens::keep(&data, "sample", &service, given).unwrap();
+        remove(&data, "sample").unwrap();
+        assert!(!crate::tokens::connected(&data, "sample", &service));
     }
 
     /// What the user set a plugin's settings to is kept through its new

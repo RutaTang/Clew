@@ -703,6 +703,9 @@ pub(crate) const MESSAGES: &[&str] = &[
         "this server speaks only the old HTTP+SSE transport (MCP 2024-11-05), which Clew does not support. Use its Streamable HTTP endpoint, or run it over stdio"
     ),
     tr_noop!("through the proxy {proxy}: {why}"),
+    tr_noop!("it could not be asked: {e}"),
+    tr_noop!("only HTTPS addresses are asked"),
+    tr_noop!("{address} is not the address of a service"),
     tr_noop!("timed out because the SOCKS proxy {name} did not finish its handshake"),
     tr_noop!(
         "timed out because the download stayed below {arg1} KiB/s for {arg2} s (after the first {arg3} s)"

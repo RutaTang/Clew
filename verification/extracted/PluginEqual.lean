@@ -527,6 +527,9 @@ theorem lit_project : bs [99#u8, 108#u8, 101#u8, 119#u8, 58#u8, 112#u8, 108#u8, 
 theorem lit_git : bs [99#u8, 108#u8, 101#u8, 119#u8, 58#u8, 112#u8, 108#u8, 117#u8, 103#u8, 105#u8, 110#u8, 47#u8, 103#u8, 105#u8, 116#u8] = b "clew:plugin/git" := by
   rw [show b "clew:plugin/git" = [99, 108, 101, 119, 58, 112, 108, 117, 103, 105, 110, 47, 103, 105, 116] by decide]; rfl
 
+theorem lit_net : bs [99#u8, 108#u8, 101#u8, 119#u8, 58#u8, 112#u8, 108#u8, 117#u8, 103#u8, 105#u8, 110#u8, 47#u8, 110#u8, 101#u8, 116#u8] = b "clew:plugin/net" := by
+  rw [show b "clew:plugin/net" = [99, 108, 101, 119, 58, 112, 108, 117, 103, 105, 110, 47, 110, 101, 116] by decide]; rfl
+
 theorem lit_host : bs [99#u8, 108#u8, 101#u8, 119#u8, 58#u8, 112#u8, 108#u8, 117#u8, 103#u8, 105#u8, 110#u8, 47#u8, 104#u8, 111#u8, 115#u8, 116#u8] = b "clew:plugin/host" := by
   rw [show b "clew:plugin/host" = [99, 108, 101, 119, 58, 112, 108, 117, 103, 105, 110, 47, 104, 111, 115, 116] by decide]; rfl
 
@@ -627,6 +630,7 @@ theorem need_of_ok (s : Slice Std.U8) :
     ∃ v, need_of s = ok v ∧ v.val = needOf (bs s.val) := by
   have hR : (clew_rules.plugin.READ : Std.U8).val = 1 := by unfold clew_rules.plugin.READ; rfl
   have hG : (clew_rules.plugin.GIT : Std.U8).val = 2 := by unfold clew_rules.plugin.GIT; rfl
+  have hN : (clew_rules.plugin.NET : Std.U8).val = 4 := by unfold clew_rules.plugin.NET; rfl
   have hU : (clew_rules.plugin.UNKNOWN : Std.U8).val = 128 := by
     unfold clew_rules.plugin.UNKNOWN; rfl
   obtain ⟨r, hr, hrle, hrv⟩ := unversioned_len_ok s
@@ -636,25 +640,29 @@ theorem need_of_ok (s : Slice Std.U8) :
     rw [hnmv, ← hrv]; simp [List.slice]
   unfold need_of
   simp only [hr, bind_ok, Slice.index_SliceIndexRangeToUsizeSliceInst, hnm, lift,
-    Bytes.same_bytes_ok, Array.val_to_slice, Array.make_val, lit_project, lit_git, lit_host,
-    lit_types, hname, wasi_linked_ok]
+    Bytes.same_bytes_ok, Array.val_to_slice, Array.make_val, lit_project, lit_git, lit_net,
+    lit_host, lit_types, hname, wasi_linked_ok]
   unfold needOf needOfName
   have ep : b "clew:plugin/project" = [99, 108, 101, 119, 58, 112, 108, 117, 103, 105, 110, 47,
     112, 114, 111, 106, 101, 99, 116] := by decide
   have eg : b "clew:plugin/git" = [99, 108, 101, 119, 58, 112, 108, 117, 103, 105, 110, 47,
     103, 105, 116] := by decide
+  have en : b "clew:plugin/net" = [99, 108, 101, 119, 58, 112, 108, 117, 103, 105, 110, 47,
+    110, 101, 116] := by decide
   have eh : b "clew:plugin/host" = [99, 108, 101, 119, 58, 112, 108, 117, 103, 105, 110, 47,
     104, 111, 115, 116] := by decide
   have et : b "clew:plugin/types" = [99, 108, 101, 119, 58, 112, 108, 117, 103, 105, 110, 47,
     116, 121, 112, 101, 115] := by decide
-  rw [ep, eg, eh, et]
-  rw [ep, eg, eh, et] at *
+  rw [ep, eg, en, eh, et]
+  rw [ep, eg, en, eh, et] at *
   generalize unversioned (bs s.val) = n
   by_cases h1 : n = [99, 108, 101, 119, 58, 112, 108, 117, 103, 105, 110, 47,
     112, 114, 111, 106, 101, 99, 116]
   · exact ⟨clew_rules.plugin.READ, by simp [h1], by simp [h1, hR, Clew.Plugin.READ]⟩
   by_cases h2 : n = [99, 108, 101, 119, 58, 112, 108, 117, 103, 105, 110, 47, 103, 105, 116]
   · exact ⟨clew_rules.plugin.GIT, by simp [h2], by simp [h2, hG, Clew.Plugin.GIT]⟩
+  by_cases h6 : n = [99, 108, 101, 119, 58, 112, 108, 117, 103, 105, 110, 47, 110, 101, 116]
+  · exact ⟨clew_rules.plugin.NET, by simp [h6], by simp [h6, hN, Clew.Plugin.NET]⟩
   by_cases h3 : n = [99, 108, 101, 119, 58, 112, 108, 117, 103, 105, 110, 47,
     104, 111, 115, 116]
   · exact ⟨0#u8, by simp [h3], by simp [h3]⟩
@@ -662,9 +670,9 @@ theorem need_of_ok (s : Slice Std.U8) :
     116, 121, 112, 101, 115]
   · exact ⟨0#u8, by simp [h4], by simp [h4]⟩
   cases h5 : wasiLinked n
-  · exact ⟨clew_rules.plugin.UNKNOWN, by simp [h1, h2, h3, h4, h5],
-      by simp [h1, h2, h3, h4, h5, hU, Clew.Plugin.UNKNOWN]⟩
-  · exact ⟨0#u8, by simp [h1, h2, h3, h4, h5], by simp [h1, h2, h3, h4, h5]⟩
+  · exact ⟨clew_rules.plugin.UNKNOWN, by simp [h1, h2, h3, h4, h5, h6],
+      by simp [h1, h2, h3, h4, h5, h6, hU, Clew.Plugin.UNKNOWN]⟩
+  · exact ⟨0#u8, by simp [h1, h2, h3, h4, h5, h6], by simp [h1, h2, h3, h4, h5, h6]⟩
 
 /-! ## The code that runs is the model, and what that means
 
@@ -712,13 +720,15 @@ theorem foldNeeds_ok (imps : List (Slice Std.U8)) (a : Std.U8) :
 /-- **The code links a plugin only with what it was granted.** Whatever a
 component imports and whatever was granted: when the crate folds what the
 imports need (`with_need` from none) and `may_link` says yes, every import
-is one Clew provides, one that reads the project was granted *read*, and one
-that reads its history was granted *git*. -/
+is one Clew provides, one that reads the project was granted *read*, one that
+reads its history was granted *git*, and one that reaches a service was
+granted *net*. -/
 theorem code_links_only_what_was_granted (imps : List (Slice Std.U8)) (g n : Std.U8)
     (hn : foldNeeds imps 0#u8 = ok n) (hl : may_link n g = ok true) :
     ∀ i ∈ imps, needOf (bs i.val) ≠ Clew.Plugin.UNKNOWN ∧
       (needOf (bs i.val) = Clew.Plugin.READ → g.val &&& Clew.Plugin.READ = Clew.Plugin.READ) ∧
-      (needOf (bs i.val) = Clew.Plugin.GIT → g.val &&& Clew.Plugin.GIT = Clew.Plugin.GIT) := by
+      (needOf (bs i.val) = Clew.Plugin.GIT → g.val &&& Clew.Plugin.GIT = Clew.Plugin.GIT) ∧
+      (needOf (bs i.val) = Clew.Plugin.NET → g.val &&& Clew.Plugin.NET = Clew.Plugin.NET) := by
   obtain ⟨v, hv, hvv⟩ := foldNeeds_ok imps 0#u8
   rw [hn] at hv; simp only [Result.ok.injEq] at hv; subst hv
   rw [may_link_ok] at hl

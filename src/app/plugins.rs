@@ -18,6 +18,7 @@ use clew_plugin::runtime::{
 use clew_plugin::store::{Origin as Source, Record, Store};
 use clew_plugin::{Inspected, Manifest};
 
+pub(crate) mod connecting;
 mod keys;
 mod registry;
 mod settings;
@@ -264,10 +265,19 @@ pub struct PendingInstall {
 
 impl PendingInstall {
     /// The permissions it needs that the version installed now does not
-    /// have: what is new on the card.
+    /// have: what is new on the card. One that reaches more of the internet
+    /// than that version did asks for the network anew.
     pub(crate) fn new_permissions(&self) -> u8 {
         let before = self.previous.as_ref().map_or(0, |p| p.record.granted());
-        self.inspected.needs & !before
+        let wider = self
+            .previous
+            .as_ref()
+            .is_some_and(|p| !self.inspected.manifest.connects_within(&p.manifest));
+        let net = match wider {
+            true => clew_rules::plugin::NET,
+            false => 0,
+        };
+        self.inspected.needs & (!before | net)
     }
 
     /// Whether Clew will keep it up to date once it is installed: one of
@@ -469,6 +479,8 @@ pub struct PluginPage {
     pub(crate) markdown: HashMap<usize, Vec<iced::widget::markdown::Item>>,
     /// Each code block coloured, by its place in the view.
     pub(crate) code: HashMap<usize, Vec<crate::highlight::HlLine>>,
+    /// Each diagram arranged, by its place in the view.
+    pub(crate) diagrams: HashMap<usize, crate::columnlayout::Arranged>,
     /// The run that showed it, to run again from the page: come back to
     /// from a row opened, it may be stale, and running it again meant the
     /// palette and the question typed anew.
@@ -490,6 +502,7 @@ impl PluginPage {
         }
         let mut markdown = HashMap::new();
         let mut code = HashMap::new();
+        let mut diagrams = HashMap::new();
         for (i, block) in view.blocks.iter().enumerate() {
             match block {
                 Block::Text(text) => {
@@ -502,6 +515,9 @@ impl PluginPage {
                         .and_then(crate::highlight::lang_for_fence);
                     code.insert(i, crate::highlight::highlight_lines(&c.text, lang));
                 }
+                Block::Diagram(diagram) => {
+                    diagrams.insert(i, crate::ui::arranged_diagram(diagram));
+                }
                 _ => {}
             }
         }
@@ -511,6 +527,7 @@ impl PluginPage {
             view,
             markdown,
             code,
+            diagrams,
             again: None,
         }
     }
@@ -528,6 +545,13 @@ pub struct Plugins {
     pub(crate) running: Option<String>,
     /// That command as it was run: a page's ↻ turns only for its own run.
     pub(crate) running_again: Option<Again>,
+    /// Counts the services asked whether they take a token, to know an
+    /// answer to the last asking from one before it.
+    connects: u64,
+    /// The command being run again as a service was connected, the one it
+    /// asked for or another of its plugin's: one that asks at each run would
+    /// have Settings opened again as it closed.
+    just_connected: Option<Again>,
     /// How far it has come, as it says (`plugin_host::unpack_progress`).
     pub(crate) progress: Option<Arc<std::sync::atomic::AtomicU64>>,
     /// Set to stop it (`Host::stop_asked`): its chip's Stop.
@@ -817,6 +841,18 @@ impl Plugins {
         }
     }
 
+    /// The log of plugin `id` while it ran is noted. A service it asked for
+    /// is shown only for a command the user ran
+    /// ([`App::on_plugin_ran`]): not as a view of the sidebar or a graph is
+    /// made, with nobody asking.
+    pub(crate) fn hear(&mut self, id: &str, said: Vec<HostEvent>) {
+        for event in said {
+            if let HostEvent::Log(level, line) = event {
+                self.note(id, level, line);
+            }
+        }
+    }
+
     /// Forget what this window kept of plugin `id`'s copy: replaced or
     /// removed, its log, failure and damaged copy are not the next one's.
     fn forget_copy(&mut self, id: &str) {
@@ -1028,6 +1064,24 @@ pub enum PluginMsg {
     /// No key came since the edit of this number.
     FieldsRested(u64),
     KeepFields,
+    /// What is typed in the field for the token of the page's plugin's
+    /// connection of this id.
+    EditToken(String, connecting::Secret),
+    /// What is typed in the field for where that connection's server is,
+    /// one of the user's own.
+    EditAddress(String, String),
+    /// Ask the service whether it takes that token, and keep it if so.
+    Connect(String),
+    /// Forget the token of that connection.
+    Disconnect(String),
+    /// The service took the token of plugin `id`'s `connection`, or why
+    /// not: the answer to the asking numbered `number`.
+    Connected {
+        id: String,
+        connection: String,
+        number: u64,
+        result: Result<(), clew_plugin::connect::NotConnected>,
+    },
     /// The later versions installed with nobody asked, or why not.
     Updated(Arc<Vec<registry::Updated>>),
     /// Another window changed what is installed or turned on: read the
@@ -1897,7 +1951,8 @@ impl App {
                         };
                     }
                     let host = host(handle).with_stop(stop);
-                    let host = Arc::new(host.with_settings(record.settings.clone()));
+                    let host = host.with_settings(record.settings.clone());
+                    let host = Arc::new(host.with_tokens(data.clone(), record_id));
                     let (loaded, fresh) = match loaded {
                         Some(loaded) => (loaded, false),
                         None => match load(&runtime, &data, &record) {
@@ -1975,9 +2030,7 @@ impl App {
             .and_then(|p| self.plugins.get(p))
             .is_some_and(|p| p.record.fingerprint == fingerprint);
         if let Some(plugin) = plugin.as_ref().filter(|_| current) {
-            for HostEvent::Log(level, line) in ran.log {
-                self.plugins.note(plugin, level, line);
-            }
+            self.plugins.hear(plugin, ran.log);
         }
         if let Some((fp, loaded)) = ran.loaded.filter(|_| current) {
             self.plugins.loaded.insert(fp, loaded);
@@ -2320,7 +2373,8 @@ impl App {
                         };
                     }
                     let host = host(handle).with_progress(progress).with_stop(stop);
-                    let host = Arc::new(host.with_settings(record.settings.clone()));
+                    let host = host.with_settings(record.settings.clone());
+                    let host = Arc::new(host.with_tokens(data.clone(), id));
                     let (loaded, fresh) = match loaded {
                         Some(loaded) => (loaded, false),
                         None => match load(&runtime, &data, &record) {
@@ -2363,8 +2417,62 @@ impl App {
         )
     }
 
-    /// A run's end: show what it gave back.
+    /// Run again what `again` says was run.
+    pub(crate) fn run_again(&mut self, again: Again) -> Task<Message> {
+        self.run_plugin(
+            &again.id,
+            &again.command,
+            again.input,
+            again.at,
+            again.context,
+            again.row,
+        )
+    }
+
+    /// A run's end: show what it gave back, and where a service it asked
+    /// for is connected.
     fn on_plugin_ran(
+        &mut self,
+        id: String,
+        title: String,
+        again: Again,
+        fingerprint: String,
+        ran: Ran,
+    ) -> Task<Message> {
+        // Asked for by a copy replaced since, it is not shown: the new one
+        // may list other services.
+        let current = self
+            .plugins
+            .get(&id)
+            .is_some_and(|p| p.record.fingerprint == fingerprint);
+        let answered = self.plugins.just_connected.take().as_ref() == Some(&again);
+        let asked = ran.log.iter().rev().find_map(|event| match event {
+            HostEvent::Connect(connection) if current && !answered => Some(connection.clone()),
+            _ => None,
+        });
+        // Done where it only asked for that: Settings is its answer.
+        let nothing = matches!(ran.outcome, Ok(Outcome::Nothing));
+        let only_asked = asked.is_some() && nothing;
+        let said = self.status.clone();
+        let shown = self.show_plugin_ran(id.clone(), title, again.clone(), fingerprint, ran);
+        let Some(connection) = asked else {
+            // A row that does no more than have a service connected (its
+            // token replaced): what it stands on is shown by the new one.
+            let page = self.proj.plugin_page.as_ref();
+            let page = page.filter(|page| answered && nothing && page.id == id);
+            return match page.and_then(|page| page.again.clone()) {
+                Some(again) => Task::batch([shown, self.run_again(again)]),
+                None => shown,
+            };
+        };
+        if only_asked {
+            self.status = said;
+        }
+        Task::batch([shown, self.ask_to_connect(&id, connection, again)])
+    }
+
+    /// [`App::on_plugin_ran`], but for a service asked for.
+    fn show_plugin_ran(
         &mut self,
         id: String,
         title: String,
@@ -2385,9 +2493,7 @@ impl App {
             .get(&id)
             .is_some_and(|p| p.record.fingerprint == fingerprint);
         if current {
-            for HostEvent::Log(level, line) in ran.log {
-                self.plugins.note(&id, level, line);
-            }
+            self.plugins.hear(&id, ran.log);
             if let Some((fingerprint, loaded)) = ran.loaded {
                 self.plugins.loaded.insert(fingerprint, loaded);
             }
@@ -2932,13 +3038,16 @@ impl App {
                     let log: Vec<String> = host
                         .take_events()
                         .into_iter()
-                        .map(|HostEvent::Log(level, line)| {
+                        .filter_map(|event| {
+                            let HostEvent::Log(level, line) = event else {
+                                return None;
+                            };
                             let level = match level {
                                 Level::Info => "info",
                                 Level::Warning => "warning",
                                 Level::Error => "error",
                             };
-                            format!("[{level}] {line}")
+                            Some(format!("[{level}] {line}"))
                         })
                         .collect();
                     let mut answer = match outcome {
@@ -3323,14 +3432,7 @@ impl App {
                     false => shown,
                 }
             }
-            PluginMsg::RunAgain(again) => self.run_plugin(
-                &again.id,
-                &again.command,
-                again.input,
-                again.at,
-                again.context,
-                again.row,
-            ),
+            PluginMsg::RunAgain(again) => self.run_again(again),
             PluginMsg::ShowSide(side) => self.show_side_view(side),
             PluginMsg::SideSearch(text) => {
                 self.side_search = text;
@@ -3766,7 +3868,21 @@ impl App {
                 }
                 self.reload_plugins()
             }
-            PluginMsg::StoreChanged => self.reload_plugins(),
+            PluginMsg::StoreChanged => {
+                let read = self.reload_plugins();
+                self.read_connections();
+                read
+            }
+            PluginMsg::EditToken(connection, typed) => self.edit_token(connection, typed),
+            PluginMsg::EditAddress(connection, typed) => self.edit_address(connection, typed),
+            PluginMsg::Connect(connection) => self.connect_service(connection),
+            PluginMsg::Disconnect(connection) => self.disconnect_service(&connection),
+            PluginMsg::Connected {
+                id,
+                connection,
+                number,
+                result,
+            } => self.on_connected(&id, connection, number, result),
             PluginMsg::OpenPage(id) => self.open_plugin_page(id),
             PluginMsg::LeavePage => self.leave_plugin_page(),
             PluginMsg::SetAutoUpdate(id, on) => self.set_auto_update(&id, on),

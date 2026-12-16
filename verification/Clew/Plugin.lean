@@ -11,13 +11,14 @@ Lean (`extracted/ClewRules.lean`); `extracted/Equal.lean` proves that
 translation computes exactly what this model computes.
 
 **What it may call.** A plugin's permissions are what its code imports:
-`clew:plugin/project` takes *read*, `clew:plugin/git` takes *git*, Clew's
-own `host` and `types` and the WASI interfaces Clew links (with nothing
+`clew:plugin/project` takes *read*, `clew:plugin/git` takes *git*,
+`clew:plugin/net` takes *net*, Clew's own `host` and `types` and the WASI interfaces Clew links (with nothing
 behind them) take none, and anything else is unknown. It is linked only
 when nothing it imports is unknown and every permission its imports take
 was granted (`mayLink`). Proved here: that is exactly the rule — a plugin
 that imports `project` is never linked without *read*, one that imports
-`git` never without *git*, and one that imports anything Clew does not
+`git` never without *git*, one that imports `net` never without *net*, and
+one that imports anything Clew does not
 know is never linked at all, whatever was granted.
 
 **The names of its things.** A plugin's id names its folders; a request's
@@ -45,6 +46,8 @@ def b (s : String) : List Nat := s.toList.map Char.toNat
 def READ : Nat := 1
 /-- Read the project's git history. -/
 def GIT : Nat := 2
+/-- Send requests to the services its manifest lists. -/
+def NET : Nat := 4
 /-- An import Clew does not provide: never granted. -/
 def UNKNOWN : Nat := 128
 
@@ -67,6 +70,7 @@ def wasiLinked (name : List Nat) : Bool := wasiPackages.any (inPackage name)
 def needOfName (name : List Nat) : Nat :=
   if name == b "clew:plugin/project" then READ
   else if name == b "clew:plugin/git" then GIT
+  else if name == b "clew:plugin/net" then NET
   else if name == b "clew:plugin/host" || name == b "clew:plugin/types" || wasiLinked name then 0
   else UNKNOWN
 
@@ -83,35 +87,43 @@ def mayLink (needed granted : Nat) : Bool :=
 
 /-- What `needOf` can say. -/
 theorem needOf_cases (imp : List Nat) :
-    needOf imp = 0 ∨ needOf imp = READ ∨ needOf imp = GIT ∨ needOf imp = UNKNOWN := by
+    needOf imp = 0 ∨ needOf imp = READ ∨ needOf imp = GIT ∨ needOf imp = NET ∨
+      needOf imp = UNKNOWN := by
   unfold needOf needOfName
   split
   · exact .inr (.inl rfl)
   · split
     · exact .inr (.inr (.inl rfl))
     · split
-      · exact .inl rfl
-      · exact .inr (.inr (.inr rfl))
+      · exact .inr (.inr (.inr (.inl rfl)))
+      · split
+        · exact .inl rfl
+        · exact .inr (.inr (.inr (.inr rfl)))
 
 /-- The values the permissions of any imports together can take. -/
-def together : List Nat := [0, 1, 2, 3, 128, 129, 130, 131]
+def together : List Nat :=
+  [0, 1, 2, 3, 4, 5, 6, 7, 128, 129, 130, 131, 132, 133, 134, 135]
 
 theorem together_step (a x : Nat) (ha : a ∈ together)
-    (hx : x = 0 ∨ x = READ ∨ x = GIT ∨ x = UNKNOWN) : a ||| x ∈ together := by
+    (hx : x = 0 ∨ x = READ ∨ x = GIT ∨ x = NET ∨ x = UNKNOWN) : a ||| x ∈ together := by
   simp only [together, List.mem_cons, List.not_mem_nil, or_false] at ha
-  simp only [READ, GIT, UNKNOWN] at hx
-  rcases ha with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-    rcases hx with rfl | rfl | rfl | rfl <;> decide
+  simp only [READ, GIT, NET, UNKNOWN] at hx
+  rcases ha with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+      rfl | rfl | rfl <;>
+    rcases hx with rfl | rfl | rfl | rfl | rfl <;> decide
 
 /-- One bit of permissions folded together: set when it was set already or
 when an import adds it. -/
 theorem bit_step (a x k : Nat) (ha : a ∈ together)
-    (hx : x = 0 ∨ x = READ ∨ x = GIT ∨ x = UNKNOWN) (hk : k = 1 ∨ k = 2 ∨ k = 128) :
+    (hx : x = 0 ∨ x = READ ∨ x = GIT ∨ x = NET ∨ x = UNKNOWN)
+    (hk : k = 1 ∨ k = 2 ∨ k = 4 ∨ k = 128) :
     ((a ||| x) &&& k == k) = ((a &&& k == k) || x == k) := by
   simp only [together, List.mem_cons, List.not_mem_nil, or_false] at ha
-  simp only [READ, GIT, UNKNOWN] at hx
-  rcases ha with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-    rcases hx with rfl | rfl | rfl | rfl <;> rcases hk with rfl | rfl | rfl <;> decide
+  simp only [READ, GIT, NET, UNKNOWN] at hx
+  rcases ha with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+      rfl | rfl | rfl <;>
+    rcases hx with rfl | rfl | rfl | rfl | rfl <;>
+    rcases hk with rfl | rfl | rfl | rfl <;> decide
 
 theorem fold_together (imps : List (List Nat)) (a : Nat) (ha : a ∈ together) :
     imps.foldl (fun all i => all ||| needOf i) a ∈ together := by
@@ -120,7 +132,7 @@ theorem fold_together (imps : List (List Nat)) (a : Nat) (ha : a ∈ together) :
   | cons i is ih => exact ih _ (together_step a _ ha (needOf_cases i))
 
 theorem fold_bit (imps : List (List Nat)) (a k : Nat) (ha : a ∈ together)
-    (hk : k = 1 ∨ k = 2 ∨ k = 128) :
+    (hk : k = 1 ∨ k = 2 ∨ k = 4 ∨ k = 128) :
     (imps.foldl (fun all i => all ||| needOf i) a &&& k == k) =
       ((a &&& k == k) || imps.any (fun i => needOf i == k)) := by
   induction imps generalizing a with
@@ -135,20 +147,22 @@ theorem needs_together (imps : List (List Nat)) : needs imps ∈ together :=
 
 /-- A permission is among those the imports take together exactly when one
 of them takes it. -/
-theorem needs_bit (imps : List (List Nat)) (k : Nat) (hk : k = 1 ∨ k = 2 ∨ k = 128) :
+theorem needs_bit (imps : List (List Nat)) (k : Nat)
+    (hk : k = 1 ∨ k = 2 ∨ k = 4 ∨ k = 128) :
     (needs imps &&& k == k) = imps.any (fun i => needOf i == k) := by
   unfold needs
   rw [fold_bit imps 0 k (by decide) hk]
-  rcases hk with rfl | rfl | rfl <;> simp
+  rcases hk with rfl | rfl | rfl | rfl <;> simp
 
 /-- `mayLink` on what imports can take together, read bit by bit. -/
 theorem mayLink_bits (n g : Nat) (hn : n ∈ together) (hg : g < 256) :
     mayLink n g = (!(n &&& 128 == 128) && (!(n &&& 1 == 1) || g &&& 1 == 1) &&
-      (!(n &&& 2 == 2) || g &&& 2 == 2)) := by
+      (!(n &&& 2 == 2) || g &&& 2 == 2) && (!(n &&& 4 == 4) || g &&& 4 == 4)) := by
   simp only [together, List.mem_cons, List.not_mem_nil, or_false] at hn
   unfold mayLink UNKNOWN
   revert g
-  rcases hn with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide +kernel
+  rcases hn with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+      rfl | rfl | rfl <;> decide +kernel
 
 /-- **The linking rule.** Imports are linked with what was granted (a `u8`)
 exactly when none of them is unknown and every permission one of them
@@ -156,13 +170,13 @@ takes was granted. -/
 theorem link_iff (imps : List (List Nat)) (g : Nat) (hg : g < 256) :
     mayLink (needs imps) g = true ↔
       ∀ i ∈ imps, needOf i ≠ UNKNOWN ∧ (needOf i = READ → g &&& READ = READ) ∧
-        (needOf i = GIT → g &&& GIT = GIT) := by
+        (needOf i = GIT → g &&& GIT = GIT) ∧ (needOf i = NET → g &&& NET = NET) := by
   rw [mayLink_bits _ g (needs_together imps) hg, needs_bit imps 128 (by simp),
-    needs_bit imps 1 (by simp), needs_bit imps 2 (by simp)]
+    needs_bit imps 1 (by simp), needs_bit imps 2 (by simp), needs_bit imps 4 (by simp)]
   simp only [Bool.and_eq_true, Bool.not_eq_true', Bool.or_eq_true, beq_iff_eq]
   constructor
-  · rintro ⟨⟨h128, h1⟩, h2⟩ i hi
-    refine ⟨fun e => ?_, fun e => ?_, fun e => ?_⟩
+  · rintro ⟨⟨⟨h128, h1⟩, h2⟩, h4⟩ i hi
+    refine ⟨fun e => ?_, fun e => ?_, fun e => ?_, fun e => ?_⟩
     · have : imps.any (fun i => needOf i == 128) = true :=
         List.any_eq_true.mpr ⟨i, hi, by simp [e, UNKNOWN]⟩
       rw [this] at h128; cases h128
@@ -176,8 +190,13 @@ theorem link_iff (imps : List (List Nat)) (g : Nat) (hg : g < 256) :
           List.any_eq_true.mpr ⟨i, hi, by simp [e, GIT]⟩
         rw [this] at h2; cases h2
       · exact h2
+    · rcases h4 with h4 | h4
+      · have : imps.any (fun i => needOf i == 4) = true :=
+          List.any_eq_true.mpr ⟨i, hi, by simp [e, NET]⟩
+        rw [this] at h4; cases h4
+      · exact h4
   · intro h
-    refine ⟨⟨?_, ?_⟩, ?_⟩
+    refine ⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩
     · rw [List.any_eq_false]
       intro i hi e
       exact (h i hi).1 (by simpa [UNKNOWN] using e)
@@ -187,7 +206,11 @@ theorem link_iff (imps : List (List Nat)) (g : Nat) (hg : g < 256) :
       · exact .inl (by simpa using ex)
     · by_cases ex : imps.any (fun i => needOf i == 2) = true
       · obtain ⟨i, hi, e⟩ := List.any_eq_true.mp ex
-        exact .inr ((h i hi).2.2 (by simpa [GIT] using e))
+        exact .inr ((h i hi).2.2.1 (by simpa [GIT] using e))
+      · exact .inl (by simpa using ex)
+    · by_cases ex : imps.any (fun i => needOf i == 4) = true
+      · obtain ⟨i, hi, e⟩ := List.any_eq_true.mp ex
+        exact .inr ((h i hi).2.2.2 (by simpa [NET] using e))
       · exact .inl (by simpa using ex)
 
 /-- **Reading the project needs *read*.** A plugin that imports
@@ -204,7 +227,16 @@ theorem git_needs_git (imps : List (List Nat)) (i : List Nat) (hi : i ∈ imps)
     (hl : mayLink (needs imps) g = true) : g &&& GIT = GIT := by
   have hn : needOf i = GIT := by
     unfold needOf; rw [hp]; rfl
-  exact ((link_iff imps g hg).mp hl i hi).2.2 hn
+  exact ((link_iff imps g hg).mp hl i hi).2.2.1 hn
+
+/-- **Reaching a service needs *net*.** A plugin that imports
+`clew:plugin/net` is never linked unless *net* was granted. -/
+theorem net_needs_net (imps : List (List Nat)) (i : List Nat) (hi : i ∈ imps)
+    (hp : unversioned i = b "clew:plugin/net") (g : Nat) (hg : g < 256)
+    (hl : mayLink (needs imps) g = true) : g &&& NET = NET := by
+  have hn : needOf i = NET := by
+    unfold needOf; rw [hp]; rfl
+  exact ((link_iff imps g hg).mp hl i hi).2.2.2 hn
 
 /-- **The unknown is never linked.** A plugin that imports anything Clew
 does not provide is refused whatever was granted. -/
@@ -218,13 +250,13 @@ theorem unknown_never_links (imps : List (List Nat)) (i : List Nat) (hi : i ∈ 
     intro e; rw [e] at h128; simp at h128
   simp [this]
 
-/-- What is known: Clew's three interfaces and the WASI packages it links.
+/-- What is known: Clew's own interfaces and the WASI packages it links.
 Every other name is unknown. -/
 theorem known_iff (imp : List Nat) :
     needOf imp ≠ UNKNOWN ↔
       (unversioned imp = b "clew:plugin/project" ∨ unversioned imp = b "clew:plugin/git" ∨
-        unversioned imp = b "clew:plugin/host" ∨ unversioned imp = b "clew:plugin/types" ∨
-        wasiLinked (unversioned imp) = true) := by
+        unversioned imp = b "clew:plugin/net" ∨ unversioned imp = b "clew:plugin/host" ∨
+        unversioned imp = b "clew:plugin/types" ∨ wasiLinked (unversioned imp) = true) := by
   unfold needOf needOfName
   generalize unversioned imp = name
   by_cases h1 : name = b "clew:plugin/project"
@@ -234,23 +266,30 @@ theorem known_iff (imp : List Nat) :
   · rw [ite_eq_right_of_eq_false _ _ (eq_false (by simpa using h1)),
       ite_eq_left_of_eq_true _ _ (eq_true (by simp [h2]))]
     exact ⟨fun _ => .inr (.inl h2), fun _ => by simp [GIT, UNKNOWN]⟩
+  by_cases h4 : name = b "clew:plugin/net"
+  · rw [ite_eq_right_of_eq_false _ _ (eq_false (by simpa using h1)),
+      ite_eq_right_of_eq_false _ _ (eq_false (by simpa using h2)),
+      ite_eq_left_of_eq_true _ _ (eq_true (by simp [h4]))]
+    exact ⟨fun _ => .inr (.inr (.inl h4)), fun _ => by simp [NET, UNKNOWN]⟩
   rw [ite_eq_right_of_eq_false _ _ (eq_false (by simpa using h1)),
-    ite_eq_right_of_eq_false _ _ (eq_false (by simpa using h2))]
+    ite_eq_right_of_eq_false _ _ (eq_false (by simpa using h2)),
+    ite_eq_right_of_eq_false _ _ (eq_false (by simpa using h4))]
   by_cases h3 : (name == b "clew:plugin/host" || name == b "clew:plugin/types" ||
       wasiLinked name) = true
   · rw [ite_eq_left_of_eq_true _ _ (eq_true h3)]
     simp only [Bool.or_eq_true, beq_iff_eq] at h3
     refine ⟨fun _ => ?_, fun _ => by simp [UNKNOWN]⟩
     rcases h3 with (h | h) | h
-    · exact .inr (.inr (.inl h))
     · exact .inr (.inr (.inr (.inl h)))
-    · exact .inr (.inr (.inr (.inr h)))
+    · exact .inr (.inr (.inr (.inr (.inl h))))
+    · exact .inr (.inr (.inr (.inr (.inr h))))
   · rw [ite_eq_right_of_eq_false _ _ (eq_false h3)]
     simp only [Bool.or_eq_true, beq_iff_eq, not_or] at h3
     refine ⟨fun h => absurd rfl h, ?_⟩
-    rintro (h | h | h | h | h)
+    rintro (h | h | h | h | h | h)
     · exact absurd h h1
     · exact absurd h h2
+    · exact absurd h h4
     · exact absurd h h3.1.1
     · exact absurd h h3.1.2
     · exact absurd h h3.2

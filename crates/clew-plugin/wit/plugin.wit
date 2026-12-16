@@ -12,13 +12,16 @@
 // An already-built plugin keeps working: nothing here is changed in place.
 // What changes comes as a later version of this package, and Clew goes on
 // providing the earlier ones beside it (../wit-0.1/plugin.wit is 0.1.0,
-// ../wit-0.2/plugin.wit 0.2.0).
+// ../wit-0.2/plugin.wit 0.2.0, ../wit-0.3/plugin.wit 0.3.0).
 //
 // 0.2.0 adds to 0.1.0: an `action` a row may carry (a command of the plugin
 // run again when the row is pressed), and `views`, the sidebar views a
 // plugin adds. 0.3.0 adds to 0.2.0: `host.setting`, what a setting the
-// plugin's plugin.toml lists is set to.
-package clew:plugin@0.3.0;
+// plugin's plugin.toml lists is set to. 0.4.0 adds to 0.3.0: a table's cells
+// say how each is drawn (`cell`), a row may wear an icon (`icon`) and its
+// label be one (`tag-icon`), `stats`, `chart` and `diagram`, three blocks,
+// and `net`, the services a plugin connects to.
+package clew:plugin@0.4.0;
 
 /// What plugins and Clew say to each other about: places in the project,
 /// what a plugin shows, and what it is asked.
@@ -65,12 +68,21 @@ interface types {
     /// A row that may open the code it is about, or run an action.
     record item {
         title: string,
+        /// The icon of what the row is, before its words, one of those
+        /// plugin.toml may name ("table"). Each icon has a colour of its
+        /// own, the same wherever it is drawn.
+        icon: option<string>,
         /// A second, quieter line.
         detail: option<string>,
         /// Where a click, Return or "open the third one" goes.
         at: option<location>,
         /// A short label at the row's end: a count, a kind, a name.
         tag: option<string>,
+        /// The icon the label is drawn as, one of those plugin.toml may name
+        /// ("globe"): the label is then said under the pointer.
+        tag-icon: option<string>,
+        /// How much the row matters: the colour of its label's icon, else
+        /// of its own. Its words stay as they are.
         level: option<level>,
         /// What a press does instead, when the row has one.
         action: option<action>,
@@ -81,20 +93,48 @@ interface types {
     record tree-row {
         depth: u32,
         title: string,
+        /// As an item's.
+        icon: option<string>,
         detail: option<string>,
         at: option<location>,
         tag: option<string>,
+        tag-icon: option<string>,
         /// What a press does instead, when the row has one.
         action: option<action>,
     }
 
+    /// How a table's cell is drawn.
+    enum look {
+        /// In the text's own colour.
+        plain,
+        /// Quieter: what is there to be skipped ("None", a date).
+        quiet,
+        /// A grey chip, as an item's `tag`: a kind, a state.
+        tag,
+        /// Its icon alone; its text is said under the pointer. For the few
+        /// things a column says over and over.
+        icon,
+    }
+
+    record cell {
+        text: string,
+        look: look,
+        /// An icon before its text, or in place of it (`look`), one of those
+        /// plugin.toml may name ("globe").
+        icon: option<string>,
+        /// Its colour, where it matters: keep it for the few that do.
+        level: option<level>,
+    }
+
     record row {
-        cells: list<string>,
+        cells: list<cell>,
         at: option<location>,
         /// What a press does instead, when the row has one.
         action: option<action>,
     }
 
+    /// Rows under headings. A column takes the width its words need; one of
+    /// numbers is set at its right, and one of icons alone in its middle.
     record table {
         columns: list<string>,
         rows: list<row>,
@@ -118,6 +158,85 @@ interface types {
         text: string,
     }
 
+    /// A number and what it counts, or a state and what is in it: "7",
+    /// "Tables"; "Healthy", "Database".
+    record stat {
+        value: string,
+        label: string,
+        /// The icon of what it is of, one of those plugin.toml may name.
+        icon: option<string>,
+        /// The colour of its icon, where it matters.
+        level: option<level>,
+        /// What a press does, when it has one.
+        action: option<action>,
+    }
+
+    /// A bar of a chart: what it stands for ("14:00"), and how much.
+    record bar {
+        label: string,
+        value: f64,
+    }
+
+    /// How one number went, as bars across the page. Several that go
+    /// together ("Database", "Storage", …) are a chart each, one under
+    /// another.
+    record chart {
+        title: string,
+        /// What it comes to, beside the title: "12,480 requests".
+        total: string,
+        bars: list<bar>,
+        level: option<level>,
+    }
+
+    /// What some of a diagram's cards are: "Edge Functions".
+    record diagram-group {
+        /// What heads them.
+        title: string,
+        /// The icon each wears, one of those plugin.toml may name ("bolt").
+        icon: option<string>,
+        /// The column they stand in, from 0 at the left to 7. Groups of one
+        /// column stand one under another.
+        column: u32,
+    }
+
+    /// A thing on a diagram. A click picks it, which lights what it uses
+    /// and what uses it; a click on it picked goes where it says.
+    record diagram-card {
+        title: string,
+        /// Which of the diagram's `groups` it is of, by its place there.
+        group: u32,
+        at: option<location>,
+        /// What is said under the pointer of the icon at its end, and that
+        /// icon, one of those plugin.toml may name ("globe").
+        tag: option<string>,
+        tag-icon: option<string>,
+        level: option<level>,
+        /// What a click on it picked does, in place of opening `at`.
+        action: option<action>,
+    }
+
+    /// A line from a card to one it uses, by their places in `cards`. It
+    /// reads best where `from` stands left of `to`.
+    record diagram-line {
+        %from: u32,
+        to: u32,
+        /// What the one does with the other, shown while either is picked:
+        /// "Read, Insert". Empty for nothing to say.
+        label: string,
+    }
+
+    /// What uses what: cards in columns and the lines between them. Clew
+    /// puts each column in an order that crosses few lines. It is for a
+    /// page: a sidebar has no room for one.
+    record diagram {
+        groups: list<diagram-group>,
+        cards: list<diagram-card>,
+        lines: list<diagram-line>,
+        /// The card picked to begin with, by its place in `cards`: the one
+        /// the page is about.
+        about: option<u32>,
+    }
+
     /// One part of a view, drawn by Clew in its own style: the theme's
     /// colours and fonts, the keyboard, jump badges and voice all work on it
     /// as on Clew's own views.
@@ -130,7 +249,11 @@ interface types {
         tree(list<tree-row>),
         table(table),
         facts(list<fact>),
+        /// The few that sum a page up, side by side: 8 at most.
+        stats(list<stat>),
         code(code),
+        chart(chart),
+        diagram(diagram),
     }
 
     record view {
@@ -307,6 +430,64 @@ interface git {
     blame: func(path: path) -> result<list<blame-line>, string>;
 }
 
+/// The services on the internet the plugin's plugin.toml lists, each a
+/// `[[connection]]`. Importing this takes the permission *network*.
+///
+/// Clew sends the requests itself: over HTTPS, only to a connection's own
+/// address and the paths it lists, with the token the user gave Clew for it.
+/// The plugin never has the token. A redirect is not followed: it is an
+/// answer as any other.
+interface net {
+    record request {
+        /// The `id` of the `[[connection]]`.
+        connection: string,
+        /// What is asked for, from the connection's address on:
+        /// `/v1/projects`. Each part as it is, not escaped.
+        path: string,
+        /// The names and values after the `?`, not escaped.
+        query: list<tuple<string, string>>,
+        /// JSON to send. With it the request is a POST, to a path the
+        /// connection's `post` lists; without it a GET, of one its `get`
+        /// lists.
+        body: option<string>,
+    }
+
+    record response {
+        /// The HTTP status: 200, 404, 429.
+        status: u16,
+        body: string,
+    }
+
+    /// Why a request was not answered.
+    variant failure {
+        /// The user has not connected the service.
+        not-connected,
+        /// plugin.toml does not let the request go there: why.
+        not-allowed(string),
+        /// The service could not be reached, or gave no whole answer: why.
+        unreachable(string),
+    }
+
+    /// Send `requests`, six at a time, and wait for every answer: each is in
+    /// its request's place. An answer may be 4 MiB; a run may send 100
+    /// requests.
+    send: func(requests: list<request>) -> list<result<response, failure>>;
+
+    /// Whether the user has connected `connection`. It asks nobody: the
+    /// service may still turn the token away (status 401).
+    connected: func(connection: string) -> bool;
+
+    /// Where `connection` goes, for one the user has connected: its
+    /// `address`, or, where plugin.toml leaves that to the user, the one
+    /// they gave (`http://localhost:8000`).
+    address: func(connection: string) -> option<string>;
+
+    /// Show the user where `connection` is connected, once the command
+    /// running is done: the plugin's page in Settings. While a view or a
+    /// graph is built, which nobody pressed for, it does nothing.
+    connect: func(connection: string);
+}
+
 /// The commands a plugin adds, as its plugin.toml lists them.
 interface commands {
     use types.{invocation, outcome};
@@ -343,6 +524,7 @@ world plugin {
     import host;
     import project;
     import git;
+    import net;
 
     export commands;
     export graphs;

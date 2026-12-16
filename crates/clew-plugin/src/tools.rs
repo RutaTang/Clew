@@ -618,9 +618,10 @@ fn blocks_text(view: &crate::runtime::View) -> String {
                 let mut s = format!("| {} |", t.columns.join(" | "));
                 s.push('\n');
                 s.push_str(&list(
-                    t.rows
-                        .iter()
-                        .map(|r| format!("| {} |{}", r.cells.join(" | "), goes(&r.at, &r.action))),
+                    t.rows.iter().map(|r| {
+                        let cells: Vec<&str> = r.cells.iter().map(|c| c.text.as_str()).collect();
+                        format!("| {} |{}", cells.join(" | "), goes(&r.at, &r.action))
+                    }),
                     t.rows.len(),
                 ));
                 s
@@ -630,9 +631,47 @@ fn blocks_text(view: &crate::runtime::View) -> String {
                 .map(|f| format!("{}: {}", f.name, f.value))
                 .collect::<Vec<_>>()
                 .join("\n"),
+            Block::Stats(stats) => list(
+                stats
+                    .iter()
+                    .map(|s| format!("- {} {}{}", s.value, s.label, goes(&None, &s.action))),
+                stats.len(),
+            ),
             Block::Code(c) => format!(
                 "```\n{}\n```",
                 c.text.lines().take(10).collect::<Vec<_>>().join("\n")
+            ),
+            Block::Diagram(d) => {
+                let title = |at: u32| d.cards.get(at as usize).map_or("", |c| c.title.as_str());
+                let cards = list(
+                    d.cards.iter().map(|c| {
+                        let group = d.groups.get(c.group as usize);
+                        let group = group.map_or("", |g| g.title.as_str());
+                        format!("- {group}: {}{}", c.title, goes(&c.at, &c.action))
+                    }),
+                    d.cards.len(),
+                );
+                let lines = list(
+                    d.lines.iter().map(|l| {
+                        let label = match l.label.is_empty() {
+                            true => String::new(),
+                            false => format!(" ({})", l.label),
+                        };
+                        format!("- {} → {}{label}", title(l.from), title(l.to))
+                    }),
+                    d.lines.len(),
+                );
+                format!("{cards}\n{lines}")
+            }
+            Block::Chart(c) => format!(
+                "{}: {} ({})",
+                c.title,
+                c.total,
+                list(
+                    c.bars.iter().map(|b| format!("{} {}", b.label, b.value)),
+                    c.bars.len()
+                )
+                .replace('\n', ", ")
             ),
         };
         out.push_str(&line);
